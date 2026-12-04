@@ -38,7 +38,7 @@ import {
 } from "./viewport"
 
 const USAGE =
-  "usage: chrome.ts PORT SESSION navigate URL | tab [list|new [URL]|close [N]|switch N] | newtab URL | tabs | switch N | closetab N | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console | network [N] | metrics | dom | eval [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
+  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N]|switch N] | newtab URL | tabs [--full] | switch N | closetab N | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console | network [N] | metrics | dom | eval [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
 
 export type PageState = {
   url: string
@@ -246,7 +246,26 @@ export type TabLine = {
   }[]
 }
 
-export async function tabsLine(port: number, session: string | undefined) {
+// Tab listings default to origin + path only (#155): query and fragment
+// values on unrelated tabs (sign-in state tokens, redirect targets) are
+// not needed to manage tabs and must not ride into the model context.
+// `--full` is the explicit opt-in when the complete URL is the point.
+export function redactTabUrl(url: string): string {
+  try {
+    const parsed = new URL(url)
+    parsed.search = ""
+    parsed.hash = ""
+    return parsed.toString()
+  } catch {
+    return url.split(/[?#]/)[0] ?? url
+  }
+}
+
+export async function tabsLine(
+  port: number,
+  session: string | undefined,
+  options: { full?: boolean } = {},
+) {
   const targets = await listPageTargets(port)
   const active = pickPageTarget(targets, readActiveTabId(session))
   return {
@@ -256,7 +275,7 @@ export async function tabsLine(port: number, session: string | undefined) {
       // close, so the id — not the number — is the handle that keeps
       // listing and acting on the same tab.
       id: target.id,
-      url: target.url,
+      url: options.full ? target.url : redactTabUrl(target.url),
       title: target.title,
       active: target.id === active?.id,
     })),
@@ -1129,13 +1148,18 @@ type LiveViewport = {
   url: string
   width: number
   height: number
+  // Device-visible CSS size (visualViewport × scale); equals the layout
+  // size except on no-<meta viewport> pages under mobile emulation,
+  // where layout is a 980px virtual viewport (#154).
+  visualWidth: number
+  visualHeight: number
   dpr: number
   touchPoints: number
   userAgent: string
 }
 
-const LIVE_VIEWPORT_SCRIPT =
-  "({url:location.href,width:window.innerWidth,height:window.innerHeight,dpr:window.devicePixelRatio||1,touchPoints:navigator.maxTouchPoints||0,userAgent:navigator.userAgent||''})"
+export const LIVE_VIEWPORT_SCRIPT =
+  "(()=>{const vv=window.visualViewport;const scale=vv&&vv.scale>0?vv.scale:1;return {url:location.href,width:window.innerWidth,height:window.innerHeight,visualWidth:vv?Math.round(vv.width*scale):window.innerWidth,visualHeight:vv?Math.round(vv.height*scale):window.innerHeight,dpr:window.devicePixelRatio||1,touchPoints:navigator.maxTouchPoints||0,userAgent:navigator.userAgent||''}})()"
 
 async function liveViewport(port: number, session: string | undefined) {
   const { socket } = await resolvePage(port, session)
@@ -1143,10 +1167,14 @@ async function liveViewport(port: number, session: string | undefined) {
     const raw = (await evaluate(socket, LIVE_VIEWPORT_SCRIPT)) as
       | Partial<LiveViewport>
       | undefined
+    const width = Number(raw?.width ?? 0)
+    const height = Number(raw?.height ?? 0)
     return {
       url: String(raw?.url ?? ""),
-      width: Number(raw?.width ?? 0),
-      height: Number(raw?.height ?? 0),
+      width,
+      height,
+      visualWidth: Number(raw?.visualWidth ?? width),
+      visualHeight: Number(raw?.visualHeight ?? height),
       dpr: Number(raw?.dpr ?? 1),
       touchPoints: Number(raw?.touchPoints ?? 0),
       userAgent: String(raw?.userAgent ?? ""),
@@ -1157,13 +1185,22 @@ async function liveViewport(port: number, session: string | undefined) {
 }
 
 function viewportLine(live: LiveViewport, desired: ViewportSpec | null) {
+  // Under an emulated spec, the size the caller means is the visible
+  // one; a no-meta page's 980px virtual layout rides beside it (#154).
+  const visualDiffers =
+    desired !== null &&
+    (Math.abs(live.visualWidth - live.width) > 2 ||
+      Math.abs(live.visualHeight - live.height) > 2)
   return {
     url: live.url,
     viewport: {
       mode: !desired ? "desktop" : desired.mobile ? "mobile" : "custom",
       preset: desired?.preset ? desired.preset : null,
-      width: live.width,
-      height: live.height,
+      width: visualDiffers ? live.visualWidth : live.width,
+      height: visualDiffers ? live.visualHeight : live.height,
+      ...(visualDiffers
+        ? { layoutWidth: live.width, layoutHeight: live.height }
+        : {}),
       dpr: live.dpr,
       // The physical spec behind the live CSS size: under browser zoom
       // the two differ (#125), and the caller asked in spec terms.
@@ -1173,6 +1210,13 @@ function viewportLine(live: LiveViewport, desired: ViewportSpec | null) {
       orientation: orientationOf(live),
       touch: live.touchPoints > 0,
       userAgent: live.userAgent,
+      // A relaunched browser opens about:blank: name it instead of
+      // measuring a stranger page as if it were the caller's (#154).
+      ...(live.url === "" || live.url === "about:blank"
+        ? {
+            note: "browser is on about:blank (relaunched — the previous page is gone); the spec stays in effect from the next navigation",
+          }
+        : {}),
     },
   }
 }
@@ -1211,11 +1255,15 @@ async function waitViewportApplied(
         return live
     }
     if (Date.now() > deadline) {
+      const blank =
+        lastLive && (lastLive.url === "" || lastLive.url === "about:blank")
+          ? " — the browser is on about:blank (relaunched, previous page gone); navigate first, then retry"
+          : ""
       const want = desired
         ? lastLive
           ? (() => {
               const css = expectedCssSize(lastLive.dpr, desired)
-              return `expected ${css.width}x${css.height} CSS at live dpr ${lastLive.dpr} (spec ${desired.width}x${desired.height} dpr ${desired.dpr}), got ${lastLive.width}x${lastLive.height}`
+              return `expected ${css.width}x${css.height} CSS at live dpr ${lastLive.dpr} (spec ${desired.width}x${desired.height} dpr ${desired.dpr}), got layout ${lastLive.width}x${lastLive.height} / visual ${lastLive.visualWidth}x${lastLive.visualHeight}${blank}`
             })()
           : `expected ${desired.width}x${desired.height}, page unreachable`
         : "expected the cleared size to change"
@@ -1348,7 +1396,9 @@ async function main() {
   else if (verb === "newtab")
     state = await withHeal(session, () => newTab(port, session, url ?? ""))
   else if (verb === "tabs")
-    state = await withHeal(session, () => tabsLine(port, session))
+    state = await withHeal(session, () =>
+      tabsLine(port, session, { full: flags.full === true }),
+    )
   else if (verb === "switch") {
     if (!arg) throw new Error(USAGE)
     state = await withHeal(session, () => switchTab(port, session, arg))
