@@ -18,6 +18,7 @@ const FORWARDED = new Set([
   "message.updated",
   "message.removed",
   "message.part.updated",
+  "message.part.removed",
   "file.edited",
   "file.watcher.updated",
   // Not a dashboard event: the permission-asks observer rejects it (headless

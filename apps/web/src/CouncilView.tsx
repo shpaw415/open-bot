@@ -11,6 +11,7 @@ import {
   useState,
 } from "react"
 import { ChatMarkdown } from "./chat-markdown"
+import { useConversations } from "./conversations"
 import {
   applyMessageDelta,
   type ChatMessage,
@@ -35,11 +36,7 @@ import {
   MESSAGE_PAGE_SIZE,
   type MessagePageMeta,
   mergeOlderPage,
-  mergeTailPage,
-  messagePageUrl,
   pageMeta,
-  parseMessagePage,
-  tailLimit,
 } from "./message-page"
 import { MessageSkeletons } from "./message-skeletons"
 import { clampPreviewWidth } from "./PreviewView"
@@ -318,6 +315,7 @@ function MemberTranscript({
   live: boolean
   running: boolean
 }) {
+  const conversations = useConversations()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -359,28 +357,26 @@ function MemberTranscript({
     const isCurrent = () =>
       loadGuard.current.isCurrent(seq) && sessionIdRef.current === id
     try {
-      const res = await fetch(
-        messagePageUrl(id, tailLimit(messagesRef.current.length)),
+      await conversations.refresh(
+        id,
+        () => Math.max(MESSAGE_PAGE_SIZE, messagesRef.current.length),
+        (page) => {
+          if (!isCurrent()) return
+          messagesRef.current = page.messages
+          setMessages(page.messages)
+          applyPageMeta(pageMeta(page))
+          setLoading(false)
+          setError("")
+        },
       )
-      const body = await res.json()
-      if (!isCurrent()) return
-      const page = parseMessagePage(body)
-      const merged = mergeTailPage(messagesRef.current, page)
-      messagesRef.current = merged.messages
-      setMessages(merged.messages)
-      applyPageMeta(
-        merged.keptPrefix
-          ? { ...pageMetaRef.current, total: page.total }
-          : pageMeta(page),
-      )
-      setError("")
     } catch {
       if (!isCurrent()) return
-      setError("could not load this member's thread")
+      if (!messagesRef.current.length)
+        setError("could not load this member's thread")
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [sessionId, applyPageMeta])
+  }, [sessionId, applyPageMeta, conversations])
 
   useEffect(() => {
     messagesRef.current = []
@@ -415,11 +411,7 @@ function MemberTranscript({
       let addedVisible = 0
       for (let hop = 0; hop < 5; hop++) {
         if (!nextMeta.hasMore || !nextMeta.nextBefore) break
-        const res = await fetch(
-          messagePageUrl(id, MESSAGE_PAGE_SIZE, nextMeta.nextBefore),
-        )
-        if (!res.ok) throw new Error(`older page failed (${res.status})`)
-        const page = parseMessagePage(await res.json())
+        const page = await conversations.older(id, nextMeta.nextBefore)
         if (!isCurrent()) return
         if (page.messages.length === 0) {
           nextMeta = pageMeta(page)
@@ -452,7 +444,7 @@ function MemberTranscript({
       olderLoadingRef.current = false
       if (isCurrent()) setOlderLoading(false)
     }
-  }, [sessionId, applyPageMeta])
+  }, [sessionId, applyPageMeta, conversations])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: messages.length and loading re-observe once the sentinel node (re)mounts
   useEffect(() => {
@@ -492,7 +484,9 @@ function MemberTranscript({
     const unsubscribe = subscribe((event) => {
       const type = event.type ?? ""
       if (
-        (type === "message.updated" || type === "message.part.updated") &&
+        (type === "message.updated" ||
+          type === "message.part.updated" ||
+          type === "message.part.removed") &&
         eventTouchesSession(event, sessionId)
       ) {
         const deltaInfo = (
@@ -527,6 +521,22 @@ function MemberTranscript({
       if (timer) clearTimeout(timer)
     }
   }, [subscribe, live, sessionId, load])
+
+  // Catch up after either socket/upstream reconnection or a suspended tab.
+  useEffect(() => {
+    if (live) void load()
+    const resync = () => {
+      if (!document.hidden) void load()
+    }
+    document.addEventListener("visibilitychange", resync)
+    window.addEventListener("online", resync)
+    const timer = !live ? setInterval(resync, 30_000) : undefined
+    return () => {
+      document.removeEventListener("visibilitychange", resync)
+      window.removeEventListener("online", resync)
+      clearInterval(timer)
+    }
+  }, [live, load])
 
   useEffect(() => {
     if (loading) return

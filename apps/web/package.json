@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bash monaco.sh public && bun scripts/ide-types.ts public && vite --host 127.0.0.1 --port 5173",
-    "dev:ai": "bash monaco.sh public && bun scripts/ide-types.ts public && vite --host 100.96.0.3 --port 5173",
-    "build": "bun build index.html --outdir dist --target browser --splitting --minify && cp public/favicon.ico public/logo.png public/logo-mark.png public/manifest.webmanifest dist/ && cp -R public/icons dist/icons && bun absolutize.ts && bash monaco.sh dist && bun scripts/ide-types.ts dist",
+    "dev": "bash monaco.sh public && bun scripts/ide-types.ts public && bun scripts/message-db-assets.ts public && vite --host 127.0.0.1 --port 5173",
+    "dev:ai": "bash monaco.sh public && bun scripts/ide-types.ts public && bun scripts/message-db-assets.ts public && vite --host 100.96.0.3 --port 5173",
+    "build": "bun build index.html --outdir dist --target browser --splitting --minify && cp public/favicon.ico public/logo.png public/logo-mark.png public/manifest.webmanifest dist/ && cp -R public/icons dist/icons && bun absolutize.ts && bash monaco.sh dist && bun scripts/ide-types.ts dist && bun scripts/message-db-assets.ts dist",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {
@@ -21,7 +21,8 @@
     "react-dom": "19.1.1",
     "react-markdown": "10.1.0",
     "remark-gfm": "4.0.1",
-    "three": "0.180.0"
+    "three": "0.180.0",
+    "wa-sqlite": "1.0.0"
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "^21.0.3",

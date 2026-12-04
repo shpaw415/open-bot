@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import type { StreamEvent } from "./chat-view"
+import { persistConversationEvent } from "./conversation-store"
 import { readUnread, subscribeUnread } from "./notify"
 
 export function useMobile(breakpoint = 899): boolean {
@@ -115,6 +116,27 @@ const stream = {
   connected: false,
   upstream: false,
   live: false,
+  lastFrame: 0,
+  watchdog: null as ReturnType<typeof setInterval> | null,
+}
+
+// The hub pings every 30 seconds. A mobile suspend/network change can
+// leave a socket OPEN forever without firing close; retire that socket.
+function streamRecover() {
+  if (!stream.consumers || document.hidden) return
+  if (stream.socket && Date.now() - stream.lastFrame > 90_000) {
+    const stale = stream.socket
+    stream.socket = null
+    stream.connected = false
+    stream.upstream = false
+    streamSetLive(false)
+    stale.close()
+  }
+  if (!stream.socket) {
+    if (stream.timer) clearTimeout(stream.timer)
+    stream.timer = null
+    streamConnect()
+  }
 }
 
 function streamSetLive(live: boolean) {
@@ -152,6 +174,7 @@ function streamDispatch(raw: string) {
     stream.upstream = true
     streamSetLive(stream.connected && stream.upstream)
   }
+  persistConversationEvent({ type, properties: event.properties })
   for (const instance of streamInstances) {
     for (const listener of [...instance.listeners]) {
       try {
@@ -164,9 +187,12 @@ function streamDispatch(raw: string) {
 }
 
 function streamConnect() {
+  stream.timer = null
+  if (!stream.consumers || stream.socket) return
   const protocol = location.protocol === "https:" ? "wss" : "ws"
   const socket = new WebSocket(`${protocol}://${location.host}/api/events`)
   stream.socket = socket
+  stream.lastFrame = Date.now()
   socket.onopen = () => {
     if (stream.socket !== socket) return
     stream.attempt = 0
@@ -174,7 +200,12 @@ function streamConnect() {
     streamSetLive(stream.connected && stream.upstream)
   }
   socket.onmessage = (message) => {
+    if (stream.socket !== socket) return
+    stream.lastFrame = Date.now()
     if (typeof message.data === "string") streamDispatch(message.data)
+  }
+  socket.onerror = () => {
+    if (stream.socket === socket) socket.close()
   }
   socket.onclose = () => {
     if (stream.socket !== socket) return
@@ -196,12 +227,19 @@ function streamAttach() {
   if (stream.consumers > 1) return
   stream.attempt = 0
   streamConnect()
+  stream.watchdog = setInterval(streamRecover, 15_000)
+  window.addEventListener("online", streamRecover)
+  document.addEventListener("visibilitychange", streamRecover)
 }
 
 function streamDetach() {
   stream.consumers -= 1
   if (stream.consumers > 0) return
   if (stream.timer) clearTimeout(stream.timer)
+  if (stream.watchdog) clearInterval(stream.watchdog)
+  stream.watchdog = null
+  window.removeEventListener("online", streamRecover)
+  document.removeEventListener("visibilitychange", streamRecover)
   stream.timer = null
   const socket = stream.socket
   stream.socket = null

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { renderToStaticMarkup } from "react-dom/server"
+import { renderToStaticMarkup as renderMarkup } from "react-dom/server"
+import type { ReactNode } from "react"
+import { ConversationsProvider } from "./conversations"
 import { patchSearch, searchParam } from "./back-nav"
 import {
   type CouncilData,
@@ -12,6 +14,10 @@ import {
   memberMetaText,
 } from "./CouncilView"
 import type { ChatMessage, ChatPart, StreamEvent } from "./chat-view"
+
+const renderToStaticMarkup = (node: ReactNode) => renderMarkup(
+  <ConversationsProvider identity="test-user">{node}</ConversationsProvider>,
+)
 
 const data: CouncilData = {
   id: "c1",

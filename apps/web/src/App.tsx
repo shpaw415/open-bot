@@ -24,6 +24,7 @@ import {
   useLocationSearch,
 } from "./back-nav"
 import { Config } from "./Config"
+import { ConversationsProvider } from "./conversations"
 import { CronView } from "./CronView"
 import { Dashboard } from "./Dashboard"
 import { clearComposerSeed, setComposerSeed } from "./dashboard-data"
@@ -611,20 +612,22 @@ export function App() {
   // account-scoped state instead of each fetching (or not fetching) on their
   // own.
   return (
-    <PluginsProvider active={Boolean(me)} identity={me.id}>
-      <Shell
-        me={me}
-        setMe={setMe}
-        path={path}
-        mobile={mobile}
-        go={go}
-        goExact={goExact}
-        replace={replace}
-        confirmDirty={confirmDirty}
-        onToggleTheme={toggle}
-        themeMode={mode}
-      />
-    </PluginsProvider>
+    <ConversationsProvider key={me.id} identity={me.id}>
+      <PluginsProvider active={Boolean(me)} identity={me.id}>
+        <Shell
+          me={me}
+          setMe={setMe}
+          path={path}
+          mobile={mobile}
+          go={go}
+          goExact={goExact}
+          replace={replace}
+          confirmDirty={confirmDirty}
+          onToggleTheme={toggle}
+          themeMode={mode}
+        />
+      </PluginsProvider>
+    </ConversationsProvider>
   )
 }
 
