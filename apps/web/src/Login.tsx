@@ -6,11 +6,12 @@ import Tabs, { Tab } from "@shpaw415/mui-lite/Tabs"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
-import { api, type Me } from "./api"
+import { ApiHttpError, api, type Me } from "./api"
 import { DarkModeIcon, LightModeIcon, LoginIcon, PersonAddIcon } from "./icons"
 import Stack from "./stack"
 import { Tip } from "./Tip"
 import { useThemeMode } from "./theme"
+import { browserSupportsWebAuthn, startPasskeyAuthentication } from "./webauthn"
 
 function ThemeToggle() {
   const { mode, toggle } = useThemeMode()
@@ -141,6 +142,140 @@ export function SetCredentials({
   )
 }
 
+type TwoFactorPending = {
+  twoFactorRequired: true
+  challenge: string
+  methods: ("totp" | "passkey")[]
+}
+
+function isPending(value: Me | TwoFactorPending): value is TwoFactorPending {
+  return (value as TwoFactorPending).twoFactorRequired === true
+}
+
+/**
+ * Second step of sign-in: the password already checked out and the server
+ * holds a 5-minute pending challenge instead of a session. The code field
+ * accepts a 6-digit authenticator code or a recovery code; passkey users
+ * can answer with their key instead.
+ */
+function SecondFactorStep({
+  pending,
+  onLogin,
+  onBack,
+}: {
+  pending: TwoFactorPending
+  onLogin: (me: Me) => void
+  onBack: (message: string) => void
+}) {
+  const [code, setCode] = useState("")
+  const [error, setError] = useState("")
+  const [busy, setBusy] = useState(false)
+  const canPasskey =
+    pending.methods.includes("passkey") && browserSupportsWebAuthn()
+
+  async function attempt(action: () => Promise<Me>) {
+    setError("")
+    setBusy(true)
+    try {
+      onLogin(await action())
+    } catch (caught) {
+      if (
+        caught instanceof ApiHttpError &&
+        caught.body.reason === "challenge_expired"
+      ) {
+        onBack("La vérification a expiré — reconnectez-vous.")
+        return
+      }
+      setError(
+        caught instanceof Error ? caught.message : "vérification impossible",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function signInWithPasskey() {
+    await attempt(async () => {
+      const { options } = await api<{ options: never }>(
+        "/api/auth/2fa/passkey/options",
+        {
+          method: "POST",
+          body: JSON.stringify({ challenge: pending.challenge }),
+        },
+      )
+      const credential = await startPasskeyAuthentication(
+        options as Parameters<typeof startPasskeyAuthentication>[0],
+      )
+      return api<Me>("/api/auth/2fa/passkey/verify", {
+        method: "POST",
+        body: JSON.stringify({ challenge: pending.challenge, credential }),
+      })
+    })
+  }
+
+  return (
+    <Centered>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void attempt(() =>
+            api<Me>("/api/auth/2fa/verify", {
+              method: "POST",
+              body: JSON.stringify({ challenge: pending.challenge, code }),
+            }),
+          )
+        }}
+      >
+        <Stack spacing={2}>
+          <ThemeToggle />
+          <Stack spacing={0.5}>
+            <Typography variant="h5" component="h1">
+              Vérification en deux étapes
+            </Typography>
+            <Typography variant="body2" color="textSecondary">
+              Entrez le code à six chiffres de votre application
+              d’authentification, ou un code de récupération.
+              {canPasskey ? " Vous pouvez aussi utiliser votre passkey." : ""}
+            </Typography>
+          </Stack>
+          {error ? (
+            <Alert severity="error" role="alert">
+              {error}
+            </Alert>
+          ) : null}
+          <TextField
+            label="Code de vérification"
+            name="one-time-code"
+            autoComplete="one-time-code"
+            autoFocus
+            value={code}
+            onChange={(event) => setCode(event.currentTarget.value)}
+          />
+          <Button
+            variant="contained"
+            type="submit"
+            disabled={busy || !code.trim()}
+          >
+            {busy ? "Un instant…" : "Vérifier"}
+          </Button>
+          {canPasskey ? (
+            <Button
+              variant="outlined"
+              disabled={busy}
+              onClick={() => void signInWithPasskey()}
+            >
+              Utiliser une passkey
+            </Button>
+          ) : null}
+          <Button variant="text" disabled={busy} onClick={() => onBack("")}>
+            Retour à la connexion
+          </Button>
+        </Stack>
+      </form>
+    </Centered>
+  )
+}
+
 export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   const [mode, setMode] = useState<"login" | "register">("login")
   // Empty by default: the pre-filled admin/bootstrap credentials read like
@@ -150,6 +285,7 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   const [code, setCode] = useState("")
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  const [pending, setPending] = useState<TwoFactorPending | null>(null)
   // On an origin where the Secure session cookie cannot stick, credential
   // entry is a dead end — block it before submit instead of after (#105).
   const [insecure, setInsecure] = useState<{
@@ -181,9 +317,9 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
     setError("")
     setBusy(true)
     try {
-      const me =
+      const result =
         mode === "login"
-          ? await api<Me>("/api/auth/login", {
+          ? await api<Me | TwoFactorPending>("/api/auth/login", {
               method: "POST",
               body: JSON.stringify({ email, password }),
             })
@@ -191,7 +327,12 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
               method: "POST",
               body: JSON.stringify({ email, password, code }),
             })
-      onLogin(me)
+      if (isPending(result)) {
+        setPassword("")
+        setPending(result)
+        return
+      }
+      onLogin(result)
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : "connexion impossible",
@@ -199,6 +340,19 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  if (pending) {
+    return (
+      <SecondFactorStep
+        pending={pending}
+        onLogin={onLogin}
+        onBack={(message) => {
+          setPending(null)
+          setError(message)
+        }}
+      />
+    )
   }
 
   return (

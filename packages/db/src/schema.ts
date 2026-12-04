@@ -34,6 +34,58 @@ export const sessions = sqliteTable("sessions", {
   expiresAt: integer("expires_at").notNull(),
 })
 
+// Two-factor auth (opt-in per user). A TOTP row exists from setup;
+// confirmedAt is set only after the user proves a live code, and only a
+// confirmed row (or any passkey row) gates login. lastUsedStep is the
+// TOTP time-step counter of the last accepted code — a code at or below
+// it is a replay and is refused. The secret is stored like the other
+// per-user credentials in this database (desktops tokens): the sqlite
+// file is the trust boundary.
+export const userTotp = sqliteTable("user_totp", {
+  userId: text("user_id").primaryKey(),
+  secret: text("secret").notNull(),
+  confirmedAt: integer("confirmed_at"),
+  lastUsedStep: integer("last_used_step").notNull().default(-1),
+  createdAt: integer("created_at").notNull(),
+})
+
+// One-time recovery codes, stored as SHA-256 of the normalized code and
+// shown to the user exactly once (at generation). A used code keeps its
+// row with usedAt set so the remaining count stays honest.
+export const userRecoveryCodes = sqliteTable(
+  "user_recovery_codes",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    codeHash: text("code_hash").notNull(),
+    usedAt: integer("used_at"),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [index("user_recovery_codes_user").on(table.userId)],
+)
+
+// WebAuthn credentials (passkeys used as a second factor). id is the
+// credential id (base64url, as the browser reports it); publicKey is the
+// raw COSE public key (base64url); counter is the authenticator signature
+// counter for clone detection.
+export const userPasskeys = sqliteTable(
+  "user_passkeys",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    name: text("name").notNull(),
+    publicKey: text("public_key").notNull(),
+    counter: integer("counter").notNull().default(0),
+    transports: text("transports").notNull().default("[]"),
+    backedUp: integer("backed_up", { mode: "boolean" })
+      .notNull()
+      .default(false),
+    createdAt: integer("created_at").notNull(),
+    lastUsedAt: integer("last_used_at"),
+  },
+  (table) => [index("user_passkeys_user").on(table.userId)],
+)
+
 export const invites = sqliteTable("invites", {
   code: text("code").primaryKey(),
   email: text("email"),
