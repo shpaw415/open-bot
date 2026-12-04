@@ -13,6 +13,7 @@ export type Me = {
   email: string
   role: "admin" | "user"
   mustChangePassword?: boolean
+  twoFactorEnabled?: boolean
   /** Host-wide UI language (Config > Langue); plugins receive the same value. */
   language: string
   agentStepCap?: number | null

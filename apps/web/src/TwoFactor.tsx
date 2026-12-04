@@ -1,0 +1,519 @@
+import Alert from "@shpaw415/mui-lite/Alert"
+import Box from "@shpaw415/mui-lite/Box"
+import Button from "@shpaw415/mui-lite/Button"
+import TextField from "@shpaw415/mui-lite/TextField"
+import Typography from "@shpaw415/mui-lite/Typography"
+import { useCallback, useEffect, useState } from "react"
+import { renderSVG } from "uqr"
+import { api } from "./api"
+import { ConfigSection } from "./ConfigSection"
+import { KeyIcon, LockIcon, LockResetIcon } from "./icons"
+import Stack from "./stack"
+import { browserSupportsWebAuthn, startPasskeyRegistration } from "./webauthn"
+
+type PasskeyRow = {
+  id: string
+  name: string
+  transports: string[]
+  backedUp: boolean
+  createdAt: number
+  lastUsedAt: number | null
+}
+
+type Status = {
+  enabled: boolean
+  totpEnabled: boolean
+  totpPending: boolean
+  recoveryCodesRemaining: number
+  passkeys: PasskeyRow[]
+}
+
+type Setup = { secret: string; otpauthUri: string }
+
+function errorText(caught: unknown, fallback: string): string {
+  return caught instanceof Error ? caught.message : fallback
+}
+
+function RecoveryCodes({
+  codes,
+  onDone,
+}: {
+  codes: string[]
+  onDone: () => void
+}) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <Stack spacing={1}>
+      <Alert severity="warning">
+        Notez ces codes de récupération et gardez-les en lieu sûr. Ils
+        remplacent le code à six chiffres si vous perdez l’accès à votre
+        application ou à vos clés — chacun ne sert qu’une fois, et ils ne seront
+        plus jamais affichés.
+      </Alert>
+      <Box
+        Element="pre"
+        sx={{
+          m: 0,
+          p: 1.5,
+          border: "1px solid",
+          borderColor: "divider",
+          borderRadius: 1,
+          fontFamily: "monospace",
+          fontSize: 14,
+          lineHeight: 1.7,
+        }}
+      >
+        {codes.join("\n")}
+      </Box>
+      <Stack direction="row" spacing={1}>
+        <Button
+          size="small"
+          variant="outlined"
+          onClick={() => {
+            void navigator.clipboard
+              ?.writeText(codes.join("\n"))
+              .then(() => setCopied(true))
+              .catch(() => setCopied(false))
+          }}
+        >
+          {copied ? "Copiés" : "Copier les codes"}
+        </Button>
+        <Button size="small" variant="contained" onClick={onDone}>
+          Je les ai notés
+        </Button>
+      </Stack>
+    </Stack>
+  )
+}
+
+function PasswordField({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  return (
+    <TextField
+      label="Mot de passe actuel"
+      type="password"
+      name="current-password"
+      autoComplete="current-password"
+      value={value}
+      onChange={(event) => onChange(event.currentTarget.value)}
+    />
+  )
+}
+
+export function TwoFactor() {
+  const [status, setStatus] = useState<Status | null>(null)
+  const [error, setError] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
+
+  // TOTP card state
+  const [totpPassword, setTotpPassword] = useState("")
+  const [setup, setSetup] = useState<Setup | null>(null)
+  const [confirmCode, setConfirmCode] = useState("")
+  const [disableCode, setDisableCode] = useState("")
+
+  // Passkey card state
+  const [passkeyPassword, setPasskeyPassword] = useState("")
+  const [passkeyName, setPasskeyName] = useState("")
+  const [deleteArmId, setDeleteArmId] = useState<string | null>(null)
+
+  // Recovery card state
+  const [recoveryPassword, setRecoveryPassword] = useState("")
+
+  const load = useCallback(async () => {
+    try {
+      setStatus(await api<Status>("/api/auth/2fa"))
+    } catch (caught) {
+      setError(
+        errorText(caught, "état de la double authentification illisible"),
+      )
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function run(action: () => Promise<void>) {
+    setError("")
+    setBusy(true)
+    try {
+      await action()
+    } catch (caught) {
+      setError(errorText(caught, "opération impossible"))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function beginTotpSetup() {
+    await run(async () => {
+      setSetup(
+        await api<Setup>("/api/auth/2fa/totp/setup", {
+          method: "POST",
+          body: JSON.stringify({ password: totpPassword }),
+        }),
+      )
+      setTotpPassword("")
+    })
+  }
+
+  async function confirmTotp() {
+    await run(async () => {
+      const result = await api<{ recoveryCodes: string[] }>(
+        "/api/auth/2fa/totp/confirm",
+        { method: "POST", body: JSON.stringify({ code: confirmCode }) },
+      )
+      setSetup(null)
+      setConfirmCode("")
+      setRecoveryCodes(result.recoveryCodes)
+      await load()
+    })
+  }
+
+  async function disableTotp() {
+    await run(async () => {
+      await api("/api/auth/2fa/totp/disable", {
+        method: "POST",
+        body: JSON.stringify({ password: totpPassword, code: disableCode }),
+      })
+      setTotpPassword("")
+      setDisableCode("")
+      setSetup(null)
+      await load()
+    })
+  }
+
+  async function addPasskey() {
+    await run(async () => {
+      const { options } = await api<{ options: never }>(
+        "/api/auth/2fa/passkey/register/options",
+        {
+          method: "POST",
+          body: JSON.stringify({ password: passkeyPassword }),
+        },
+      )
+      const credential = await startPasskeyRegistration(
+        options as Parameters<typeof startPasskeyRegistration>[0],
+      )
+      const result = await api<{ recoveryCodes?: string[] }>(
+        "/api/auth/2fa/passkey/register/verify",
+        {
+          method: "POST",
+          body: JSON.stringify({ name: passkeyName, credential }),
+        },
+      )
+      setPasskeyPassword("")
+      setPasskeyName("")
+      if (result.recoveryCodes) setRecoveryCodes(result.recoveryCodes)
+      await load()
+    })
+  }
+
+  async function deletePasskey(id: string) {
+    await run(async () => {
+      await api(`/api/auth/2fa/passkeys/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        body: JSON.stringify({ password: passkeyPassword }),
+      })
+      setPasskeyPassword("")
+      setDeleteArmId(null)
+      await load()
+    })
+  }
+
+  async function regenerateRecovery() {
+    await run(async () => {
+      const result = await api<{ recoveryCodes: string[] }>(
+        "/api/auth/2fa/recovery/regenerate",
+        {
+          method: "POST",
+          body: JSON.stringify({ password: recoveryPassword }),
+        },
+      )
+      setRecoveryPassword("")
+      setRecoveryCodes(result.recoveryCodes)
+      await load()
+    })
+  }
+
+  if (!status) {
+    return (
+      <Stack spacing={2}>
+        {error ? <Alert severity="error">{error}</Alert> : null}
+        <Typography variant="body2" color="textSecondary">
+          Chargement…
+        </Typography>
+      </Stack>
+    )
+  }
+
+  return (
+    <Stack spacing={2}>
+      {error ? (
+        <Alert severity="error" role="alert">
+          {error}
+        </Alert>
+      ) : null}
+      {recoveryCodes ? (
+        <RecoveryCodes
+          codes={recoveryCodes}
+          onDone={() => setRecoveryCodes(null)}
+        />
+      ) : null}
+
+      <ConfigSection
+        icon={<LockIcon />}
+        title="Application d’authentification"
+        description="Un code à six chiffres qui change toutes les 30 secondes (application d’authentification ou gestionnaire de mots de passe), demandé après le mot de passe."
+        status={
+          status.totpEnabled
+            ? { label: "Activé", color: "success" }
+            : { label: "Désactivé" }
+        }
+      >
+        <Stack spacing={1.5} sx={{ mt: 1 }}>
+          {status.totpEnabled ? (
+            <>
+              <Typography variant="body2">
+                Pour désactiver, confirmez avec le mot de passe et un code
+                actuel (ou un code de récupération).
+              </Typography>
+              <PasswordField value={totpPassword} onChange={setTotpPassword} />
+              <TextField
+                label="Code actuel"
+                name="one-time-code"
+                autoComplete="one-time-code"
+                value={disableCode}
+                onChange={(event) => setDisableCode(event.currentTarget.value)}
+              />
+              <Box>
+                <Button
+                  color="error"
+                  variant="outlined"
+                  disabled={busy || !totpPassword || !disableCode}
+                  onClick={() => void disableTotp()}
+                >
+                  Désactiver l’application d’authentification
+                </Button>
+              </Box>
+            </>
+          ) : setup ? (
+            <>
+              <Typography variant="body2">
+                Scannez ce code QR avec votre application, ou saisissez la clé
+                manuellement, puis entrez le code à six chiffres affiché pour
+                terminer.
+              </Typography>
+              {/* uqr renders a self-contained SVG; an <img> data URI keeps
+                  it inert (no scripting) without inline HTML. */}
+              <Box
+                Element="img"
+                alt="Code QR de configuration"
+                width={220}
+                height={220}
+                src={`data:image/svg+xml;utf8,${encodeURIComponent(
+                  renderSVG(setup.otpauthUri, { pixelSize: 6, border: 2 }),
+                )}`}
+                sx={{ bgcolor: "white", p: 1, borderRadius: 1 }}
+              />
+              <Typography
+                variant="body2"
+                sx={{ fontFamily: "monospace", wordBreak: "break-all" }}
+              >
+                {setup.secret}
+              </Typography>
+              <TextField
+                label="Code à six chiffres"
+                name="one-time-code"
+                autoComplete="one-time-code"
+                inputMode="numeric"
+                value={confirmCode}
+                onChange={(event) => setConfirmCode(event.currentTarget.value)}
+              />
+              <Stack direction="row" spacing={1}>
+                <Button
+                  variant="contained"
+                  disabled={busy || confirmCode.trim().length < 6}
+                  onClick={() => void confirmTotp()}
+                >
+                  Confirmer et activer
+                </Button>
+                <Button
+                  variant="text"
+                  disabled={busy}
+                  onClick={() => {
+                    setSetup(null)
+                    setConfirmCode("")
+                  }}
+                >
+                  Annuler
+                </Button>
+              </Stack>
+            </>
+          ) : (
+            <>
+              {status.totpPending ? (
+                <Alert severity="warning">
+                  Une configuration commencée plus tôt n’a jamais été confirmée.
+                  Reprendre génère une nouvelle clé.
+                </Alert>
+              ) : null}
+              <PasswordField value={totpPassword} onChange={setTotpPassword} />
+              <Box>
+                <Button
+                  variant="contained"
+                  disabled={busy || !totpPassword}
+                  onClick={() => void beginTotpSetup()}
+                >
+                  {status.totpPending
+                    ? "Reprendre la configuration"
+                    : "Activer l’application d’authentification"}
+                </Button>
+              </Box>
+            </>
+          )}
+        </Stack>
+      </ConfigSection>
+
+      <ConfigSection
+        icon={<KeyIcon />}
+        title="Clés d’accès (passkeys)"
+        description="Une clé de sécurité ou la biométrie de cet appareil, demandée après le mot de passe. Une passkey est liée au nom d’hôte de cette adresse : ajoutez-en une par adresse utilisée pour ouvrir ce tableau de bord."
+        status={
+          status.passkeys.length > 0
+            ? {
+                label: `${status.passkeys.length} clé${status.passkeys.length > 1 ? "s" : ""}`,
+                color: "success",
+              }
+            : { label: "Aucune" }
+        }
+      >
+        <Stack spacing={1.5} sx={{ mt: 1 }}>
+          {status.passkeys.map((passkey) => (
+            <Stack
+              key={passkey.id}
+              direction="row"
+              spacing={1}
+              alignItems="center"
+              sx={{ justifyContent: "space-between" }}
+            >
+              <Stack spacing={0}>
+                <Typography variant="body2">{passkey.name}</Typography>
+                <Typography variant="caption" color="textSecondary">
+                  Ajoutée le {new Date(passkey.createdAt).toLocaleDateString()}
+                  {passkey.lastUsedAt
+                    ? ` · dernière utilisation le ${new Date(passkey.lastUsedAt).toLocaleDateString()}`
+                    : " · jamais utilisée"}
+                  {passkey.backedUp ? " · synchronisée" : ""}
+                </Typography>
+              </Stack>
+              {deleteArmId === passkey.id ? (
+                <Button
+                  size="small"
+                  color="error"
+                  variant="contained"
+                  disabled={busy || !passkeyPassword}
+                  onClick={() => void deletePasskey(passkey.id)}
+                >
+                  Confirmer la suppression
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  color="error"
+                  variant="outlined"
+                  disabled={busy}
+                  onClick={() => setDeleteArmId(passkey.id)}
+                >
+                  Supprimer
+                </Button>
+              )}
+            </Stack>
+          ))}
+          {browserSupportsWebAuthn() ? (
+            <>
+              <TextField
+                label="Nom de la nouvelle clé"
+                name="passkey-name"
+                placeholder="Ex. : téléphone, clé de sécurité"
+                value={passkeyName}
+                onChange={(event) => setPasskeyName(event.currentTarget.value)}
+              />
+              <PasswordField
+                value={passkeyPassword}
+                onChange={setPasskeyPassword}
+              />
+              <Box>
+                <Button
+                  variant="contained"
+                  disabled={busy || !passkeyPassword}
+                  onClick={() => void addPasskey()}
+                >
+                  Ajouter une passkey
+                </Button>
+              </Box>
+            </>
+          ) : (
+            <Alert severity="warning">
+              Ce navigateur ne prend pas en charge les passkeys (WebAuthn exige
+              aussi une origine https ou localhost).
+            </Alert>
+          )}
+        </Stack>
+      </ConfigSection>
+
+      <ConfigSection
+        icon={<LockResetIcon />}
+        title="Codes de récupération"
+        description="Dix codes à usage unique qui remplacent le second facteur en cas de perte. En régénérer invalide les anciens."
+        status={{
+          label: status.enabled
+            ? `${status.recoveryCodesRemaining} restant${status.recoveryCodesRemaining > 1 ? "s" : ""}`
+            : "—",
+          color:
+            status.enabled && status.recoveryCodesRemaining === 0
+              ? "error"
+              : undefined,
+        }}
+      >
+        <Stack spacing={1.5} sx={{ mt: 1 }}>
+          {status.enabled ? (
+            <>
+              {status.recoveryCodesRemaining === 0 ? (
+                <Alert severity="error">
+                  Tous les codes de récupération ont été utilisés. Sans vos
+                  clés, il n’existe aucun autre moyen de rentrer — régénérez un
+                  jeu de codes maintenant.
+                </Alert>
+              ) : null}
+              <PasswordField
+                value={recoveryPassword}
+                onChange={setRecoveryPassword}
+              />
+              <Box>
+                <Button
+                  variant="outlined"
+                  disabled={busy || !recoveryPassword}
+                  onClick={() => void regenerateRecovery()}
+                >
+                  Régénérer les codes de récupération
+                </Button>
+              </Box>
+            </>
+          ) : (
+            <Typography variant="body2" color="textSecondary">
+              Les codes de récupération sont créés automatiquement à
+              l’activation du premier second facteur.
+            </Typography>
+          )}
+        </Stack>
+      </ConfigSection>
+    </Stack>
+  )
+}

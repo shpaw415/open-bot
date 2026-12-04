@@ -55,8 +55,11 @@ import {
   threadTitles,
   usageEvents,
   userKeys,
+  userPasskeys,
   userQuotas,
+  userRecoveryCodes,
   users,
+  userTotp,
   vikingProvider,
   watchdogFindings,
   workspaceMedia,
@@ -120,6 +123,26 @@ export type Session = {
   userId: string
   tokenHash: string
   expiresAt: number
+}
+
+export type UserTotp = {
+  userId: string
+  secret: string
+  confirmedAt: number | null
+  lastUsedStep: number
+  createdAt: number
+}
+
+export type UserPasskey = {
+  id: string
+  userId: string
+  name: string
+  publicKey: string
+  counter: number
+  transports: string[]
+  backedUp: boolean
+  createdAt: number
+  lastUsedAt: number | null
 }
 
 export type ImageProvider = {
@@ -928,6 +951,21 @@ const desktopColumns = {
   agentStepCap: desktops.agentStepCap,
 }
 
+function mapPasskey(row: typeof userPasskeys.$inferSelect): UserPasskey {
+  let transports: string[] = []
+  try {
+    const parsed: unknown = JSON.parse(row.transports)
+    if (Array.isArray(parsed)) {
+      transports = parsed.filter(
+        (item): item is string => typeof item === "string",
+      )
+    }
+  } catch {
+    transports = []
+  }
+  return { ...row, transports }
+}
+
 function mapUser(row: typeof users.$inferSelect | undefined): User | null {
   if (!row) return null
   return {
@@ -1130,6 +1168,147 @@ export function openDatabase(path: string) {
     },
     deleteSession(id: string) {
       orm.delete(sessions).where(eq(sessions.id, id)).run()
+    },
+    // --- two-factor auth ---
+    getTotp(userId: string): UserTotp | null {
+      const row = orm
+        .select()
+        .from(userTotp)
+        .where(eq(userTotp.userId, userId))
+        .get()
+      return row ?? null
+    },
+    // (Re)starts TOTP enrollment: replaces any unconfirmed row. A
+    // confirmed row is left untouched by the caller (disable first).
+    setTotpPending(userId: string, secret: string) {
+      orm
+        .insert(userTotp)
+        .values({ userId, secret, createdAt: Date.now() })
+        .onConflictDoUpdate({
+          target: userTotp.userId,
+          set: { secret, confirmedAt: null, lastUsedStep: -1 },
+        })
+        .run()
+    },
+    confirmTotp(userId: string, lastUsedStep: number) {
+      orm
+        .update(userTotp)
+        .set({ confirmedAt: Date.now(), lastUsedStep })
+        .where(eq(userTotp.userId, userId))
+        .run()
+    },
+    setTotpLastStep(userId: string, step: number) {
+      orm
+        .update(userTotp)
+        .set({ lastUsedStep: step })
+        .where(eq(userTotp.userId, userId))
+        .run()
+    },
+    deleteTotp(userId: string) {
+      orm.delete(userTotp).where(eq(userTotp.userId, userId)).run()
+    },
+    // Replaces the whole recovery-code set (generation + regeneration).
+    replaceRecoveryCodes(userId: string, codeHashes: string[]) {
+      orm.transaction((tx) => {
+        tx.delete(userRecoveryCodes)
+          .where(eq(userRecoveryCodes.userId, userId))
+          .run()
+        const now = Date.now()
+        for (const codeHash of codeHashes) {
+          tx.insert(userRecoveryCodes)
+            .values({
+              id: crypto.randomUUID(),
+              userId,
+              codeHash,
+              createdAt: now,
+            })
+            .run()
+        }
+      })
+    },
+    recoveryCodesRemaining(userId: string) {
+      const row = orm
+        .select({ n: count() })
+        .from(userRecoveryCodes)
+        .where(
+          and(
+            eq(userRecoveryCodes.userId, userId),
+            isNull(userRecoveryCodes.usedAt),
+          ),
+        )
+        .get()
+      return Number(row?.n ?? 0)
+    },
+    // Consumes one unused recovery code by hash; true when it matched.
+    useRecoveryCode(userId: string, codeHash: string) {
+      const rows = orm
+        .update(userRecoveryCodes)
+        .set({ usedAt: Date.now() })
+        .where(
+          and(
+            eq(userRecoveryCodes.userId, userId),
+            eq(userRecoveryCodes.codeHash, codeHash),
+            isNull(userRecoveryCodes.usedAt),
+          ),
+        )
+        .returning({ id: userRecoveryCodes.id })
+        .all()
+      return rows.length > 0
+    },
+    deleteRecoveryCodes(userId: string) {
+      orm
+        .delete(userRecoveryCodes)
+        .where(eq(userRecoveryCodes.userId, userId))
+        .run()
+    },
+    listPasskeys(userId: string): UserPasskey[] {
+      return orm
+        .select()
+        .from(userPasskeys)
+        .where(eq(userPasskeys.userId, userId))
+        .all()
+        .map(mapPasskey)
+    },
+    passkeyById(id: string): UserPasskey | null {
+      const row = orm
+        .select()
+        .from(userPasskeys)
+        .where(eq(userPasskeys.id, id))
+        .get()
+      return row ? mapPasskey(row) : null
+    },
+    addPasskey(passkey: UserPasskey) {
+      orm
+        .insert(userPasskeys)
+        .values({
+          ...passkey,
+          transports: JSON.stringify(passkey.transports),
+        })
+        .run()
+    },
+    updatePasskeyUse(id: string, counter: number) {
+      orm
+        .update(userPasskeys)
+        .set({ counter, lastUsedAt: Date.now() })
+        .where(eq(userPasskeys.id, id))
+        .run()
+    },
+    deletePasskey(userId: string, id: string) {
+      const rows = orm
+        .delete(userPasskeys)
+        .where(and(eq(userPasskeys.userId, userId), eq(userPasskeys.id, id)))
+        .returning({ id: userPasskeys.id })
+        .all()
+      return rows.length > 0
+    },
+    deleteTwoFactor(userId: string) {
+      orm.transaction((tx) => {
+        tx.delete(userTotp).where(eq(userTotp.userId, userId)).run()
+        tx.delete(userRecoveryCodes)
+          .where(eq(userRecoveryCodes.userId, userId))
+          .run()
+        tx.delete(userPasskeys).where(eq(userPasskeys.userId, userId)).run()
+      })
     },
     createInvite(code: string, email: string | null) {
       orm.insert(invites).values({ code, email, createdAt: Date.now() }).run()
@@ -3933,6 +4112,11 @@ export function openDatabase(path: string) {
     deleteUser(userId: string) {
       orm.transaction((tx) => {
         tx.delete(sessions).where(eq(sessions.userId, userId)).run()
+        tx.delete(userTotp).where(eq(userTotp.userId, userId)).run()
+        tx.delete(userRecoveryCodes)
+          .where(eq(userRecoveryCodes.userId, userId))
+          .run()
+        tx.delete(userPasskeys).where(eq(userPasskeys.userId, userId)).run()
         tx.delete(desktops).where(eq(desktops.userId, userId)).run()
         tx.delete(usageEvents).where(eq(usageEvents.userId, userId)).run()
         tx.delete(cronJobs).where(eq(cronJobs.userId, userId)).run()

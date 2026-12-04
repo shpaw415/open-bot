@@ -225,6 +225,13 @@
       "when": 1795497754179,
       "tag": "0031_free_vampiro",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1795645933787,
+      "tag": "0032_typical_harry_osborn",
+      "breakpoints": true
     }
   ]
 }

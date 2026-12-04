@@ -28,6 +28,7 @@ import {
   ImageIcon,
   KeyIcon,
   LockIcon,
+  LockResetIcon,
   MemoryIcon,
   MicIcon,
   NavigationIcon,
@@ -49,10 +50,11 @@ import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
 import { Providers } from "./Providers"
 import { Reports } from "./Reports"
-import { SandboxProfiles } from "./SandboxProfiles"
 import { CONFIG_GROUPS, CONFIG_TAB_LABELS, type ConfigTab } from "./routes"
+import { SandboxProfiles } from "./SandboxProfiles"
 import { System1 } from "./System1"
 import Stack from "./stack"
+import { TwoFactor } from "./TwoFactor"
 import { useTeamMode } from "./team"
 import { QuotaMeter } from "./team-quota"
 import { CONFIG_CHAT } from "./texts"
@@ -89,6 +91,7 @@ const TAB_ICONS: Record<ConfigTab, React.ReactNode> = {
   reports: <BugReportIcon />,
   security: <SecurityIcon />,
   sandbox: <LockIcon />,
+  account: <LockResetIcon />,
 }
 
 /** One short line per section — what it decides, not an app inventory. */
@@ -114,6 +117,8 @@ const TAB_DESCRIPTIONS: Record<ConfigTab, string> = {
   security: "La protection qui surveille les échanges du modèle.",
   sandbox:
     "Profils de conteneurs jetables pour les invites non fiables — compétences, outils et réseau choisis.",
+  account:
+    "Double authentification à la connexion : application d’authentification, passkeys et codes de récupération.",
 }
 
 function DefaultModelSection({
@@ -678,6 +683,8 @@ function renderSection(
       return <Watchdog />
     case "sandbox":
       return <SandboxProfiles />
+    case "account":
+      return <TwoFactor />
   }
 }
 

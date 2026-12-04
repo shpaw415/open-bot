@@ -235,6 +235,15 @@ import {
 } from "./threads"
 import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
 import {
+  handleTwoFactor,
+  handleTwoFactorLogin,
+  isTwoFactorPath,
+  type RpInfo,
+  startPendingLogin,
+  type TwoFactorDeps,
+  twoFactorEnabled,
+} from "./two-factor"
+import {
   videoAuthReady,
   videoModelCatalog,
   videoModelLooksLikeImage,
@@ -1412,7 +1421,28 @@ async function api(
       return json({ error: "invalid login" }, 401)
     }
     if (user.disabled) return json({ error: "account disabled" }, 403)
+    const blocked = insecureOriginBlock(req, url, db)
+    if (blocked) return blocked
+    // Second factor: no session yet — only a short-lived pending-login
+    // challenge the client trades for a TOTP/recovery code or a passkey.
+    const pending = startPendingLogin(db, user.id)
+    if (pending) {
+      return json({
+        twoFactorRequired: true,
+        challenge: pending.challenge,
+        methods: pending.methods,
+      })
+    }
     return sessionResponse(req, url, db, user)
+  }
+  if (url.pathname.startsWith("/api/auth/2fa/")) {
+    const handled = await handleTwoFactorLogin(
+      req,
+      url,
+      db,
+      makeTwoFactorDeps(db),
+    )
+    if (handled) return handled
   }
   if (url.pathname === "/api/auth/register" && req.method === "POST") {
     const body = await readJson(req)
@@ -1663,6 +1693,19 @@ async function api(
   if (passwordChangeBlocked(user, url.pathname)) {
     return json({ error: "password change required" }, 403)
   }
+  // Two-factor management is session-only (never the desktop LLM token)
+  // and every mutation re-checks the account password inside the handler.
+  if (isTwoFactorPath(url.pathname)) {
+    const handled = await handleTwoFactor(
+      req,
+      url,
+      db,
+      user,
+      makeTwoFactorDeps(db),
+    )
+    if (handled) return handled
+    return json({ error: "not found" }, 404)
+  }
   // Sandbox profiles are capability grants: cookie-only, never the
   // agent's LLM token (which may launch with a profile, not widen one).
   if (isSandboxProfilesRequest(url.pathname))
@@ -1826,6 +1869,7 @@ async function api(
       email: user.email,
       role: user.role,
       mustChangePassword: user.mustChangePassword,
+      twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
@@ -4710,7 +4754,7 @@ function requestProto(req: Request, url: URL, db: Db): string {
   )
 }
 
-function sessionResponse(req: Request, url: URL, db: Db, user: User) {
+function insecureOriginBlock(req: Request, url: URL, db: Db): Response | null {
   // With COOKIE_SECURE=1 the browser drops the session cookie on insecure
   // origins — a login there "succeeds" and then every later request 401s.
   // Refuse at login time with the actual cause instead. Browser page
@@ -4729,6 +4773,39 @@ function sessionResponse(req: Request, url: URL, db: Db, user: User) {
       403,
     )
   }
+  return null
+}
+
+// WebAuthn relying party for the origin this request really arrived on:
+// passkeys bind to the hostname the user is browsing, so the RP id is
+// that hostname (a passkey enrolled on one host name cannot answer on
+// another — inherent to WebAuthn, surfaced in the Account UI copy).
+function rpInfoFor(req: Request, url: URL, db: Db): RpInfo {
+  const host = req.headers.get("host") || url.host
+  let hostname = url.hostname
+  try {
+    hostname = new URL(`http://${host}`).hostname || hostname
+  } catch {
+    // keep url.hostname
+  }
+  return {
+    rpId: hostname,
+    origin: `${requestProto(req, url, db)}://${host}`,
+  }
+}
+
+function makeTwoFactorDeps(db: Db): TwoFactorDeps {
+  return {
+    finishLogin: (req, url, user) => sessionResponse(req, url, db, user),
+    limited: loginLimited,
+    noteFailure: noteLoginFailure,
+    rpFor: (req, url) => rpInfoFor(req, url, db),
+  }
+}
+
+function sessionResponse(req: Request, url: URL, db: Db, user: User) {
+  const blocked = insecureOriginBlock(req, url, db)
+  if (blocked) return blocked
   db.ensureDesktop(freshDesktop(user.id))
   const token = randomToken()
   db.createSession({
