@@ -1187,6 +1187,15 @@ export function applyMessageDelta(
   const props = event.properties
   if (!props || typeof props !== "object") return null
   const record = props as { info?: unknown; part?: unknown }
+  if (event.type === "message.part.removed") {
+    const { messageID, partID } = props as { messageID?: string; partID?: string }
+    if (!messageID || !partID) return null
+    return messages.map((message) =>
+      message.info?.id === messageID
+        ? { ...message, parts: message.parts?.filter((part) => part.id !== partID) }
+        : message,
+    )
+  }
   if (record.info && typeof record.info === "object")
     return upsertMessageInfo(
       messages,

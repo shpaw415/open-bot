@@ -175,22 +175,14 @@ import { JoinedFiles } from "./joined-files"
 import { createLatestGuard } from "./latest-guard"
 import { MediaImage } from "./MediaDownload"
 import { MediaVault } from "./MediaVault"
-import {
-  dropCachedMessages,
-  getCachedMessages,
-  putCachedMessages,
-} from "./message-cache"
+import { useConversations } from "./conversations"
 import {
   EMPTY_PAGE_META,
   infoPredatesWindow,
   MESSAGE_PAGE_SIZE,
   type MessagePageMeta,
   mergeOlderPage,
-  mergeTailPage,
-  messagePageUrl,
   pageMeta,
-  parseMessagePage,
-  tailLimit,
 } from "./message-page"
 import { MessageSkeletons } from "./message-skeletons"
 import {
@@ -2821,6 +2813,7 @@ export function Workspace({
    */
   blankChatRef: { current: boolean }
 }) {
+  const conversations = useConversations()
   // Mid widths: the threads history becomes a temporary swap-in instead of a
   // second permanent column squeezing the composer (1024px laptops).
   const midWidth = useViewportBelow(1199)
@@ -4274,7 +4267,7 @@ export function Workspace({
   // catch-up in silence.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the refs reset when the thread or desktop changes
   useEffect(() => {
-    const cached = sessionId ? getCachedMessages(sessionId) : undefined
+    const cached = sessionId ? conversations.peek(sessionId) : undefined
     if (cached) {
       messagesJsonRef.current = cached.payload
       setMessages(cached.messages)
@@ -4297,7 +4290,20 @@ export function Workspace({
     setReadingMode(false)
     setMediaMap(new Map())
     setMessagesError(false)
-  }, [sessionId, running])
+    let cancelled = false
+    if (sessionId && !cached) {
+      void conversations.read(sessionId).then((page) => {
+        if (!page || cancelled || messagesRef.current.length) return
+        messagesRef.current = page.messages
+        setMessages(page.messages)
+        applyPageMeta(pageMeta(page))
+        setMessagesLoading(false)
+      })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId, running, conversations])
 
   const loadMedia = useCallback(async () => {
     const id = sessionId
@@ -4340,41 +4346,34 @@ export function Workspace({
     const seq = tickGuard.current.begin()
     const isCurrent = () =>
       tickGuard.current.isCurrent(seq) && sessionIdRef.current === id
+    // Status must not wait behind a large first-time history backfill.
+    void fetch("/api/opencode/session/status")
+      .then(async (response) => {
+        if (!response.ok) return
+        const status = await response.json()
+        if (isCurrent() && status && typeof status === "object")
+          setSessionStatus(status as Record<string, SessionStatus>)
+      })
+      .catch(() => {})
     try {
-      // Lazy history: ask only for the newest page — widened to the
-      // loaded window so edits/removals inside it reconcile — and merge
-      // it over the window instead of replacing the whole transcript.
-      const messageRes = await fetch(
-        messagePageUrl(id, tailLimit(messagesRef.current.length)),
+      await conversations.refresh(
+        id,
+        () => Math.max(MESSAGE_PAGE_SIZE, messagesRef.current.length),
+        (page) => {
+          if (!isCurrent()) return
+          const nextMeta = pageMeta(page)
+          const payload = JSON.stringify(page.messages)
+          if (payload !== messagesJsonRef.current) {
+            messagesJsonRef.current = payload
+            messagesRef.current = page.messages
+            setMessages(page.messages)
+          }
+          applyPageMeta(nextMeta)
+          conversations.paint(id, page.messages, nextMeta, payload)
+          setMessagesError(false)
+          setMessagesLoading(false)
+        },
       )
-      // A failed fetch (desktop restarting, session gone) must not wipe the
-      // transcript or poison the cache with an empty payload: painted
-      // messages stay, and an empty view surfaces the error row instead.
-      if (!messageRes.ok) {
-        if (isCurrent() && messagesRef.current.length === 0)
-          setMessagesError(true)
-        return
-      }
-      const body = await messageRes.json()
-      // A late response for the previous thread must not overwrite the
-      // view, the message refs, or the delta upsert base (messagesRef).
-      if (!isCurrent()) return
-      const page = parseMessagePage(body)
-      const merged = mergeTailPage(messagesRef.current, page)
-      // When the older prefix survived, the window still starts where it
-      // did — keep its cursor/offset and only refresh the total.
-      const nextMeta = merged.keptPrefix
-        ? { ...pageMetaRef.current, total: page.total }
-        : pageMeta(page)
-      const payload = JSON.stringify(merged.messages)
-      if (payload !== messagesJsonRef.current) {
-        messagesJsonRef.current = payload
-        messagesRef.current = merged.messages
-        setMessages(merged.messages)
-      }
-      applyPageMeta(nextMeta)
-      putCachedMessages(id, payload, messagesRef.current, nextMeta)
-      setMessagesError(false)
     } catch {
       if (isCurrent() && messagesRef.current.length === 0)
         setMessagesError(true)
@@ -4382,15 +4381,7 @@ export function Workspace({
     } finally {
       if (isCurrent()) setMessagesLoading(false)
     }
-    try {
-      const statusRes = await fetch("/api/opencode/session/status")
-      const status = await statusRes.json()
-      if (!status || typeof status !== "object") return
-      setSessionStatus(status as Record<string, SessionStatus>)
-    } catch {
-      return
-    }
-  }, [sessionId, running, applyPageMeta])
+  }, [sessionId, running, applyPageMeta, conversations])
 
   // initial load plus catch-up whenever the stream comes back
   // biome-ignore lint/correctness/useExhaustiveDependencies: live re-runs the load after a reconnect
@@ -4399,6 +4390,18 @@ export function Workspace({
   }, [tick, live])
 
   const scheduleTick = useDebounced(() => void tick(), 250)
+
+  useEffect(() => {
+    const resync = () => {
+      if (!document.hidden) scheduleTick()
+    }
+    document.addEventListener("visibilitychange", resync)
+    window.addEventListener("online", resync)
+    return () => {
+      document.removeEventListener("visibilitychange", resync)
+      window.removeEventListener("online", resync)
+    }
+  }, [scheduleTick])
 
   // Pull one older page in front of the window. Triggered by the top
   // sentinel (and its button fallback); a page of tool-only steps renders
@@ -4420,11 +4423,7 @@ export function Workspace({
       let addedVisible = 0
       for (let hop = 0; hop < 5; hop++) {
         if (!nextMeta.hasMore || !nextMeta.nextBefore) break
-        const res = await fetch(
-          messagePageUrl(id, MESSAGE_PAGE_SIZE, nextMeta.nextBefore),
-        )
-        if (!res.ok) throw new Error(`older page failed (${res.status})`)
-        const page = parseMessagePage(await res.json())
+        const page = await conversations.older(id, nextMeta.nextBefore)
         if (!isCurrent()) return
         if (page.messages.length === 0) {
           nextMeta = pageMeta(page)
@@ -4454,7 +4453,7 @@ export function Workspace({
         const payload = JSON.stringify(nextWindow)
         messagesJsonRef.current = payload
         setMessages(nextWindow)
-        putCachedMessages(id, payload, nextWindow, nextMeta)
+        conversations.paint(id, nextWindow, nextMeta, payload)
       }
       applyPageMeta(nextMeta)
     } catch {
@@ -4463,7 +4462,7 @@ export function Workspace({
       olderLoadingRef.current = false
       if (isCurrent()) setOlderLoading(false)
     }
-  }, [sessionId, running, applyPageMeta])
+  }, [sessionId, running, applyPageMeta, conversations])
 
   // Scroll-up trigger: the sentinel at the top of the log loads the next
   // older page as it approaches. After a failure auto-loading stops —
@@ -4524,7 +4523,7 @@ export function Workspace({
       if (type === "session.deleted" && eventTouchesSession(event, sessionId)) {
         deadThreadsRef.current.add(sessionId)
         writeDraft(localStorage, sessionId, "")
-        dropCachedMessages(sessionId)
+        void conversations.remove(sessionId)
         setQueueItems([])
         setSessionId("")
         setMessages([])
@@ -4545,7 +4544,9 @@ export function Workspace({
       // Live deltas replace the per-event full refetch: message/part events
       // upsert in place, anything uncertain falls back to a full tick.
       if (
-        (type === "message.updated" || type === "message.part.updated") &&
+        (type === "message.updated" ||
+          type === "message.part.updated" ||
+          type === "message.part.removed") &&
         eventTouchesSession(event, sessionId)
       ) {
         // An update to a message older than the loaded window must not
@@ -4564,9 +4565,10 @@ export function Workspace({
         const next = applyMessageDelta(messagesRef.current, event)
         if (next && next !== messagesRef.current) {
           messagesRef.current = next
-          const payload = JSON.stringify(next)
-          messagesJsonRef.current = payload
-          putCachedMessages(sessionId, payload, next, pageMetaRef.current)
+          // Persisted once by the shared socket; avoid stringifying the
+          // entire transcript for every streamed token/tool update.
+          messagesJsonRef.current = ""
+          conversations.paint(sessionId, next, pageMetaRef.current)
           setMessages(next)
         } else if (!next) {
           scheduleTick()
@@ -4589,6 +4591,7 @@ export function Workspace({
     scheduleTick,
     scheduleMediaLoad,
     pushSearch,
+    conversations,
   ])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: live re-runs the load after a reconnect
@@ -4745,7 +4748,7 @@ export function Workspace({
         // no-op, so neither the cache-paint effect nor the tick effect
         // re-runs — repaint from cache and force a reconciliation fetch.
         // The catch-up stays visible until the fetch lands.
-        const cached = getCachedMessages(id)
+        const cached = conversations.peek(id)
         if (cached) {
           messagesJsonRef.current = cached.payload
           messagesRef.current = cached.messages
@@ -4772,7 +4775,7 @@ export function Workspace({
     }
     window.addEventListener(OPEN_THREAD_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_THREAD_EVENT, onOpen)
-  }, [sessionId, mobile, onTab, blankChatRef, scheduleTick, applyPageMeta])
+  }, [sessionId, mobile, onTab, blankChatRef, scheduleTick, applyPageMeta, conversations])
 
   // the composer owns the draft text; track which thread it belongs to so a
   // draft typed before a thread exists can migrate to the first thread
@@ -5698,7 +5701,7 @@ export function Workspace({
       deadThreadsRef.current.add(target.id)
       setDeleteTarget(null)
       writeDraft(localStorage, target.id, "")
-      dropCachedMessages(target.id)
+      void conversations.remove(target.id)
       joinedStore.current.delete(target.id)
       seenThread(target.id)
       if (target.id === sessionId) {
@@ -5741,7 +5744,7 @@ export function Workspace({
         await api(`/api/opencode/session/${id}`, { method: "DELETE" })
         deadThreadsRef.current.add(id)
         writeDraft(localStorage, id, "")
-        dropCachedMessages(id)
+        void conversations.remove(id)
         joinedStore.current.delete(id)
         seenThread(id)
         if (id === activeId) {

@@ -126,6 +126,7 @@ import {
 import { handleMcp } from "./mcp"
 import { handleMedia, isMediaRequest } from "./media-vault"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
+import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
 import {
   model3dAuthReady,
@@ -1032,6 +1033,7 @@ async function ensure(user: User, db: Db) {
 const types: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".wasm": "application/wasm",
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
@@ -1054,7 +1056,7 @@ function staticPathOk(file: string) {
   return file === webDist || file.startsWith(root)
 }
 
-async function staticFile(pathname: string) {
+async function staticFile(pathname: string, requestHeaders?: Headers) {
   const rel = pathname === "/" ? "/index.html" : pathname
   const file = normalize(join(webDist, rel))
   if (!staticPathOk(file)) return new Response("bad path", { status: 400 })
@@ -1062,12 +1064,22 @@ async function staticFile(pathname: string) {
     const info = await stat(file)
     if (!info.isFile()) throw new Error("missing")
     const ext = file.slice(file.lastIndexOf("."))
+    const messageWorker = pathname.startsWith("/message-db/") && ext === ".js"
+    const etag = `W/"${info.size}-${info.mtimeMs}"`
+    if (messageWorker && requestHeaders?.get("if-none-match") === etag)
+      return new Response(null, {
+        status: 304,
+        headers: { ...STATIC_HEADERS, etag, "cache-control": "no-cache" },
+      })
     return new Response(createReadStream(file) as unknown as BodyInit, {
       headers: {
         ...STATIC_HEADERS,
         "content-type": types[ext] ?? "application/octet-stream",
+        ...(messageWorker ? { etag } : {}),
         "cache-control":
-          ext === ".html" ? "no-cache" : "public, max-age=31536000",
+          ext === ".html" || messageWorker
+            ? "no-cache"
+            : "public, max-age=31536000",
       },
     })
   } catch {
@@ -1177,7 +1189,7 @@ export function createServer(
           )
           if (target) return Response.redirect(target, 302)
         }
-        return await staticFile(url.pathname)
+        return await staticFile(url.pathname, req.headers)
       } catch (error) {
         return httpErrorResponse(error)
       }
@@ -3721,6 +3733,8 @@ async function api(
             410,
           )
         const sbxAuth = basic(daemon.password)
+        if (req.method === "POST" && suffix === "/message/sync")
+          return serveMessageSync(req, daemon.base, sbxAuth, sbxId)
         if (
           req.method === "POST" &&
           (suffix === "/prompt_async" || suffix === "/message")
@@ -3788,6 +3802,13 @@ async function api(
     const desktop = await ensure(user, db)
     const base = await endpoint(user.id, "opencode", 4096)
     const auth = basic(desktop.opencodePassword)
+    const messageSync = url.pathname.match(
+      /^\/api\/opencode\/session\/([^/]+)\/message\/sync$/,
+    )
+    if (messageSync && req.method === "POST")
+      return serveMessageSync(
+        req, base, auth, decodeURIComponent(messageSync[1] ?? ""),
+      )
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
       return createOpencodeSession(req, base, auth, db, user)
     // Split: a new thread ending at the selected message (inclusive),

@@ -1,0 +1,40 @@
+// Wire contract shared by the control plane and the browser's SQLite worker.
+// Content versions cover the entire trimmed message, including edits/parts.
+export type SyncRequest = {
+  digest?: string
+  orderDigest?: string
+  known?: [string, string][]
+  want?: string[]
+  limit?: number
+}
+
+export type SyncReply = {
+  digest: string
+  unchanged?: boolean
+  needsManifest?: boolean
+  order?: [string, boolean][]
+  orderDigest?: string
+  remaining?: string[]
+  updates?: { id: string; version: string; message: unknown }[]
+  pending?: boolean
+}
+
+function canonical(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonical)
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([key, child]) => [key, canonical(child)]),
+    )
+  }
+  return value
+}
+
+export async function contentVersion(value: unknown): Promise<string> {
+  const bytes = new TextEncoder().encode(JSON.stringify(canonical(value)))
+  const hash = await crypto.subtle.digest("SHA-256", bytes)
+  return Array.from(new Uint8Array(hash), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("")
+}

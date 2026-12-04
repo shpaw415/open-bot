@@ -6,9 +6,9 @@ if (!GlobalRegistrator.isRegistered)
 
 import { describe, expect, test } from "bun:test"
 import Stack from "@shpaw415/mui-lite/Stack"
-import { act, StrictMode } from "react"
+import { act, StrictMode, useEffect } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { isNarrowPane, useElementWidth } from "./hooks"
+import { isNarrowPane, useElementWidth, useEventStream } from "./hooks"
 
 /**
  * Pane-width contract behind the split-screen small view: a view hosted
@@ -65,6 +65,60 @@ function StackProbe() {
     </Stack>
   )
 }
+
+class FakeSocket {
+  static sockets: FakeSocket[] = []
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  closed = false
+  constructor(_url: string) { FakeSocket.sockets.push(this) }
+  close() { this.closed = true; this.onclose?.() }
+  open() { this.onopen?.(); this.sendEvent("opencode.up") }
+  sendEvent(type: string) { this.onmessage?.({ data: JSON.stringify({ type }) }) }
+}
+
+function StreamProbe() {
+  const { live, subscribe } = useEventStream(true)
+  useEffect(() => subscribe(() => {}), [subscribe])
+  return <span data-testid="live">{String(live)}</span>
+}
+
+test("shared event stream reconnects after close and retires a silent half-open socket after wake", async () => {
+  const originalSocket = globalThis.WebSocket
+  const originalNow = Date.now
+  let clock = originalNow()
+  Date.now = () => clock
+  ;(globalThis as any).WebSocket = FakeSocket
+  FakeSocket.sockets = []
+  const probe = await mountProbe(<StreamProbe />)
+  try {
+    const socket = FakeSocket.sockets.at(-1)!
+    await act(async () => socket.open())
+    expect(probe.text("live")).toBe("true")
+    await act(async () => socket.close())
+    expect(probe.text("live")).toBe("false")
+    const before = FakeSocket.sockets.length
+    await flush(1100)
+    expect(FakeSocket.sockets.length).toBe(before + 1)
+    const reconnected = FakeSocket.sockets.at(-1)!
+    await act(async () => reconnected.open())
+    expect(probe.text("live")).toBe("true")
+    clock += 91_000
+    await act(async () => { window.dispatchEvent(new Event("online")) })
+    expect(reconnected.closed).toBe(true)
+    expect(probe.text("live")).toBe("false")
+    const recovered = FakeSocket.sockets.at(-1)!
+    expect(recovered).not.toBe(reconnected)
+    await act(async () => recovered.open())
+    expect(probe.text("live")).toBe("true")
+  } finally {
+    await probe.unmount()
+    Date.now = originalNow
+    globalThis.WebSocket = originalSocket
+  }
+})
 
 /** Script every element's clientWidth and the ResizeObserver. Restores. */
 function stubWidths(getWidth: () => number): () => void {
