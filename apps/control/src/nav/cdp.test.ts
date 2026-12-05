@@ -30,6 +30,23 @@ test("transport bindings must agree on the session display before a browser comm
   expect(screenBindingPort("9225", "computer::5903", "../../bad")).toBeNull()
 })
 
+test("an early document with no root returns an empty safe probe instead of throwing", () => {
+  const read = new Function("document", "location", "window", `return ${PROBE}`)
+  const raw = read(
+    { documentElement: null, title: "Loading" },
+    { href: "https://fixture.test/" },
+    { innerWidth: 640, innerHeight: 480 },
+  )
+  expect(raw.elements).toEqual([])
+  expect(raw.scroll_height).toBe(0)
+  expect(raw.can_scroll_down).toBe(false)
+  expect(normalize(raw)).toMatchObject({
+    url: "https://fixture.test/",
+    title: "Loading",
+    elements: [],
+  })
+})
+
 function socket(results: unknown[]): CdpSocket {
   const queue = [...results]
   return {

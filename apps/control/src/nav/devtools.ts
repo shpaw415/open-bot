@@ -26,12 +26,22 @@ import { join } from "node:path"
 import {
   type CdpSocket,
   evaluate,
+  fetchBrowserEpoch,
   listPageTargets,
   openSocket,
   type PageTarget,
   pickPageTarget,
   readActiveTabId,
 } from "./cdp"
+import {
+  type DialogRecord,
+  newDialogRecord,
+  observeDialog,
+  type PageBinding,
+  readDialogRecord,
+  writeDialogRecord,
+} from "./page-dialogs"
+import { BrowserOperationError, PageSession } from "./page-state"
 import {
   redactBrowserHeaders,
   redactBrowserText,
@@ -661,17 +671,48 @@ function handleEvent(
   }
 }
 
+async function enableRecorderDomains(
+  socket: CdpSocket,
+  binding: PageBinding,
+  dialog: () => DialogRecord | null,
+): Promise<boolean> {
+  const page = new PageSession(socket, binding, dialog)
+  const deadline = Date.now() + 8000
+  try {
+    await page.initialize(deadline)
+    await page.call("Log.enable", undefined, deadline)
+    await page.call("Network.enable", undefined, deadline)
+    return true
+  } catch (error) {
+    // Keep Page observation attached while the native modal is open. Its
+    // closing event lets the loop finish enabling the other domains later.
+    if (
+      error instanceof BrowserOperationError &&
+      error.receipt.navigation?.outcome === "blocked_dialog"
+    )
+      return false
+    throw error
+  } finally {
+    page.close()
+  }
+}
+
 async function attach(
   target: PageTarget,
   onMessage: (raw: unknown) => void,
-): Promise<CdpSocket> {
+  binding: PageBinding,
+  dialog: () => DialogRecord | null,
+): Promise<{ socket: CdpSocket; ready: boolean }> {
   const socket = await openSocket(target.webSocketDebuggerUrl, onMessage)
-  // Order matters: Runtime first so console calls during the page's own boot
-  // are caught once Network is on too.
-  await socket.call("Runtime.enable").catch(() => undefined)
-  await socket.call("Log.enable").catch(() => undefined)
-  await socket.call("Network.enable").catch(() => undefined)
-  return socket
+  try {
+    return {
+      socket,
+      ready: await enableRecorderDomains(socket, binding, dialog),
+    }
+  } catch (error) {
+    socket.close()
+    throw error
+  }
 }
 
 export async function record(session: string): Promise<void> {
@@ -683,10 +724,33 @@ export async function record(session: string): Promise<void> {
   const file = eventsFile(session)
   const open: NetMap = new Map()
   const snapshots = new Map<string, BodySnapshot>()
-  const onMessage = (raw: unknown) =>
+  let dialog: DialogRecord | null = null
+  const publishDialog = () => {
+    if (dialog) {
+      try {
+        writeDialogRecord(dir, dialog)
+      } catch {}
+    }
+  }
+  const invalidateDialog = () => {
+    if (dialog && dialog.state !== "unknown") {
+      dialog = { ...dialog, state: "unknown", observedAt: Date.now() }
+      publishDialog()
+    }
+  }
+  const onMessage = (raw: unknown) => {
+    if (dialog) {
+      const changed = observeDialog(dialog, raw)
+      if (changed) {
+        dialog = changed
+        publishDialog()
+      }
+    }
     handleEvent(open, file, raw, snapshots, () => socket)
+  }
   let socket: CdpSocket | null = null
   let bound = ""
+  let domainsReady = false
   // Emulation in effect on the live socket; a fresh socket has none, so
   // every (re)attach resets it and syncViewport re-applies the desired file.
   let appliedViewport = "off"
@@ -700,29 +764,49 @@ export async function record(session: string): Promise<void> {
       deadSince = 0
       const target = pickPageTarget(targets, readActiveTabId(session))
       if (target && bound !== target.id) {
+        invalidateDialog()
         try {
           socket?.close()
         } catch {}
         socket = null
+        domainsReady = false
         appliedViewport = "off"
         try {
-          socket = await attach(target, onMessage)
+          const binding = {
+            targetId: target.id,
+            browserEpoch: (await fetchBrowserEpoch(cdpPort(session))) ?? "",
+          }
+          dialog = newDialogRecord(binding, readDialogRecord(dir, binding))
+          publishDialog()
+          const attached = await attach(
+            target,
+            onMessage,
+            binding,
+            () => dialog,
+          )
+          socket = attached.socket
+          domainsReady = attached.ready
           bound = target.id
           // A fresh socket carries no override: say so before re-applying,
           // so a stale applied file never claims a dead browser's viewport.
           writeAppliedSignature(dir, "off", bound)
-          appliedViewport = await syncViewport(socket, dir, "off", bound)
+          if (dialog.state !== "open")
+            appliedViewport = await syncViewport(socket, dir, "off", bound)
         } catch {
+          invalidateDialog()
           socket = null
           bound = ""
         }
-      } else if (poll % 5 === 0 && socket) {
+      } else if (poll % 5 === 0 && socket && dialog?.state !== "open") {
         // Cheap liveness ping: a crashed renderer closes the ws, but a wedged
         // one stops answering without closing. Re-attach on connection errors
         // only; a mid-navigation context error is normal and kept.
         await evaluate(socket, "1").catch((error: unknown) => {
           const message = error instanceof Error ? error.message : ""
+          if (dialog?.state === "open") return
           if (/connection|timed out|closed/i.test(message)) {
+            invalidateDialog()
+            socket?.close()
             socket = null
             bound = ""
             appliedViewport = "off"
@@ -730,6 +814,7 @@ export async function record(session: string): Promise<void> {
         })
       }
     } catch {
+      invalidateDialog()
       if (deadSince === 0) deadSince = now
       else if (now - deadSince > DEAD_SCREEN_MS) break
     }
@@ -737,7 +822,23 @@ export async function record(session: string): Promise<void> {
       lastSweep = now
       for (const event of staleRequests(open, now)) writeEvent(file, event)
     }
-    if (socket) {
+    if (socket && dialog?.state !== "open") {
+      if (!domainsReady && dialog) {
+        try {
+          domainsReady = await enableRecorderDomains(
+            socket,
+            dialog,
+            () => dialog,
+          )
+        } catch {
+          invalidateDialog()
+          socket.close()
+          socket = null
+          bound = ""
+        }
+      }
+    }
+    if (socket && dialog?.state !== "open") {
       appliedViewport = await syncViewport(socket, dir, appliedViewport, bound)
       await serveBodyRequest(socket, dir, snapshots)
     }
@@ -745,6 +846,7 @@ export async function record(session: string): Promise<void> {
     await Bun.sleep(POLL_MS)
   }
   try {
+    invalidateDialog()
     socket?.close()
   } catch {}
 }

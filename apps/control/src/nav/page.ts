@@ -12,9 +12,15 @@ import {
   PROBE,
   readActiveTabId,
 } from "./cdp"
-import { withHeal } from "./chrome"
+import { observePageSocket, withHeal } from "./chrome"
+import {
+  BrowserOperationError,
+  contextChanged,
+  documentReadable,
+  type NavigationState,
+  type PageSession,
+} from "./page-state"
 import { redactBrowserReceipt, redactBrowserText } from "./privacy"
-import { sweepZombies } from "./tab-sweep"
 
 type Metrics = {
   width: number
@@ -33,6 +39,7 @@ export type PageView = {
   canScrollDown: boolean
   canScrollUp: boolean
   elementsTruncated: boolean
+  navigation?: NavigationState
   elements: {
     id: string
     role: string
@@ -44,7 +51,11 @@ export type PageView = {
   }[]
 }
 
-export function shapeView(probe: Snapshot, metrics: Metrics): PageView {
+export function shapeView(
+  probe: Snapshot,
+  metrics: Metrics,
+  navigation?: NavigationState,
+): PageView {
   return redactBrowserReceipt({
     url: probe.url,
     title: probe.title,
@@ -57,6 +68,7 @@ export function shapeView(probe: Snapshot, metrics: Metrics): PageView {
     canScrollDown: probe.canScrollDown,
     canScrollUp: probe.canScrollUp,
     elementsTruncated: probe.elementsTruncated === true,
+    ...(navigation ? { navigation } : {}),
     elements: probe.elements.map((item) => ({
       id: item.targetId,
       role: item.role,
@@ -80,11 +92,20 @@ function metricsFromProbe(raw: unknown): Metrics {
   }
 }
 
-async function view(socket: Parameters<typeof evaluate>[0]) {
+async function view(page: PageSession, deadline = Date.now() + 6000) {
   // The page world returns snake_case (target_id, can_scroll_down); without
   // normalize() every id and scroll flag would read as undefined.
-  const raw = await evaluate(socket, PROBE)
-  return shapeView(normalize(raw), metricsFromProbe(raw))
+  try {
+    const sample = await page.read(PROBE, deadline)
+    return shapeView(
+      normalize(sample.value),
+      metricsFromProbe(sample.value),
+      page.receipt(documentReadable(sample.observation) ? "ready" : "loading")
+        .navigation,
+    )
+  } catch (error) {
+    throw page.failure(error)
+  }
 }
 
 export function uploadPathsError(paths: string[]): string | null {
@@ -201,25 +222,6 @@ export function parseUploadArgs(tail: string[]): {
   return { id, files }
 }
 
-// A wedged renderer (the OOM "Aw Snap" class) fails every evaluate with a
-// timeout; the browser itself is fine. One sweep closes the zombie targets,
-// and the original call retries against a live tab — but only when the
-// sweep actually closed something, so a broken page never costs double.
-const ZOMBIE =
-  /cdp call timed out|target detached|cannot find context|navigated or closed|cdp connection closed|probe timed out/i
-
-async function withSweep<T>(port: number, run: () => Promise<T>): Promise<T> {
-  try {
-    return await run()
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    if (!ZOMBIE.test(message)) throw error
-    const swept = await sweepZombies(port).catch(() => null)
-    if (!swept || swept.closed.length === 0) throw error
-    return run()
-  }
-}
-
 // Sets `files` on the file input stamped `id` and verifies by reading the
 // input back. CDP needs absolute paths in the browser's filesystem (the
 // same container), and DOM.setFileInputFiles fires the input/change
@@ -274,14 +276,23 @@ async function run(session: string | undefined) {
   const activeId = readActiveTabId(session)
   await withHeal(session, () => {
     port = boundCdpPort(session, port)
-    return withSweep(port, async () => {
+    return (async () => {
       const socket = await connectCdpSocket(port, activeId)
+      const page = await observePageSocket(
+        port,
+        session,
+        { id: socket.targetId ?? "", url: socket.targetUrl ?? "" },
+        socket,
+      )
       try {
+        const readDeadline = Date.now() + 6000
+        await page.initialize(readDeadline)
         if (verb === "read") {
-          console.log(JSON.stringify(await view(socket)))
+          console.log(JSON.stringify(await view(page, readDeadline)))
           return
         }
         if (verb === "scroll") {
+          page.dispatch = "unknown"
           const direction = process.argv[5] === "up" ? "up" : "down"
           const pages = Math.min(
             Math.max(Number(process.argv[6] ?? 1) || 1, 1),
@@ -291,7 +302,8 @@ async function run(session: string | undefined) {
             await evaluate(socket, actionScript({ kind: "scroll", direction }))
             await Bun.sleep(80)
           }
-          const viewAfter = await view(socket)
+          page.dispatch = "acknowledged"
+          const viewAfter = await view(page)
           console.log(
             JSON.stringify({
               scrolled: pages,
@@ -312,7 +324,7 @@ async function run(session: string | undefined) {
                 "pipe the secret on stdin; interactive input is refused",
               )
             secret = await readSecretInput(Bun.stdin.stream())
-            const current = await view(socket)
+            const current = await view(page)
             const originError = secretOriginError(origin, current.url)
             if (originError) throw new Error(originError)
             const element = current.elements.find((item) => item.id === id)
@@ -422,7 +434,7 @@ async function run(session: string | undefined) {
             objectId,
           })
           await Bun.sleep(200)
-          console.log(JSON.stringify(await view(socket)))
+          console.log(JSON.stringify(await view(page)))
           return
         }
         if (verb === "click" || verb === "type") {
@@ -437,7 +449,9 @@ async function run(session: string | undefined) {
                   text: process.argv[6] ?? "",
                 }
           if (verb === "type" && !action.text) throw new Error(USAGE)
+          page.dispatch = "unknown"
           const ok = await evaluate(socket, actionScript(action))
+          page.dispatch = "acknowledged"
           // false is not-found, not occlusion: a stale data-obnav id (the page
           // reloaded or the active tab changed) must not read as "target
           // covered" — the agent would retry clicks instead of re-reading ids.
@@ -455,17 +469,7 @@ async function run(session: string | undefined) {
           // A click that navigates tears the execution context down while the
           // post-action read runs; the click still worked. Settle, then re-read
           // on a fresh connection instead of reporting a page error.
-          try {
-            console.log(JSON.stringify(await view(socket)))
-          } catch {
-            await Bun.sleep(900)
-            const fresh = await connectCdpSocket(port, activeId)
-            try {
-              console.log(JSON.stringify(await view(fresh)))
-            } finally {
-              fresh.close()
-            }
-          }
+          console.log(JSON.stringify(await view(page)))
           return
         }
         if (verb === "upload") {
@@ -474,10 +478,21 @@ async function run(session: string | undefined) {
           return
         }
         throw new Error(USAGE)
+      } catch (error) {
+        if (
+          error instanceof BrowserOperationError ||
+          contextChanged(error) ||
+          /cdp call timed out|cdp connection closed/i.test(
+            error instanceof Error ? error.message : "",
+          )
+        )
+          throw page.failure(error)
+        throw error
       } finally {
+        page.close()
         socket.close()
       }
-    })
+    })()
   })
 }
 
@@ -487,6 +502,8 @@ async function main() {
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
+    if (error instanceof BrowserOperationError)
+      console.log(JSON.stringify(error.receipt))
     const raw = error instanceof Error ? error.message : "page failed"
     const message = /unable to connect|econnrefused|fetch failed/i.test(raw)
       ? "chrome is not reachable on this screen"

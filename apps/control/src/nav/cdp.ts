@@ -913,6 +913,12 @@ export function actionScript(action: Act) {
 }
 
 export const PROBE = `(() => {
+  if (!document.documentElement) return {
+    url: location.href, title: document.title, text: "", elements: [],
+    can_scroll_down: false, can_scroll_up: false, scroll_y: 0,
+    viewport_w: window.innerWidth, viewport_h: window.innerHeight,
+    scroll_height: 0, elements_truncated: false,
+  }
   // The action space consumes up to MAX_ELEMENTS (24) of these; the tier
   // budget below reserves a bounded share for TOC anchors so content links
   // and section jumps both stay offered.

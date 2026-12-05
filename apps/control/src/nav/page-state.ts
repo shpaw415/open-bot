@@ -22,6 +22,14 @@ export type DocumentState = {
   hasBody: boolean
   contentType: string
 }
+export function documentReadable(document: DocumentState): boolean {
+  return (
+    (document.readyState === "interactive" ||
+      document.readyState === "complete") &&
+    document.hasRoot &&
+    (document.contentType !== "text/html" || document.hasBody)
+  )
+}
 export type NavigationState = {
   outcome: NavigationOutcome
   dispatch: DispatchState
@@ -96,7 +104,6 @@ export function contextChanged(error: unknown) {
 // A session observes exactly one target. Only fixed, built-in read probes may
 // retry a torn-down context; caller-authored JavaScript has its own one-shot API.
 export class PageSession {
-  readonly startedAt = Date.now()
   dispatch: DispatchState = "not_sent"
   frame: Frame | null = null
   requestedUrl?: string
@@ -113,6 +120,8 @@ export class PageSession {
     readonly socket: CdpSocket,
     readonly binding: PageBinding,
     private remoteDialog: () => DialogRecord | null = () => null,
+    private initialUrl = "",
+    readonly startedAt = Date.now(),
   ) {
     this.dialogRecord = newDialogRecord(binding)
     this.unsubscribe = socket.onEvent?.((raw) => this.receive(raw))
@@ -197,7 +206,9 @@ export class PageSession {
     const document = this.sample?.observation
     const dialog = this.dialog()
     return {
-      url: redactBrowserUrl(document?.url ?? this.frame?.url ?? ""),
+      url: redactBrowserUrl(
+        document?.url ?? this.frame?.url ?? this.initialUrl,
+      ),
       title: redactBrowserText(String(value?.title ?? document?.title ?? "")),
       ...(typeof value?.heading === "string"
         ? { heading: redactBrowserText(value.heading) }
@@ -409,11 +420,7 @@ export class PageSession {
         )
           throw new Error("page observation unavailable")
         this.sample = { ...sampled, observedAt: Date.now() }
-        const ready =
-          sampled.observation.readyState !== "loading" &&
-          sampled.observation.hasRoot &&
-          (sampled.observation.contentType !== "text/html" ||
-            sampled.observation.hasBody)
+        const ready = documentReadable(sampled.observation)
         if (ready || !options.wait) return this.sample
       } catch (error) {
         if (error instanceof BrowserOperationError) throw error

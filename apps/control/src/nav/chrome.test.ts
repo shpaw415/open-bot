@@ -330,9 +330,13 @@ test("an eval timeout never gets navigate-and-replay advice (#107/#112)", () => 
     "eval timed out after 30s — the expression may still be running"
   expect(recoveryAdvice(evalTimeout)).toBe(evalTimeout)
   expect(recoveryAdvice(evalTimeout)).not.toContain("navigate URL")
-  // A dead-renderer timeout on other verbs keeps the new-tab recovery.
+  // A timeout on another verb is not crash proof either: a beforeunload
+  // confirmation or a lost acknowledgement can block the same observation.
   expect(recoveryAdvice("cdp call timed out: Page.navigate")).toContain(
-    "Recover with ob-chrome --session SESSION navigate URL",
+    "Outcome is unverified",
+  )
+  expect(recoveryAdvice("cdp call timed out: Page.navigate")).not.toContain(
+    "navigate URL",
   )
   expect(recoveryAdvice("no element 3 on this page")).toBe(
     "no element 3 on this page",
