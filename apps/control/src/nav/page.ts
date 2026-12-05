@@ -120,6 +120,15 @@ export function uploadPathsError(paths: string[]): string | null {
 const USAGE =
   "usage: page.ts PORT SESSION read | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN (secret on stdin) | upload ID PATH [PATH...]"
 
+export function parsePageAction(verb: "click" | "type", tail: string[]) {
+  const [targetId, text] = tail
+  if (!targetId || tail.length !== (verb === "click" ? 1 : 2))
+    throw new Error(USAGE)
+  return verb === "click"
+    ? { kind: "click" as const, targetId }
+    : { kind: "type" as const, targetId, text: text as string }
+}
+
 const SECRET_INPUT_MAX_BYTES = 1024
 
 export function parseTypeSecretArgs(tail: string[]): {
@@ -272,6 +281,10 @@ async function run(session: string | undefined) {
   let port = Number(process.argv[2])
   const verb = process.argv[4] ?? ""
   if (!Number.isInteger(port) || !verb) throw new Error(USAGE)
+  const requestedAction =
+    verb === "click" || verb === "type"
+      ? parsePageAction(verb, process.argv.slice(5))
+      : null
   // Follow the tab the agent last touched (navigate/newtab/switch record it).
   const activeId = readActiveTabId(session)
   await withHeal(session, () => {
@@ -438,17 +451,8 @@ async function run(session: string | undefined) {
           return
         }
         if (verb === "click" || verb === "type") {
-          const id = process.argv[5] ?? ""
-          if (!id) throw new Error(USAGE)
-          const action =
-            verb === "click"
-              ? { kind: "click" as const, targetId: id }
-              : {
-                  kind: "type" as const,
-                  targetId: id,
-                  text: process.argv[6] ?? "",
-                }
-          if (verb === "type" && !action.text) throw new Error(USAGE)
+          const action = requestedAction!
+          const id = action.targetId
           page.dispatch = "unknown"
           const ok = await evaluate(socket, actionScript(action))
           page.dispatch = "acknowledged"
