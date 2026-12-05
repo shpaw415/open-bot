@@ -83,10 +83,13 @@ ob-page --session SESSION read
 ob-page --session SESSION scroll down 3
 ob-page --session SESSION click 7
 ob-page --session SESSION type 3 "some text"
+ob-page --session SESSION type 3 ""
 producer-of-code | ob-page --session SESSION type-secret 4 --origin https://accounts.example
 ```
 
-`read` prints one JSON line: url, title, viewport, scroll position, and visible controls with stable ids. Text-entry targets (composers, search boxes, form fields) are always included even when content controls flood the window. Use those ids for `click` and `type`. `read` again after the page moves; ids die with a navigation. Clicks are occlusion-checked; a covered target says `target covered`.
+`read` prints one JSON line: url, title, viewport, scroll position, and visible controls with stable ids. Text-entry targets (composers, search boxes, form fields) are always included even when content controls flood the window. Use those ids for `click` and `type`. `read` again after the page moves; ids die with a navigation. Clicks are occlusion-checked; a covered target returns `action.reason: "covered"` with `dispatch: "not_sent"`.
+
+`type ID ""` explicitly clears an ordinary text field; omitting TEXT is a usage error. `click`/`type` keep the page view and add `action`: `dispatch` distinguishes not-sent, acknowledged and unknown; `verification` distinguishes observed change, an exact typing postcondition, inconclusive and not-attempted. Exit 0 means bounded observed change or the supported postcondition, exit 2 means an issued/possibly-issued action is inconclusive, and exit 1 means refusal/usage/preflight failure. Read `action.nextAction`: inspect or refresh targets, and resolve a native dialog explicitly. An inconclusive action is never automatically repeated or escalated to native input; re-read before deciding what to do. A formatted value different from the requested text is inconclusive. These are DOM dispatch/observation receipts, not proof of trusted native input or business/server success. A failed post-action page read can retain the action receipt without normal page elements.
 
 For a password or one-time code the user authorized for this sign-in, use `type-secret`, never `type`: pipe the exact value on stdin from the command/tool that produces it so it never becomes a command argument. The expected `--origin` is mandatory and checked exactly before and at focus; the target must be a credential field, the page must be HTTPS (HTTP only on loopback), and the receipt contains no page text or secret. Do not spell the secret in a heredoc, echo/printf literal, `ob-page type`, an `ob-nav` goal, or your reply.
 

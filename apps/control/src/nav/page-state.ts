@@ -1,3 +1,4 @@
+import type { ActionObservation } from "./action-observation"
 import type { CdpSocket } from "./cdp"
 import {
   activeDialog,
@@ -47,6 +48,7 @@ export type NavigationState = {
   nextAction: "none" | "wait" | "inspect" | "resolve_dialog"
 }
 export type PageReceipt = {
+  action?: ActionObservation
   url: string
   title: string
   heading?: string

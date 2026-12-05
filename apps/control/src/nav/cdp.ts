@@ -1,7 +1,20 @@
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
+import {
+  actionObservationScript,
+  executeBrowserAction,
+  unobservedAction,
+} from "./action-observation"
 import type { NavMark, Snapshot } from "./action-space"
 import type { Act, Driver } from "./loop"
+import { readDialogRecord } from "./page-dialogs"
+import { PageSession } from "./page-state"
 import { SENSITIVE_FIELD_LABEL } from "./privacy"
 
 export type CdpDriver = Driver & { close(): void }
@@ -222,6 +235,7 @@ export async function connectCdpSocket(
 export async function connectCdp(
   port: number,
   activeId?: string,
+  session?: string,
 ): Promise<CdpDriver> {
   const targets = await listPageTargets(port)
   const page = pickPageTarget(targets, activeId)
@@ -232,6 +246,22 @@ export async function connectCdp(
     )
   }
   const socket = await openSocket(page.webSocketDebuggerUrl)
+  const binding = {
+    targetId: page.id,
+    browserEpoch: await fetchBrowserEpoch(port),
+  }
+  const observation = new PageSession(
+    socket,
+    binding,
+    () =>
+      session
+        ? readDialogRecord(
+            join(homeDir(), ".open-bot/devtools", session),
+            binding,
+          )
+        : null,
+    page.url,
+  )
   return {
     async probe() {
       return probeSnapshot(socket)
@@ -249,53 +279,49 @@ export async function connectCdp(
       }
     },
     async act(action) {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
-        try {
-          const ok = await evaluate(socket, actionScript(action))
-          const covered = typeof ok === "string" && ok.startsWith("covered:")
-          const unverified =
-            typeof ok === "string" && ok.startsWith("unverified:")
-          if (ok !== false && !covered && !unverified) break
-          if (attempt === 0) {
-            // A transient overlay (search suggest, banner) often clears on
-            // its own; give it one chance before calling the target covered.
-            await Bun.sleep(700)
-            continue
-          }
-          throw new Error(
-            covered
-              ? `target ${(ok as string).replace("covered:", "covered by ")}`
-              : unverified
-                ? `action not verified (${(ok as string).slice("unverified:".length)}): no observable page change followed it`
-                : "target covered",
-          )
-        } catch (error) {
-          const message = error instanceof Error ? error.message : ""
-          // The enter fallback can navigate the page mid-script; that
-          // teardown is the action's effect, not a failure.
-          if (
-            /navigated or closed|cannot find context|target detached/i.test(
-              message,
+      if (action.kind === "click" || action.kind === "type") {
+        observation.dispatch = "not_sent"
+        if (session) {
+          if (existsSync(join(homeDir(), ".open-bot/vnc", `${session}.hold`)))
+            return unobservedAction(action, true, "held")
+          try {
+            if (
+              boundCdpPort(session, port) !== port ||
+              (readActiveTabId(session) && readActiveTabId(session) !== page.id)
             )
-          ) {
-            await Bun.sleep(1200)
-            return
+              return unobservedAction(action, true, "binding_changed")
+          } catch {
+            return unobservedAction(action, true, "binding_changed")
           }
-          if (attempt === 0 && /target covered/i.test(message)) {
-            await Bun.sleep(700)
-            continue
-          }
-          throw error
         }
+        if (observation.dialog())
+          return unobservedAction(action, true, "browser_dialog_pending")
+        const deadline = Date.now() + 6000
+        const result = await executeBrowserAction(
+          action,
+          () => observation.evalOnce(actionScript(action, deadline), deadline),
+          () => observation.dispatch === "not_sent",
+        )
+        if (observation.dialog()) {
+          result.reason = "browser_dialog_pending"
+          result.nextAction = "resolve_dialog"
+        }
+        return result
       }
-      const pause =
-        action.kind === "type" ? 200 : action.kind === "wait" ? 150 : 80
+      // Non-click/type actions retain their interface, but are also issued once.
+      const ok = await evaluate(socket, actionScript(action))
+      if (ok === false)
+        throw new Error("target missing; refresh targets before acting")
+      if (typeof ok === "string" && /^(covered:|unverified:)/.test(ok))
+        throw new Error("action is unverified; inspect before acting again")
+      const pause = action.kind === "wait" ? 150 : 80
       await Bun.sleep(pause)
     },
     capture(marks) {
       return captureMarked(socket, marks)
     },
     close() {
+      observation.close()
       socket.close()
     },
   }
@@ -761,7 +787,14 @@ export function obnavFindExpr(idExpr: string) {
   })()`
 }
 
-export function actionScript(action: Act) {
+export function actionScript(action: Act, deadline = Date.now() + 6000) {
+  if (action.kind === "click" || action.kind === "type")
+    return actionObservationScript(
+      action,
+      obnavFindExpr(JSON.stringify(action.targetId)),
+      OBNAV_FP_FN,
+      deadline,
+    )
   if (action.kind === "wait") return "true"
   if (action.kind === "scroll") {
     const delta = action.direction === "down" ? "1" : "-1"
@@ -769,81 +802,6 @@ export function actionScript(action: Act) {
   }
   const id = JSON.stringify(action.targetId)
   const find = obnavFindExpr(id)
-  if (action.kind === "click") {
-    // elementFromPoint naming an ancestor of the target (delegated-click
-    // pages, pointer-events:none buttons) is not occlusion: the synthetic
-    // click bubbles to the ancestor handler. Only a sibling overlay refuses.
-    // With shadow DOM the point can also land on the shadow HOST — an
-    // composed-tree ancestor of the target, not a cover — so ancestors along
-    // the host chain keep the click allowed too.
-    return `(async () => {
-    const el = ${find}
-    if (!el) return false
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return 'unverified:disabled'
-    const rect = el.getBoundingClientRect()
-    const center = (el.ownerDocument || document).elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
-    const composed = (node) => {
-      const chain = []
-      let current = node
-      while (current) {
-        chain.push(current)
-        const root = current.getRootNode ? current.getRootNode() : document
-        current = root && root.host ? root.host : null
-      }
-      return chain
-    }
-    if (center && center !== el && !el.contains(center) && !center.contains(el) && !composed(el).includes(center)) {
-      let name = center.tagName.toLowerCase()
-      if (center.id) name += '#' + center.id
-      else if (typeof center.className === 'string' && center.className.trim())
-        name += '.' + center.className.trim().split(/\\s+/).slice(0, 2).join('.')
-      return ('covered:' + name).slice(0, 72)
-    }
-    // A click that changes nothing observable must not read as success
-    // (#89: a synthetic click on a duplicated login button silently did
-    // nothing while a real pointer click opened the modal). The target's
-    // own state counts — radio/checkbox/tab picks change no URL or text.
-    const snapshot = () => location.href + '|' + document.title + '|' +
-      document.querySelectorAll('dialog[open], [aria-modal="true"], [role="alertdialog"]').length + '|' +
-      ((document.body && document.body.innerText) || '').length + '|' +
-      [el.checked, el.value, el.getAttribute('aria-expanded'), el.getAttribute('aria-checked'), el.getAttribute('aria-selected')].join(',')
-    const before = snapshot()
-    el.click()
-    await new Promise((resolve) => setTimeout(resolve, 350))
-    return snapshot() !== before ? true : 'unverified:no-change'
-  })()`
-  }
-  if (action.kind === "type") {
-    const text = JSON.stringify(action.text)
-    return `(async () => {
-    const el = ${find}
-    if (!el) return false
-    el.focus()
-    const previous = 'value' in el ? String(el.value ?? '') : null
-    if ('value' in el) {
-      // React (and friends) ignore a plain .value write on controlled
-      // inputs: onChange only fires when the native prototype setter is
-      // used, so the DOM write and React state stay in sync.
-      let desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')
-      if (!desc || !desc.set) {
-        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
-        desc = Object.getOwnPropertyDescriptor(proto, 'value')
-      }
-      if (desc && desc.set) desc.set.call(el, ${text})
-      else el.value = ${text}
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      el.dispatchEvent(new Event('change', { bubbles: true }))
-      // A controlled field whose framework state never took the value
-      // reverts on the next render — report that instead of a DOM-only
-      // success (#37/#53/#57/#64). A formatted-but-different value counts
-      // as taken; only a revert to the exact previous value is a failure.
-      await new Promise((resolve) => setTimeout(resolve, 120))
-      if (previous !== null && previous !== ${text} && String(el.value ?? '') === previous)
-        return 'unverified:value-reverted'
-    }
-    return true
-  })()`
-  }
   if (action.kind === "enter") {
     return `(async () => {
     const el = ${find}

@@ -1,3 +1,4 @@
+import { type ActionObservation, actionExitCode } from "./action-observation"
 import {
   type ActionSpace,
   buildActionSpace,
@@ -47,6 +48,7 @@ export type NavResult = {
   fallback?: "vnc"
   requested_url?: string
   motive?: "redirect"
+  action?: ActionObservation
 }
 
 export type Act =
@@ -59,7 +61,10 @@ export type Act =
 
 export type Driver = {
   probe(): Promise<Snapshot>
-  act(action: Act): Promise<void>
+  // Legacy/native adapters have no verification evidence. Keep their void
+  // return compatible; only explicit CDP observations can verify an action.
+  // biome-ignore lint/suspicious/noConfusingVoidType: compatible with existing native drivers
+  act(action: Act): Promise<void | ActionObservation>
   navigate?(url: string): Promise<void>
   capture?(marks: NavMark[]): Promise<string | null>
 }
@@ -103,6 +108,7 @@ export async function runNav(opts: {
   let waits = 0
   let fails = 0
   let humanClicks = 0
+  let lastAction: ActionObservation | undefined
   let scrolledBlocked = false
   const excluded = new Set<string>()
   const visitedY = new Set<number>()
@@ -412,13 +418,26 @@ export async function runNav(opts: {
           }
         }
         const before = pageKey(snapshot)
-        await opts.driver.act({
+        const evidence = await opts.driver.act({
           kind: "type",
           targetId: candidate?.targetId ?? "",
           text,
         })
+        lastAction = evidence || undefined
+        if (evidence && actionExitCode(evidence) !== 0)
+          return {
+            ...exit(
+              snapshot,
+              step,
+              "blocked",
+              "Action outcome is unverified; inspect before acting again.",
+            ),
+            action: evidence,
+          }
         snapshot = await opts.driver.probe()
-        const pageChanged = pageKey(snapshot) !== before
+        const pageChanged =
+          evidence?.verification === "postcondition_met" ||
+          pageKey(snapshot) !== before
         history.push({
           action: candidate?.label || text,
           kind: "type",
@@ -453,8 +472,11 @@ export async function runNav(opts: {
         decision.operation === "SCROLL_UP"
       const beforeY = scrolling ? (snapshot.scrollY ?? -1) : -1
       if (scrolling && beforeY >= 0) visitedY.add(Math.round(beforeY / 64))
+      // biome-ignore lint/suspicious/noConfusingVoidType: legacy driver return
+      let evidence: void | ActionObservation
       try {
-        await opts.driver.act(action)
+        evidence = await opts.driver.act(action)
+        lastAction = evidence || undefined
       } catch (error) {
         const message = error instanceof Error ? error.message : ""
         if (!/target covered/i.test(message) || !decision.target) throw error
@@ -466,8 +488,20 @@ export async function runNav(opts: {
         if (arrived) return arrived
         continue
       }
+      if (evidence && actionExitCode(evidence) !== 0)
+        return {
+          ...exit(
+            snapshot,
+            step,
+            "blocked",
+            "Action outcome is unverified; inspect before acting again.",
+          ),
+          action: evidence,
+        }
       snapshot = await opts.driver.probe()
-      const pageChanged = pageKey(snapshot) !== before
+      const pageChanged =
+        evidence?.verification === "observed_change" ||
+        pageKey(snapshot) !== before
       if (scrolling) {
         let scrollProgress = false
         if (beforeY >= 0 && snapshot.scrollY !== undefined) {
@@ -538,6 +572,16 @@ export async function runNav(opts: {
       }
     }
   } catch (error) {
+    if (lastAction)
+      return {
+        ...exit(
+          snapshot,
+          step,
+          "blocked",
+          "Post-action observation is unavailable; inspect before acting again.",
+        ),
+        action: { ...lastAction, nextAction: "inspect" },
+      }
     const arrived = openOnlyGoal ? arrivedExit(snapshot, step) : null
     if (arrived) return arrived
     return exit(snapshot, step, "blocked", driverMessage(error), "vnc")

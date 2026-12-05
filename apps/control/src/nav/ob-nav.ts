@@ -85,7 +85,7 @@ async function main() {
     emit({ status: "error", steps: 0, detail: "no screen" }, 1)
     return
   }
-  const driver = await connectCdp(port, readActiveTabId(session))
+  const driver = await connectCdp(port, readActiveTabId(session), session)
   try {
     const result = await runNav({
       goal,
