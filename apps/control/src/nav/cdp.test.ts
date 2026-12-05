@@ -182,7 +182,7 @@ test("enter script falls back to a submit button when Enter changes nothing", as
   expect(script).toContain("/search|submit|recherch|suchen|buscar|find/i")
 })
 
-test("click script tolerates an ancestor cover and names a real one", async () => {
+test("click script tolerates an ancestor cover and returns a safe refusal code", async () => {
   const { actionScript } = (await import("./cdp")) as {
     actionScript: (action: { kind: "click"; targetId: string }) => string
   }
@@ -191,9 +191,9 @@ test("click script tolerates an ancestor cover and names a real one", async () =
   // A covering ancestor is not occlusion (delegated clicks): click anyway.
   expect(script).toContain("!el.contains(center) && !center.contains(el)")
   expect(script).toContain("el.click()")
-  // A real overlay refuses, describing what covers the target.
-  expect(script).toContain("'covered:' + name")
-  expect(script).toContain("center.className === 'string'")
+  // An overlay's arbitrary class/name must not become receipt content.
+  expect(script).toContain('refuse("covered")')
+  expect(script).not.toContain("center.className")
 })
 
 test("probe ranks modal, text entry, search, content, anchors, chrome — in that order", async () => {
@@ -540,16 +540,12 @@ test("type action drives the native prototype value setter for React inputs", as
     }) => string
   }
   const script = actionScript({ kind: "type", targetId: "n2", text: "hi" })
-  expect(script).toContain(
-    "getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')",
-  )
-  expect(script).toContain("HTMLTextAreaElement.prototype")
-  expect(script).toContain("HTMLInputElement.prototype")
-  expect(script).toContain("desc.set.call(el")
+  expect(script).toContain('getOwnPropertyDescriptor(proto, "value")')
+  expect(script).toContain("setter.call(el")
   // The events React's onChange listens for keep firing.
   expect(script).toContain("el.focus()")
-  expect(script).toContain("new Event('input', { bubbles: true })")
-  expect(script).toContain("new Event('change', { bubbles: true })")
+  expect(script).toContain('new EventType("input"')
+  expect(script).toContain('new EventType("change"')
 })
 
 test("a timed-out call rejects cleanly, drops its late reply and leaves the socket usable", async () => {
@@ -637,8 +633,8 @@ test("click script verifies an observable change or reports unverified (#89)", a
     actionScript: (action: { kind: "click"; targetId: string }) => string
   }
   const script = actionScript({ kind: "click", targetId: "n7" })
-  expect(script).toContain("(async () => {")
-  expect(script).toContain("'unverified:no-change'")
+  expect(script).toContain("async function rendererAction")
+  expect(script).toContain('"no_observed_change"')
   expect(script).toContain("aria-disabled")
   // The element's own state counts as a change (radio/checkbox/tab picks
   // change no text, dialog, or URL).
@@ -655,8 +651,8 @@ test("type script reports a controlled value that reverts (#53/#57/#64)", async 
     }) => string
   }
   const script = actionScript({ kind: "type", targetId: "n2", text: "hi" })
-  expect(script).toContain("(async () => {")
-  expect(script).toContain("'unverified:value-reverted'")
+  expect(script).toContain("async function rendererAction")
+  expect(script).toContain('"value_reverted"')
 })
 
 test("probe lists visible listbox options as their own elements (#33)", async () => {
