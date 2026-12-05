@@ -30,6 +30,23 @@ test("transport bindings must agree on the session display before a browser comm
   expect(screenBindingPort("9225", "computer::5903", "../../bad")).toBeNull()
 })
 
+test("an early document with no root returns an empty safe probe instead of throwing", () => {
+  const read = new Function("document", "location", "window", `return ${PROBE}`)
+  const raw = read(
+    { documentElement: null, title: "Loading" },
+    { href: "https://fixture.test/" },
+    { innerWidth: 640, innerHeight: 480 },
+  )
+  expect(raw.elements).toEqual([])
+  expect(raw.scroll_height).toBe(0)
+  expect(raw.can_scroll_down).toBe(false)
+  expect(normalize(raw)).toMatchObject({
+    url: "https://fixture.test/",
+    title: "Loading",
+    elements: [],
+  })
+})
+
 function socket(results: unknown[]): CdpSocket {
   const queue = [...results]
   return {
@@ -555,6 +572,13 @@ test("a timed-out call rejects cleanly, drops its late reply and leaves the sock
           held.push(raw.id ?? 0)
           return
         }
+        if (raw.method === "bounded") {
+          setTimeout(
+            () => ws.send(JSON.stringify({ id: raw.id, result: { ok: true } })),
+            50,
+          )
+          return
+        }
         if (raw.method === "release") {
           for (const id of held)
             ws.send(JSON.stringify({ id, result: { late: true } }))
@@ -574,6 +598,9 @@ test("a timed-out call rejects cleanly, drops its late reply and leaves the sock
       80,
     )
     try {
+      await expect(
+        socket.call("bounded", undefined, { timeoutMs: 15 }),
+      ).rejects.toThrow("cdp call timed out: bounded")
       // The renderer never answers this one: honest, bounded rejection.
       await expect(socket.call("hold")).rejects.toThrow(
         "cdp call timed out: hold",
@@ -585,9 +612,15 @@ test("a timed-out call rejects cleanly, drops its late reply and leaves the sock
       // The late reply was dropped, not buffered as a phantom event, and
       // the following call resolved through the same pending machinery.
       expect(events).toEqual([])
+      const subscribed: unknown[] = []
+      const unsubscribe = socket.onEvent?.((event) => subscribed.push(event))
       expect(await socket.call("push")).toEqual({ ok: "push" })
       await Bun.sleep(60)
       expect(events).toContainEqual({ method: "Fake.event" })
+      expect(subscribed).toEqual([{ method: "Fake.event" }])
+      unsubscribe?.()
+      await socket.call("push")
+      expect(subscribed).toHaveLength(1)
       // A call after close fails fast instead of burning the timeout.
       socket.close()
       await expect(socket.call("ping")).rejects.toThrow("cdp connection closed")

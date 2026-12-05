@@ -28,6 +28,12 @@ import {
   writeBodyRequest,
   writeDesiredViewport,
 } from "./devtools"
+import { readDialogRecord } from "./page-dialogs"
+import {
+  BrowserOperationError,
+  type PageReceipt,
+  PageSession,
+} from "./page-state"
 import {
   redactBrowserReceipt,
   redactBrowserText,
@@ -55,6 +61,31 @@ export type PageState = {
   browserClosed?: boolean
   epoch?: string
   epochChanged?: boolean
+  navigation?: PageReceipt["navigation"]
+}
+
+const NAVIGATION_BUDGET_MS = 8000
+class NoPageTarget extends Error {}
+
+export async function observePageSocket(
+  port: number,
+  session: string | undefined,
+  target: { id: string; url: string },
+  socket: CdpSocket,
+  startedAt = Date.now(),
+) {
+  const binding = {
+    targetId: target.id,
+    browserEpoch: (await fetchBrowserEpoch(port)) ?? "",
+  }
+  ensureRecorder(session)
+  return new PageSession(
+    socket,
+    binding,
+    () => (session ? readDialogRecord(eventsDir(session), binding) : null),
+    target.url,
+    startedAt,
+  )
 }
 
 export function normalizeTarget(raw: string): string | null {
@@ -115,7 +146,7 @@ async function resolvePage(
   const target = pickPageTarget(targets, readActiveTabId(session))
   if (!target) {
     const epoch = await fetchBrowserEpoch(port)
-    throw new Error(
+    throw new NoPageTarget(
       `no page on this screen (cdp port ${port}: ${targets.length} page target(s)${epoch ? `, browser epoch ${epoch}` : ", browser version unreachable"}) — the managed browser has no open tab (a standalone Chrome window is not reachable here; open one with ob-chrome navigate URL)`,
     )
   }
@@ -131,40 +162,13 @@ async function front(socket: CdpSocket) {
   await present(socket).catch(() => undefined)
 }
 
-// One Page.navigate plus a bounded settle loop. The per-call ws timeout in
-// cdp.ts turns a crashed renderer into a throw, which is what triggers the
-// /json/new fallback below.
-async function navigateLive(
-  url: string,
-  socket: CdpSocket,
-): Promise<PageState> {
-  await socket.call("Page.navigate", { url })
-  const deadline = Date.now() + 8000
-  for (;;) {
-    try {
-      const href = await evaluate(socket, "location.href")
-      if (typeof href === "string" && href && !href.startsWith("about:")) break
-    } catch (error) {
-      // A call timeout means the renderer is gone; a plain context error is
-      // the normal navigation teardown and just waits for the next poll.
-      if (error instanceof Error && /timed out/i.test(error.message))
-        throw error
-    }
-    if (Date.now() > deadline) break
-    await Bun.sleep(120)
-  }
-  const state = await readState(socket).catch(() => ({ url, title: "" }))
-  await front(socket)
-  return state
-}
-
-async function jsonNew(port: number, url: string): Promise<Response> {
+async function jsonNew(port: number, timeoutMs = 4000): Promise<Response> {
   let made: Response
   try {
-    made = await fetch(
-      `http://127.0.0.1:${port}/json/new?url=${encodeURIComponent(url)}`,
-      { method: "PUT", signal: AbortSignal.timeout(4000) },
-    )
+    made = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, {
+      method: "PUT",
+      signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+    })
   } catch {
     throw new Error("chrome is not reachable on this screen")
   }
@@ -174,70 +178,79 @@ async function jsonNew(port: number, url: string): Promise<Response> {
   return made
 }
 
-async function openFreshTab(
-  port: number,
-  session: string | undefined,
-  url: string,
-  dead?: PageTarget,
-): Promise<PageState> {
-  const made = await jsonNew(port, url)
-  // The dead tab would keep winning target selection; close just the one
-  // that stopped answering. Other windows stay untouched.
-  if (dead) {
-    await fetch(`http://127.0.0.1:${port}/json/close/${dead.id}`, {
-      signal: AbortSignal.timeout(4000),
-    }).catch(() => undefined)
-  }
-  let id = ""
-  try {
-    const target = (await made.json()) as {
-      id?: string
-      webSocketDebuggerUrl?: string
-    }
-    id = target.id ?? ""
-    if (target.webSocketDebuggerUrl) {
-      const socket = await openSocket(target.webSocketDebuggerUrl)
-      try {
-        await front(socket)
-      } finally {
-        socket.close()
-      }
-    }
-  } catch {}
-  writeActiveTabId(session, id)
-  return { url, title: "", via: "new-tab" }
-}
-
 // A new tab becomes the active one, exactly like a real browser: the state
 // line answers like navigate, and later ob-page calls land in this tab.
-async function newTab(
+export async function newTab(
   port: number,
   session: string | undefined,
   raw: string,
+  deadline = Date.now() + NAVIGATION_BUDGET_MS,
 ): Promise<PageState> {
+  const startedAt = deadline - NAVIGATION_BUDGET_MS
   const url = raw.trim() ? normalizeTarget(raw) : "about:blank"
   if (!url) throw new Error(schemeError(raw) ?? USAGE)
-  const made = await jsonNew(port, url)
-  let id = ""
-  let wsUrl = ""
+  // Create one blank target, then issue ONE Page.navigate. Supplying the URL
+  // here and then navigating again duplicates loads/side effects (#191).
+  let target: { id: string; url: string; webSocketDebuggerUrl: string }
   try {
-    const target = (await made.json()) as {
-      id?: string
-      webSocketDebuggerUrl?: string
+    if (Date.now() >= deadline)
+      throw new Error("target creation deadline exceeded")
+    const made = await jsonNew(port, Math.min(4000, deadline - Date.now()))
+    target = (await made.json()) as typeof target
+    if (!target?.id || !target.webSocketDebuggerUrl)
+      throw new Error("new target could not be verified")
+  } catch {
+    return {
+      url: "",
+      title: "",
+      via: "new-tab",
+      navigation: {
+        outcome: "unknown",
+        dispatch: "unknown",
+        targetId: "",
+        browserEpoch: "",
+        elapsedMs: Date.now() - startedAt,
+        requestedUrl: redactBrowserUrl(url),
+        code: "target_creation_unverified",
+        nextAction: "inspect",
+      },
     }
-    id = target.id ?? ""
-    wsUrl = target.webSocketDebuggerUrl ?? ""
-  } catch {}
-  writeActiveTabId(session, id)
-  if (!wsUrl) return { url, title: "", via: "new-tab" }
-  const socket = await openSocket(wsUrl)
+  }
+  writeActiveTabId(session, target.id)
+  let socket: CdpSocket
   try {
-    if (url === "about:blank") {
-      await front(socket)
-      return { url: "about:blank", title: "", via: "new-tab" }
+    socket = await openSocket(
+      target.webSocketDebuggerUrl,
+      undefined,
+      Math.max(1, deadline - Date.now()),
+    )
+  } catch {
+    // Creation was acknowledged. Do not let the outer connection-heal retry
+    // create a second tab just because its observation socket failed.
+    return {
+      url: redactBrowserUrl(target.url ?? ""),
+      title: "",
+      via: "new-tab",
+      navigation: {
+        outcome: "unknown",
+        dispatch: "not_sent",
+        targetId: target.id,
+        browserEpoch: "",
+        elapsedMs: Date.now() - startedAt,
+        requestedUrl: redactBrowserUrl(url),
+        code: "new_target_observation_unavailable",
+        nextAction: "inspect",
+      },
     }
-    return { ...(await navigateLive(url, socket)), via: "new-tab" }
+  }
+  const page = await observePageSocket(port, session, target, socket, startedAt)
+  try {
+    const state = await page.navigate(url, STATE_SCRIPT, deadline)
+    if (state.navigation?.outcome === "ready" && Date.now() < deadline)
+      await page.call("Page.bringToFront", undefined, deadline).catch(() => {})
+    return { ...state, via: "new-tab" }
   } finally {
+    page.close()
     socket.close()
   }
 }
@@ -403,30 +416,43 @@ export async function closeTab(
   }
 }
 
-async function navigate(
+export async function navigate(
   port: number,
   session: string | undefined,
   raw: string,
 ): Promise<PageState> {
   const url = normalizeTarget(raw)
   if (!url) throw new Error(schemeError(raw) ?? USAGE)
+  const deadline = Date.now() + NAVIGATION_BUDGET_MS
+  let resolved: Awaited<ReturnType<typeof resolvePage>>
   try {
-    const { target, socket } = await resolvePage(port, session)
-    try {
-      const state = await navigateLive(url, socket)
-      writeActiveTabId(session, target.id)
-      return state
-    } finally {
-      socket.close()
-    }
-  } catch {
-    let dead: PageTarget | undefined
-    try {
-      dead =
-        pickPageTarget(await listPageTargets(port), readActiveTabId(session)) ??
-        undefined
-    } catch {}
-    return openFreshTab(port, session, url, dead)
+    resolved = await resolvePage(
+      port,
+      session,
+      Math.max(1, deadline - Date.now()),
+    )
+  } catch (error) {
+    if (error instanceof NoPageTarget)
+      return newTab(port, session, raw, deadline)
+    throw error // No action was issued; connection-only screen healing is safe.
+  }
+  const { target, socket } = resolved
+  const page = await observePageSocket(
+    port,
+    session,
+    target,
+    socket,
+    deadline - NAVIGATION_BUDGET_MS,
+  )
+  try {
+    const state = await page.navigate(url, STATE_SCRIPT, deadline)
+    writeActiveTabId(session, target.id)
+    if (state.navigation?.outcome === "ready" && Date.now() < deadline)
+      await page.call("Page.bringToFront", undefined, deadline).catch(() => {})
+    return state
+  } finally {
+    page.close()
+    socket.close()
   }
 }
 
@@ -469,14 +495,23 @@ async function reload(
   session?: string,
   fresh?: boolean,
 ): Promise<PageState> {
-  const { socket } = await resolvePage(port, session)
+  const deadline = Date.now() + NAVIGATION_BUDGET_MS
+  const { socket, target } = await resolvePage(
+    port,
+    session,
+    Math.max(1, deadline - Date.now()),
+  )
+  const page = await observePageSocket(
+    port,
+    session,
+    target,
+    socket,
+    deadline - NAVIGATION_BUDGET_MS,
+  )
   try {
-    await socket
-      .call("Page.reload", fresh ? { ignoreCache: true } : undefined)
-      .catch(() => evaluate(socket, "location.reload()"))
-    await Bun.sleep(900)
-    return await readState(socket).catch(() => shapeState(null))
+    return await page.reload(STATE_SCRIPT, deadline, fresh)
   } finally {
+    page.close()
     socket.close()
   }
 }
@@ -898,41 +933,13 @@ async function evalCmd(
   const { expression, raw, timeoutMs } = evalRequest(positional, flags)
   if (!expression.trim()) throw new Error("eval needs a JavaScript expression")
   const { target, socket } = await resolvePage(port, session, timeoutMs)
+  const page = await observePageSocket(port, session, target, socket)
   try {
-    const value = await evaluate(socket, expression).catch(async (error) => {
-      const message = error instanceof Error ? error.message : String(error)
-      if (!/cdp call timed out/i.test(message)) throw error
-      // A timeout says nothing about whether the action landed (#107: the
-      // WASM export had completed; "recover with navigate" would have
-      // thrown it away). Probe the renderer on a fresh short-budget socket
-      // and report what is actually true before anyone replays anything.
-      let probe: string | null = null
-      try {
-        const probeSocket = await openSocket(
-          target.webSocketDebuggerUrl,
-          undefined,
-          3_000,
-        )
-        try {
-          const href = await evaluate(
-            probeSocket,
-            "location.href + '|' + document.readyState",
-          )
-          probe = typeof href === "string" ? href : String(href)
-        } finally {
-          probeSocket.close()
-        }
-      } catch {
-        probe = null
-      }
-      if (probe)
-        throw new Error(
-          `eval timed out after ${timeoutMs / 1000}s but the page still responds (${probe}) — the expression may still be running or may already have completed. Do NOT replay it and do not navigate: inspect its result first (for long actions persist a receipt in a page global and poll it with a short eval), or re-run with a larger --timeout SECONDS (max 180).`,
-        )
-      throw new Error(
-        `eval timed out after ${timeoutMs / 1000}s (the eval limit; ordinary CDP calls allow 6s) and the renderer does not answer a fresh probe either. Check ob-memory, then reload the tab if it stays unresponsive; for legitimately slow work re-run with --timeout SECONDS (max 180) or split the expression.`,
-      )
-    })
+    const value = await page
+      .evalOnce(expression, Date.now() + timeoutMs)
+      .catch((error) => {
+        throw page.failure(error, "eval_outcome_unverified")
+      })
     let serialized: string
     try {
       serialized = JSON.stringify(value) ?? String(value)
@@ -946,7 +953,7 @@ async function evalCmd(
       )
       return { __raw: capText(serialized, EVAL_MAX).text }
     }
-    const url = await evaluate(socket, "location.href").catch(() => "")
+    const url = redactBrowserUrl(page.frame?.url ?? target.url)
     // `target` is the page epoch: if it changes between calls, the browser
     // or tab was replaced and in-page state from before is gone (#108) —
     // compare it across a resumed turn before trusting unsaved work.
@@ -960,6 +967,7 @@ async function evalCmd(
       note: "result truncated — narrow the expression (slice arrays, pick fields)",
     }
   } finally {
+    page.close()
     socket.close()
   }
 }
@@ -1440,6 +1448,12 @@ async function main() {
     return
   }
   console.log(JSON.stringify(redactBrowserReceipt(state)))
+  if (
+    ["navigate", "newtab", "reload"].includes(verb) &&
+    "navigation" in state &&
+    (state.navigation as PageReceipt["navigation"])?.outcome !== "ready"
+  )
+    process.exitCode = 1
 }
 
 // The stderr line for a failed verb. A dead-renderer timeout recovers by
@@ -1450,12 +1464,14 @@ async function main() {
 export function recoveryAdvice(message: string): string {
   if (/^eval timed out/i.test(message)) return message
   if (/timed out|unresponsive/i.test(message))
-    return `${message}. Recover with ob-chrome --session SESSION navigate URL`
+    return `${message}. Outcome is unverified; inspect the current screen/dialog before retrying. Do not reload or replay an uncertain action blindly.`
   return message
 }
 
 if (import.meta.main) {
   main().catch((error: unknown) => {
+    if (error instanceof BrowserOperationError)
+      console.log(JSON.stringify(error.receipt))
     const raw = error instanceof Error ? error.message : "chrome failed"
     let message = raw
     if (/unable to connect|econnrefused|fetch failed/i.test(raw)) {
