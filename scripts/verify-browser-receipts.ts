@@ -4,6 +4,9 @@ import { join } from "node:path"
 const root = join(import.meta.dir, "..")
 const name = `ob-nav-receipts-${crypto.randomUUID().slice(0, 8)}`
 const image = process.env.OB_BROWSER_FIXTURE_IMAGE || "open-bot-opencode:local"
+const fixture = process.argv.includes("--actions")
+  ? "browser-actions-fixture.ts"
+  : "browser-receipts-fixture.ts"
 async function docker(...args: string[]) {
   const proc = Bun.spawn(["docker", ...args], {
     cwd: root,
@@ -57,11 +60,7 @@ try {
     "/tmp/.X11-unix",
   )
   await docker("exec", name, "chown", "-R", "agent:agent", "/home/agent")
-  await docker(
-    "cp",
-    "scripts/browser-receipts-fixture.ts",
-    `${name}:/tmp/browser-receipts-fixture.ts`,
-  )
+  await docker("cp", `scripts/${fixture}`, `${name}:/tmp/${fixture}`)
   await docker(
     "exec",
     name,
@@ -76,7 +75,7 @@ try {
     "agent",
     name,
     "bun",
-    "/tmp/browser-receipts-fixture.ts",
+    `/tmp/${fixture}`,
     "--serve",
   )
   // The browser is started in this offline container only; no provider keys,
@@ -105,7 +104,7 @@ try {
       "agent",
       name,
       "bun",
-      "/tmp/browser-receipts-fixture.ts",
+      `/tmp/${fixture}`,
       "--baseline",
     ),
   )
@@ -132,7 +131,7 @@ try {
       "agent",
       name,
       "bun",
-      "/tmp/browser-receipts-fixture.ts",
+      `/tmp/${fixture}`,
       "--verify",
     ),
   )
