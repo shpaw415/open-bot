@@ -182,3 +182,27 @@ test("authored eval executes once even when its context disappears", async () =>
     f.session.close()
   }
 })
+
+test("positive crash evidence is distinguished from an ambiguous call timeout", async () => {
+  const f = fixture()
+  const original = f.socket.call
+  f.socket.call = async (method, params, options) => {
+    if (method !== "Page.navigate") return original(method, params, options)
+    f.emit("Inspector.targetCrashed", {})
+    throw new Error("target crashed")
+  }
+  try {
+    const receipt = await f.session.navigate(
+      "https://fixture.test/new",
+      "({})",
+      Date.now() + 1000,
+    )
+    expect(receipt.navigation).toMatchObject({
+      outcome: "failed",
+      dispatch: "unknown",
+      code: "target_crashed",
+    })
+  } finally {
+    f.session.close()
+  }
+})

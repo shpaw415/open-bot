@@ -68,18 +68,26 @@ const CALL_TIMEOUT = 6000
 const OPEN_TIMEOUT = 5000
 
 export async function listPageTargets(port: number): Promise<PageTarget[]> {
-  const list = (await fetch(`http://127.0.0.1:${port}/json/list`, {
+  const response = await fetch(`http://127.0.0.1:${port}/json/list`, {
     signal: AbortSignal.timeout(LIST_TIMEOUT),
-  }).then((response) => response.json())) as {
-    type?: string
-    id?: string
-    url?: string
-    title?: string
-    webSocketDebuggerUrl?: string
-  }[]
+  })
+  if (!response.ok)
+    throw new Error(`page target list unavailable (HTTP ${response.status})`)
+  const list: unknown = await response.json()
+  if (!Array.isArray(list))
+    throw new Error("page target list could not be verified")
   const out: PageTarget[] = []
   for (const item of list) {
-    if (item.type !== "page" || !item.webSocketDebuggerUrl || !item.id) continue
+    if (!item || typeof item.type !== "string")
+      throw new Error("page target list contains an invalid entry")
+    if (item.type !== "page") continue
+    if (
+      typeof item.id !== "string" ||
+      !item.id ||
+      typeof item.webSocketDebuggerUrl !== "string" ||
+      !item.webSocketDebuggerUrl
+    )
+      throw new Error("page target binding could not be verified")
     out.push({
       id: item.id,
       url: typeof item.url === "string" ? item.url : "",

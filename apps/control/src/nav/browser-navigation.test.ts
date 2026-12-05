@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { newTab } from "./chrome"
+import { navigate, newTab } from "./chrome"
 
 test("an uncommitted new target stays loading and is never reported as the requested URL", async () => {
   let created = 0,
@@ -99,6 +99,25 @@ test("a lost new-target observation is unknown and does not create another targe
       code: "new_target_observation_unavailable",
     })
     expect(created).toBe(1)
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("a failed target-list read is not proof that all page targets are gone", async () => {
+  let created = 0
+  const server = Bun.serve({
+    port: 0,
+    fetch(req) {
+      if (new URL(req.url).pathname === "/json/new") created++
+      return Response.json([], { status: 503 })
+    },
+  })
+  try {
+    await expect(
+      navigate(Number(server.port), undefined, "https://requested.test/"),
+    ).rejects.toThrow("page target list unavailable (HTTP 503)")
+    expect(created).toBe(0)
   } finally {
     server.stop(true)
   }

@@ -746,6 +746,9 @@ export async function record(session: string): Promise<void> {
         publishDialog()
       }
     }
+    const method = (raw as { method?: string } | null)?.method
+    if (method === "Inspector.targetCrashed" || method === "Inspector.detached")
+      invalidateDialog()
     handleEvent(open, file, raw, snapshots, () => socket)
   }
   let socket: CdpSocket | null = null

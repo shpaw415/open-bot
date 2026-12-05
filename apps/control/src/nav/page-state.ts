@@ -166,7 +166,10 @@ export class PageSession {
             : {}),
         })
     }
-    if (message?.method === "Inspector.targetCrashed") this.crashed = true
+    if (message?.method === "Inspector.targetCrashed") {
+      this.crashed = true
+      for (const wake of this.dialogWaiters) wake()
+    }
     if (
       message?.method === "Page.lifecycleEvent" &&
       params.frameId &&
@@ -191,6 +194,7 @@ export class PageSession {
   }
 
   dialog() {
+    if (this.crashed) return null
     return activeDialog(this.dialogRecord, this.remoteDialog())
   }
   close() {
@@ -257,11 +261,13 @@ export class PageSession {
     error: unknown,
     defaultCode = "browser_observation_unavailable",
   ): BrowserOperationError {
-    if (error instanceof BrowserOperationError) return error
     if (this.dialog())
       return new BrowserOperationError(
         this.receipt("blocked_dialog", "browser_dialog_pending"),
       )
+    if (this.crashed)
+      return new BrowserOperationError(this.receipt("failed", "target_crashed"))
+    if (error instanceof BrowserOperationError) return error
     const detail =
       error instanceof Error ? error.message : "browser observation failed"
     return new BrowserOperationError(
@@ -282,6 +288,8 @@ export class PageSession {
     params: Record<string, unknown> | undefined,
     deadline: number,
   ): Promise<unknown> {
+    if (this.crashed)
+      throw new BrowserOperationError(this.receipt("failed", "target_crashed"))
     if (this.dialog())
       throw new BrowserOperationError(
         this.receipt("blocked_dialog", "browser_dialog_pending"),
@@ -302,6 +310,13 @@ export class PageSession {
       (resolve) => {
         check = () => {
           clearTimeout(timer)
+          if (this.crashed)
+            return resolve({
+              ok: false,
+              error: new BrowserOperationError(
+                this.receipt("failed", "target_crashed"),
+              ),
+            })
           if (this.dialog())
             return resolve({
               ok: false,
@@ -338,6 +353,7 @@ export class PageSession {
 
   async initialize(deadline: number) {
     await this.call("Page.enable", undefined, deadline)
+    await this.call("Inspector.enable", undefined, deadline)
     await this.call("Runtime.enable", undefined, deadline)
     await this.call(
       "Page.setLifecycleEventsEnabled",

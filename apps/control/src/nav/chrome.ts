@@ -416,7 +416,7 @@ export async function closeTab(
   }
 }
 
-async function navigate(
+export async function navigate(
   port: number,
   session: string | undefined,
   raw: string,
