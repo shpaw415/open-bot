@@ -43,7 +43,14 @@ export function boundCdpPort(
 }
 
 export type CdpSocket = {
-  call(method: string, params?: Record<string, unknown>): Promise<unknown>
+  call(
+    method: string,
+    params?: Record<string, unknown>,
+    options?: { timeoutMs?: number },
+  ): Promise<unknown>
+  onEvent?: (listener: (message: unknown) => void) => () => void
+  targetId?: string
+  targetUrl?: string
   close(): void
 }
 
@@ -200,7 +207,8 @@ export async function connectCdpSocket(
       `no page on this screen (cdp port ${port}: ${targets.length} page target(s)${epoch ? `, browser epoch ${epoch}` : ", browser version unreachable"})`,
     )
   }
-  return openSocket(page.webSocketDebuggerUrl)
+  const socket = await openSocket(page.webSocketDebuggerUrl)
+  return Object.assign(socket, { targetId: page.id, targetUrl: page.url })
 }
 
 export async function connectCdp(
@@ -309,6 +317,7 @@ export function openSocket(
   // answers must not leak into the domain-event stream the devtools
   // recorder buffers (it would read as a phantom console/network event).
   const stale = new Set<number>()
+  const listeners = new Set<(message: unknown) => void>()
   let next = 0
   ws.onmessage = (event) => {
     const message = JSON.parse(String(event.data)) as {
@@ -322,6 +331,8 @@ export function openSocket(
     }
     if (!message.id || !pending.has(message.id)) {
       if (onEvent) onEvent(message)
+      if (message.id === undefined)
+        for (const listener of listeners) listener(message)
       return
     }
     const waiter = pending.get(message.id)
@@ -335,24 +346,38 @@ export function openSocket(
     waiter.resolve(message.result)
   }
   return new Promise<CdpSocket>((resolve, reject) => {
-    const openTimer = setTimeout(() => {
-      ws.close()
-      reject(new Error("cdp connection timed out"))
-    }, OPEN_TIMEOUT)
+    const openTimer = setTimeout(
+      () => {
+        ws.close()
+        reject(new Error("cdp connection timed out"))
+      },
+      Math.min(OPEN_TIMEOUT, callTimeoutMs),
+    )
     ws.onopen = () => {
       clearTimeout(openTimer)
       resolve({
-        call(method, params) {
+        onEvent(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+        call(method, params, options) {
           const id = ++next
           return new Promise((done, fail) => {
-            const timer = setTimeout(() => {
-              pending.delete(id)
-              // A renderer that never answers is crashed or frozen, not
-              // slow; callers get a fast, explicit error instead of a
-              // silent hang, and the late reply (if any) is dropped.
-              stale.add(id)
-              fail(new Error(`cdp call timed out: ${method}`))
-            }, callTimeoutMs)
+            const timer = setTimeout(
+              () => {
+                pending.delete(id)
+                // A timeout is an unknown outcome, not crash proof: native
+                // dialogs and context turnover can block the same call.
+                stale.add(id)
+                fail(new Error(`cdp call timed out: ${method}`))
+              },
+              Math.max(
+                1,
+                Math.min(callTimeoutMs, options?.timeoutMs ?? callTimeoutMs),
+              ),
+            )
             pending.set(id, { resolve: done, reject: fail, timer })
             // A closed/closing socket discards sends silently per spec —
             // fail the call now instead of letting it burn the timeout.
@@ -388,6 +413,7 @@ export function openSocket(
       }
       pending.clear()
       stale.clear()
+      listeners.clear()
     }
   })
 }

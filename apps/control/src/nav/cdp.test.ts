@@ -555,6 +555,13 @@ test("a timed-out call rejects cleanly, drops its late reply and leaves the sock
           held.push(raw.id ?? 0)
           return
         }
+        if (raw.method === "bounded") {
+          setTimeout(
+            () => ws.send(JSON.stringify({ id: raw.id, result: { ok: true } })),
+            50,
+          )
+          return
+        }
         if (raw.method === "release") {
           for (const id of held)
             ws.send(JSON.stringify({ id, result: { late: true } }))
@@ -574,6 +581,9 @@ test("a timed-out call rejects cleanly, drops its late reply and leaves the sock
       80,
     )
     try {
+      await expect(
+        socket.call("bounded", undefined, { timeoutMs: 15 }),
+      ).rejects.toThrow("cdp call timed out: bounded")
       // The renderer never answers this one: honest, bounded rejection.
       await expect(socket.call("hold")).rejects.toThrow(
         "cdp call timed out: hold",
@@ -585,9 +595,15 @@ test("a timed-out call rejects cleanly, drops its late reply and leaves the sock
       // The late reply was dropped, not buffered as a phantom event, and
       // the following call resolved through the same pending machinery.
       expect(events).toEqual([])
+      const subscribed: unknown[] = []
+      const unsubscribe = socket.onEvent?.((event) => subscribed.push(event))
       expect(await socket.call("push")).toEqual({ ok: "push" })
       await Bun.sleep(60)
       expect(events).toContainEqual({ method: "Fake.event" })
+      expect(subscribed).toEqual([{ method: "Fake.event" }])
+      unsubscribe?.()
+      await socket.call("push")
+      expect(subscribed).toHaveLength(1)
       // A call after close fails fast instead of burning the timeout.
       socket.close()
       await expect(socket.call("ping")).rejects.toThrow("cdp connection closed")
