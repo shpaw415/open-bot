@@ -2,12 +2,79 @@ import type { Db } from "@open-bot/db"
 import { desktopExec, endpoint, opencodeExec } from "./docker"
 import { maxThreadScreens } from "./env"
 import { HttpError } from "./http-error"
+import { parseSessionStatusMap } from "./session-state"
 
 export const DISPLAY_MIN = 2
 export const DISPLAY_MAX = 9
 
 const chains = new Map<string, Promise<unknown>>()
 const inflight = new Map<string, Promise<ThreadScreenView>>()
+const provisionStates = new Map<string, ScreenProvisionState>()
+
+export type ScreenProvisionState = {
+  sessionId: string
+  state: "unallocated" | "allocating" | "ready" | "held" | "capacity" | "failed"
+  updatedAt: number
+  code?: string
+  message?: string
+}
+
+export function screenProvisionState(
+  userId: string,
+  sessionId: string,
+): ScreenProvisionState {
+  return (
+    provisionStates.get(`${userId}\0${sessionId}`) ?? {
+      sessionId,
+      state: "unallocated",
+      updatedAt: 0,
+    }
+  )
+}
+
+async function persistProvisionState(
+  userId: string,
+  state: ScreenProvisionState,
+) {
+  await opencodeExec(userId, [
+    "sh",
+    "-c",
+    'dir=/home/agent/.open-bot/screens-state; mkdir -p "$dir"; umask 077; tmp=$(mktemp "$dir/.state.XXXXXX") || exit; printf "%s" "$2" > "$tmp" && mv -f "$tmp" "$dir/$1.json"',
+    "sh",
+    state.sessionId,
+    JSON.stringify(state),
+  ])
+}
+
+export function screenProvisionLine(userId: string, sessionId: string): string {
+  const state = screenProvisionState(userId, sessionId)
+  const prefix = `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}.`
+  const detail =
+    state.state === "allocating"
+      ? "Screen allocation is in progress."
+      : `Screen is ${state.state}${state.code ? ` (${state.code})` : ""}${state.message ? `: ${state.message}` : "."}`
+  return `${prefix} ${detail} Inspect with ob-thread screen ${sessionId}; request authoritative recovery with ob-thread screen ${sessionId} --ensure. Do not guess a display, port, or another thread's screen.`
+}
+
+export async function provisionScreenPrompt(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  budgetMs = 4000,
+): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const screen = await Promise.race([
+      ensureThreadScreen(db, userId, sessionId).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), budgetMs)
+      }),
+    ])
+    return screen?.system ?? screenProvisionLine(userId, sessionId)
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export type ThreadScreenView = {
   sessionId: string
@@ -16,12 +83,14 @@ export type ThreadScreenView = {
   host: string
   path: string
   system: string
+  held?: boolean
 }
 
 export type AliveScreen = {
   sessionId: string
   display: number
   lastActive?: number
+  held?: boolean
 }
 
 export function screenSessionId(id: string): string | null {
@@ -87,7 +156,7 @@ export function parseScreenList(text: string): AliveScreen[] {
   for (const line of text.split("\n")) {
     const trimmed = line.trim()
     if (!trimmed) continue
-    const [sessionId, displayRaw, stampRaw] = trimmed.split(/\s+/)
+    const [sessionId, displayRaw, stampRaw, heldRaw] = trimmed.split(/\s+/)
     const display = Number(displayRaw)
     if (!sessionId || !screenSessionId(sessionId)) continue
     if (
@@ -101,6 +170,7 @@ export function parseScreenList(text: string): AliveScreen[] {
     out.push({
       sessionId,
       display,
+      ...(heldRaw === "held" ? { held: true } : {}),
       ...(Number.isFinite(stamp) && stamp > 0
         ? { lastActive: stamp }
         : undefined),
@@ -129,7 +199,10 @@ export function evictionPlan(
   busy: string[] | null,
 ): string[] {
   if (busy === null) return []
-  return screensToStop(alive, cap).filter((id) => !busy.includes(id))
+  const needed = Math.max(0, alive.length - cap + 1)
+  const candidates = alive.filter((row) => !busy.includes(row.sessionId))
+  if (candidates.length < needed) return []
+  return screensToStop(candidates, candidates.length - needed + 1)
 }
 
 export function pickDisplay(
@@ -176,7 +249,8 @@ async function busySessions(userId: string, db: Db): Promise<string[] | null> {
       signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) return null
-    const status = (await response.json()) as Record<string, { type?: string }>
+    const status = parseSessionStatusMap(await response.json())
+    if (!status) return null
     return Object.entries(status)
       .filter(([, row]) => row?.type && row.type !== "idle")
       .map(([id]) => id)
@@ -240,23 +314,50 @@ async function ensureInner(
   db: Db,
   userId: string,
   sessionId: string,
+  runtime: ScreenRuntime,
 ): Promise<ThreadScreenView> {
   const listed = parseScreenList(
-    await runScript(userId, "opencode", "/opt/open-bot/screen-list.sh", []),
+    await runtime.run(userId, "opencode", "/opt/open-bot/screen-list.sh", []),
   )
+  if (
+    listed.some((screen, index) =>
+      listed.some(
+        (other, j) => j !== index && other.display === screen.display,
+      ),
+    )
+  )
+    throw new HttpError(
+      409,
+      "Conflicting live display claims; refusing to drive another session's screen.",
+      "screen_binding_conflict",
+    )
   const row = db.threadScreen(userId, sessionId)
   const current = listed.find((item) => item.sessionId === sessionId)
+  if (await runtime.held(userId, sessionId)) {
+    if (current)
+      return {
+        ...view(sessionId, current.display),
+        held: true,
+        system: `${vncSystemLine(sessionId, rfbPortFor(current.display))} ${holdSystemLine()}`,
+      }
+    throw new HttpError(
+      423,
+      "The user holds this screen. Stop input until they return control.",
+      "screen_held",
+    )
+  }
   if (current) {
     const port = rfbPortFor(current.display)
-    await runScript(userId, "opencode", "/opt/open-bot/screen-up.sh", [
+    await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
       sessionId,
       String(current.display),
     ])
-    await runScript(userId, "computer", "/opt/open-bot/vnc-up.sh", [
+    await runtime.run(userId, "computer", "/opt/open-bot/vnc-up.sh", [
       sessionId,
       String(current.display),
       String(port),
     ])
+    await runtime.ready(userId, current.display)
     db.upsertThreadScreen({
       userId,
       sessionId,
@@ -282,32 +383,53 @@ async function ensureInner(
   const victims = evictionPlan(
     alive,
     threadScreenCap(),
-    await busySessions(userId, db),
+    await (async () => {
+      const busy = await runtime.busy(userId, db)
+      return busy === null
+        ? null
+        : [
+            ...busy,
+            ...listed.filter((row) => row.held).map((row) => row.sessionId),
+          ]
+    })(),
   )
   for (const victim of victims) {
-    await stopProcesses(userId, victim, false, "lru")
+    await runtime.run(userId, "opencode", "/opt/open-bot/screen-down.sh", [
+      victim,
+      "--note",
+      "lru",
+    ])
+    await runtime.run(userId, "computer", "/opt/open-bot/vnc-down.sh", [victim])
+    db.clearThreadScreen(userId, victim)
+    provisionStates.set(`${userId}\0${victim}`, {
+      sessionId: victim,
+      state: "unallocated",
+      code: "screen_evicted",
+      updatedAt: Date.now(),
+    })
   }
   const busyDisplays = listed
     .filter((item) => !victims.includes(item.sessionId))
     .map((item) => item.display)
   const display = pickDisplay(busyDisplays, row?.display ?? null)
-  if (display === null) {
+  if (display === null || busyDisplays.length >= threadScreenCap()) {
     throw new HttpError(
       429,
-      "Too many thread screens are running.",
+      "Thread screen capacity is occupied by active or held screens (or their status is unverified). Wait for capacity, then request --ensure; no other screen was taken.",
       "screen_capacity",
     )
   }
   const port = rfbPortFor(display)
-  await runScript(userId, "opencode", "/opt/open-bot/screen-up.sh", [
+  await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
     sessionId,
     String(display),
   ])
-  await runScript(userId, "computer", "/opt/open-bot/vnc-up.sh", [
+  await runtime.run(userId, "computer", "/opt/open-bot/vnc-up.sh", [
     sessionId,
     String(display),
     String(port),
   ])
+  await runtime.ready(userId, display)
   db.upsertThreadScreen({
     userId,
     sessionId,
@@ -358,17 +480,104 @@ export async function setScreenHold(
   }
 }
 
-export function ensureThreadScreen(db: Db, userId: string, sessionId: string) {
+async function waitScreenReady(userId: string, display: number) {
+  const deadline = Date.now() + 20_000
+  do {
+    const [browser, vnc] = await Promise.all([
+      opencodeExec(userId, [
+        "curl",
+        "-fsS",
+        "--max-time",
+        "2",
+        "-o",
+        "/dev/null",
+        `http://127.0.0.1:${9222 + display}/json/version`,
+      ]),
+      desktopExec(userId, "computer", [
+        "bash",
+        "-c",
+        'IFS= read -r -t 2 banner < /dev/tcp/127.0.0.1/"$1"; case "$banner" in "RFB "*) exit 0 ;; esac; exit 1',
+        "sh",
+        String(rfbPortFor(display)),
+      ]),
+    ])
+    if (browser.code === 0 && vnc.code === 0) return
+    await Bun.sleep(200)
+  } while (Date.now() < deadline)
+  throw new HttpError(
+    504,
+    "Screen processes started but browser/VNC readiness could not be verified.",
+    "screen_not_ready",
+  )
+}
+
+export type ScreenRuntime = {
+  run: typeof runScript
+  busy: typeof busySessions
+  held: typeof screenHeld
+  ready: typeof waitScreenReady
+  persist: typeof persistProvisionState
+}
+const screenRuntime: ScreenRuntime = {
+  run: runScript,
+  busy: busySessions,
+  held: screenHeld,
+  ready: waitScreenReady,
+  persist: persistProvisionState,
+}
+
+export function ensureThreadScreen(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  runtime = screenRuntime,
+) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
   const key = `${userId}\0${id}`
   const existing = inflight.get(key)
   if (existing) return existing
-  const job = lockUser(userId, () => ensureInner(db, userId, id)).finally(
-    () => {
-      inflight.delete(key)
-    },
-  )
+  provisionStates.set(key, {
+    sessionId: id,
+    state: "allocating",
+    updatedAt: Date.now(),
+  })
+  const publish = async (state: ScreenProvisionState) => {
+    provisionStates.set(key, state)
+    await runtime.persist(userId, state).catch(() => {})
+  }
+  const job = lockUser(userId, async () => {
+    await publish(screenProvisionState(userId, id))
+    try {
+      const view = await ensureInner(db, userId, id, runtime)
+      await publish({
+        sessionId: id,
+        state: view.held ? "held" : "ready",
+        updatedAt: Date.now(),
+      })
+      return view
+    } catch (error) {
+      const code = error instanceof HttpError ? error.code : "screen_failed"
+      await publish({
+        sessionId: id,
+        state:
+          code === "screen_capacity"
+            ? "capacity"
+            : code === "screen_held"
+              ? "held"
+              : "failed",
+        updatedAt: Date.now(),
+        code,
+        message: (error instanceof Error
+          ? error.message
+          : "Screen provisioning failed"
+        ).slice(0, 500),
+      })
+      throw error
+    }
+  }).finally(() => {
+    inflight.delete(key)
+  })
   inflight.set(key, job)
   return job
 }
@@ -388,6 +597,7 @@ export function stopThreadScreen(
       // desktop may be asleep, or the image has not been rebuilt yet
     }
     db.clearThreadScreen(userId, id)
+    provisionStates.delete(`${userId}\0${id}`)
   })
 }
 

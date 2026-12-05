@@ -11,8 +11,8 @@ import {
 import { PREVIEW_REPLY } from "./preview"
 import { resolveReferenceLine } from "./references"
 import {
-  ensureThreadScreen,
   holdSystemLine,
+  provisionScreenPrompt,
   resolveRootSession,
   screenHeld,
 } from "./screens"
@@ -65,15 +65,10 @@ export async function prepareDashboardPrompt(
       sessionId,
       boundPersona,
     )
-  const screen = await Promise.race([
-    ensureThreadScreen(db, user.id, root).catch(() => null),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 4000)),
-  ])
+  const screenLine = await provisionScreenPrompt(db, user.id, root)
   const line = [
     personaSystem(boundPersona),
-    screen?.system ??
-      `This thread's screen id (also your session id, for ob-thread --from) is ${root}. The screen is still starting: run the browser or screen command again in a moment and it will answer. Do not guess a VNC port. Do not call vncdo.`,
-    screen &&
+    screenLine,
     (await Promise.race([
       screenHeld(user.id, root),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),

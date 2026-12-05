@@ -176,6 +176,52 @@ test("events for unknown request ids are ignored", () => {
   ).toBeNull()
 })
 
+test("network events redact before retention and legacy logs redact again on read (#223/#178)", () => {
+  const secret = "SYNTHETIC-SESSION-SECRET"
+  const url = `https://user:${secret}@a.test/api?opaque=${secret}#${secret}`
+  const map: NetMap = new Map()
+  mergeNetworkEvent(map, "Network.requestWillBeSent", {
+    requestId: "secret",
+    request: { url, method: "GET", headers: { "x-app-session": secret } },
+  })
+  mergeNetworkEvent(map, "Network.responseReceived", {
+    requestId: "secret",
+    response: {
+      status: 200,
+      headers: { "set-cookie": secret, "content-type": "application/json" },
+    },
+  })
+  const final = mergeNetworkEvent(map, "Network.loadingFinished", {
+    requestId: "secret",
+  })
+  expect(JSON.stringify(final)).not.toContain(secret)
+  const file = writeEvents("legacy-secrets.jsonl", [
+    {
+      ts: 1,
+      kind: "request",
+      id: "legacy",
+      method: "GET",
+      url,
+      type: "XHR",
+      requestHeaders: { "x-app-session": secret },
+      responseHeaders: { "set-cookie": secret },
+    },
+  ])
+  const rows = readNetwork(file, "a.test", 10)
+  expect(rows).toHaveLength(1)
+  expect(rows[0].url).toBe("https://a.test/api")
+  expect(JSON.stringify(rows)).not.toContain(secret)
+  const consoleFile = writeEvents("legacy-console-secrets.jsonl", [
+    { ts: 1, kind: "error", text: `Failed ${url}`, url },
+  ])
+  expect(JSON.stringify(readConsole(consoleFile, "", 10))).not.toContain(secret)
+  expect(
+    JSON.stringify(
+      shapeException({ exceptionDetails: { url, text: `Failed ${url}` } }),
+    ),
+  ).not.toContain(secret)
+})
+
 test("stale requests flush once and stay mergeable", () => {
   const map: NetMap = new Map()
   request(map, "r4")

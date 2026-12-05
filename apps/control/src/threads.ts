@@ -13,7 +13,7 @@ import {
   resolveDelegationCreator,
   wakeableSessionRow,
 } from "./delegations"
-import { desktopDeathInfo, desktopPhase, endpoint } from "./docker"
+import { resolveDesktopDaemon } from "./desktop-daemon"
 import {
   applyModelChoice,
   resolveThreadModel,
@@ -50,12 +50,21 @@ import {
   touchSandbox,
 } from "./sandbox"
 import { validateSandboxModel } from "./sandbox-broker"
-import { ensureThreadScreen, stopThreadScreen } from "./screens"
+import {
+  ensureThreadScreen,
+  provisionScreenPrompt,
+  resolveRootSession,
+  screenHeld,
+  screenProvisionState,
+  stopThreadScreen,
+} from "./screens"
+import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import {
   findOrCreateThreadDir,
   sanitizeDirName,
   type ThreadDirView,
 } from "./thread-dirs"
+import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { deleteSessionMedia } from "./workspace-snapshots"
 
 // Hidden threads reuse the worker: title prefix. The dashboard thread list and
@@ -112,7 +121,7 @@ export function isThreadRequest(pathname: string, method: string): boolean {
     return true
   if (
     (method === "GET" || method === "POST") &&
-    /^\/api\/threads\/[^/]+\/model$/.test(pathname)
+    /^\/api\/threads\/[^/]+\/(?:model|screen)$/.test(pathname)
   )
     return true
   return (
@@ -441,13 +450,6 @@ function json(body: unknown, status = 200) {
   })
 }
 
-function desktopHeaders(opencodePassword: string): Record<string, string> {
-  return {
-    authorization: `Basic ${Buffer.from(`opencode:${opencodePassword}`).toString("base64")}`,
-    "content-type": "application/json",
-  }
-}
-
 export async function handleThreads(
   req: Request,
   url: URL,
@@ -455,6 +457,56 @@ export async function handleThreads(
   agent: User,
   hub?: EventHub,
 ): Promise<Response> {
+  const screen = url.pathname.match(/^\/api\/threads\/([^/]+)\/screen$/)
+  if (screen && (req.method === "GET" || req.method === "POST")) {
+    const id = decodeURIComponent(screen[1] ?? "")
+    if (db.sandboxBySession?.(id))
+      return json(
+        {
+          error: "sandbox threads have no desktop screen",
+          code: "screen_unavailable",
+        },
+        400,
+      )
+    const resolved = await opencodeBase(db, agent)
+    if ("error" in resolved) return resolved.error
+    const root = await resolveRootSession(resolved.base, resolved.headers, id)
+    if (await screenHeld(agent.id, root))
+      return json(
+        {
+          sessionId: root,
+          state: "held",
+          code: "screen_held",
+          message:
+            "The user holds this screen. Stop input until they return control.",
+        },
+        423,
+      )
+    if (req.method === "POST") {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          ensureThreadScreen(db, agent.id, root).catch(() => null),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 2000)
+          }),
+        ])
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+    const state = screenProvisionState(agent.id, root)
+    return json(
+      { ...state, coverage: "last-provision" },
+      state.state === "allocating"
+        ? 202
+        : state.state === "capacity"
+          ? 429
+          : state.state === "failed"
+            ? 503
+            : 200,
+    )
+  }
   if (url.pathname === "/api/threads" && req.method === "POST")
     return startThread(req, db, agent, hub)
   if (url.pathname === "/api/threads" && req.method === "GET")
@@ -468,7 +520,8 @@ export async function handleThreads(
     const id = decodeURIComponent(managed[1] ?? "")
     if (!id) return json({ error: "not found" }, 404)
     if (managed[2] === "stop") return stopThread(id, db, agent)
-    if (managed[2] === "notify-parent") return notifyParent(req, id, db, agent)
+    if (managed[2] === "notify-parent")
+      return notifyParent(req, id, db, agent, hub)
     return postThread(req, id, db, agent)
   }
   const status = url.pathname.match(/^\/api\/threads\/([^/]+)\/status$/)
@@ -794,46 +847,18 @@ async function opencodeBaseForSession(
 }
 
 async function opencodeBase(db: Db, agent: User): Promise<ResolvedOpencode> {
-  const desktop = db.desktop(agent.id)
-  if (!desktop) return { error: json({ error: "desktop not found" }, 409) }
-  const phase = await desktopPhase(agent.id)
-  if (phase !== "running") {
-    // A bare "not running" reads as a control-plane lie when the workspace
-    // (bash, files, OpenViking) is clearly alive (#30) — it is the opencode
-    // container that is down. When docker gives a definite answer, say why;
-    // the error string stays identical for the CLI's transient-retry match.
-    const death = await desktopDeathInfo(agent.id).catch(() => null)
-    // The phase probe is one docker inspect; under load it can fail while
-    // the container plainly runs (#101 — read/post sporadically 409'd
-    // mid-work, then succeeded on immediate retry). When the death probe
-    // definitively says running, the phase answer raced: fall through to
-    // the endpoint instead of reporting a stopped desktop.
-    if (!death?.running) {
-      if (death && !death.running)
-        return {
-          error: json(
-            {
-              error: "desktop is not running",
-              state: "desktop_down",
-              desktop: {
-                running: false,
-                oomKilled: death.oomKilled,
-                exitCode: death.exitCode,
-              },
-            },
-            409,
-          ),
-        }
-      return { error: json({ error: "desktop is not running" }, 409) }
-    }
-  }
-  try {
-    return {
-      base: await endpoint(agent.id, "opencode", 4096),
-      headers: desktopHeaders(desktop.opencodePassword),
-    }
-  } catch {
-    return { error: json({ error: "desktop is not reachable" }, 502) }
+  const resolved = await resolveDesktopDaemon(db, agent)
+  if (resolved.ready) return { base: resolved.base, headers: resolved.headers }
+  return {
+    error: json(
+      {
+        error: resolved.error,
+        ...(resolved.desktop
+          ? { state: "desktop_down", desktop: resolved.desktop }
+          : {}),
+      },
+      resolved.status,
+    ),
   }
 }
 
@@ -849,19 +874,8 @@ export async function threadPromptSystem(
   sessionId: string,
   persona: PersonaView | null,
 ): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const screen = await Promise.race([
-    ensureThreadScreen(db, userId, sessionId).catch(() => null),
-    new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), 4000)
-    }),
-  ])
-  clearTimeout(timer)
-  return [
-    personaSystem(persona),
-    screen?.system ??
-      `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}. The screen is still starting: run the browser or screen command again in a moment and it will answer. Do not guess a VNC port. Do not call vncdo.`,
-  ]
+  const screenLine = await provisionScreenPrompt(db, userId, sessionId)
+  return [personaSystem(persona), screenLine]
     .filter((item): item is string => Boolean(item))
     .join("\n\n")
 }
@@ -1555,7 +1569,7 @@ async function manageableThread(
 // started rather than still starting. A queued prompt behind a busy turn
 // keeps that turn's busy entry, so absence plus age means nothing is coming
 // to run it (a lost prompt_async, an opencode restart mid-admission).
-export const STARTING_GRACE_MS = 120_000
+export { STARTING_GRACE_MS, turnStateFromMessages } from "./session-state"
 
 // Turn state read off the message list when the status map has no entry:
 // a completed newest assistant turn is idle; a newest prompt (or an
@@ -1576,41 +1590,6 @@ export function lastActivityAt(messages: unknown): number | null {
     if (typeof time?.created === "number") return time.created
   }
   return null
-}
-
-export function turnStateFromMessages(
-  messages: unknown,
-  now = Date.now(),
-): "idle" | "stalled" | "starting" {
-  if (!Array.isArray(messages)) return "starting"
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const info = (
-      messages[i] as {
-        info?: {
-          role?: unknown
-          finish?: unknown
-          error?: unknown
-          summary?: unknown
-          time?: { created?: unknown; completed?: unknown }
-        }
-      } | null
-    )?.info
-    if (!info || (info.role !== "user" && info.role !== "assistant")) continue
-    if (info.role === "assistant" && info.summary === true) continue
-    const created =
-      typeof info.time?.created === "number" ? info.time.created : null
-    if (info.role === "assistant") {
-      const done =
-        (typeof info.finish === "string" && info.finish !== "") ||
-        (typeof info.error === "object" && info.error !== null) ||
-        typeof info.time?.completed === "number"
-      if (done) return "idle"
-    }
-    return created !== null && now - created > STARTING_GRACE_MS
-      ? "stalled"
-      : "starting"
-  }
-  return "starting"
 }
 
 // Reports whether a managed thread is still running a turn. `ob-thread wait`
@@ -1643,39 +1622,40 @@ async function threadStatus(id: string, db: Db, agent: User) {
     const state = typeof entry.type === "string" ? entry.type : "idle"
     return json({ id, running: state !== "idle", state })
   }
-  const phase = await desktopPhase(agent.id)
-  if (phase !== "running") {
-    const death = await desktopDeathInfo(agent.id)
-    if (death && !death.running)
+  const resolved = await resolveDesktopDaemon(db, agent)
+  if (!resolved.ready) {
+    if (resolved.desktop)
       return json({
         id,
         running: false,
         state: "desktop_down",
-        desktop: {
-          running: false,
-          oomKilled: death.oomKilled,
-          exitCode: death.exitCode,
-        },
+        desktop: resolved.desktop,
       })
+    return json({ error: resolved.error }, resolved.status)
   }
-  const resolved = await opencodeBase(db, agent)
-  if ("error" in resolved) return resolved.error
   const { base, headers } = resolved
   const allowed = await manageableThread(id, base, headers, db, agent)
   if (!("session" in allowed)) return allowed
-  const res = await fetch(`${base}/session/status`, {
-    headers,
-    signal: AbortSignal.timeout(10_000),
-  }).catch(() => null)
-  if (!res || !res.ok) return json({ error: "status failed" }, 502)
-  const body = (await res.json().catch(() => null)) as Record<
-    string,
-    { type?: unknown } | undefined
-  > | null
-  if (!body || typeof body !== "object")
-    return json({ error: "status failed" }, 502)
-  const entry = body[id]
-  if (!entry) {
+  const [statusMap, list] = await Promise.all([
+    fetchSessionStatusMap(base, headers),
+    fetch(`${base}/session/${encodeURIComponent(id)}/message`, {
+      headers,
+      signal: AbortSignal.timeout(6_000),
+    }).catch(() => null),
+  ])
+  const messages = list?.ok ? await list.json().catch(() => null) : null
+  const observed = sessionObservation(statusMap, id, messages)
+  if (observed.state === "unknown")
+    return json({
+      id,
+      running: null,
+      state: "unknown",
+      statusVerified: statusMap !== null,
+      statusError: statusMap
+        ? "message list unavailable"
+        : "session/status unavailable and no completed newest turn could be verified",
+    })
+  if (!statusMap?.[id]) {
     // Absence from the status map is ambiguous: a just-created session has
     // not registered a turn yet, but opencode also drops the entry once a
     // turn ends (and loses the whole map on restart) — reading every absent
@@ -1683,17 +1663,8 @@ async function threadStatus(id: string, db: Db, agent: User) {
     // session read keeps the 404 contract for a just-deleted row; the
     // message list then separates finished (idle) and never-started
     // (stalled) threads from a genuinely starting one.
-    const probe = await fetch(`${base}/session/${encodeURIComponent(id)}`, {
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => null)
-    if (!probe || !probe.ok) return json({ error: "session not found" }, 404)
-    const list = await fetch(
-      `${base}/session/${encodeURIComponent(id)}/message`,
-      { headers, signal: AbortSignal.timeout(10_000) },
-    ).catch(() => null)
-    const messages = list?.ok ? await list.json().catch(() => null) : null
-    const derived = turnStateFromMessages(messages)
+    if (list?.status === 404) return json({ error: "session not found" }, 404)
+    const derived = observed.state
     if (derived === "starting")
       return json({ id, running: true, state: "starting" })
     const body: Record<string, unknown> = {
@@ -1722,7 +1693,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
     }
     return json(body)
   }
-  const state = typeof entry.type === "string" ? entry.type : "idle"
+  const state = observed.state
   return json({ id, running: state !== "idle", state })
 }
 
@@ -1863,11 +1834,17 @@ async function postThread(req: Request, id: string, db: Db, agent: User) {
 
 // Interim update from a delegated worker to its coordinator (#62): the
 // worker names its OWN thread id; the only reachable target is the creator
-// recorded on its delegation watch, prompted with the same [teammate]
+// recorded on its delegation watch, queued with the same [teammate]
 // convention the completion wake uses. There is no free-form post into a
 // user chat here — manageable scope on the worker plus a recorded creator
 // are both required.
-async function notifyParent(req: Request, id: string, db: Db, agent: User) {
+async function notifyParent(
+  req: Request,
+  id: string,
+  db: Db,
+  agent: User,
+  hub?: EventHub,
+) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   if (typeof body.message !== "string" || !body.message.trim())
     return json({ error: "message is required" }, 400)
@@ -1886,7 +1863,13 @@ async function notifyParent(req: Request, id: string, db: Db, agent: User) {
   const dedupeKey =
     dedupeId && creator ? `${agent.id}:${creator}:${dedupeId}` : null
   if (dedupeKey && deliverySeen(dedupeKey))
-    return json({ id, parent: creator, notified: true, deduplicated: true })
+    return json({
+      id,
+      parent: creator,
+      notified: true,
+      queued: true,
+      deduplicated: true,
+    })
   if (!creator)
     return json(
       {
@@ -1895,43 +1878,15 @@ async function notifyParent(req: Request, id: string, db: Db, agent: User) {
       },
       404,
     )
-  const promptBody: Record<string, unknown> = {
-    parts: [
-      {
-        type: "text",
-        text: `[teammate update from ${id}] ${body.message}`,
-      },
-    ],
-  }
-  const binding = db.threadPersona(agent.id, creator)
-  let creatorPersona: PersonaView | null = null
-  try {
-    creatorPersona = binding
-      ? resolvePersona(db, agent.id, binding.personaId)
-      : null
-  } catch {
-    creatorPersona = null
-  }
-  const line = await threadPromptSystem(db, agent.id, creator, creatorPersona)
-  if (line) promptBody.system = line
-  await applyModelChoice(
+  enqueueDelegationMessage(
     db,
     agent.id,
-    promptBody,
-    threadModelChoice(db.threadModel(agent.id, creator)),
+    creator,
+    `[teammate update from ${id}] ${body.message}`,
+    hub,
   )
-  const posted = await fetch(
-    `${base}/session/${encodeURIComponent(creator)}/prompt_async`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify(promptBody),
-      signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS),
-    },
-  ).catch(() => null)
-  if (!posted || !posted.ok) return json({ error: "notify failed" }, 502)
   if (dedupeKey) deliveryMark(dedupeKey)
-  return json({ id, parent: creator, notified: true })
+  return json({ id, parent: creator, notified: true, queued: true })
 }
 
 // Reads a managed thread's current model pick (`ob-thread model ID`).

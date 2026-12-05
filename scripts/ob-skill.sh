@@ -161,6 +161,9 @@ case "$cmd" in
   list)
     out=$(request GET /api/skills)
     fail_on_error "$out"
+    if [ "$(printf '%s' "$out" | jq -r '.partial // false')" = "true" ]; then
+      echo "ob-skill: partial catalog — showing durable pending skills while OpenViking is unavailable" >&2
+    fi
     printf '%s' "$out" | jq -r '.skills[]
       | (if .seed then "[seed] " elif .plugin then "[plugin:" + (if (.plugin | type) == "object" then (.plugin.id // .plugin.name // "plugin") else .plugin end) + "] " else "" end)
         + .name
@@ -182,6 +185,11 @@ case "$cmd" in
       esac
       exit 1
     fi
+    if [ "$(printf '%s' "$out" | jq -r '.pending // false')" = "true" ]; then
+      echo "ob-skill: pending sync — serving the durable accepted body" >&2
+      sync_error=$(printf '%s' "$out" | jq -r '.syncError // empty')
+      if [ -n "$sync_error" ]; then printf 'ob-skill: %s\n' "$sync_error" >&2; fi
+    fi
     printf '%s' "$out" | jq -r '"# " + .name + " — " + .description, "", .body'
     ;;
   save)
@@ -198,7 +206,7 @@ case "$cmd" in
       # OpenViking could not take the write (e.g. model quota): the skill
       # is parked in the control-plane pending store, reads back now, and
       # syncs on read/wake. It is saved — a retry would just re-park it.
-      index_note=" (pending sync — OpenViking could not take the write yet; the skill is stored durably, ob-skill get already returns it, and it syncs automatically; do not retry)"
+      index_note=" (pending sync — the skill is stored durably, ob-skill get already returns it, and synchronization continues automatically; do not retry)"
     elif [ "$confirmed" = "false" ]; then
       index_note=" (OpenViking is still indexing — ob-skill get may 404 for a few seconds; the write is durable, do not retry)"
     fi

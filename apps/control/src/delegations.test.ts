@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import type { Db } from "@open-bot/db"
+import type { Db, ThreadQueueItem } from "@open-bot/db"
 
 let phase = "running"
 
@@ -56,7 +56,13 @@ type WatchRow = {
 function fakeDb() {
   const watches: WatchRow[] = []
   const councils: { id: string; userId: string; name: string }[] = []
+  const queue: ThreadQueueItem[] = []
   const db = {
+    enqueueThreadMessage: (row: Omit<ThreadQueueItem, "seq">) => {
+      const item = { ...row, seq: queue.length + 1 }
+      queue.push(item)
+      return item
+    },
     desktop: (id: string) =>
       id === "user-1" ? { opencodePassword: "pw" } : null,
     createDelegationWatch: (row: WatchRow) => {
@@ -107,7 +113,7 @@ function fakeDb() {
     councilById: (id: string, userId: string) =>
       councils.find((row) => row.id === id && row.userId === userId) ?? null,
   } as unknown as Db
-  return { db, watches, councils }
+  return { db, watches, councils, queue }
 }
 
 function seedCouncil(
@@ -139,6 +145,18 @@ function seedCouncil(
     }
   }
 }
+
+test("an unavailable or malformed status map never wakes a council as finished", async () => {
+  const store = fakeDb()
+  seedCouncil(store, [
+    { id: "w", creator: "chat1", subject: "m1", councilId: "c1" },
+  ])
+  globalThis.fetch = (async () =>
+    Response.json({ error: "status unavailable" })) as unknown as typeof fetch
+  await handleDelegationIdle(store.db, "user-1", "m1")
+  expect(prompts).toHaveLength(0)
+  expect(store.watches[0].wokenAt).toBeNull()
+})
 
 const originalFetch = globalThis.fetch
 
@@ -202,13 +220,10 @@ describe("dispatchDelegationWakes", () => {
 
     statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
     await handleDelegationIdle(store.db, "user-1", "m2")
-    expect(prompts).toHaveLength(1)
-    expect(prompts[0]?.url).toBe(
-      "http://opencode:4096/session/chat1/prompt_async",
-    )
-    const text = (
-      (prompts[0]?.body.parts as { text: string }[])[0] ?? { text: "" }
-    ).text
+    expect(store.queue).toHaveLength(1)
+    expect(store.queue[0]?.sessionId).toBe("chat1")
+    expect(prompts).toHaveLength(0)
+    const text = store.queue[0]?.text ?? ""
     expect(text).toContain("[council: auth-review]")
     expect(text).toContain("All 2 members finished")
     expect(text).toContain("m1")
@@ -228,6 +243,7 @@ describe("dispatchDelegationWakes", () => {
     statusMap = { m1: { type: "idle" }, m2: { type: "busy" } }
     await handleDelegationIdle(store.db, "user-1", "m1")
     expect(prompts).toHaveLength(0)
+    expect(store.queue).toHaveLength(0)
     expect(store.watches.every((row) => row.wokenAt === null)).toBe(true)
   })
 
@@ -239,7 +255,8 @@ describe("dispatchDelegationWakes", () => {
     statusMap = { m1: { type: "idle" } }
     await handleDelegationIdle(store.db, "user-1", "m1")
     await handleDelegationIdle(store.db, "user-1", "m1")
-    expect(prompts).toHaveLength(1)
+    expect(store.queue).toHaveLength(1)
+    expect(prompts).toHaveLength(0)
   })
 
   test("two councils of one creator wake independently", async () => {
@@ -260,10 +277,8 @@ describe("dispatchDelegationWakes", () => {
       b1: { type: "idle" },
     }
     await handleDelegationIdle(store.db, "user-1", "b1")
-    expect(prompts).toHaveLength(1)
-    const first = (
-      (prompts[0]?.body.parts as { text: string }[])[0] ?? { text: "" }
-    ).text
+    expect(store.queue).toHaveLength(1)
+    const first = store.queue[0]?.text ?? ""
     expect(first).toContain("[council: perf-review]")
     expect(first).not.toContain("auth-review")
     expect(
@@ -279,15 +294,13 @@ describe("dispatchDelegationWakes", () => {
       b1: { type: "idle" },
     }
     await handleDelegationIdle(store.db, "user-1", "a2")
-    expect(prompts).toHaveLength(2)
-    const second = (
-      (prompts[1]?.body.parts as { text: string }[])[0] ?? { text: "" }
-    ).text
+    expect(store.queue).toHaveLength(2)
+    const second = store.queue[1]?.text ?? ""
     expect(second).toContain("[council: auth-review]")
     expect(second).toContain("All 2 members finished")
   })
 
-  test("a busy creator defers the wake until its own idle", async () => {
+  test("a busy creator gets one durable queued wake, not a running-turn prompt", async () => {
     const store = fakeDb()
     seedCouncil(store, [
       { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
@@ -295,12 +308,14 @@ describe("dispatchDelegationWakes", () => {
     statusMap = { m1: { type: "idle" }, chat1: { type: "busy" } }
     await handleDelegationIdle(store.db, "user-1", "m1")
     expect(prompts).toHaveLength(0)
-    expect(store.watches[0]?.pending).toBe(true)
-    expect(store.watches[0]?.wokenAt).toBeNull()
+    expect(store.queue).toHaveLength(1)
+    expect(store.watches[0]?.pending).toBe(false)
+    expect(store.watches[0]?.wokenAt).not.toBeNull()
 
     statusMap = { m1: { type: "idle" }, chat1: { type: "idle" } }
     await handleDelegationIdle(store.db, "user-1", "chat1")
-    expect(prompts).toHaveLength(1)
+    expect(prompts).toHaveLength(0)
+    expect(store.queue).toHaveLength(1)
     expect(store.watches[0]).toMatchObject({ pending: false })
     expect(store.watches[0]?.wokenAt).not.toBeNull()
   })
@@ -322,7 +337,82 @@ describe("dispatchDelegationWakes", () => {
 
     statusMap = { m1: { type: "idle" } }
     await handleDelegationIdle(store.db, "user-1", "m1")
-    expect(prompts).toHaveLength(2)
+    expect(store.queue).toHaveLength(2)
+  })
+
+  test("concurrent member idle events enqueue only one council return", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+      { id: "w2", creator: "chat1", subject: "m2", councilId: "c1" },
+    ])
+    statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
+    await Promise.all([
+      handleDelegationIdle(store.db, "user-1", "m1"),
+      handleDelegationIdle(store.db, "user-1", "m2"),
+    ])
+    expect(store.queue).toHaveLength(1)
+    expect(store.watches.every((row) => row.wokenAt !== null)).toBe(true)
+  })
+
+  test("concurrent councils both enqueue for the same busy creator", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+      { id: "w2", creator: "chat1", subject: "m2", councilId: "c2" },
+    ])
+    statusMap = {
+      chat1: { type: "busy" },
+      m1: { type: "idle" },
+      m2: { type: "idle" },
+    }
+    await Promise.all([
+      handleDelegationIdle(store.db, "user-1", "m1"),
+      handleDelegationIdle(store.db, "user-1", "m2"),
+    ])
+    expect(store.queue).toHaveLength(2)
+    expect(store.queue.map((row) => row.text)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining("[council: c1]"),
+        expect.stringContaining("[council: c2]"),
+      ]),
+    )
+    expect(prompts).toHaveLength(0)
+  })
+
+  test("old pending watches move into the shared queue on parent idle", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      {
+        id: "w1",
+        creator: "chat1",
+        subject: "m1",
+        councilId: "c1",
+        pending: true,
+      },
+    ])
+    statusMap = { m1: { type: "idle" } }
+    await handleDelegationIdle(store.db, "user-1", "chat1")
+    expect(store.queue).toHaveLength(1)
+    expect(store.watches[0]).toMatchObject({
+      pending: false,
+      wokenAt: expect.any(Number),
+    })
+  })
+
+  test("queue persistence failure leaves completion armed for retry", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+    ])
+    store.db.enqueueThreadMessage = () => {
+      throw new Error("queue write failed")
+    }
+    statusMap = { m1: { type: "idle" } }
+    await expect(
+      handleDelegationIdle(store.db, "user-1", "m1"),
+    ).rejects.toThrow("queue write failed")
+    expect(store.watches[0]?.wokenAt).toBeNull()
   })
 
   test("a persona teammate wakes on its own idle with ids and reply tail", async () => {
@@ -343,10 +433,8 @@ describe("dispatchDelegationWakes", () => {
       ],
     }
     await handleDelegationIdle(store.db, "user-1", "mate1")
-    expect(prompts).toHaveLength(1)
-    const text = (
-      (prompts[0]?.body.parts as { text: string }[])[0] ?? { text: "" }
-    ).text
+    expect(store.queue).toHaveLength(1)
+    const text = store.queue[0]?.text ?? ""
     expect(text).toContain("[teammate]")
     expect(text).toContain("mate1")
     expect(text).toContain("Animate seven heroes")
@@ -361,7 +449,7 @@ describe("dispatchDelegationWakes", () => {
     expect(prompts).toHaveLength(0)
   })
 
-  test("a failed wake prompt keeps the rows armed", async () => {
+  test("unverified member status keeps the rows armed", async () => {
     const store = fakeDb()
     seedCouncil(store, [
       { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
@@ -394,7 +482,8 @@ describe("dispatchDelegationWakes", () => {
     dispatchDelegationWakes(store.db, "user-1", idleEvent("mate1"))
     // fire-and-forget: flush the microtask queue
     await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(prompts).toHaveLength(1)
+    expect(store.queue).toHaveLength(1)
+    expect(prompts).toHaveLength(0)
   })
 })
 

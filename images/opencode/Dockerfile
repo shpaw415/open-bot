@@ -139,6 +139,7 @@ COPY images/opencode/record.ts /opt/open-bot/record.ts
 COPY images/opencode/xrecord.py /opt/open-bot/xrecord.py
 COPY images/opencode/ob-record.sh /usr/local/bin/ob-record
 COPY images/opencode/screen-heal.sh /opt/open-bot/screen-heal.sh
+COPY images/opencode/screen-ensure.sh /opt/open-bot/screen-ensure.sh
 COPY images/opencode/xcap.py /opt/open-bot/xcap.py
 COPY images/opencode/xshot.ts /opt/open-bot/xshot.ts
 COPY images/opencode/hittest.ts /opt/open-bot/hittest.ts
@@ -152,7 +153,7 @@ COPY images/opencode/ob-memory.sh /usr/local/bin/ob-memory
 COPY images/opencode/ob-sandbox.sh /usr/local/bin/ob-sandbox
 COPY images/opencode/ob-tab-sweep.sh /usr/local/bin/ob-tab-sweep
 RUN chmod 755 /usr/local/bin/ob-improve /usr/local/bin/ob-sandbox \
-     && chmod 755 /usr/local/bin/ob-chrome /usr/local/bin/ob-record /opt/open-bot/record.ts /opt/open-bot/screen-heal.sh
+     && chmod 755 /usr/local/bin/ob-chrome /usr/local/bin/ob-record /opt/open-bot/record.ts /opt/open-bot/screen-heal.sh /opt/open-bot/screen-ensure.sh
 RUN LC_ALL=C apt-mark showmanual | LC_ALL=C sort > /opt/open-bot/apt-baseline \
      && chmod 755 /usr/local/bin/ob-vnc /usr/local/bin/ob-app /usr/local/bin/ob-process /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-report /usr/local/bin/ob-thread /usr/local/bin/ob-media /usr/local/bin/ob-api-key /usr/local/bin/ob-config /usr/local/bin/ob-page /usr/local/bin/ob-plugin /usr/local/bin/ob-backup /usr/local/bin/ob-reset /usr/local/bin/ob-preview /usr/local/bin/ob-memory /usr/local/bin/ob-tab-sweep /opt/open-bot/preview-server.ts /opt/open-bot/preview-spawn.ts \
     && cp -a /usr/local /opt/image-usr-local \

@@ -440,6 +440,54 @@ test("list issues a GET and prints one line per hidden thread", async () => {
   }
 })
 
+test("screen status and ensure use the authoritative per-session endpoint", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurl(home)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+printf '{"sessionId":"ses_fixture","state":"allocating"}'
+`,
+    )
+    const status = await run(home, ["screen", "ses_fixture"])
+    expect(status.code).toBe(0)
+    expect((await argsOf(home)).join(" ")).toContain(
+      "/api/threads/ses_fixture/screen",
+    )
+    expect(await argsOf(home)).toContain("GET")
+    const ensure = await run(home, ["screen", "ses_fixture", "--ensure"])
+    expect(ensure.code).toBe(0)
+    expect(await argsOf(home)).toContain("POST")
+    expect(JSON.parse(ensure.stdout).state).toBe("allocating")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("council close reconciles an already-gone council and passes explicit force", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurl(home)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+case "$*" in */status*) printf '{"error":"not found"}\\n404' ;; *) printf '{"deleted":[],"skipped":[],"closed":true,"alreadyGone":true}\\n200' ;; esac
+`,
+    )
+    expect((await run(home, ["council", "close", "gone"])).code).toBe(0)
+    expect(await argsOf(home)).toContain("DELETE")
+    expect(
+      (await run(home, ["council", "close", "gone", "--force"])).code,
+    ).toBe(0)
+    expect((await argsOf(home)).join(" ")).toContain("?force=1")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("control-plane errors fail with the server message", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {
@@ -933,6 +981,135 @@ printf '%s\\n' '{"error":"only worker: or persona-bound threads can be managed"}
     const result = await run(home, ["wait", "t2", "--timeout", "1"])
     expect(result.code).toBe(1)
     expect(result.stderr).toContain("only worker: or persona-bound threads")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("wait tolerates curl 52 and unknown observations without claiming completion", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithStatus(home)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0)
+n=$((n+1)); printf '%s' "$n" > "$FAKE_COUNT"
+if [ "$n" -eq 1 ]; then exit 52; fi
+if [ "$n" -eq 2 ]; then printf '%s' '{"id":"t1","running":null,"state":"unknown"}'; exit; fi
+printf '%s' '{"id":"t1","running":false,"state":"idle"}'
+`,
+    )
+    writeFileSync(join(home, "bin/sleep"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(home, "bin/sleep"), 0o755)
+    const result = await run(home, ["wait", "t1", "--timeout", "1"], {
+      FAKE_COUNT: join(home, "count"),
+    })
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      state: "idle",
+      running: false,
+      timeout: false,
+    })
+    expect(await Bun.file(join(home, "count")).text()).toBe("3")
+    const args = await argsOf(home)
+    expect(args).toContain("--connect-timeout")
+    expect(args).toContain("--max-time")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("persistent observation failures return structured unknown and a lost start is not retried", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithStatus(home)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0)
+n=$((n+1)); printf '%s' "$n" > "$FAKE_COUNT"
+exit 52
+`,
+    )
+    writeFileSync(join(home, "bin/sleep"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(home, "bin/sleep"), 0o755)
+    const extra = { FAKE_COUNT: join(home, "count") }
+    const waited = await run(home, ["wait", "t1", "--timeout", "1"], extra)
+    expect(waited.code).toBe(1)
+    expect(JSON.parse(waited.stdout)).toMatchObject({
+      state: "unknown",
+      running: null,
+      code: "status_unavailable",
+    })
+    expect(await Bun.file(join(home, "count")).text()).toBe("12")
+    const started = await run(home, ["start", "--standalone"], extra)
+    expect(started.code).toBe(1)
+    expect(started.stderr).toContain("result NOT confirmed")
+    expect(await Bun.file(join(home, "count")).text()).toBe("13")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("wait clamps each status request to its remaining overall deadline", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithStatus(home)
+    writeFileSync(
+      join(home, "bin/date"),
+      `#!/bin/sh
+n=$(cat "$HOME/clock" 2>/dev/null || echo 0)
+printf '%s' "$((n+1))" > "$HOME/clock"
+case "$n" in 0) echo 0 ;; 1) echo 59 ;; *) echo 60 ;; esac
+`,
+    )
+    chmodSync(join(home, "bin/date"), 0o755)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+exit 28
+`,
+    )
+    const result = await run(home, ["wait", "t1", "--timeout", "1"])
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      state: "unknown",
+      running: null,
+      timeout: true,
+    })
+    const args = await argsOf(home)
+    expect(args[args.indexOf("--max-time") + 1]).toBe("1")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("wait treats a non-JSON HTTP 503 as a transient observation failure", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithStatus(home)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+n=$(cat "$HOME/count" 2>/dev/null || echo 0)
+printf '%s' "$((n+1))" > "$HOME/count"
+if [ "$n" -eq 0 ]; then printf '<html>unavailable</html>\\n503'; exit; fi
+printf '{"id":"t1","running":false,"state":"idle"}\\n200'
+`,
+    )
+    writeFileSync(join(home, "bin/sleep"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(home, "bin/sleep"), 0o755)
+    const result = await run(home, ["wait", "t1", "--timeout", "1"])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      state: "idle",
+      running: false,
+    })
+    expect(await Bun.file(join(home, "count")).text()).toBe("2")
+    expect(result.stdout).not.toContain("<html>")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

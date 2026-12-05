@@ -154,6 +154,10 @@ function installFetch(list?: unknown[]) {
     calls.push({ url, init })
     if (url.endsWith("/session") && (!init?.method || init.method === "GET"))
       return Response.json(sessionList)
+    if (url.endsWith("/message"))
+      return Response.json([
+        { info: { role: "assistant", finish: "stop" }, parts: [] },
+      ])
     if (url.includes("/session/") && init?.method === "DELETE") {
       if (failDeletes) return new Response("nope", { status: 500 })
       return Response.json({ id: url.split("/session/")[1] })
@@ -571,7 +575,7 @@ describe("DELETE /api/councils/:name", () => {
     expect(store.cleanup).toEqual([])
   })
 
-  test("unknown council 404s and a sleeping desktop refuses", async () => {
+  test("unknown close is idempotent and a sleeping desktop refuses nonempty cleanup", async () => {
     installFetch()
     const store = makeDb()
     expect(
@@ -583,9 +587,16 @@ describe("DELETE /api/councils/:name", () => {
           store.db,
         )) as Response
       ).status,
-    ).toBe(404)
+    ).toBe(200)
     phase = "sleeping"
-    findOrCreateCouncil(store.db, "user-1", "auth-review")
+    const council = findOrCreateCouncil(store.db, "user-1", "auth-review")
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "",
+      createdAt: 1,
+    })
     const res = (await request(
       "DELETE",
       "/api/councils/auth-review",
@@ -594,6 +605,147 @@ describe("DELETE /api/councils/:name", () => {
     )) as Response
     expect(res.status).toBe(409)
     expect(calls).toHaveLength(0)
+  })
+
+  test("a raced phase probe does not block verified idle cleanup (#160)", async () => {
+    installFetch()
+    phase = "sleeping"
+    death = { running: true, oomKilled: false, exitCode: null }
+    const store = makeDb()
+    const council = findOrCreateCouncil(store.db, "user-1", "race")
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "",
+      createdAt: 1,
+    })
+    const response = (await request(
+      "DELETE",
+      "/api/councils/race",
+      undefined,
+      store.db,
+    )) as Response
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      deleted: ["s1"],
+      closed: true,
+    })
+  })
+
+  test("a lost deletion receipt reconciles an already-absent upstream member", async () => {
+    installFetch()
+    const original = globalThis.fetch
+    globalThis.fetch = (async (url, init) =>
+      init?.method === "DELETE"
+        ? new Response("not found", { status: 404 })
+        : original(url, init)) as typeof fetch
+    const store = makeDb()
+    const council = findOrCreateCouncil(store.db, "user-1", "gone")
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "",
+      createdAt: 1,
+    })
+    expect(
+      await (
+        (await request(
+          "DELETE",
+          "/api/councils/gone",
+          undefined,
+          store.db,
+        )) as Response
+      ).json(),
+    ).toMatchObject({ deleted: ["s1"], closed: true })
+    expect(
+      await (
+        (await request(
+          "DELETE",
+          "/api/councils/gone",
+          undefined,
+          store.db,
+        )) as Response
+      ).json(),
+    ).toMatchObject({ alreadyGone: true, closed: true })
+  })
+
+  test("close checks member state server-side and requires explicit force for active members", async () => {
+    installFetch()
+    const original = globalThis.fetch
+    globalThis.fetch = (async (url, init) =>
+      String(url).endsWith("/session/status")
+        ? Response.json({ s1: { type: "busy" } })
+        : original(url, init)) as typeof fetch
+    const store = makeDb()
+    const council = findOrCreateCouncil(store.db, "user-1", "active")
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "",
+      createdAt: 1,
+    })
+    expect(
+      (
+        (await request(
+          "DELETE",
+          "/api/councils/active",
+          undefined,
+          store.db,
+        )) as Response
+      ).status,
+    ).toBe(409)
+    expect(calls.some((call) => call.init?.method === "DELETE")).toBe(false)
+    expect(
+      (
+        (await request(
+          "DELETE",
+          "/api/councils/active?force=1",
+          undefined,
+          store.db,
+        )) as Response
+      ).status,
+    ).toBe(200)
+  })
+
+  test("members added while closing stay tracked for a later pass", async () => {
+    installFetch()
+    const original = globalThis.fetch
+    const store = makeDb()
+    const council = findOrCreateCouncil(store.db, "user-1", "growing")
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "",
+      createdAt: 1,
+    })
+    globalThis.fetch = (async (url, init) => {
+      if (init?.method === "DELETE")
+        store.members.push({
+          councilId: council.id,
+          userId: "user-1",
+          sessionId: "s3",
+          role: "",
+          createdAt: 2,
+        })
+      return original(url, init)
+    }) as typeof fetch
+    const response = (await request(
+      "DELETE",
+      "/api/councils/growing",
+      undefined,
+      store.db,
+    )) as Response
+    expect(await response.json()).toMatchObject({
+      closed: false,
+      deleted: ["s1"],
+      skipped: [{ sessionId: "s3" }],
+    })
+    expect(store.councils).toHaveLength(1)
+    expect(store.members.map((row) => row.sessionId)).toEqual(["s3"])
   })
 })
 

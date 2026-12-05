@@ -33,6 +33,11 @@ import {
   readActiveTabId,
 } from "./cdp"
 import {
+  redactBrowserHeaders,
+  redactBrowserText,
+  redactBrowserUrl,
+} from "./privacy"
+import {
   emulationAction,
   metricsOverride,
   shapeSpec,
@@ -365,20 +370,6 @@ function cdpPort(session: string): number {
 
 // ---- pure shaping (unit-tested) ----
 
-function trimHeaders(headers: unknown): Record<string, string> | undefined {
-  if (!headers || typeof headers !== "object") return undefined
-  const out: Record<string, string> = {}
-  let count = 0
-  for (const [key, value] of Object.entries(
-    headers as Record<string, unknown>,
-  )) {
-    if (count >= 16) break
-    out[key] = String(value).slice(0, 200)
-    count += 1
-  }
-  return Object.keys(out).length > 0 ? out : undefined
-}
-
 // consoleAPICalled args are RemoteObjects: primitives carry `value`, objects
 // only a `description` preview. Join and cap — the agent needs the message,
 // not the whole object graph.
@@ -397,7 +388,10 @@ export function consoleText(args: unknown): string {
     if (row.description) return row.description
     return "?"
   })
-  return parts.join(" ").replace(/\s+/g, " ").trim().slice(0, 400)
+  return redactBrowserText(parts.join(" "))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 400)
 }
 
 export function shapeConsole(params: Record<string, unknown>): DevEvent {
@@ -409,7 +403,7 @@ export function shapeConsole(params: Record<string, unknown>): DevEvent {
     kind: "console",
     level: String(params.type ?? "log"),
     text: consoleText(params.args),
-    url: String(stack?.callFrames?.[0]?.url ?? ""),
+    url: redactBrowserUrl(String(stack?.callFrames?.[0]?.url ?? "")),
   }
 }
 
@@ -427,8 +421,8 @@ export function shapeException(params: Record<string, unknown>): DevEvent {
   return {
     ts: Date.now(),
     kind: "error",
-    text: raw.replace(/\s+/g, " ").trim().slice(0, 400),
-    url: String(details.url ?? ""),
+    text: redactBrowserText(raw).replace(/\s+/g, " ").trim().slice(0, 400),
+    url: redactBrowserUrl(String(details.url ?? "")),
   }
 }
 
@@ -440,11 +434,11 @@ export function shapeLogEntry(params: Record<string, unknown>): DevEvent {
     kind: "log",
     level: String(entry.level ?? params.level ?? "info"),
     source: String(entry.source ?? ""),
-    text: String(entry.text ?? "")
+    text: redactBrowserText(String(entry.text ?? ""))
       .replace(/\s+/g, " ")
       .trim()
       .slice(0, 400),
-    url: String(entry.url ?? params.url ?? ""),
+    url: redactBrowserUrl(String(entry.url ?? params.url ?? "")),
   }
 }
 
@@ -480,9 +474,9 @@ export function mergeNetworkEvent(
       kind: "request",
       id,
       method: String(request.method ?? ""),
-      url: String(request.url ?? ""),
+      url: redactBrowserUrl(String(request.url ?? "")),
       type: String(params.type ?? ""),
-      requestHeaders: trimHeaders(request.headers),
+      requestHeaders: redactBrowserHeaders(request.headers),
     })
     return null
   }
@@ -493,7 +487,7 @@ export function mergeNetworkEvent(
     const response = (params.response ?? {}) as Record<string, unknown>
     record.status = Number(response.status) || record.status
     record.mime = String(response.mimeType ?? record.mime ?? "")
-    record.responseHeaders = trimHeaders(response.headers)
+    record.responseHeaders = redactBrowserHeaders(response.headers)
     return null
   }
   if (method === "Network.loadingFinished") {
@@ -503,7 +497,7 @@ export function mergeNetworkEvent(
     return record
   }
   if (method === "Network.loadingFailed") {
-    record.fail = String(params.errorText ?? "failed")
+    record.fail = redactBrowserText(String(params.errorText ?? "failed"))
     record.ms = Date.now() - record.ts
     map.delete(id)
     return record
@@ -565,7 +559,12 @@ export function readConsole(
       out.push({ level: event.level, text: event.text, url: event.url })
     }
   }
-  return out.slice(-limit).map((row, index) => ({ ...row, n: index + 1 }))
+  return out.slice(-limit).map((row, index) => ({
+    ...row,
+    text: redactBrowserText(row.text),
+    url: redactBrowserUrl(row.url),
+    n: index + 1,
+  }))
 }
 
 export type RequestRow = Omit<RequestEvent, "kind" | "flushed">
@@ -591,7 +590,13 @@ export function readNetwork(
       continue
     if (!byId.has(event.id)) order.push(event.id)
     const { kind: _kind, flushed: _flushed, ...rest } = event
-    byId.set(event.id, rest as RequestEvent)
+    byId.set(event.id, {
+      ...rest,
+      url: redactBrowserUrl(event.url),
+      fail: event.fail ? redactBrowserText(event.fail) : undefined,
+      requestHeaders: redactBrowserHeaders(event.requestHeaders),
+      responseHeaders: redactBrowserHeaders(event.responseHeaders),
+    } as RequestEvent)
   }
   return order
     .map((id) => byId.get(id))

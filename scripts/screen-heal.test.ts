@@ -45,6 +45,10 @@ function rewrite(source: string, s: Sandbox): string {
     .replaceAll("/opt/open-bot/screen-list.sh", join(s.bin, "screen-list.sh"))
     .replaceAll("/opt/open-bot/screen-up.sh", join(s.bin, "screen-up.sh"))
     .replaceAll(
+      "/opt/open-bot/screen-ensure.sh",
+      join(s.bin, "screen-ensure.sh"),
+    )
+    .replaceAll(
       "/opt/open-bot/sync-chromium.sh",
       join(s.bin, "sync-chromium.sh"),
     )
@@ -122,6 +126,11 @@ printf '%s\\n' "$*" >> "$SUDO_LOG"
 exec "$@"`,
   )
   shim(s, "curl", "exit 0")
+  shim(
+    s,
+    "screen-ensure.sh",
+    'printf "ensure %s\\n" "$1" >> "$SUDO_LOG"; echo "screen capacity: another session holds the display" >&2; exit 1',
+  )
   shim(
     s,
     "runuser",
@@ -275,11 +284,11 @@ test("another live session holding the display still blocks the heal", async () 
     writeFileSync(s.pgrepExtra, "")
     const result = await run(s, "screen-heal.sh", "ses_a")
     expect(result.code).toBe(1)
-    expect(result.stderr).toContain("display 3 is taken by another session")
+    expect(result.stderr).toContain("another session holds the display")
     expect(await Bun.file(s.logFile).text()).toContain(
       "heal ses_a refused display:3",
     )
-    expect(await Bun.file(s.sudoLog).exists()).toBe(false)
+    expect(await Bun.file(s.sudoLog).text()).toBe("ensure ses_a\n")
   } finally {
     cleanup(s)
   }
@@ -295,9 +304,31 @@ test("a healthy screen exits the fast path without healing", async () => {
     writeFileSync(join(s.home, "cdp", "ses_a"), "9225")
     writeFileSync(s.listFile, "")
     writeFileSync(s.pgrepExtra, `user-data-dir=${s.profiles}/ses_a\n`)
+    mkdirSync(join(s.home, "vnc"), { recursive: true })
+    writeFileSync(join(s.home, "vnc", "ses_a"), "computer::5903")
     const result = await run(s, "screen-heal.sh", "ses_a")
     expect(result.code).toBe(0)
     expect(await Bun.file(s.sudoLog).exists()).toBe(false)
+    expect(await Bun.file(s.fakeLog).exists()).toBe(false)
+  } finally {
+    cleanup(s)
+  }
+}, 20000)
+
+test("a live screen with a mismatched CDP binding requests allocator recovery", async () => {
+  const s = await makeSandbox()
+  try {
+    writeRunDir(s, "ses_a", 3, livePid(s))
+    socketAt(s, 3)
+    mkdirSync(join(s.home, "cdp"), { recursive: true })
+    mkdirSync(join(s.home, "vnc"), { recursive: true })
+    writeFileSync(join(s.home, "cdp", "ses_a"), "9226")
+    writeFileSync(join(s.home, "vnc", "ses_a"), "computer::5904")
+    writeFileSync(s.listFile, "ses_a 3 4711\n")
+    writeFileSync(s.pgrepExtra, `user-data-dir=${s.profiles}/ses_a\n`)
+    const result = await run(s, "screen-heal.sh", "ses_a")
+    expect(result.code).toBe(1)
+    expect(await Bun.file(s.sudoLog).text()).toBe("ensure ses_a\n")
     expect(await Bun.file(s.fakeLog).exists()).toBe(false)
   } finally {
     cleanup(s)
@@ -316,6 +347,8 @@ test("screen-up refuses a display held by another live session", async () => {
     expect(await Bun.file(s.logFile).text()).toContain(
       "refused ses_a owner:ses_b",
     )
+    expect(await Bun.file(join(s.home, "vnc", "ses_a")).exists()).toBe(false)
+    expect(await Bun.file(join(s.home, "cdp", "ses_a")).exists()).toBe(false)
   } finally {
     cleanup(s)
   }

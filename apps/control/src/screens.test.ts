@@ -110,7 +110,9 @@ describe("thread screens", () => {
     expect(evictionPlan(alive, 2, ["c"])).toEqual(["a"])
     expect(evictionPlan(alive, 2, ["a", "c"])).toEqual([])
     expect(evictionPlan(alive, 1, null)).toEqual([])
-    expect(evictionPlan(alive, 1, ["a"])).toEqual(["c"])
+    // Freeing only one slot cannot fit a new screen under cap=1 while a
+    // protected existing screen remains. Refuse without evicting anything.
+    expect(evictionPlan(alive, 1, ["a"])).toEqual([])
   })
 
   test("display pick reuses a free preferred number", () => {

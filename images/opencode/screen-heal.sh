@@ -26,25 +26,38 @@ chromium() {
 # keeps a CLI-active screen fresh for the LRU pick (see ensureInner).
 run_dir=/run/open-bot/screens/$session
 display_now=$(cat "$run_dir/display" 2>/dev/null || true)
+case "$display_now" in [2-9]) ;; *) display_now="" ;; esac
 pid_now=$(cat "$run_dir/xvfb.pid" 2>/dev/null || true)
 if [ -n "$display_now" ] && [ -n "$pid_now" ] \
   && kill -0 "$pid_now" 2>/dev/null \
   && [ -S "/tmp/.X11-unix/X$display_now" ] \
+  && [ -s "/home/agent/.open-bot/vnc/$session" ] \
+  && [ -s "/home/agent/.open-bot/cdp/$session" ] \
+  && [ "$(cat "/home/agent/.open-bot/cdp/$session")" = "$((9222 + display_now))" ] \
+  && [ "$(cat "/home/agent/.open-bot/vnc/$session")" = "computer::$((5900 + display_now))" ] \
   && chromium; then
   touch "$run_dir/last-active" 2>/dev/null || true
   exit 0
 fi
-if "$list" 2>/dev/null | grep -q "^$session " && chromium; then
-  exit 0
+listing=$("$list" 2>/dev/null || true)
+if printf '%s\n' "$listing" | grep -q "^$session " && chromium; then
+  actual=$(printf '%s\n' "$listing" | awk -v session="$session" '$1 == session { print $2; exit }')
+  case "$actual" in
+    [2-9])
+      if [ "$(cat "/home/agent/.open-bot/cdp/$session" 2>/dev/null || true)" = "$((9222 + actual))" ] \
+        && [ "$(cat "/home/agent/.open-bot/vnc/$session" 2>/dev/null || true)" = "computer::$((5900 + actual))" ]; then exit 0; fi ;;
+  esac
+  # Live browser, mismatched transport binding: reconcile through the
+  # allocator, never drive the port that now belongs to somebody else.
+  exec /opt/open-bot/screen-ensure.sh "$session"
 fi
 portfile=/home/agent/.open-bot/cdp/$session
-[ -s "$portfile" ] || { echo "no screen for $session" >&2; exit 1; }
+[ -s "$portfile" ] || exec /opt/open-bot/screen-ensure.sh "$session"
 port=$(cat "$portfile")
 case "$port" in
   922[4-9] | 923[01]) ;;
   *)
-    echo "no screen for $session" >&2
-    exit 1
+    exec /opt/open-bot/screen-ensure.sh "$session"
     ;;
 esac
 display=$((port - 9222))
@@ -53,8 +66,7 @@ display=$((port - 9222))
 # row must never block its own heal (screen-up relaunches the browser below).
 if "$list" 2>/dev/null | grep -v "^$session " | awk '{print $2}' | grep -qx "$display"; then
   audit refused "display:$display"
-  echo "the screen for $session is gone and display $display is taken by another session. It returns on the next prompt." >&2
-  exit 1
+  exec /opt/open-bot/screen-ensure.sh "$session"
 fi
 sudo -n /opt/open-bot/screen-up.sh "$session" "$display" >/dev/null 2>&1 || true
 # screen-up serializes on a flock with the prompt-path ensure; on a cold or

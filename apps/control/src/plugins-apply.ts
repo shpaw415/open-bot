@@ -8,6 +8,7 @@ import type {
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import { cleanupGuardSharedThread, GUARD_JOB_RE, nextRunMs } from "./cron"
 import {
+  desktopPhase,
   endpoint,
   ensurePluginAgentsMd,
   type PluginToolFile,
@@ -177,7 +178,27 @@ async function vikingSkills(user: User, db: Db) {
 export async function flushPendingVikingSkills(db: Db, userId: string) {
   const user = db.userById(userId)
   if (!user) return
-  await flushPendingSkills(db, user, () => vikingSkills(user, db))
+  return await flushPendingSkills(db, user, () => vikingSkills(user, db))
+}
+
+// A failed sync otherwise waits indefinitely for another read or desktop wake.
+// The periodic drain recovers accepted revisions after a control restart while
+// leaving sleeping desktops asleep.
+export async function drainPendingVikingSkills(
+  db: Db,
+  onSynced?: (userId: string) => void,
+) {
+  for (const userId of db.pendingSkillUserIds()) {
+    try {
+      if (
+        (await desktopPhase(userId)) === "running" &&
+        (await flushPendingVikingSkills(db, userId))
+      )
+        onSynced?.(userId)
+    } catch {
+      // The authored row remains durable for the next pass.
+    }
+  }
 }
 
 // Re-mirrors every OpenViking skill to the desktop disk on wake, so skills

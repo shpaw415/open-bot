@@ -21,5 +21,7 @@ for path in "$dir"/*; do
   # merges it with its DB stamp so a busy agent's screen is never the LRU
   # victim. 0 when the stamp is missing (pre-update images).
   stamp=$(stat -c %Y "$path/last-active" 2>/dev/null || echo 0)
-  echo "$session $display $stamp"
+  held=""
+  [ ! -f "/home/agent/.open-bot/vnc/$session.hold" ] || held="held"
+  echo "$session $display $stamp $held"
 done

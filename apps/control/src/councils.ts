@@ -1,9 +1,11 @@
 import type { Db, User } from "@open-bot/db"
 import { lastAssistantText, lastTurnEnd, turnEndStalled } from "./delegations"
-import { desktopDeathInfo, desktopPhase, endpoint } from "./docker"
+import { resolveDesktopDaemon } from "./desktop-daemon"
+import { desktopPhase, endpoint } from "./docker"
 import type { EventHub } from "./events"
 import { builtins } from "./personas"
-import { cleanupDeletedThread, turnStateFromMessages } from "./threads"
+import { fetchSessionStatusMap, sessionObservation } from "./session-state"
+import { cleanupDeletedThread } from "./threads"
 
 export const COUNCIL_NAME_MAX = 48
 export const ROLE_MAX = 80
@@ -168,7 +170,14 @@ export function handleCouncils(
   if (!match) return null
   const name = decodeURIComponent(match[1] ?? "")
   if (req.method === "GET") return councilDetail(db, user, name)
-  if (req.method === "DELETE") return closeCouncil(db, user, hub, name)
+  if (req.method === "DELETE")
+    return closeCouncil(
+      db,
+      user,
+      hub,
+      name,
+      url.searchParams.get("force") === "1",
+    )
   return null
 }
 
@@ -176,24 +185,6 @@ export function handleCouncils(
 // paint every member `unknown` (#139/#144/#149) even while /session and
 // message reads on the same desktop worked. Only a 2xx JSON object counts as
 // a verified status map — a 5xx body must never read as "everyone idle".
-async function fetchSessionStatusMap(
-  base: string,
-  headers: Record<string, string> | undefined,
-): Promise<Record<string, { type?: string }> | null> {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 250))
-    const res = await fetch(`${base}/session/status`, {
-      headers,
-      signal: AbortSignal.timeout(10_000),
-    }).catch(() => null)
-    if (!res?.ok) continue
-    const body = await res.json().catch(() => null)
-    if (body && typeof body === "object" && !Array.isArray(body))
-      return body as Record<string, { type?: string }>
-  }
-  return null
-}
-
 // Per-member live status for the coordinating agent (and the dashboard): one
 // call that pairs each member's idle/busy state with the tail of its last
 // assistant reply, so a wake-up can read results without N transcript fetches.
@@ -256,30 +247,23 @@ async function councilStatus(
   // `unknown` with no cause named reads as a flap, not a diagnosis).
   let statusError = ""
   try {
-    const phase = await desktopPhase(user.id)
-    if (phase !== "running") {
-      const death = await desktopDeathInfo(user.id)
-      if (death && !death.running) {
-        desktop = {
-          running: false,
-          oomKilled: death.oomKilled,
-          exitCode: death.exitCode,
-        }
+    const resolved = await resolveDesktopDaemon(db, user)
+    if (!resolved.ready) {
+      if (resolved.desktop) {
+        desktop = resolved.desktop
         for (const member of members) {
           member.status = "desktop_down"
           member.statusSource = "live"
         }
         statusVerified = true
-      } else if (rows.length > 0) statusError = `desktop is ${phase}`
+      } else if (rows.length > 0)
+        statusError =
+          resolved.error === "desktop is not running"
+            ? `desktop is ${resolved.phase}`
+            : resolved.error
     }
-    if (!desktop && phase === "running" && rows.length > 0) {
-      const base = await endpoint(user.id, "opencode", 4096)
-      const desktop = db.desktop(user.id)
-      const headers = desktop
-        ? {
-            authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
-          }
-        : undefined
+    if (resolved.ready && rows.length > 0) {
+      const { base, headers } = resolved
       const [statusMap, sessionsRes] = await Promise.all([
         fetchSessionStatusMap(base, headers),
         fetch(`${base}/session`, {
@@ -306,20 +290,18 @@ async function councilStatus(
       await Promise.all(
         members.map(async (member) => {
           member.title = titles.get(member.sessionId) ?? ""
-          const type = statusMap?.[member.sessionId]?.type
-          member.status =
-            typeof type === "string" && type
-              ? type
-              : statusMap
-                ? "idle"
-                : "unknown"
-          if (statusMap) member.statusSource = "live"
           const res = await fetch(
             `${base}/session/${encodeURIComponent(member.sessionId)}/message`,
-            { headers, signal: AbortSignal.timeout(10_000) },
+            { headers, signal: AbortSignal.timeout(6_000) },
           ).catch(() => null)
-          if (!res?.ok) return
-          const messages = await res.json().catch(() => null)
+          const messages = res?.ok ? await res.json().catch(() => null) : null
+          const observed = sessionObservation(
+            statusMap,
+            member.sessionId,
+            messages,
+          )
+          member.status = observed.state
+          member.statusSource = observed.source
           member.lastReply = lastAssistantText(messages)
           const end = lastTurnEnd(messages)
           member.endState = end.state
@@ -328,14 +310,9 @@ async function councilStatus(
           // idle, even when /session/status is down — message evidence
           // never un-finishes, so the verdict stops flapping (#153). No
           // proof stays `unknown`; nothing here ever derives "busy".
-          if (
-            member.status === "unknown" &&
-            turnStateFromMessages(messages) === "idle"
-          ) {
-            member.status = "idle"
-            member.statusSource = "messages"
-          }
-          member.stalled = member.status === "idle" && turnEndStalled(end)
+          member.stalled =
+            member.status === "stalled" ||
+            (member.status === "idle" && turnEndStalled(end))
         }),
       )
     }
@@ -451,23 +428,77 @@ async function closeCouncil(
   user: User,
   hub: EventHub,
   name: string,
+  force = false,
 ): Promise<Response> {
   const council = db.councilByName(user.id, name)
-  if (!council) return json({ error: "not found" }, 404)
+  if (!council)
+    return json({ deleted: [], skipped: [], closed: true, alreadyGone: true })
   const rows = db.councilMembers(user.id, council.id)
-
-  const desktop = db.desktop(user.id)
-  if (!desktop) return json({ error: "desktop not found" }, 409)
-  const phase = await desktopPhase(user.id)
-  if (phase !== "running") return json({ error: "desktop is not running" }, 409)
-  let base: string
-  try {
-    base = await endpoint(user.id, "opencode", 4096)
-  } catch {
-    return json({ error: "desktop is not reachable" }, 502)
+  if (rows.length === 0) {
+    db.deleteCouncil(council.id, user.id)
+    hub.emit(user.id, { type: "councils.changed" })
+    hub.emit(user.id, { type: "threads.changed" })
+    return json({ deleted: [], skipped: [], closed: true })
   }
-  const headers = {
-    authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
+  const resolved = await resolveDesktopDaemon(db, user)
+  if (!resolved.ready)
+    return json(
+      {
+        error: resolved.error,
+        phase: resolved.phase,
+        ...(resolved.desktop ? { desktop: resolved.desktop } : {}),
+      },
+      resolved.status,
+    )
+  const { base, headers } = resolved
+
+  // The CLI's preflight is advisory: validate again at the mutation boundary,
+  // including message-list proof when live status is down. Unknown is never
+  // busy and never permission to delete. --force is an explicit caller choice.
+  if (!force) {
+    const statusMap = await fetchSessionStatusMap(base, headers)
+    const blocked = (
+      await Promise.all(
+        rows.map(async (row) => {
+          const url = `${base}/session/${encodeURIComponent(row.sessionId)}`
+          const response = await fetch(`${url}/message`, {
+            headers,
+            signal: AbortSignal.timeout(6_000),
+          }).catch(() => null)
+          const messages = response?.ok
+            ? await response.json().catch(() => null)
+            : null
+          if (response?.status === 404) {
+            const exists = await fetch(url, {
+              headers,
+              signal: AbortSignal.timeout(4_000),
+            }).catch(() => null)
+            if (exists?.status === 404) return null
+          }
+          const observed = sessionObservation(
+            statusMap,
+            row.sessionId,
+            messages,
+          )
+          return observed.running === false
+            ? null
+            : {
+                sessionId: row.sessionId,
+                state: observed.state,
+                source: observed.source,
+              }
+        }),
+      )
+    ).filter((row) => row !== null)
+    if (blocked.length)
+      return json(
+        {
+          error: "council members are active or could not be verified",
+          code: "council_not_idle",
+          members: blocked,
+        },
+        409,
+      )
   }
 
   const deleted: string[] = []
@@ -477,7 +508,7 @@ async function closeCouncil(
       `${base}/session/${encodeURIComponent(row.sessionId)}`,
       { method: "DELETE", headers, signal: AbortSignal.timeout(10_000) },
     ).catch(() => null)
-    if (!del || !del.ok) {
+    if (!del || (!del.ok && del.status !== 404)) {
       skipped.push({ sessionId: row.sessionId, reason: "delete failed" })
       continue
     }
@@ -488,8 +519,19 @@ async function closeCouncil(
     }
     deleted.push(row.sessionId)
   }
-  if (skipped.length === 0) db.deleteCouncil(council.id, user.id)
+  // A member added while the close was in flight belongs to the next pass,
+  // not to this snapshot. Never drop its membership with the council row.
+  const remaining = db.councilMembers(user.id, council.id)
+  for (const row of remaining) {
+    if (!skipped.some((item) => item.sessionId === row.sessionId))
+      skipped.push({
+        sessionId: row.sessionId,
+        reason: "member remains after cleanup or was added while closing",
+      })
+  }
+  const closed = remaining.length === 0
+  if (closed) db.deleteCouncil(council.id, user.id)
   hub.emit(user.id, { type: "councils.changed" })
   hub.emit(user.id, { type: "threads.changed" })
-  return json({ deleted, skipped })
+  return json({ deleted, skipped, closed })
 }

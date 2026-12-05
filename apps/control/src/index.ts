@@ -39,6 +39,7 @@ import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks } from "./plugin-hooks"
 import { convertGuardCrons } from "./plugins"
 import {
+  drainPendingVikingSkills,
   flushPendingPluginConfigs,
   flushPendingVikingSkills,
   reapplyPluginSetup,
@@ -99,7 +100,7 @@ const hub = new EventHub(
   (userId, event) => {
     onUpstreamEvent(db, userId, event)
     dispatchPluginHooks(db, userId, event)
-    dispatchDelegationWakes(db, userId, event)
+    dispatchDelegationWakes(db, userId, event, hub)
     dispatchThreadQueueFlush(db, hub, userId, event)
     dispatchPermissionAsks(db, hub, userId, event)
   },
@@ -209,6 +210,11 @@ void reconnectDesktopNetworks()
 setInterval(() => drainThreadQueues(db, hub), 30_000)
 
 const RESTART_COOLDOWN_MS = 5 * 60_000
+setInterval(() => {
+  void drainPendingVikingSkills(db, (userId) =>
+    hub.emit(userId, { type: "catalog.changed" }),
+  )
+}, 60_000)
 const restartAttempts = new Map<string, number>()
 
 // Every minute: stop desktops idle past the cutoff (never mid-turn), and

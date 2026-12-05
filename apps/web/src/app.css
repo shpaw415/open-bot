@@ -1131,6 +1131,17 @@ body,
   box-sizing: border-box;
 }
 
+/* Scroll the roster instead of flex-shrinking every member into the pane's
+   height. Keep subagent rows and their section label readable as well. */
+.ob-council-rail {
+  scrollbar-width: thin;
+  overscroll-behavior-y: contain;
+}
+
+.ob-council-rail > * {
+  flex-shrink: 0;
+}
+
 /* Council member chip strip (mobile viewer): one scrollable row above the
    transcript — the desktop rail's sidebar would eat the phone's width. */
 .ob-council-strip {

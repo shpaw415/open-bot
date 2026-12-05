@@ -1,6 +1,12 @@
 import type { Db, DelegationKind, User } from "@open-bot/db"
-import { desktopPhase, endpoint } from "./docker"
-import { applyThinkingEffort } from "./effort"
+import { resolveDesktopDaemon } from "./desktop-daemon"
+import type { EventHub } from "./events"
+import {
+  fetchSessionStatusMap,
+  type SessionStatusMap,
+  sessionObservation,
+} from "./session-state"
+import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 
 // Delegation wake-ups: when a delegated session (a council member or a
 // persona teammate) finishes its current work, the coordinating thread is
@@ -11,8 +17,9 @@ import { applyThinkingEffort } from "./effort"
 // Mechanics mirror the stuck-turn watchdog and plugin hooks: the opencode SSE
 // pump feeds every forwarded event here; `session.idle` for a watched subject
 // triggers a wake once every sibling subject of the same delegation is idle,
-// delivered as a prompt_async into the creator (deferred with `pending` while
-// the creator itself is busy). Any other event for a subject re-arms its rows
+// appended to the creator's persisted message queue, behind existing user
+// messages. The shared queue waits for the creator to be idle. Any other
+// event for a subject re-arms its rows
 // so follow-up work (`ob-thread post`, dashboard prompts) wakes again.
 
 const REPLY_TAIL = 400
@@ -22,10 +29,6 @@ const inFlight = new Set<string>()
 export type ResolvedCreator = {
   creator: string | null
   warning: string | null
-}
-
-function basicAuth(password: string): string {
-  return `Basic ${Buffer.from(`opencode:${password}`).toString("base64")}`
 }
 
 export function eventSessionId(event: {
@@ -86,17 +89,10 @@ async function opencodeContext(
   db: Db,
   userId: string,
 ): Promise<{ base: string; headers: Record<string, string> } | null> {
-  if ((await desktopPhase(userId)) !== "running") return null
-  const desktop = db.desktop(userId)
-  if (!desktop) return null
-  try {
-    return {
-      base: await endpoint(userId, "opencode", 4096),
-      headers: { authorization: basicAuth(desktop.opencodePassword) },
-    }
-  } catch {
-    return null
-  }
+  const resolved = await resolveDesktopDaemon(db, { id: userId })
+  return resolved.ready
+    ? { base: resolved.base, headers: resolved.headers }
+    : null
 }
 
 // The caller is busy awaiting the ob-thread call, so /session/status lists it
@@ -227,12 +223,13 @@ export function dispatchDelegationWakes(
   db: Db,
   userId: string,
   event: { type?: unknown; properties?: unknown },
+  hub?: EventHub,
 ): void {
   const type = typeof event.type === "string" ? event.type : ""
   const sessionId = eventSessionId(event)
   if (!sessionId) return
   if (type === "session.idle") {
-    void handleDelegationIdle(db, userId, sessionId)
+    void handleDelegationIdle(db, userId, sessionId, hub).catch(console.error)
     return
   }
   // Any other activity from a watched subject (a follow-up prompt, streamed
@@ -240,28 +237,24 @@ export function dispatchDelegationWakes(
   db.rearmDelegation(userId, sessionId)
 }
 
-type StatusMap = Record<string, { type?: string }>
-
-function isBusy(status: StatusMap, sessionId: string): boolean {
-  const type = status[sessionId]?.type
-  return Boolean(type && type !== "idle")
-}
+type StatusMap = SessionStatusMap
 
 export async function handleDelegationIdle(
   db: Db,
   userId: string,
   sessionId: string,
+  hub?: EventHub,
 ): Promise<void> {
   const rows = db.delegationWatchesBySubject(userId, sessionId)
   const pending = db.pendingDelegationWatches(userId, sessionId)
   if (rows.length === 0 && pending.length === 0) return
   const ctx = await opencodeContext(db, userId)
   if (!ctx) return
-  const status =
-    (await fetchJson<StatusMap>(ctx.base, ctx.headers, "/session/status")) ?? {}
-  if (pending.length > 0) await deliver(db, userId, ctx, status, pending)
+  const status = await fetchSessionStatusMap(ctx.base, ctx.headers)
+  if (!status) return
+  if (pending.length > 0) await deliver(db, userId, ctx, status, pending, hub)
   const unwoken = rows.filter((row) => row.wokenAt === null && !row.pending)
-  if (unwoken.length > 0) await deliver(db, userId, ctx, status, unwoken)
+  if (unwoken.length > 0) await deliver(db, userId, ctx, status, unwoken, hub)
 }
 
 // Last assistant text part in a session's message list — the member's answer
@@ -380,7 +373,25 @@ async function deliver(
   ctx: { base: string; headers: Record<string, string> },
   status: StatusMap,
   rows: WatchRow[],
+  hub?: EventHub,
 ): Promise<void> {
+  const idleProofs = new Map<string, Promise<boolean>>()
+  const knownIdle = (sessionId: string) => {
+    let proof = idleProofs.get(sessionId)
+    if (!proof) {
+      proof = (async () => {
+        if (status[sessionId]) return status[sessionId].type === "idle"
+        const messages = await fetchJson<unknown>(
+          ctx.base,
+          ctx.headers,
+          `/session/${encodeURIComponent(sessionId)}/message`,
+        )
+        return sessionObservation(status, sessionId, messages).running === false
+      })()
+      idleProofs.set(sessionId, proof)
+    }
+    return proof
+  }
   const groups = new Map<
     string,
     {
@@ -410,38 +421,36 @@ async function deliver(
       // this cycle must not re-arm a duplicate wake later. Pending rows are
       // included — they are the deferred delivery itself.
       rows2Wake = siblings.filter((row) => row.wokenAt === null)
-      const allIdle = siblings.every(
-        (row) => !isBusy(status, row.subjectSessionId),
-      )
+      const allIdle = (
+        await Promise.all(
+          siblings.map((row) => knownIdle(row.subjectSessionId)),
+        )
+      ).every(Boolean)
       if (!allIdle) continue
     } else {
       rows2Wake = group.rows
+      if (
+        !(
+          await Promise.all(
+            group.rows.map((row) => knownIdle(row.subjectSessionId)),
+          )
+        ).every(Boolean)
+      )
+        continue
     }
     if (rows2Wake.length === 0) continue
-    if (isBusy(status, group.creator)) {
-      // The coordinator is mid-turn; deliver on its next idle instead of
-      // injecting into a running conversation.
-      db.markDelegationsPending(
-        userId,
-        rows2Wake.map((row) => row.id),
-      )
-      continue
-    }
-    const flightKey = `${userId}:${group.creator}`
+    const flightKey = `${userId}:${group.creator}:${group.kind}:${group.councilId ?? rows2Wake[0]?.id}`
     if (inFlight.has(flightKey)) continue
     inFlight.add(flightKey)
     try {
-      const ok = await promptCreator(db, userId, ctx, group, rows2Wake)
-      if (ok)
-        db.markDelegationsWoken(
-          userId,
-          rows2Wake.map((row) => row.id),
-          Date.now(),
-        )
-      else
-        console.error(
-          `delegation wake to ${group.creator} failed — rows stay armed`,
-        )
+      await queueCreator(db, userId, ctx, group, rows2Wake, hub)
+      // Woken now means durably accepted into the queue. Subsequent idle
+      // events must not enqueue it again, even while the parent is busy.
+      db.markDelegationsWoken(
+        userId,
+        rows2Wake.map((row) => row.id),
+        Date.now(),
+      )
     } finally {
       inFlight.delete(flightKey)
     }
@@ -486,7 +495,7 @@ async function subjectSummaries(
   return summaries
 }
 
-async function promptCreator(
+async function queueCreator(
   db: Db,
   userId: string,
   ctx: { base: string; headers: Record<string, string> },
@@ -497,7 +506,8 @@ async function promptCreator(
     creator: string
   },
   rowsToWake: WatchRow[],
-): Promise<boolean> {
+  hub?: EventHub,
+): Promise<void> {
   const subjects = [
     ...new Set(
       (group.kind === "council" && group.councilId
@@ -508,20 +518,7 @@ async function promptCreator(
   ]
   const summaries = await subjectSummaries(ctx, subjects)
   const text = wakeText(db, userId, group, subjects, summaries)
-  const body: Record<string, unknown> = {
-    parts: [{ type: "text", text }],
-  }
-  await applyThinkingEffort(db, userId, body)
-  const res = await fetch(
-    `${ctx.base}/session/${encodeURIComponent(group.creator)}/prompt_async`,
-    {
-      method: "POST",
-      headers: { ...ctx.headers, "content-type": "application/json" },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(15_000),
-    },
-  ).catch(() => null)
-  return Boolean(res?.ok)
+  enqueueDelegationMessage(db, userId, group.creator, text, hub)
 }
 
 function wakeText(

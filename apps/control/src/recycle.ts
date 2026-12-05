@@ -13,6 +13,7 @@ import { dataDir, names } from "./env"
 import { stopFileWatch } from "./file-watch"
 import { resolveDesktopProviders } from "./key-vault"
 import { reapplyPluginSetup } from "./plugins-apply"
+import { fetchSessionStatusMap } from "./session-state"
 
 if (!existsSync("/.dockerenv") && process.env.OPEN_BOT_IN_DOCKER !== "1") {
   console.error("recycle runs inside the open-bot container")
@@ -42,21 +43,24 @@ for (const userId of db.desktopUserIds()) {
   if (!(await isRunning(names(userId).opencode))) continue
   try {
     const base = await endpoint(userId, "opencode", 4096)
-    const status = (await (
-      await fetch(`${base}/session/status`, {
-        headers: {
-          authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
-        },
-        signal: AbortSignal.timeout(10_000),
-      })
-    ).json()) as unknown
+    const status = await fetchSessionStatusMap(base, {
+      authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
+    })
+    if (status === null && !force)
+      throw new Error("session status is unverified")
     if (busyIds(status).length > 0 && !force) {
       skipped += 1
       console.log(`busy ${names(userId).opencode}, skipped until idle`)
       continue
     }
   } catch {
-    // status unreadable; treat as idle and continue the restart
+    if (!force) {
+      skipped += 1
+      console.log(
+        `status unverified for ${names(userId).opencode}, skipped until idle can be confirmed`,
+      )
+      continue
+    }
   }
   console.log(`restarting ${names(userId).opencode}`)
   db.touchDesktop(userId)

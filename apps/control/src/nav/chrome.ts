@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto"
 import { unlinkSync } from "node:fs"
 import {
+  boundCdpPort,
   type CdpSocket,
   clearActiveTabId,
   evaluate,
@@ -27,6 +28,11 @@ import {
   writeBodyRequest,
   writeDesiredViewport,
 } from "./devtools"
+import {
+  redactBrowserReceipt,
+  redactBrowserText,
+  redactBrowserUrl,
+} from "./privacy"
 import {
   expectedCssSize,
   orientationOf,
@@ -83,10 +89,10 @@ export const STATE_SCRIPT =
 export function shapeState(raw: unknown): PageState {
   const row = (raw ?? {}) as Record<string, unknown>
   return {
-    url: String(row.url ?? ""),
-    title: String(row.title ?? ""),
-    heading: String(row.heading ?? ""),
-    text: String(row.text ?? ""),
+    url: redactBrowserUrl(String(row.url ?? "")),
+    title: redactBrowserText(String(row.title ?? "")),
+    heading: redactBrowserText(String(row.heading ?? "")),
+    text: redactBrowserText(String(row.text ?? "")),
   }
 }
 
@@ -251,14 +257,7 @@ export type TabLine = {
 // not needed to manage tabs and must not ride into the model context.
 // `--full` is the explicit opt-in when the complete URL is the point.
 export function redactTabUrl(url: string): string {
-  try {
-    const parsed = new URL(url)
-    parsed.search = ""
-    parsed.hash = ""
-    return parsed.toString()
-  } catch {
-    return url.split(/[?#]/)[0] ?? url
-  }
+  return redactBrowserUrl(url)
 }
 
 export async function tabsLine(
@@ -1354,7 +1353,7 @@ export function verbFrom(argv: string[]): {
 // once inside the same call saves the agent a whole step. Healthy calls pay
 // no heal cost at all — the wrappers no longer run it up front.
 const UNREACHABLE =
-  /unable to connect|not reachable|econnrefused|fetch failed|no page on this screen|cdp connection (timed out|failed)/i
+  /unable to connect|not reachable|econnrefused|fetch failed|no page on this screen|screen binding|cdp connection (timed out|failed)/i
 
 function heal(session: string | undefined) {
   if (!session) return
@@ -1381,7 +1380,7 @@ export async function withHeal<T>(
 }
 
 async function main() {
-  const port = Number(process.argv[2])
+  let port = Number(process.argv[2])
   const session = process.argv[3]
   const argv = process.argv.slice(4)
   const { verb, url, arg } = verbFrom(argv)
@@ -1390,59 +1389,57 @@ async function main() {
   // The verb itself arrives as the first positional; every verb that reads
   // positionals wants the rest.
   const args = positional[0] === verb ? positional.slice(1) : positional
+  const onScreen = <T>(run: () => Promise<T>) =>
+    withHeal(session, () => {
+      port = boundCdpPort(session, port)
+      return run()
+    })
   let state: PageState | TabLine | Record<string, unknown>
   if (verb === "navigate")
-    state = await withHeal(session, () => navigate(port, session, url ?? ""))
+    state = await onScreen(() => navigate(port, session, url ?? ""))
   else if (verb === "newtab")
-    state = await withHeal(session, () => newTab(port, session, url ?? ""))
+    state = await onScreen(() => newTab(port, session, url ?? ""))
   else if (verb === "tabs")
-    state = await withHeal(session, () =>
+    state = await onScreen(() =>
       tabsLine(port, session, { full: flags.full === true }),
     )
   else if (verb === "switch") {
     if (!arg) throw new Error(USAGE)
-    state = await withHeal(session, () => switchTab(port, session, arg))
+    state = await onScreen(() => switchTab(port, session, arg))
   } else if (verb === "closetab")
-    state = await withHeal(session, () => closeTab(port, session, arg ?? ""))
-  else if (verb === "url")
-    state = await withHeal(session, () => current(port, session))
+    state = await onScreen(() => closeTab(port, session, arg ?? ""))
+  else if (verb === "url") state = await onScreen(() => current(port, session))
   else if (verb === "back")
-    state = await withHeal(session, () => history(port, session, -1))
+    state = await onScreen(() => history(port, session, -1))
   else if (verb === "forward")
-    state = await withHeal(session, () => history(port, session, 1))
+    state = await onScreen(() => history(port, session, 1))
   else if (verb === "reload")
-    state = await withHeal(session, () =>
-      reload(port, session, flags.fresh === true),
-    )
+    state = await onScreen(() => reload(port, session, flags.fresh === true))
   else if (verb === "console") state = await consoleCmd(session, flags)
   else if (verb === "network")
     state = await withHeal(session, () => networkCmd(session, args, flags))
   else if (verb === "metrics")
-    state = await withHeal(session, () => metricsCmd(port, session))
+    state = await onScreen(() => metricsCmd(port, session))
   else if (verb === "dom")
-    state = await withHeal(session, () => domCmd(port, session, args, flags))
+    state = await onScreen(() => domCmd(port, session, args, flags))
   else if (verb === "eval")
-    state = await withHeal(session, () => evalCmd(port, session, args, flags))
+    state = await onScreen(() => evalCmd(port, session, args, flags))
   else if (verb === "storage")
-    state = await withHeal(session, () =>
-      storageCmd(port, session, args, flags),
-    )
+    state = await onScreen(() => storageCmd(port, session, args, flags))
   else if (verb === "cache")
-    state = await withHeal(session, () => cacheCmd(port, session, args, flags))
+    state = await onScreen(() => cacheCmd(port, session, args, flags))
   // viewport parses its own argv tail: its bare flags (--landscape,
   // --desktop) must not swallow a following preset the way the generic
   // flag parser would.
   else if (verb === "viewport")
-    state = await withHeal(session, () =>
-      viewportCmd(port, session, argv.slice(1)),
-    )
+    state = await onScreen(() => viewportCmd(port, session, argv.slice(1)))
   else throw new Error(USAGE)
   // eval --raw: the JSON value alone on the line, no {url, value} envelope.
   if (typeof state === "object" && state !== null && "__raw" in state) {
     console.log(String((state as { __raw: unknown }).__raw))
     return
   }
-  console.log(JSON.stringify(state))
+  console.log(JSON.stringify(redactBrowserReceipt(state)))
 }
 
 // The stderr line for a failed verb. A dead-renderer timeout recovers by
@@ -1464,7 +1461,7 @@ if (import.meta.main) {
     if (/unable to connect|econnrefused|fetch failed/i.test(raw)) {
       message = "chrome is not reachable on this screen"
     }
-    console.error(recoveryAdvice(message))
+    console.error(redactBrowserText(recoveryAdvice(message)))
     process.exit(1)
   })
 }

@@ -18,6 +18,7 @@ Usage:
   ob-thread list
   ob-thread read ID [N]
   ob-thread wait ID [--timeout MIN]
+  ob-thread screen ID [--ensure]
   ob-thread dirs
   ob-thread councils
   ob-thread council status NAME
@@ -121,6 +122,10 @@ read ID [N] prints the last N messages (default 6) of a thread you manage
 council member or teammate wrote — one cheap call instead of the council
 pane.
 
+screen ID shows the latest control-plane provisioning receipt (not a continuous
+liveness probe). screen ID --ensure requests safe allocation/recovery through
+the shared allocator; capacity or user-held failures never take another screen.
+
 wait blocks until a thread you manage (same scope as stop) finishes its
 current turn, polling every few seconds — the supported way to wait on a
 teammate or council member from inside your own turn. --timeout MIN caps
@@ -128,7 +133,9 @@ the block (default 60, maximum 110 minutes, which stays under the
 stuck-command watchdog budget this command is recognized by). It prints one
 JSON line with the final state and exits 0 whether the thread went idle or
 the timeout hit ("timeout": true tells them apart); transient control-plane
-hiccups are tolerated. Prefer this over raw sleep loops — a plain command
+hiccups are tolerated. An unverified wait returns running:null, state:unknown
+and exits nonzero, including when its deadline expires during an outage.
+Prefer this over raw sleep loops — a plain command
 held past ~15 minutes gets killed as stuck.
 
 dirs lists the dashboard thread folders.
@@ -221,20 +228,45 @@ request() {
   # receipt — its 502, or the explicit unconfirmed error below — instead of
   # hanging until the outer tool timeout kills it with no output at all.
   req_rc=0
-  if [ -n "${REQ_MAX_TIME:-}" ]; then
-    set -- --connect-timeout 5 --max-time "$REQ_MAX_TIME"
-  else
-    set --
-  fi
+  # Every observation is bounded too: a stalled status connection must not
+  # outlive wait's overall deadline. Mutations are never replayed just because
+  # their response was lost; the transport envelope says the result is unknown.
+  max_time=${REQ_MAX_TIME:-45}
+  if [ "$method" = "GET" ]; then max_time=${REQ_MAX_TIME:-20}; fi
+  set -- --connect-timeout 5 --max-time "$max_time"
   if [ -n "$body" ]; then
     req_out=$(curl -sS "$@" -X "$method" -H "Authorization: Bearer $TOKEN" \
-      -H "content-type: application/json" -d "$body" "$BASE$path") || req_rc=$?
+      --write-out '\n%{http_code}' -H "content-type: application/json" -d "$body" "$BASE$path") || req_rc=$?
   else
-    req_out=$(curl -sS "$@" -X "$method" -H "Authorization: Bearer $TOKEN" "$BASE$path") || req_rc=$?
+    req_out=$(curl -sS "$@" -X "$method" -H "Authorization: Bearer $TOKEN" --write-out '\n%{http_code}' "$BASE$path") || req_rc=$?
   fi
   if [ "$req_rc" -ne 0 ]; then
-    printf '{"error":"request to control plane failed or timed out (curl %s) — result NOT confirmed; verify with ob-thread read/status before retrying (a retry of post/notify-parent/relay with the same text is deduplicated)"}' "$req_rc"
+    retryable=false
+    case "$req_rc" in 6|7|18|28|52|55|56) retryable=true ;; esac
+    printf '{"code":"transport_unavailable","retryable":%s,"error":"request to control plane failed or timed out (curl %s) — result NOT confirmed; verify with ob-thread read/status before retrying (a retry of post/notify-parent/relay with the same text is deduplicated)"}' "$retryable" "$req_rc"
     return 0
+  fi
+  newline='
+'
+  http_code=${req_out##*"$newline"}
+  case "$http_code" in
+    [1-5][0-9][0-9]) req_out=${req_out%"$newline"*} ;;
+    *) http_code=0 ;;
+  esac
+  if [ "$method" = "GET" ]; then
+    case "$http_code" in
+      429|5[0-9][0-9])
+        # HTML proxy errors are observations too, never a successful empty
+        # transcript. Do not echo the possibly sensitive proxy body.
+        req_out=$(printf '%s' "$req_out" | jq --argjson status "$http_code" '
+          if type == "object" then . + {retryable:true, httpStatus:$status}
+          else error("not an object") end' 2>/dev/null) || \
+          req_out=$(jq -n --argjson status "$http_code" '{error:"control-plane observation unavailable", code:"observation_unavailable", retryable:true, httpStatus:$status}')
+        ;;
+      404)
+        req_out=$(printf '%s' "$req_out" | jq '. + {httpStatus:404}' 2>/dev/null) || req_out='{"error":"not found","httpStatus":404}'
+        ;;
+    esac
   fi
   printf '%s' "$req_out"
 }
@@ -317,6 +349,14 @@ request_retry_transient() {
   attempt=0
   while :; do
     out=$(request "$method" "$path" "$body")
+    # Only read-only calls may retry an ambiguous transport outcome. Starting
+    # another member after a lost POST acknowledgement can create two writers.
+    if [ "$method" = "GET" ] && [ "$(printf '%s' "$out" | jq -r '.retryable // false' 2>/dev/null)" = "true" ]; then
+      attempt=$(( attempt + 1 ))
+      if [ "$attempt" -ge 3 ]; then printf '%s' "$out"; return; fi
+      sleep 2
+      continue
+    fi
     errmsg=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || errmsg=""
     case "$errmsg" in
       "desktop is not running" | "desktop is not reachable")
@@ -610,22 +650,30 @@ case "$cmd" in
         [ -n "$name" ] || { usage; exit 2; }
         # Closing deletes every member thread — refuse while one is still
         # working so unfinished work is not silently lost.
-        status_out=$(request GET "/api/councils/$(urlencode "$name")/status" 2>/dev/null) || status_out=""
+        status_out=$(request_retry_transient GET "/api/councils/$(urlencode "$name")/status" 2>/dev/null) || status_out=""
         # `unknown` is "could not verify" (#139), never confirmed running
         # work. Only a verified non-idle, non-unknown state is busy.
-        busy=$(printf '%s' "$status_out" | jq -r '[.members[]? | select(.status != "idle" and .status != "unknown")] | length' 2>/dev/null) || busy=""
-        unverified=$(printf '%s' "$status_out" | jq -r 'if .statusVerified == false then ([.members[]? | select(.status == "unknown")] | length) else 0 end' 2>/dev/null) || unverified=""
+        busy=$(printf '%s' "$status_out" | jq -r '[.members[]? | select(.status == "busy" or .status == "retry" or .status == "starting")] | length' 2>/dev/null) || busy=""
+        unverified=$(printf '%s' "$status_out" | jq -r 'if (.members | type) != "array" then 1 else ([.members[]? | select(.status == "unknown")] | length) end' 2>/dev/null) || unverified="1"
+        if [ "$(printf '%s' "$status_out" | jq -r '.httpStatus // 0' 2>/dev/null)" = "404" ]; then unverified=0; fi
         if [ -z "$force" ] && [ -n "$busy" ] && [ "$busy" -gt 0 ]; then
           echo "ob-thread: $busy member(s) of $name are still running — check \`ob-thread council status $name\`, wait for them to finish, or pass --force to close anyway" >&2
-          printf '%s' "$status_out" | jq -r '.members[]? | select(.status != "idle" and .status != "unknown") | "  - [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(.status))"' >&2
+          printf '%s' "$status_out" | jq -r '.members[]? | select(.status == "busy" or .status == "retry" or .status == "starting") | "  - [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(.status))"' >&2
           exit 1
         fi
         if [ -z "$force" ] && [ -n "$unverified" ] && [ "$unverified" -gt 0 ]; then
           echo "ob-thread: could not verify $unverified member(s) of $name (status unknown) — that is not confirmed running work; retry \`ob-thread council status $name\` in a moment, or pass --force to close anyway" >&2
           exit 1
         fi
-        out=$(request DELETE "/api/councils/$(urlencode "$name")")
+        force_query=""
+        if [ -n "$force" ]; then force_query="?force=1"; fi
+        out=$(request DELETE "/api/councils/$(urlencode "$name")$force_query")
         fail_on_error "$out"
+        if [ "$(printf '%s' "$out" | jq -r '.closed // false')" = "true" ]; then
+          printf '%s' "$out" | jq -r 'if (.deleted | length) > 0 then "deleted: " + (.deleted | join(", ")) else empty end'
+          echo "council $name closed"
+          exit 0
+        fi
         deleted=$(printf '%s' "$out" | jq -r '.deleted | length')
         if [ "$deleted" -gt 0 ]; then
           printf '%s' "$out" | jq -r '"deleted: " + (.deleted | join(", "))'
@@ -684,7 +732,16 @@ case "$cmd" in
     deadline=$(( started + timeout_min * 60 ))
     errors=0
     while :; do
-      out=$(request GET "/api/threads/$(urlencode "$id")/status" 2>/dev/null) || out=""
+      now=$(date +%s)
+      remaining=$((deadline - now))
+      if [ "$remaining" -le 0 ]; then
+        jq -n --arg id "$id" --argjson waited "$((now - started))" \
+          '{id:$id, running:null, state:"unknown", waitedSeconds:$waited, timeout:true, code:"status_unavailable"}'
+        exit 1
+      fi
+      request_budget=20
+      if [ "$remaining" -lt "$request_budget" ]; then request_budget=$remaining; fi
+      out=$(REQ_MAX_TIME=$request_budget request GET "/api/threads/$(urlencode "$id")/status" 2>/dev/null) || out=""
       state=""
       if [ -n "$out" ]; then
         state=$(printf '%s' "$out" | jq -r '.state // empty' 2>/dev/null) || state=""
@@ -692,13 +749,14 @@ case "$cmd" in
           # A booting desktop transiently answers "desktop is not running";
           # the next poll succeeds, so ride the same retry budget as hiccups.
           errmsg=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || errmsg=""
-          case "$errmsg" in
-            "desktop is not running"|"desktop is not reachable") ;;
+          transient=$(printf '%s' "$out" | jq -r '.retryable // false' 2>/dev/null) || transient=false
+          case "$errmsg:$transient" in
+            "desktop is not running:"*|"desktop is not reachable:"*|*:true) ;;
             *) fail_on_error "$out" ;;
           esac
         fi
       fi
-      if [ -n "$state" ]; then
+      if [ -n "$state" ] && [ "$state" != "unknown" ]; then
         errors=0
         now=$(date +%s)
         if [ "$state" != "busy" ] && [ "$state" != "starting" ]; then
@@ -715,11 +773,34 @@ case "$cmd" in
         errors=$(( errors + 1 ))
         if [ "$errors" -ge 12 ]; then
           echo "ob-thread: status check keeps failing" >&2
+          now=$(date +%s)
+          jq -n --arg id "$id" --argjson waited "$((now - started))" \
+            '{id:$id, running:null, state:"unknown", waitedSeconds:$waited, timeout:false, code:"status_unavailable"}'
           exit 1
         fi
       fi
-      sleep 5
+      now=$(date +%s)
+      remaining=$((deadline - now))
+      delay=5
+      if [ "$remaining" -lt "$delay" ]; then delay=$remaining; fi
+      if [ "$delay" -gt 0 ]; then sleep "$delay"; fi
     done
+    ;;
+  screen)
+    [ $# -ge 1 ] && [ $# -le 2 ] || { usage; exit 2; }
+    id="$1"
+    method=GET
+    if [ $# -eq 2 ]; then
+      [ "$2" = "--ensure" ] || { usage; exit 2; }
+      method=POST
+    fi
+    out=$(request "$method" "/api/threads/$(urlencode "$id")/screen")
+    fail_on_error "$out"
+    printf '%s\n' "$out" | jq .
+    if [ "$method" = "POST" ]; then
+      state=$(printf '%s' "$out" | jq -r '.state // empty')
+      case "$state" in ready|allocating) ;; *) exit 1 ;; esac
+    fi
     ;;
   delete)
     ids=""

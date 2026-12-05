@@ -72,7 +72,7 @@ run_suite shell-baseline "$runs" sh -c "true"
 run_suite bun-start "$runs" bun -e "0"
 run_suite heal-healthy "$runs" /opt/open-bot/screen-heal.sh "$session"
 run_suite chrome-url-wrapper "$runs" ob-chrome --session "$session" url
-run_suite chrome-url-direct "$runs" bun /opt/open-bot/nav/chrome.ts "$port" url
+run_suite chrome-url-direct "$runs" bun /opt/open-bot/nav/chrome.ts "$port" "$session" url
 run_suite chrome-navigate "$runs" ob-chrome --session "$session" navigate "$url"
 run_suite page-read "$runs" ob-page --session "$session" read
 ' _ "$session" "$display" "$runs" "$url" | awk -v runs="$runs" '

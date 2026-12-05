@@ -2388,6 +2388,13 @@ export function openDatabase(path: string) {
         .where(eq(pendingSkills.userId, userId))
         .all() as PendingSkillRow[]
     },
+    pendingSkillUserIds(): string[] {
+      return orm
+        .selectDistinct({ userId: pendingSkills.userId })
+        .from(pendingSkills)
+        .all()
+        .map((row) => row.userId)
+    },
     pendingSkill(userId: string, name: string): PendingSkillRow | null {
       return (orm
         .select()
@@ -2421,6 +2428,45 @@ export function openDatabase(path: string) {
           and(eq(pendingSkills.userId, userId), eq(pendingSkills.name, name)),
         )
         .run()
+    },
+    // A background sync must never complete over a newer authored revision.
+    // Sync-attempt bookkeeping does not advance updatedAt (the revision).
+    deletePendingSkillRevision(row: PendingSkillRow) {
+      return (
+        orm
+          .delete(pendingSkills)
+          .where(
+            and(
+              eq(pendingSkills.userId, row.userId),
+              eq(pendingSkills.name, row.name),
+              eq(pendingSkills.updatedAt, row.updatedAt),
+              eq(pendingSkills.body, row.body),
+              eq(pendingSkills.description, row.description),
+              eq(pendingSkills.previousName, row.previousName),
+            ),
+          )
+          .returning({ name: pendingSkills.name })
+          .all().length > 0
+      )
+    },
+    updatePendingSkillAttempt(row: PendingSkillRow, lastError: string) {
+      return (
+        orm
+          .update(pendingSkills)
+          .set({ attempts: row.attempts + 1, lastError })
+          .where(
+            and(
+              eq(pendingSkills.userId, row.userId),
+              eq(pendingSkills.name, row.name),
+              eq(pendingSkills.updatedAt, row.updatedAt),
+              eq(pendingSkills.body, row.body),
+              eq(pendingSkills.description, row.description),
+              eq(pendingSkills.previousName, row.previousName),
+            ),
+          )
+          .returning({ name: pendingSkills.name })
+          .all().length > 0
+      )
     },
     sandboxProfiles(userId: string): SandboxProfileRow[] {
       return orm

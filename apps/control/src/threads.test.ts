@@ -1916,7 +1916,11 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
   })
 
   test("status reports a starting session instead of faking idle", async () => {
-    installManageFetch()
+    installManageFetch({
+      w1: [
+        { info: { role: "user", time: { created: Date.now() } }, parts: [] },
+      ],
+    })
     statuses = {}
     const starting = await manage(
       "/api/threads/w1/status",
@@ -2038,6 +2042,24 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     })
   })
 
+  test("status falls back to newest-turn proof after a live status failure", async () => {
+    installManageFetch({
+      w1: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+    })
+    const original = globalThis.fetch
+    globalThis.fetch = (async (url, init) =>
+      String(url).endsWith("/session/status")
+        ? new Response("unavailable", { status: 503 })
+        : original(url, init)) as typeof fetch
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      undefined,
+      "GET",
+    )
+    expect(await res.json()).toMatchObject({ state: "idle", running: false })
+  })
+
   test("status keeps 404 when the missing entry is a gone session", async () => {
     installManageFetch()
     statuses = {}
@@ -2120,6 +2142,37 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     expect(isThreadRequest("/api/threads/s1/stop", "GET")).toBe(false)
     expect(isThreadRequest("/api/threads/s1/pause", "POST")).toBe(false)
     expect(isThreadRequest("/api/threads//stop", "POST")).toBe(false)
+    expect(isThreadRequest("/api/threads/s1/screen", "GET")).toBe(true)
+    expect(isThreadRequest("/api/threads/s1/screen", "POST")).toBe(true)
+    expect(isThreadRequest("/api/threads/s1/screen", "DELETE")).toBe(false)
+  })
+
+  test("screen requests return an actionable failed provision rather than an indefinite startup promise", async () => {
+    installManageFetch()
+    const original = globalThis.fetch
+    const id = `screen-${crypto.randomUUID()}`
+    globalThis.fetch = (async (url, init) =>
+      String(url).endsWith(`/session/${id}`)
+        ? Response.json({ id, title: "worker:screen" })
+        : original(url, init)) as typeof fetch
+    const before = await manage(
+      `/api/threads/${id}/screen`,
+      undefined,
+      undefined,
+      "GET",
+    )
+    expect(await before.json()).toMatchObject({
+      sessionId: id,
+      state: "unallocated",
+      coverage: "last-provision",
+    })
+    const ensure = await manage(`/api/threads/${id}/screen`)
+    expect(ensure.status).toBe(503)
+    expect(await ensure.json()).toMatchObject({
+      sessionId: id,
+      state: "failed",
+      code: "screen_failed",
+    })
   })
 
   test("status exposes a provider usage-limit failure as lastError (#65)", async () => {
@@ -2155,9 +2208,18 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     expect(body.lastActivityAt).toBe(3)
   })
 
-  test("notify-parent prompts only the recorded delegation creator (#62)", async () => {
+  test("notify-parent queues only for the recorded creator and dedupes retries (#62)", async () => {
     installManageFetch()
+    const queued: { userId: string; sessionId: string; text: string }[] = []
     const db = Object.assign(managedDb(["p1"]), {
+      enqueueThreadMessage: (row: {
+        userId: string
+        sessionId: string
+        text: string
+      }) => {
+        queued.push(row)
+        return row
+      },
       delegationWatchesBySubject: (_userId: string, sessionId: string) =>
         sessionId === "p1"
           ? [{ creatorSessionId: "u1", wokenAt: null, pending: false }]
@@ -2165,17 +2227,37 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     })
     const res = await manage(
       "/api/threads/p1/notify-parent",
-      { message: "Contract: POST /api/export accepts {format}" },
+      {
+        message: "Contract: POST /api/export accepts {format}",
+        dedupeId: "notify-queue-141",
+      },
       db as never,
     )
     expect(res.status).toBe(200)
-    expect(await res.json()).toEqual({ id: "p1", parent: "u1", notified: true })
-    const prompt = calls.find((call) =>
-      call.url.endsWith("/session/u1/prompt_async"),
+    expect(await res.json()).toEqual({
+      id: "p1",
+      parent: "u1",
+      notified: true,
+      queued: true,
+    })
+    expect(queued).toHaveLength(1)
+    expect(queued[0]).toMatchObject({ userId: "user-1", sessionId: "u1" })
+    expect(queued[0]?.text).toContain("[teammate update")
+    expect(queued[0]?.text).toContain("POST /api/export")
+    expect(calls.some((call) => call.url.endsWith("/prompt_async"))).toBe(false)
+    const retry = await manage(
+      "/api/threads/p1/notify-parent",
+      {
+        message: "Contract: POST /api/export accepts {format}",
+        dedupeId: "notify-queue-141",
+      },
+      db as never,
     )
-    expect(prompt).toBeDefined()
-    expect(String(prompt?.init?.body)).toContain("[teammate update")
-    expect(String(prompt?.init?.body)).toContain("POST /api/export")
+    expect(await retry.json()).toMatchObject({
+      queued: true,
+      deduplicated: true,
+    })
+    expect(queued).toHaveLength(1)
   })
 
   test("post/notify-parent dedupeId makes a retry a no-op receipt (#141)", async () => {

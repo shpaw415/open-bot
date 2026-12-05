@@ -44,6 +44,7 @@ import {
   UNLIMITED_STEPS_AGENT,
 } from "./cron"
 import { handleDelegations, isDelegationsPath } from "./delegations"
+import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
   currentStart,
@@ -1012,8 +1013,11 @@ function bodySessionId(body: Record<string, unknown>): string | null {
   return raw.trim()
 }
 
-async function skillsClient(user: User, db: Db) {
-  const desktop = await ensure(user, db)
+async function skillsClient(user: User, db: Db, wake = true) {
+  // Background outbox sync must not await startDesktop: its onDesktopUp hook
+  // flushes this same outbox, so waiting on it would deadlock a cold start.
+  const desktop = wake ? await ensure(user, db) : db.desktop(user.id)
+  if (!desktop) throw new Error("desktop record missing")
   const base = await endpoint(user.id, "viking", 1933)
   return createVikingSkills(base, vikingUserKey(desktop.vikingKey))
 }
@@ -1113,9 +1117,11 @@ export function createServer(
   ai: AiConfig,
   hostname: string,
   hub: EventHub,
+  options: { port?: number; idleTimeout?: number } = {},
 ) {
   return Bun.serve<SocketData>({
-    port: Number(process.env.PORT ?? 8787),
+    port: options.port ?? Number(process.env.PORT ?? 8787),
+    idleTimeout: options.idleTimeout,
     hostname,
     maxRequestBodySize: 26_000_000,
     async fetch(req, server) {
@@ -1621,6 +1627,11 @@ async function api(
       if (passwordChangeBlocked(agent, url.pathname)) {
         return json({ error: "password change required" }, 403)
       }
+      // These handlers have bounded upstream calls, but their total can
+      // exceed the listener's idle budget. A dropped socket after a mutation
+      // landed is an ambiguous receipt, not a failed operation (#185/#170).
+      if (isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead)
+        holdOpen?.()
       if (isSandboxAgentPath) {
         if (isSandboxProfilesRequest(url.pathname))
           return handleSandboxProfiles(req, url, db, agent)
@@ -1652,8 +1663,13 @@ async function api(
         return json({ error: "not found" }, 404)
       }
       if (isSkillsPath) {
-        const handled = await handleSkills(req, url, db, agent, hub, () =>
-          skillsClient(agent, db),
+        const handled = await handleSkills(
+          req,
+          url,
+          db,
+          agent,
+          hub,
+          (options) => skillsClient(agent, db, options?.wake !== false),
         )
         if (handled) return handled
         return json({ error: "not found" }, 404)
@@ -1693,6 +1709,8 @@ async function api(
   if (passwordChangeBlocked(user, url.pathname)) {
     return json({ error: "password change required" }, 403)
   }
+  if (isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead)
+    holdOpen?.()
   // Two-factor management is session-only (never the desktop LLM token)
   // and every mutation re-checks the account password inside the handler.
   if (isTwoFactorPath(url.pathname)) {
@@ -1717,7 +1735,7 @@ async function api(
   // Relay handles are user-minted capabilities: cookie session only,
   // never the desktop LLM token that consumes them.
   if (isThreadRelayGrantPath) return handleThreadRelayGrants(req, url, db, user)
-  if (isThreadPath && req.method === "POST")
+  if (isThreadPath && (req.method === "POST" || url.pathname.endsWith("/screen")))
     return handleThreads(req, url, db, user, hub)
   if (isMedia) {
     const handled = await handleMedia(req, url, db, user, hub)
@@ -3093,8 +3111,8 @@ async function api(
     return json({ files })
   }
   if (isSkillsRequest(url.pathname)) {
-    const handled = await handleSkills(req, url, db, user, hub, () =>
-      skillsClient(user, db),
+    const handled = await handleSkills(req, url, db, user, hub, (options) =>
+      skillsClient(user, db, options?.wake !== false),
     )
     if (handled) return handled
     return json({ error: "not found" }, 404)
@@ -3851,7 +3869,10 @@ async function api(
     )
     if (messageSync && req.method === "POST")
       return serveMessageSync(
-        req, base, auth, decodeURIComponent(messageSync[1] ?? ""),
+        req,
+        base,
+        auth,
+        decodeURIComponent(messageSync[1] ?? ""),
       )
     if (url.pathname === "/api/opencode/session" && req.method === "POST")
       return createOpencodeSession(req, base, auth, db, user)
@@ -4819,6 +4840,8 @@ function sessionResponse(req: Request, url: URL, db: Db, user: User) {
   })
 }
 
+const desktopProxyTargets = new DesktopProxyTargets({ endpoint })
+
 async function desktopProxy(
   req: Request,
   url: URL,
@@ -4827,14 +4850,14 @@ async function desktopProxy(
 ) {
   const user = userFrom(req, db)
   if (!user) return json({ error: "unauthorized" }, 401)
-  await ensure(user, db)
+  if (user.disabled) throw new HttpError(403, "account disabled", "disabled")
   db.touchDesktop(user.id)
   const view = url.pathname.startsWith("/desktop/view")
-  const base = await endpoint(
-    user.id,
-    view ? "computer" : "opencode",
-    view ? 6080 : 7681,
-  )
+  const role = view ? "computer" : "opencode"
+  const port = view ? 6080 : 7681
+  const resolve = () =>
+    desktopProxyTargets.get(user.id, role, port, () => ensure(user, db))
+  let base = await resolve()
   const targetPath = view
     ? url.pathname.replace("/desktop/view", "") || "/"
     : url.pathname
@@ -4850,7 +4873,22 @@ async function desktopProxy(
     })
     return ok ? undefined : new Response("upgrade failed", { status: 400 })
   }
-  const response = await proxy(req, base, view ? "/desktop/view" : "")
+  let response: Response
+  try {
+    response = await proxy(req, base, view ? "/desktop/view" : "")
+  } catch (error) {
+    desktopProxyTargets.invalidate(user.id, role, port)
+    if (
+      !(
+        ["GET", "HEAD"].includes(req.method) &&
+        error instanceof Error &&
+        PROXY_CONNECT_ERROR.test(error.message)
+      )
+    )
+      throw error
+    base = await resolve()
+    response = await proxy(req, base, view ? "/desktop/view" : "")
+  }
   if (!view) return response
   const headers = new Headers(response.headers)
   headers.set("cache-control", "no-cache")

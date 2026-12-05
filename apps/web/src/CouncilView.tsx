@@ -11,7 +11,6 @@ import {
   useState,
 } from "react"
 import { ChatMarkdown } from "./chat-markdown"
-import { useConversations } from "./conversations"
 import {
   applyMessageDelta,
   type ChatMessage,
@@ -22,6 +21,7 @@ import {
   transcriptBubbles,
   visibleMessages,
 } from "./chat-view"
+import { useConversations } from "./conversations"
 import {
   CheckCircleIcon,
   ChevronDownIcon,
@@ -662,7 +662,14 @@ export function CouncilRail({
   return (
     <Stack
       spacing={0.5}
-      sx={{ flexShrink: 0, minWidth: 170, maxWidth: 220, overflowY: "auto" }}
+      className="ob-council-rail"
+      sx={{
+        flexShrink: 0,
+        minWidth: 170,
+        maxWidth: 220,
+        minHeight: 0,
+        overflowY: "auto",
+      }}
     >
       {data.members.length === 0 ? (
         <Typography variant="body2" color="textSecondary" sx={{ p: 1 }}>

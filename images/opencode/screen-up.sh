@@ -40,21 +40,24 @@ audit() {
 # session's teardown never pkills the other's Xvfb mid-start.
 mkdir -p /run/open-bot/screens
 exec 8>"/run/open-bot/screens/.display-$display.lock"
-flock -w 60 8 || true
+flock -w 60 8 || { audit refused display-lock-timeout; echo "screen display lock timed out" >&2; exit 1; }
 
 # Prompt-time ensure (control plane) and CLI-side screen-heal.sh can both get
 # here at once; serialize so a full restart never tears down the other's Xvfb.
 # A bounded wait keeps CLI calls from blocking past the agent's step budget.
 exec 9>"$run_dir.lock"
-flock -w 60 9 || true
+flock -w 60 9 || { audit refused session-lock-timeout; echo "screen session lock timed out" >&2; exit 1; }
 
 profile=/home/agent/.config/chromium-threads/$session
 port=$((5900 + display))
 cdp=$((9222 + display))
 mkdir -p /home/agent/.open-bot/vnc /home/agent/.open-bot/cdp
-echo "computer::$port" >/home/agent/.open-bot/vnc/$session
-echo "$cdp" >/home/agent/.open-bot/cdp/$session
-chown -R agent:agent /home/agent/.open-bot
+chown agent:agent /home/agent/.open-bot/vnc /home/agent/.open-bot/cdp
+publish_binding() {
+  echo "computer::$port" >"/home/agent/.open-bot/vnc/$session"
+  echo "$cdp" >"/home/agent/.open-bot/cdp/$session"
+  chown agent:agent "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/cdp/$session"
+}
 
 pid_alive() {
   [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
@@ -134,6 +137,20 @@ start_chromium() {
   fi
 }
 
+for claim in /run/open-bot/screens/*/display; do
+  [ -f "$claim" ] || continue
+  owner=$(basename "$(dirname "$claim")")
+  [ "$owner" = "$session" ] && continue
+  if [ "$(cat "$claim" 2>/dev/null)" = "$display" ] \
+    && [ -S "/tmp/.X11-unix/X$display" ] \
+    && pgrep -f "^Xvfb :$display " >/dev/null 2>&1; then
+    audit refused "owner:$owner"
+    rm -f "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/cdp/$session"
+    echo "display $display is in use by another session" >&2
+    exit 1
+  fi
+done
+
 if [ -f "$run_dir/display" ] && [ "$(cat "$run_dir/display")" = "$display" ]; then
   if pid_alive "$run_dir/xvfb.pid" && [ -S "/tmp/.X11-unix/X$display" ]; then
     if ! pid_alive "$run_dir/openbox.pid"; then
@@ -146,6 +163,7 @@ if [ -f "$run_dir/display" ] && [ "$(cat "$run_dir/display")" = "$display" ]; th
       start_chromium
     fi
     touch "$run_dir/last-active" 2>/dev/null || true
+    publish_binding
     audit up relaunch
     echo "ok $display"
     exit 0
@@ -158,19 +176,6 @@ fi
 # prompt picks a free display. A claim only counts while a live Xvfb actually
 # holds the display: a crashed owner (SIGKILLed container, OOM) leaves a stale
 # run_dir and socket behind, and the takeover below reclaims those safely.
-for claim in /run/open-bot/screens/*/display; do
-  [ -f "$claim" ] || continue
-  owner=$(basename "$(dirname "$claim")")
-  [ "$owner" = "$session" ] && continue
-  if [ "$(cat "$claim" 2>/dev/null)" = "$display" ] \
-    && [ -S "/tmp/.X11-unix/X$display" ] \
-    && pgrep -f "^Xvfb :$display " >/dev/null 2>&1; then
-    audit refused "owner:$owner"
-    echo "display $display is in use by another session" >&2
-    exit 1
-  fi
-done
-
 for name in xvfb openbox chromium devtools; do
   if [ -f "$run_dir/$name.pid" ]; then
     pid=$(cat "$run_dir/$name.pid")
@@ -220,6 +225,7 @@ if ! pgrep -f "nav/devtools.ts $session" >/dev/null 2>&1; then
   start_group devtools bun /opt/open-bot/nav/devtools.ts "$session"
 fi
 echo "$display" >"$run_dir/display"
+publish_binding
 touch "$run_dir/last-active" 2>/dev/null || true
 audit up start
 echo "ok $display"

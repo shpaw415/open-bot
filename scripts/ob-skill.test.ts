@@ -240,6 +240,34 @@ test(
 )
 
 test(
+  "get serves pending content with a synchronization diagnostic, and list marks partial coverage",
+  withHome(async (home) => {
+    fakeCurl(home, {
+      "GET /api/skills?name=pending-skill": JSON.stringify({
+        name: "pending-skill",
+        description: "d",
+        body: "exact authored body",
+        pending: true,
+        syncError: "waiting for upstream confirmation",
+      }),
+      "GET /api/skills": JSON.stringify({
+        partial: true,
+        skills: [{ name: "pending-skill", description: "d" }],
+      }),
+    })
+    const read = await run(home, ["get", "pending-skill"])
+    expect(read.code).toBe(0)
+    expect(read.stdout).toContain("exact authored body")
+    expect(read.stderr).toContain("pending sync")
+    expect(read.stderr).toContain("waiting for upstream confirmation")
+    const list = await run(home, ["list"])
+    expect(list.code).toBe(0)
+    expect(list.stdout).toContain("pending-skill")
+    expect(list.stderr).toContain("partial catalog")
+  }),
+)
+
+test(
   "API errors surface on stderr with exit 1",
   withHome(async (home) => {
     fakeCurl(home, {

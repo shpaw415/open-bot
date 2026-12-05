@@ -2,8 +2,45 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { NavMark, Snapshot } from "./action-space"
 import type { Act, Driver } from "./loop"
+import { SENSITIVE_FIELD_LABEL } from "./privacy"
 
 export type CdpDriver = Driver & { close(): void }
+
+export function screenBindingPort(
+  cdp: string,
+  vnc: string,
+  display: string,
+): number | null {
+  if (!/^[2-9]$/.test(display.trim())) return null
+  const number = Number(display.trim())
+  if (
+    cdp.trim() !== String(9222 + number) ||
+    vnc.trim() !== `computer::${5900 + number}`
+  )
+    return null
+  return 9222 + number
+}
+
+// Read again after healing: authoritative recovery can reassign a display.
+// Retrying the stale argv port could otherwise drive its new owner.
+export function boundCdpPort(
+  session: string | undefined,
+  fallback: number,
+): number {
+  if (!session) return fallback
+  try {
+    const home = process.env.HOME || "/home/agent"
+    const port = screenBindingPort(
+      readFileSync(join(home, ".open-bot/cdp", session), "utf8"),
+      readFileSync(join(home, ".open-bot/vnc", session), "utf8"),
+      readFileSync(`/run/open-bot/screens/${session}/display`, "utf8"),
+    )
+    if (port !== null) return port
+  } catch {}
+  throw new Error(
+    "screen binding is missing or inconsistent; authoritative recovery is required",
+  )
+}
 
 export type CdpSocket = {
   call(method: string, params?: Record<string, unknown>): Promise<unknown>
@@ -456,7 +493,7 @@ export async function probeSnapshot(socket: CdpSocket): Promise<Snapshot> {
 // secret or its length to the model (#123).
 export const SENSITIVE_MASK = "••••••••"
 
-const SENSITIVE_LABEL = /password|mot de passe|one[- ]time code/i
+const SENSITIVE_LABEL = SENSITIVE_FIELD_LABEL
 
 export function normalize(value: unknown): Snapshot {
   const raw = (value ?? {}) as Record<string, unknown>
@@ -587,7 +624,9 @@ const __obSensitive = (el) => {
   try {
     if (String(el.type || "").toLowerCase() === "password") return true
     const ac = String(el.getAttribute("autocomplete") || "").toLowerCase()
-    return ac.split(/\\s+/).some((token) => token.includes("password") || token === "one-time-code")
+    if (ac.split(/\\s+/).some((token) => token.includes("password") || token === "one-time-code")) return true
+    const hints = [el.getAttribute("aria-label"), __obLabelledBy(el), __obLabelFor(el), el.getAttribute("placeholder"), el.getAttribute("name"), el.id].filter(Boolean).join(" ")
+    return ${SENSITIVE_FIELD_LABEL}.test(hints)
   } catch (e) { return false }
 }
 const __obFp = (el) => {

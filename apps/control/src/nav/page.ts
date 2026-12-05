@@ -3,6 +3,7 @@ import { resolve } from "node:path"
 import type { Snapshot } from "./action-space"
 import {
   actionScript,
+  boundCdpPort,
   connectCdpSocket,
   evaluate,
   evaluateObjectId,
@@ -12,6 +13,7 @@ import {
   readActiveTabId,
 } from "./cdp"
 import { withHeal } from "./chrome"
+import { redactBrowserReceipt, redactBrowserText } from "./privacy"
 import { sweepZombies } from "./tab-sweep"
 
 type Metrics = {
@@ -43,7 +45,7 @@ export type PageView = {
 }
 
 export function shapeView(probe: Snapshot, metrics: Metrics): PageView {
-  return {
+  return redactBrowserReceipt({
     url: probe.url,
     title: probe.title,
     // Body text rides along so a read answers text questions without a
@@ -64,7 +66,7 @@ export function shapeView(probe: Snapshot, metrics: Metrics): PageView {
       sensitive: item.sensitive === true,
       options: item.options?.map((option) => option.label),
     })),
-  }
+  })
 }
 
 // The probe carries the viewport metrics so a read is a single CDP round trip.
@@ -265,13 +267,14 @@ async function upload(
 }
 
 async function run(session: string | undefined) {
-  const port = Number(process.argv[2])
+  let port = Number(process.argv[2])
   const verb = process.argv[4] ?? ""
   if (!Number.isInteger(port) || !verb) throw new Error(USAGE)
   // Follow the tab the agent last touched (navigate/newtab/switch record it).
   const activeId = readActiveTabId(session)
-  await withHeal(session, () =>
-    withSweep(port, async () => {
+  await withHeal(session, () => {
+    port = boundCdpPort(session, port)
+    return withSweep(port, async () => {
       const socket = await connectCdpSocket(port, activeId)
       try {
         if (verb === "read") {
@@ -474,8 +477,8 @@ async function run(session: string | undefined) {
       } finally {
         socket.close()
       }
-    }),
-  )
+    })
+  })
 }
 
 async function main() {
@@ -488,7 +491,7 @@ if (import.meta.main) {
     const message = /unable to connect|econnrefused|fetch failed/i.test(raw)
       ? "chrome is not reachable on this screen"
       : raw
-    console.error(message)
+    console.error(redactBrowserText(message))
     process.exit(1)
   })
 }

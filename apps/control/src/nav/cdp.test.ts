@@ -19,8 +19,16 @@ import {
   probeSnapshot,
   readActiveTabId,
   SENSITIVE_MASK,
+  screenBindingPort,
   writeActiveTabId,
 } from "./cdp"
+
+test("transport bindings must agree on the session display before a browser command runs", () => {
+  expect(screenBindingPort("9225\n", "computer::5903\n", "3\n")).toBe(9225)
+  expect(screenBindingPort("9226", "computer::5903", "3")).toBeNull()
+  expect(screenBindingPort("9225", "computer::5904", "3")).toBeNull()
+  expect(screenBindingPort("9225", "computer::5903", "../../bad")).toBeNull()
+})
 
 function socket(results: unknown[]): CdpSocket {
   const queue = [...results]

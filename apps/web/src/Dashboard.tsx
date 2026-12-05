@@ -85,6 +85,8 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
         fontSize: "0.875rem",
         fontWeight: 600,
         lineHeight: 1.4,
+        minWidth: 0,
+        overflowWrap: "anywhere",
       }}
     >
       {children}
@@ -122,8 +124,12 @@ function SectionError({
 /** Warning strip above still-rendered (possibly outdated) data. */
 function StaleNote({ at, onRetry }: { at: number; onRetry: () => void }) {
   return (
-    <Stack direction="row" spacing={1} alignItems="center">
-      <Typography variant="caption" color="textSecondary" sx={{ flex: 1 }}>
+    <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+      <Typography
+        variant="caption"
+        color="textSecondary"
+        sx={{ flex: 1, minWidth: 0 }}
+      >
         Actualisation impossible ({formatFrWhen(at)}) — les données peuvent être
         anciennes.
       </Typography>
@@ -414,12 +420,18 @@ export function Dashboard({
   }
 
   return (
-    <Box className="ob-scroll ob-view-enter" sx={{ flex: 1, minHeight: 0 }}>
+    <Box
+      className="ob-scroll ob-view-enter"
+      sx={{ flex: 1, minHeight: 0, minWidth: 0 }}
+    >
       <Stack
         spacing={3}
         sx={{
           p: { xs: 1.5, sm: 3 },
           maxWidth: 1160,
+          minWidth: 0,
+          boxSizing: "border-box",
+          overflowWrap: "anywhere",
           mx: "auto",
           width: "100%",
         }}
@@ -537,7 +549,12 @@ export function Dashboard({
                     alert.severity === "error" ? "error.main" : "divider",
                 }}
               >
-                <Stack direction="row" spacing={1} alignItems="center">
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  alignItems="center"
+                  flexWrap="wrap"
+                >
                   <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>
                     {alert.text}
                   </Typography>
@@ -557,7 +574,12 @@ export function Dashboard({
         {/* Bien démarrer — only while real prerequisites are missing */}
         {showGuide ? (
           <Paper variant="outlined" sx={{ p: 2 }}>
-            <Stack direction="row" alignItems="center" spacing={1}>
+            <Stack
+              direction="row"
+              alignItems="center"
+              spacing={1}
+              flexWrap="wrap"
+            >
               <Typography
                 variant="subtitle1"
                 component="h2"
@@ -579,6 +601,7 @@ export function Dashboard({
                     direction="row"
                     spacing={1}
                     alignItems="center"
+                    flexWrap="wrap"
                   >
                     <Box
                       aria-hidden
@@ -637,7 +660,12 @@ export function Dashboard({
                 )
               })}
               {/* Optional suggestion, never a fake unfinished step. */}
-              <Stack direction="row" spacing={1} alignItems="center">
+              <Stack
+                direction="row"
+                spacing={1}
+                alignItems="center"
+                flexWrap="wrap"
+              >
                 <Box
                   aria-hidden
                   sx={{
@@ -680,12 +708,21 @@ export function Dashboard({
         <Box
           sx={{
             display: "grid",
-            gridTemplateColumns: { xs: "1fr", md: "2fr 1fr" },
+            // Zero track minima let long, ellipsized titles shrink with the pane.
+            gridTemplateColumns: {
+              xs: "minmax(0, 1fr)",
+              md: "minmax(0, 2fr) minmax(0, 1fr)",
+            },
             gap: 3,
           }}
         >
-          <Stack spacing={1}>
-            <Stack direction="row" alignItems="center" spacing={1}>
+          <Stack spacing={1} sx={{ minWidth: 0 }}>
+            <Stack
+              direction="row"
+              alignItems="center"
+              spacing={1}
+              flexWrap="wrap"
+            >
               <SectionTitle>Reprendre une conversation</SectionTitle>
               <Box sx={{ flex: 1 }} />
               <Button size="small" variant="text" onClick={() => go(CHAT_PATH)}>
@@ -777,6 +814,7 @@ export function Dashboard({
                             size="small"
                             variant="text"
                             onClick={() => onOpenThread(thread.sessionId)}
+                            sx={{ flexShrink: 0 }}
                           >
                             Ouvrir
                           </Button>
@@ -789,8 +827,13 @@ export function Dashboard({
             )}
           </Stack>
 
-          <Stack spacing={1}>
-            <Stack direction="row" alignItems="center" spacing={1}>
+          <Stack spacing={1} sx={{ minWidth: 0 }}>
+            <Stack
+              direction="row"
+              alignItems="center"
+              spacing={1}
+              flexWrap="wrap"
+            >
               <SectionTitle>À venir</SectionTitle>
               <Box sx={{ flex: 1 }} />
               <Button
@@ -854,7 +897,12 @@ export function Dashboard({
 
         {/* Applications disponibles — shortcuts, never embedded frames */}
         <Stack spacing={1}>
-          <Stack direction="row" alignItems="center" spacing={1}>
+          <Stack
+            direction="row"
+            alignItems="center"
+            spacing={1}
+            flexWrap="wrap"
+          >
             <SectionTitle>Applications disponibles</SectionTitle>
             <Box sx={{ flex: 1 }} />
             <Button size="small" variant="text" onClick={() => go("/apps")}>
@@ -879,8 +927,8 @@ export function Dashboard({
               sx={{
                 display: "grid",
                 gridTemplateColumns: {
-                  xs: "1fr 1fr",
-                  sm: "repeat(auto-fill, minmax(200px, 1fr))",
+                  xs: "repeat(2, minmax(0, 1fr))",
+                  sm: "repeat(auto-fill, minmax(min(200px, 100%), 1fr))",
                 },
                 gap: 1,
               }}
