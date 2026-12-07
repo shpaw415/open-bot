@@ -97,7 +97,7 @@ export function screenProvisionLine(userId: string, sessionId: string): string {
   const prefix = `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}.`
   const detail =
     state.state === "allocating"
-      ? "Screen allocation is in progress."
+      ? 'Screen allocation is in progress (a cold relaunch can take about a minute; browser CLIs wait for it boundedly and exit 3 with state "provisioning" when it is still not up — rerun the same command once after ~30s, never switch screens).'
       : `Screen is ${state.state}${state.code ? ` (${state.code})` : ""}${state.message ? `: ${state.message}` : "."}`
   return `${prefix} ${detail} Inspect with ob-thread screen ${sessionId}; request authoritative recovery with ob-thread screen ${sessionId} --ensure. Do not guess a display, port, or another thread's screen.`
 }
@@ -522,6 +522,40 @@ export async function screenHeld(userId: string, sessionId: string) {
     return result.code === 0
   } catch {
     return false
+  }
+}
+
+/**
+ * The hold probe for request paths that must answer promptly. It is a
+ * `docker exec` into the desktop, and a desktop mid-relaunch (Chromium cold
+ * start on a saturated CPU) can take tens of seconds to run even a `test -f`
+ * — which used to hold the whole screen route past every client deadline
+ * (#279). The probe is a fast-path short-circuit, never the only guard:
+ * provisioning itself re-checks the hold inside `ensureInner`, and the input
+ * tools read the `.hold` file locally before acting. So an unanswered probe
+ * degrades to "unverified" instead of blocking the receipt.
+ */
+const HOLD_PROBE_BUDGET_MS = Number(
+  process.env.OPEN_BOT_SCREEN_HOLD_BUDGET_MS ?? 4_000,
+)
+
+export async function screenHeldBounded(
+  userId: string,
+  sessionId: string,
+  budgetMs = HOLD_PROBE_BUDGET_MS,
+): Promise<"held" | "free" | "unverified"> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      screenHeld(userId, sessionId).then((held) =>
+        held ? ("held" as const) : ("free" as const),
+      ),
+      new Promise<"unverified">((resolve) => {
+        timer = setTimeout(() => resolve("unverified"), budgetMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
   }
 }
 
