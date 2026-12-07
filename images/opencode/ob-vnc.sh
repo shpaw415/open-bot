@@ -228,11 +228,34 @@ if [ "${1:-}" = "recover" ]; then
 fi
 if [ "${1:-}" = "paste" ]; then
   shift
-  if [ "$#" -eq 0 ]; then
-    echo "usage: ob-vnc --session SESSION paste TEXT" >&2
-    exit 1
+  if [ "${1:-}" = "--stdin" ]; then
+    # Confidential paste channel (#228/#229): the text rides stdin, never a
+    # process argument that a process listing or shell history retains.
+    shift
+    [ "$#" -eq 0 ] || usage
+    if [ -t 0 ]; then
+      echo "pipe the paste text on stdin; interactive input is refused" >&2
+      exit 2
+    fi
+    tmp=$(mktemp) || exit 1
+    cat >"$tmp"
+    size=$(wc -c <"$tmp")
+    if [ "$size" -gt 65536 ]; then
+      echo "paste text is too long (max 64 KB through stdin)" >&2
+      rm -f "$tmp"
+      exit 2
+    fi
+    # Sentinel-terminated read: trailing newlines belong to the paste.
+    text=$(cat "$tmp"; printf _OB_PASTE_EOF_)
+    text=${text%_OB_PASTE_EOF_}
+    rm -f "$tmp"
+  else
+    [ "$#" -ge 1 ] || {
+      echo "usage: ob-vnc --session SESSION paste TEXT | paste --stdin < file" >&2
+      exit 1
+    }
+    text="$*"
   fi
-  text="$*"
   if command -v xclip >/dev/null 2>&1; then
     pkill -x xclip >/dev/null 2>&1 || true
     # Serve UTF8_STRING explicitly: xclip's default STRING target cannot
@@ -330,10 +353,24 @@ if [ "${1:-}" = "focus" ]; then
 fi
 if [ "${1:-}" = "capture" ]; then
   shift
+  if [ "${1:-}" = "--content" ]; then
+    # Content-only capture (#256): the CDP viewport clip frames exactly the
+    # page (bookmarks bar, omnibox and other browser chrome are excluded)
+    # at exact live CSS-pixel geometry. It does not sanitize the page
+    # itself — withholds apply as to any capture.
+    shift
+    out=${1:-}
+    res=${2:-1}
+    if [ -z "$out" ] || [ "$#" -gt 2 ]; then
+      echo "usage: ob-vnc --session SESSION capture --content FILE [1|2|3]" >&2
+      exit 1
+    fi
+    exec bun /opt/open-bot/xshot.ts "$cdp" "$out" "$res"
+  fi
   out=${1:-}
   res=${2:-}
   if [ -z "$out" ] || [ "$#" -gt 2 ]; then
-    echo "usage: ob-vnc --session SESSION capture FILE [2|WxH — width 640..3840, height 480..2400]" >&2
+    echo "usage: ob-vnc --session SESSION capture FILE [2|WxH — width 640..3840, height 480..2400] | capture --content FILE [1|2|3]" >&2
     exit 1
   fi
   if [ -n "$res" ]; then
@@ -375,10 +412,10 @@ if printf '%s\n' "$@" | grep -qx -e key -e keyup; then
         *-plus) arg="${lowered%-plus}-=" ;;
         # vncdotool has no named bracket keysyms ("ord() expected a
         # character", #199): the single-char form resolves through ord().
-        bracketleft) arg='[' ;;
-        bracketright) arg=']' ;;
-        braceleft) arg='{' ;;
-        braceright) arg='}' ;;
+        bracketleft) arg=[ ;;
+        bracketright) arg=] ;;
+        braceleft) arg={ ;;
+        braceright) arg=} ;;
         *) arg=$lowered ;;
       esac
     fi

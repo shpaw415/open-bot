@@ -14,9 +14,12 @@ import {
   evaluate,
   evaluateObjectId,
   normalize,
+  OBNAV_SELECTOR,
   obnavFindExpr,
   PROBE,
   readActiveTabId,
+  SENSITIVE_MASK,
+  targetedProbe,
 } from "./cdp"
 import { observePageSocket, withHeal } from "./chrome"
 import {
@@ -26,7 +29,11 @@ import {
   type NavigationState,
   type PageSession,
 } from "./page-state"
-import { redactBrowserReceipt, redactBrowserText } from "./privacy"
+import {
+  redactBrowserReceipt,
+  redactBrowserText,
+  SENSITIVE_FIELD_LABEL,
+} from "./privacy"
 
 type Metrics = {
   width: number
@@ -125,7 +132,7 @@ export function uploadPathsError(paths: string[]): string | null {
 }
 
 const USAGE =
-  "usage: page.ts PORT SESSION read | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload ID PATH [PATH...]"
+  "usage: page.ts PORT SESSION read [--selector CSS] [--name TEXT] | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload ID PATH [PATH...]"
 
 export function parsePageAction(verb: "click" | "type", tail: string[]) {
   const [targetId, text] = tail
@@ -138,6 +145,41 @@ export function parsePageAction(verb: "click" | "type", tail: string[]) {
 
 const SECRET_INPUT_MAX_BYTES = 1024
 
+// `read [--selector CSS] [--name TEXT]` (#268): a focused listing that
+// survives whole-page truncation. Bare flags fail loudly — a silent
+// whole-page read where a filter was intended is the #268 trap again.
+export function parseReadFlags(tail: string[]): {
+  selector: string | null
+  name: string | null
+} {
+  let selector: string | null = null
+  let name: string | null = null
+  const rest = [...tail]
+  while (rest.length > 0) {
+    const flag = rest.shift()
+    if (flag === "--selector" || flag === "--name") {
+      const value = rest.shift()
+      if (value === undefined) throw new Error(USAGE)
+      if (flag === "--selector") {
+        if (!value) throw new Error("read --selector needs a CSS selector")
+        if (value.length > 200) throw new Error("read --selector is too long")
+        selector = value
+      } else {
+        if (!value) throw new Error("read --name needs text to match")
+        if (value.length > 120) throw new Error("read --name is too long")
+        name = value
+      }
+    } else if (flag?.startsWith("--selector=")) {
+      selector = flag.slice("--selector=".length)
+    } else if (flag?.startsWith("--name=")) {
+      name = flag.slice("--name=".length)
+    } else {
+      throw new Error(USAGE)
+    }
+  }
+  return { selector, name }
+}
+
 export function parseTypeSecretArgs(tail: string[]): {
   id: string
   origin: string
@@ -148,8 +190,7 @@ export function parseTypeSecretArgs(tail: string[]): {
   const kindFlag = rest.indexOf("--kind")
   if (kindFlag >= 0) {
     const value = rest[kindFlag + 1]
-    if (value !== "otp" && value !== "password")
-      throw new Error(USAGE)
+    if (value !== "otp" && value !== "password") throw new Error(USAGE)
     kind = value
     rest.splice(kindFlag, 2)
   }
@@ -319,7 +360,51 @@ async function run(session: string | undefined) {
         const readDeadline = Date.now() + 6000
         await page.initialize(readDeadline)
         if (verb === "read") {
-          console.log(JSON.stringify(await view(page, readDeadline)))
+          const flags = parseReadFlags(process.argv.slice(5))
+          if (flags.selector === null && flags.name === null) {
+            console.log(JSON.stringify(await view(page, readDeadline)))
+            return
+          }
+          // Targeted listing (#268): same stable ids and fingerprints as
+          // the full probe, so click/type/upload resolve them unchanged —
+          // including off-viewport matches, which carry `offscreen: true`
+          // instead of being dropped by the viewport filter.
+          const expr = targetedProbe(
+            JSON.stringify(flags.selector ?? OBNAV_SELECTOR),
+            JSON.stringify(flags.name ?? ""),
+          )
+          const sample = await page.read(expr, readDeadline)
+          const raw = (sample.value ?? {}) as Record<string, unknown>
+          if (raw.error)
+            throw new Error(`read --selector failed: ${String(raw.error)}`)
+          const rows = Array.isArray(raw.elements) ? raw.elements : []
+          console.log(
+            JSON.stringify({
+              url: String(raw.url ?? ""),
+              title: String(raw.title ?? ""),
+              totalMatches: Number(raw.total_matches ?? 0),
+              elementsTruncated: Boolean(raw.elements_truncated),
+              elements: rows.map((item) => {
+                const row = item as Record<string, unknown>
+                const editable = Boolean(row.editable)
+                const label = String(row.label ?? "")
+                const sensitive =
+                  row.sensitive === true ||
+                  (editable && SENSITIVE_FIELD_LABEL.test(label))
+                const value = String(row.value ?? "")
+                return {
+                  targetId: String(row.target_id ?? ""),
+                  role: String(row.role ?? ""),
+                  label,
+                  value: sensitive && value ? SENSITIVE_MASK : value,
+                  editable,
+                  actionable: row.actionable !== false,
+                  sensitive,
+                  offscreen: row.offscreen === true,
+                }
+              }),
+            }),
+          )
           return
         }
         if (verb === "scroll") {
@@ -347,9 +432,9 @@ async function run(session: string | undefined) {
           return
         }
         if (verb === "type-secret") {
-            const { id, origin, kind } = parseTypeSecretArgs(
-              process.argv.slice(5),
-            )
+          const { id, origin, kind } = parseTypeSecretArgs(
+            process.argv.slice(5),
+          )
           let secret = ""
           try {
             if (process.stdin.isTTY)

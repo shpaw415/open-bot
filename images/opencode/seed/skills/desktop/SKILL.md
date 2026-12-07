@@ -1,6 +1,6 @@
 ---
 name: desktop
-description: Drive this Linux desktop. Use before browser navigation or any click, type, key, scroll, or screenshot. Screenshots accept a resolution: capture FILE 2 for a sharper browser shot, or capture FILE 2560x1600. The screen is restored. Clicks stay in live-screen pixels.
+description: Drive this Linux desktop. Use before browser navigation or any click, type, key, scroll, or screenshot. Screenshots accept a resolution: capture FILE 2 for a sharper browser shot, or capture FILE 2560x1600; capture --content FILE frames only the page (no browser chrome). The screen is restored. Clicks stay in live-screen pixels.
 ---
 
 # Desktop
@@ -80,6 +80,8 @@ Read and act on the page with `ob-page --session SESSION`: it controls the brows
 
 ```sh
 ob-page --session SESSION read
+ob-page --session SESSION read --selector "input[type=checkbox]"
+ob-page --session SESSION read --name "Export"
 ob-page --session SESSION scroll down 3
 ob-page --session SESSION click 7
 ob-page --session SESSION type 3 "some text"
@@ -88,6 +90,8 @@ producer-of-code | ob-page --session SESSION type-secret 4 --origin https://acco
 ```
 
 `read` prints one JSON line: url, title, viewport, scroll position, and visible controls with stable ids. Text-entry targets (composers, search boxes, form fields) are always included even when content controls flood the window. Use those ids for `click` and `type`. `read` again after the page moves; ids die with a navigation. Clicks are occlusion-checked; a covered target returns `action.reason: "covered"` with `dispatch: "not_sent"`.
+
+When the window budget truncated the control you need (`elementsTruncated: true`, #268), re-read focused: `read --selector CSS` (e.g. `input[type=checkbox]`) or `read --name TEXT` (accessible-name substring) lists only matches — up to 24, with `totalMatches` and `elementsTruncated` so nothing disappears silently. Rows carry the same stable ids for `click`/`type`, an `actionable` occlusion flag, and `offscreen: true` for below-fold matches (scroll down, then act; the id still resolves).
 
 `type ID ""` explicitly clears an ordinary text field; omitting TEXT is a usage error. `click`/`type` keep the page view and add `action`: `dispatch` distinguishes not-sent, acknowledged and unknown; `verification` distinguishes observed change, an exact typing postcondition, inconclusive and not-attempted. Exit 0 means bounded observed change or the supported postcondition, exit 2 means an issued/possibly-issued action is inconclusive, and exit 1 means refusal/usage/preflight failure. Read `action.nextAction`: inspect or refresh targets, and resolve a native dialog explicitly. An inconclusive action is never automatically repeated or escalated to native input; re-read before deciding what to do. A formatted value different from the requested text is inconclusive. These are DOM dispatch/observation receipts, not proof of trusted native input or business/server success. A failed post-action page read can retain the action receipt without normal page elements.
 
@@ -165,8 +169,11 @@ Type, paste, and keys:
 ```sh
 ob-vnc --session SESSION type "text"
 ob-vnc --session SESSION paste "https://example.com"
+producer-of-text | ob-vnc --session SESSION paste --stdin
 ob-vnc --session SESSION key ctrl-l
 ```
+
+`paste --stdin` reads the text on stdin instead of an argument — use it when the text is confidential (a value from another command) so it never appears in a process listing or shell history; pipe it from the producing command like `type-secret`, and never echo or log it.
 
 `key` accepts common names like `Return`, `Escape`, `Backspace`, `PageDown` — they are normalized for you. `ctrl-plus` works too (it sends the Ctrl+equal zoom chord). Chords keep their modifiers (`shift-Tab` tabs backwards). Keyboard focus is the usual trap: Tab past the page's last focusable element leaves the page for the browser chrome, and from there keys land nowhere even though every command exits 0 — if keys stop having any effect, check `document.hasFocus()` with `ob-chrome eval`, and restore page focus by clicking an element (`ob-page click ID` or `ob-vnc move/click`) before sending more keys. Changing the emulated viewport does not move keyboard focus by itself; a lost focus after a viewport switch is the same trap, fixed the same way. Drag with `ob-vnc --session SESSION drag X1 Y1 X2 Y2` (or `drag X2 Y2` from the current pointer). A `WxH` capture needs width 640..3840 and height 480..2400 — for narrow 320/390 CSS checks, capture 640 wide at 200% browser zoom and read the printed `dpr`. For file inputs on web pages, prefer `ob-page upload ID /home/agent/path` (DOM assignment, no native window). Native dialogs (file choosers) are separate X windows and key input follows X focus: `ob-vnc --session SESSION windows` lists them and `ob-vnc --session SESSION focus WINDOW_ID` focuses the dialog before typing a path into it.
 
