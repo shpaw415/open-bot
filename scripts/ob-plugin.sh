@@ -176,13 +176,22 @@ install_pending() {
   fi
 }
 
+# Non-fatal install warnings (e.g. an upstream skill-sync failure recorded by
+# the control plane): the install completed, but the named part needs a retry.
+warnings_warn() {
+  printf '%s' "$1" | jq -r '.plugin.warnings // [] | .[]' 2>/dev/null |
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    echo "ob-plugin: warning: $line" >&2
+  done
+}
+
 fail_on_error() {
   msg=$(printf '%s' "$1" | jq -r 'if type == "object" then (.error // empty) else empty end' 2>/dev/null) || msg=""
   if [ -n "$msg" ]; then
     echo "ob-plugin: $msg" >&2
     exit 1
-  fi
-  # Success responses are JSON documents — objects (the common case) or
+  fi  # Success responses are JSON documents — objects (the common case) or
   # arrays (e.g. GET /api/cron). Anything that does not parse as JSON (an
   # HTML error page from the edge, a truncated body) is a failure — print a
   # compact digest instead of echoing markup or feeding it to jq as a result.
@@ -1184,6 +1193,7 @@ EOF
     page_warn "$out"
     init_warn "$out"
     mcp_warn "$out"
+    warnings_warn "$out"
     printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, name: .plugin.name, source: (.plugin.source // "marketplace"), page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null)}'
     ;;
   install-status)
@@ -1196,11 +1206,12 @@ EOF
     page_warn "$out"
     init_warn "$out"
     mcp_warn "$out"
+    warnings_warn "$out"
     ;;
   list)
     out=$(request GET /api/plugins/installed)
     fail_on_error "$out"
-    printf '%s' "$out" | jq -r '.plugins[] | "- \(.pluginId) v\(.version)\(if .updateAvailable then " -> v\(.updateAvailable) available" else "" end)\(if .source == "local" then " (local)" else "" end)\(if .enabled then "" else " (disabled)" end)\(if .init and .init.ok == false then " (setup failed — ob-plugin setup \(.pluginId))" else "" end) \(.name) — \(.description)"'
+    printf '%s' "$out" | jq -r '.plugins[] | "- \(.pluginId) v\(.version)\(if .updateAvailable then " -> v\(.updateAvailable) available" else "" end)\(if .source == "local" then " (local)" else "" end)\(if .enabled then "" else " (disabled)" end)\(if .init and .init.ok == false then " (setup failed — ob-plugin setup \(.pluginId))" else "" end)\(if ((.warnings // []) | length) > 0 then " (skill sync warning — re-run the install)" else "" end) \(.name) — \(.description)"'
     ;;
   outdated)
     out=$(request GET /api/plugins/installed)
@@ -1234,6 +1245,7 @@ EOF
     page_warn "$out"
     init_warn "$out"
     mcp_warn "$out"
+    warnings_warn "$out"
     printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null)}'
     ;;
   remove)

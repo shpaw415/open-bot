@@ -534,14 +534,7 @@ export async function applyPluginInstall(
 
     if ((manifest.skills?.length ?? 0) > 0) {
       progress?.("reading_skills")
-      const skills = await vikingSkills(user, db)
       const owned = new Set(previous?.skills ?? [])
-      const existing = new Map(
-        (await withVikingRetries(() => skills.list())).map((s) => [
-          s.name,
-          s.description,
-        ]),
-      )
       // A same-named skill nobody else declares is ours to replace: an
       // install aborted before the row landed, a workaround that installed
       // the skill by hand, or a description rewrite between versions would
@@ -554,8 +547,42 @@ export async function applyPluginInstall(
         for (const otherSkill of otherManifest.skills ?? [])
           otherDeclared.add(otherSkill.name)
       }
+      // Upstream OpenViking failures (auth, quota, downtime) must not abort
+      // the install and leave the desktop running the old payload (#271):
+      // record a loud warning and continue with the tools, config, and MCP
+      // surfaces. Ownership continuity survives for skills a previous
+      // version already owned, so uninstall still reclaims the stale body.
+      const skillSyncIssues: string[] = []
+      const skillError = (error: unknown) =>
+        error instanceof Error ? error.message : String(error)
+      const skills = await vikingSkills(user, db).catch((error) => {
+        skillSyncIssues.push(
+          `OpenViking is unreachable — plugin skills were not synced: ${skillError(error)}`,
+        )
+        return null
+      })
+      let catalogReadable = skills !== null
+      const existing = new Map<string, string>()
+      if (skills) {
+        try {
+          for (const row of await withVikingRetries(() => skills.list()))
+            existing.set(row.name, row.description)
+        } catch (error) {
+          catalogReadable = false
+          skillSyncIssues.push(
+            `OpenViking skill catalog was unreadable — ownership checks were skipped: ${skillError(error)}`,
+          )
+        }
+      }
       for (const skill of manifest.skills ?? []) {
         progress?.(`writing_skill:${skill.name}`)
+        if (!skills) continue
+        if (!catalogReadable && otherDeclared.has(skill.name)) {
+          skillSyncIssues.push(
+            `plugin skill ${skill.name} was skipped — the catalog was unreadable and another installed plugin declares that name`,
+          )
+          continue
+        }
         const existingDescription = existing.get(skill.name)
         // Adopt a skill this plugin left behind (an install aborted before
         // the row landed writes the skill but records nothing): the manifest
@@ -577,20 +604,24 @@ export async function applyPluginInstall(
             `a skill named ${skill.name} is already owned by the installed plugin ${owner?.pluginId ?? "another plugin"} — uninstall that plugin first, or rename the skill in this manifest, then retry`,
           )
         }
-        await withVikingRetries(() =>
-          skills.save({
-            name: skill.name,
-            description: skill.description,
-            body: skill.body,
-          }),
-        ).catch((error) => {
+        try {
+          await withVikingRetries(() =>
+            skills.save({
+              name: skill.name,
+              description: skill.description,
+              body: skill.body,
+            }),
+          )
+        } catch (error) {
           // Name the failing step: a bare OpenViking timeout here left
           // installs undiagnosable — which skill, which phase (#28/#113).
-          const message = error instanceof Error ? error.message : "unknown"
-          throw new Error(
-            `plugin skill ${skill.name} failed to install (OpenViking skill write): ${message}`,
+          skillSyncIssues.push(
+            `plugin skill ${skill.name} could not be synced to OpenViking: ${skillError(error)} — the install continues; re-run the install to retry the skill`,
           )
-        })
+          if (owned.has(skill.name) && !applied.skills.includes(skill.name))
+            applied.skills.push(skill.name)
+          continue
+        }
         // Mirror for the opencode skill loader (#15/#19); best-effort.
         await writeVikingSkillFile(
           user.id,
@@ -600,6 +631,8 @@ export async function applyPluginInstall(
         if (!applied.skills.includes(skill.name))
           applied.skills.push(skill.name)
       }
+      if (skillSyncIssues.length > 0)
+        applied.warnings = [...(applied.warnings ?? []), ...skillSyncIssues]
     }
 
     progress?.("syncing_tools")

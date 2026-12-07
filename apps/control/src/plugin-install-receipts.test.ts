@@ -91,6 +91,7 @@ test("slow disconnected installs retain progress, run once, and persist a safe f
     })
     expect(done.plugin.init).toEqual({ ok: false })
     expect(done.plugin.page.running).toBe(false)
+    expect(done.plugin.warnings).toEqual([])
     expect(calls).toBe(1)
     expect(JSON.stringify(done)).not.toContain("never-store-this")
     expect(db.getSetting("plugin_install_receipts:a")).not.toContain(
