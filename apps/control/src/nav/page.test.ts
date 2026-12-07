@@ -129,6 +129,39 @@ test("type-secret takes only an element id and exact expected origin (#148)", ()
   )
 })
 
+test("type-secret accepts an explicit field kind for plain OTP labels (#237)", () => {
+  expect(
+    parseTypeSecretArgs([
+      "n3",
+      "--origin",
+      "https://team.example.test",
+      "--kind",
+      "otp",
+    ]),
+  ).toEqual({ id: "n3", origin: "https://team.example.test", kind: "otp" })
+  expect(
+    parseTypeSecretArgs([
+      "n3",
+      "--origin",
+      "https://team.example.test",
+      "--kind",
+      "password",
+    ]),
+  ).toEqual({ id: "n3", origin: "https://team.example.test", kind: "password" })
+  expect(() =>
+    parseTypeSecretArgs(["n3", "--origin", "https://x.test", "--kind"]),
+  ).toThrow("usage:")
+  expect(() =>
+    parseTypeSecretArgs([
+      "n3",
+      "--origin",
+      "https://x.test",
+      "--kind",
+      "free-text",
+    ]),
+  ).toThrow("usage:")
+})
+
 test("secret origin check is exact and secure by default (#148)", () => {
   expect(
     secretOriginError(

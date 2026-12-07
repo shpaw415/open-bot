@@ -38,7 +38,13 @@ test("console text joins primitives and object previews", () => {
   expect(consoleText([{ value: { a: 1 } }])).toBe('{"a":1}')
   expect(
     consoleText([{ type: "string", value: "x".repeat(600) }]),
-  ).toHaveLength(400)
+  ).toHaveLength(600)
+  // The cap carries an explicit marker instead of ending mid-word (#211).
+  const clipped = consoleText([
+    { type: "string", value: "y".repeat(5000) },
+  ])
+  expect(clipped).toHaveLength(2000 + "…[truncated]".length)
+  expect(clipped.endsWith("…[truncated]")).toBe(true)
 })
 
 test("console events carry the call site url and level", () => {

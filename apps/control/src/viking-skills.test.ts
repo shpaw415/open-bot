@@ -785,6 +785,19 @@ describe("viking skills", () => {
       }),
     ).toThrow("references/repo-management.md")
   })
+
+  test("bare prose alternatives without a file extension are not companion refs (#251)", async () => {
+    const { danglingSkillRefs } = await import("./viking-skills")
+    // The reported refine procedure used "reference/history" as ordinary
+    // prose — no extension, no file to ship.
+    expect(danglingSkillRefs("Store it under reference/history or journal.")).toEqual(
+      [],
+    )
+    // A real bundle file keeps the guard.
+    expect(danglingSkillRefs("Store it under reference/history.md")).toEqual([
+      "reference/history.md",
+    ])
+  })
 })
 
 test("skillFileContent renders a loader-discoverable SKILL.md (#15/#19)", () => {

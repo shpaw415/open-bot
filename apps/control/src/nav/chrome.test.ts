@@ -11,6 +11,7 @@ import {
   matchTab,
   nextActiveAfterClose,
   normalizeTarget,
+  orderedTabs,
   recoveryAdvice,
   redactTabUrl,
   STATE_SCRIPT,
@@ -369,6 +370,17 @@ test("switch and closetab match by 1-based index or url/text substring", () => {
   expect(matchTab(tabTargets, "")).toBeNull()
 })
 
+test("positional numbers are oldest-first so a new tab cannot steal them (#215)", () => {
+  // /json/list is newest-first; the tab namespace reverses it. With the new
+  // tab active at the front, `tab close 1` still resolves the agent's first
+  // tab — the id remains the durable handle.
+  const newestFirst = [tabTargets[2], tabTargets[1], tabTargets[0]]
+  const ordered = orderedTabs(newestFirst)
+  expect(ordered.map((target) => target.id)).toEqual(["t1", "t2", "t3"])
+  expect(matchTab(ordered, "1")?.id).toBe("t1")
+  expect(matchTab(orderedTabs([tabTargets[0]]), "1")?.id).toBe("t1")
+})
+
 test("switch and closetab prefer the stable tab id from tab list", () => {
   // The id survives tabs opening/closing around it; the numeric order does
   // not, so `tab list` prints it and the verbs accept it.
@@ -398,13 +410,14 @@ test("tab list rows carry the stable id beside the 1-based index", async () => {
     ])) as unknown as typeof fetch
   try {
     const line = await tabsLine(9222, undefined)
+    // /json/list is newest-first; the listing numbers oldest-first (#215),
+    // so t2 (created first) is index 1 and the active t1 appends.
     expect(line.tabs[0]).toMatchObject({
       index: 1,
-      id: "t1",
-      url: "https://a.test/",
-      active: true,
+      id: "t2",
+      active: false,
     })
-    expect(line.tabs[1]).toMatchObject({ index: 2, id: "t2", active: false })
+    expect(line.tabs[1]).toMatchObject({ index: 2, id: "t1", active: true })
   } finally {
     globalThis.fetch = real
   }
@@ -431,15 +444,15 @@ test("tab list redacts query and fragment by default, --full opts in (#155)", as
     ])) as unknown as typeof fetch
   try {
     const line = await tabsLine(9222, undefined)
-    expect(line.tabs[1]).toMatchObject({
-      index: 2,
+    expect(line.tabs[0]).toMatchObject({
+      index: 1,
       id: "t2",
       url: "https://accounts.test/signin",
       active: false,
     })
     expect(JSON.stringify(line)).not.toContain("opaque-token")
     const full = await tabsLine(9222, undefined, { full: true })
-    expect(full.tabs[1]?.url).toContain("state=opaque-token")
+    expect(full.tabs[0]?.url).toContain("state=opaque-token")
   } finally {
     globalThis.fetch = real
   }
