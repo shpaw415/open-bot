@@ -669,6 +669,8 @@ export type ThreadQueueItem = {
   text: string
   /** JSON of the joined files exactly as the composer would send them. */
   files: string
+  /** JSON wake provenance for internal returns; null for user messages. */
+  meta: string | null
   createdAt: number
 }
 
@@ -1876,6 +1878,27 @@ export function openDatabase(path: string) {
         .where(eq(watchdogFindings.id, id))
         .run()
     },
+    /** Newest finding whose policy action stopped this session, if any. The
+     *  thread-status receipt uses it to attribute a stalled turn to the
+     *  watchdog instead of leaving the origin unknown (#169). */
+    latestStoppedWatchdogFinding(
+      userId: string,
+      sessionId: string,
+    ): WatchdogFinding | null {
+      const row = orm
+        .select()
+        .from(watchdogFindings)
+        .where(
+          and(
+            eq(watchdogFindings.userId, userId),
+            eq(watchdogFindings.sessionId, sessionId),
+            eq(watchdogFindings.action, "stopped"),
+          ),
+        )
+        .orderBy(desc(watchdogFindings.lastSeenAt))
+        .get()
+      return row ?? null
+    },
     watchdogFindingById(id: string, userId: string): WatchdogFinding | null {
       const row = orm
         .select()
@@ -2563,7 +2586,9 @@ export function openDatabase(path: string) {
         .where(eq(sandboxThreads.id, id))
         .run()
     },
-    enqueueThreadMessage(row: Omit<ThreadQueueItem, "seq">) {
+    enqueueThreadMessage(
+      row: Omit<ThreadQueueItem, "seq" | "meta"> & { meta?: string | null },
+    ) {
       const tail = orm
         .select({ seq: threadQueue.seq })
         .from(threadQueue)
@@ -2575,7 +2600,11 @@ export function openDatabase(path: string) {
         )
         .orderBy(desc(threadQueue.seq))
         .get()
-      const stored: ThreadQueueItem = { ...row, seq: (tail?.seq ?? 0) + 1 }
+      const stored: ThreadQueueItem = {
+        ...row,
+        meta: row.meta ?? null,
+        seq: (tail?.seq ?? 0) + 1,
+      }
       orm.insert(threadQueue).values(stored).run()
       return stored
     },

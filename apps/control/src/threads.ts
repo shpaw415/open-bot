@@ -11,6 +11,7 @@ import {
   lastTurnEnd,
   recordDelegation,
   resolveDelegationCreator,
+  stopSourceFor,
   wakeableSessionRow,
 } from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
@@ -1750,6 +1751,12 @@ async function threadStatus(id: string, db: Db, agent: User) {
         )
       const activity = lastActivityAt(messages)
       if (activity !== null) body.lastActivityAt = activity
+      // A watchdog stop and a provider policy refusal both end with a
+      // flagged-content error; name the origin structurally (#169).
+      const stop = stopSourceFor(db, agent.id, id, end, activity)
+      body.stopSource = stop.source
+      if (stop.source !== "unknown") body.stopDetail = stop.detail
+      if (stop.findingId) body.watchdogFindingId = stop.findingId
     }
     return json(body)
   }
@@ -1944,6 +1951,10 @@ async function notifyParent(
     creator,
     `[teammate update from ${id}] ${body.message}`,
     hub,
+    // Interim progress is superseded (dropped, unflushed) once this
+    // member's completion lands — stale approvals and progress never
+    // replay after the final report (#255).
+    { kind: "interim", subject: id, emittedAt: Date.now() },
   )
   if (dedupeKey) deliveryMark(dedupeKey)
   return json({ id, parent: creator, notified: true, queued: true })

@@ -1,9 +1,15 @@
 import type { Db, ThreadQueueItem, User } from "@open-bot/db"
-import { eventSessionId, lastTurnEnd, type TurnEnd } from "./delegations"
+import {
+  councilMembersHash,
+  eventSessionId,
+  lastTurnEnd,
+  type TurnEnd,
+} from "./delegations"
 import { desktopPhase, endpoint } from "./docker"
 import { basicOpencodeAuth } from "./effort"
 import type { EventHub } from "./events"
 import { sendDashboardPrompt } from "./prompt-send"
+import { parseQueueMeta } from "./thread-queue-enqueue"
 
 // The persisted waiting list behind a running turn (T3-style queued
 // runs). The dashboard used to hold this queue in browser state and
@@ -260,13 +266,25 @@ export async function flushThreadQueue(
     // Re-read under the lock: an edit/remove may have landed meanwhile.
     const current = db.threadQueueItem(userId, head.id)
     if (!current || current.sessionId !== sessionId) return false
+    const reconciled = reconcileQueuedMeta(db, userId, current)
+    if (reconciled === "drop") {
+      db.deleteThreadQueueItem(userId, current.id)
+      hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
+      // The queue head moved: the next drain sends the following row.
+      return false
+    }
     const sent = await sendDashboardPrompt(
       db,
       user,
       ctx.password,
       ctx.base,
       sessionId,
-      { parts: queuedPromptParts(current.text, queueFilesOf(current)) },
+      {
+        parts: queuedPromptParts(
+          reconciled === "keep" ? current.text : reconciled,
+          queueFilesOf(current),
+        ),
+      },
     )
     if (!sent) return false
     db.deleteThreadQueueItem(userId, current.id)
@@ -293,6 +311,50 @@ export function flushThreadQueuesForUser(
   for (const sessionId of db.threadQueueSessions(userId)) {
     void flushThreadQueue(db, hub, userId, sessionId).catch(() => {})
   }
+}
+
+/** "keep" sends the row as-is, "drop" deletes it unsent, anything else is
+ * the rewritten text to send in its place. */
+export type ReconciledQueueRow = "keep" | "drop" | string
+
+/**
+ * A queued internal return is a snapshot of the moment it was emitted. By
+ * the time the creator is idle enough to receive it, the council may be
+ * closed (#239) or its membership may have moved (#238). A wake for a
+ * council that no longer exists is dropped unsent — there is nothing left
+ * to close or resume, and replaying it only asks for a second closure. A
+ * wake whose membership snapshot is stale is still delivered, but behind an
+ * explicit stale banner naming the current member count, so the coordinator
+ * reads it as history instead of proof that the present members finished.
+ */
+export function reconcileQueuedMeta(
+  db: Db,
+  userId: string,
+  row: ThreadQueueItem,
+): ReconciledQueueRow {
+  const meta = parseQueueMeta(row.meta)
+  if (!meta?.councilId) return "keep"
+  const council = db.councilById(meta.councilId, userId)
+  // Closed = the council row and every membership watch are gone (a close
+  // deletes the member sessions, which drops their watch rows). A missing
+  // row with surviving watches is an inconsistency, not a closure: deliver.
+  const watches = db.delegationWatchesByCouncil(userId, meta.councilId)
+  if (!council && watches.length === 0) return "drop"
+  if (
+    meta.kind === "delegation" &&
+    meta.membersHash &&
+    councilMembersHash(db, userId, meta.councilId) !== meta.membersHash
+  ) {
+    const name = council?.name ?? meta.councilId
+    const emitted = new Date(meta.emittedAt).toISOString()
+    return (
+      `[stale snapshot] This wake was emitted at ${emitted} and the council's membership changed ` +
+      `since (${watches.length} member${watches.length === 1 ? "" : "s"} now). Treat the list below as a historical ` +
+      `snapshot, not proof that the present members finished: run \`ob-thread council status ${name}\` ` +
+      `before closing the council or resuming anyone.\n\n${row.text}`
+    )
+  }
+  return "keep"
 }
 
 /**

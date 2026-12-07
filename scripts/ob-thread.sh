@@ -638,7 +638,7 @@ case "$cmd" in
             (.members[] |
             "- [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(if .status == "unknown" and $verified == false then "unknown — could not verify" else .status end)\(if .title != "" then " — " + .title else "" end))" +
             (if ([(.persona // ""), (.model // ""), (.effort // "")] | map(select(. != "")) | length) > 0 then " [" + ([(.persona // ""), (.model // ""), (.effort // "")] | map(select(. != "")) | join(" · ")) + "]" else "" end) +
-            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState)) — verify deliverables, relaunch with ob-thread post" else "" end) +
+            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))\(if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) — verify deliverables, relaunch with ob-thread post" else "" end) +
             (if .lastReply != "" then "\n    " + (.lastReply | gsub("\n"; "\n    ") | .[0:280]) else "" end))
           end'
         ;;

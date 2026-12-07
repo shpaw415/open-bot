@@ -146,3 +146,126 @@ test("internal returns survive a full user queue, unknown status and failed deli
   expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
   expect(sent).toEqual(["User 0"])
 })
+
+test("a completion wake for a closed council is dropped unsent (#239)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "member", "c1")
+  const { councilMembersHash } = await import("./delegations")
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[council: c1] All 1 member finished their work.",
+    hub,
+    {
+      kind: "delegation",
+      councilId: "c1",
+      membersHash: councilMembersHash(db, "u1", "c1"),
+      emittedAt: Date.now(),
+    },
+  )
+  expect(db.threadQueue("u1", "parent")).toHaveLength(1)
+  // The coordinator closes the council: member sessions (and their watch
+  // rows, cleanupDeletedThread's path) go with it. The late wake must not
+  // ask for a second closure.
+  db.deleteDelegationWatches("u1", "member")
+  expect(db.delegationWatchesByCouncil("u1", "c1")).toHaveLength(0)
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(false)
+  expect(sent).toHaveLength(0)
+  expect(db.threadQueue("u1", "parent")).toHaveLength(0)
+})
+
+test("a wake whose membership moved is delivered behind a stale banner (#238)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "m1", "c1")
+  const { councilMembersHash } = await import("./delegations")
+  const atEmission = councilMembersHash(db, "u1", "c1")
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[council: c1] All 1 member finished their work. m1",
+    hub,
+    {
+      kind: "delegation",
+      councilId: "c1",
+      membersHash: atEmission,
+      emittedAt: Date.now(),
+    },
+  )
+  // A successor joins the same council after the wake was emitted.
+  recordDelegation(db, "u1", "council", "parent", "m2", "c1")
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toContain("[stale snapshot]")
+  expect(sent[0]).toContain("2 members now")
+  expect(sent[0]).toContain("not proof that the present members finished")
+  // The original report is still delivered below the banner.
+  expect(sent[0]).toContain("All 1 member finished their work. m1")
+})
+
+test("an unmoved membership delivers the wake without a banner", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "m1", "c1")
+  const { councilMembersHash } = await import("./delegations")
+  enqueueDelegationMessage(db, "u1", "parent", "[council: c1] done", hub, {
+    kind: "delegation",
+    councilId: "c1",
+    membersHash: councilMembersHash(db, "u1", "c1"),
+    emittedAt: Date.now(),
+  })
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toEqual(["[council: c1] done"])
+})
+
+test("a member's completion retires its unflushed interim updates (#255)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "m1", "c1")
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[teammate update from m1] asking for approval",
+    hub,
+    { kind: "interim", subject: "m1", emittedAt: Date.now() },
+  )
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[teammate update from m1] still waiting",
+    hub,
+    { kind: "interim", subject: "m1", emittedAt: Date.now() },
+  )
+  // An interim from a different subject is untouched.
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[teammate update from m2] unrelated",
+    hub,
+    { kind: "interim", subject: "m2", emittedAt: Date.now() },
+  )
+  expect(db.threadQueue("u1", "parent")).toHaveLength(3)
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[council: c1] All 1 member finished their work. m1",
+    hub,
+    {
+      kind: "delegation",
+      councilId: "c1",
+      membersHash: "x",
+      emittedAt: Date.now(),
+    },
+  )
+  const remaining = db.threadQueue("u1", "parent").map((row) => row.text)
+  expect(remaining).toEqual([
+    "[teammate update from m2] unrelated",
+    "[council: c1] All 1 member finished their work. m1",
+  ])
+})

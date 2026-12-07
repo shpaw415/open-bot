@@ -6,7 +6,11 @@ import {
   type SessionStatusMap,
   sessionObservation,
 } from "./session-state"
-import { enqueueDelegationMessage } from "./thread-queue-enqueue"
+import {
+  enqueueDelegationMessage,
+  type QueueMeta,
+  queuedMetaExists,
+} from "./thread-queue-enqueue"
 
 // Delegation wake-ups: when a delegated session (a council member or a
 // persona teammate) finishes its current work, the coordinating thread is
@@ -25,6 +29,27 @@ import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 const REPLY_TAIL = 400
 
 const inFlight = new Set<string>()
+// Subjects already holder-woken since their last activity. Any other event
+// for the subject re-arms it (dispatchDelegationWakes), so a resumed member
+// that stalls again wakes the coordinator once more — but a quiet stalled
+// holder never re-wakes on every idle event it emits.
+const holderWoken = new Set<string>()
+
+// Emission-time membership fingerprint of a council: the sorted member
+// session ids hashed. A wake carries it; the flush compares it to the
+// current membership so a stale snapshot is bannered, never replayed as
+// proof that the present members finished (#238).
+export function councilMembersHash(
+  db: Db,
+  userId: string,
+  councilId: string,
+): string {
+  const ids = db
+    .delegationWatchesByCouncil(userId, councilId)
+    .map((row) => row.subjectSessionId)
+    .sort()
+  return new Bun.CryptoHasher("sha256").update(ids.join("\n")).digest("hex")
+}
 
 export type ResolvedCreator = {
   creator: string | null
@@ -234,6 +259,7 @@ export function dispatchDelegationWakes(
   }
   // Any other activity from a watched subject (a follow-up prompt, streamed
   // message parts) re-arms its rows so the next idle wakes again.
+  holderWoken.delete(`${userId}\0${sessionId}`)
   db.rearmDelegation(userId, sessionId)
 }
 
@@ -357,6 +383,60 @@ export function turnEndStalled(end: TurnEnd): boolean {
   return end.state === "error" || end.state === "cut" || end.state === "empty"
 }
 
+export type StopSource = {
+  source: "watchdog" | "provider" | "unknown"
+  detail: string
+  findingId?: string
+  findingTitle?: string
+}
+
+const PROVIDER_REFUSAL =
+  /flagged|cybersecurity|risk|policy|refus|content.?filter|safety|violat/i
+
+/**
+ * Who ended a stalled turn (#169): a watchdog stop and a provider policy
+ * refusal both leave a flagged-content lastError, and `ob-thread wait` could
+ * not tell them apart. The watchdog records a structured finding with
+ * action "stopped" for exactly the session it aborted, so that is the
+ * authority — matched by time against the turn's own end, never by prose.
+ * Only a finding with no matching turn end falls back to classifying the
+ * provider's error text; anything else stays honestly "unknown".
+ */
+export function stopSourceFor(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  end: TurnEnd,
+  turnEndedAt: number | null,
+): StopSource {
+  // The status view is a convenience surface: a DB without the lookup
+  // (older schema, a stub in tests) degrades to the error-text rules
+  // instead of failing the whole receipt.
+  const stopped = db.latestStoppedWatchdogFinding?.(userId, sessionId) ?? null
+  if (stopped) {
+    // The finding is recorded just before the abort lands on the turn, so
+    // the turn ends within [finding - 2s, finding + 2min]. A later wrap-up
+    // prompt is its own turn; the stop is still the reason this member went
+    // quiet, so a recent stop is reported even when the newest turn is done.
+    const recent =
+      turnEndedAt !== null &&
+      turnEndedAt >= stopped.lastSeenAt - 2_000 &&
+      turnEndedAt <= stopped.lastSeenAt + 120_000
+    const fresh = Date.now() - stopped.lastSeenAt < 30 * 60_000
+    if (recent || (fresh && turnEndStalled(end))) {
+      return {
+        source: "watchdog",
+        detail: stopped.title,
+        findingId: stopped.id,
+        findingTitle: stopped.title,
+      }
+    }
+  }
+  if (end.state === "error" && PROVIDER_REFUSAL.test(end.detail))
+    return { source: "provider", detail: end.detail }
+  return { source: "unknown", detail: end.detail }
+}
+
 type WatchRow = {
   id: string
   kind: DelegationKind
@@ -421,12 +501,27 @@ async function deliver(
       // this cycle must not re-arm a duplicate wake later. Pending rows are
       // included — they are the deferred delivery itself.
       rows2Wake = siblings.filter((row) => row.wokenAt === null)
-      const allIdle = (
-        await Promise.all(
-          siblings.map((row) => knownIdle(row.subjectSessionId)),
+      const idleFlags = await Promise.all(
+        siblings.map((row) => knownIdle(row.subjectSessionId)),
+      )
+      const allIdle = idleFlags.every(Boolean)
+      if (!allIdle) {
+        // A member that went idle WITHOUT a clean completion while its
+        // siblings still run never triggers the all-idle wake, so a
+        // coordinator could sit on a stalled holder indefinitely (#227).
+        // Wake it once per stalled member with a distinct note: verify the
+        // deliverables, then resume — never an automatic replacement.
+        await holderWake(
+          db,
+          userId,
+          ctx,
+          group.councilId,
+          group.creator,
+          siblings.filter((_, index) => idleFlags[index] === true),
+          hub,
         )
-      ).every(Boolean)
-      if (!allIdle) continue
+        continue
+      }
     } else {
       rows2Wake = group.rows
       if (
@@ -518,7 +613,81 @@ async function queueCreator(
   ]
   const summaries = await subjectSummaries(ctx, subjects)
   const text = wakeText(db, userId, group, subjects, summaries)
-  enqueueDelegationMessage(db, userId, group.creator, text, hub)
+  const meta: QueueMeta = {
+    kind: "delegation",
+    emittedAt: Date.now(),
+    ...(group.councilId
+      ? {
+          councilId: group.councilId,
+          membersHash: councilMembersHash(db, userId, group.councilId),
+        }
+      : {}),
+    ...(group.kind === "persona" && subjects.length === 1
+      ? { subject: subjects[0] }
+      : {}),
+  }
+  enqueueDelegationMessage(db, userId, group.creator, text, hub, meta)
+}
+
+// A member that went idle without a clean completion while its siblings
+// still run never triggers the all-idle wake (#227). Wake the coordinator
+// once per stalled member with a distinct note: verify the deliverables,
+// then resume — never an automatic replacement writer. The exclusive-lease
+// question is the coordinator's to settle; this only ends the silence.
+async function holderWake(
+  db: Db,
+  userId: string,
+  ctx: { base: string; headers: Record<string, string> },
+  councilId: string,
+  creator: string,
+  idleRows: WatchRow[],
+  hub?: EventHub,
+): Promise<void> {
+  const council = db.councilById(councilId, userId)
+  if (!council) return
+  for (const row of idleRows) {
+    const key = `${userId}\0${row.subjectSessionId}`
+    if (holderWoken.has(key)) continue
+    const messages = await fetchJson(
+      ctx.base,
+      ctx.headers,
+      `/session/${encodeURIComponent(row.subjectSessionId)}/message`,
+    )
+    const end = lastTurnEnd(messages)
+    // A clean stop is a finished member waiting for its siblings, not a
+    // stalled holder; the all-idle wake reports it.
+    if (!turnEndStalled(end)) continue
+    // A resume re-arms the row (wokenAt reset); a row already woken this
+    // cycle is a member the coordinator has heard about.
+    if (row.wokenAt !== null) continue
+    const meta: QueueMeta = {
+      kind: "holder",
+      councilId,
+      subject: row.subjectSessionId,
+      emittedAt: Date.now(),
+    }
+    if (
+      queuedMetaExists(
+        db,
+        userId,
+        creator,
+        (queued) =>
+          queued.kind === "holder" && queued.subject === row.subjectSessionId,
+      )
+    ) {
+      holderWoken.add(key)
+      continue
+    }
+    const reply = lastAssistantText(messages)
+    const text =
+      `[council: ${council.name}] Member ${row.subjectSessionId} went idle without a completion receipt ` +
+      `— its last turn ${end.detail || `ended (${end.state})`}. The council is still working, so this is not the completion wake. ` +
+      `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${council.name}\`, \`ob-thread read ${row.subjectSessionId}\`) ` +
+      `before resuming it with \`ob-thread post ${row.subjectSessionId} "continue: ..."\`. Do not start a replacement writer.` +
+      (reply ? `\n\nLast reply:\n${reply}` : "")
+    holderWoken.add(key)
+    enqueueDelegationMessage(db, userId, creator, text, hub, meta)
+  }
 }
 
 function wakeText(

@@ -112,6 +112,21 @@ function fakeDb() {
     },
     councilById: (id: string, userId: string) =>
       councils.find((row) => row.id === id && row.userId === userId) ?? null,
+    // Queue surface the wake provenance reads/writes (#238/#239/#255).
+    threadQueue: (userId: string, sessionId: string) =>
+      queue.filter(
+        (row) => row.userId === userId && row.sessionId === sessionId,
+      ),
+    deleteThreadQueueItem: (userId: string, id: string) => {
+      const index = queue.findIndex(
+        (row) => row.userId === userId && row.id === id,
+      )
+      if (index >= 0) queue.splice(index, 1)
+    },
+    councilMembers: (userId: string, councilId: string) =>
+      watches.filter(
+        (row) => row.userId === userId && row.councilId === councilId,
+      ),
   } as unknown as Db
   return { db, watches, councils, queue }
 }
@@ -213,10 +228,16 @@ describe("dispatchDelegationWakes", () => {
       { id: "w2", creator: "chat1", subject: "m2", councilId: "c1" },
     ])
     store.councils.push({ id: "c1", userId: "user-1", name: "auth-review" })
+    // m1 finished cleanly and waits for m2: no completion wake yet, and
+    // no holder wake either (a clean stop is not a stalled holder).
+    messages = {
+      m1: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+    }
     statusMap = { m1: { type: "idle" }, m2: { type: "busy" } }
 
     await handleDelegationIdle(store.db, "user-1", "m1")
     expect(prompts).toHaveLength(0) // m2 is still busy: rows stay armed
+    expect(store.queue).toHaveLength(0)
 
     statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
     await handleDelegationIdle(store.db, "user-1", "m2")
@@ -228,10 +249,71 @@ describe("dispatchDelegationWakes", () => {
     expect(text).toContain("All 2 members finished")
     expect(text).toContain("m1")
     expect(text).toContain("m2")
+    // The wake carries its emission-time membership snapshot (#238).
+    const meta = JSON.parse(store.queue[0]?.meta ?? "null") as {
+      kind: string
+      councilId?: string
+      membersHash?: string
+      emittedAt: number
+    }
+    expect(meta).toMatchObject({
+      kind: "delegation",
+      councilId: "c1",
+      emittedAt: expect.any(Number),
+    })
+    expect(meta.membersHash).toMatch(/^[a-f0-9]{64}$/)
     expect(store.watches.map((row) => row.wokenAt)).toEqual([
       expect.any(Number),
       expect.any(Number),
     ])
+  })
+
+  test("a member that stalls while its siblings run holder-wakes the creator (#227)", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+      { id: "w2", creator: "chat1", subject: "m2", councilId: "c1" },
+    ])
+    store.councils.push({ id: "c1", userId: "user-1", name: "auth-review" })
+    // m1's last turn died on a provider error; m2 is still working.
+    messages = {
+      m1: [
+        {
+          info: {
+            role: "assistant",
+            error: { name: "ProviderError", data: { message: "boom" } },
+          },
+          parts: [],
+        },
+      ],
+    }
+    statusMap = { m1: { type: "idle" }, m2: { type: "busy" } }
+    await handleDelegationIdle(store.db, "user-1", "m1")
+    expect(store.queue).toHaveLength(1)
+    const holder = store.queue[0]
+    expect(holder?.sessionId).toBe("chat1")
+    expect(holder?.text).toContain("went idle without a completion receipt")
+    expect(holder?.text).toContain("Do not start a replacement writer")
+    expect(holder?.text).not.toContain("All 2 members finished")
+    expect(JSON.parse(holder?.meta ?? "null")).toMatchObject({
+      kind: "holder",
+      councilId: "c1",
+      subject: "m1",
+    })
+    // The all-idle completion wake is still armed (rows not woken).
+    expect(store.watches.every((row) => row.wokenAt === null)).toBe(true)
+    // A repeated idle event for the same stalled member never re-wakes.
+    await handleDelegationIdle(store.db, "user-1", "m1")
+    expect(store.queue).toHaveLength(1)
+    // Once every member is idle the completion wake lands beside it.
+    statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
+    messages = {
+      ...messages,
+      m2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+    }
+    await handleDelegationIdle(store.db, "user-1", "m2")
+    expect(store.queue).toHaveLength(2)
+    expect(store.queue[1]?.text).toContain("All 2 members finished")
   })
 
   test("a member that is still busy blocks the wake", async () => {

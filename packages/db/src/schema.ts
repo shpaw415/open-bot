@@ -389,6 +389,11 @@ export const threadQueue = sqliteTable(
     seq: integer("seq").notNull(),
     text: text("text").notNull(),
     files: text("files").notNull().default("[]"),
+    // Wake provenance for internal returns (delegation/holder/interim):
+    // council id, emission-time membership hash, subject, emittedAt. The
+    // flush reads it to drop wakes for closed councils and banner stale
+    // snapshots instead of replaying them as current (#238/#239).
+    meta: text("meta"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [
