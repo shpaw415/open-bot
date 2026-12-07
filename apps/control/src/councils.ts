@@ -1,11 +1,16 @@
 import type { Db, User } from "@open-bot/db"
-import { lastAssistantText, lastTurnEnd, turnEndStalled } from "./delegations"
+import {
+  lastAssistantText,
+  lastTurnEnd,
+  stopSourceFor,
+  turnEndStalled,
+} from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import { desktopPhase, endpoint } from "./docker"
 import type { EventHub } from "./events"
 import { builtins } from "./personas"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
-import { cleanupDeletedThread } from "./threads"
+import { cleanupDeletedThread, lastActivityAt } from "./threads"
 
 export const COUNCIL_NAME_MAX = 48
 export const ROLE_MAX = 80
@@ -212,6 +217,9 @@ async function councilStatus(
     endState: string
     endDetail: string
     stalled: boolean
+    // Who ended a stalled turn: watchdog | provider | unknown (#169).
+    stopSource?: "watchdog" | "provider" | "unknown"
+    stopDetail?: string
     persona: string
     model: string
     effort: string
@@ -313,6 +321,17 @@ async function councilStatus(
           member.stalled =
             member.status === "stalled" ||
             (member.status === "idle" && turnEndStalled(end))
+          if (turnEndStalled(end)) {
+            const stop = stopSourceFor(
+              db,
+              user.id,
+              member.sessionId,
+              end,
+              lastActivityAt(messages),
+            )
+            member.stopSource = stop.source
+            if (stop.source !== "unknown") member.stopDetail = stop.detail
+          }
         }),
       )
     }

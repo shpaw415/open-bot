@@ -232,6 +232,13 @@
       "when": 1795645933787,
       "tag": "0032_typical_harry_osborn",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1796668231163,
+      "tag": "0033_parallel_shooting_star",
+      "breakpoints": true
     }
   ]
 }

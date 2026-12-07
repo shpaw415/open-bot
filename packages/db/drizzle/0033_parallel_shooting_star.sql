@@ -1,0 +1,1 @@
+ALTER TABLE `thread_queue` ADD `meta` text;

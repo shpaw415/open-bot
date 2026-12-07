@@ -2,6 +2,42 @@ import type { Db, ThreadQueueItem } from "@open-bot/db"
 import type { EventHub } from "./events"
 
 /**
+ * Wake provenance carried on an internal queue row. The flush reads it to
+ * drop or banner stale wakes instead of replaying them as current:
+ * - `delegation`: a completion wake for a council/teammate. `councilId` +
+ *   `membersHash` are the emission-time snapshot (#238/#239).
+ * - `interim`: a mid-work update from one subject; superseded (deleted,
+ *   unflushed) once that subject's completion lands (#255).
+ * - `holder`: a member went idle without a completion receipt (#227).
+ */
+export type QueueMeta = {
+  kind: "delegation" | "interim" | "holder"
+  councilId?: string
+  membersHash?: string
+  subject?: string
+  emittedAt: number
+}
+
+export function parseQueueMeta(
+  raw: string | null | undefined,
+): QueueMeta | null {
+  if (!raw) return null
+  try {
+    const value = JSON.parse(raw) as Partial<QueueMeta>
+    if (
+      value &&
+      (value.kind === "delegation" ||
+        value.kind === "interim" ||
+        value.kind === "holder")
+    )
+      return value as QueueMeta
+  } catch {
+    // not a provenance record
+  }
+  return null
+}
+
+/**
  * Delegated results use the same durable FIFO as user messages. Internal
  * returns may exceed the composer's ten-item admission cap: dropping a
  * completed council's result when the user queue is full would lose its wake.
@@ -13,13 +49,32 @@ export function enqueueDelegationMessage(
   sessionId: string,
   text: string,
   hub?: EventHub,
+  meta?: QueueMeta,
 ): ThreadQueueItem {
+  // A completion for a subject retires that subject's unflushed interim
+  // updates (#255): the stale progress they carry is superseded by the
+  // result, and replaying them after it only re-asks settled questions.
+  if (meta?.kind === "delegation" || meta?.kind === "holder") {
+    const subjects = subjectsOf(db, userId, meta)
+    if (subjects.size > 0) {
+      for (const row of db.threadQueue(userId, sessionId)) {
+        const parsed = parseQueueMeta(row.meta)
+        if (
+          parsed?.kind === "interim" &&
+          parsed.subject &&
+          subjects.has(parsed.subject)
+        )
+          db.deleteThreadQueueItem(userId, row.id)
+      }
+    }
+  }
   const row = db.enqueueThreadMessage({
     id: crypto.randomUUID(),
     userId,
     sessionId,
     text,
     files: "[]",
+    meta: meta ? JSON.stringify(meta) : null,
     createdAt: Date.now(),
   })
   if (hub) {
@@ -33,4 +88,27 @@ export function enqueueDelegationMessage(
       .catch(() => {})
   }
   return row
+}
+
+function subjectsOf(db: Db, userId: string, meta: QueueMeta): Set<string> {
+  const subjects = new Set<string>()
+  if (meta.subject) subjects.add(meta.subject)
+  if (meta.councilId) {
+    for (const watch of db.delegationWatchesByCouncil(userId, meta.councilId))
+      subjects.add(watch.subjectSessionId)
+  }
+  return subjects
+}
+
+/** Whether an unflushed row with this provenance already sits in the queue. */
+export function queuedMetaExists(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  match: (meta: QueueMeta) => boolean,
+): boolean {
+  return db.threadQueue(userId, sessionId).some((row) => {
+    const parsed = parseQueueMeta(row.meta)
+    return parsed !== null && match(parsed)
+  })
 }
