@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
-import { normalize } from "./cdp"
+import { normalize, OBNAV_SELECTOR, targetedProbe } from "./cdp"
 import {
   parsePageAction,
+  parseReadFlags,
   parseTypeSecretArgs,
   parseUploadArgs,
   readSecretInput,
@@ -114,6 +115,53 @@ test("read view carries the mask, never the password value (#123)", () => {
   expect(JSON.stringify(view)).not.toContain("autofilled-secret")
   expect(view.elements[0]?.value).toBe("••••••••")
   expect(view.elements[0]?.sensitive).toBe(true)
+})
+
+test("read flags stay explicit and bounded (#268)", () => {
+  // No flags = the ordinary whole-page read.
+  expect(parseReadFlags([])).toEqual({ selector: null, name: null })
+  expect(parseReadFlags(["--selector", "input[type=checkbox]"])).toEqual({
+    selector: "input[type=checkbox]",
+    name: null,
+  })
+  expect(parseReadFlags(["--name=Export"])).toEqual({
+    selector: null,
+    name: "Export",
+  })
+  expect(
+    parseReadFlags(["--selector", "button", "--name", "Download"]),
+  ).toEqual({ selector: "button", name: "Download" })
+  expect(() => parseReadFlags(["--selector"])).toThrow("usage:")
+  expect(() => parseReadFlags(["--name"])).toThrow("usage:")
+  expect(() => parseReadFlags(["--selector", ""])).toThrow(
+    "needs a CSS selector",
+  )
+  expect(() => parseReadFlags(["--name", ""])).toThrow("needs text to match")
+  expect(() => parseReadFlags(["--selector", "x".repeat(201)])).toThrow(
+    "too long",
+  )
+  expect(() => parseReadFlags(["--bogus"])).toThrow("usage:")
+})
+
+test("the targeted probe stamps ids the action verbs resolve (#268)", () => {
+  const expr = targetedProbe(
+    JSON.stringify("input[type=checkbox]"),
+    JSON.stringify("Export"),
+  )
+  // Same helper block and bag as the full probe: the ids it stamps are the
+  // ids obnavFindExpr re-resolves for click/type/upload.
+  expect(expr).toContain("__obLabelFor")
+  expect(expr).toContain("window.__obnav")
+  expect(expr).toContain('"input[type=checkbox]"')
+  expect(expr).toContain('"Export"')
+  // Valid JavaScript: it must evaluate as a function expression.
+  expect(() => new Function(expr)).not.toThrow()
+  // The no-selector form falls back to the full probe's control selector.
+  const fallback = targetedProbe(
+    JSON.stringify(OBNAV_SELECTOR),
+    JSON.stringify(""),
+  )
+  expect(() => new Function(fallback)).not.toThrow()
 })
 
 test("type-secret takes only an element id and exact expected origin (#148)", () => {

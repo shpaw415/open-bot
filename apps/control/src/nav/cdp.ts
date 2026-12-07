@@ -698,6 +698,102 @@ const __obFp = (el) => {
 export const OBNAV_SELECTOR =
   'a[href], button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], [role="searchbox"], [role="combobox"], [role="checkbox"], [role="menuitem"], [role="option"], [contenteditable="true"]'
 
+// `ob-page read --selector CSS / --name TEXT` (#268): a focused listing of
+// just the matching controls, with the same stable ids and fingerprints the
+// action verbs resolve — a truncated whole-page read can no longer hide the
+// one checkbox that matters. Bounded to 24 rows; total matches are counted
+// so truncation is explicit. Off-viewport matches are listed too (click/type
+// re-resolve by attribute/fingerprint and the caller can scroll), while
+// occlusion is reported per row via `actionable`, not silently filtered.
+export function targetedProbe(selectorExpr: string, nameExpr: string): string {
+  return `${OBNAV_FP_FN}
+(() => {
+  const selector = ${selectorExpr}
+  const needle = ${nameExpr}.toLowerCase()
+  const max = 24
+  const bag = window.__obnav || (window.__obnav = { map: new WeakMap(), n: 1, fp: {} })
+  if (!bag.fp) bag.fp = {}
+  const fpCounts = {}
+  let matches = 0
+  let scanError = null
+  const out = []
+  const stamp = (el) => {
+    let id = bag.map.get(el)
+    if (!id) {
+      id = "n" + bag.n
+      bag.n += 1
+      bag.map.set(el, id)
+    }
+    el.setAttribute("data-obnav", id)
+    const fpKey = __obFp(el)
+    const fpNth = fpCounts[fpKey] || 0
+    fpCounts[fpKey] = fpNth + 1
+    bag.fp[id] = { k: fpKey, n: fpNth }
+    return id
+  }
+  const visit = (el, ox, oy) => {
+    const rect = el.getBoundingClientRect()
+    if (rect.width < 2 || rect.height < 2) return
+    const style = getComputedStyle(el)
+    if (style.visibility === "hidden" || style.display === "none") return
+    const label = (el.getAttribute("aria-label") || __obLabelledBy(el) || __obLabelFor(el) || el.innerText || el.getAttribute("placeholder") || el.getAttribute("name") || "").replace(/\\s+/g, " ").trim().slice(0, 80)
+    if (needle && !label.toLowerCase().includes(needle)) return
+    matches += 1
+    if (out.length >= max) return
+    const id = stamp(el)
+    const sensitive = __obSensitive(el)
+    const rawValue = "value" in el ? String(el.value || "") : ""
+    const center = el.ownerDocument.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+    out.push({
+      target_id: id,
+      role: el.getAttribute("role") || el.tagName.toLowerCase(),
+      label,
+      value: sensitive ? (rawValue ? "••••••••" : "") : rawValue.slice(0, 80),
+      editable: el.matches('input, textarea, [contenteditable="true"]') && !el.disabled && !el.readOnly,
+      actionable: !center || el === center || el.contains(center),
+      sensitive,
+      offscreen: rect.bottom + oy < 0 || rect.top + oy > window.innerHeight || rect.right + ox < 0 || rect.left + ox > window.innerWidth,
+    })
+  }
+  let scanBudget = 4000
+  const descend = (root, ox, oy) => {
+    let els
+    try {
+      els = root.querySelectorAll(selector)
+    } catch (e) {
+      scanError = "invalid selector: " + String(e && e.message ? e.message : e)
+      return
+    }
+    for (const el of els) {
+      if (scanBudget-- <= 0) return
+      visit(el, ox, oy)
+    }
+    if (scanBudget <= 0) return
+    for (const el of root.querySelectorAll("*")) {
+      if (scanBudget-- <= 0) return
+      if (el.shadowRoot) descend(el.shadowRoot, ox, oy)
+      if (el.tagName === "IFRAME") {
+        let frameDoc = null
+        try { frameDoc = el.contentDocument } catch (e) {}
+        if (!frameDoc || !frameDoc.body) continue
+        const fr = el.getBoundingClientRect()
+        if (fr.width < 2 || fr.height < 2) continue
+        descend(frameDoc, ox + fr.left, oy + fr.top)
+      }
+    }
+  }
+  descend(document, 0, 0)
+  return {
+    url: location.href,
+    title: document.title,
+    elements: out,
+    elements_truncated: matches > out.length,
+    total_matches: matches,
+    error: scanError,
+  }
+})()`
+}
+
 // Evaluates to the element for an obnav id, crossing shadow boundaries. The
 // probe marks controls inside open shadow roots (web-component tiles,
 // embedded players), where document.querySelector cannot reach; walk the
