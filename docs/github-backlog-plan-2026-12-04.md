@@ -10,6 +10,8 @@ Continuation (2026-12-05): the first-wave control plane and desktop payload were
 
 Rollout complete (2026-12-05): the council/screen batch was also deployed control-first, followed by hash-verified live desktop payloads. The final installed browser/privacy check passes 83 tests, and the live authoritative screen ensure and browser CLI smoke checks succeed. Full container recycling remains deferred while the desktop is busy. Exact artifact identities, verification scope, and remaining work are in [the rollout record](backlog-reliability-rollout-2026-12-05.md).
 
+Browser navigation/dialog wave complete (2026-12-05): PR [#257](https://github.com/shpaw415/open-bot/pull/257) is merged at `6d1e449`, its tested payload is deployed, and #174/#191/#197/#205/#206 are verified closed. See [the implemented contract](browser-navigation-receipts.md). The next proposed implementation is **C2 / R10-R11: #175/#176/#210**, detailed in [the action-verification plan](pr-plan-browser-action-verification.md). That plan also records newer council/status/native-input/screen recurrences separately; they are outside this original 67-issue snapshot and are not implied fixed by prior merges.
+
 Treat this as **29 triage groups**, not 67 separate implementations. Groups combine duplicate reports and related acceptance cases; they do not assert a shared root cause without evidence.
 
 Start with credential redaction, transport/acknowledgement reliability, locally available skill reads, and screen ownership/provisioning. These failures create misleading observations and repeated recovery attempts across otherwise unrelated jobs.
