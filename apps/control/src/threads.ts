@@ -52,7 +52,9 @@ import {
 import { validateSandboxModel } from "./sandbox-broker"
 import {
   ensureThreadScreen,
+  ensureThreadScreenWait,
   provisionScreenPrompt,
+  releaseThreadScreen,
   resolveRootSession,
   screenHeld,
   screenProvisionState,
@@ -457,6 +459,39 @@ export async function handleThreads(
   agent: User,
   hub?: EventHub,
 ): Promise<Response> {
+  const screenRelease = url.pathname.match(
+    /^\/api\/threads\/([^/]+)\/screen\/release$/,
+  )
+  if (screenRelease && req.method === "POST") {
+    const id = decodeURIComponent(screenRelease[1] ?? "")
+    if (db.sandboxBySession?.(id))
+      return json(
+        {
+          error: "sandbox threads have no desktop screen",
+          code: "screen_unavailable",
+        },
+        400,
+      )
+    const resolved = await opencodeBase(db, agent)
+    if ("error" in resolved) return resolved.error
+    const root = await resolveRootSession(resolved.base, resolved.headers, id)
+    try {
+      const result = await releaseThreadScreen(db, agent.id, root)
+      return json({ sessionId: root, state: "unallocated", ...result })
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return json(
+          {
+            sessionId: root,
+            error: error.message,
+            code: error.code,
+          },
+          error.status,
+        )
+      }
+      throw error
+    }
+  }
   const screen = url.pathname.match(/^\/api\/threads\/([^/]+)\/screen$/)
   if (screen && (req.method === "GET" || req.method === "POST")) {
     const id = decodeURIComponent(screen[1] ?? "")
@@ -483,8 +518,33 @@ export async function handleThreads(
         423,
       )
     if (req.method === "POST") {
+      let waitSeconds = 0
+      let release = false
+      try {
+        const body = (await req.json().catch(() => ({}))) as {
+          waitSeconds?: unknown
+          release?: unknown
+        }
+        if (typeof body.waitSeconds === "number" && body.waitSeconds > 0)
+          waitSeconds = Math.min(Math.floor(body.waitSeconds), 240)
+        if (body.release === true) release = true
+      } catch {
+        // empty or non-JSON body: plain ensure, as before
+      }
+      if (release) {
+        const result = await releaseThreadScreen(db, agent.id, root)
+        return json({ sessionId: root, state: "unallocated", ...result })
+      }
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
+        if (waitSeconds > 0) {
+          // Bounded capacity wait (#248/#250): the route itself blocks
+          // until a screen frees or the deadline passes — one call instead
+          // of hammering manual --ensure.
+          await ensureThreadScreenWait(db, agent.id, root, waitSeconds)
+          const state = screenProvisionState(agent.id, root)
+          return json({ ...state, coverage: "last-provision" }, 200)
+        }
         await Promise.race([
           ensureThreadScreen(db, agent.id, root).catch(() => null),
           new Promise<null>((resolve) => {

@@ -1,0 +1,278 @@
+import { beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { type Db, openDatabase } from "@open-bot/db"
+import {
+  ALLOCATION_SETTLE_MS,
+  DISPLAY_MIN,
+  ensureThreadScreen,
+  ensureThreadScreenWait,
+  releaseThreadScreen,
+  type ScreenRuntime,
+  screenProvisionState,
+  settleProvisionState,
+  threadScreenCap,
+} from "./screens"
+
+const user = {
+  id: "cap-user",
+  email: "cap@localhost",
+  passwordHash: "hash",
+  role: "user" as const,
+  createdAt: 1,
+  mustChangePassword: false,
+  disabled: false,
+}
+
+type FakeCall = { script: string; args: string[] }
+
+// The cap is env-driven (MAX_THREAD_SCREENS, default 3): a capacity
+// refusal needs a full fixture roster starting at the lowest display.
+const CAP = threadScreenCap()
+
+function fullList(heldId?: string): string {
+  const rows: string[] = []
+  for (let slot = 0; slot < CAP; slot++) {
+    const display = DISPLAY_MIN + slot
+    const sessionId = `ses-${display}`
+    const stamp = 100 * display
+    rows.push(
+      sessionId === heldId
+        ? `${sessionId} ${display} ${stamp} held`
+        : `${sessionId} ${display} ${stamp}`,
+    )
+  }
+  return rows.join("\n")
+}
+
+function allSessionIds(): string[] {
+  return Array.from({ length: CAP }, (_, slot) => `ses-${DISPLAY_MIN + slot}`)
+}
+
+function fakeRuntime(options: {
+  listed: string
+  busy: string[] | null
+  held?: boolean
+  readyOk?: boolean
+  calls?: FakeCall[]
+}): ScreenRuntime {
+  return {
+    run: async (_userId, _container, script, args) => {
+      options.calls?.push({ script, args })
+      if (script.endsWith("screen-list.sh")) return options.listed
+      return ""
+    },
+    busy: async () => options.busy,
+    held: async () => options.held === true,
+    ready: async () => {
+      if (options.readyOk === false) throw new Error("readiness probe failed")
+    },
+    persist: async () => {},
+    stop: async (_userId, _sessionId, _purge, _note) => {
+      options.calls?.push({ script: "screen-down.sh", args: [] })
+    },
+  }
+}
+
+describe("screen capacity receipts (#235/#236/#248/#250)", () => {
+  let db: Db
+  let root: string
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "screens-cap-"))
+    db = openDatabase(join(root, "bot.sqlite"))
+    db.createUser(user)
+  })
+
+  test("capacity carries authoritative counts and distinguishes occupied from unverified", async () => {
+    // A full screen table, one held: occupied and verified.
+    const occupied = fakeRuntime({
+      listed: fullList(`ses-${DISPLAY_MIN + CAP - 1}`),
+      busy: allSessionIds(),
+    })
+    await expect(
+      ensureThreadScreen(db, user.id, "ses-mine", occupied),
+    ).rejects.toThrow(`${CAP - 1} active + 1 held of ${CAP}`)
+    const state = screenProvisionState(user.id, "ses-mine")
+    expect(state.state).toBe("capacity")
+    expect(state.capacity).toEqual({
+      limit: CAP,
+      active: CAP - 1,
+      held: 1,
+      unverified: false,
+      reason: "occupied",
+    })
+
+    // Same liveness but the busy check failed: unverified, fail closed.
+    const unverified = fakeRuntime({ listed: fullList(), busy: null })
+    await expect(
+      ensureThreadScreen(db, user.id, "ses-mine", unverified),
+    ).rejects.toThrow("could not be verified")
+    const after = screenProvisionState(user.id, "ses-mine")
+    expect(after.capacity).toEqual({
+      limit: CAP,
+      active: CAP,
+      held: 0,
+      unverified: true,
+      reason: "status_unverified",
+    })
+  })
+
+  test("wait blocks for capacity and succeeds when a screen frees", async () => {
+    let listed = fullList()
+    const runtime = fakeRuntime({ listed, busy: allSessionIds() })
+    // The last screen exits after the first capacity refusal: the wait
+    // retry sees the freed slot and allocates it.
+    const originalBusy = runtime.busy.bind(runtime) as () => Promise<
+      string[] | null
+    >
+    const freedSession = `ses-${DISPLAY_MIN + CAP - 1}`
+    const freedDisplay = DISPLAY_MIN + CAP - 1
+    let busyCalls = 0
+    runtime.busy = async () => {
+      const result = (await originalBusy()) ?? []
+      busyCalls += 1
+      // The first check fails the ensure with capacity; only after that
+      // refusal does the last screen exit, so the retry allocates.
+      if (busyCalls >= 2) {
+        listed = listed
+          .split("\n")
+          .filter((line) => !line.startsWith(`${freedSession} `))
+          .join("\n")
+        return result.filter((id) => id !== freedSession)
+      }
+      return result
+    }
+    runtime.run = async (_userId, _container, script, _args) => {
+      if (script.endsWith("screen-list.sh")) return listed
+      return ""
+    }
+    const view = await ensureThreadScreenWait(
+      db,
+      user.id,
+      "ses-mine",
+      10,
+      runtime,
+    )
+    expect(view.display).toBe(freedDisplay)
+    expect(screenProvisionState(user.id, "ses-mine").state).toBe("ready")
+  }, 20_000)
+
+  test("wait surfaces the final capacity error with the waited time", async () => {
+    const runtime = fakeRuntime({
+      listed: fullList(`ses-${DISPLAY_MIN + CAP - 1}`),
+      busy: allSessionIds(),
+    })
+    let message = ""
+    try {
+      await ensureThreadScreenWait(db, user.id, "ses-mine", 2, runtime)
+    } catch (error) {
+      message = error instanceof Error ? error.message : ""
+    }
+    expect(message).toContain(`${CAP - 1} active + 1 held of ${CAP}`)
+    expect(message).toContain("waited 2s of 2s")
+  })
+})
+
+describe("allocation settle and release (#263/#264/#252)", () => {
+  let db: Db
+  let root: string
+
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "screens-settle-"))
+    db = openDatabase(join(root, "bot.sqlite"))
+    db.createUser(user)
+  })
+
+  test("a stale allocating receipt settles to failed at read time", () => {
+    const aged = {
+      sessionId: "ses-stuck",
+      state: "allocating" as const,
+      updatedAt: Date.now() - ALLOCATION_SETTLE_MS - 1000,
+    }
+    const settled = settleProvisionState(aged, false, Date.now())
+    expect(settled).toMatchObject({
+      state: "failed",
+      code: "screen_allocation_stuck",
+    })
+    expect(settled.message).toContain("never reached ready")
+    // Fresh and inflight allocating receipts stay as-is.
+    const fresh = settleProvisionState(
+      { ...aged, updatedAt: Date.now() },
+      false,
+      Date.now(),
+    )
+    expect(fresh.state).toBe("allocating")
+    const inflight = settleProvisionState(aged, true, Date.now())
+    expect(inflight.state).toBe("allocating")
+  })
+
+  test("the settle bound stays generous but bounded", async () => {
+    const runtime = fakeRuntime({ listed: "", busy: [], readyOk: true })
+    await ensureThreadScreen(db, user.id, "ses-ok", runtime)
+    expect(screenProvisionState(user.id, "ses-ok").state).toBe("ready")
+    expect(ALLOCATION_SETTLE_MS).toBeGreaterThan(20_000)
+    expect(ALLOCATION_SETTLE_MS).toBeLessThan(5 * 60_000)
+  })
+
+  test("release refuses held and unallocated screens, frees owned ones", async () => {
+    const calls: FakeCall[] = []
+    db.upsertThreadScreen({
+      userId: user.id,
+      sessionId: "ses-own",
+      display: 2,
+      rfbPort: 5902,
+      lastActiveAt: Date.now(),
+    })
+    const held = fakeRuntime({
+      listed: "ses-own 2 100 held",
+      busy: [],
+      held: true,
+    })
+    await expect(
+      releaseThreadScreen(db, user.id, "ses-own", held),
+    ).rejects.toThrow("user holds this screen")
+
+    const missing = fakeRuntime({ listed: "", busy: [] })
+    await expect(
+      releaseThreadScreen(db, user.id, "ses-ghost", missing),
+    ).rejects.toThrow("nothing to release")
+
+    const runtime = fakeRuntime({ listed: "ses-own 2 100", busy: [], calls })
+    const result = await releaseThreadScreen(db, user.id, "ses-own", runtime)
+    expect(result).toEqual({ released: true, keptData: true })
+    // Processes stop without --purge: thread data is kept (#252).
+    const down = calls.find((call) => call.script === "screen-down.sh")
+    expect(down).toBeDefined()
+    expect(db.threadScreen(user.id, "ses-own")).toBeNull()
+    expect(screenProvisionState(user.id, "ses-own").code).toBe(
+      "screen_released",
+    )
+  })
+
+  test("released capacity is immediately allocatable", async () => {
+    db.upsertThreadScreen({
+      userId: user.id,
+      sessionId: "ses-a",
+      display: DISPLAY_MIN,
+      rfbPort: 5900 + DISPLAY_MIN,
+      lastActiveAt: Date.now(),
+    })
+    let listed = `ses-a ${DISPLAY_MIN} 100`
+    const runtime = fakeRuntime({ listed, busy: [] })
+    runtime.run = async (_userId, _container, script, _args) => {
+      if (script.endsWith("screen-list.sh")) return listed
+      return ""
+    }
+    runtime.stop = async (_userId, sessionId, _purge, _note) => {
+      listed = listed
+        .split("\n")
+        .filter((line) => !line.startsWith(`${sessionId} `))
+        .join("\n")
+    }
+    await releaseThreadScreen(db, user.id, "ses-a", runtime)
+    const view = await ensureThreadScreen(db, user.id, "ses-b", runtime)
+    expect(view.display).toBe(DISPLAY_MIN)
+  })
+})
