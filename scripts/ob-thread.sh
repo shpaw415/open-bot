@@ -18,7 +18,7 @@ Usage:
   ob-thread list
   ob-thread read ID [N]
   ob-thread wait ID [--timeout MIN]
-  ob-thread screen ID [--ensure]
+  ob-thread screen ID [--ensure [--wait SEC]] [--release]
   ob-thread dirs
   ob-thread councils
   ob-thread council status NAME
@@ -125,6 +125,10 @@ pane.
 screen ID shows the latest control-plane provisioning receipt (not a continuous
 liveness probe). screen ID --ensure requests safe allocation/recovery through
 the shared allocator; capacity or user-held failures never take another screen.
+--wait SEC blocks that long for capacity to free (one call instead of
+hammering manual --ensure). --release yields your own unused screen (processes
+stop, thread data kept) so another thread can allocate; it refuses held or
+foreign screens.
 
 wait blocks until a thread you manage (same scope as stop) finishes its
 current turn, polling every few seconds — the supported way to wait on a
@@ -787,17 +791,55 @@ case "$cmd" in
     done
     ;;
   screen)
-    [ $# -ge 1 ] && [ $# -le 2 ] || { usage; exit 2; }
+    [ $# -ge 1 ] && [ $# -le 4 ] || { usage; exit 2; }
     id="$1"
+    shift
     method=GET
-    if [ $# -eq 2 ]; then
-      [ "$2" = "--ensure" ] || { usage; exit 2; }
-      method=POST
+    wait_s=""
+    release=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --ensure)
+          method=POST ;;
+        --wait)
+          [ $# -ge 2 ] || { usage; exit 2; }
+          wait_s="$2"
+          shift 2
+          method=POST ;;
+        --release)
+          release=1
+          method=POST ;;
+        *)
+          usage
+          exit 2 ;;
+      esac
+    done
+    if [ "$release" = 1 ]; then
+      out=$(request POST "/api/threads/$(urlencode "$id")/screen/release")
+      fail_on_error "$out"
+      printf '%s\n' "$out" | jq .
+      exit 0
     fi
-    out=$(request "$method" "/api/threads/$(urlencode "$id")/screen")
+    if [ -n "$wait_s" ]; then
+      case "$wait_s" in
+        '' | *[!0-9]*) usage; exit 2 ;;
+      esac
+      [ "$wait_s" -ge 1 ] && [ "$wait_s" -le 240 ] || {
+        echo "ob-thread: --wait is limited to 1-240 seconds" >&2
+        exit 2
+      }
+      body=$(jq -n --argjson wait "$wait_s" '{waitSeconds: $wait}')
+      # The route blocks until capacity or the deadline; the request
+      # deadline must exceed the wait plus provisioning slack.
+      out=$(request POST "/api/threads/$(urlencode "$id")/screen" "$body" $((wait_s + 60)))
+    elif [ "$method" = POST ]; then
+      out=$(request POST "/api/threads/$(urlencode "$id")/screen" '{}' 60)
+    else
+      out=$(request "$method" "/api/threads/$(urlencode "$id")/screen")
+    fi
     fail_on_error "$out"
     printf '%s\n' "$out" | jq .
-    if [ "$method" = "POST" ]; then
+    if [ "$method" = POST ] || [ -n "$wait_s" ]; then
       state=$(printf '%s' "$out" | jq -r '.state // empty')
       case "$state" in ready|allocating) ;; *) exit 1 ;; esac
     fi

@@ -53,6 +53,9 @@ function fixture() {
     persist: async (_, state) => {
       receipts.push(state)
     },
+    stop: async (_user, _sessionId, _purge, _note) => {
+      calls.push("stop (fake)")
+    },
   }
   return {
     user,

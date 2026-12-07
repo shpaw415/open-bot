@@ -10,6 +10,24 @@ export const DISPLAY_MAX = 9
 const chains = new Map<string, Promise<unknown>>()
 const inflight = new Map<string, Promise<ThreadScreenView>>()
 const provisionStates = new Map<string, ScreenProvisionState>()
+const capacitySnapshots = new Map<
+  string,
+  { snapshot: ScreenCapacitySnapshot; at: number }
+>()
+
+// An allocation receipt stuck in `allocating` older than this (control
+// restart, dead screen-up) is read-time settled to failed (#263/#264):
+// waitScreenReady itself gives up at 20 s, so 90 s without `ready` means
+// the allocation never completed.
+export const ALLOCATION_SETTLE_MS = 90_000
+
+export type ScreenCapacitySnapshot = {
+  limit: number
+  active: number
+  held: number
+  unverified: boolean
+  reason: "occupied" | "status_unverified"
+}
 
 export type ScreenProvisionState = {
   sessionId: string
@@ -17,19 +35,47 @@ export type ScreenProvisionState = {
   updatedAt: number
   code?: string
   message?: string
+  capacity?: ScreenCapacitySnapshot
 }
 
 export function screenProvisionState(
   userId: string,
   sessionId: string,
 ): ScreenProvisionState {
-  return (
-    provisionStates.get(`${userId}\0${sessionId}`) ?? {
-      sessionId,
-      state: "unallocated",
-      updatedAt: 0,
+  const key = `${userId}\0${sessionId}`
+  const state = provisionStates.get(key) ?? {
+    sessionId,
+    state: "unallocated" as const,
+    updatedAt: 0,
+  }
+  const settled = settleProvisionState(state, inflight.has(key), Date.now())
+  if (settled.state === "capacity") {
+    const snap = capacitySnapshots.get(key)
+    if (snap) return { ...settled, capacity: snap.snapshot }
+  }
+  return settled
+}
+
+// Read-time settle, pure for tests: an allocation that never reached ready
+// and has nothing inflight settles to failed with the stuck age (#263/#264).
+export function settleProvisionState(
+  state: ScreenProvisionState,
+  inflight: boolean,
+  now: number,
+): ScreenProvisionState {
+  if (
+    state.state === "allocating" &&
+    !inflight &&
+    now - state.updatedAt > ALLOCATION_SETTLE_MS
+  ) {
+    return {
+      ...state,
+      state: "failed",
+      code: "screen_allocation_stuck",
+      message: `allocation started ${Math.round((now - state.updatedAt) / 1000)}s ago but never reached ready — re-run ob-thread screen ${state.sessionId} --ensure to retry`,
     }
-  )
+  }
+  return state
 }
 
 async function persistProvisionState(
@@ -380,18 +426,18 @@ async function ensureInner(
       (item.lastActive ?? 0) * 1000,
     ),
   }))
+  // Hoisted for the capacity receipt below: null means the status check
+  // itself failed, which is the "unverified" capacity reason.
+  const busy = await runtime.busy(userId, db)
   const victims = evictionPlan(
     alive,
     threadScreenCap(),
-    await (async () => {
-      const busy = await runtime.busy(userId, db)
-      return busy === null
-        ? null
-        : [
-            ...busy,
-            ...listed.filter((row) => row.held).map((row) => row.sessionId),
-          ]
-    })(),
+    busy === null
+      ? null
+      : [
+          ...busy,
+          ...listed.filter((row) => row.held).map((row) => row.sessionId),
+        ],
   )
   for (const victim of victims) {
     await runtime.run(userId, "opencode", "/opt/open-bot/screen-down.sh", [
@@ -413,9 +459,37 @@ async function ensureInner(
     .map((item) => item.display)
   const display = pickDisplay(busyDisplays, row?.display ?? null)
   if (display === null || busyDisplays.length >= threadScreenCap()) {
+    // Authoritative capacity receipt (#235/#236/#248/#250): the caller can
+    // distinguish real occupancy from an unverifiable busy-status check,
+    // with counts, instead of a bare "occupied or unverified" shrug. No
+    // other screen's identity is exposed.
+    const cap = threadScreenCap()
+    const heldCount = listed.filter((item) => item.held).length
+    const snapshot: ScreenCapacitySnapshot =
+      busy === null
+        ? {
+            limit: cap,
+            active: busyDisplays.length - heldCount,
+            held: heldCount,
+            unverified: true,
+            reason: "status_unverified",
+          }
+        : {
+            limit: cap,
+            active: busyDisplays.length - heldCount,
+            held: heldCount,
+            unverified: false,
+            reason: "occupied",
+          }
+    capacitySnapshots.set(`${userId}\0${sessionId}`, {
+      snapshot,
+      at: Date.now(),
+    })
     throw new HttpError(
       429,
-      "Thread screen capacity is occupied by active or held screens (or their status is unverified). Wait for capacity, then request --ensure; no other screen was taken.",
+      busy === null
+        ? `Thread screen capacity could not be verified: ${listed.length} screen(s) alive (${heldCount} held) of ${cap}, but the busy-status check failed — refusing to evict. Re-request --ensure shortly; no other screen was taken.`
+        : `Thread screen capacity is occupied: ${busyDisplays.length - heldCount} active + ${heldCount} held of ${cap}. Wait for a screen to free, then request --ensure; no other screen was taken.`,
       "screen_capacity",
     )
   }
@@ -517,6 +591,7 @@ export type ScreenRuntime = {
   held: typeof screenHeld
   ready: typeof waitScreenReady
   persist: typeof persistProvisionState
+  stop: typeof stopProcesses
 }
 const screenRuntime: ScreenRuntime = {
   run: runScript,
@@ -524,6 +599,7 @@ const screenRuntime: ScreenRuntime = {
   held: screenHeld,
   ready: waitScreenReady,
   persist: persistProvisionState,
+  stop: stopProcesses,
 }
 
 export function ensureThreadScreen(
@@ -558,6 +634,8 @@ export function ensureThreadScreen(
       return view
     } catch (error) {
       const code = error instanceof HttpError ? error.code : "screen_failed"
+      const key = `${userId}\0${id}`
+      const snap = capacitySnapshots.get(key)
       await publish({
         sessionId: id,
         state:
@@ -572,6 +650,9 @@ export function ensureThreadScreen(
           ? error.message
           : "Screen provisioning failed"
         ).slice(0, 500),
+        ...(code === "screen_capacity" && snap
+          ? { capacity: snap.snapshot }
+          : {}),
       })
       throw error
     }
@@ -580,6 +661,95 @@ export function ensureThreadScreen(
   })
   inflight.set(key, job)
   return job
+}
+
+const SCREEN_WAIT_INTERVAL_MS = 2_000
+const SCREEN_WAIT_MAX_SECONDS = 240
+
+// Bounded wait for capacity (#248/#250/#263): retries the ensure on
+// screen_capacity until a screen frees or the deadline passes, so the
+// caller blocks once instead of hammering manual --ensure calls. Every
+// refusal is capacity-specific; any other failure surfaces immediately.
+export async function ensureThreadScreenWait(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  waitSeconds: number,
+  runtime = screenRuntime,
+): Promise<ThreadScreenView> {
+  const requested = Number.isFinite(waitSeconds) ? Math.floor(waitSeconds) : 0
+  const capped = Math.max(0, Math.min(requested, SCREEN_WAIT_MAX_SECONDS))
+  const deadline = Date.now() + capped * 1000
+  const startedAt = Date.now()
+  for (;;) {
+    try {
+      return await ensureThreadScreen(db, userId, sessionId, runtime)
+    } catch (error) {
+      if (
+        !(error instanceof HttpError) ||
+        error.code !== "screen_capacity" ||
+        Date.now() >= deadline
+      ) {
+        if (error instanceof HttpError && error.code === "screen_capacity") {
+          error.message = `${error.message} (waited ${Math.round((Date.now() - startedAt) / 1000)}s of ${capped}s without capacity)`
+        }
+        throw error
+      }
+      const sleep = Math.min(
+        SCREEN_WAIT_INTERVAL_MS,
+        Math.max(0, deadline - Date.now()),
+      )
+      if (sleep > 0) await Bun.sleep(sleep)
+    }
+  }
+}
+
+// Coordinator yield (#252): release YOUR OWN unused screen lease without
+// destroying thread data — the processes stop (no --purge), the allocation
+// row clears, and the same session can re-ensure later. Refuses when the
+// user holds the screen; never touches another session's screen.
+export async function releaseThreadScreen(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  runtime = screenRuntime,
+): Promise<{ released: boolean; keptData: true }> {
+  const id = screenSessionId(sessionId)
+  if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
+  if (await runtime.held(userId, id)) {
+    throw new HttpError(
+      423,
+      "The user holds this screen. It cannot be released until they return control.",
+      "screen_held",
+    )
+  }
+  if (!db.threadScreen(userId, id)) {
+    throw new HttpError(
+      404,
+      "no screen allocated to this thread — nothing to release",
+      "screen_not_allocated",
+    )
+  }
+  // Serialized with ensure: a release racing an in-flight allocation for
+  // the same session must not split the decision.
+  await lockUser(userId, async () => {
+    if (await runtime.held(userId, id)) {
+      throw new HttpError(
+        423,
+        "The user holds this screen. It cannot be released until they return control.",
+        "screen_held",
+      )
+    }
+    await runtime.stop(userId, id, false, "released")
+    db.clearThreadScreen(userId, id)
+    provisionStates.set(`${userId}\0${id}`, {
+      sessionId: id,
+      state: "unallocated",
+      code: "screen_released",
+      updatedAt: Date.now(),
+    })
+  })
+  return { released: true, keptData: true }
 }
 
 export function stopThreadScreen(
