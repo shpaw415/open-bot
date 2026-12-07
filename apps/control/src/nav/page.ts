@@ -125,7 +125,7 @@ export function uploadPathsError(paths: string[]): string | null {
 }
 
 const USAGE =
-  "usage: page.ts PORT SESSION read | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN (secret on stdin) | upload ID PATH [PATH...]"
+  "usage: page.ts PORT SESSION read | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload ID PATH [PATH...]"
 
 export function parsePageAction(verb: "click" | "type", tail: string[]) {
   const [targetId, text] = tail
@@ -141,11 +141,22 @@ const SECRET_INPUT_MAX_BYTES = 1024
 export function parseTypeSecretArgs(tail: string[]): {
   id: string
   origin: string
+  kind?: "otp" | "password"
 } {
-  const [id, flag, origin, extra] = tail
+  let kind: "otp" | "password" | undefined
+  const rest = [...tail]
+  const kindFlag = rest.indexOf("--kind")
+  if (kindFlag >= 0) {
+    const value = rest[kindFlag + 1]
+    if (value !== "otp" && value !== "password")
+      throw new Error(USAGE)
+    kind = value
+    rest.splice(kindFlag, 2)
+  }
+  const [id, flag, origin, extra] = rest
   if (!id || flag !== "--origin" || !origin || extra !== undefined)
     throw new Error(USAGE)
-  return { id, origin }
+  return { id, origin, kind }
 }
 
 function isLoopbackHost(hostname: string): boolean {
@@ -336,7 +347,9 @@ async function run(session: string | undefined) {
           return
         }
         if (verb === "type-secret") {
-          const { id, origin } = parseTypeSecretArgs(process.argv.slice(5))
+            const { id, origin, kind } = parseTypeSecretArgs(
+              process.argv.slice(5),
+            )
           let secret = ""
           try {
             if (process.stdin.isTTY)
@@ -353,13 +366,14 @@ async function run(session: string | undefined) {
                 `no element ${id} on this page — run ob-page read for fresh ids (the page reloaded or the active tab changed)`,
               )
             const secretField =
+              kind !== undefined ||
               element.sensitive ||
-              /password|mot de passe|one[- ]time|verification|authenticator|security code|login code|\bOTP\b|\b2FA\b|\bMFA\b/i.test(
+              /password|mot de passe|one[- ]time|verification|authenticator|security code|login code|access code|authentication code|confirmation code|\bOTP\b|\b2FA\b|\bMFA\b/i.test(
                 `${element.role} ${element.label}`,
               )
             if (!element.editable || !secretField)
               throw new Error(
-                `element ${id} is not a credential field — type-secret only fills password or one-time-code fields; use type for ordinary text`,
+                `element ${id} is not a credential field — type-secret only fills password or one-time-code fields (pass --kind otp for a genuine OTP form whose field is labelled plainly, e.g. the Cloudflare Access Code input); use type for ordinary text`,
               )
             const find = obnavFindExpr(JSON.stringify(id))
             const focusedUrl = await evaluate(

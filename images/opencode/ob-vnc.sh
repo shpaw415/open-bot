@@ -70,6 +70,16 @@ xkey_one() {
     left) printf 'Left' ;;
     right) printf 'Right' ;;
     space | spacebar) printf 'space' ;;
+    # Function keys are X-keysym capitalized ("F10"); a raw multi-char
+    # token falls through to the lowercase catch-all, which xdotool
+    # rejects with "No such key name f10" (#232).
+    f[0-9]*) printf 'F%s' "${lower#f}" ;;
+    # Bracket keys ship as X keysym names; a literal "[" also works, but
+    # vncdotool only knows the single-char form (#199).
+    '[' | bracketleft) printf 'bracketleft' ;;
+    ']' | bracketright) printf 'bracketright' ;;
+    '{' | braceleft) printf 'braceleft' ;;
+    '}' | braceright) printf 'braceright' ;;
     # xdotool speaks X keysym names, where vncdo takes single chars:
     # translate the zoom chord both ways the fallback can receive it (#124).
     = | plus) printf 'equal' ;;
@@ -363,6 +373,12 @@ if printf '%s\n' "$@" | grep -qx -e key -e keyup; then
         # chord and resolves through ord().
         plus) arg== ;;
         *-plus) arg="${lowered%-plus}-=" ;;
+        # vncdotool has no named bracket keysyms ("ord() expected a
+        # character", #199): the single-char form resolves through ord().
+        bracketleft) arg='[' ;;
+        bracketright) arg=']' ;;
+        braceleft) arg='{' ;;
+        braceright) arg='}' ;;
         *) arg=$lowered ;;
       esac
     fi

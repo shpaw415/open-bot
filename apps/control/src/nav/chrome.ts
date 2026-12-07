@@ -279,9 +279,10 @@ export async function tabsLine(
   options: { full?: boolean } = {},
 ) {
   const targets = await listPageTargets(port)
+  const ordered = orderedTabs(targets)
   const active = pickPageTarget(targets, readActiveTabId(session))
   return {
-    tabs: targets.map((target, index) => ({
+    tabs: ordered.map((target, index) => ({
       index: index + 1,
       // The stable CDP target id: /json/list order shifts as tabs open and
       // close, so the id — not the number — is the handle that keeps
@@ -292,6 +293,14 @@ export async function tabsLine(
       active: target.id === active?.id,
     })),
   }
+}
+
+// Positional tab numbers stay stable across tab creation: /json/list is
+// newest-first, so the tab namespace reverses it — the oldest tab is 1 and
+// a new tab appends (#215). A fresh active tab can no longer steal
+// `tab close 1`; the id remains the durable handle for removals.
+export function orderedTabs(targets: PageTarget[]): PageTarget[] {
+  return [...targets].reverse()
 }
 
 // switch/closetab take the stable tab id `tab list` prints (preferred), the
@@ -338,7 +347,7 @@ async function switchTab(
   arg: string,
 ): Promise<PageState> {
   const targets = await listPageTargets(port)
-  const target = matchTab(targets, arg)
+  const target = matchTab(orderedTabs(targets), arg)
   if (!target) throw new Error(tabArgError(arg))
   writeActiveTabId(session, target.id)
   const socket = await openSocket(target.webSocketDebuggerUrl)
@@ -370,7 +379,7 @@ export async function closeTab(
   const activeId = readActiveTabId(session)
   const targets = await listPageTargets(port)
   const target = arg.trim()
-    ? matchTab(targets, arg)
+    ? matchTab(orderedTabs(targets), arg)
     : pickPageTarget(targets, activeId)
   if (!target) throw new Error(arg.trim() ? tabArgError(arg) : USAGE)
   const gone = await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, {

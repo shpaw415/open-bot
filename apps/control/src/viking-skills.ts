@@ -132,6 +132,11 @@ export function danglingSkillRefs(body: string): string[] {
     /(?<![\w./:-])(\.\/)?(references?\/[^\s`'"()[\],;:]+)/g,
   )) {
     const raw = `${match[1] ?? ""}${match[2] ?? ""}`.replace(/\.+$/, "")
+    // A bare prose mention is a load instruction only when it names a
+    // file (#251): "reference/history" as prose alternatives ships fine,
+    // while `references/repo-management.md` still names a file a
+    // single-file skill can never carry.
+    if (!/\.[A-Za-z0-9]{1,8}$/.test(raw)) continue
     if (raw && !refs.includes(raw)) refs.push(raw)
   }
   return refs

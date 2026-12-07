@@ -380,6 +380,19 @@ function cdpPort(session: string): number {
 
 // ---- pure shaping (unit-tested) ----
 
+// Per-entry text cap on the rotating events journal (#211): 400 hid the
+// diagnostic suffix of long errors (an inlined SVG CSP report was unreadable);
+// 2000 keeps the cause while the ~2MB rotation still bounds the file. A
+// clipped entry carries an explicit marker instead of ending mid-word.
+const EVENT_TEXT_CAP = 2000
+
+function clipBrowserText(text: string): string {
+  const clean = redactBrowserText(text).replace(/\s+/g, " ").trim()
+  return clean.length > EVENT_TEXT_CAP
+    ? `${clean.slice(0, EVENT_TEXT_CAP)}…[truncated]`
+    : clean
+}
+
 // consoleAPICalled args are RemoteObjects: primitives carry `value`, objects
 // only a `description` preview. Join and cap — the agent needs the message,
 // not the whole object graph.
@@ -398,10 +411,7 @@ export function consoleText(args: unknown): string {
     if (row.description) return row.description
     return "?"
   })
-  return redactBrowserText(parts.join(" "))
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 400)
+  return clipBrowserText(parts.join(" "))
 }
 
 export function shapeConsole(params: Record<string, unknown>): DevEvent {
@@ -431,7 +441,7 @@ export function shapeException(params: Record<string, unknown>): DevEvent {
   return {
     ts: Date.now(),
     kind: "error",
-    text: redactBrowserText(raw).replace(/\s+/g, " ").trim().slice(0, 400),
+    text: clipBrowserText(raw),
     url: redactBrowserUrl(String(details.url ?? "")),
   }
 }
@@ -444,10 +454,7 @@ export function shapeLogEntry(params: Record<string, unknown>): DevEvent {
     kind: "log",
     level: String(entry.level ?? params.level ?? "info"),
     source: String(entry.source ?? ""),
-    text: redactBrowserText(String(entry.text ?? ""))
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 400),
+    text: clipBrowserText(String(entry.text ?? "")),
     url: redactBrowserUrl(String(entry.url ?? params.url ?? "")),
   }
 }

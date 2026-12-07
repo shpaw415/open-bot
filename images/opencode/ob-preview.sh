@@ -247,7 +247,9 @@ case "$cmd" in
     fi
     read_reg "$reg"
     if alive "$reg_pid"; then
-      echo "up $reg_port $reg_root"
+      # Name the served entry, not just the folder (#249): a directory can
+      # hold several entries and `up` may have kept an older one alive.
+      echo "up $reg_port $reg_root$([ -n "$reg_entry" ] && printf ' entry=%s' "$reg_entry")"
     else
       echo "down"
     fi
@@ -290,7 +292,10 @@ fi
 
 if [ -f "$reg" ]; then
   read_reg "$reg"
-  if alive "$reg_pid" && [ "$reg_root" = "$root" ]; then
+  # Same folder is not the same preview (#249): switching --entry inside one
+  # directory must restart with the new entry, not report the old one as a
+  # no-op. kind+entry both have to match the running registration.
+  if alive "$reg_pid" && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ]; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
