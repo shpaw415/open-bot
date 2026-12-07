@@ -14,6 +14,9 @@
 //   neighboring files. A file path is rewritten to its directory plus an
 //   `include` of its basename, which is the same search expressed the way
 //   the tool honors.
+// - openviking_find / openviking_search output is bounded and annotated
+//   (boundVikingFind below): OpenViking prints the stored abstract with no
+//   cap, and for remember-written cards that abstract is the whole document.
 //
 // ONE export only: opencode invokes every exported function as a plugin
 // factory. When bashDenial was also exported, opencode 1.19.5 ran it as a
@@ -26,6 +29,7 @@ import { basename, dirname, resolve } from "node:path"
 
 type BeforeInput = { tool: string; sessionID: string; callID: string }
 type BeforeOutput = { args: Record<string, unknown> }
+type AfterInput = BeforeInput & { args: unknown }
 
 // --- bash deny policy -------------------------------------------------------
 // Field #5/#10/#55/#68/#69: the seed config's glob deny map matched the
@@ -202,6 +206,345 @@ function patchRepeatDenial(patchText: string): string | null {
   return null
 }
 
+// --- OpenViking find/search bounding ----------------------------------------
+// #261 #224 #208 #189 #180 #181 #167 #171 (upstream family:
+// volcengine/OpenViking#7413). The server renders every hit as
+// `- [<type> <score>%] <uri>\n    <abstract>`, continuation lines unindented,
+// where the abstract is the stored one with no cap — for a card written
+// through remember it is the whole document — so `read_content: false,
+// limit: 5` still returned 50-120 KB of unrelated bodies. opencode hands
+// `tool.execute.after` the raw MCP CallToolResult of each MCP tool before
+// its text parts are assembled (packages/opencode/src/session/tools.ts,
+// 1.19.5), so this re-renders the text in place: abstracts are capped, a
+// hit containing none of the query's identifier tokens shrinks to a short
+// lead, and the header states exactMatch k/N — or `none`, which makes "no
+// exact match" a first-class answer instead of five confident unrelated
+// hits. Hits are marked and trimmed, never dropped; text that is not the
+// server format passes through untouched.
+const VIKING_FIND_TOOLS = new Set(["openviking_find", "openviking_search"])
+const VIKING_HEAD = /^Found (\d+) item\(s\):\s*\n/
+// The URI runs to the end of the line: real memory URIs contain spaces
+// ("…/live preview setup.md"), and a space-free pattern silently dropped
+// those hits as body text.
+const VIKING_HIT = /^- \[([\w-]+) (\d+)%\] (viking:\/\/.+?)\s*$/
+const VIKING_TRAILER = "Use the read tool to expand a URI."
+const VIKING_NO_ABSTRACT = "(no abstract)"
+const VIKING_ABSTRACT_MAX = 280
+const VIKING_LEAD_MAX = 120
+const VIKING_CONTENT_MAX = 4000
+const VIKING_TOTAL_ABSTRACT = 6000
+const VIKING_TOTAL_CONTENT = 16000
+const VIKING_TOKENS_SHOWN = 8
+// Sentence starters and question words (en/fr): capitalized like a proper
+// noun, but never an identifier.
+const NOT_IDENTIFIERS = new Set([
+  "the",
+  "a",
+  "an",
+  "and",
+  "or",
+  "of",
+  "to",
+  "in",
+  "on",
+  "for",
+  "with",
+  "from",
+  "by",
+  "at",
+  "is",
+  "are",
+  "was",
+  "were",
+  "be",
+  "this",
+  "that",
+  "these",
+  "those",
+  "it",
+  "its",
+  "how",
+  "what",
+  "where",
+  "when",
+  "why",
+  "who",
+  "which",
+  "can",
+  "could",
+  "should",
+  "would",
+  "do",
+  "does",
+  "did",
+  "find",
+  "show",
+  "list",
+  "give",
+  "tell",
+  "please",
+  "also",
+  "about",
+  "into",
+  "than",
+  "then",
+  "them",
+  "they",
+  "have",
+  "has",
+  "had",
+  "not",
+  "but",
+  "any",
+  "some",
+  "le",
+  "la",
+  "les",
+  "des",
+  "une",
+  "et",
+  "ou",
+  "pour",
+  "avec",
+  "dans",
+  "sur",
+  "par",
+  "est",
+  "sont",
+  "comment",
+  "pourquoi",
+  "quand",
+  "quel",
+  "quelle",
+  "quels",
+  "quelles",
+  "cherche",
+  "trouver",
+  "donne",
+  "affiche",
+  "aussi",
+  "avec",
+])
+
+type VikingHit = { kind: string; score: string; uri: string; body: string }
+type VikingBounds = { readContent?: boolean; query?: string }
+
+// Identifier tokens of a query: digit+letter mixes (R42, gpt4), acronyms
+// (RPC, STATIC, PE), camelCase (sessionCommit), parts joined by -_. /
+// (filons-pme-quebec-quotidien), and capitalized words that are not
+// sentence starters (Miniflare, Cloudflare). Plain words are not
+// identifiers, so a natural-language query earns no exactness marker.
+function identifierTokens(query: string): string[] {
+  const tokens: string[] = []
+  for (const raw of query.split(/[\s,;:!?()"'“”‘’|[\]{}<>]+/)) {
+    const token = raw.replace(/^[-_./]+|[-_./]+$/g, "")
+    if (token.length < 2 || tokens.includes(token)) continue
+    const parts = token
+      .split(/[-_./]+/)
+      .filter((part) => /[A-Za-z0-9]/.test(part))
+    const acronym = /[A-Z]{2,}/.test(token)
+    const alnum = /\d/.test(token) && /[A-Za-z]/.test(token)
+    const camel = /[a-z][A-Z]/.test(token)
+    const joined = /[-_./]/.test(token) && parts.length >= 2
+    const proper =
+      /^[A-Z]/.test(token) &&
+      token.length >= 4 &&
+      !NOT_IDENTIFIERS.has(token.toLowerCase())
+    if (acronym || alnum || camel || joined || proper) tokens.push(token)
+  }
+  return tokens
+}
+
+const squash = (value: string) => value.toLowerCase().replace(/[-_.\s/]+/g, "")
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+// The identifier a hit contains in its URI or abstract, or null. Separator
+// spellings are one identifier (filons_pme / filons-pme); a short token
+// must sit on word boundaries so PE cannot match "open".
+function matchedIdentifier(hit: VikingHit, tokens: string[]): string | null {
+  const raw = `${hit.uri}\n${hit.body}`.toLowerCase()
+  const flat = squash(raw)
+  for (const token of tokens) {
+    const needle = squash(token)
+    const found =
+      needle.length >= 4
+        ? flat.includes(needle)
+        : new RegExp(`(^|[^a-z0-9])${escapeRe(needle)}($|[^a-z0-9])`).test(raw)
+    if (found) return token
+  }
+  return null
+}
+
+// The server's find/search text as hits, or null when it is not that shape.
+function parseVikingFind(text: string): VikingHit[] | null {
+  const head = VIKING_HEAD.exec(text)
+  if (!head) return null
+  const lines = text.slice(head[0].length).split("\n")
+  let end = lines.length
+  while (end > 0 && (lines[end - 1] ?? "").trim() === "") end--
+  if (end > 0 && (lines[end - 1] ?? "").trim() === VIKING_TRAILER) end--
+  const hits: VikingHit[] = []
+  let current: VikingHit | null = null
+  let opening = false
+  for (let i = 0; i < end; i++) {
+    const line = lines[i] ?? ""
+    const match = VIKING_HIT.exec(line)
+    if (match) {
+      current = {
+        kind: match[1] as string,
+        score: match[2] as string,
+        uri: match[3] as string,
+        body: "",
+      }
+      hits.push(current)
+      opening = true
+      continue
+    }
+    if (!current || (opening && line.trim() === "")) continue
+    if (opening) {
+      current.body = line.startsWith("    ") ? line.slice(4) : line
+      opening = false
+    } else {
+      current.body += `\n${line}`
+    }
+  }
+  return hits
+}
+
+function clipLine(text: string, max: number) {
+  const flat = text.replace(/\s+/g, " ").trim()
+  return clipAt(flat, max, " ")
+}
+
+function clipBlock(text: string, max: number) {
+  return clipAt(text, max, "\n")
+}
+
+function clipAt(text: string, max: number, separator: string) {
+  if (text.length <= max) return { text, dropped: 0 }
+  let cut = text.slice(0, max)
+  const boundary = cut.lastIndexOf(separator)
+  if (boundary > max * 0.6) cut = cut.slice(0, boundary)
+  return { text: cut.replace(/\s+$/, ""), dropped: text.length - cut.length }
+}
+
+function boundVikingFind(text: string, bounds: VikingBounds = {}): string {
+  const head = VIKING_HEAD.exec(text)
+  const hits = parseVikingFind(text)
+  if (!head || !hits || hits.length === 0) return text
+  const tokens = identifierTokens(bounds.query ?? "")
+  const content = bounds.readContent === true
+  const perHit = content ? VIKING_CONTENT_MAX : VIKING_ABSTRACT_MAX
+  const total = content ? VIKING_TOTAL_CONTENT : VIKING_TOTAL_ABSTRACT
+  const blocks: string[] = []
+  let used = 0
+  let cut = 0
+  let leadOnly = 0
+  let dropped = 0
+  let matched = 0
+  let budgetReached = false
+  for (const hit of hits) {
+    const header = `- [${hit.kind} ${hit.score}%] ${hit.uri}`
+    const token = tokens.length > 0 ? matchedIdentifier(hit, tokens) : null
+    if (token) matched++
+    let block = header
+    if (budgetReached) {
+      block += "\n    total budget reached — openviking_read the URI"
+    } else if (content) {
+      const clipped = clipBlock(hit.body, perHit)
+      if (clipped.dropped > 0) cut++
+      dropped += clipped.dropped
+      if (clipped.text) {
+        block += `\n    ${clipped.text}`
+        if (clipped.dropped > 0)
+          block += `\n… (+${clipped.dropped} chars — openviking_read ${hit.uri} for the full body)`
+      }
+    } else if (hit.body === VIKING_NO_ABSTRACT || hit.body === "") {
+      block += `\n    ${VIKING_NO_ABSTRACT}`
+    } else if (tokens.length > 0 && !token) {
+      const lead = clipLine(hit.body, VIKING_LEAD_MAX)
+      if (lead.dropped === 0) {
+        // Already short: show it, nothing is hidden.
+        block += `\n    no exact-identifier match · ${lead.text}`
+      } else {
+        leadOnly++
+        dropped += lead.dropped
+        block += `\n    no exact-identifier match · abstract ${hit.body.length} chars, not shown · lead: ${lead.text}…`
+      }
+    } else {
+      const clipped = clipLine(hit.body, perHit)
+      if (clipped.dropped > 0) cut++
+      dropped += clipped.dropped
+      block += `\n    ${clipped.text}${clipped.dropped > 0 ? ` … (+${clipped.dropped} chars)` : ""}`
+    }
+    if (blocks.length > 0 && used + block.length > total) {
+      budgetReached = true
+      block = `${header}\n    total budget reached — openviking_read the URI`
+    }
+    blocks.push(block)
+    used += block.length
+  }
+  const notes: string[] = []
+  if (content) {
+    if (cut > 0)
+      notes.push(
+        `(open-bot) content capped at ${VIKING_CONTENT_MAX} chars per hit — ${cut} of ${hits.length} hits cut, ${dropped} chars not shown; openviking_read the URI for the full body`,
+      )
+  } else if (cut + leadOnly > 0) {
+    const rule =
+      tokens.length > 0
+        ? `abstracts are capped at ${VIKING_ABSTRACT_MAX} chars and hits without an identifier show a lead only`
+        : `abstracts are capped at ${VIKING_ABSTRACT_MAX} chars`
+    notes.push(
+      `(open-bot) read_content is false: ${rule} — ${cut + leadOnly} of ${hits.length} hits shortened, ${dropped} chars not shown; openviking_read a URI for the full text`,
+    )
+  }
+  // Annotate only when something needs saying: a clean result where every
+  // hit carries an identifier and nothing was cut comes back byte-identical.
+  const unmatched = hits.length - matched
+  if (tokens.length > 0 && unmatched > 0) {
+    const shown =
+      tokens.slice(0, VIKING_TOKENS_SHOWN).join(", ") +
+      (tokens.length > VIKING_TOKENS_SHOWN
+        ? ` +${tokens.length - VIKING_TOKENS_SHOWN}`
+        : "")
+    notes.push(
+      unmatched === hits.length
+        ? `(open-bot) identifiers: ${shown} · exactMatch none — no hit contains any of them in its URI or abstract (semantic ranking only): read it as "memory has no exact match" unless a URI is clearly relevant`
+        : `(open-bot) identifiers: ${shown} · exactMatch ${matched}/${hits.length} — ${unmatched} hits contain none of them in URI or abstract`,
+    )
+  }
+  if (budgetReached)
+    notes.push("(open-bot) total budget reached — later hits are URI-only")
+  if (notes.length === 0) return text
+  return `Found ${hits.length} item(s):\n${notes.join("\n")}\n\n${blocks.join("\n")}\n\n${VIKING_TRAILER}`
+}
+
+// opencode passes the raw MCP CallToolResult (content[]) to the after
+// hook; a {output: string} shape is accepted too for other tool paths.
+function boundVikingToolResult(output: unknown, args: unknown): void {
+  if (!output || typeof output !== "object") return
+  const record = output as { content?: unknown; output?: unknown }
+  const bounds: VikingBounds = {}
+  if (args && typeof args === "object") {
+    const { query, read_content } = args as {
+      query?: unknown
+      read_content?: unknown
+    }
+    if (typeof query === "string") bounds.query = query
+    if (read_content === true) bounds.readContent = true
+  }
+  if (Array.isArray(record.content)) {
+    for (const item of record.content as { type?: unknown; text?: unknown }[]) {
+      if (item && item.type === "text" && typeof item.text === "string")
+        item.text = boundVikingFind(item.text, bounds)
+    }
+    return
+  }
+  if (typeof record.output === "string")
+    record.output = boundVikingFind(record.output, bounds)
+}
+
 const toolGuards = async (ctx?: { directory?: string }) => {
   const base = ctx?.directory ?? process.cwd()
   // Per session: path -> on-disk stamp when this session last saw the
@@ -336,11 +679,14 @@ const toolGuards = async (ctx?: { directory?: string }) => {
           args.include = basename(path)
       }
     },
-    "tool.execute.after": async (input: BeforeInput) => {
+    "tool.execute.after": async (input: AfterInput, output: unknown) => {
       const done = pending.get(input.callID)
-      if (!done) return
-      pending.delete(input.callID)
-      remember(done.sessionID, done.path)
+      if (done) {
+        pending.delete(input.callID)
+        remember(done.sessionID, done.path)
+      }
+      if (VIKING_FIND_TOOLS.has(input.tool))
+        boundVikingToolResult(output, input.args)
     },
   }
 }
@@ -350,4 +696,6 @@ const toolGuards = async (ctx?: { directory?: string }) => {
 export const ToolGuards = Object.assign(toolGuards, {
   bashDenial,
   patchRepeatDenial,
+  boundVikingFind,
+  identifierTokens,
 })
