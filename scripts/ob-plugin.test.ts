@@ -53,6 +53,132 @@ async function run(home: string, args: string[], bin?: string) {
   return { code, stdout, stderr }
 }
 
+function installCurl(
+  home: string,
+  mode: "complete" | "pending" | "lost" | "failed",
+) {
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' "$*" >> "$HOME/curl.calls"
+prev=""
+body=""
+url=""
+for arg in "$@"; do
+  if [ "$prev" = "-d" ]; then body="$arg"; fi
+  prev="$arg"
+  url="$arg"
+done
+case "$url" in
+  */api/plugins/install)
+    printf '%s' "$body" > "$CURL_BODY"
+    op=$(printf '%s' "$body" | jq -r .operationId)
+    printf '%s' "$op" > "$HOME/operation"
+    ${mode === "lost" ? "exit 7" : `jq -n --arg id "$op" '{operation:{id:$id,state:"running",step:"writing_skill:demo"}}'`}
+    ;;
+  */api/plugins/install-status/*)
+    op=\${url##*/}
+    ${
+      mode === "pending"
+        ? `jq -n --arg id "$op" '{operation:{id:$id,state:"running",step:"writing_skill:demo"}}'`
+        : mode === "failed"
+          ? `jq -n --arg id "$op" '{error:"copy failed",operation:{id:$id,state:"failed",step:"syncing_tools"}}'`
+          : `jq -n --arg id "$op" '{plugin:{pluginId:"demo",version:"1.0.0",name:"Demo",source:"local",init:{ok:false}},operation:{id:$id,state:"completed",step:"recording_install"}}'`
+    }
+    ;;
+esac
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+  return bin
+}
+
+test("install returns a final receipt and recovers a lost POST through reads only", async () => {
+  for (const mode of ["complete", "lost"] as const) {
+    const home = mkdtempSync(join(tmpdir(), "ob-plugin-receipt-"))
+    try {
+      const bin = installCurl(home, mode)
+      const dir = doctorFixture(home)
+      const result = await run(home, ["install", "--path", dir, "--yes"], bin)
+      expect(result.code).toBe(0)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        pluginId: "demo",
+        source: "local",
+        setupOk: false,
+        operation: { state: "completed" },
+      })
+      expect(result.stderr).toContain("install receipt")
+      const calls = readFileSync(join(home, "curl.calls"), "utf8")
+        .trim()
+        .split("\n")
+      expect(calls.filter((line) => line.includes("-X POST"))).toHaveLength(1)
+      expect(calls.some((line) => line.includes("install-status/"))).toBe(true)
+      expect(
+        JSON.parse(readFileSync(join(home, "curl.body"), "utf8")),
+      ).toMatchObject({ path: dir, confirm: true })
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test("a slow install returns an actionable pending receipt instead of waiting for a tool timeout", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-pending-"))
+  try {
+    const bin = installCurl(home, "pending")
+    const result = await run(home, ["install", "demo", "--yes"], bin)
+    expect(result.code).toBe(2)
+    const receipt = JSON.parse(result.stdout)
+    expect(receipt.operation).toMatchObject({
+      state: "running",
+      step: "writing_skill:demo",
+    })
+    expect(result.stderr).toContain(
+      `ob-plugin install-status ${receipt.operation.id}`,
+    )
+    const status = await run(
+      home,
+      ["install-status", receipt.operation.id],
+      bin,
+    )
+    expect(status.code).toBe(2)
+    expect(JSON.parse(status.stdout).operation.id).toBe(receipt.operation.id)
+    expect(
+      readFileSync(join(home, "curl.calls"), "utf8").match(/-X POST/g),
+    ).toHaveLength(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 20_000)
+
+test("failed install status names the incomplete phase and exits nonzero", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-failed-"))
+  try {
+    const result = await run(
+      home,
+      ["install-status", "1234567890abcdef"],
+      installCurl(home, "failed"),
+    )
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout).operation).toMatchObject({
+      state: "failed",
+      step: "syncing_tools",
+    })
+    expect(result.stderr).toContain("copy failed")
+    const installed = await run(
+      home,
+      ["install", "demo", "--yes"],
+      join(home, "bin"),
+    )
+    expect(installed.code).toBe(1)
+    expect(JSON.parse(installed.stdout).operation.step).toBe("syncing_tools")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin new writes a manifest and README and registers the project", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-new-"))
   try {

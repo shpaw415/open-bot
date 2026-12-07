@@ -41,6 +41,7 @@ import {
   fetchPluginArtifact,
   PLUGIN_UI_FILE_NAME,
 } from "./plugin-artifact"
+import type { InstallProgress } from "./plugin-install-receipts"
 import {
   readLocalPluginConfigGuide,
   readLocalPluginFiles,
@@ -158,6 +159,7 @@ export type PluginInstallOptions = {
   source?: "marketplace" | "local"
   localPath?: string | null
   files?: PluginToolFile[]
+  progress?: InstallProgress
 }
 
 export async function ensureAgentDesktop(user: User, db: Db) {
@@ -336,6 +338,7 @@ export async function applyPluginInstall(
   options: PluginInstallOptions = {},
 ): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
   const { manifest } = entry
+  const progress = options.progress
   const existing = db.installedPlugin(user.id, manifest.id)
   const previous = existing?.applied
   const reusedPersonaIds: string[] = []
@@ -349,6 +352,7 @@ export async function applyPluginInstall(
   // must come first: the stop deletes the pid/port files the runtime probe
   // reads, so checking after the fact always sees "not running" and the
   // upgrade silently left the tab dead until a manual restart.
+  progress?.("stopping_previous_page_server")
   const wasPageRunning = manifest.dashboard?.pages
     ? await pluginPageRuntime(user.id, manifest.id).catch(() => null)
     : null
@@ -365,6 +369,7 @@ export async function applyPluginInstall(
   }
 
   try {
+    progress?.("resolving_payload")
     // Verify the release artifact BEFORE any state mutation: a failed or
     // tampered payload fetch must leave no personas/cron/skills behind (an
     // upgrade used to keep the rejected content while the row stayed stale).
@@ -381,6 +386,7 @@ export async function applyPluginInstall(
 
     // Saved settings survive an upgrade/reinstall: request-provided values
     // win, then everything the user configured keeps its value.
+    progress?.("applying_settings_and_personas")
     const savedSettings: Record<string, string> = {}
     for (const setting of db.pluginSettings(user.id, manifest.id)) {
       savedSettings[setting.key] = setting.value
@@ -467,6 +473,7 @@ export async function applyPluginInstall(
     }
     if (personaSkillWarnings.length > 0) applied.warnings = personaSkillWarnings
 
+    progress?.("applying_cron")
     for (const job of manifest.cron ?? []) {
       const name = `plugin:${manifest.id}:${job.name}`
       const previousOwned = previous?.cronJobIds.find(
@@ -526,6 +533,7 @@ export async function applyPluginInstall(
     }
 
     if ((manifest.skills?.length ?? 0) > 0) {
+      progress?.("reading_skills")
       const skills = await vikingSkills(user, db)
       const owned = new Set(previous?.skills ?? [])
       const existing = new Map(
@@ -547,6 +555,7 @@ export async function applyPluginInstall(
           otherDeclared.add(otherSkill.name)
       }
       for (const skill of manifest.skills ?? []) {
+        progress?.(`writing_skill:${skill.name}`)
         const existingDescription = existing.get(skill.name)
         // Adopt a skill this plugin left behind (an install aborted before
         // the row landed writes the skill but records nothing): the manifest
@@ -593,6 +602,7 @@ export async function applyPluginInstall(
       }
     }
 
+    progress?.("syncing_tools")
     const toolFiles: PluginToolFile[] = [
       ...inlineToolFiles(manifest),
       ...payloadFiles,
@@ -619,12 +629,14 @@ export async function applyPluginInstall(
       for (const file of toolFiles) applied.tools.push(file.name)
     }
 
+    progress?.("syncing_config")
     const payload = pluginConfigPayload(db, user.id, manifest, wantedSettings)
     await syncPluginAuth(user.id, manifest.id, payload)
 
     // The CONFIG.md guide is a best-effort surface: a missing guide is normal,
     // and extraction/sync failures never fail the install (the boot re-sync
     // retries when the marker is set).
+    progress?.("syncing_config_guide")
     try {
       const guide = await resolveConfigGuide(
         db,
@@ -656,6 +668,7 @@ export async function applyPluginInstall(
 
     const setupCommands = manifest.setup?.commands ?? []
     if (setupCommands.length > 0) {
+      progress?.("running_setup_commands")
       const result = await runPluginInitCommands(
         user.id,
         manifest.id,
@@ -671,6 +684,7 @@ export async function applyPluginInstall(
       }
     }
 
+    progress?.("syncing_opencode")
     const opencode = manifest.opencode
     if (opencode?.agentsMd) {
       await syncPluginAgentsMd(user.id, manifest.id, opencode.agentsMd)
@@ -709,6 +723,7 @@ export async function applyPluginInstall(
       // agent's own busy turn would keep deferred. Force is required: an
       // install or update ships new server code, so an already-connected
       // process from the previous version would keep running stale code.
+      progress?.("connecting_mcp")
       mcpStatus = await connectMcpServers(db, user.id, mcpServers, {
         force: true,
       })
@@ -738,9 +753,14 @@ export async function applyPluginInstall(
         Object.values(mcpStatus).some(
           (status) => status !== "connected" && !status.startsWith("disabled"),
         )
-      if (restartNeeded) await restartOpencode(user.id, { db }).catch(() => {})
+      if (restartNeeded) {
+        progress?.("scheduling_opencode_restart")
+        await restartOpencode(user.id, { db }).catch(() => {})
+      }
     }
   } catch (error) {
+    // Keep the failed phase visible while cleanup may itself be slow.
+    // The receipt's terminal state is recorded only after cleanup returns.
     // A failed fresh install must leave nothing behind. A failed upgrade can
     // leave a partially upgraded state; uninstall still cleans everything.
     if (!existing) {
@@ -753,6 +773,7 @@ export async function applyPluginInstall(
     throw error
   }
 
+  progress?.("recording_install")
   const now = Date.now()
   applied.personaIds.push(...reusedPersonaIds)
   if (existing) {
@@ -791,6 +812,7 @@ export async function applyPluginInstall(
     port: null,
   }
   if (manifest.dashboard?.pages && wasPageRunning?.running) {
+    progress?.("restarting_page_server")
     const row = db.installedPlugin(user.id, manifest.id)
     if (row?.enabled) {
       page = { attempted: true, running: false, port: null }

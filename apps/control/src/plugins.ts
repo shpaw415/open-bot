@@ -18,6 +18,11 @@ import {
 import { HttpError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import {
+  type InstallProgress,
+  installReceipt,
+  startInstall,
+} from "./plugin-install-receipts"
+import {
   checkLocalPluginPath,
   readLocalPluginFiles,
   readLocalPluginManifest,
@@ -834,7 +839,9 @@ async function installLocalPlugin(
   rawPath: string,
   confirm: boolean,
   settings: Record<string, string> | undefined,
+  progress?: InstallProgress,
 ) {
+  progress?.("reading_local_manifest")
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) return json({ error: checked.error }, 400)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
@@ -854,6 +861,7 @@ async function installLocalPlugin(
       409,
     )
   }
+  progress?.("reading_local_files")
   const files = await readLocalPluginFiles(
     user.id,
     loaded.path,
@@ -875,6 +883,7 @@ async function installLocalPlugin(
       source: "local",
       localPath: loaded.path,
       files,
+      progress,
     },
   )
   hub.emit(user.id, { type: "plugins.changed" })
@@ -894,12 +903,19 @@ export function handlePlugins(
   },
   _holdOpen?: () => void,
   agent = false,
+  progress?: InstallProgress,
 ): Response | Promise<Response> | null {
   const path = url.pathname
   // Plugin mutations fan out to docker + OpenViking and can legitimately
   // exceed Bun.serve's 10s connection idle timeout (skill re-embedding alone
   // runs seconds to minutes). holdOpen disables it for this request.
   const keepAlive = () => _holdOpen?.()
+
+  const receiptPath = path.match(
+    /^\/api\/plugins\/install-status\/([a-zA-Z0-9-]{16,64})$/,
+  )
+  if (receiptPath && req.method === "GET")
+    return installReceipt(db, user.id, receiptPath[1] ?? "")
 
   if (path === "/api/plugins/policy" && req.method === "GET")
     return json({
@@ -1148,6 +1164,34 @@ export function handlePlugins(
     return req
       .json()
       .then(async (body: Record<string, unknown>) => {
+        if (body.operationId !== undefined) {
+          const { operationId, ...input } = body
+          return startInstall(
+            db,
+            user.id,
+            String(operationId),
+            input,
+            async (report) => {
+              const request = new Request(req.url, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(input),
+              })
+              const result = await handlePlugins(
+                request,
+                url,
+                db,
+                user,
+                hub,
+                undefined,
+                agent,
+                report,
+              )
+              if (!result) throw new Error("install handler unavailable")
+              return result
+            },
+          )
+        }
         const pluginId = String(body.pluginId ?? "").trim()
         const version = String(body.version ?? "").trim()
         const rawPath = String(body.path ?? "").trim()
@@ -1173,7 +1217,15 @@ export function handlePlugins(
             ? (body.settings as Record<string, string>)
             : undefined
         if (rawPath) {
-          return installLocalPlugin(db, user, hub, rawPath, confirm, settings)
+          return installLocalPlugin(
+            db,
+            user,
+            hub,
+            rawPath,
+            confirm,
+            settings,
+            progress,
+          )
         }
         if (local) {
           const installed = db.installedPlugin(user.id, pluginId)
@@ -1191,6 +1243,7 @@ export function handlePlugins(
             installed.localPath,
             confirm,
             settings,
+            progress,
           )
         }
         if (version && !PLUGIN_VERSION_PATTERN.test(version)) {
@@ -1199,6 +1252,7 @@ export function handlePlugins(
             400,
           )
         }
+        progress?.("reading_marketplace_manifest")
         const detail = await fetchDetail(db, pluginId, version || undefined)
         // Compare against the marketplace's returned version list, not
         // plugin.version: that is the listing's latest_version, which dev
@@ -1284,7 +1338,7 @@ export function handlePlugins(
             readme: detail.readme,
             downloads: detail.plugin.downloads,
           },
-          { settings },
+          { settings, progress },
         )
         if (marketplaceConfigured(db)) {
           void fetch(

@@ -7,6 +7,7 @@ import { type Db, emptyAppliedLog, openDatabase } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import * as dockerModule from "./docker"
 import * as pluginArtifactModule from "./plugin-artifact"
+import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
 import { ensureGuardCron, guardScript, handlePlugins } from "./plugins"
 import {
@@ -188,6 +189,88 @@ describe("plugins router", () => {
     const listed = route("/api/plugins/installed")
     const res = await handlePlugins(listed.req, listed.url, db, user(), hub)
     expect(await res?.json()).toMatchObject({ plugins: [], policy: "manual" })
+  })
+
+  test("local install returns a receipt while files are blocked and later records the real install", async () => {
+    let release!: () => void
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const loaded = spyOn(
+      pluginLocal,
+      "readLocalPluginManifest",
+    ).mockResolvedValue({
+      path: "/home/agent/plugins/demo",
+      manifest: manifest as PluginManifest,
+      readme: null,
+    })
+    const files = spyOn(pluginLocal, "readLocalPluginFiles").mockImplementation(
+      async () => {
+        await gate
+        return []
+      },
+    )
+    const guide = spyOn(
+      pluginLocal,
+      "readLocalPluginConfigGuide",
+    ).mockResolvedValue(null)
+    const operationId = "local-install-operation"
+    const statusPath = `/api/plugins/install-status/${operationId}`
+    const status = async () => {
+      const request = route(statusPath)
+      const response = await handlePlugins(
+        request.req,
+        request.url,
+        db,
+        user(),
+        hub,
+      )
+      if (!response) throw new Error("status handler unavailable")
+      return await response.json()
+    }
+    try {
+      const request = route("/api/plugins/install", "POST", {
+        path: "/home/agent/plugins/demo",
+        confirm: true,
+        operationId,
+      })
+      const res = await handlePlugins(request.req, request.url, db, user(), hub)
+      expect(res?.status).toBe(202)
+      await Bun.sleep(0)
+      expect((await status()).operation).toMatchObject({
+        state: "running",
+        step: "reading_local_files",
+      })
+      expect(db.installedPlugin("a", manifest.id)).toBeNull()
+      release()
+      let receipt = await status()
+      for (
+        let attempt = 0;
+        attempt < 100 && receipt.operation.state === "running";
+        attempt++
+      ) {
+        await Bun.sleep(10)
+        receipt = await status()
+      }
+      expect(receipt.operation).toMatchObject({
+        state: "completed",
+        step: "recording_install",
+      })
+      expect(receipt.plugin).toMatchObject({
+        pluginId: manifest.id,
+        version: manifest.version,
+        source: "local",
+      })
+      expect(db.installedPlugin("a", manifest.id)?.localPath).toBe(
+        "/home/agent/plugins/demo",
+      )
+      expect(files).toHaveBeenCalledTimes(1)
+    } finally {
+      release()
+      loaded.mockRestore()
+      files.mockRestore()
+      guide.mockRestore()
+    }
   })
 
   test("local install rejects a bad path and a missing local row", async () => {
