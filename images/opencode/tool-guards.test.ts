@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as pluginModule from "./seed/plugins/tool-guards"
@@ -248,4 +248,294 @@ test("apply_patch with two sections for one file is denied (#78)", async () => {
   ].join("\n")
   expect(patchRepeatDenial(ok)).toBeNull()
   expect(patchRepeatDenial("")).toBeNull()
+})
+
+// --- OpenViking find/search bounding (#261 #224 #208 #189 #180 #181 #167 #171)
+//
+// opencode 1.19.5 (packages/opencode/src/session/tools.ts) triggers
+// `tool.execute.after` for every MCP tool with the RAW CallToolResult
+// (`content[]`), before its text parts are assembled — so rewriting a text
+// item in place is what the model sees. The payloads below follow the
+// server renderer exactly: `- [<type> <score>%] <uri>\n    <abstract>` with
+// unindented continuation lines and the "Use the read tool" trailer.
+const { boundVikingFind, identifierTokens } = ToolGuards
+
+const CARD = [
+  "# Clef (Cloudflare Workers AI)",
+  "Cloudflare Workers AI navigation/decision model implementing the System One API contract.",
+  "",
+  "## Description",
+  ...Array.from(
+    { length: 60 },
+    (_, i) =>
+      `- Requirement ${i} of the stored card: a long line that used to be injected whole.`,
+  ),
+].join("\n")
+const OVERVIEW = Array.from(
+  { length: 80 },
+  (_, i) =>
+    `## Event ${i}\nSomething unrelated happened in another project on day ${i}.`,
+).join("\n")
+
+function vikingPayload(): string {
+  return [
+    "Found 5 item(s):",
+    "",
+    "- [memory 63%] viking://user/x/peers/github.com-x/memories/preferences/open-bot/live preview setup.md",
+    "    - Prefers concise written updates with decisions and next actions.",
+    "- [memory 61%] viking://user/x/memories/entities/ai_model/clef.md",
+    `    ${CARD}`,
+    "- [memory 60%] viking://user/x/peers/github.com-x/memories/preferences/navigation/communication style.md",
+    "    - Prefers concise written updates with decisions and next actions.",
+    "- [resource 60%] viking://resources/volcengine/OpenViking/docs/images/helper/.abstract.md",
+    "    A desktop companion for managing AI coding-agent integrations and long-term memory.",
+    "- [skill 60%] viking://user/x/skills/durable-objects/.abstract.md",
+    "    name: durable-objects",
+    "description: Create and review Cloudflare Durable Objects.",
+    "  Covers Workers integration and testing with Vitest.",
+    "",
+    "Use the read tool to expand a URI.",
+  ].join("\n")
+}
+
+const HIT_LINE = /^- \[[\w-]+ \d+%\] viking:\/\/.+$/
+
+test("find with read_content false keeps every hit and caps each abstract (#261 #224)", () => {
+  const server = vikingPayload()
+  const out = boundVikingFind(server, { readContent: false })
+  const hits = out.split("\n").filter((line) => HIT_LINE.test(line))
+  // The URIs contain spaces; a space-free header pattern dropped them.
+  expect(hits).toHaveLength(5)
+  for (const uri of [
+    "live preview setup.md",
+    "ai_model/clef.md",
+    "communication style.md",
+    "helper/.abstract.md",
+    "durable-objects/.abstract.md",
+  ])
+    expect(out).toContain(uri)
+  expect(out).toContain("Found 5 item(s):")
+  expect(out.trimEnd().endsWith("Use the read tool to expand a URI.")).toBe(
+    true,
+  )
+  expect(out).toContain("capped at 280 chars")
+  const clef = out.slice(
+    out.indexOf("ai_model/clef.md"),
+    out.indexOf("communication style.md"),
+  )
+  expect(clef.length).toBeLessThan(480)
+  expect(clef).toMatch(/… \(\+\d+ chars\)/)
+  expect(clef).not.toContain("Requirement 40")
+  expect(out.length).toBeLessThan(2400)
+  expect(server.length).toBeGreaterThan(out.length * 2)
+})
+
+test("hits without a query identifier shrink to a lead and exactMatch is stated (#171 #180)", () => {
+  const out = boundVikingFind(vikingPayload(), {
+    readContent: false,
+    query: "R42 Capstone distribution STATIC PE",
+  })
+  expect(out).toContain("identifiers: R42, Capstone, STATIC, PE")
+  // Capstone and STATIC only appear in this payload through Clef's card?
+  // Neither does: every hit is unrelated, which must read as "no exact match".
+  expect(out).toContain("exactMatch none")
+  expect(out).toContain('"memory has no exact match"')
+  for (const line of out.split("\n")) expect(line.length).toBeLessThan(420)
+  expect(out.match(/no exact-identifier match/g)?.length).toBe(5)
+})
+
+test("a hit containing an identifier keeps a capped abstract and counts as exact", () => {
+  const server = [
+    "Found 3 item(s):",
+    "",
+    "- [memory 88%] viking://user/x/memories/entities/software_project/round-42-contract.md",
+    `    ${CARD.replace(/Requirement/g, "R42 requirement")}`,
+    "- [memory 86%] viking://user/x/memories/entities/tripo.md",
+    "    Tripo API V2 entity that is semantically near and unrelated.",
+    "- [memory 70%] viking://user/x/memories/2026/12/04.overview.md",
+    `    ${OVERVIEW}`,
+    "",
+    "Use the read tool to expand a URI.",
+  ].join("\n")
+  const out = boundVikingFind(server, {
+    readContent: false,
+    query: "R42 preflight STATIC PE",
+  })
+  expect(out).toContain("exactMatch 1/3 — 2 hits contain none of them")
+  const matched = out.slice(
+    out.indexOf("round-42-contract.md"),
+    out.indexOf("tripo.md"),
+  )
+  expect(matched).toContain("… (+")
+  expect(matched).toContain("R42 requirement")
+  expect(matched.length).toBeLessThan(480)
+  // The overview aggregate that used to flood the lookup is a lead now.
+  const overview = out.slice(
+    out.indexOf("04.overview.md"),
+    out.indexOf("Use the read tool"),
+  )
+  expect(overview).toContain("no exact-identifier match")
+  // Only the lead survives: 5,660 characters of aggregate history become
+  // one line, and the body never reaches the context.
+  expect(overview).toContain("abstract 5660 chars, not shown")
+  expect(overview).not.toContain("## Event 5")
+  expect(overview.length).toBeLessThan(300)
+  expect(out.length).toBeLessThan(1500)
+})
+
+test("identifier tokens are structural, and separator spellings are one identifier (#20 #165)", () => {
+  expect(
+    identifierTokens(
+      "R42 R43 Capstone distribution module version preflight STATIC PE",
+    ),
+  ).toEqual(["R42", "R43", "Capstone", "STATIC", "PE"])
+  expect(
+    identifierTokens("Miniflare RPC poisoned stub snapshot before dispose"),
+  ).toEqual(["Miniflare", "RPC"])
+  expect(
+    identifierTokens(
+      "filons_pme_quebec filons-pme-quebec-quotidien reports coverage",
+    ),
+  ).toEqual(["filons_pme_quebec", "filons-pme-quebec-quotidien"])
+  expect(identifierTokens("Where is the sessionCommit stored")).toEqual([
+    "sessionCommit",
+  ])
+  // Plain natural language earns no marker: nothing in it is an identifier.
+  expect(
+    identifierTokens("how do i set up the preview for the client"),
+  ).toEqual([])
+  expect(identifierTokens("")).toEqual([])
+  const snake =
+    "Found 1 item(s):\n\n- [memory 80%] viking://user/x/memories/reports.md\n    Quotidien report for filons_pme_quebec coverage.\n\nUse the read tool to expand a URI."
+  // The same identifier in another separator spelling is still a match, so
+  // a short abstract that needs no cap comes back byte-identical.
+  expect(
+    boundVikingFind(snake, { readContent: false, query: "filons-pme-quebec" }),
+  ).toBe(snake)
+  // A different identifier is not: quotidien is part of this one.
+  expect(
+    boundVikingFind(snake, {
+      readContent: false,
+      query: "filons-pme-quebec-quotidien",
+    }),
+  ).toContain("exactMatch none")
+  // A short token sits on word boundaries: PE must not match "open".
+  const open =
+    "Found 1 item(s):\n\n- [memory 80%] viking://user/x/memories/open.md\n    The open port.\n\nUse the read tool to expand a URI."
+  expect(boundVikingFind(open, { readContent: false, query: "PE" })).toContain(
+    "exactMatch none",
+  )
+})
+
+test("read_content true keeps readable content but is never unbounded (#208)", () => {
+  const body = Array.from(
+    { length: 200 },
+    (_, i) => `line ${i} ${"x".repeat(40)}`,
+  ).join("\n")
+  const hits = Array.from(
+    { length: 6 },
+    (_, i) =>
+      `- [memory ${90 - i}%] viking://user/x/memories/card-${i}.md\n    ${body}`,
+  )
+  const server = `Found 6 item(s):\n\n${hits.join("\n")}\n\nUse the read tool to expand a URI.`
+  const out = boundVikingFind(server, { readContent: true, query: "card-0" })
+  expect(out).toContain("content capped at 4000 chars per hit")
+  expect(out).toContain(
+    "openviking_read viking://user/x/memories/card-0.md for the full body",
+  )
+  expect(out).toContain("total budget reached — later hits are URI-only")
+  expect(out.split("\n").filter((line) => HIT_LINE.test(line))).toHaveLength(6)
+  // The explicit content request keeps line structure (no whitespace collapse).
+  expect(out).toContain("line 1 ")
+  expect(out.length).toBeLessThan(18000)
+  expect(server.length).toBeGreaterThan(50000)
+})
+
+test("text that is not the server format passes through untouched", () => {
+  const small =
+    "Found 2 item(s):\n\n- [memory 80%] viking://user/x/memories/entities/a.md\n    - Short abstract.\n\nUse the read tool to expand a URI."
+  expect(boundVikingFind(small, {})).toBe(small)
+  expect(boundVikingFind(small, { query: "the client preview setup" })).toBe(
+    small,
+  )
+  expect(boundVikingFind("No matching context found.", { query: "R42" })).toBe(
+    "No matching context found.",
+  )
+  expect(boundVikingFind("Found 3 bugs in the build log", {})).toBe(
+    "Found 3 bugs in the build log",
+  )
+  expect(boundVikingFind("", {})).toBe("")
+})
+
+test("the after hook rewrites openviking_find/search text in place and leaves other tools alone", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  try {
+    const hooks = await guards(dir)
+    const callWith = (tool: string, args: unknown) => ({
+      ...call(tool, "s1", "c9"),
+      args,
+    })
+    // opencode hands MCP tools the raw CallToolResult.
+    const result = {
+      content: [{ type: "text", text: vikingPayload() }],
+      isError: false,
+    }
+    await hooks["tool.execute.after"](
+      callWith("openviking_find", { query: "R42" }) as never,
+      result as never,
+    )
+    const text = (result.content[0] as { text: string }).text
+    expect(text).toContain("Found 5 item(s):")
+    expect(text).toContain("exactMatch none")
+    expect(text.split("\n").filter((line) => HIT_LINE.test(line))).toHaveLength(
+      5,
+    )
+    expect(result.isError).toBe(false)
+
+    const search = { content: [{ type: "text", text: vikingPayload() }] }
+    await hooks["tool.execute.after"](
+      callWith("openviking_search", { read_content: false }) as never,
+      search as never,
+    )
+    expect((search.content[0] as { text: string }).text).toContain(
+      "capped at 280 chars",
+    )
+
+    // Other Viking tools and builtin tools are not touched.
+    const read = {
+      content: [{ type: "text", text: vikingPayload() }],
+      output: vikingPayload(),
+    }
+    await hooks["tool.execute.after"](
+      callWith("openviking_read", { uris: "viking://x" }) as never,
+      read as never,
+    )
+    await hooks["tool.execute.after"](
+      callWith("read", { filePath: "a.md" }) as never,
+      read as never,
+    )
+    expect((read.content[0] as { text: string }).text).toBe(vikingPayload())
+    expect(read.output).toBe(vikingPayload())
+
+    // A {output: string} shape is bounded too, for other tool paths.
+    const flat = { output: vikingPayload() }
+    await hooks["tool.execute.after"](
+      callWith("openviking_find", { query: "R42" }) as never,
+      flat as never,
+    )
+    expect(flat.output).toContain("exactMatch none")
+    expect(flat.output.length).toBeLessThan(2400)
+
+    // read_content true rides the content budget from the call arguments.
+    const content = {
+      output: vikingPayload().replace(/- Short/g, "- Short") + CARD,
+    }
+    await hooks["tool.execute.after"](
+      callWith("openviking_find", { read_content: true }) as never,
+      content as never,
+    )
+    expect(content.output).not.toContain("capped at 280 chars")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
