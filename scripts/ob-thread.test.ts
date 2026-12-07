@@ -1326,3 +1326,81 @@ test("read explains an all-tool tail instead of printing nothing (#106)", async 
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("models retries a bounded provider-list timeout instead of failing (#279)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-models-"))
+  try {
+    const bin = join(home, "bin")
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+n=$(cat "$HOME/count" 2>/dev/null || echo 0)
+n=$((n + 1))
+printf '%s' "$n" > "$HOME/count"
+if [ "$n" -le 1 ]; then
+  printf '%s\\n' '{"error":"provider list timed out — the desktop\\u0027s OpenCode may be restarting; retry shortly","code":"provider_list_timeout"}'
+else
+  printf '%s\\n' '{"models":[{"providerID":"zai-coding-plan","modelID":"glm-5.4","variants":["high","max"]}]}'
+fi
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    const result = await run(home, ["models"], { FAKE_COUNT: "" })
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("zai-coding-plan/glm-5.4")
+    expect(result.stdout).toContain("[efforts: high, max]")
+    expect(await Bun.file(join(home, "count")).text()).toBe("2")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("screen --ensure --wait posts the bounded wait and --release hits the release route (#278/#279)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-screen-"))
+  try {
+    const bin = join(home, "bin")
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+printf '%s' "$2" > /dev/null 2>&1 || true
+for arg in "$@"; do
+  if [ "$prev" = "-d" ]; then printf '%s' "$arg" > "$CURL_BODY"; fi
+  prev="$arg"
+done
+printf '%s\\n' '{"sessionId":"ses_fixture","state":"ready"}'
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    const waited = await run(home, [
+      "screen",
+      "ses_fixture",
+      "--ensure",
+      "--wait",
+      "30",
+    ])
+    expect(waited.code).toBe(0)
+    expect(JSON.parse(waited.stdout).state).toBe("ready")
+    const waitArgs = (await argsOf(home)).join(" ")
+    expect(waitArgs).toContain("/api/threads/ses_fixture/screen")
+    expect(waitArgs).toContain("POST")
+    expect(JSON.parse(await Bun.file(join(home, "curl.body")).text())).toEqual({
+      waitSeconds: 30,
+    })
+    const release = await run(home, ["screen", "ses_fixture", "--release"])
+    expect(release.code).toBe(0)
+    expect((await argsOf(home)).join(" ")).toContain(
+      "/api/threads/ses_fixture/screen/release",
+    )
+    // --wait is bounded and numeric; a bad value never reaches curl.
+    const bad = await run(home, ["screen", "ses_fixture", "--wait", "abc"])
+    expect(bad.code).toBe(2)
+    const tooLong = await run(home, ["screen", "ses_fixture", "--wait", "241"])
+    expect(tooLong.code).toBe(2)
+    expect(tooLong.stderr).toContain("1-240 seconds")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

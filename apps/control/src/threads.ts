@@ -57,7 +57,7 @@ import {
   provisionScreenPrompt,
   releaseThreadScreen,
   resolveRootSession,
-  screenHeld,
+  screenHeldBounded,
   screenProvisionState,
   stopThreadScreen,
 } from "./screens"
@@ -507,7 +507,15 @@ export async function handleThreads(
     const resolved = await opencodeBase(db, agent)
     if ("error" in resolved) return resolved.error
     const root = await resolveRootSession(resolved.base, resolved.headers, id)
-    if (await screenHeld(agent.id, root))
+    // Bounded hold probe (#279): a desktop mid-relaunch can take tens of
+    // seconds to run the exec behind the probe, which used to hold this
+    // route past every client deadline. An unanswered probe is reported
+    // as `held: "unverified"` and the request proceeds to the state answer
+    // — provisioning re-checks the hold itself, and input tools read the
+    // `.hold` file locally before acting, so nothing here authorizes input.
+    let holdUnverified = false
+    const hold = await screenHeldBounded(agent.id, root)
+    if (hold === "held")
       return json(
         {
           sessionId: root,
@@ -518,6 +526,7 @@ export async function handleThreads(
         },
         423,
       )
+    if (hold === "unverified") holdUnverified = true
     if (req.method === "POST") {
       let waitSeconds = 0
       let release = false
@@ -541,24 +550,32 @@ export async function handleThreads(
         if (waitSeconds > 0) {
           // Bounded capacity wait (#248/#250): the route itself blocks
           // until a screen frees or the deadline passes — one call instead
-          // of hammering manual --ensure.
-          await ensureThreadScreenWait(db, agent.id, root, waitSeconds)
-          const state = screenProvisionState(agent.id, root)
-          return json({ ...state, coverage: "last-provision" }, 200)
+          // of hammering manual --ensure. A refusal at the deadline is the
+          // state answer below (429/503…), never an unhandled 500.
+          await ensureThreadScreenWait(db, agent.id, root, waitSeconds).catch(
+            (error: unknown) => {
+              if (!(error instanceof HttpError)) throw error
+            },
+          )
+        } else {
+          await Promise.race([
+            ensureThreadScreen(db, agent.id, root).catch(() => null),
+            new Promise<null>((resolve) => {
+              timer = setTimeout(() => resolve(null), 2000)
+            }),
+          ])
         }
-        await Promise.race([
-          ensureThreadScreen(db, agent.id, root).catch(() => null),
-          new Promise<null>((resolve) => {
-            timer = setTimeout(() => resolve(null), 2000)
-          }),
-        ])
       } finally {
         clearTimeout(timer)
       }
     }
     const state = screenProvisionState(agent.id, root)
     return json(
-      { ...state, coverage: "last-provision" },
+      {
+        ...state,
+        coverage: "last-provision",
+        ...(holdUnverified ? { held: "unverified" } : {}),
+      },
       state.state === "allocating"
         ? 202
         : state.state === "capacity"

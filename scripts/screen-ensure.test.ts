@@ -16,6 +16,9 @@ async function fixture(body: string, args = ["ses_fixture"]) {
     for (const [name, source] of Object.entries({
       curl: body,
       sleep: "exit 0",
+      // The wrapper's deadline is wall-clock; advance a fake clock 15 s per
+      // call so the 90 s bound elapses in a handful of iterations.
+      date: 'n=$(cat "$HOME/ticks" 2>/dev/null || echo 0); n=$((n + 15)); echo "$n" > "$HOME/ticks"; echo $((1700000000 + n))',
     })) {
       const file = join(home, "bin", name)
       writeFileSync(file, `#!/bin/sh\n${source}\n`)
@@ -69,9 +72,45 @@ test("capacity is actionable and a lost allocation receipt is not blindly replay
   expect(capacity.code).toBe(1)
   expect(capacity.stderr).toContain("all screens are occupied")
   expect(capacity.stderr).toContain("ob-thread screen ses_fixture")
+  // A lost response is not a verdict and never replays the mutation: the
+  // wrapper falls back to GET polls inside its deadline (#279).
   const lost = await fixture(`printf '%s\\n' "$*" >> "$HOME/calls"; exit 52`)
-  expect(lost.code).toBe(1)
-  expect(lost.stderr).toContain("unverified")
+  expect(lost.code).toBe(3)
+  expect(lost.stderr).toContain('"state":"provisioning"')
+  expect(lost.stderr).not.toContain("unverified")
   expect(lost.calls.match(/-X POST/g)).toHaveLength(1)
+  expect(lost.calls.match(/-X GET/g).length).toBeGreaterThan(0)
   expect(lost.stderr).not.toContain("synthetic-token")
+})
+
+test("a transport timeout on the first call keeps polling and succeeds when the screen is ready (#279)", async () => {
+  // The relaunch shape: the first POST times out against a saturated
+  // desktop (curl 28), then GET polls see allocating, then ready.
+  const result = await fixture(`printf '%s\\n' "$*" >> "$HOME/calls"
+n=$(cat "$HOME/n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$HOME/n"
+case "$n" in 1) exit 28 ;; 2) printf '{"state":"allocating"}' ;; *) printf '{"state":"ready"}' ;; esac`)
+  expect(result.code).toBe(0)
+  expect(result.stdout).toBe("")
+  expect(result.stderr).toBe("")
+  expect(result.calls.match(/-X POST/g)).toHaveLength(1)
+  expect(result.calls.match(/-X GET/g).length).toBeGreaterThanOrEqual(2)
+})
+
+test("the first call is one bounded long-poll and the screen stays waitable, not failed", async () => {
+  const result = await fixture(`printf '%s\\n' "$*" >> "$HOME/calls"
+if [ "$1" = "-sS" ] && printf '%s' "$*" | grep -q -- '-X POST'; then printf '%s' "$*" > "$HOME/post-args"; fi
+printf '{"state":"ready"}'`)
+  expect(result.code).toBe(0)
+  expect(result.calls).toContain('"waitSeconds":60')
+  expect(result.calls).toMatch(/--max-time 70/)
+})
+
+test("a held screen is a definite refusal, never polled", async () => {
+  const held = await fixture(
+    `printf '%s\\n' "$*" >> "$HOME/calls"; printf '{"state":"held","code":"screen_held","message":"The user holds this screen."}'`,
+  )
+  expect(held.code).toBe(1)
+  expect(held.stderr).toContain("The user holds this screen.")
+  expect(held.calls.match(/-X POST/g)).toHaveLength(1)
+  expect(held.calls.match(/-X GET/g)).toBeNull()
 })

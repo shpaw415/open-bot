@@ -1,8 +1,14 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
 import type { Db, User } from "@open-bot/db"
 
+// The screen route's hold probe must answer promptly even when the desktop
+// never runs the exec (#279); a short budget keeps that test fast. Set
+// before the modules load — the default is read at module scope.
+process.env.OPEN_BOT_SCREEN_HOLD_BUDGET_MS ??= "50"
+
 let phase = "running"
 let failEndpoint = false
+let hangHoldProbe = false
 let death: {
   running: boolean
   oomKilled: boolean
@@ -21,7 +27,10 @@ mock.module("./docker", () => ({
     return "http://opencode:4096"
   },
   isRunning: () => false,
-  opencodeExec: () => {
+  opencodeExec: (_user: string, args: string[]) => {
+    // A desktop mid-relaunch can leave even a `test -f` exec unanswered
+    // (#279): the hold probe must not block the screen route on it.
+    if (hangHoldProbe && args[0] === "test") return new Promise(() => {})
     throw new Error("not mocked")
   },
   opencodeScript: () => {
@@ -2173,6 +2182,37 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       state: "failed",
       code: "screen_failed",
     })
+  })
+
+  test("an unanswered hold probe does not block the screen receipt (#279)", async () => {
+    installManageFetch()
+    const original = globalThis.fetch
+    const id = `screen-${crypto.randomUUID()}`
+    globalThis.fetch = (async (url, init) =>
+      String(url).endsWith(`/session/${id}`)
+        ? Response.json({ id, title: "worker:screen" })
+        : original(url, init)) as typeof fetch
+    hangHoldProbe = true
+    try {
+      const before = await manage(
+        `/api/threads/${id}/screen`,
+        undefined,
+        undefined,
+        "GET",
+      )
+      expect(before.status).toBe(200)
+      const body = (await before.json()) as {
+        state: string
+        held?: string
+      }
+      // The probe never answered within its budget: the receipt says so
+      // instead of hanging, and the real budget elapses before the route
+      // responds (4 s default) — so held is "unverified".
+      expect(body.state).toBe("unallocated")
+      expect(body.held).toBe("unverified")
+    } finally {
+      hangHoldProbe = false
+    }
   })
 
   test("status exposes a provider usage-limit failure as lastError (#65)", async () => {

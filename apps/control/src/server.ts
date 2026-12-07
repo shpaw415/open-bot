@@ -1735,7 +1735,10 @@ async function api(
   // Relay handles are user-minted capabilities: cookie session only,
   // never the desktop LLM token that consumes them.
   if (isThreadRelayGrantPath) return handleThreadRelayGrants(req, url, db, user)
-  if (isThreadPath && (req.method === "POST" || url.pathname.endsWith("/screen")))
+  if (
+    isThreadPath &&
+    (req.method === "POST" || url.pathname.endsWith("/screen"))
+  )
     return handleThreads(req, url, db, user, hub)
   if (isMedia) {
     const handled = await handleMedia(req, url, db, user, hub)
@@ -4010,9 +4013,23 @@ const CRON_LOOKAHEAD_MS = 4 * 366 * 24 * 60 * 60 * 1000
 async function connectedModels(user: User, db: Db) {
   const desktop = await ensure(user, db)
   const base = await endpoint(user.id, "opencode", 4096)
-  const response = await fetch(`${base}/provider`, {
-    headers: basic(desktop.opencodePassword),
-  })
+  // /provider probes every configured provider's auth; while the daemon is
+  // restarting (an in-place relaunch) it can hang past any client deadline
+  // and surface as a transport error (#279). Bound it and answer a
+  // retryable 504 the CLIs re-request instead of a dropped socket.
+  let response: Response
+  try {
+    response = await fetch(`${base}/provider`, {
+      headers: basic(desktop.opencodePassword),
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    throw new HttpError(
+      504,
+      "provider list timed out — the desktop's OpenCode may be restarting; retry shortly",
+      "provider_list_timeout",
+    )
+  }
   if (!response.ok) {
     throw new HttpError(
       502,

@@ -22,7 +22,7 @@ portfile=/home/agent/.open-bot/cdp/$session
 # The vnc file disappears when a screen is stopped, but the cdp port file
 # survives — that combination is a healable dead screen, not "no screen".
 if [ ! -s "$file" ] || [ ! -s "$portfile" ]; then
-  /opt/open-bot/screen-ensure.sh "$session" || exit 1
+  /opt/open-bot/screen-ensure.sh "$session" || exit $?
 fi
 if [ -f "${file}.hold" ]; then
   echo "The user has this screen. Stop input until they say they are done on the screen." >&2

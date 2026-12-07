@@ -148,6 +148,14 @@ coordinating thread recorded for yours, and `notify-parent` sends it one
 interim `[teammate update]` message without ending your turn. Pass your
 own session id — the screen id in your system line.
 
+`ob-thread screen ID` shows the provisioning receipt; `--ensure` allocates or
+recovers it, `--ensure --wait SEC` blocks for capacity, and `--release` yields
+your own unused screen (thread data kept). After an in-place relaunch the
+screen can sit in `allocating` for about a minute while Chromium cold-starts:
+browser CLIs wait for it boundedly and exit 3 with `state: "provisioning"` when
+it is still not up — rerun the same command once after ~30 s, never switch
+screens. `ob-thread models` retries a restarting desktop on its own.
+
 A relay handle (`obr_…`) is different: the user mints it from the target
 ordinary chat's dashboard menu for one exact delivery. `relay` prompts
 only that chat — never any other — without granting read/post access to

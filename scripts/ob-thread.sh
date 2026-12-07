@@ -355,7 +355,7 @@ request_retry_transient() {
     out=$(request "$method" "$path" "$body")
     # Only read-only calls may retry an ambiguous transport outcome. Starting
     # another member after a lost POST acknowledgement can create two writers.
-    if [ "$method" = "GET" ] && [ "$(printf '%s' "$out" | jq -r '.retryable // false' 2>/dev/null)" = "true" ]; then
+    if [ "$method" = "GET" ] && [ "$(printf '%s' "$out" | jq -r '(.retryable // false) or (.code == "provider_list_timeout")' 2>/dev/null)" = "true" ]; then
       attempt=$(( attempt + 1 ))
       if [ "$attempt" -ge 3 ]; then printf '%s' "$out"; return; fi
       sleep 2
@@ -578,7 +578,9 @@ case "$cmd" in
     printf '%s' "$out" | jq '{path}'
     ;;
   models)
-    out=$(request GET /api/cron/models)
+    # A desktop mid-relaunch answers slowly or drops the socket (curl 52,
+    # #279): the read-only lookup rides the transient retry.
+    out=$(request_retry_transient GET /api/cron/models)
     fail_on_error "$out"
     printf '%s' "$out" | jq -r '.models[] | "\(.providerID)/\(.modelID)\(if .name then "  \(.name)" else "" end)\(if (.variants // []) | length > 0 then "  [efforts: \(.variants | join(", "))]" else "" end)"'
     ;;
@@ -800,18 +802,24 @@ case "$cmd" in
     while [ $# -gt 0 ]; do
       case "$1" in
         --ensure)
-          method=POST ;;
+          method=POST
+          shift
+          ;;
         --wait)
           [ $# -ge 2 ] || { usage; exit 2; }
           wait_s="$2"
           shift 2
-          method=POST ;;
+          method=POST
+          ;;
         --release)
           release=1
-          method=POST ;;
+          method=POST
+          shift
+          ;;
         *)
           usage
-          exit 2 ;;
+          exit 2
+          ;;
       esac
     done
     if [ "$release" = 1 ]; then
