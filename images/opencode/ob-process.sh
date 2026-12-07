@@ -9,6 +9,9 @@ usage() {
   echo "usage: ob-process start [--name NAME] [--session SESSION] -- CMD [ARG...]" >&2
   echo "       ob-process list [--json]" >&2
   echo "       ob-process log ID [--tail N]" >&2
+  echo "       ob-process wait ID [--timeout SEC]   block for a registered job's exit status (cap 1800)" >&2
+  echo "       ob-process stop ID [--grace SEC]     cleanup-aware stop: TERM, bounded wait, then KILL, outcome reported" >&2
+  echo "       ob-process history [--name NAME] [--limit N] [--json]   completed jobs (newest first)" >&2
   echo "       ob-process kill ID" >&2
   exit 1
 }
@@ -118,7 +121,7 @@ if [ "${1:-}" = "start" ]; then
     exit 1
   fi
 
-  mkdir -p "$REG/logs"
+  mkdir -p "$REG/logs" "$REG/finished"
   id="p-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
   log="$REG/logs/$id.log"
   if ! : >"$log" 2>/dev/null; then
@@ -126,7 +129,25 @@ if [ "${1:-}" = "start" ]; then
     exit 1
   fi
 
-  setsid "$@" >>"$log" 2>&1 </dev/null &
+  # The detached runner records the final exit in finished/<id>.json so
+  # `wait` can report a real exit status for a process this shell can no
+  # longer waitpid on (#241/#267): it runs CMD, writes the marker, and
+  # exits with CMD's status. setsid keeps the wrapper as its own session
+  # leader, so pgid-based kill/stop still reach the whole group.
+  setsid sh -c '
+    marker=$1; job_id=$2; job_name=$3
+    shift 3
+    # Catch TERM so a group-wide stop that the child handles still lets this
+    # runner observe and record the child'\''s real exit status (#245); an
+    # escalating KILL is uncatchable and leaves the marker to `stop`.
+    trap ":" TERM
+    rc=0
+    "$@" || rc=$?
+    printf "{\"id\":\"%s\",\"name\":\"%s\",\"exitCode\":%s,\"signal\":\"\",\"finishedAt\":%s,\"estimated\":false}\n" \
+      "$job_id" "$job_name" "$rc" "$(date +%s)" > "$marker" 2>/dev/null || true
+    exit "$rc"
+  ' ob-process-runner "$REG/finished/$id.json" "$id" "$name" \
+    "$@" >>"$log" 2>&1 </dev/null &
   pid=$!
   sleep 0.5
   if ! kill -0 "$pid" 2>/dev/null; then
@@ -224,6 +245,43 @@ def uptime_text(seconds):
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
 
 
+def record_dead(row, reg):
+    # Dead jobs started before exit capture have no runner marker; record a
+    # best-effort one so `wait` and `history` keep answering for them. The
+    # log's mtime is the closest observable exit time.
+    try:
+        job_id = row.get("id", "")
+        if not job_id:
+            return
+        fin = os.path.join(reg, "finished")
+        os.makedirs(fin, exist_ok=True)
+        marker_path = os.path.join(fin, f"{job_id}.json")
+        if os.path.exists(marker_path):
+            return
+        log_path = row.get("log") or os.path.join(
+            reg, "logs", f"{job_id}.log"
+        )
+        finished_at = (
+            int(os.path.getmtime(log_path))
+            if os.path.exists(log_path)
+            else int(time.time())
+        )
+        with open(marker_path, "w") as fh:
+            json.dump(
+                {
+                    "id": job_id,
+                    "name": row.get("name", "?"),
+                    "exitCode": None,
+                    "signal": "",
+                    "finishedAt": finished_at,
+                    "estimated": True,
+                },
+                fh,
+            )
+    except Exception:
+        pass
+
+
 live = []
 for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
     try:
@@ -240,7 +298,9 @@ for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
     first = sample(pid, want)
     if first is None:
         # Dead: drop the registry row; the captured log survives so the
-        # reason a job died stays readable with `ob-process log`.
+        # reason a job died stays readable with `ob-process log`, and a
+        # finished marker keeps `wait`/`history` answerable.
+        record_dead(row, reg)
         try:
             os.unlink(path)
         except OSError:
@@ -254,6 +314,7 @@ still = []
 for row, first in live:
     second = sample(int(row["pid"]), int(row["startTime"]))
     if second is None:
+        record_dead(row, reg)
         try:
             os.unlink(
                 os.path.join(reg, f"{row.get('id', '')}.json")
@@ -353,6 +414,31 @@ import json, os, signal, sys, time
 
 reg = os.environ["REG"]
 row_path = os.path.join(reg, f"{os.environ['OB_ID']}.json")
+
+
+def write_marker(job_id, job_name, exit_code, sig, estimated=True):
+    try:
+        fin = os.path.join(reg, "finished")
+        os.makedirs(fin, exist_ok=True)
+        marker_path = os.path.join(fin, f"{job_id}.json")
+        if os.path.exists(marker_path):
+            return
+        with open(marker_path, "w") as fh:
+            json.dump(
+                {
+                    "id": job_id,
+                    "name": job_name or "?",
+                    "exitCode": exit_code,
+                    "signal": sig,
+                    "finishedAt": int(time.time()),
+                    "estimated": estimated,
+                },
+                fh,
+            )
+    except Exception:
+        pass
+
+
 try:
     with open(row_path) as fh:
         row = json.load(fh)
@@ -362,6 +448,7 @@ except Exception:
     # caller can still read why the job died.
     log_path = os.path.join(reg, "logs", f"{os.environ['OB_ID']}.log")
     if os.path.exists(log_path):
+        write_marker(os.environ["OB_ID"], "?", None, "", estimated=True)
         print(
             json.dumps(
                 {
@@ -399,9 +486,12 @@ def still_ours():
 
 
 killed = False
+escalated = False
 live = still_ours()
+job_name = row.get("name")
 # Both outcomes retire the registry row: live means killed, dead means the
-# job already exited (list would prune it on its next run anyway).
+# job already exited (list would prune it on its next run anyway). A
+# finished marker keeps `wait`/`history` answerable afterwards (#241).
 try:
     os.unlink(row_path)
 except OSError:
@@ -420,6 +510,7 @@ if live:
             break
         time.sleep(0.1)
     if still_ours():
+        escalated = True
         try:
             os.killpg(pgid, signal.SIGKILL)
         except OSError:
@@ -430,9 +521,16 @@ if live:
                 break
             time.sleep(0.1)
         killed = killed or not still_ours()
+    write_marker(
+        os.environ["OB_ID"],
+        job_name,
+        None,
+        "KILL" if escalated else "TERM",
+    )
 else:
     # The row survived but the job is gone: same answer as the pruned-row
     # path — the log tells the story.
+    write_marker(os.environ["OB_ID"], job_name, None, "", estimated=True)
     log_path = row.get("log") or os.path.join(
         reg, "logs", f"{os.environ['OB_ID']}.log"
     )
@@ -457,6 +555,427 @@ else:
     raise SystemExit(0)
 
 print(json.dumps({"ok": True, "id": os.environ["OB_ID"], "killed": killed}))
+PY
+  exit 0
+fi
+
+if [ "${1:-}" = "wait" ]; then
+  shift
+  id=${1:-}
+  validate_id "$id"
+  shift || true
+  timeout_s=120
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --timeout)
+        [ "$#" -ge 2 ] || usage
+        timeout_s=$2
+        shift 2
+        ;;
+      --timeout=*)
+        timeout_s=${1#--timeout=}
+        shift
+        ;;
+      *)
+        usage
+        ;;
+    esac
+  done
+  case "$timeout_s" in
+    '' | *[!0-9]*) usage ;;
+  esac
+  [ "$timeout_s" -ge 1 ] && [ "$timeout_s" -le 1800 ] || usage
+  # Bounded wait for a registered job's exit (#241/#267): the runner marker
+  # carries the real exit status; pre-capture jobs answer exited with a null
+  # status. Unknown is only ever "never started here" — never a guess.
+  REG="$REG" OB_ID="$id" OB_TIMEOUT="$timeout_s" python3 - <<'PY'
+import json, os, sys, time
+
+reg = os.environ["REG"]
+job_id = os.environ["OB_ID"]
+timeout = int(os.environ["OB_TIMEOUT"])
+marker_path = os.path.join(reg, "finished", f"{job_id}.json")
+
+
+def read_json(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def output(running, exit_code, waited, timed_out, note=None):
+    row = {
+        "id": job_id,
+        "running": running,
+        "state": "running" if running else "exited",
+        "exitCode": exit_code,
+        "signal": "",
+        "waitedSeconds": int(waited),
+        "timeout": timed_out,
+    }
+    if note:
+        row["note"] = note
+    print(json.dumps(row))
+
+
+marker = read_json(marker_path)
+if marker is not None:
+    output(False, marker.get("exitCode"), 0, False)
+    raise SystemExit(0)
+row = read_json(os.path.join(reg, f"{job_id}.json"))
+if row is None:
+    log_path = os.path.join(reg, "logs", f"{job_id}.log")
+    if os.path.exists(log_path):
+        output(
+            False,
+            None,
+            0,
+            False,
+            "started before exit capture; exit status unknown",
+        )
+        raise SystemExit(0)
+    print(f"no managed process {job_id}", file=sys.stderr)
+    raise SystemExit(1)
+
+pid = int(row["pid"])
+want = row.get("startTime")
+
+
+def alive():
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            data = fh.read().decode("utf-8", "replace")
+        tail = data[data.rfind(")") + 1 :].split()
+        return int(tail[19]) == int(want)
+    except Exception:
+        return False
+
+
+start = time.time()
+while alive() and time.time() - start < timeout:
+    time.sleep(0.25)
+if alive():
+    output(True, None, time.time() - start, True)
+    raise SystemExit(0)
+
+# Died: give the runner a moment to land its marker before answering.
+for _ in range(12):
+    marker = read_json(marker_path)
+    if marker is not None:
+        break
+    time.sleep(0.25)
+if marker is None:
+    marker = {"exitCode": None, "signal": ""}
+    try:
+        os.makedirs(os.path.dirname(marker_path), exist_ok=True)
+        with open(marker_path, "w") as fh:
+            json.dump(
+                {
+                    "id": job_id,
+                    "name": row.get("name", "?"),
+                    "exitCode": None,
+                    "signal": "",
+                    "finishedAt": int(time.time()),
+                    "estimated": True,
+                },
+                fh,
+            )
+    except OSError:
+        pass
+output(False, marker.get("exitCode"), time.time() - start, False)
+PY
+  exit 0
+fi
+
+if [ "${1:-}" = "stop" ]; then
+  shift
+  id=${1:-}
+  validate_id "$id"
+  shift || true
+  grace_s=10
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --grace)
+        [ "$#" -ge 2 ] || usage
+        grace_s=$2
+        shift 2
+        ;;
+      --grace=*)
+        grace_s=${1#--grace=}
+        shift
+        ;;
+      *)
+        usage
+        ;;
+    esac
+  done
+  case "$grace_s" in
+    '' | *[!0-9]*) usage ;;
+  esac
+  [ "$grace_s" -ge 1 ] && [ "$grace_s" -le 120 ] || usage
+  # Cleanup-aware stop (#245): TERM the group, give the job's own disposal
+  # a bounded grace, escalate to KILL only if it is still ours, and report
+  # which signal landed. `kill` keeps its abrupt documented semantics.
+  REG="$REG" OB_ID="$id" OB_GRACE="$grace_s" python3 - <<'PY'
+import json, os, sys, time
+
+reg = os.environ["REG"]
+job_id = os.environ["OB_ID"]
+grace = float(os.environ["OB_GRACE"])
+row_path = os.path.join(reg, f"{job_id}.json")
+marker_path = os.path.join(reg, "finished", f"{job_id}.json")
+
+
+def read_json(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+marker = read_json(marker_path)
+row = read_json(row_path)
+if marker is None and row is None:
+    log_path = os.path.join(reg, "logs", f"{job_id}.log")
+    if os.path.exists(log_path):
+        print(
+            json.dumps(
+                {
+                    "id": job_id,
+                    "ok": True,
+                    "stopped": False,
+                    "escalated": False,
+                    "state": "exited",
+                    "exitCode": None,
+                    "log": log_path,
+                }
+            )
+        )
+        print(
+            f"job {job_id} already exited — read its output with: "
+            f"ob-process log {job_id}",
+            file=sys.stderr,
+        )
+        raise SystemExit(0)
+    print(f"no managed process {job_id}", file=sys.stderr)
+    raise SystemExit(1)
+
+pid = int(row["pid"])
+pgid = int(row.get("pgid", pid))
+want = row.get("startTime")
+name = row.get("name")
+
+
+def group_alive():
+    # Any live (non-zombie) process still in the job's process group — not
+    # just the leader: children that ignore TERM keep the group alive after
+    # the runner died, which is exactly the #245 false-success shape.
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return True
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        try:
+            with open(f"/proc/{entry}/stat", "rb") as fh:
+                data = fh.read().decode("utf-8", "replace")
+            tail = data[data.rfind(")") + 1 :].split()
+            if tail[0] == "Z":  # zombie: already dead, being reaped
+                continue
+            if int(tail[2]) == pgid:
+                return True
+        except (OSError, IndexError, ValueError):
+            continue
+    return False
+
+
+def leader_alive():
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as fh:
+            data = fh.read().decode("utf-8", "replace")
+        tail = data[data.rfind(")") + 1 :].split()
+        return int(tail[19]) == int(want) and int(tail[2]) == pgid
+    except Exception:
+        return False
+
+
+if marker is not None or not leader_alive():
+    print(
+        json.dumps(
+            {
+                "id": job_id,
+                "ok": True,
+                "stopped": False,
+                "escalated": False,
+                "state": "exited",
+                "exitCode": (marker or {}).get("exitCode"),
+            }
+        )
+    )
+    print(
+        f"job {job_id} already exited",
+        file=sys.stderr,
+    )
+    try:
+        os.unlink(row_path)
+    except OSError:
+        pass
+    raise SystemExit(0)
+
+try:
+    os.killpg(pgid, 15)  # SIGTERM
+except OSError:
+    try:
+        os.kill(pid, 15)
+    except OSError:
+        pass
+deadline = time.time() + grace
+while time.time() < deadline and group_alive():
+    time.sleep(0.1)
+escalated = False
+if group_alive():
+    escalated = True
+    try:
+        os.killpg(pgid, 9)  # SIGKILL
+    except OSError:
+        pass
+    for _ in range(20):
+        if not group_alive():
+            break
+        time.sleep(0.1)
+
+# Retire the row and land a marker so wait/history answer afterwards.
+try:
+    os.unlink(row_path)
+except OSError:
+    pass
+for _ in range(10):
+    marker = read_json(marker_path)
+    if marker is not None:
+        break
+    time.sleep(0.1)
+if marker is None:
+    marker = {"exitCode": None, "signal": "KILL" if escalated else "TERM"}
+    try:
+        os.makedirs(os.path.dirname(marker_path), exist_ok=True)
+        with open(marker_path, "w") as fh:
+            json.dump(
+                {
+                    "id": job_id,
+                    "name": name or "?",
+                    "exitCode": None,
+                    "signal": "KILL" if escalated else "TERM",
+                    "finishedAt": int(time.time()),
+                    "estimated": True,
+                },
+                fh,
+            )
+    except OSError:
+        pass
+print(
+    json.dumps(
+        {
+            "id": job_id,
+            "ok": True,
+            "stopped": True,
+            "escalated": escalated,
+            "state": "exited",
+            "exitCode": marker.get("exitCode"),
+            "signal": marker.get("signal", ""),
+        }
+    )
+)
+PY
+  exit 0
+fi
+
+if [ "${1:-}" = "history" ]; then
+  shift
+  name_filter=""
+  limit_n=50
+  as_json=0
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --name)
+        [ "$#" -ge 2 ] || usage
+        name_filter=$2
+        shift 2
+        ;;
+      --name=*)
+        name_filter=${1#--name=}
+        shift
+        ;;
+      --limit)
+        [ "$#" -ge 2 ] || usage
+        limit_n=$2
+        shift 2
+        ;;
+      --limit=*)
+        limit_n=${1#--limit=}
+        shift
+        ;;
+      --json)
+        as_json=1
+        shift
+        ;;
+      *)
+        usage
+        ;;
+    esac
+  done
+  case "$limit_n" in
+    '' | *[!0-9]*) usage ;;
+  esac
+  [ "$limit_n" -ge 1 ] && [ "$limit_n" -le 500 ] || usage
+  # Completed jobs, newest first (#267): the runner markers survive registry
+  # pruning, so a quickly finished job stays lookable-up by id or name.
+  REG="$REG" OB_NAME="$name_filter" OB_LIMIT="$limit_n" OB_JSON="$as_json" \
+    python3 - <<'PY'
+import glob, json, os, sys, time
+
+reg = os.environ["REG"]
+name_filter = os.environ.get("OB_NAME", "")
+try:
+    limit = int(os.environ.get("OB_LIMIT", "50"))
+except ValueError:
+    limit = 50
+
+rows = []
+for path in glob.glob(os.path.join(reg, "finished", "*.json")):
+    try:
+        with open(path) as fh:
+            row = json.load(fh)
+    except Exception:
+        continue
+    if not isinstance(row, dict) or not row.get("id"):
+        continue
+    if name_filter and row.get("name") != name_filter:
+        continue
+    rows.append(row)
+rows.sort(key=lambda r: int(r.get("finishedAt") or 0), reverse=True)
+rows = rows[:limit]
+
+if os.environ.get("OB_JSON") == "1":
+    print(json.dumps(rows))
+else:
+    print(f"{'ID':<12} {'NAME':<18} {'EXIT':>6} {'FINISHED':>10}  SIGNAL")
+    for row in rows:
+        exit_code = row.get("exitCode")
+        exited = "-" if exit_code is None else str(exit_code)
+        signal = row.get("signal") or ""
+        if row.get("estimated"):
+            exited = f"{exited}~"
+        finished = time.strftime(
+            "%H:%M:%S", time.localtime(int(row.get("finishedAt") or 0))
+        )
+        print(
+            f"{row['id']:<12} {str(row.get('name','?'))[:18]:<18} "
+            f"{exited:>6} {finished:>10}  {signal}"
+        )
 PY
   exit 0
 fi

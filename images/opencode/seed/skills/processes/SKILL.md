@@ -15,6 +15,9 @@ ob-process start --name watch --session SESSION -- make watch
 ob-process list
 ob-process list --json
 ob-process log p-1a2b3c4d --tail 100
+ob-process wait p-1a2b3c4d --timeout 120
+ob-process stop p-1a2b3c4d --grace 10
+ob-process history --name webapp --json
 ob-process kill p-1a2b3c4d
 ```
 
@@ -32,6 +35,17 @@ ob-process kill p-1a2b3c4d
   log survives the process.
 - `ob-process list` drops jobs that already exited and prints the live ones
   with CPU, memory, and uptime (`--json` for a machine-readable line).
+- A finished finite job keeps its exit status: `ob-process wait ID
+  --timeout SEC` blocks (one JSON line: `{id, running, state, exitCode,
+  waitedSeconds, timeout}`) instead of polling `log` in a loop, and
+  `ob-process history [--name NAME] [--json]` lists completed jobs, newest
+  first. `wait` never guesses — an unknown id fails; a pre-capture job
+  answers `exited` with a null status.
+- `stop ID [--grace SEC]` is the cleanup-aware stop: TERM the group, give
+  the job's own disposal a bounded grace (default 10 s), escalate to KILL
+  only if something is still alive, and report which outcome landed
+  (`{stopped, escalated, exitCode, signal}`). Prefer it over `kill` when
+  the job owns files or sockets that need an orderly close.
 - `kill` stops the whole process group (TERM first, KILL after 5 s). Only
   ids from `ob-process list` are accepted — never guess or kill pids you did
   not start.
