@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
-  echo "usage: ob-vnc --session SESSION command..." >&2
+  echo "usage: ob-vnc --session SESSION [--dialog] command..." >&2
   echo "SESSION is the screen id in the system instructions. Do not guess a port." >&2
   exit 1
 fi
@@ -44,6 +44,39 @@ port=${host##*::}
 display=$((port - 5900))
 cdp=$((9222 + display))
 state=/home/agent/.open-bot/capture-$cdp.json
+
+# --dialog: the caller is deliberately typing into a native dialog (a GTK
+# file chooser focused via `ob-vnc focus`), where the browser hasFocus gate
+# would refuse legitimate input (#244).
+dialog_mode=0
+if [ "${1:-}" = "--dialog" ]; then
+  dialog_mode=1
+  shift
+fi
+
+# Input honesty (#230/#244/#247/#253): keys, text, and clicks only land in
+# the page when the browser window actually has X focus. A definitive
+# document.hasFocus() === false refuses the call BEFORE dispatching
+# (exit 3, nothing sent) instead of returning a false success. CDP being
+# unreachable fails open — a refusal needs positive evidence, and a dead
+# browser fails the dispatch on its own. ob-chrome eval --raw reaches the
+# same CDP port this session already binds.
+page_focused() {
+  focused=$(ob-chrome --session "$session" eval 'document.hasFocus()' --raw 2>/dev/null) || focused=""
+  [ "$focused" = "true" ]
+}
+input_gate() {
+  [ "$dialog_mode" = 1 ] && return 0
+  if page_focused; then return 0; fi
+  printf '%s\n' '{"ok":false,"code":"browser-window-not-focused","hasFocus":false,"hint":"click into the page (ob-page click ID or ob-vnc move/click) and retry once; typing into a native dialog? focus it with ob-vnc focus WINDOW_ID and re-run with --dialog"}'
+  exit 3
+}
+# Value length of the focused editable, empty when CDP cannot answer or the
+# focus is not value-bearing. Length only: the pasted/typed text never
+# enters an argument or a receipt (#228/#229).
+focused_length() {
+  ob-chrome --session "$session" eval '(() => { const el = document.activeElement; return el && "value" in el ? String(el.value || "").length : -1 })()' --raw 2>/dev/null || true
+}
 
 # The VNC server lives on the computer container (vnc-up.sh) and can die while
 # the local X display — and capture, which prefers X11/CDP — stays up. Refused
@@ -257,14 +290,36 @@ if [ "${1:-}" = "paste" ]; then
     text="$*"
   fi
   if command -v xclip >/dev/null 2>&1; then
+    input_gate
+    before_len=""
+    [ -n "$text" ] && before_len=$(focused_length)
+    case "$before_len" in
+      '' | *[!0-9]* | -*) before_len="" ;;
+    esac
     pkill -x xclip >/dev/null 2>&1 || true
     # Serve UTF8_STRING explicitly: xclip's default STRING target cannot
     # carry code points outside latin-1 (U+2019 was silently dropped, #132).
     printf '%s' "$text" | DISPLAY=:$display xclip -selection clipboard -t UTF8_STRING >/dev/null 2>&1 &
     sleep 0.2
     vnc_input key ctrl-v
-    sleep 0.15
-    pkill -x xclip >/dev/null 2>&1 || true
+    # Paste postcondition (#198/#203/#231): a length-only CDP check — the
+    # pasted text itself never enters an argument or a receipt.
+    if [ -n "$before_len" ]; then
+      sleep 0.35
+      after_len=$(focused_length)
+      case "$after_len" in
+        '' | *[!0-9]* | -*) after_len="" ;;
+      esac
+      if [ -n "$after_len" ]; then
+        if [ "$after_len" = "$before_len" ]; then
+          printf '{"pasted":false,"observed":"length unchanged in the focused editable","length":{"before":%s,"after":%s},"hint":"confirm content with ob-page read before retrying"}\n' "$before_len" "$after_len"
+          exit 2
+        fi
+        printf '{"pasted":true,"observed":"length changed","length":{"before":%s,"after":%s}}\n' "$before_len" "$after_len"
+        exit 0
+      fi
+    fi
+    printf '{"pasted":true,"observed":"unverified","hint":"no value-bearing focused editable — verify with ob-page read"}\n'
     exit 0
   fi
   # No clipboard tool on this image: type on the local display. xdotool
@@ -301,6 +356,9 @@ if [ "${1:-}" = "drag" ]; then
     esac
   done
   drag_status=0
+  # Drag delivers pointer input into the page like a click (#240) — same
+  # focus gate, same --dialog bypass for deliberate dialog work.
+  input_gate
   if [ "$#" -eq 4 ]; then
     start_x=$1 start_y=$2 end_x=$3 end_y=$4
     vnc_input move "$start_x" "$start_y" mousedown 1 move "$end_x" "$end_y" mouseup 1 || drag_status=$?
@@ -431,6 +489,37 @@ if printf '%s\n' "$@" | grep -qx -e key -e keyup; then
   rm -f "$args"
 fi
 
+# Input gate (#247/#253): key, text, and pointer-delivery verbs land in the
+# page; a browser window without X focus produced the false successes in
+# #230/#247. `move` is positioning, not delivery, and stays ungated; `--dialog`
+# bypasses the gate for deliberate native-dialog input. The gate runs before
+# any dispatch, so a refusal sends nothing.
+gate=0
+dispatch_click=0
+pending=0
+for arg in "$@"; do
+  if [ "$pending" = 1 ]; then
+    pending=0
+    continue
+  fi
+  case "$arg" in
+    key | keyup)
+      pending=1
+      gate=1
+      ;;
+    type | click | mousedown | mouseup)
+      gate=1
+      ;;
+  esac
+  case "$arg" in
+    click | mousedown | mouseup) dispatch_click=1 ;;
+  esac
+  [ "$gate" = 1 ] && break
+done
+if [ "$gate" = 1 ]; then
+  input_gate
+fi
+
 # Pure key/keyup sequences go through xdotool on the local display, not
 # vncdotool (#152, verified live): vncdo splits a chord ("shift-tab")
 # into separate keysym events, and x11vnc's keysym injection releases
@@ -469,4 +558,13 @@ if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
   exit 0
 fi
 
-vnc_input "$@"
+if vnc_input "$@"; then
+  # Click receipt (#230): where did page focus land after the click? A
+  # BODY answer means the click did not focus anything — actionable
+  # instead of a silent exit 0.
+  if [ "$dispatch_click" = 1 ]; then
+    active=$(ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null) || active=""
+    printf '{"clicked":true,"activeElement":"%s"}\n' "$active"
+  fi
+  exit 0
+fi

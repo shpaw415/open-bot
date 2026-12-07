@@ -112,3 +112,60 @@ describe("ob-vnc key normalization (#124)", () => {
     expect(body).toContain("plus")
   })
 })
+
+describe("ob-vnc input honesty (#230/#244/#247/#253)", () => {
+  test("the focus gate refuses before dispatch with a dialog bypass", () => {
+    // Gate runs pre-dispatch: a refusal (exit 3) must have sent nothing.
+    const gate = script.indexOf("input_gate()")
+    const dispatch = script.lastIndexOf('vnc_input "$@"')
+    const pasteGate = script.indexOf("input_gate", script.indexOf('"paste"'))
+    expect(gate).toBeGreaterThan(-1)
+    expect(pasteGate).toBeGreaterThan(-1)
+    expect(pasteGate).toBeLessThan(script.indexOf("xclip -selection"))
+    expect(dispatch).toBeGreaterThan(gate)
+    expect(script).toContain("browser-window-not-focused")
+    expect(script).toContain("exit 3")
+    expect(script).toContain('"--dialog"')
+    expect(script).toContain("dialog_mode=1")
+    expect(script).toContain("document.hasFocus()")
+    // Drag delivers pointer input like a click — gated too (#240).
+    const drag = script.slice(
+      script.indexOf('"drag"'),
+      script.indexOf('"windows"'),
+    )
+    expect(drag).toContain("input_gate")
+  })
+
+  test("move stays ungated (positioning is not delivery)", () => {
+    const gateScan = script.slice(
+      script.indexOf("gate=0"),
+      script.indexOf('if [ "$gate" = 1 ]'),
+    )
+    expect(gateScan).not.toMatch(/\|\s*\n?\s*move\)/)
+    expect(gateScan).toContain("click")
+    expect(gateScan).toContain("type")
+    expect(gateScan).toContain("key | keyup")
+  })
+
+  test("paste answers with a length-only receipt, never the text", () => {
+    const paste = script.slice(
+      script.indexOf('"paste"'),
+      script.indexOf('"drag"'),
+    )
+    expect(paste).toContain("focused_length")
+    expect(paste).toContain("length unchanged in the focused editable")
+    expect(paste).toContain('"pasted":false')
+    expect(paste).toContain('"pasted":true')
+    expect(paste).toContain("exit 2")
+    // The postcondition reads lengths only; the paste text must not enter
+    // any argv (#228/#229).
+    expect(paste).not.toContain('-- "$text" >>')
+  })
+
+  test("click reports where page focus landed (#230)", () => {
+    const tail = script.slice(script.lastIndexOf('if vnc_input "$@"; then'))
+    expect(tail).toContain("dispatch_click")
+    expect(tail).toContain("activeElement")
+    expect(tail).toContain('"clicked":true')
+  })
+})
