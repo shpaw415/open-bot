@@ -1,12 +1,25 @@
 import { expect, test } from "bun:test"
 import { normalize } from "./cdp"
 import {
+  parsePageAction,
   parseTypeSecretArgs,
   parseUploadArgs,
   readSecretInput,
   secretOriginError,
   shapeView,
 } from "./page"
+
+test("ordinary type distinguishes empty text from absent argv (#176)", () => {
+  for (const text of ["", "  ", "é🙂", "--literal"])
+    expect(parsePageAction("type", ["n3", text])).toEqual({
+      kind: "type",
+      targetId: "n3",
+      text,
+    })
+  expect(() => parsePageAction("type", ["n3"])).toThrow("usage:")
+  expect(() => parsePageAction("type", ["n3", "", "extra"])).toThrow("usage:")
+  expect(() => parsePageAction("click", ["n3", "extra"])).toThrow("usage:")
+})
 
 const probe = {
   url: "https://example.test/",

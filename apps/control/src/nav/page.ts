@@ -1,5 +1,11 @@
 import { existsSync } from "node:fs"
 import { resolve } from "node:path"
+import {
+  type ActionObservation,
+  actionExitCode,
+  executeBrowserAction,
+  unobservedAction,
+} from "./action-observation"
 import type { Snapshot } from "./action-space"
 import {
   actionScript,
@@ -40,6 +46,7 @@ export type PageView = {
   canScrollUp: boolean
   elementsTruncated: boolean
   navigation?: NavigationState
+  action?: ActionObservation
   elements: {
     id: string
     role: string
@@ -119,6 +126,15 @@ export function uploadPathsError(paths: string[]): string | null {
 
 const USAGE =
   "usage: page.ts PORT SESSION read | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN (secret on stdin) | upload ID PATH [PATH...]"
+
+export function parsePageAction(verb: "click" | "type", tail: string[]) {
+  const [targetId, text] = tail
+  if (!targetId || tail.length !== (verb === "click" ? 1 : 2))
+    throw new Error(USAGE)
+  return verb === "click"
+    ? { kind: "click" as const, targetId }
+    : { kind: "type" as const, targetId, text: text as string }
+}
 
 const SECRET_INPUT_MAX_BYTES = 1024
 
@@ -272,6 +288,10 @@ async function run(session: string | undefined) {
   let port = Number(process.argv[2])
   const verb = process.argv[4] ?? ""
   if (!Number.isInteger(port) || !verb) throw new Error(USAGE)
+  const requestedAction =
+    verb === "click" || verb === "type"
+      ? parsePageAction(verb, process.argv.slice(5))
+      : null
   // Follow the tab the agent last touched (navigate/newtab/switch record it).
   const activeId = readActiveTabId(session)
   await withHeal(session, () => {
@@ -437,39 +457,27 @@ async function run(session: string | undefined) {
           console.log(JSON.stringify(await view(page)))
           return
         }
-        if (verb === "click" || verb === "type") {
-          const id = process.argv[5] ?? ""
-          if (!id) throw new Error(USAGE)
-          const action =
-            verb === "click"
-              ? { kind: "click" as const, targetId: id }
-              : {
-                  kind: "type" as const,
-                  targetId: id,
-                  text: process.argv[6] ?? "",
-                }
-          if (verb === "type" && !action.text) throw new Error(USAGE)
-          page.dispatch = "unknown"
-          const ok = await evaluate(socket, actionScript(action))
-          page.dispatch = "acknowledged"
-          // false is not-found, not occlusion: a stale data-obnav id (the page
-          // reloaded or the active tab changed) must not read as "target
-          // covered" — the agent would retry clicks instead of re-reading ids.
-          if (ok === false)
-            throw new Error(
-              `no element ${id} on this page — run ob-page read for fresh ids (the page reloaded or the active tab changed)`,
-            )
-          if (typeof ok === "string" && ok.startsWith("covered:"))
-            throw new Error(`target ${ok.replace("covered:", "covered by ")}`)
-          if (typeof ok === "string" && ok.startsWith("unverified:"))
-            throw new Error(
-              `${verb} on ${id} was not verified (${ok.slice("unverified:".length)}): no observable page change followed it. It may need a real pointer/keyboard event — retry with ob-vnc, or re-read the page to check its state.`,
-            )
-          await Bun.sleep(verb === "type" ? 200 : 80)
-          // A click that navigates tears the execution context down while the
-          // post-action read runs; the click still worked. Settle, then re-read
-          // on a fresh connection instead of reporting a page error.
-          console.log(JSON.stringify(await view(page)))
+        if (requestedAction) {
+          const deadline = readDeadline
+          const action = await executeBrowserAction(
+            requestedAction,
+            () =>
+              page.evalOnce(actionScript(requestedAction, deadline), deadline),
+            () => page.dispatch === "not_sent",
+          )
+          page.dispatch = action.dispatch
+          if (page.dialog()) {
+            action.reason = "browser_dialog_pending"
+            action.nextAction = "resolve_dialog"
+          }
+          let after: PageView | ReturnType<PageSession["receipt"]>
+          try {
+            after = await view(page, deadline)
+          } catch (error) {
+            after = page.failure(error).receipt
+          }
+          console.log(JSON.stringify({ ...after, action }))
+          process.exitCode = actionExitCode(action)
           return
         }
         if (verb === "upload") {
@@ -485,8 +493,21 @@ async function run(session: string | undefined) {
           /cdp call timed out|cdp connection closed/i.test(
             error instanceof Error ? error.message : "",
           )
-        )
-          throw page.failure(error)
+        ) {
+          const failed = page.failure(error)
+          if (requestedAction)
+            failed.receipt = {
+              ...failed.receipt,
+              action: unobservedAction(
+                requestedAction,
+                page.dispatch === "not_sent",
+                page.dialog()
+                  ? "browser_dialog_pending"
+                  : "preflight_unavailable",
+              ),
+            }
+          throw failed
+        }
         throw error
       } finally {
         page.close()

@@ -2,6 +2,8 @@
 
 Planning snapshot: 2026-12-05, `main` at `6d1e44974a8017973b5b7755301f74708703d3d6`. PR [#257](https://github.com/shpaw415/open-bot/pull/257) is merged and its tested payload is deployed to the current instance. Its issues #174, #191, #197, #205 and #206 are closed. This document plans the next implementation; it does not implement or close the issues below.
 
+Implementation update (2026-12-05): the `fix/browser-action-verification` candidate now implements this plan. See [the action receipt contract and verification record](browser-action-receipts.md): 2,425 repository tests passed (2 skips), 73 native action assertions and 36 navigation/dialog compatibility assertions passed. Candidate validation has not deployed it to the live shared desktop; the three issues stay open pending implementation review/rollout.
+
 ## Proposed implementation PR
 
 - **Title:** Fix browser action verification and empty-field clearing
