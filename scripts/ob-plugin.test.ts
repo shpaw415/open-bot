@@ -85,7 +85,7 @@ case "$url" in
         ? `jq -n --arg id "$op" '{operation:{id:$id,state:"running",step:"writing_skill:demo"}}'`
         : mode === "failed"
           ? `jq -n --arg id "$op" '{error:"copy failed",operation:{id:$id,state:"failed",step:"syncing_tools"}}'`
-          : `jq -n --arg id "$op" '{plugin:{pluginId:"demo",version:"1.0.0",name:"Demo",source:"local",init:{ok:false}},operation:{id:$id,state:"completed",step:"recording_install"}}'`
+          : `jq -n --arg id "$op" '{plugin:{pluginId:"demo",version:"1.0.0",name:"Demo",source:"local",init:{ok:false},warnings:["skill sync note"]},operation:{id:$id,state:"completed",step:"recording_install"}}'`
     }
     ;;
 esac
@@ -110,6 +110,7 @@ test("install returns a final receipt and recovers a lost POST through reads onl
         operation: { state: "completed" },
       })
       expect(result.stderr).toContain("install receipt")
+      expect(result.stderr).toContain("ob-plugin: warning: skill sync note")
       const calls = readFileSync(join(home, "curl.calls"), "utf8")
         .trim()
         .split("\n")

@@ -1672,6 +1672,144 @@ describe("plugin remove/reinstall orphans", () => {
       fakeSkills = null
     }
   })
+
+  const skillEntry = (version = "1.0.0") => ({
+    id: "weather-pro",
+    version,
+    status: "approved" as const,
+    manifest: {
+      ...manifest,
+      skills: [
+        {
+          name: "weather-pro",
+          description: "Weather lookups helper.",
+          body: "# weather-pro\nLook up weather.",
+        },
+      ],
+    } as unknown as PluginManifest,
+    readme: null,
+    downloads: 0,
+  })
+
+  test("install survives an upstream skill-sync failure with a warning and still applies the rest", async () => {
+    db.ensureDesktop({
+      userId: "a",
+      llmToken: "tok",
+      opencodePassword: "pw",
+      vikingKey: "vk",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    const { client, saves } = fakeVikingSkills([])
+    client.save = async () => {
+      throw new Error(
+        "Cloudflare api.cloudflare.com chat/completions 401 Authentication error",
+      )
+    }
+    fakeSkills = client
+    try {
+      const row = await applyPluginInstall(db, user(), skillEntry())
+      // The install completes; only the skill sync is named as unfinished.
+      expect(db.installedPlugin("a", manifest.id)).not.toBeNull()
+      expect(row.applied.skills).toEqual([])
+      expect(row.applied.warnings?.[0]).toMatch(
+        /could not be synced to OpenViking.*401 Authentication error/,
+      )
+      expect(saves).toEqual([])
+    } finally {
+      fakeSkills = null
+    }
+  })
+
+  test("an upgrade keeps ownership of a previously-owned skill whose sync fails", async () => {
+    db.ensureDesktop({
+      userId: "a",
+      llmToken: "tok",
+      opencodePassword: "pw",
+      vikingKey: "vk",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    const working = fakeVikingSkills([])
+    fakeSkills = working.client
+    try {
+      const fresh = await applyPluginInstall(db, user(), skillEntry())
+      expect(fresh.applied.skills).toEqual(["weather-pro"])
+
+      const failing = fakeVikingSkills([
+        { name: "weather-pro", description: "Weather lookups helper." },
+      ])
+      failing.client.save = async () => {
+        throw new Error("OpenViking upstream 401 Authentication error")
+      }
+      fakeSkills = failing.client
+      const upgraded = await applyPluginInstall(db, user(), skillEntry("1.1.0"))
+      // The stale body stays linked to the plugin so uninstall reclaims it.
+      expect(upgraded.applied.skills).toEqual(["weather-pro"])
+      expect(upgraded.version).toBe("1.1.0")
+      expect(upgraded.applied.warnings?.[0]).toMatch(/could not be synced/)
+    } finally {
+      fakeSkills = null
+    }
+  })
+
+  test("an unreadable catalog skips skills other plugins declare instead of overwriting them", async () => {
+    db.ensureDesktop({
+      userId: "a",
+      llmToken: "tok",
+      opencodePassword: "pw",
+      vikingKey: "vk",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    const rival = {
+      ...manifest,
+      skills: [
+        {
+          name: "weather-pro",
+          description: "The rival plugin's own skill.",
+          body: "# rival\nMine.",
+        },
+      ],
+    } as unknown as PluginManifest
+    db.createInstalledPlugin({
+      id: "rival-row",
+      userId: "a",
+      pluginId: "rival-pro",
+      version: "1.0.0",
+      manifest: JSON.stringify(rival),
+      readme: null,
+      enabled: true,
+      source: "marketplace",
+      localPath: null,
+      applied: "{}",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const { client, saves } = fakeVikingSkills([
+      { name: "weather-pro", description: "The rival plugin's own skill." },
+    ])
+    client.list = async () => {
+      throw new Error("OpenViking upstream 401 Authentication error")
+    }
+    fakeSkills = client
+    try {
+      const row = await applyPluginInstall(db, user(), skillEntry())
+      expect(row.applied.skills).toEqual([])
+      expect(saves).toEqual([])
+      expect(row.applied.warnings?.join(" ")).toMatch(
+        /catalog was unreadable.*was skipped/,
+      )
+    } finally {
+      fakeSkills = null
+    }
+  })
 })
 
 describe("plugin config guide", () => {
