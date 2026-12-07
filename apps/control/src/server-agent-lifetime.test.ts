@@ -22,7 +22,11 @@ test("authenticated agent routes survive listener idle time while handling a req
     { port: 0, idleTimeout: 1 },
   )
   try {
-    for (const path of ["/api/threads", "/api/skills"]) {
+    for (const path of [
+      "/api/threads",
+      "/api/skills",
+      "/api/plugins/install",
+    ]) {
       const encoder = new TextEncoder()
       const body = new ReadableStream({
         async start(controller) {
@@ -32,7 +36,7 @@ test("authenticated agent routes survive listener idle time while handling a req
           controller.close()
         },
       })
-      // Both payloads fail local validation, after req.json() has waited
+      // These payloads fail local validation, after req.json() has waited
       // longer than the listener idle limit. No desktop/upstream is needed.
       const res = await fetch(`http://127.0.0.1:${server.port}${path}`, {
         method: path === "/api/skills" ? "PUT" : "POST",

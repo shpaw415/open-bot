@@ -28,6 +28,7 @@ Usage:
   ob-plugin info ID                  marketplace details for one plugin
   ob-plugin install ID [--version X] [--yes]   install a marketplace plugin (--version takes semver or a dev tag like beta-1; --yes skips the consent prompt)
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
+  ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
   ob-plugin list                     list installed plugins
   ob-plugin outdated                 installed plugins with a newer marketplace version
   ob-plugin update ID [VERSION]      update an installed plugin (defaults to the newest known stable)
@@ -102,15 +103,17 @@ request() {
   while :; do
     attempt=$((attempt + 1))
     if [ -n "$body" ]; then
-      out=$(curl -sS -m "$timeout" -X "$method" -H "Authorization: Bearer $TOKEN" \
-        -H "content-type: application/json" -d "$body" "$BASE$path" 2>&1)
-      rc=$?
+      if out=$(curl -sS --connect-timeout 5 -m "$timeout" -X "$method" -H "Authorization: Bearer $TOKEN" \
+        -H "content-type: application/json" -d "$body" "$BASE$path" 2>&1); then rc=0; else rc=$?; fi
     else
-      out=$(curl -sS -m "$timeout" -X "$method" -H "Authorization: Bearer $TOKEN" \
-        "$BASE$path" 2>&1)
-      rc=$?
+      if out=$(curl -sS --connect-timeout 5 -m "$timeout" -X "$method" -H "Authorization: Bearer $TOKEN" \
+        "$BASE$path" 2>&1); then rc=0; else rc=$?; fi
     fi
     [ "$rc" -eq 0 ] && { printf '%s' "$out"; return 0; }
+    case "$method" in
+      GET|HEAD) ;;
+      *) echo "ob-plugin: delivery NOT confirmed; do not replay this mutation blindly" >&2; return 1 ;;
+    esac
     if [ "$rc" -eq 28 ]; then
       echo "ob-plugin: control plane did not answer within ${timeout}s (timed out) — the desktop may be stalled; check the dashboard and retry" >&2
       return 1
@@ -121,6 +124,56 @@ request() {
     fi
     sleep $((attempt * 2))
   done
+}
+
+# The caller learns its recovery id before any mutation. Poll only reads, with
+# a short overall budget so outer tool/edge timeouts never hide the receipt.
+install_request() {
+  operation=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+  echo "ob-plugin: install receipt $operation — inspect: ob-plugin install-status $operation" >&2
+  payload=$(printf '%s' "$1" | jq --arg id "$operation" '. + {operationId: $id}')
+  if result=$(request POST /api/plugins/install "$payload" 15); then
+    if printf '%s' "$result" | jq -e 'type == "object" and (.operation == null) and (has("plugin") or has("error") or has("needsConfirm"))' >/dev/null 2>&1; then
+      printf '%s' "$result"
+      return 0
+    fi
+  else
+    result='{}'
+  fi
+  deadline=$(( $(date +%s) + 10 ))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    remaining=$(( deadline - $(date +%s) ))
+    [ "$remaining" -gt 0 ] || break
+    [ "$remaining" -le 5 ] || remaining=5
+    # One read attempt here: the surrounding deadline owns retries.
+    if status=$(curl -sS --connect-timeout 2 -m "$remaining" \
+      -H "Authorization: Bearer $TOKEN" "$BASE/api/plugins/install-status/$operation" 2>/dev/null) && \
+      printf '%s' "$status" | jq -e '.operation.id' >/dev/null 2>&1; then
+      result="$status"
+      state=$(printf '%s' "$result" | jq -r '.operation.state')
+      [ "$state" = running ] || break
+    fi
+    sleep 1
+  done
+  if ! printf '%s' "$result" | jq -e '.operation.id' >/dev/null 2>&1; then
+    result=$(jq -n --arg id "$operation" '{operation:{id:$id,state:"unknown",step:"acceptance_unverified"}}')
+  fi
+  printf '%s' "$result"
+}
+
+install_pending() {
+  if printf '%s' "$1" | jq -e '.operation.state == "running" or .operation.state == "unknown"' >/dev/null 2>&1; then
+    printf '%s\n' "$1" | jq .
+    op=$(printf '%s' "$1" | jq -r '.operation.id')
+    echo "ob-plugin: install completion is not verified — inspect: ob-plugin install-status $op (do not reinstall while running)" >&2
+    exit 2
+  fi
+  if printf '%s' "$1" | jq -e '.operation.state == "failed" and .needsConfirm != true' >/dev/null 2>&1; then
+    printf '%s\n' "$1" | jq .
+    purchase_gate "$1"
+    fail_on_error "$1"
+    exit 1
+  fi
 }
 
 fail_on_error() {
@@ -831,7 +884,8 @@ EOF
       if printf '%s' "$installed" | jq -e --arg id "$plugin_id" '.plugins[] | select(.pluginId == $id and .source == "marketplace")' >/dev/null 2>&1; then
         echo "ob-plugin: reinstalling pinned v$version to pick up the republish..." >&2
         rebody=$(jq -n --arg id "$plugin_id" --arg v "$version" '{pluginId: $id, version: $v, confirm: true}')
-        reout=$(request POST /api/plugins/install "$rebody")
+        reout=$(install_request "$rebody")
+        install_pending "$reout"
         fail_on_error "$reout"
       fi
     fi
@@ -1093,8 +1147,9 @@ EOF
       [ -n "$version" ] && version_json=$(jq -Rn --arg v "$version" '$v')
       body=$(jq -n --arg id "$id" --argjson v "$version_json" --argjson confirm "$confirm" '{pluginId: $id, version: $v, confirm: $confirm}')
     fi
-    echo "installing (skill indexing on OpenViking can take up to ~2 min)..." >&2
-    out=$(request POST /api/plugins/install "$body")
+    echo "installing..." >&2
+    out=$(install_request "$body")
+    install_pending "$out"
     purchase_gate "$out"
     fail_on_error "$out"
     if printf '%s' "$out" | jq -e '.needsConfirm == true' >/dev/null 2>&1; then
@@ -1117,8 +1172,9 @@ EOF
           else
             body=$(jq -n --arg id "$id" --argjson v "$version_json" '{pluginId: $id, version: $v, confirm: true}')
           fi
-          echo "installing (skill indexing on OpenViking can take up to ~2 min)..." >&2
-          out=$(request POST /api/plugins/install "$body")
+          echo "installing..." >&2
+          out=$(install_request "$body")
+          install_pending "$out"
           purchase_gate "$out"
           fail_on_error "$out"
           ;;
@@ -1128,7 +1184,18 @@ EOF
     page_warn "$out"
     init_warn "$out"
     mcp_warn "$out"
-    printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, name: .plugin.name, source: (.plugin.source // "marketplace"), page: (.plugin.page // null), setupOk: (.plugin.init.ok // null)}'
+    printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, name: .plugin.name, source: (.plugin.source // "marketplace"), page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null)}'
+    ;;
+  install-status)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    out=$(request GET "/api/plugins/install-status/$(urlencode "$1")" "" 10)
+    install_pending "$out"
+    printf '%s\n' "$out" | jq .
+    fail_on_error "$out"
+    if printf '%s' "$out" | jq -e '.operation.state == "failed"' >/dev/null 2>&1; then exit 1; fi
+    page_warn "$out"
+    init_warn "$out"
+    mcp_warn "$out"
     ;;
   list)
     out=$(request GET /api/plugins/installed)
@@ -1160,13 +1227,14 @@ EOF
     fi
     body=$(jq -n --arg id "$plugin_id" --arg v "$target" '{pluginId: $id, version: $v, confirm: true}')
     echo "installing v$target (skill indexing on OpenViking can take up to ~2 min)..." >&2
-    out=$(request POST /api/plugins/install "$body")
+    out=$(install_request "$body")
+    install_pending "$out"
     purchase_gate "$out"
     fail_on_error "$out"
     page_warn "$out"
     init_warn "$out"
     mcp_warn "$out"
-    printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, page: (.plugin.page // null), setupOk: (.plugin.init.ok // null)}'
+    printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null)}'
     ;;
   remove)
     [ $# -eq 1 ] || { usage; exit 2; }
