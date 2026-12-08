@@ -342,6 +342,17 @@ fail_on_error() {
   fi
 }
 
+# A lost transport answer is not an error verdict: the typed envelope goes to
+# stdout and the exit code is 3 (waitable), so a caller can tell "no answer
+# yet" from a definite refusal (#283).
+fail_or_transport() {
+  if [ "$(printf '%s' "$1" | jq -r '.code // empty' 2>/dev/null)" = "transport_unavailable" ]; then
+    printf '%s\n' "$1" | jq .
+    exit 3
+  fi
+  fail_on_error "$1"
+}
+
 # A desktop mid-boot or mid-restart transiently answers "desktop is not
 # running"/"not reachable" even though the caller lives on it. Retry a couple
 # of times before giving up so a phase-detection race does not kill a batch
@@ -824,7 +835,7 @@ case "$cmd" in
     done
     if [ "$release" = 1 ]; then
       out=$(request POST "/api/threads/$(urlencode "$id")/screen/release")
-      fail_on_error "$out"
+      fail_or_transport "$out"
       printf '%s\n' "$out" | jq .
       exit 0
     fi
@@ -843,13 +854,23 @@ case "$cmd" in
     elif [ "$method" = POST ]; then
       out=$(request POST "/api/threads/$(urlencode "$id")/screen" '{}' 60)
     else
-      out=$(request "$method" "/api/threads/$(urlencode "$id")/screen")
+      # Read-only: a restarting desktop or a lost answer gets its bounded retry.
+      out=$(request_retry_transient "$method" "/api/threads/$(urlencode "$id")/screen")
     fi
-    fail_on_error "$out"
+    fail_or_transport "$out"
     printf '%s\n' "$out" | jq .
     if [ "$method" = POST ] || [ -n "$wait_s" ]; then
       state=$(printf '%s' "$out" | jq -r '.state // empty')
-      case "$state" in ready|allocating) ;; *) exit 1 ;; esac
+      case "$state" in
+        ready) exit 0 ;;
+        allocating)
+          # Still provisioning is waitable, not failed: exit 3, the same code
+          # the browser CLIs use for their "provisioning" receipt.
+          echo "ob-thread: screen is still provisioning (state allocating) — exit 3 means waitable, not failed; rerun with --ensure --wait SEC, or the same command once after ~30s" >&2
+          exit 3
+          ;;
+        *) exit 1 ;;
+      esac
     fi
     ;;
   delete)

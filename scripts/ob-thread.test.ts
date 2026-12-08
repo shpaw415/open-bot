@@ -458,9 +458,63 @@ printf '{"sessionId":"ses_fixture","state":"allocating"}'
     )
     expect(await argsOf(home)).toContain("GET")
     const ensure = await run(home, ["screen", "ses_fixture", "--ensure"])
-    expect(ensure.code).toBe(0)
     expect(await argsOf(home)).toContain("POST")
     expect(JSON.parse(ensure.stdout).state).toBe("allocating")
+    // Still provisioning is waitable, not failed: the caller can tell it
+    // apart from a refusal (#283).
+    expect(ensure.code).toBe(3)
+    expect(ensure.stderr).toContain("waitable, not failed")
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+printf '{"sessionId":"ses_fixture","state":"ready"}'
+`,
+    )
+    const ready = await run(home, ["screen", "ses_fixture", "--ensure"])
+    expect(ready.code).toBe(0)
+    expect(JSON.parse(ready.stdout).state).toBe("ready")
+    const gone = await run(home, ["screen", "ses_fixture"])
+    expect(gone.code).toBe(0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("screen answers a typed waitable receipt when the control plane does not answer (#283)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurl(home)
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+n=$(cat "$FAKE_COUNT" 2>/dev/null || echo 0)
+n=$((n+1)); printf '%s' "$n" > "$FAKE_COUNT"
+exit 28
+`,
+    )
+    writeFileSync(join(home, "bin/sleep"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(home, "bin/sleep"), 0o755)
+    const extra = { FAKE_COUNT: join(home, "count") }
+    // A read is idempotent: it gets the bounded retry, then the envelope.
+    const status = await run(home, ["screen", "ses_fixture"], extra)
+    expect(status.code).toBe(3)
+    expect(JSON.parse(status.stdout)).toMatchObject({
+      code: "transport_unavailable",
+      retryable: true,
+    })
+    expect(status.stderr).not.toContain("request to control plane failed")
+    expect(await Bun.file(join(home, "count")).text()).toBe("3")
+    // A mutation is never replayed: one attempt, then the same envelope
+    // saying the result is not confirmed — never a bare prose failure.
+    const ensure = await run(home, ["screen", "ses_fixture", "--ensure"], extra)
+    expect(ensure.code).toBe(3)
+    expect(JSON.parse(ensure.stdout)).toMatchObject({
+      code: "transport_unavailable",
+    })
+    expect(JSON.parse(ensure.stdout).error).toContain("NOT confirmed")
+    expect(await Bun.file(join(home, "count")).text()).toBe("4")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
