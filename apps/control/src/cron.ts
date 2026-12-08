@@ -10,7 +10,11 @@ import {
   type ScopeRule,
 } from "./personas"
 import { ensureThreadScreen, stopThreadScreen } from "./screens"
-import { DEFERRED_POST_MESSAGE_LIMIT, fireDeferredPost } from "./thread-post"
+import {
+  DEFERRED_POST_MESSAGE_LIMIT,
+  deferredPostPreludeFailure,
+  fireDeferredPost,
+} from "./thread-post"
 
 const MINUTE_MS = 60_000
 const SWEEP_MS = 30_000
@@ -1162,6 +1166,12 @@ export async function fireCronJob(
     }
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "cron run failed"
+    // A prelude failure (desktop start, endpoint) lands here with
+    // `nextRunAt` already nulled: without this the deferred relaunch sits
+    // on a row that is never due again, with no notice. Give it the same
+    // bounded retry the delivery gets, then retire it with a notice.
+    if (error && job.runKind === "post" && job.kind === "at")
+      error = deferredPostPreludeFailure(db, job, error, hub)
   }
   db.recordCronRun(job.id, error)
   if (!error && job.deleteAfterRun) db.deleteCronJob(job.id, job.userId)

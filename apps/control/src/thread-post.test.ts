@@ -455,6 +455,38 @@ describe("scheduling a deferred post", () => {
 })
 
 describe("fireCronJob with a deferred post", () => {
+  test("a prelude failure re-arms the deferred post instead of stranding it", async () => {
+    // A prelude throw (desktop capacity, missing image) used to leave the
+    // row past due forever: no retry, no notice, `--scheduled` said none.
+    const job = scheduled()
+    startDesktop.mockRejectedValue(new Error("desktop capacity reached (429)"))
+    const first = await fireCronJob(db, job, false, hub)
+    expect(first).toContain("attempt 1 of 3 failed")
+    expect(first).toContain("retrying in 2 min")
+    const armed = db.cronJobById(job.id, "u1")
+    if (!armed) throw new Error("re-armed row missing")
+    expect(armed.nextRunAt ?? 0).toBeGreaterThan(Date.now() - 1000)
+    // Once the desktop can start, the re-armed row delivers like a direct post.
+    startDesktop.mockResolvedValue(undefined)
+    expect(await fireCronJob(db, armed, false, hub)).toBeNull()
+    expect(db.cronJobById(job.id, "u1")).toBeNull()
+    expect(promptsTo("member")).toHaveLength(1)
+    // Three prelude failures give up with a failed outcome and no stranded row.
+    const job2 = scheduled()
+    startDesktop.mockRejectedValue(new Error("desktop capacity reached (429)"))
+    let last: string | null = ""
+    for (let fire = 0; fire < 3; fire++) {
+      const current = db.cronJobById(job2.id, "u1")
+      if (!current) throw new Error("pending post row missing")
+      last = await fireCronJob(db, current, false, hub)
+    }
+    // The give-up return is the bare error; the counted outcome is what is
+    // recorded and what the coordinator reads.
+    expect(last).toBe("desktop capacity reached (429)")
+    expect(db.cronJobById(job2.id, "u1")).toBeNull()
+    expect(db.recentCronNotices("u1", 20)[0].summary).toContain("3 attempts")
+  })
+
   test("delivers the stored message like a direct post, then reports", async () => {
     const job = scheduled()
     expect(await fireCronJob(db, job, false, hub)).toBeNull()

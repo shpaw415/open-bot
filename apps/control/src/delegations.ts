@@ -343,7 +343,7 @@ export const PROVIDER_LIMIT =
 // "reset at 2026-12-08 07:20:34", "resets at 2026-12-08T07:20:34+02:00".
 // Seconds are optional; the zone is whatever the provider printed, if any.
 const RESET_AT =
-  /\bresets?\s+at\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\s*(Z|[+-]\d{2}:?\d{2}))?/i
+  /\bresets?\s+at\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(Z|[+-]\d{2}:?\d{2}))?/i
 
 /**
  * When a provider usage limit lifts, read off the provider's own error

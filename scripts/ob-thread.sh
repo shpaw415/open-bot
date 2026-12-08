@@ -958,6 +958,7 @@ $1"; fi
     model=""
     effort=""
     at=""
+    at_given=0
     scheduled=""
     # Flags come before the text; the first non-flag word (or --) starts it,
     # so message text may itself contain --model later on.
@@ -971,7 +972,7 @@ $1"; fi
           effort="$2"; shift 2 ;;
         --at)
           [ $# -ge 2 ] || { usage; exit 2; }
-          at="$2"; shift 2 ;;
+          at="$2"; at_given=1; shift 2 ;;
         --scheduled)
           scheduled=1; shift ;;
         --)
@@ -982,6 +983,11 @@ $1"; fi
           break ;;
       esac
     done
+    if [ "$at_given" = 1 ] && [ -z "$at" ]; then
+      # An empty time must never fall through to an immediate post.
+      echo "ob-thread: --at needs a time (an empty one would post immediately)" >&2
+      exit 2
+    fi
     if [ -n "$scheduled" ]; then
       # Inspect only: the member's pending deferred post, or `none`.
       if [ $# -gt 0 ] || [ -n "$at" ] || [ -n "$model" ] || [ -n "$effort" ]; then

@@ -545,6 +545,44 @@ async function runDeferredPost(
  * the job stays armed for another attempt or has given up — the caller
  * records it on the row and deletes the row on a null return.
  */
+/**
+ * The prelude (desktop start, endpoint) failed before the delivery could
+ * run, with `nextRunAt` already nulled: without this the deferred relaunch
+ * would sit on a row that is never due again, with no notice. Same bounded
+ * retry as a delivery failure; the last attempt retires the job with a
+ * failed outcome the coordinator can read. Returns the error to record.
+ */
+export function deferredPostPreludeFailure(
+  db: Db,
+  job: CronJob,
+  error: string,
+  hub?: EventHub,
+  now = Date.now(),
+): string {
+  const attempt = job.runCount + 1
+  if (attempt < DEFERRED_POST_MAX_ATTEMPTS) {
+    db.setCronNextRun(job.id, now + DEFERRED_POST_RETRY_MS)
+    return `attempt ${attempt} of ${DEFERRED_POST_MAX_ATTEMPTS} failed (${error}); retrying in ${Math.round(DEFERRED_POST_RETRY_MS / 60_000)} min`
+  }
+  try {
+    recordOutcome(
+      db,
+      job,
+      job.targetSessionId ?? null,
+      {
+        kind: "failed",
+        error: `${attempt} attempts, last error: ${error}`,
+      },
+      hub,
+      now,
+    )
+  } catch (caught) {
+    console.error("deferred post outcome not recorded", caught)
+  }
+  db.deleteCronJob(job.id, job.userId, { keepNotices: true })
+  return error
+}
+
 export async function fireDeferredPost(
   db: Db,
   job: CronJob,

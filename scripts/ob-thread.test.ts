@@ -1023,7 +1023,13 @@ test("--at and --scheduled usage errors never call curl", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {
     fakeCurlWithDeferred(home, scheduledReceipt, '{"id":"t1","scheduled":null}')
-    // A missing time or text is a usage error.
+    // A missing time or text is a usage error — and so is an empty one:
+    // a coordinator building the time from an empty variable must get a
+    // refusal, never an immediate post.
+    const emptyAt = await run(home, ["post", "t1", "--at", "", "continue"])
+    expect(emptyAt.code).toBe(2)
+    expect(emptyAt.stderr).toContain("would post immediately")
+    expect(await Bun.file(join(home, "curl.body")).exists()).toBe(false)
     expect((await run(home, ["post", "t1", "--at"])).code).toBe(2)
     expect(
       (await run(home, ["post", "t1", "--at", "2026-12-08T07:25:00Z"])).code,
