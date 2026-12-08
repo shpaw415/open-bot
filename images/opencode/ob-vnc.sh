@@ -117,7 +117,7 @@ paste_receipt() {
     return 0
   }
   if [ "$after_len" = "$before_len" ]; then
-    printf '{"pasted":false,"observed":"length unchanged in the focused editable","via":"key","length":{"before":%s,"after":%s},"hint":"the Ctrl+V chord was sent but the page took nothing — the clipboard may be empty or owned by another selection (serve it with ob-vnc paste), or the page refused the paste; confirm content with ob-page read before retrying"}\n' "$before_len" "$after_len"
+    printf '{"pasted":false,"observed":"length unchanged in the focused editable","via":"key","length":{"before":%s,"after":%s},"hint":"the Ctrl+V chord was sent but the focused editable did not change length — the clipboard may be empty or owned by another selection (serve it with ob-vnc paste), the page may have refused the paste, or a selection was replaced by equally long text; confirm the content with ob-page read before retrying"}\n' "$before_len" "$after_len"
     return 2
   fi
   printf '{"pasted":true,"observed":"length changed","via":"key","length":{"before":%s,"after":%s}}\n' "$before_len" "$after_len"
@@ -311,6 +311,10 @@ if [ "${1:-}" = "recover" ]; then
   echo "released stuck modifiers and pointer buttons. Retry the action once; if the page still does not change, stop input and hand the screen to the user."
   exit 0
 fi
+usage() {
+  echo "usage: ob-vnc --session SESSION paste TEXT | paste --stdin < file" >&2
+  exit 2
+}
 if [ "${1:-}" = "paste" ]; then
   shift
   if [ "${1:-}" = "--stdin" ]; then
@@ -392,13 +396,19 @@ fi
 # Where did page focus land after an input? Reused by the click, key and
 # drag receipts (#230/#240). Empty when CDP cannot answer.
 active_element() {
-  ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null || true
+  # A tag name only: ob-chrome prints its own error receipt on stdout when
+  # CDP cannot answer, and none of that belongs inside a receipt.
+  tag=$(ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null || true)
+  case "$tag" in
+    '' | *[!A-Za-z0-9]*) printf '' ;;
+    *) printf '%s' "$tag" ;;
+  esac
 }
 # One JSON string for a receipt (#240/#244): a selector, a path or a window
 # title is caller- or page-chosen and may carry quotes or backslashes — an
 # unescaped one would make the whole receipt line unparseable.
 jstr() {
-  python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | tr -d '\\"')"
+  python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | tr -d '\\"\n\r\t')"
 }
 # Does SELECTOR match anything in the page right now? A postcondition for
 # verbs whose effect is a page fact, not a keystroke (#240). Prints "true"/
@@ -434,8 +444,11 @@ if [ "${1:-}" = "drag" ]; then
     echo "usage: ob-vnc --session SESSION drag [--expect SELECTOR] X2 Y2 | X1 Y1 X2 Y2" >&2
     exit 1
   }
-  # shellcheck disable=SC2086 # word splitting re-joins the coordinate list
+  # Word splitting re-joins the coordinate list; globbing stays off so a
+  # pattern among the arguments can never expand to file names.
+  set -f
   set -- $drag_coords
+  set +f
   if [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; then
     echo "usage: ob-vnc --session SESSION drag [--expect SELECTOR] X2 Y2 | X1 Y1 X2 Y2" >&2
     exit 1
@@ -529,11 +542,15 @@ if [ "${1:-}" = "file-dialog" ]; then
   shift
   # file-dialog PATH commits an absolute path into the native Save/Open File
   # chooser that is already open (#244): focus it, open the location entry
-  # (ctrl-l), type the path with xdotool — never the clipboard — and press
-  # Return. Success is the chooser GONE and the file PRESENT, both verified;
-  # anything else exits 2 with committed:false and what was observed. The
-  # GTK location-entry behaviour is inferred from the toolkit, not proven on
-  # every chooser, so the receipt carries its own evidence.
+  # (ctrl+l), type the path with xdotool — never the clipboard — and press
+  # Return. Success follows the chooser's kind: a Save chooser is done when
+  # it is GONE and the file is NEW or REWRITTEN (younger than a stamp taken
+  # before anything was typed — a target that already existed proves nothing
+  # by being there, and a download lands as <name>.crdownload first); an
+  # Open chooser is done when it is GONE, since it creates no file. Anything
+  # else exits 2 with committed:false and what was observed. The GTK
+  # location-entry behaviour is inferred from the toolkit, so the receipt
+  # carries its own evidence.
   if [ "$#" -ne 1 ] || [ -z "$1" ]; then
     echo "usage: ob-vnc --session SESSION file-dialog ABSOLUTE_PATH (into an open Save/Open File dialog)" >&2
     exit 1
@@ -546,84 +563,129 @@ if [ "${1:-}" = "file-dialog" ]; then
       exit 1
       ;;
   esac
+  # How long the chooser gets to close and the file to land.
+  fd_wait=${OB_VNC_DIALOG_WAIT_MS:-5000}
+  case "$fd_wait" in
+    '' | *[!0-9]*) fd_wait=5000 ;;
+  esac
+  fd_ticks=$((fd_wait / 250))
+  [ "$fd_ticks" -ge 1 ] || fd_ticks=1
   # The chooser is a separate X window carrying the toolkit's own dialog
-  # title — exactly "Save File", "Open File", …, never a prefix match: a page
-  # may be titled "OpenAI" or "Save the date", and a path typed into THAT
-  # window lands in the address bar and navigates the browser. A title that is
-  # not recognized is an explicit unsupported result naming what is on screen.
-  fd_win=""
+  # title — Chromium's: "Save File", "Open File", "Open Files", "Select
+  # Folder", "Select Folder to Upload" — never a prefix match: a page may be
+  # titled "OpenAI" or "Save the date", and a path typed into THAT window
+  # lands in the address bar and navigates the browser. An unrecognized
+  # title is an explicit unsupported result naming what is on screen.
+  fd_matches=""
   fd_titles=""
   for win in $(DISPLAY=:$display xdotool search --onlyvisible --name "." 2>/dev/null); do
     name=$(DISPLAY=:$display xdotool getwindowname "$win" 2>/dev/null || true)
     fd_titles="$fd_titles,$(jstr "${name:-Untitled}")"
-    if [ -z "$fd_win" ]; then
-      case "$name" in
-        "Save File" | "Save As" | "Open File" | "Open Files" | "Open Folder" | "Select Folder" | "Export File")
-          fd_win=$win
-          fd_name=$name
-          ;;
-      esac
-    fi
+    case "$name" in
+      "Save File" | "Open File" | "Open Files" | "Select Folder" | "Select Folder to Upload")
+        fd_matches="$fd_matches $win"
+        ;;
+    esac
   done
   fd_titles=${fd_titles#,}
-  if [ -z "$fd_win" ]; then
+  fd_count=$(printf '%s\n' $fd_matches | grep -c . || true)
+  if [ "$fd_count" = 0 ]; then
     active_name=$(DISPLAY=:$display xdotool getwindowname "$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null)" 2>/dev/null || true)
     printf '{"fileDialog":false,"committed":false,"path":%s,"observed":"no Save/Open File window found","activeWindow":%s,"windows":[%s],"hint":"open the dialog first (it is a separate X window titled Save File / Open File); list windows with ob-vnc windows"}\n' "$(jstr "$fd_path")" "$(jstr "$active_name")" "$fd_titles"
     exit 2
   fi
+  # One chooser, or the active one among several: with two open and neither
+  # active the path could land in either, which is a refusal, not a guess.
+  fd_active=$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null || true)
+  fd_win=""
+  for win in $fd_matches; do
+    if [ "$win" = "$fd_active" ]; then fd_win=$win; fi
+  done
+  if [ -z "$fd_win" ] && [ "$fd_count" = 1 ]; then
+    fd_win=$(printf '%s\n' $fd_matches)
+  fi
+  if [ -z "$fd_win" ]; then
+    printf '{"fileDialog":true,"committed":false,"path":%s,"observed":"%s Save/Open File windows are open and none is active","hint":"make the intended one active (ob-vnc focus WINDOW_ID) and retry once"}\n' "$(jstr "$fd_path")" "$fd_count"
+    exit 2
+  fi
+  fd_name=$(DISPLAY=:$display xdotool getwindowname "$fd_win" 2>/dev/null || true)
+  case "$fd_name" in
+    "Open"*) fd_kind=open ;;
+    *) fd_kind=save ;;
+  esac
   DISPLAY=:$display xdotool windowactivate --sync "$fd_win" 2>/dev/null || true
   sleep 0.2
   fd_active=$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null || true)
   if [ "$fd_active" != "$fd_win" ]; then
-    printf '{"fileDialog":true,"committed":false,"path":%s,"window":{"id":%s,"name":%s},"observed":"could not activate the dialog (active window id %s)","hint":"focus it with ob-vnc focus %s and retry once"}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")" "${fd_active:-unknown}" "$fd_win"
+    printf '{"fileDialog":true,"committed":false,"path":%s,"kind":"%s","window":{"id":%s,"name":%s},"observed":"could not activate the dialog (active window id %s)","hint":"focus it with ob-vnc focus %s and retry once"}\n' "$(jstr "$fd_path")" "$fd_kind" "$(jstr "$fd_win")" "$(jstr "$fd_name")" "${fd_active:-unknown}" "$fd_win"
     exit 2
   fi
-  # A target that existed before the command proves nothing by being there:
-  # its presence is evidence of the save only when it is new or was rewritten
-  # (its mtime moved).
-  fd_pre_mtime=$(stat -c %Y "$fd_path" 2>/dev/null || true)
-  # Location entry, absolute path typed (no clipboard), commit.
-  DISPLAY=:$display xdotool key --clearmodifiers ctrl+l
+  # A stamp taken before anything is typed: "new or rewritten" is "younger
+  # than this". find -newer compares to the nanosecond, where a whole-second
+  # mtime read calls half of the overwrites "unmodified".
+  fd_stamp=$(mktemp) || exit 1
+  # xdotool failing while the path is entered is a receipt, never a bare
+  # exit with the dialog half filled.
+  fd_xdotool() {
+    DISPLAY=:$display xdotool "$@" || {
+      rm -f "$fd_stamp"
+      printf '{"fileDialog":true,"committed":false,"path":%s,"kind":"%s","window":{"id":%s,"name":%s},"observed":"xdotool failed while the path was entered","hint":"capture the screen (ob-vnc capture) and read the dialog before retrying"}\n' "$(jstr "$fd_path")" "$fd_kind" "$(jstr "$fd_win")" "$(jstr "$fd_name")"
+      exit 2
+    }
+  }
+  fd_xdotool key --clearmodifiers ctrl+l
   sleep 0.15
-  DISPLAY=:$display xdotool type --clearmodifiers --delay 8 -- "$fd_path"
+  fd_xdotool type --clearmodifiers --delay 8 -- "$fd_path"
   sleep 0.15
-  DISPLAY=:$display xdotool key --clearmodifiers Return
-  # The chooser closing is the first fact; the file being there (new or
-  # rewritten) is the second.
+  fd_xdotool key --clearmodifiers Return
+  # The chooser closing is the first fact; for a Save chooser the file
+  # landing is the second, polled because a download is renamed into place.
   fd_closed=0
+  fd_written=0
+  fd_partial=0
   i=0
-  while [ "$i" -lt 20 ]; do
+  while :; do
     if ! DISPLAY=:$display xdotool search --onlyvisible --name "." 2>/dev/null | grep -qx "$fd_win"; then
       fd_closed=1
-      break
+    fi
+    if [ "$fd_kind" = open ]; then
+      [ "$fd_closed" = 1 ] && break
+    else
+      if [ -e "$fd_path" ] && [ -n "$(find "$fd_path" -maxdepth 0 -newer "$fd_stamp" 2>/dev/null)" ]; then
+        fd_written=1
+        break
+      fi
+      [ -e "$fd_path.crdownload" ] && fd_partial=1
     fi
     i=$((i + 1))
+    [ "$i" -ge "$fd_ticks" ] && break
     sleep 0.25
   done
-  fd_exists=0
-  fd_written=0
-  if [ -e "$fd_path" ]; then
-    fd_exists=1
-    fd_mtime=$(stat -c %Y "$fd_path" 2>/dev/null || true)
-    # unreadable mtimes fall back to presence alone
-    if [ -z "$fd_pre_mtime" ] || [ "$fd_mtime" != "$fd_pre_mtime" ]; then fd_written=1; fi
-  fi
-  if [ "$fd_closed" = 1 ] && [ "$fd_written" = 1 ]; then
-    printf '{"fileDialog":true,"path":%s,"committed":true,"observed":"dialog closed and file present","window":{"id":%s,"name":%s},"note":"GTK location-entry path entry is inferred toolkit behaviour, verified here by the file on disk"}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")"
+  rm -f "$fd_stamp"
+  if [ "$fd_closed" = 1 ] && { [ "$fd_kind" = open ] || [ "$fd_written" = 1 ]; }; then
+    if [ "$fd_kind" = open ]; then
+      printf '{"fileDialog":true,"path":%s,"kind":"open","committed":true,"observed":"dialog closed","window":{"id":%s,"name":%s},"note":"an Open chooser creates no file; the page now holds the selection"}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")"
+    else
+      printf '{"fileDialog":true,"path":%s,"kind":"save","committed":true,"observed":"dialog closed and file present","window":{"id":%s,"name":%s},"note":"GTK location-entry path entry is inferred toolkit behaviour, verified here by the file on disk"}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")"
+    fi
     exit 0
   fi
   fd_state="dialog still open"
   [ "$fd_closed" = 1 ] && fd_state="dialog closed"
   fd_file="file absent"
   fd_hint="the path was typed and Return sent; if the dialog is still up it may have kept its own filename (type the Name field instead) or asked to confirm an overwrite — capture the screen (ob-vnc capture) and read the dialog before retrying"
-  if [ "$fd_exists" = 1 ]; then
+  if [ "$fd_kind" != open ] && [ -e "$fd_path" ]; then
     fd_file="file present"
-    if [ "$fd_written" = 0 ]; then
+    if [ "$fd_partial" = 1 ] && [ "$fd_written" = 0 ]; then
+      fd_file="download still in progress (a <name>.crdownload sits beside the file)"
+    elif [ "$fd_written" = 0 ]; then
       fd_file="file present but unmodified since before the command"
       fd_hint="$fd_hint; the target already existed and was not rewritten, so its presence is not proof of the save"
     fi
+  elif [ "$fd_kind" != open ] && [ "$fd_partial" = 1 ]; then
+    fd_file="download in progress (<name>.crdownload), the file is not there yet — read it again before retrying"
   fi
-  printf '{"fileDialog":true,"path":%s,"committed":false,"window":{"id":%s,"name":%s},"observed":"%s, %s","hint":%s}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")" "$fd_state" "$fd_file" "$(jstr "$fd_hint")"
+  printf '{"fileDialog":true,"path":%s,"kind":"%s","committed":false,"window":{"id":%s,"name":%s},"observed":"%s, %s","hint":%s}\n' "$(jstr "$fd_path")" "$fd_kind" "$(jstr "$fd_win")" "$(jstr "$fd_name")" "$fd_state" "$fd_file" "$(jstr "$fd_hint")"
   exit 2
 fi
 if [ "${1:-}" = "windows" ]; then
@@ -811,12 +873,40 @@ fi
 # focused editable's length BEFORE anything is sent so the same postcondition
 # `ob-vnc paste` uses can judge it afterwards. The chord matches any
 # spelling once lowercased ("ctrl-v", "ctrl+V", "Ctrl-V").
+# The dispatched key tokens, one per line, in order — with globbing off, so
+# a pattern among them can never expand to file names.
+key_tokens() {
+  set -f
+  for name in $key_names; do printf '%s\n' "$name"; done
+  set +f
+}
+# A token the way xdotool spells the chord ("Control-V", "ctrl+V" and
+# "Ctrl-V" are all ctrl-v), so every spelling of a chord is judged alike.
+normalized_key() {
+  xkey "$1" | tr 'A-Z+' 'a-z-'
+}
+# The tokens as a JSON array for a receipt.
+key_list_json() {
+  list=""
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    list="$list,$(jstr "$name")"
+  done <<KEYS
+$(key_tokens)
+KEYS
+  printf '%s' "${list#,}"
+}
 paste_chord=0
-for name in $key_names; do
-  case "$(printf '%s' "$name" | tr 'A-Z+' 'a-z-')" in
-    ctrl-v | ctrl-v-*) paste_chord=1 ;;
+while IFS= read -r token; do
+  [ -n "$token" ] || continue
+  # ctrl-shift-v is the paste-as-plain-text chord; both paste, in either
+  # modifier order.
+  case "$(normalized_key "$token")" in
+    ctrl-v | ctrl-shift-v | shift-ctrl-v) paste_chord=1 ;;
   esac
-done
+done <<KEYS
+$(key_tokens)
+KEYS
 paste_before=""
 if [ "$only_keys" = "1" ] && [ "$paste_chord" = 1 ]; then
   paste_before=$(clean_length "$(focused_length)")
@@ -831,13 +921,9 @@ if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
   # outside the page (the browser-chrome trap). A refusal from xdotool is
   # never reported as dispatched.
   key_active=$(jstr "$(active_element)")
-  key_list=""
-  for name in $key_names; do
-    key_list="$key_list,$(jstr "$name")"
-  done
-  key_list=${key_list#,}
+  key_list=$(key_list_json)
   if [ "$key_status" -ne 0 ]; then
-    printf '{"key":[%s],"dispatched":false,"activeElement":%s,"hint":"xdotool refused the sequence (status %s) — an unknown key name? nothing is confirmed as sent"}\n' "$key_list" "$key_active" "$key_status"
+    printf '{"key":[%s],"dispatched":false,"activeElement":%s,"hint":"xdotool refused the sequence (status %s) — an unknown key name? the keys before the refused one were sent, none after it"}\n' "$key_list" "$key_active" "$key_status"
     exit 1
   fi
   # The paste postcondition (#207) replaces the plain key receipt: it
@@ -860,11 +946,7 @@ if vnc_input "$@"; then
   # A pure key sequence that fell back to VNC gets the same receipt (#240),
   # and a Ctrl+V chord the same paste postcondition (#207).
   if [ "$only_keys" = "1" ]; then
-    key_list=""
-    for name in $key_names; do
-      key_list="$key_list,$(jstr "$name")"
-    done
-    key_list=${key_list#,}
+    key_list=$(key_list_json)
     if [ "$paste_chord" = 1 ]; then
       paste_receipt "$paste_before"
       exit $?

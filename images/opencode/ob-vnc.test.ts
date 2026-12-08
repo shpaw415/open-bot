@@ -209,7 +209,11 @@ describe("ob-vnc receipt honesty (#207/#228/#229/#240/#244)", () => {
       script.indexOf('"file-dialog"'),
       script.indexOf('"windows"'),
     )
-    expect(fileDialog).toContain('"Save File" | "Save As" | "Open File"')
+    // Chromium's own chooser titles
+    expect(fileDialog).toContain(
+      '"Save File" | "Open File" | "Open Files" | "Select Folder" | "Select Folder to Upload"',
+    )
+    expect(fileDialog).not.toContain('"Save As"')
     expect(fileDialog).not.toMatch(
       /"Open"\* |"Save"\* |"Export"\* |"Upload"\* /,
     )

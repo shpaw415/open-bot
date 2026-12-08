@@ -129,10 +129,16 @@ exit 0`,
       writeFileSync(join(root, "active.idx"), "0\n")
       writeFileSync(join(root, "len.idx"), "0\n")
       const proc = Bun.spawnSync(["sh", script, "--session", "sess", ...args], {
+        cwd: root,
         stdout: "pipe",
         stderr: "pipe",
         stdin: Buffer.from(stdin),
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: home },
+        env: {
+          PATH: `${bin}:/usr/bin:/bin`,
+          HOME: home,
+          // the real chooser-close wait is 5 s; the stubs answer at once
+          OB_VNC_DIALOG_WAIT_MS: "600",
+        },
       })
       return {
         code: proc.exitCode,
@@ -238,6 +244,25 @@ describe("drag receipt (#240)", () => {
     expect(s.run(["drag", "1", "2", "3"]).code).toBe(1)
   })
 
+  test("a pattern in the coordinates is a usage error, never a drag", () => {
+    // Without globbing off, `drag '?' '?'` expanded to the names of two
+    // files in the working directory and dispatched a real two-coordinate
+    // drag to them.
+    const s = sandbox({ chrome: ["INPUT"] })
+    writeFileSync(join(s.root, "1"), "")
+    writeFileSync(join(s.root, "2"), "")
+    for (const argv of [
+      ["drag", "?", "?"],
+      ["drag", "*", "*"],
+      ["drag", "1", "2", "[1-2]", "[1-2]"],
+    ]) {
+      const r = s.run(argv)
+      expect(r.code).toBe(1)
+      expect(r.err).toContain("usage: ob-vnc --session SESSION drag")
+      expect(r.log).not.toContain("vncdo")
+    }
+  })
+
   test("an unfocused browser refuses the drag before sending anything", () => {
     const s = sandbox({ chrome: ["BODY"] })
     s.set("focus", "false\n")
@@ -289,6 +314,15 @@ describe("key receipt (#240)", () => {
     const r = s.run(["key", "Left"])
     expect(r.code).toBe(3)
     expect(r.log).not.toMatch(/xdotool key|vncdo/)
+  })
+
+  test("a key token that looks like a glob is one token, in the receipt too", () => {
+    const s = sandbox({ chrome: ["BODY"] })
+    writeFileSync(join(s.root, "alpha"), "")
+    writeFileSync(join(s.root, "beta"), "")
+    const r = s.run(["key", "*"])
+    expect(r.log).toContain("xdotool key *")
+    expect(JSON.parse(r.out).key).toEqual(["*"])
   })
 
   test("a sequence xdotool refuses is never reported as dispatched", () => {
@@ -362,6 +396,31 @@ describe("native Ctrl+V postcondition (#207)", () => {
     expect(receipt.pasted).toBe(false)
     expect(receipt.key).toBeUndefined()
     expect(r.log).toContain("vncdo -s computer::5902 key")
+  })
+
+  test("every spelling of the paste chord is judged, plain-text paste too", () => {
+    // `Control-v` is dispatched as ctrl+v; it used to get the bare key
+    // receipt, so a paste that did nothing read as delivered.
+    for (const chord of [
+      "Control-v",
+      "CTRL+V",
+      "ctrl-shift-v",
+      "Shift-Ctrl-V",
+    ]) {
+      const s = sandbox({ chrome: ["TEXTAREA"], lengths: [0, 0] })
+      const r = s.run(["key", chord])
+      expect(r.code).toBe(2)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.pasted).toBe(false)
+      expect(receipt.key).toBeUndefined()
+    }
+    // a hint that names the equally-long-selection case, not a refusal
+    const s = sandbox({ chrome: ["TEXTAREA"], lengths: [4, 4] })
+    // select-all then paste over an equally long text: lengths alone cannot
+    // tell a refusal from a same-length replacement, and the hint says so
+    const r = s.run(["key", "ctrl-a", "key", "ctrl-v"])
+    expect(r.code).toBe(2)
+    expect(JSON.parse(r.out).hint).toContain("equally long text")
   })
 
   test("the xclip kill is scoped to this display, never every xclip", async () => {
@@ -586,6 +645,44 @@ describe("file-dialog (#244)", () => {
     },
     T,
   )
+
+  test("an Open chooser is done when it closes: it creates no file", () => {
+    const s = staged("Open File")
+    const target = join(mkdtemp(), "chosen.png")
+    s.set("closes", "1")
+    const r = s.run(["file-dialog", target])
+    expect(r.code).toBe(0)
+    const receipt = JSON.parse(r.out)
+    expect(receipt.kind).toBe("open")
+    expect(receipt.committed).toBe(true)
+    expect(receipt.observed).toBe("dialog closed")
+    expect(existsSync(target)).toBe(false)
+  })
+
+  test("two open choosers are a refusal unless one is active", () => {
+    const s = staged("Save File")
+    writeFileSync(join(s.root, "windows"), "111\n4242\n5353\n")
+    writeFileSync(join(s.root, "name.5353"), "Save File\n")
+    writeFileSync(join(s.root, "active"), "111\n")
+    const r = s.run(["file-dialog", "/tmp/x.png"])
+    expect(r.code).toBe(2)
+    expect(JSON.parse(r.out).observed).toBe(
+      "2 Save/Open File windows are open and none is active",
+    )
+    expect(r.log).not.toContain("xdotool type")
+  })
+
+  test("a same-second rewrite of an existing target counts as saved", () => {
+    // A whole-second mtime read called about half of these "unmodified".
+    const s = staged("Save File")
+    const target = join(mkdtemp(), "again.png")
+    writeFileSync(target, "old")
+    s.set("closes", "1")
+    s.set("writes", target)
+    const r = s.run(["file-dialog", target])
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.out).committed).toBe(true)
+  })
 
   test("a relative path is a usage error", () => {
     const s = staged("Save File")
