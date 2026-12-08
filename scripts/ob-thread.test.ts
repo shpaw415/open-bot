@@ -887,6 +887,128 @@ test("post --model/--effort switch rides the message body", async () => {
   }
 })
 
+// #168: the step cap is a per-thread pick like model and effort — `unlimited`
+// binds the no-cap agent, `default` the capped one.
+function fakeCurlWithSteps(home: string) {
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+prev=""
+method=""
+for arg in "$@"; do
+  if [ "$prev" = "-d" ]; then printf '%s' "$arg" > "$CURL_BODY"; fi
+  if [ "$prev" = "-X" ]; then method="$arg"; fi
+  prev="$arg"
+done
+case "$*" in
+  */post*)
+    printf '%s\\n' '{"id":"t1","posted":true,"steps":"unlimited"}' ;;
+  *)
+    if [ "$method" = "GET" ]; then
+      printf '%s\\n' '{"id":"t1","model":"prov/fast","effort":null,"stepCap":"unlimited","thread":{"model":"prov/fast","effort":null,"steps":"unlimited"}}'
+    else
+      printf '%s\\n' '{"id":"t1","model":"prov/fast","effort":null,"stepCap":512,"thread":{"model":"prov/fast","effort":null,"steps":"default"}}'
+    fi ;;
+esac
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+}
+
+test("model reads and switches the step cap like the other halves (#168)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithSteps(home)
+    const read = await run(home, ["model", "t1"])
+    expect(read.code).toBe(0)
+    // `steps` is the cap the thread runs under; the pinned binding rides
+    // `thread.steps`.
+    expect(JSON.parse(read.stdout)).toEqual({
+      id: "t1",
+      model: "prov/fast",
+      effort: null,
+      steps: "unlimited",
+      thread: { model: "prov/fast", effort: null, steps: "unlimited" },
+    })
+    const unlimited = await run(home, ["model", "t1", "--steps", "unlimited"])
+    expect(unlimited.code).toBe(0)
+    expect(await bodyOf(home)).toEqual({ steps: "unlimited" })
+    const back = await run(home, ["model", "t1", "--steps", "default"])
+    expect(back.code).toBe(0)
+    // `default` clears the binding with a null half, like --model default
+    expect(await bodyOf(home)).toEqual({ steps: null })
+    expect(JSON.parse(back.stdout).steps).toBe(512)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("--steps must be unlimited or default, refused before curl (#168)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithSteps(home)
+    for (const argv of [
+      ["model", "t1", "--steps", "big"],
+      ["post", "t1", "--steps", "none", "continue"],
+    ]) {
+      const refused = await run(home, argv)
+      expect(refused.code).toBe(2)
+      expect(refused.stderr).toContain("--steps must be unlimited or default")
+    }
+    // a dangling flag is a usage error
+    const dangling = await run(home, ["model", "t1", "--steps"])
+    expect(dangling.code).toBe(2)
+    expect(dangling.stderr).toContain("Usage:")
+    expect(await Bun.file(join(home, "curl.args")).exists()).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("post --steps unlimited rides the message body and the receipt (#168)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithSteps(home)
+    const result = await run(home, [
+      "post",
+      "t1",
+      "--steps",
+      "unlimited",
+      "continue: collect the receipts",
+    ])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      id: "t1",
+      posted: true,
+      steps: "unlimited",
+    })
+    expect(await bodyOf(home)).toEqual({
+      message: "continue: collect the receipts",
+      steps: "unlimited",
+      dedupeId: dedupeId("t1", "continue: collect the receipts"),
+    })
+    // a deferred post cannot switch the cap either
+    const deferred = await run(home, [
+      "post",
+      "t1",
+      "--at",
+      "+30m",
+      "--steps",
+      "unlimited",
+      "continue",
+    ])
+    expect(deferred.code).toBe(2)
+    expect(deferred.stderr).toContain(
+      "--at cannot switch model, effort, or steps",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("post keeps flag-like words inside the text, and -- starts the text", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {
@@ -1110,7 +1232,9 @@ test("--at and --scheduled usage errors never call curl", async () => {
     ]) {
       const refused = await run(home, argv)
       expect(refused.code).toBe(2)
-      expect(refused.stderr).toContain("--at cannot switch model or effort")
+      expect(refused.stderr).toContain(
+        "--at cannot switch model, effort, or steps",
+      )
     }
     expect(await Bun.file(join(home, "curl.args")).exists()).toBe(false)
   } finally {
@@ -1194,6 +1318,94 @@ test("council status names the deferred relaunch for a usage-limit stall (#285)"
   }
 })
 
+test("council status names each member's step cap, a step-cut member, and the jobs it still owns (#168)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const member = (overrides: Record<string, unknown>) =>
+      JSON.stringify({
+        sessionId: "ses_x",
+        role: "",
+        title: "",
+        status: "idle",
+        statusSource: "live",
+        lastReply: "",
+        endState: "done",
+        endDetail: "",
+        stalled: false,
+        ...overrides,
+      })
+    const cut = member({
+      sessionId: "ses_cut",
+      role: "Builder",
+      title: "migrate the db",
+      lastReply: "I ran out of steps, here is where I stopped",
+      stepCap: 512,
+      stepCapReached: true,
+      steps: 512,
+      processes: [{ id: "job-9", name: "test-run", state: "running" }],
+    })
+    const unlimited = member({
+      sessionId: "ses_inf",
+      role: "Researcher",
+      status: "busy",
+      stepCap: "unlimited",
+    })
+    // a stalled member whose jobs are all gone says so explicitly
+    const stalled = member({
+      sessionId: "ses_stall",
+      role: "Tester",
+      endState: "error",
+      endDetail: "provider error",
+      stalled: true,
+      stepCap: 256,
+      processes: [],
+    })
+    fakeCurlWithDeferred(
+      home,
+      "{}",
+      `{"name":"build","statusVerified":true,"members":[${cut},${unlimited},${stalled}]}`,
+    )
+    const result = await run(home, ["council", "status", "build"])
+    expect(result.code).toBe(0)
+    // the cap each member runs under rides the bracket tags
+    expect(result.stdout).toContain("Researcher (busy)")
+    expect(result.stdout).toContain("steps: unlimited")
+    expect(result.stdout).toContain("steps: 256")
+    // a cut turn is named as such, with the relaunch on the no-cap agent
+    expect(result.stdout).toContain(
+      "STEP CAP: the last turn ran 512 steps and reached the step cap (512)",
+    )
+    expect(result.stdout).toContain(
+      'ob-thread post ses_cut --steps unlimited "continue: ..."',
+    )
+    // registered jobs nobody will collect: listed, or explicitly none
+    expect(result.stdout).toContain(
+      "owned processes still running: job-9 test-run (running)",
+    )
+    expect(result.stdout).toContain("owned processes: none running")
+    // an absent `processes` is unknown, never printed as none
+    expect(result.stdout.match(/owned processes/g)).toHaveLength(2)
+    // an older control plane that reports no cap: no tag, no verdict
+    const olderHome = mkdtempSync(join(tmpdir(), "ob-thread-"))
+    try {
+      fakeCurlWithDeferred(
+        olderHome,
+        "{}",
+        `{"name":"build","statusVerified":true,"members":[${member({ sessionId: "ses_old" })}]}`,
+      )
+      const older = await run(olderHome, ["council", "status", "build"])
+      expect(older.code).toBe(0)
+      expect(older.stdout).not.toContain("steps:")
+      expect(older.stdout).not.toContain("STEP CAP")
+      expect(older.stdout).not.toContain("owned processes")
+    } finally {
+      rmSync(olderHome, { recursive: true, force: true })
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 function fakeCurlWithStatus(home: string) {
   const bin = join(home, "bin")
   mkdirSync(bin)
@@ -1241,6 +1453,40 @@ test("wait polls until the thread goes idle and prints the final state", async (
     rmSync(home, { recursive: true, force: true })
   }
 }, 20_000)
+
+test("wait passes a step-cap verdict through and says it on stderr (#168)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const bin = join(home, "bin")
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+printf '%s\\n' '{"id":"t1","running":false,"state":"idle","stepCap":512,"stepCapReached":true,"steps":512,"processes":[]}'
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    const result = await run(home, ["wait", "t1", "--timeout", "1"])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      id: "t1",
+      state: "idle",
+      stepCap: 512,
+      stepCapReached: true,
+      steps: 512,
+    })
+    // stdout is still the JSON receipt alone; the warning rides stderr
+    expect(result.stdout).not.toContain("reached the step cap (512) —")
+    expect(result.stderr).toContain(
+      "ran 512 steps and reached the step cap (512)",
+    )
+    expect(result.stderr).toContain(
+      'ob-thread post t1 --steps unlimited "continue: ..."',
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test("wait validates the timeout and id before calling curl", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))

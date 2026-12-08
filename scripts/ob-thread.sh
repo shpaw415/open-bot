@@ -26,12 +26,12 @@ Usage:
   ob-thread council close NAME [--force]
   ob-thread delete ID [ID...] | --all
   ob-thread stop ID
-  ob-thread post ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] [--at TIME] TEXT
+  ob-thread post ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] [--steps unlimited|default] [--at TIME] TEXT
   ob-thread post ID --scheduled
   ob-thread parent ID
   ob-thread notify-parent ID TEXT
   ob-thread relay HANDLE TEXT
-  ob-thread model ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default]
+  ob-thread model ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] [--steps unlimited|default]
 
 start creates a thread. Council-first rule: work you start yourself —
 helpers, background jobs, persona teammates, detached long jobs — runs as
@@ -112,10 +112,15 @@ the one busy chat; the start output tells you whether the wake is armed
 message here — read the results and report; it is not a user reply.
 
 --steps unlimited removes the agent step cap for this thread. Every agent
-run stops after 256 steps; a long job that gets cut there ends mid-task.
+run stops after 512 steps by default (the user can change that limit in
+Config); a job cut there ends mid-task with a forced text-only wrap-up.
 Pass --steps unlimited on jobs you expect to run long — big builds, deep
-research, multi-phase council members. A cut turn cannot resume itself, so
-decide before you start, not after.
+research, multi-phase council members. The cap is per turn and can be
+changed later on a live member: `ob-thread post ID --steps unlimited TEXT`
+relaunches a cut member without the cap, `ob-thread model ID --steps
+unlimited` switches it without posting, and `--steps default` returns it to
+the capped agent. `ob-thread model ID` and `ob-thread council status` show
+the cap each member runs under (`steps: N` or `steps: unlimited`).
 
 list shows the hidden threads created through this tool.
 
@@ -170,6 +175,12 @@ councils lists the councils and their member counts.
 
 council status NAME prints each member's live idle/busy state and the tail
 of its last reply — one call to read what the team produced after a wake-up.
+Each member's bracket ends with the step cap it runs under (steps: N or
+steps: unlimited). A member whose last turn reached the cap gets a STEP CAP
+line: that final reply is opencode's forced wrap-up, not a completion
+receipt — verify its deliverables and relaunch it with `ob-thread post ID
+--steps unlimited "continue: ..."`. A stalled or step-cut member also lists
+the background jobs it still owns (ob-process), when the desktop answers.
 
 council close NAME deletes every member thread of the council and removes
 it. Run it when the team's work is done. Close refuses while a member is
@@ -188,7 +199,9 @@ refuses plain user chats and cron jobs.
 post sends a follow-up message into a thread you manage (same scope as
 stop) — a correction, extra context, or a wrap-up instruction. The teammate
 sees it as a new prompt. The model flags go before the text (use `--` when
-the text itself starts with a flag).
+the text itself starts with a flag). --steps unlimited|default switches the
+step cap for this turn and the later ones: `--steps unlimited` runs the
+member without a cap, `--steps default` back on the capped agent.
 
 post --at TIME defers the message instead of sending it now: nothing is
 posted until TIME, then it is delivered exactly as a post typed then would
@@ -204,8 +217,9 @@ gone, its council was closed, it is already running, or it started a newer
 turn after you scheduled — someone resumed it first. Either way its
 coordinator gets one [council: ...] notice. Cancel with `ob-cron remove
 JOBID` (the id from the receipt or --scheduled). --at cannot carry
---model/--effort: switch the pick first with `ob-thread model ID --model
-PROVIDER/MODEL`.
+--model/--effort/--steps: switch the pick first with `ob-thread model ID
+--model PROVIDER/MODEL` or `--steps unlimited`; it applies to the deferred
+prompt.
 
 relay delivers TEXT to the one ordinary dashboard chat named by an expiring
 relay HANDLE. The user mints that handle from the target chat's dashboard
@@ -219,15 +233,17 @@ turn, so the change applies from the thread's next turn and a turn already
 running finishes on its own model. History and context are preserved; never
 recreate a thread just to change its model. Two ways to switch:
 
-- `ob-thread post ID --model P/M [--effort LEVEL] TEXT` switches and sends
-  the follow-up on the new model in one call.
-- `ob-thread model ID --model P/M [--effort LEVEL]` only changes the pick;
-  it takes effect on the next message anyone posts. With no flags,
-  `ob-thread model ID` prints the current effective model/effort and which
+- `ob-thread post ID --model P/M [--effort LEVEL] [--steps unlimited|default]
+  TEXT` switches and sends the follow-up on the new pick in one call.
+- `ob-thread model ID --model P/M [--effort LEVEL] [--steps unlimited|default]`
+  only changes the pick; it takes effect on the next message anyone posts.
+  With no flags, `ob-thread model ID` prints the current effective
+  model/effort, the step cap the thread runs under (`steps`), and which
   halves are pinned to this thread (`thread`) versus inherited.
 
 Each flag is independent: omitting one keeps that half, `default` clears
-that half back to the desktop default. Switching to a model that does not
+that half back to the desktop default (`--steps default` = the capped agent,
+the user's limit from Config, 512 by default). Switching to a model that does not
 offer the thread's pinned effort drops the effort pin (reported as
 `effortDropped`); an effort you pass explicitly that the model does not
 offer is refused with the available levels, and nothing is posted or
@@ -260,10 +276,12 @@ Examples:
   ob-thread post ses_abc123 "Stop editing; report what you changed so far"
   ob-thread relay obr_HANDLE "Voice transcript is ready"
   ob-thread post ses_abc123 --model openai/gpt-5 --effort high "Now the hard part: redesign the token cache"
+  ob-thread post ses_abc123 --steps unlimited "continue: collect the test receipts where you stopped"
   ob-thread post ses_member --at 2026-12-08T07:25:00Z "continue: finish the report where you stopped"
   ob-thread post ses_member --scheduled
   ob-thread model ses_abc123
   ob-thread model ses_abc123 --model default --effort default
+  ob-thread model ses_abc123 --steps unlimited
 EOF
 }
 
@@ -352,6 +370,17 @@ check_model_flag() {
   esac
 }
 
+# A --steps flag value on post/model: unlimited (the no-cap agent) or
+# default (the capped agent).
+check_steps_flag() {
+  case "$1" in
+    unlimited|default) ;;
+    *)
+      echo "ob-thread: --steps must be unlimited or default" >&2
+      exit 2 ;;
+  esac
+}
+
 # Adds one model-update half to a JSON body on stdin: an empty value leaves
 # the half out (keep), "default" sends null (clear), anything else the value.
 jq_model_half() {
@@ -372,6 +401,17 @@ warn_effort_dropped() {
   if [ -n "$dropped" ]; then
     echo "ob-thread: the pinned effort \"$dropped\" is not offered by the new model and was dropped (desktop default applies)" >&2
   fi
+}
+
+# A finished turn that ran to the step cap reads as a clean `done`, but its
+# final reply is opencode's forced wrap-up, not a completion receipt (#168).
+# Said on stderr beside the JSON line; stdout stays JSON.
+warn_step_cap() {
+  reached=$(printf '%s' "$1" | jq -r '.stepCapReached // false' 2>/dev/null) || reached=false
+  [ "$reached" = "true" ] || return 0
+  steps=$(printf '%s' "$1" | jq -r '.steps // "?"' 2>/dev/null) || steps="?"
+  cap=$(printf '%s' "$1" | jq -r '.stepCap // "?"' 2>/dev/null) || cap="?"
+  echo "ob-thread: the last turn ran $steps steps and reached the step cap ($cap) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post $2 --steps unlimited \"continue: ...\"" >&2
 }
 
 fail_on_error() {
@@ -753,6 +793,16 @@ case "$cmd" in
         out=$(request GET "/api/councils/$(urlencode "$name")/status")
         fail_on_error "$out"
         printf '%s' "$out" | jq -r '
+          # The bracket tags: persona, model, effort, and the step cap the
+          # member runs under (#168; absent on an older control plane).
+          def tags: [(.persona // ""), (.model // ""), (.effort // ""), ((.stepCap // null) | if . == null then "" else "steps: " + tostring end)] | map(select(. != ""));
+          # Registered jobs a stalled or step-cut member still owns. Absent
+          # means the desktop did not answer: unknown, never "none".
+          def owned:
+            if (.processes // null) == null then ""
+            elif (.processes | length) == 0 then "\n    owned processes: none running"
+            else "\n    owned processes still running: " + (.processes | map("\(.id) \(.name) (\(.state))") | join(", ")) + " — collect their receipts with ob-process wait ID"
+            end;
           if .desktop and .desktop.running == false then
             "desktop is down" +
             (if .desktop.oomKilled then " (OOM-killed — check memory: fewer members, fewer browser tabs, capped build jobs)" else "" end) +
@@ -763,8 +813,9 @@ case "$cmd" in
             (if .statusError then "note: \(.statusError)" else empty end),
             (.members[] |
             "- [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(if .status == "unknown" and $verified == false then "unknown — could not verify" else .status end)\(if .title != "" then " — " + .title else "" end))" +
-            (if ([(.persona // ""), (.model // ""), (.effort // "")] | map(select(. != "")) | length) > 0 then " [" + ([(.persona // ""), (.model // ""), (.effort // "")] | map(select(. != "")) | join(" · ")) + "]" else "" end) +
-            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end) else "" end) +
+            (if (tags | length) > 0 then " [" + (tags | join(" · ")) + "]" else "" end) +
+            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end + owned) else "" end) +
+            (if .stepCapReached then "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\"" + owned else "" end) +
             (if .lastReply != "" then "\n    " + (.lastReply | gsub("\n"; "\n    ") | .[0:280]) else "" end))
           end'
         ;;
@@ -938,6 +989,7 @@ case "$cmd" in
             '. + {waitedSeconds:$waited, timeout:false,
                   timeoutSeconds:$seconds, timeoutMinutes:(($seconds / 60 * 100 | round) / 100),
                   deadlineAt:($deadline | todate)}'
+          warn_step_cap "$out" "$id"
           exit 0
         fi
         if [ "$now" -ge "$deadline" ]; then
@@ -1123,6 +1175,7 @@ $1"; fi
     shift
     model=""
     effort=""
+    steps=""
     at=""
     at_given=0
     scheduled=""
@@ -1136,6 +1189,9 @@ $1"; fi
         --effort)
           [ $# -ge 2 ] || { usage; exit 2; }
           effort="$2"; shift 2 ;;
+        --steps)
+          [ $# -ge 2 ] || { usage; exit 2; }
+          steps="$2"; shift 2 ;;
         --at)
           [ $# -ge 2 ] || { usage; exit 2; }
           at="$2"; at_given=1; shift 2 ;;
@@ -1156,7 +1212,7 @@ $1"; fi
     fi
     if [ -n "$scheduled" ]; then
       # Inspect only: the member's pending deferred post, or `none`.
-      if [ $# -gt 0 ] || [ -n "$at" ] || [ -n "$model" ] || [ -n "$effort" ]; then
+      if [ $# -gt 0 ] || [ -n "$at" ] || [ -n "$model" ] || [ -n "$effort" ] || [ -n "$steps" ]; then
         echo "ob-thread: --scheduled takes no text, --at, or model flags (it only prints the pending deferred post)" >&2
         exit 2
       fi
@@ -1173,8 +1229,11 @@ $1"; fi
     if [ -n "$model" ]; then
       check_model_flag "$model"
     fi
-    if [ -n "$at" ] && { [ -n "$model" ] || [ -n "$effort" ]; }; then
-      echo "ob-thread: --at cannot switch model or effort — run \`ob-thread model $id --model PROVIDER/MODEL\` first; that pick applies to the deferred prompt" >&2
+    if [ -n "$steps" ]; then
+      check_steps_flag "$steps"
+    fi
+    if [ -n "$at" ] && { [ -n "$model" ] || [ -n "$effort" ] || [ -n "$steps" ]; }; then
+      echo "ob-thread: --at cannot switch model, effort, or steps — run \`ob-thread model $id --model PROVIDER/MODEL\` or \`ob-thread model $id --steps unlimited\` first; that pick applies to the deferred prompt" >&2
       exit 2
     fi
     text="$*"
@@ -1187,11 +1246,11 @@ $1"; fi
       fail_on_error "$out"
       printf '%s' "$out" | jq '{id, posted, scheduled} + (if .replaced then {replaced: true} else {} end)'
     else
-      body=$(jq -n --arg message "$text" '{message: $message}' | jq_model_half model "$model" | jq_model_half effort "$effort" | jq_dedupe "$(dedupe_id "$id" "$text")")
+      body=$(jq -n --arg message "$text" '{message: $message}' | jq_model_half model "$model" | jq_model_half effort "$effort" | jq_model_half steps "$steps" | jq_dedupe "$(dedupe_id "$id" "$text")")
       out=$(REQ_MAX_TIME=45 request_retry_transient POST "/api/threads/$(urlencode "$id")/post" "$body")
       fail_on_error "$out"
       warn_effort_dropped "$out"
-      printf '%s' "$out" | jq '{id, posted} + (if .deduplicated then {deduplicated: .deduplicated} else {} end) + (if .model then {model: .model} else {} end) + (if .effort then {effort: .effort} else {} end) + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
+      printf '%s' "$out" | jq '{id, posted} + (if .deduplicated then {deduplicated: .deduplicated} else {} end) + (if .model then {model: .model} else {} end) + (if .effort then {effort: .effort} else {} end) + (if .steps then {steps: .steps} else {} end) + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
     fi
     ;;
   model)
@@ -1200,6 +1259,7 @@ $1"; fi
     shift
     model=""
     effort=""
+    steps=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --model)
@@ -1208,6 +1268,9 @@ $1"; fi
         --effort)
           [ $# -ge 2 ] || { usage; exit 2; }
           effort="$2"; shift 2 ;;
+        --steps)
+          [ $# -ge 2 ] || { usage; exit 2; }
+          steps="$2"; shift 2 ;;
         *)
           echo "unknown option: $1" >&2; usage; exit 2 ;;
       esac
@@ -1215,15 +1278,20 @@ $1"; fi
     if [ -n "$model" ]; then
       check_model_flag "$model"
     fi
-    if [ -z "$model" ] && [ -z "$effort" ]; then
+    if [ -n "$steps" ]; then
+      check_steps_flag "$steps"
+    fi
+    if [ -z "$model" ] && [ -z "$effort" ] && [ -z "$steps" ]; then
       out=$(request GET "/api/threads/$(urlencode "$id")/model")
     else
-      body=$(printf '{}' | jq_model_half model "$model" | jq_model_half effort "$effort")
+      body=$(printf '{}' | jq_model_half model "$model" | jq_model_half effort "$effort" | jq_model_half steps "$steps")
       out=$(request_retry_transient POST "/api/threads/$(urlencode "$id")/model" "$body")
     fi
     fail_on_error "$out"
     warn_effort_dropped "$out"
-    printf '%s' "$out" | jq '{id, model, effort, thread} + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
+    # `steps` is the cap the thread runs under (a number, or "unlimited");
+    # absent when an older control plane does not report it.
+    printf '%s' "$out" | jq '{id, model, effort, thread} + (if .stepCap != null then {steps: .stepCap} else {} end) + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
     ;;
   -h|--help|help)
     usage
