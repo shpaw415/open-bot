@@ -458,6 +458,38 @@ test("ob-plugin new ships smoke.test.ts, the config-guide reviewer note, and the
   }
 })
 
+test("ob-plugin new states the size budget in its output and README", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-new-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      '{"project":{"id":"p1","name":"price-scout","path":"/x","category":"plugins"}}',
+    )
+    const result = await run(home, ["new", "price-scout"], bin)
+    expect(result.code).toBe(0)
+    // The numbers are interpolated from the same constants validate measures
+    // against, so the scaffold can never state a stale window.
+    expect(result.stdout).toContain(
+      "size budget: files[] payloads are security-reviewed up to 1000000 chars per file and 2000000 chars in total",
+    )
+    expect(result.stdout).toContain("8388608 bytes at install")
+    expect(result.stdout).toContain(
+      "second files[] payload the page loads lazily",
+    )
+    const readme = readFileSync(
+      join(home, "plugins-create/price-scout/README.md"),
+      "utf8",
+    )
+    expect(readme).toContain(
+      "at most 1000000 chars of any one file and 2000000 chars",
+    )
+    expect(readme).toContain("under 8388608 bytes at install")
+    expect(readme).toContain("payloads.md")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin doctor fails when a declared files[] source is missing", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-doctor-"))
   try {

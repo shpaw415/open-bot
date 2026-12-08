@@ -751,8 +751,8 @@ Manifest quick reference:
 - personas[]: {name, instruction, skills?: [...], mcp?: [...]} — personalities the thread picker can choose; skills is an optional allowlist (max 64 skill-name slugs, never globs) limiting which skills load in threads running that persona; mcp is the same model for MCP server names (max 16, letters/digits/dots/hyphens/underscores) limiting which servers' tools load; users extend either per install with skillsExtra/mcpExtra
 - cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars)
 - tools[]: {name, content, exec} — files installed into /usr/local/bin
-- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed next to tools; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable
-- dashboard.pages: {entry, ui, public?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs, local installs import it live; the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret)
+- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed next to tools; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build
+- dashboard.pages: {entry, ui, public?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret)
 - dashboard.hooks[]: {event: session.idle|thread.created, message} — up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
 - Write plugin code in TypeScript, not JavaScript: tool scripts (with a "#!/usr/bin/env bun" shebang), files[] payloads, and dashboard page servers are all .ts files — Bun runs .ts natively, no build step
@@ -849,6 +849,11 @@ EOF
     mv "$stage" "$dir"
     trap - EXIT
     echo "scaffolded $dir"
+    # The budget up front (#294): the review windows used to surface only
+    # after a vendor bundle had been inlined. Numbers come from the same
+    # constants validate measures against.
+    echo "size budget: files[] payloads are security-reviewed up to $REVIEW_PAYLOAD_FILE_CHARS chars per file and $REVIEW_PAYLOAD_TOTAL_CHARS chars in total (CONFIG.md excepted); the dashboard UI bundle caps at $UI_BUNDLE_CAP_BYTES bytes at install"
+    echo "  ob-plugin validate $dir prints the measured budget before any build — check it before inlining a vendor bundle; a renderer that does not fit goes in a second files[] payload the page loads lazily (plugin-creator skill, payloads.md)"
     # Register the scaffold in the dashboard project list (grouped under the
     # "plugins" sub-category). Best effort, single attempt: a 409 means it is
     # already registered; any failure just prints a note and keeps the exit

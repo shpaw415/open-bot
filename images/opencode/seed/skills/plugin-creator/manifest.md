@@ -26,4 +26,4 @@ Whenever you declare `configs[]` or vault keys, replace the scaffold's placehold
 
 ## Validate early, once
 
-Run `ob-plugin validate ~/plugins-create/<slug>` right after the manifest edit, before writing payloads (adjust `files[]` as files land). When it lists several issues, fix all of them in one edit pass, then re-run — never fix one, re-run, fix one.
+Run `ob-plugin validate ~/plugins-create/<slug>` right after the manifest edit, before writing payloads (adjust `files[]` as files land). When it lists several issues, fix all of them in one edit pass, then re-run — never fix one, re-run, fix one. It also prints the size budget first (each declared file against the 1,000,000-char per-file and 2,000,000-char total review windows, the 8 MB bundle cap), before any build: read it before inlining a vendor bundle (`payloads.md`).
