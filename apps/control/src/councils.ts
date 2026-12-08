@@ -1,4 +1,4 @@
-import type { Db, User } from "@open-bot/db"
+import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
 import {
   lastAssistantText,
   lastTurnEnd,
@@ -9,10 +9,22 @@ import {
 } from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import { desktopPhase, endpoint } from "./docker"
+import {
+  stepLimitReached,
+  storedThreadAgent,
+  threadStepCap,
+  turnAgent,
+} from "./effort"
 import type { EventHub } from "./events"
 import { builtins } from "./personas"
+import { type DesktopProcess, desktopProcesses } from "./processes"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
-import { cleanupDeletedThread, lastActivityAt } from "./threads"
+import {
+  cleanupDeletedThread,
+  lastActivityAt,
+  type OwnedProcessView,
+  ownedProcesses,
+} from "./threads"
 
 export const COUNCIL_NAME_MAX = 48
 export const ROLE_MAX = 80
@@ -230,12 +242,28 @@ async function councilStatus(
     persona: string
     model: string
     effort: string
+    /** The step cap the member's prompts run under (#168). */
+    stepCap: number | "unlimited"
+    /** The newest turn ran to the step cap: its final reply is opencode's
+     * forced text-only wrap-up, not evidence the work is done. */
+    stepCapReached?: boolean
+    steps?: number
+    /** Live ob-process jobs the member still owns — present only when the
+     * desktop answered; absent is "unknown", never "none". */
+    processes?: OwnedProcessView[]
   }
   const meta = councilMemberMeta(
     db,
     user.id,
     rows.map((row) => row.sessionId),
   )
+  const picks = new Map(
+    db.threadModels(user.id).map((row) => [row.sessionId, row]),
+  )
+  // The capped agent's step cap: the user's configured value, else 512.
+  const userStepCap =
+    db.desktop(user.id)?.agentStepCap ?? DEFAULT_AGENT_STEP_CAP
+  const pickOf = (sessionId: string) => picks.get(sessionId) ?? null
   const members: MemberStatus[] = rows.map((row) => ({
     sessionId: row.sessionId,
     role: row.role,
@@ -251,6 +279,7 @@ async function councilStatus(
     persona: meta.get(row.sessionId)?.persona ?? "",
     model: meta.get(row.sessionId)?.model ?? "",
     effort: meta.get(row.sessionId)?.effort ?? "",
+    stepCap: threadStepCap(pickOf(row.sessionId), userStepCap),
   }))
   // A dead desktop is a definite member state, not an unknown one — an OOM
   // kill used to leave every member reading neutral `unknown`/`idle` while
@@ -347,8 +376,43 @@ async function councilStatus(
             if (stop.source !== "unknown") member.stopDetail = stop.detail
             if (stop.stopKind) member.stopKind = stop.stopKind
           }
+          // A capped turn ends on opencode's forced text-only step and
+          // reads as a clean `done`; the measurable trace is the turn's
+          // step count reaching the cap. Counted only once the turn is
+          // over — in flight, the count is merely partial.
+          if (member.status === "idle" || member.status === "stalled") {
+            const limit = stepLimitReached({
+              messages,
+              ranAgent: turnAgent(messages),
+              storedAgent: storedThreadAgent(pickOf(member.sessionId)),
+              cap: userStepCap,
+            })
+            if (limit) {
+              member.stepCapReached = true
+              member.steps = limit.steps
+            }
+          }
         }),
       )
+      // Registered jobs a stalled or step-cut member still owns (#168): the
+      // receipts nobody will collect. One desktop read serves every member;
+      // a desktop that does not answer leaves the field off.
+      const owing = members.filter(
+        (member) => member.stalled || member.stepCapReached,
+      )
+      if (owing.length > 0) {
+        const listing: Promise<DesktopProcess[]> = desktopProcesses(user.id)
+        await Promise.all(
+          owing.map(async (member) => {
+            const owned = await ownedProcesses(
+              user.id,
+              member.sessionId,
+              listing,
+            )
+            if (owned) member.processes = owned
+          }),
+        )
+      }
     }
   } catch (error) {
     // keep the degraded rows; status is a convenience view — but name

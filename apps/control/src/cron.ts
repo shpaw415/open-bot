@@ -647,7 +647,9 @@ export function sessionCreateBody(
 // The no-step-cap variant of the build agent, derived by the image
 // entrypoint from agent.build minus its steps guard. `steps: "unlimited"` on
 // a thread-create body maps onto it; any other value is a route-level 400.
-export const UNLIMITED_STEPS_AGENT = "build-unlimited"
+// Defined beside the binding helpers in effort.ts (#168); re-exported for
+// the importers that looked here.
+export { UNLIMITED_STEPS_AGENT } from "./effort"
 
 export async function createSession(
   base: string,

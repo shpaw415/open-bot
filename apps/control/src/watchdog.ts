@@ -6,7 +6,7 @@ import type {
   WatchdogSeverity,
 } from "@open-bot/db"
 import { endpoint } from "./docker"
-import { applyThinkingEffort } from "./effort"
+import { applyThinkingEffort, threadNudgeAgent } from "./effort"
 import type { EventHub } from "./events"
 import { sha256 } from "./passwords"
 import { providerBaseUrl, watchdogProviderById } from "./watchdog-catalog"
@@ -375,8 +375,10 @@ export async function stopSession(
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null)
   if (!aborted?.ok) return false
+  // The wrap-up runs on the thread's own agent, so an unlimited member is
+  // not moved onto the capped one by the stop itself (#168).
   const wrapUp: Record<string, unknown> = {
-    agent: "build",
+    agent: threadNudgeAgent(db, userId, sessionId),
     parts: [
       {
         type: "text",

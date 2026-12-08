@@ -1701,6 +1701,22 @@ async function api(
       }
     }
   }
+  // The agent reads its own step cap on the LLM token too (#168): the
+  // `ob-thread` receipts name a member's effective cap, and this is the
+  // value they resolve it against. Same body as the cookie route below.
+  if (url.pathname === "/api/agent-cap" && req.method === "GET") {
+    const agent = userFromLlmToken(req, db)
+    if (agent) {
+      if (passwordChangeBlocked(agent, url.pathname))
+        return json({ error: "password change required" }, 403)
+      const desktop = db.desktop(agent.id)
+      return json({
+        stepCap: desktop?.agentStepCap ?? null,
+        defaultStepCap: DEFAULT_AGENT_STEP_CAP,
+        effectiveStepCap: desktop?.agentStepCap ?? DEFAULT_AGENT_STEP_CAP,
+      })
+    }
+  }
   const user = userFrom(req, db)
   if (!user)
     return json(

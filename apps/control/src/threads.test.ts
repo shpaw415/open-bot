@@ -9,6 +9,9 @@ process.env.OPEN_BOT_SCREEN_HOLD_BUDGET_MS ??= "50"
 let phase = "running"
 let failEndpoint = false
 let hangHoldProbe = false
+// What `ob-process list --json` answers; null = the desktop cannot be asked.
+let processList: string | null = null
+let execArgs: string[][] = []
 let death: {
   running: boolean
   oomKilled: boolean
@@ -28,9 +31,13 @@ mock.module("./docker", () => ({
   },
   isRunning: () => false,
   opencodeExec: (_user: string, args: string[]) => {
+    execArgs.push(args)
     // A desktop mid-relaunch can leave even a `test -f` exec unanswered
     // (#279): the hold probe must not block the screen route on it.
     if (hangHoldProbe && args[0] === "test") return new Promise(() => {})
+    // The owned-jobs lookup of a stalled member (#168) reads this list.
+    if (processList !== null && args[0] === "/usr/local/bin/ob-process")
+      return Promise.resolve({ code: 0, stdout: processList, stderr: "" })
     throw new Error("not mocked")
   },
   opencodeScript: () => {
@@ -173,6 +180,8 @@ afterEach(() => {
   promptFails = false
   death = null
   phaseStatuses = {}
+  processList = null
+  execArgs = []
   calls = []
 })
 
@@ -220,6 +229,28 @@ describe("parseThreadModelUpdate + mergeThreadModelUpdate", () => {
     })
   })
 
+  test("the steps half: absent keeps, default clears, unlimited sets (#168)", () => {
+    expect(parseThreadModelUpdate({})).toEqual({ update: {} })
+    expect(parseThreadModelUpdate({ steps: "unlimited" })).toEqual({
+      update: { steps: "unlimited" },
+    })
+    expect(parseThreadModelUpdate({ steps: " Unlimited " })).toEqual({
+      update: { steps: "unlimited" },
+    })
+    for (const cleared of [null, "", "  ", "default", "DEFAULT"])
+      expect(parseThreadModelUpdate({ steps: cleared })).toEqual({
+        update: { steps: "default" },
+      })
+  })
+
+  test("steps values other than unlimited and default are errors", () => {
+    for (const bad of [10, "512", "none", true])
+      expect(parseThreadModelUpdate({ steps: bad })).toHaveProperty(
+        "error",
+        'steps must be "unlimited" or "default"',
+      )
+  })
+
   test("malformed values are errors", () => {
     expect(parseThreadModelUpdate({ model: "nope" })).toHaveProperty("error")
     expect(parseThreadModelUpdate({ model: 42 })).toHaveProperty("error")
@@ -247,6 +278,40 @@ describe("parseThreadModelUpdate + mergeThreadModelUpdate", () => {
       providerID: null,
       modelID: null,
       effort: "low",
+    })
+  })
+
+  test("merge applies the steps half onto the agent binding (#168)", () => {
+    const bound = {
+      providerId: "prov",
+      modelId: "reasoner",
+      effort: "high",
+      agent: "build-unlimited",
+    }
+    // absent keeps the stored binding, and leaves an unbound row unbound
+    expect(mergeThreadModelUpdate(bound, { effort: "low" })).toEqual({
+      providerID: "prov",
+      modelID: "reasoner",
+      effort: "low",
+      agent: "build-unlimited",
+    })
+    expect(mergeThreadModelUpdate(null, {})).toEqual({
+      providerID: null,
+      modelID: null,
+      effort: null,
+    })
+    // a value sets, default clears back to the capped agent
+    expect(mergeThreadModelUpdate(null, { steps: "unlimited" })).toEqual({
+      providerID: null,
+      modelID: null,
+      effort: null,
+      agent: "build-unlimited",
+    })
+    expect(mergeThreadModelUpdate(bound, { steps: "default" })).toEqual({
+      providerID: "prov",
+      modelID: "reasoner",
+      effort: "high",
+      agent: "build",
     })
   })
 })
@@ -355,14 +420,35 @@ describe("POST /api/threads", () => {
     expect(body.display).toBe(true)
   })
 
+  // A db that records the stored pick, for the starts that bind an agent.
+  function bindingDb() {
+    const picks: Record<string, unknown>[] = []
+    const useDb = {
+      ...db,
+      setThreadModel: (row: Record<string, unknown>) => {
+        picks.push(row)
+      },
+    } as unknown as Db
+    return { useDb, picks }
+  }
+
+  function sentPrompt() {
+    const prompt = calls.find((call) => call.url.endsWith("/prompt_async"))
+    return prompt ? JSON.parse(String(prompt.init?.body)) : null
+  }
+
   test("steps unlimited binds the no-step-cap agent on the session create", async () => {
     installFetch()
-    const res = await post({
-      title: "Deep build",
-      steps: "unlimited",
-      message: "go",
-      standalone: true,
-    })
+    const { useDb } = bindingDb()
+    const res = await post(
+      {
+        title: "Deep build",
+        steps: "unlimited",
+        message: "go",
+        standalone: true,
+      },
+      useDb,
+    )
     expect(res.status).toBe(201)
     const create = calls.find(
       (call) => call.url.endsWith("/session") && call.init?.method === "POST",
@@ -371,6 +457,54 @@ describe("POST /api/threads", () => {
       title: "worker:Deep build",
       agent: "build-unlimited",
     })
+  })
+
+  test("steps unlimited is stored and rides the first prompt too (#168)", async () => {
+    installFetch()
+    const { useDb, picks } = bindingDb()
+    const res = await post(
+      {
+        title: "Deep build",
+        steps: "unlimited",
+        message: "go",
+        standalone: true,
+      },
+      useDb,
+    )
+    expect(res.status).toBe(201)
+    expect(await res.json()).toMatchObject({ steps: "unlimited" })
+    // The binding lives in the control plane: the opencode session's own
+    // agent is not what a prompt runs on.
+    expect(picks).toEqual([
+      {
+        userId: "user-1",
+        sessionId: "ses_1",
+        providerId: null,
+        modelId: null,
+        effort: null,
+        agent: "build-unlimited",
+      },
+    ])
+    // Measured on opencode 1.19.6: a prompt without the field runs on the
+    // default agent even when the session was created unlimited — so the
+    // first prompt carries it, or the start was capped from turn one.
+    expect(sentPrompt()).toMatchObject({
+      parts: [{ type: "text", text: "go" }],
+      agent: "build-unlimited",
+    })
+  })
+
+  test("a start without --steps stores no binding and sends no agent", async () => {
+    installFetch()
+    const { useDb, picks } = bindingDb()
+    const res = await post(
+      { title: "Job", message: "go", standalone: true },
+      useDb,
+    )
+    expect(res.status).toBe(201)
+    expect(await res.json()).not.toHaveProperty("steps")
+    expect(picks).toEqual([])
+    expect(sentPrompt()).not.toHaveProperty("agent")
   })
 
   test("rejects step values other than unlimited", async () => {
@@ -929,6 +1063,7 @@ describe("POST /api/threads councils", () => {
       role: string
       createdAt?: number
     }[] = []
+    const picks: Record<string, unknown>[] = []
     const mock = {
       desktop: (id: string) =>
         id === "user-1" ? { opencodePassword: "pw" } : null,
@@ -936,6 +1071,9 @@ describe("POST /api/threads councils", () => {
       installedPlugins: () => [],
       setThreadPersona: () => {},
       builtinPersonaScopes: () => [],
+      setThreadModel: (row: Record<string, unknown>) => {
+        picks.push(row)
+      },
       councilByName: (userId: string, name: string) =>
         councils.find(
           (row) =>
@@ -954,7 +1092,7 @@ describe("POST /api/threads councils", () => {
         members.push(row)
       },
     } as unknown as Db
-    return { mock, councils, members }
+    return { mock, councils, members, picks }
   }
 
   test("a council member is hidden, bound, and reported", async () => {
@@ -1021,7 +1159,7 @@ describe("POST /api/threads councils", () => {
 
   test("steps unlimited works on a council member too", async () => {
     installFetch()
-    const { mock } = councilDb()
+    const { mock, picks } = councilDb()
     const res = await post(
       {
         title: "Deep review",
@@ -1039,6 +1177,18 @@ describe("POST /api/threads councils", () => {
       title: "worker:Deep review",
       agent: "build-unlimited",
     })
+    // stored beside the membership, so status can report it and later
+    // posts can re-apply it (#168)
+    expect(picks).toEqual([
+      {
+        userId: "user-1",
+        sessionId: "ses_1",
+        providerId: null,
+        modelId: null,
+        effort: null,
+        agent: "build-unlimited",
+      },
+    ])
   })
 })
 
@@ -1917,6 +2067,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       running: true,
       state: "busy",
+      stepCap: 512,
     })
     const idle = await manage(
       "/api/threads/p1/status",
@@ -1928,6 +2079,8 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "p1",
       running: false,
       state: "idle",
+      // the user's cap (unset → 512): a thread never bound runs capped
+      stepCap: 512,
     })
   })
 
@@ -1948,6 +2101,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       running: true,
       state: "starting",
+      stepCap: 512,
     })
   })
 
@@ -1978,6 +2132,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       running: false,
       state: "idle",
+      stepCap: 512,
     })
   })
 
@@ -2032,6 +2187,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       running: false,
       state: "idle",
+      stepCap: 512,
     })
   })
 
@@ -2055,6 +2211,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       running: false,
       state: "stalled",
+      stepCap: 512,
     })
   })
 
@@ -2121,6 +2278,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       running: false,
       state: "desktop_down",
       desktop: { running: false, oomKilled: true, exitCode: 137 },
+      stepCap: 512,
     })
   })
 
@@ -2983,6 +3141,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       providerId: string | null
       modelId: string | null
       effort: string | null
+      agent?: string | null
     } | null,
   ) {
     const state = {
@@ -2993,6 +3152,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
         providerId: string | null
         modelId: string | null
         effort: string | null
+        agent?: string | null
       }[],
       cleared: 0,
     }
@@ -3014,12 +3174,14 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
         providerId: string | null
         modelId: string | null
         effort: string | null
+        agent?: string | null
       }) => {
         state.saved.push(next)
         state.row = {
           providerId: next.providerId,
           modelId: next.modelId,
           effort: next.effort,
+          agent: next.agent ?? null,
         }
       },
       clearThreadModel: () => {
@@ -3048,7 +3210,8 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       model: "prov/fast",
       effort: null,
-      thread: { model: "prov/fast", effort: null },
+      stepCap: 512,
+      thread: { model: "prov/fast", effort: null, steps: null },
     })
     const plain = modelDb(null)
     const fallback = await manage(
@@ -3061,7 +3224,8 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       model: "prov/reasoner",
       effort: null,
-      thread: { model: null, effort: null },
+      stepCap: 512,
+      thread: { model: null, effort: null, steps: null },
     })
   })
 
@@ -3083,7 +3247,8 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       model: "prov/fast",
       effort: null,
-      thread: { model: "prov/fast", effort: null },
+      stepCap: 512,
+      thread: { model: "prov/fast", effort: null, steps: null },
       effortDropped: "high",
     })
     expect(state.saved).toEqual([
@@ -3093,6 +3258,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
         providerId: "prov",
         modelId: "fast",
         effort: null,
+        agent: null,
       },
     ])
   })
@@ -3115,6 +3281,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       providerId: "prov",
       modelId: "reasoner",
       effort: "low",
+      agent: null,
     })
     const cleared = await manage(
       "/api/threads/w1/model",
@@ -3128,7 +3295,8 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       id: "w1",
       model: "prov/reasoner",
       effort: null,
-      thread: { model: null, effort: null },
+      stepCap: 512,
+      thread: { model: null, effort: null, steps: null },
     })
   })
 
@@ -3196,6 +3364,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       providerId: "prov",
       modelId: "reasoner",
       effort: "high",
+      agent: null,
     })
   })
 
@@ -3228,6 +3397,679 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       call.url.endsWith("/session/w1/prompt_async"),
     )
     expect(JSON.parse(String(prompt?.init?.body))).not.toHaveProperty("model")
+  })
+
+  // A turn as opencode 1.19.6 records it (shape captured from a live
+  // server): one assistant message per step, each parented to the user
+  // prompt, the last one finishing the turn.
+  function turn(
+    agent: string,
+    steps: number,
+    options: { inFlight?: boolean } = {},
+  ) {
+    const user = "msg_user"
+    const started = Date.now() - 60_000
+    return [
+      {
+        info: {
+          id: user,
+          role: "user",
+          time: { created: started },
+          summary: { diffs: [] },
+          agent,
+        },
+        parts: [{ type: "text", text: "go" }],
+      },
+      ...Array.from({ length: steps }, (_, index) => {
+        const last = index === steps - 1
+        const reason = last ? "stop" : "tool-calls"
+        return {
+          info: {
+            id: `msg_a${index}`,
+            role: "assistant",
+            parentID: user,
+            mode: agent,
+            agent,
+            time: {
+              created: started + 100 + index,
+              // the in-flight variant never completes its forced step
+              ...(last && options.inFlight
+                ? {}
+                : { completed: started + 101 + index }),
+            },
+            ...(last && options.inFlight ? {} : { finish: reason }),
+          },
+          parts: [
+            { type: "step-start" },
+            last
+              ? { type: "text", text: "MAX STEPS summary: did stuff." }
+              : {
+                  type: "tool",
+                  tool: "glob",
+                  state: { status: "completed" },
+                },
+            ...(last && options.inFlight
+              ? []
+              : [{ type: "step-finish", reason }]),
+          ],
+        }
+      }),
+    ]
+  }
+
+  type Pick = {
+    providerId: string | null
+    modelId: string | null
+    effort: string | null
+    agent?: string | null
+  }
+
+  function cappedDb(row: Pick | null, agentStepCap?: number) {
+    return {
+      desktop: (id: string) =>
+        id === "user-1"
+          ? {
+              opencodePassword: "pw",
+              selectedProvider: "prov",
+              selectedModel: "reasoner",
+              thinkingEffort: null,
+              ...(agentStepCap === undefined ? {} : { agentStepCap }),
+            }
+          : null,
+      threadPersona: () => null,
+      threadModel: () => row,
+    } as unknown as Db
+  }
+
+  const sent = (path = "/session/w1/prompt_async") => {
+    // the newest prompt: a test may post several times
+    for (let i = calls.length - 1; i >= 0; i--)
+      if (calls[i].url.endsWith(path))
+        return JSON.parse(String(calls[i].init?.body))
+    return null
+  }
+
+  test("post --steps unlimited stamps the agent, persists it, and reports the cap (#168)", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const { useDb, state } = modelDb(null)
+    const res = await manage(
+      "/api/threads/w1/post",
+      {
+        message: "continue: collect the test receipts",
+        steps: "unlimited",
+      },
+      useDb,
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      id: "w1",
+      posted: true,
+      steps: "unlimited",
+    })
+    // the prompt itself carries the binding — opencode reads nothing else
+    expect(sent()).toMatchObject({ agent: "build-unlimited" })
+    expect(state.row).toEqual({
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: "build-unlimited",
+    })
+    expect(state.cleared).toBe(0)
+  })
+
+  test("post --steps default returns the thread to the capped agent", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const { useDb, state } = modelDb({
+      providerId: "prov",
+      modelId: "reasoner",
+      effort: "high",
+      agent: "build-unlimited",
+    })
+    const res = await manage(
+      "/api/threads/w1/post",
+      { message: "short wrap-up", steps: "default" },
+      useDb,
+    )
+    expect(res.status).toBe(200)
+    // the receipt echoes the pick the turn ran with, like any switch
+    expect(await res.json()).toEqual({
+      id: "w1",
+      posted: true,
+      model: "prov/reasoner",
+      effort: "high",
+      steps: 512,
+    })
+    expect(sent()).toMatchObject({
+      agent: "build",
+      model: { providerID: "prov", modelID: "reasoner" },
+      variant: "high",
+    })
+    // explicit, not merely cleared: the session was created unlimited
+    expect(state.row).toEqual({
+      providerId: "prov",
+      modelId: "reasoner",
+      effort: "high",
+      agent: "build",
+    })
+  })
+
+  test("a steps switch composes with a model switch on the same post", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const { useDb, state } = modelDb(null)
+    const res = await manage(
+      "/api/threads/w1/post",
+      {
+        message: "now the hard part",
+        model: "prov/reasoner",
+        effort: "high",
+        steps: "unlimited",
+      },
+      useDb,
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      id: "w1",
+      posted: true,
+      model: "prov/reasoner",
+      effort: "high",
+      steps: "unlimited",
+    })
+    expect(sent()).toMatchObject({
+      agent: "build-unlimited",
+      model: { providerID: "prov", modelID: "reasoner" },
+      variant: "high",
+    })
+    expect(state.row).toEqual({
+      providerId: "prov",
+      modelId: "reasoner",
+      effort: "high",
+      agent: "build-unlimited",
+    })
+  })
+
+  test("a post without --steps re-applies the stored agent on every prompt (#168)", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const bound = modelDb({
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: "build-unlimited",
+    })
+    const unlimited = await manage(
+      "/api/threads/w1/post",
+      { message: "continue" },
+      bound.useDb,
+    )
+    expect(await unlimited.json()).toEqual({ id: "w1", posted: true })
+    expect(sent()).toMatchObject({ agent: "build-unlimited" })
+    expect(bound.state.row?.agent).toBe("build-unlimited")
+
+    const capped = modelDb({
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: "build",
+    })
+    await manage("/api/threads/w1/post", { message: "continue" }, capped.useDb)
+    expect(sent()).toMatchObject({ agent: "build" })
+
+    // never bound: no agent is stamped, exactly as before
+    const plain = modelDb(null)
+    await manage("/api/threads/w1/post", { message: "continue" }, plain.useDb)
+    expect(sent()).not.toHaveProperty("agent")
+  })
+
+  test("a failed post leaves the previous binding untouched", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const answering = globalThis.fetch
+    globalThis.fetch = (async (url, init) =>
+      String(url).endsWith("/prompt_async")
+        ? new Response("nope", { status: 500 })
+        : answering(url, init)) as typeof fetch
+    const { useDb, state } = modelDb(null)
+    const res = await manage(
+      "/api/threads/w1/post",
+      {
+        message: "continue",
+        steps: "unlimited",
+      },
+      useDb,
+    )
+    expect(res.status).toBe(502)
+    expect(state.saved).toHaveLength(0)
+    expect(state.row).toBeNull()
+  })
+
+  test("post refuses steps values other than unlimited and default", async () => {
+    installManageFetch()
+    const { useDb, state } = modelDb(null)
+    for (const bad of ["512", 10, "none", true]) {
+      const res = await manage(
+        "/api/threads/w1/post",
+        { message: "hi", steps: bad },
+        useDb,
+      )
+      expect(res.status).toBe(400)
+    }
+    expect(calls.some((call) => call.url.endsWith("prompt_async"))).toBeFalse()
+    expect(state.saved).toHaveLength(0)
+  })
+
+  test("post --at cannot switch steps, like the model", async () => {
+    installManageFetch()
+    const real = deferredDb()
+    try {
+      const res = await manage(
+        "/api/threads/w1/post",
+        {
+          message: "continue",
+          at: new Date(Date.now() + 3_600_000).toISOString(),
+          steps: "unlimited",
+        },
+        real,
+      )
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ code: "at_model_switch" })
+      // Refused before anything is scheduled or sent; the switch belongs
+      // on `ob-thread model` first, and the deferred prompt re-applies it.
+      expect(real.cronJobs("user-1")).toEqual([])
+      expect(
+        calls.some((call) => call.url.endsWith("prompt_async")),
+      ).toBeFalse()
+    } finally {
+      real.close()
+    }
+  })
+
+  test("model --steps switches the binding without posting (#168)", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const { useDb, state } = modelDb({
+      providerId: "prov",
+      modelId: "fast",
+      effort: null,
+    })
+    const unlimited = await manage(
+      "/api/threads/w1/model",
+      { steps: "unlimited" },
+      useDb,
+    )
+    expect(unlimited.status).toBe(200)
+    expect(await unlimited.json()).toEqual({
+      id: "w1",
+      model: "prov/fast",
+      effort: null,
+      stepCap: "unlimited",
+      thread: { model: "prov/fast", effort: null, steps: "unlimited" },
+    })
+    expect(state.row).toEqual({
+      providerId: "prov",
+      modelId: "fast",
+      effort: null,
+      agent: "build-unlimited",
+    })
+    // nothing was posted: the switch applies to the thread's next turn
+    expect(calls.some((call) => call.url.endsWith("prompt_async"))).toBeFalse()
+
+    const capped = await manage(
+      "/api/threads/w1/model",
+      { steps: "default" },
+      useDb,
+    )
+    expect(await capped.json()).toEqual({
+      id: "w1",
+      model: "prov/fast",
+      effort: null,
+      stepCap: 512,
+      thread: { model: "prov/fast", effort: null, steps: "default" },
+    })
+    expect(state.row?.agent).toBe("build")
+
+    // read back: the effective cap and the pinned binding
+    const read = await manage("/api/threads/w1/model", undefined, useDb, "GET")
+    expect(await read.json()).toMatchObject({ stepCap: 512 })
+  })
+
+  test("model --steps reports the user's own cap, not always 512", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const useDb = cappedDb(
+      { providerId: null, modelId: null, effort: null, agent: "build" },
+      1024,
+    )
+    const res = await manage("/api/threads/w1/model", undefined, useDb, "GET")
+    expect(await res.json()).toMatchObject({
+      stepCap: 1024,
+      thread: { steps: "default" },
+    })
+  })
+
+  test("a steps-only switch does not re-validate the stored model", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    // The stored model left the provider list since the pick was saved. A
+    // model switch would be refused; lifting the cap must not be held
+    // hostage to it — every prompt already carried that pick.
+    const { useDb, state } = modelDb({
+      providerId: "prov",
+      modelId: "gone",
+      effort: null,
+    })
+    const res = await manage(
+      "/api/threads/w1/model",
+      { steps: "unlimited" },
+      useDb,
+    )
+    expect(res.status).toBe(200)
+    expect(state.row).toEqual({
+      providerId: "prov",
+      modelId: "gone",
+      effort: null,
+      agent: "build-unlimited",
+    })
+  })
+
+  test("model refuses a bad steps value and stores nothing", async () => {
+    installManageFetch()
+    const { useDb, state } = modelDb(null)
+    const res = await manage("/api/threads/w1/model", { steps: 512 }, useDb)
+    expect(res.status).toBe(400)
+    expect(state.saved).toHaveLength(0)
+  })
+
+  test("an agent-only binding is a row of its own", async () => {
+    clearModelVariants("user-1")
+    installManageFetch()
+    const { useDb, state } = modelDb(null)
+    await manage("/api/threads/w1/model", { steps: "unlimited" }, useDb)
+    expect(state.saved).toEqual([
+      {
+        userId: "user-1",
+        sessionId: "w1",
+        providerId: null,
+        modelId: null,
+        effort: null,
+        agent: "build-unlimited",
+      },
+    ])
+  })
+
+  test("status reports the cap the thread runs under (#168)", async () => {
+    installManageFetch({ w1: turn("build-unlimited", 1) })
+    statuses = {}
+    const unlimited = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(
+        {
+          providerId: null,
+          modelId: null,
+          effort: null,
+          agent: "build-unlimited",
+        },
+        1024,
+      ),
+      "GET",
+    )
+    expect(await unlimited.json()).toMatchObject({
+      state: "idle",
+      stepCap: "unlimited",
+    })
+    const capped = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb({ providerId: null, modelId: null, effort: null }, 1024),
+      "GET",
+    )
+    expect(await capped.json()).toMatchObject({ state: "idle", stepCap: 1024 })
+    // a busy thread carries the cap too
+    statuses = { w1: { type: "busy" } }
+    const busy = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null),
+      "GET",
+    )
+    expect(await busy.json()).toEqual({
+      id: "w1",
+      running: true,
+      state: "busy",
+      stepCap: 512,
+    })
+  })
+
+  test("a turn that ran to the step cap is reported structurally, not guessed (#168)", async () => {
+    // opencode forces one text-only step at the cap and records finish
+    // "stop" with no error, so the cut turn reads as a clean `done`. The
+    // measurable trace is the turn's step count reaching the cap.
+    installManageFetch({ w1: turn("build", 3) })
+    statuses = {}
+    const cut = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    const body = (await cut.json()) as Record<string, unknown>
+    expect(body.state).toBe("idle")
+    expect(body.stepCapReached).toBe(true)
+    expect(body.steps).toBe(3)
+    // one step short of the cap: an ordinary finished turn, no claim
+    installManageFetch({ w1: turn("build", 2) })
+    const short = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    const shortBody = await short.json()
+    expect(shortBody).toMatchObject({ state: "idle" })
+    expect(shortBody).not.toHaveProperty("stepCapReached")
+  })
+
+  test("what ran beats what was stored for the step-cap check", async () => {
+    statuses = {}
+    // An unlimited turn cannot reach a cap, however long it ran — even when
+    // the stored binding was never written (the pre-#168 shape).
+    installManageFetch({ w1: turn("build-unlimited", 5) })
+    const ranUnlimited = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    expect(await ranUnlimited.json()).not.toHaveProperty("stepCapReached")
+    // A member started unlimited before the binding was stored ran on the
+    // capped agent in fact: its messages say so, and the cut is reported.
+    installManageFetch({ w1: turn("build", 5) })
+    const ranCapped = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(
+        {
+          providerId: null,
+          modelId: null,
+          effort: null,
+          agent: "build-unlimited",
+        },
+        3,
+      ),
+      "GET",
+    )
+    expect(await ranCapped.json()).toMatchObject({
+      stepCap: "unlimited",
+      stepCapReached: true,
+    })
+    // A plugin agent has a limit of its own: nothing to claim.
+    installManageFetch({ w1: turn("researcher", 5) })
+    const other = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    expect(await other.json()).not.toHaveProperty("stepCapReached")
+  })
+
+  test("a step-cap turn in flight is not judged", async () => {
+    // The forced step is still running: the count already equals the cap
+    // but the turn has not ended. Only finished turns are read.
+    installManageFetch({ w1: turn("build", 3, { inFlight: true }) })
+    statuses = {}
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    const body = (await res.json()) as Record<string, unknown>
+    expect(body.running).toBe(true)
+    expect(body.state).toBe("starting")
+    expect(body).not.toHaveProperty("stepCapReached")
+    // and a hung one — unfinished, and past the starting grace — is not
+    // read as a cut either
+    installManageFetch({
+      w1: turn("build", 3, { inFlight: true }).map((row, index, all) =>
+        index === all.length - 1
+          ? { ...row, info: { ...row.info, time: { created: 1 } } }
+          : row,
+      ) as unknown[],
+    })
+    const hung = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    const hungBody = (await hung.json()) as Record<string, unknown>
+    expect(hungBody.state).toBe("stalled")
+    expect(hungBody).not.toHaveProperty("stepCapReached")
+  })
+
+  test("a stalled member's owned jobs are named when the desktop answers (#168)", async () => {
+    installManageFetch({
+      w1: [
+        {
+          info: { role: "user", time: { created: 1 } },
+          parts: [{ type: "text", text: "go" }],
+        },
+      ],
+    })
+    statuses = {}
+    processList = JSON.stringify([
+      {
+        id: "p-0a000000",
+        name: "integration-tests",
+        session: "w1",
+        pid: 4242,
+        cmd: "bun test",
+      },
+      {
+        id: "p-0b000000",
+        name: "someone-elses",
+        session: "ses_other",
+        pid: 4243,
+        cmd: "bun test",
+      },
+      { id: "bad", name: "dropped", session: "w1", pid: 1 },
+    ])
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      managedDb(),
+      "GET",
+    )
+    expect(await res.json()).toMatchObject({
+      state: "stalled",
+      processes: [
+        { id: "p-0a000000", name: "integration-tests", state: "running" },
+      ],
+    })
+    expect(
+      execArgs.some((args) => args[0] === "/usr/local/bin/ob-process"),
+    ).toBe(true)
+  })
+
+  test("owned jobs are absent when the desktop cannot answer, and on a clean finish", async () => {
+    installManageFetch({ w1: turn("build", 1) })
+    statuses = {}
+    // a clean finish: nothing to collect, and no desktop round trip at all
+    const clean = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      managedDb(),
+      "GET",
+    )
+    expect(await clean.json()).not.toHaveProperty("processes")
+    expect(
+      execArgs.some((args) => args[0] === "/usr/local/bin/ob-process"),
+    ).toBeFalse()
+    // a stall, but the desktop does not answer (no ob-process, or a
+    // saturated exec): absent means unknown, never "none running"
+    installManageFetch({
+      w1: [
+        {
+          info: { role: "user", time: { created: Date.now() - 600_000 } },
+          parts: [],
+        },
+      ],
+    })
+    const silent = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      managedDb(),
+      "GET",
+    )
+    const silentBody = await silent.json()
+    expect(silentBody).toMatchObject({ state: "stalled" })
+    expect(silentBody).not.toHaveProperty("processes")
+  })
+
+  test("a step-cap cut surfaces owned jobs like a stall does", async () => {
+    installManageFetch({ w1: turn("build", 3) })
+    statuses = {}
+    processList = "[]"
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      cappedDb(null, 3),
+      "GET",
+    )
+    // the lookup answered and found none: an empty list is a real answer
+    expect(await res.json()).toMatchObject({
+      stepCapReached: true,
+      processes: [],
+    })
+  })
+
+  test("sandbox threads cannot switch steps: the profile sets the limit", async () => {
+    installManageFetch()
+    const sandbox = Object.assign(managedDb(["p1"]), {
+      sandboxBySession: (id: string) =>
+        id === "p1" ? { id: "sbx", userId: "user-1", state: "running" } : null,
+    }) as Db
+    const res = await manage(
+      "/api/threads/p1/model",
+      { steps: "unlimited" },
+      sandbox,
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({
+      error: "sandbox threads cannot switch model, effort, or steps",
+    })
+    // a sandbox status carries no desktop step cap
+    const status = await manage(
+      "/api/threads/p1/status",
+      undefined,
+      sandbox,
+      "GET",
+    )
+    expect(await status.json()).not.toHaveProperty("stepCap")
   })
 
   test("post validates the message and refuses unmanaged threads", async () => {
