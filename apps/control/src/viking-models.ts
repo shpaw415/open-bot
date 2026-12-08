@@ -64,6 +64,45 @@ export function supportedVlmProviderIds(): string[] {
   return Object.keys(OPENCODE_VLM_PROVIDERS).sort()
 }
 
+// Non-secret naming of the backends a saved model set runs on, for the
+// OpenViking health card (#273). find/search need the embedding provider's
+// upstream credential (and the VLM's for expanded recall) while skill
+// get/save through ob-skill need neither, so the card has to say which
+// provider is which. Names only — never a key, never a base URL.
+export type VikingBackendNames = {
+  /** Embedding catalog id ("cloudflare-workers-ai", "openai", …). */
+  embeddingProvider: string
+  embeddingModel: string
+  /** "custom" (the embedding endpoint doubles as the VLM) or "opencode". */
+  vlmSource: string
+  /** The embedding provider (custom) or the OpenCode provider id (opencode). */
+  vlmProvider: string
+  /** The backend OpenViking is configured with, or "unresolved". */
+  vlmBackend: string
+  vlmModel: string
+}
+
+export function vikingBackendNames(
+  viking: VikingProvider | null,
+): VikingBackendNames | null {
+  if (!viking) return null
+  const custom = viking.vlmSource !== "opencode"
+  const providerId = custom ? viking.embedProvider : viking.vlmProvider.trim()
+  const backend = custom
+    ? embedSupportsCustomVlm(viking.embedProvider)
+      ? "openai"
+      : "unresolved"
+    : (OPENCODE_VLM_PROVIDERS[providerId]?.backend ?? "unresolved")
+  return {
+    embeddingProvider: viking.embedProvider,
+    embeddingModel: viking.embedModel.trim(),
+    vlmSource: custom ? "custom" : "opencode",
+    vlmProvider: providerId,
+    vlmBackend: backend,
+    vlmModel: viking.vlmModel.trim(),
+  }
+}
+
 export type ResolvedVikingVlm =
   | { backend: "openai-codex"; model: string }
   | {

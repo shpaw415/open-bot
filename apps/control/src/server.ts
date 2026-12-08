@@ -259,7 +259,7 @@ import {
   vikingEmbedCatalogPublic,
 } from "./viking-embedding-catalog"
 import { probeVikingHealth, type VikingHealth } from "./viking-health"
-import { supportedVlmProviderIds } from "./viking-models"
+import { supportedVlmProviderIds, vikingBackendNames } from "./viking-models"
 import { createVikingSkills } from "./viking-skills"
 import { vikingUserKey } from "./viking-user"
 import {
@@ -423,6 +423,72 @@ function userFromLlmToken(req: Request, db: Db) {
   const user = db.userById(userId)
   if (!user || user.disabled) return null
   return user
+}
+
+/**
+ * The passive health answer for GET /api/viking/health — one builder for the
+ * dashboard's session route and the agent's LLM-token route (#273). Never
+ * wakes a sleeping desktop: OpenViking is a desktop sidecar, so an asleep
+ * desktop is a health answer, not something to start.
+ */
+async function vikingHealthAnswer(
+  db: Db,
+  userId: string,
+): Promise<VikingHealth> {
+  const checkedAt = Date.now()
+  // Which upstream credential a search needs — names only, never a key.
+  const backends = vikingBackendNames(db.getVikingProvider(userId))
+  const backendFields: Partial<VikingHealth> = backends
+    ? {
+        embeddingProvider: backends.embeddingProvider,
+        embeddingModel: backends.embeddingModel,
+        vlmSource: backends.vlmSource,
+        vlmProvider: backends.vlmProvider,
+        vlmBackend: backends.vlmBackend,
+        vlmModel: backends.vlmModel,
+      }
+    : {}
+  const unreachable = (
+    status: VikingHealth["status"],
+    detail: string,
+  ): VikingHealth => ({
+    status,
+    detail,
+    errors: [],
+    components: [],
+    checkedAt,
+    semantic: null,
+    ...backendFields,
+  })
+  const phase = await desktopPhase(userId)
+  if (phase !== "running")
+    return unreachable(
+      phase === "starting" ? "starting" : "asleep",
+      phase === "starting"
+        ? "the desktop is starting — OpenViking comes up with it"
+        : "OpenViking sleeps with the desktop — start the desktop to bring it up",
+    )
+  const desktop = db.desktop(userId)
+  if (!desktop)
+    return unreachable("asleep", "no desktop exists for this user yet")
+  try {
+    const base = await endpoint(userId, "viking", 1933)
+    return {
+      ...(await probeVikingHealth(base, desktop.vikingKey, fetch, {
+        // The peer id the plugin runs with, so the search probe asks as the
+        // MCP client does.
+        peerId: `user-${names(userId).key}`,
+      })),
+      ...backendFields,
+    }
+  } catch (error) {
+    return unreachable(
+      "down",
+      error instanceof Error
+        ? `the OpenViking container is unreachable: ${error.message}`
+        : "the OpenViking container is unreachable",
+    )
+  }
 }
 
 const JSON_BODY_MAX = 1_000_000
@@ -1701,6 +1767,15 @@ async function api(
       }
     }
   }
+  // The agent token reads the same passive health answer as the dashboard,
+  // so a failing openviking_find / openviking_search can be self-diagnosed
+  // (#273). No token falls through to the session route below.
+  if (url.pathname === "/api/viking/health" && req.method === "GET") {
+    const agent = userFromLlmToken(req, db)
+    if (agent && passwordChangeBlocked(agent, url.pathname))
+      return json({ error: "password change required" }, 403)
+    if (agent) return json(await vikingHealthAnswer(db, agent.id))
+  }
   const user = userFrom(req, db)
   if (!user)
     return json(
@@ -2281,48 +2356,9 @@ async function api(
     return json({ ok: true, applied })
   }
   if (url.pathname === "/api/viking/health" && req.method === "GET") {
-    // Passive health read — never wakes a sleeping desktop. OpenViking is a
-    // desktop sidecar, so an asleep desktop means the instance is down by
-    // design and that is the honest answer.
-    const phase = await desktopPhase(user.id)
-    if (phase !== "running") {
-      const body: VikingHealth = {
-        status: phase === "starting" ? "starting" : "asleep",
-        detail:
-          phase === "starting"
-            ? "the desktop is starting — OpenViking comes up with it"
-            : "OpenViking sleeps with the desktop — start the desktop to bring it up",
-        errors: [],
-        components: [],
-        checkedAt: Date.now(),
-      }
-      return json(body)
-    }
-    const desktop = db.desktop(user.id)
-    if (!desktop) {
-      return json({
-        status: "asleep",
-        detail: "no desktop exists for this user yet",
-        errors: [],
-        components: [],
-        checkedAt: Date.now(),
-      } satisfies VikingHealth)
-    }
-    try {
-      const base = await endpoint(user.id, "viking", 1933)
-      return json(await probeVikingHealth(base, desktop.vikingKey))
-    } catch (error) {
-      return json({
-        status: "down",
-        detail:
-          error instanceof Error
-            ? `the OpenViking container is unreachable: ${error.message}`
-            : "the OpenViking container is unreachable",
-        errors: [],
-        components: [],
-        checkedAt: Date.now(),
-      } satisfies VikingHealth)
-    }
+    // Passive health read — never wakes a sleeping desktop. Shared with the
+    // agent-token route (vikingHealthAnswer).
+    return json(await vikingHealthAnswer(db, user.id))
   }
   if (url.pathname === "/api/viking" && req.method === "GET") {
     const saved = db.getVikingProvider(user.id)
