@@ -369,3 +369,21 @@ describe("parseActivityLimit", () => {
     expect(parseActivityLimit("99999")).toBe(ACTIVITY_MAX_LIMIT)
   })
 })
+
+test("a secret spelled in a tool's title never reaches the coordinator", () => {
+  // opencode sets a shell tool's title to its raw command line.
+  const secret = "sk-live-abcdefghijklmnop"
+  const [row] = threadActivity(
+    [
+      tool("bash", {
+        status: "completed",
+        title: `curl -sS -H 'Authorization: Bearer ${secret}' https://api.test/v1`,
+        error: "",
+      }),
+    ],
+    10,
+  ).rows
+  expect(row.title).toContain("redacted")
+  expect(row.title).not.toContain(secret)
+  expect(JSON.stringify(row)).not.toContain(secret)
+})

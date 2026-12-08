@@ -647,7 +647,7 @@ case "$cmd" in
         then "(no text messages yet — recent activity is tool calls only, or only synthetic text and summaries; the thread may still be working: `ob-thread activity \($id)` shows the recent tool work, `ob-thread wait \($id)` blocks until it finishes)"
         elif $n == 0 or $shown_total <= $n
         then ($visible[-$n:] | join("\n\n")) + (if $hidden > 0 then "\n\n(all \($shown_total) text message(s) shown; \($hidden) more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries; recent tool work: `ob-thread activity \($id)`)" else "" end)
-        else ($visible[-$n:] | join("\n\n")) + "\n\n(showing the last \($n) visible of \($shown_total) text message(s); \($hidden) more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries; older text: `ob-thread read \($id) 0`; recent tool work: `ob-thread activity \($id)`)"
+        else ($visible[-$n:] | join("\n\n")) + "\n\n(showing the last \($n) visible of \($shown_total) text message(s)" + (if $hidden > 0 then "; \($hidden) more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries" else "" end) + "; older text: `ob-thread read \($id) 0`; recent tool work: `ob-thread activity \($id)`)"
         end
       end'
     ;;

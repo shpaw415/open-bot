@@ -7,6 +7,7 @@
 // touched paths) plus text leads, with the startup noise skipped and
 // counted instead of printed. Pure: no HTTP, no clock, unit-testable.
 import { stripAnsi } from "./login-urls"
+import { redactSecrets } from "./watchdog-rules"
 
 export const ACTIVITY_DEFAULT_LIMIT = 40
 export const ACTIVITY_MAX_LIMIT = 1000
@@ -82,9 +83,11 @@ type MessageLike = {
 
 /** One printable line: ANSI escape sequences and control characters
  * dropped (a tool title can carry colored command output), whitespace
- * runs folded to single spaces. */
+ * runs folded to single spaces. Secrets are masked first with the shared
+ * watchdog redaction: opencode sets a shell tool's title to its raw command
+ * line, and a key spelled there must not reach the coordinator's context. */
 function fold(text: string): string {
-  return stripAnsi(text).replace(/\s+/g, " ").trim()
+  return redactSecrets(stripAnsi(text)).replace(/\s+/g, " ").trim()
 }
 
 function clip(text: string, cap: number): string {

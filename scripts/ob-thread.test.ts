@@ -1622,6 +1622,20 @@ test("read hides synthetic/ignored text and summaries, and its footnote counts v
       "(all 4 text message(s) shown; 2 more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries; recent tool work: `ob-thread activity ses_1`)",
     )
     expect(all.stdout).not.toContain("showing the last")
+    // A transcript with nothing hidden gets no "0 more message(s)" clause.
+    const plainJson = JSON.stringify([
+      { info: { role: "user" }, parts: [{ type: "text", text: "one" }] },
+      { info: { role: "assistant" }, parts: [{ type: "text", text: "two" }] },
+      { info: { role: "user" }, parts: [{ type: "text", text: "three" }] },
+    ])
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh\nprintf '%s\\n' '${plainJson}'\n`,
+    )
+    const plain = await run(home, ["read", "ses_1", "1"])
+    expect(plain.stdout).toBe(
+      "[user] three\n\n(showing the last 1 visible of 3 text message(s); older text: `ob-thread read ses_1 0`; recent tool work: `ob-thread activity ses_1`)\n",
+    )
     // Everything the dashboard hides stays out of the transcript.
     for (const hidden of ["PROFILE", "compaction summary", "hidden reminder"])
       expect(all.stdout).not.toContain(hidden)
