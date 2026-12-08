@@ -74,6 +74,14 @@ type GlmRunner = {
 }
 
 export const GLM_REVIEW_MAX_TOKENS = 8192
+// The one in-worker retry for a reply that carries content but no verdict:
+// the same reasoning effort (a verdict reached with less reasoning is not an
+// equal verdict) and an explicit JSON-only instruction appended to the
+// system prompt, so the untrusted plugin content stays confined to its own
+// user message.
+export const GLM_RETRY_REASONING_EFFORT = "high"
+export const STRICT_VERDICT_INSTRUCTION =
+  "Reply with a single JSON object matching the schema only — no prose, no code fences."
 
 const VERDICT_SCHEMA = {
   type: "object",
@@ -99,20 +107,31 @@ const VERDICT_SCHEMA = {
   },
 }
 
+type VerdictRequestOptions = {
+  reasoningEffort: "high" | "low"
+  strict: boolean
+}
+
 function verdictRequest(
   systemPrompt: string,
   schemaName: string,
   userContent: string,
+  options: VerdictRequestOptions = { reasoningEffort: "high", strict: false },
 ): Record<string, unknown> {
   return {
     messages: [
-      { role: "system", content: systemPrompt },
+      {
+        role: "system",
+        content: options.strict
+          ? `${systemPrompt}\n\n${STRICT_VERDICT_INSTRUCTION}`
+          : systemPrompt,
+      },
       { role: "user", content: userContent },
     ],
     max_tokens: GLM_REVIEW_MAX_TOKENS,
     max_completion_tokens: GLM_REVIEW_MAX_TOKENS,
     temperature: 0.1,
-    reasoning_effort: "high",
+    reasoning_effort: options.reasoningEffort,
     response_format: {
       type: "json_schema",
       json_schema: {
@@ -124,14 +143,39 @@ function verdictRequest(
   }
 }
 
+const RETRY_OPTIONS: VerdictRequestOptions = {
+  reasoningEffort: GLM_RETRY_REASONING_EFFORT,
+  strict: true,
+}
+
 export function glmReviewRequest(userContent: string): Record<string, unknown> {
   return verdictRequest(SYSTEM_PROMPT, "security_verdict", userContent)
+}
+
+export function glmRetryRequest(userContent: string): Record<string, unknown> {
+  return verdictRequest(
+    SYSTEM_PROMPT,
+    "security_verdict",
+    userContent,
+    RETRY_OPTIONS,
+  )
 }
 
 export function privacyReviewRequest(
   userContent: string,
 ): Record<string, unknown> {
   return verdictRequest(PRIVACY_SYSTEM_PROMPT, "privacy_verdict", userContent)
+}
+
+export function privacyRetryRequest(
+  userContent: string,
+): Record<string, unknown> {
+  return verdictRequest(
+    PRIVACY_SYSTEM_PROMPT,
+    "privacy_verdict",
+    userContent,
+    RETRY_OPTIONS,
+  )
 }
 
 function modelContent(result: unknown): {
@@ -483,10 +527,177 @@ function normalizeFindings(parsed: unknown): SecurityFinding[] {
   return findings
 }
 
+export type ReviewPassName = "security" | "privacy"
+
+// "call": the model call raised or timed out before any content came back.
+// "parse": content came back (or none did) but carried no verdict.
+export type TransientStage = "call" | "parse"
+
+export type TransientReason =
+  // The model call raised.
+  | "exception"
+  // No content at all.
+  | "empty"
+  // The token limit was reached first (finish_reason length / max_tokens).
+  | "exhausted"
+  // Content was present and still carried no verdict after the stricter retry.
+  | "unparseable"
+
+// Structured detail of one transient failure. On the final delivery attempt
+// it is what security_error holds (compact JSON from transientDetailText), so
+// an author sees which pass failed, where, and why instead of a bare
+// "review returned no usable verdict".
+export type ReviewFailureDetail = {
+  pass: ReviewPassName
+  stage: TransientStage
+  reason: TransientReason
+  finishReason: string | null
+  contentChars: number
+  attempt: number
+}
+
+export type TransientFailure = Omit<ReviewFailureDetail, "attempt" | "pass">
+
+const REASON_TEXT: Record<TransientReason, string> = {
+  exception: "the model call raised before a verdict",
+  empty: "the model returned no content",
+  exhausted: "the model exhausted its token budget before a verdict",
+  unparseable: "the model reply carried no verdict",
+}
+
+// security_error is a TEXT column sliced to 500 chars on write.
+const DETAIL_TEXT_MAX = 500
+const FINISH_REASON_MAX = 40
+
+export function transientDetailText(detail: ReviewFailureDetail): string {
+  return JSON.stringify({
+    pass: detail.pass,
+    stage: detail.stage,
+    finishReason:
+      typeof detail.finishReason === "string"
+        ? detail.finishReason.slice(0, FINISH_REASON_MAX)
+        : null,
+    contentChars: detail.contentChars,
+    attempt: detail.attempt,
+    reason: detail.reason,
+  }).slice(0, DETAIL_TEXT_MAX)
+}
+
+const PASSES: readonly ReviewPassName[] = ["security", "privacy"]
+const STAGES: readonly TransientStage[] = ["call", "parse"]
+const REASONS: readonly TransientReason[] = [
+  "exception",
+  "empty",
+  "exhausted",
+  "unparseable",
+]
+
+// Reads back what transientDetailText wrote. Null for anything else, i.e. the
+// human-readable message of a genuinely terminal problem.
+export function parseFailureDetail(
+  text: string | null | undefined,
+): ReviewFailureDetail | null {
+  if (!text || !text.startsWith("{")) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== "object") return null
+  const record = parsed as Record<string, unknown>
+  if (
+    !PASSES.includes(record.pass as ReviewPassName) ||
+    !STAGES.includes(record.stage as TransientStage) ||
+    !REASONS.includes(record.reason as TransientReason) ||
+    typeof record.attempt !== "number"
+  ) {
+    return null
+  }
+  return {
+    pass: record.pass as ReviewPassName,
+    stage: record.stage as TransientStage,
+    reason: record.reason as TransientReason,
+    finishReason:
+      typeof record.finishReason === "string" ? record.finishReason : null,
+    contentChars:
+      typeof record.contentChars === "number" ? record.contentChars : 0,
+    attempt: record.attempt,
+  }
+}
+
+// A review failure that says nothing about the plugin: a model hiccup, an
+// empty or token-starved reply, a reply with no verdict in it. It is thrown,
+// never returned as a terminal "error" review, so the queue consumer retries
+// the delivery; only the last attempt records it as terminal.
+export class ReviewTransientError extends Error {
+  readonly pass: ReviewPassName
+  readonly stage: TransientStage
+  readonly reason: TransientReason
+  readonly finishReason: string | null
+  readonly contentChars: number
+
+  constructor(
+    detail: TransientFailure & { pass: ReviewPassName },
+    options?: ErrorOptions,
+  ) {
+    super(
+      `${detail.pass} pass: ${REASON_TEXT[detail.reason]}${detail.finishReason ? ` (finish_reason=${detail.finishReason})` : ""}`,
+      options,
+    )
+    this.name = "ReviewTransientError"
+    this.pass = detail.pass
+    this.stage = detail.stage
+    this.reason = detail.reason
+    this.finishReason = detail.finishReason
+    this.contentChars = detail.contentChars
+  }
+
+  // From an invalid verdict: why its model result carried no verdict.
+  static fromVerdict(
+    pass: ReviewPassName,
+    verdict: GlmVerdict,
+  ): ReviewTransientError {
+    return new ReviewTransientError({
+      pass,
+      ...(verdict.failure ?? {
+        stage: "parse",
+        reason: verdict.exhausted ? "exhausted" : "unparseable",
+        finishReason: null,
+        contentChars: 0,
+      }),
+    })
+  }
+
+  detailText(attempt: number): string {
+    return transientDetailText({
+      pass: this.pass,
+      stage: this.stage,
+      reason: this.reason,
+      finishReason: this.finishReason,
+      contentChars: this.contentChars,
+      attempt,
+    })
+  }
+}
+
+// instanceof is the primary check; the name keeps it working should a bundler
+// ever duplicate the module.
+export function isReviewTransientError(
+  error: unknown,
+): error is ReviewTransientError {
+  return (
+    error instanceof ReviewTransientError ||
+    (error instanceof Error && error.name === "ReviewTransientError")
+  )
+}
+
 type GlmVerdict = {
   verdict: "pass" | "concern" | "invalid"
   findings: SecurityFinding[]
   exhausted: boolean
+  // Set only on an invalid verdict.
+  failure?: TransientFailure
 }
 
 export type MergedReview = {
@@ -499,7 +710,9 @@ export type MergedReview = {
 // concern verdict (its prompt alone judges severity); the privacy pass
 // blocks only when it flagged a medium or high finding — low privacy
 // findings stay informational. An unusable verdict from either pass errors
-// the review so a republish retries instead of passing unreviewed.
+// the review so a republish retries instead of passing unreviewed (the
+// passes themselves throw a ReviewTransientError before returning one; this
+// branch is the belt to that brace).
 export function mergeReviewVerdicts(
   securityVerdict: GlmVerdict,
   privacyVerdict: GlmVerdict,
@@ -525,54 +738,117 @@ export function mergeReviewVerdicts(
   return { status: concern ? "concern" : "pass", findings, error: null }
 }
 
+function isTokenLimit(finishReason: string | null): boolean {
+  return finishReason === "length" || finishReason === "max_tokens"
+}
+
+// Why a model result carries no verdict.
+export function failureFromModelResult(result: unknown): TransientFailure {
+  const { text, finishReason } = modelContent(result)
+  const contentChars = text.length
+  if (isTokenLimit(finishReason)) {
+    return { stage: "parse", reason: "exhausted", finishReason, contentChars }
+  }
+  if (!text.trim()) {
+    return {
+      stage: "parse",
+      reason: "empty",
+      finishReason,
+      contentChars: 0,
+    }
+  }
+  return {
+    stage: "parse",
+    reason: "unparseable",
+    finishReason,
+    contentChars,
+  }
+}
+
 export function verdictFromModelResult(result: unknown): GlmVerdict {
   const { text, finishReason } = modelContent(result)
   const parsed = extractJson(text)
   const verdict = normalizeVerdict(parsed) ?? "invalid"
-  return {
-    verdict,
-    findings: normalizeFindings(parsed),
-    exhausted:
-      verdict === "invalid" && (!text.trim() || finishReason === "length"),
+  if (verdict === "invalid") {
+    return {
+      verdict,
+      findings: [],
+      exhausted: !text.trim() || isTokenLimit(finishReason),
+      failure: failureFromModelResult(result),
+    }
+  }
+  return { verdict, findings: normalizeFindings(parsed), exhausted: false }
+}
+
+async function callReviewModel(
+  runner: GlmRunner,
+  pass: ReviewPassName,
+  request: Record<string, unknown>,
+): Promise<GlmVerdict> {
+  try {
+    return verdictFromModelResult(await runner.run(MODEL, request))
+  } catch (error) {
+    throw new ReviewTransientError(
+      {
+        pass,
+        stage: "call",
+        reason: "exception",
+        finishReason: null,
+        contentChars: 0,
+      },
+      { cause: error },
+    )
   }
 }
 
+// One review pass. A model exception, an empty reply, or a reply the token
+// limit cut off is transient on the spot (a fresh delivery is the retry that
+// can help). A reply that carries content but no verdict gets exactly one
+// stricter retry; anything still unusable is transient too. Nothing in here
+// ever returns an invalid verdict.
 async function runReviewPass(
   ai: NonNullable<Env["AI"]>,
   request: Record<string, unknown>,
-  label: string,
+  retryRequest: Record<string, unknown>,
+  pass: ReviewPassName,
 ): Promise<GlmVerdict> {
   const runner = ai as unknown as GlmRunner
-  try {
-    const result = await runner.run(MODEL, request)
-    const verdict = verdictFromModelResult(result)
-    if (verdict.verdict === "invalid") {
-      const { finishReason, text } = modelContent(result)
-      console.error(`${label} review verdict unusable`, {
-        exhausted: verdict.exhausted,
-        finishReason,
-        contentChars: text.length,
-      })
-    }
-    return verdict
-  } catch (error) {
-    console.error(`${label} review AI call failed`, error)
-    return { verdict: "invalid", findings: [], exhausted: false }
+  const verdict = await callReviewModel(runner, pass, request)
+  if (verdict.verdict !== "invalid") return verdict
+  if (verdict.failure?.reason !== "unparseable") {
+    throw ReviewTransientError.fromVerdict(pass, verdict)
   }
+  console.error(`${pass} review verdict unusable — retrying once`, {
+    finishReason: verdict.failure.finishReason,
+    contentChars: verdict.failure.contentChars,
+  })
+  const retried = await callReviewModel(runner, pass, retryRequest)
+  if (retried.verdict !== "invalid") return retried
+  throw ReviewTransientError.fromVerdict(pass, retried)
 }
 
 async function runGlmReview(
   ai: NonNullable<Env["AI"]>,
   userContent: string,
 ): Promise<GlmVerdict> {
-  return runReviewPass(ai, glmReviewRequest(userContent), "security")
+  return runReviewPass(
+    ai,
+    glmReviewRequest(userContent),
+    glmRetryRequest(userContent),
+    "security",
+  )
 }
 
 async function runPrivacyReview(
   ai: NonNullable<Env["AI"]>,
   userContent: string,
 ): Promise<GlmVerdict> {
-  return runReviewPass(ai, privacyReviewRequest(userContent), "privacy")
+  return runReviewPass(
+    ai,
+    privacyReviewRequest(userContent),
+    privacyRetryRequest(userContent),
+    "privacy",
+  )
 }
 
 function buildUserContent(
@@ -841,16 +1117,43 @@ export async function reviewPublish(
 
   // Two independent AI passes over the same content: the security pass hunts
   // malicious behavior, the privacy pass hunts hard-coded personal
-  // information. Both must return a usable verdict — an unusable one fails
-  // the review so a republish retries instead of passing unreviewed.
-  const [securityVerdict, privacyVerdict] = await Promise.all([
+  // information. Both must return a usable verdict — a missing one is thrown
+  // as a ReviewTransientError (retried by the consumer) so the version is
+  // never passed unreviewed and never parked as a terminal error either.
+  // One exception: a blocking concern the other pass already reached is
+  // applied, not retried away — a redelivery that happens to pass must never
+  // erase it.
+  const settled = await Promise.allSettled([
     runGlmReview(env.AI, userContent),
     runPrivacyReview(env.AI, userContent),
   ])
+  const failure = settled.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  )
+  // Stands in for a pass that threw: it blocks nothing, so the verdict that
+  // did come back decides alone, and a clean one rethrows the failure below.
+  const unreviewed: GlmVerdict = {
+    verdict: "pass",
+    findings: [],
+    exhausted: false,
+  }
+  const securityVerdict =
+    settled[0].status === "fulfilled" ? settled[0].value : unreviewed
+  const privacyVerdict =
+    settled[1].status === "fulfilled" ? settled[1].value : unreviewed
   const merged = mergeReviewVerdicts(securityVerdict, privacyVerdict)
   if (merged.status === "error") {
-    return { status: "error", ...base, error: merged.error }
+    throw (
+      failure?.reason ??
+      ReviewTransientError.fromVerdict(
+        securityVerdict.verdict === "invalid" ? "security" : "privacy",
+        securityVerdict.verdict === "invalid"
+          ? securityVerdict
+          : privacyVerdict,
+      )
+    )
   }
+  if (failure && merged.status !== "concern") throw failure.reason
   findings.push(...merged.findings)
 
   if (merged.status === "concern") {
