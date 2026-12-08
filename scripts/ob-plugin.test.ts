@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 
 const script = join(import.meta.dir, "ob-plugin.sh")
 
@@ -479,6 +479,359 @@ test("ob-plugin doctor fails when a declared files[] source is missing", async (
     expect(result.code).toBe(1)
     expect(result.stderr).toContain("missing from the plugin directory")
     expect(result.stderr).toContain("server/gone.ts")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// ---- validate: one unambiguous outcome (#297) -------------------------------
+// The last stdout line is the only verdict: `valid` | `valid with warnings`
+// (exit 0) | `rejected for publish: <reason>` (exit 1). A receipt written
+// from the text must never read "valid, exit 0" for a plugin the publish
+// rejects, so no check prints a verdict of its own.
+
+type FixtureFile = {
+  name: string
+  source: string
+  exec?: boolean
+  // A number writes that many bytes (for window tests); a string is the body.
+  body: string | number
+}
+
+function pluginFixture(
+  home: string,
+  files: FixtureFile[],
+  manifestExtra: Record<string, unknown> = {},
+) {
+  const dir = join(home, "plugins-create/price-scout")
+  mkdirSync(dir, { recursive: true })
+  for (const file of files) {
+    mkdirSync(dirname(join(dir, file.source)), { recursive: true })
+    writeFileSync(
+      join(dir, file.source),
+      typeof file.body === "number" ? "x".repeat(file.body) : file.body,
+    )
+  }
+  writeFileSync(
+    join(dir, "open-bot.plugin.json"),
+    JSON.stringify({
+      id: "price-scout",
+      version: "0.1.0",
+      repo: "shpaw415/price-scout",
+      files: files.map(({ name, source, exec }) => ({
+        name,
+        source,
+        ...(exec === undefined ? {} : { exec }),
+      })),
+      ...manifestExtra,
+    }),
+  )
+  return dir
+}
+
+const TINY_PAGE: FixtureFile[] = [
+  {
+    name: "server.ts",
+    source: "server/server.ts",
+    body: 'Bun.serve({ port: Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740), fetch() { return new Response("ok") } })\n',
+  },
+  {
+    name: "index.html",
+    source: "server/index.html",
+    exec: false,
+    body: '<!doctype html><html><head><link rel="stylesheet" href="./styles.css" /></head><body><p id="status">x</p><script type="module" src="./app.ts"></script></body></html>\n',
+  },
+  {
+    name: "app.ts",
+    source: "server/app.ts",
+    exec: false,
+    body: 'const status = document.getElementById("status") as HTMLElement | null\nconst res = await fetch("api/ping")\n',
+  },
+  {
+    name: "styles.css",
+    source: "server/styles.css",
+    exec: false,
+    body: "body { margin: 0 }\n",
+  },
+]
+const DASHBOARD = {
+  dashboard: { pages: { entry: "server.ts", ui: "server/index.html" } },
+}
+const VALIDATE_OK = JSON.stringify({
+  ok: true,
+  permissions: ["Installs 4 payload files"],
+})
+
+// PATH without a bun binary: the build check must downgrade to a warning.
+function pathWithoutBun(bin: string) {
+  const kept = (process.env.PATH ?? "").split(":").filter((entry) => {
+    if (entry === "" || entry.endsWith(".bun/bin")) return false
+    return !existsSync(join(entry, "bun"))
+  })
+  return [bin, ...kept].join(":")
+}
+
+async function runValidate(
+  home: string,
+  dir: string,
+  args: string[] = [],
+  env: Record<string, string> = {},
+) {
+  const bin = fakeCurl(home, VALIDATE_OK)
+  const proc = Bun.spawn(["sh", script, "validate", dir, ...args], {
+    env: {
+      ...process.env,
+      HOME: home,
+      OPEN_BOT_LLM_TOKEN: "test",
+      PATH: `${bin}:${process.env.PATH ?? ""}`,
+      CURL_ARGS: join(home, "curl.args"),
+      CURL_BODY: join(home, "curl.body"),
+      ...env,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  const lines = stdout.trimEnd().split("\n")
+  return { code, stdout, stderr, last: lines[lines.length - 1] ?? "" }
+}
+
+test("ob-plugin validate rejects an oversize payload file with one outcome line and no valid verdict", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, [
+      ...TINY_PAGE.filter((file) => file.name !== "styles.css"),
+      {
+        name: "styles.css",
+        source: "server/styles.css",
+        exec: false,
+        body: 1_000_001,
+      },
+    ])
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(1)
+    // The final line names the outcome, the window, the file, its size and
+    // the split guidance — and nothing before it claims the plugin is valid.
+    expect(result.last).toMatch(/^rejected for publish: /)
+    expect(result.last).toContain('"server/styles.css" is 1000001 chars')
+    expect(result.last).toContain("1000000 chars per file")
+    expect(result.last).toContain("split")
+    expect(result.stdout).not.toMatch(/^valid/m)
+    expect(result.stdout).not.toContain("valid with warnings")
+    expect(result.stderr).not.toContain("warning: payload files past")
+    expect(result.stderr).not.toContain("parameter not set")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate ends with valid and exit 0 inside the review windows", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, TINY_PAGE, DASHBOARD)
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid")
+    expect(result.stdout).toContain("ui build: ok (")
+    expect(result.stdout).toContain(" - Installs 4 payload files")
+    expect(result.stdout).not.toMatch(/^rejected for publish/m)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate reports an advisory-only plugin as valid with warnings, exit 0", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, TINY_PAGE, DASHBOARD)
+    // Without bun the UI build check is skipped: unverified, not rejected.
+    const bin = join(home, "bin")
+    mkdirSync(bin, { recursive: true })
+    const result = await runValidate(home, dir, [], {
+      PATH: pathWithoutBun(bin),
+    })
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid with warnings")
+    expect(result.stdout).toContain("warning: bun not found")
+    expect(result.stdout).not.toMatch(/^valid$/m)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate names a missing declared source, a failed manifest, and a failed build as rejections", async () => {
+  // (a) a declared files[] source that is not on disk
+  const missing = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    // The manifest declares a source the checkout never ships.
+    const dir = pluginFixture(missing, [], {
+      files: [{ name: "gone.ts", source: "server/gone.ts" }],
+    })
+    const result = await runValidate(missing, dir)
+    expect(result.code).toBe(1)
+    expect(result.last).toBe(
+      'rejected for publish: declared files[] source "server/gone.ts" is missing from the plugin directory — fix the spelling or add the file (the release review cannot read it, and the install would only 404 later)',
+    )
+    expect(result.stdout).not.toMatch(/^valid/m)
+  } finally {
+    rmSync(missing, { recursive: true, force: true })
+  }
+  // (b) the control plane rejects the manifest: issues listed, one outcome
+  const invalid = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(invalid, [])
+    const bin = fakeCurl(
+      invalid,
+      JSON.stringify({
+        ok: false,
+        issues: [
+          { path: "files[0]", message: "file.name must match a file name" },
+        ],
+      }),
+    )
+    const proc = Bun.spawn(["sh", script, "validate", dir], {
+      env: {
+        ...process.env,
+        HOME: invalid,
+        OPEN_BOT_LLM_TOKEN: "test",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        CURL_ARGS: join(invalid, "curl.args"),
+        CURL_BODY: join(invalid, "curl.body"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, , code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    const last = stdout.trimEnd().split("\n").pop() ?? ""
+    expect(code).toBe(1)
+    expect(stdout).toContain(" - files[0]: file.name must match a file name")
+    expect(last).toBe(
+      "rejected for publish: the manifest failed validation (1 issue(s) listed above)",
+    )
+    expect(stdout).not.toContain("\ninvalid\n")
+  } finally {
+    rmSync(invalid, { recursive: true, force: true })
+  }
+  // (c) the dashboard UI does not build
+  const broken = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(
+      broken,
+      TINY_PAGE.map((file) =>
+        // JSX in a .ts file is a syntax error for bun's transpiler (an
+        // unused import would be dropped before resolution and build fine).
+        file.name === "app.ts"
+          ? {
+              ...file,
+              body: 'const el = document.querySelector("p")!\nel.innerHTML = <b>jsx</b>\n',
+            }
+          : file,
+      ),
+      DASHBOARD,
+    )
+    const result = await runValidate(broken, dir)
+    expect(result.code).toBe(1)
+    expect(result.last).toMatch(
+      /^rejected for publish: the dashboard UI build failed for dashboard\.pages\.ui "server\/index\.html"/,
+    )
+    expect(result.stderr).toContain("Syntax Error")
+    expect(result.stdout).not.toMatch(/^valid/m)
+  } finally {
+    rmSync(broken, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate stays a rejection when the control plane does not answer", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, TINY_PAGE)
+    const bin = fakeCurl(home, "", true)
+    const proc = Bun.spawn(["sh", script, "validate", dir], {
+      env: {
+        ...process.env,
+        HOME: home,
+        OPEN_BOT_LLM_TOKEN: "test",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        CURL_ARGS: join(home, "curl.args"),
+        CURL_BODY: join(home, "curl.body"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, , code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    expect(code).toBe(1)
+    const last = stdout.trimEnd().split("\n").pop() ?? ""
+    expect(last).toMatch(
+      /^rejected for publish: the control plane did not answer the manifest check/,
+    )
+    expect(stdout).not.toMatch(/^valid/m)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate --json reports one JSON document consistent with the exit code", async () => {
+  // rejected
+  const rejected = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(rejected, [
+      {
+        name: "big.css",
+        source: "server/big.css",
+        exec: false,
+        body: 1_000_001,
+      },
+    ])
+    const result = await runValidate(rejected, dir, ["--json"])
+    expect(result.code).toBe(1)
+    const doc = JSON.parse(result.stdout)
+    expect(doc.valid).toBe(false)
+    expect(doc.outcome).toMatch(/^rejected for publish: /)
+    expect(doc.errors).toHaveLength(1)
+    expect(doc.errors[0]).toContain('"server/big.css" is 1000001 chars')
+    expect(doc.warnings).toEqual([])
+    expect(doc.manifest).toMatchObject({ ok: true, verified: true })
+  } finally {
+    rmSync(rejected, { recursive: true, force: true })
+  }
+  // valid
+  const valid = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(valid, TINY_PAGE, DASHBOARD)
+    const result = await runValidate(valid, dir, ["--json"])
+    expect(result.code).toBe(0)
+    const doc = JSON.parse(result.stdout)
+    expect(doc.valid).toBe(true)
+    expect(doc.outcome).toBe("valid")
+    expect(doc.errors).toEqual([])
+    expect(doc.warnings).toEqual([])
+    expect(doc.reason).toBeNull()
+    expect(doc.ui).toMatchObject({ entry: "server/index.html" })
+    expect(typeof doc.ui.bundleBytes).toBe("number")
+  } finally {
+    rmSync(valid, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate rejects an unknown option as a usage error", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, [])
+    const result = await runValidate(home, dir, ["--yaml"])
+    expect(result.code).toBe(2)
+    expect(result.stderr).toContain("unknown option: --yaml")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

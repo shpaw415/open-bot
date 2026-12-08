@@ -13,7 +13,10 @@ usage() {
 Usage:
   ob-plugin new NAME                 scaffold a plugin project in ~/plugins-create/NAME
                                      (also adds it to the dashboard project list, plugins group)
-  ob-plugin validate DIR             validate DIR/open-bot.plugin.json
+  ob-plugin validate DIR [--json]    validate DIR/open-bot.plugin.json; the last line is the
+                                       one outcome: valid | valid with warnings (exit 0) |
+                                       rejected for publish: <reason> (exit 1); --json prints
+                                       {valid, outcome, warnings[], errors[]} instead
   ob-plugin publish DIR [--yes]      publish the plugin to the marketplace (repo + release must
                                       exist; --yes skips the non-TTY confirmation, so scripts
                                       don't need `yes |`)
@@ -186,6 +189,13 @@ warnings_warn() {
   done
 }
 
+# One compact line describing a non-JSON control-plane answer (an HTML error
+# page from the edge, a truncated body) — read from stdin, never the markup
+# itself.
+non_json_digest() {
+  tr '\n\r' '  ' | sed 's/<[^>]*>//g' | sed 's/  */ /g' | cut -c1-200
+}
+
 fail_on_error() {
   msg=$(printf '%s' "$1" | jq -r 'if type == "object" then (.error // empty) else empty end' 2>/dev/null) || msg=""
   if [ -n "$msg" ]; then
@@ -196,7 +206,7 @@ fail_on_error() {
   # HTML error page from the edge, a truncated body) is a failure — print a
   # compact digest instead of echoing markup or feeding it to jq as a result.
   if ! printf '%s' "$1" | jq -e 'if type == "object" or type == "array" then true else empty end' >/dev/null 2>&1; then
-    digest=$(printf '%s' "$1" | tr '\n\r' '  ' | sed 's/<[^>]*>//g' | sed 's/  */ /g' | cut -c1-200)
+    digest=$(printf '%s' "$1" | non_json_digest)
     echo "ob-plugin: control plane returned a non-JSON error page${digest:+: $digest}" >&2
     echo "  the edge/tunnel in front of $BASE may be failing — retry, or check marketplace status" >&2
     exit 1
@@ -301,24 +311,41 @@ urlencode() {
   printf '%s' "$1" | jq -sRr @uri
 }
 
+# Security-review coverage windows, mirrored from packages/plugin-kit
+# (REVIEW_* constants; the plugin-kit drift test asserts this text stays in
+# sync). Payload bytes and manifest JSON past these windows are NOT reviewed:
+# the marketplace fails the publish closed instead of silently truncating.
+REVIEW_PAYLOAD_FILE_CHARS=1000000
+REVIEW_PAYLOAD_TOTAL_CHARS=2000000
+REVIEW_MANIFEST_CHARS=150000
+REVIEW_TAR_PATH_MAX=99
+
+# `ob-plugin validate` ends with exactly ONE outcome line — the last line on
+# stdout, and the only place the words "valid" and "rejected" appear:
+#   valid                            exit 0
+#   valid with warnings              exit 0 (warnings are advisory)
+#   rejected for publish: <reason>   exit 1
+# Every check appends its findings to the files named by $errors and
+# $warnings (one entry per line) instead of printing a verdict of its own, so
+# the outcome is decided once, after everything ran. A check that finds a
+# problem never says "valid" first: a receipt written from the text used to
+# read "valid, exit 0" for a plugin the publish rejects (#297).
+add_error() { printf '%s\n' "$1" >> "$errors"; }
+add_warning() { printf '%s\n' "$1" >> "$warnings"; }
+count_lines() { wc -l < "$1" | tr -d ' '; }
+
 # Local filesystem pre-checks the control-plane validate cannot do (it never
 # sees the checkout): every declared files[].source must exist on disk — a
 # typo passes validate and only 404s at install, or worse, after the tag and
 # release are cut — and payload/manifest sizes must fit the security-review
 # windows. Window constants mirror packages/plugin-kit (REVIEW_*); the
-# plugin-kit drift test asserts this text stays in sync.
-REVIEW_PAYLOAD_FILE_CHARS=1000000
-REVIEW_PAYLOAD_TOTAL_CHARS=2000000
-REVIEW_MANIFEST_CHARS=150000
-REVIEW_TAR_PATH_MAX=99
-local_payload_checks() {
+# plugin-kit drift test asserts this text stays in sync. Findings append to
+# $errors; the scan never decides the outcome itself.
+payload_scan() {
   dir="$1"
   file="$2"
-  rc=0
   total=0
-  missing=$(mktemp)
-  oversize=$(mktemp)
-  jq -r '[(.files // [])[] | .source] | .[]' "$file" > "$missing.sources" 2>/dev/null || : > "$missing.sources"
+  jq -r '[(.files // [])[] | .source] | .[]' "$file" > "$work/sources" 2>/dev/null || : > "$work/sources"
   while IFS= read -r source; do
     [ -n "$source" ] || continue
     segment_too_long=0
@@ -326,43 +353,28 @@ local_payload_checks() {
       [ ${#segment} -le "$REVIEW_TAR_PATH_MAX" ] || exit 1
     done || segment_too_long=1
     if [ "$segment_too_long" -eq 1 ]; then
-      echo "warning: files[] source \"$source\" has a path segment longer than $REVIEW_TAR_PATH_MAX chars — the review tarball cannot match it and the publish will be rejected; shorten the path" >&2
-      rc=1
+      add_error "files[] source \"$source\" has a path segment longer than $REVIEW_TAR_PATH_MAX chars — the review tarball cannot match it; shorten the path"
       continue
     fi
     if [ ! -f "$dir/$source" ]; then
-      echo "$source" >> "$missing"
-      rc=1
+      add_error "declared files[] source \"$source\" is missing from the plugin directory — fix the spelling or add the file (the release review cannot read it, and the install would only 404 later)"
       continue
     fi
     size=$(wc -c < "$dir/$source" | tr -d ' ')
-    if [ "$source" != "CONFIG.md" ] && [ "$size" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
-      echo "$source ($size chars)" >> "$oversize"
-      rc=1
-    fi
     if [ "$source" != "CONFIG.md" ]; then
+      if [ "$size" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
+        add_error "payload file \"$source\" is $size chars; the security-review window is $REVIEW_PAYLOAD_FILE_CHARS chars per file — split it into a second files[] payload the page loads lazily, or shorten it"
+      fi
       total=$((total + size))
     fi
-  done < "$missing.sources"
-  if [ -s "$missing" ]; then
-    echo "invalid: declared files[] sources missing from the plugin directory (fix the spelling or add the files — a missing source only 404s at install time, or worse, after the tag is cut):" >&2
-    sed 's/^/  - /' "$missing" >&2
-  fi
-  if [ -s "$oversize" ]; then
-    echo "warning: payload files past the security-review window ($REVIEW_PAYLOAD_FILE_CHARS chars/file) — the publish will be rejected; shorten or split:" >&2
-    sed 's/^/  - /' "$oversize" >&2
-  fi
+  done < "$work/sources"
   if [ "$total" -gt "$REVIEW_PAYLOAD_TOTAL_CHARS" ]; then
-    echo "warning: payload files total $total chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — the publish will be rejected; trim the payloads" >&2
-    rc=1
+    add_error "payload files total $total chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — trim or split the payloads"
   fi
   manifest_chars=$(jq -S . "$file" | wc -c | tr -d ' ')
   if [ "$manifest_chars" -gt "$REVIEW_MANIFEST_CHARS" ]; then
-    echo "warning: manifest is $manifest_chars chars; the security-review window is $REVIEW_MANIFEST_CHARS — the publish will be rejected; trim skills/personas/tools/cron content" >&2
-    rc=1
+    add_error "open-bot.plugin.json is $manifest_chars chars; the security-review window is $REVIEW_MANIFEST_CHARS — trim skills/personas/tools/cron content"
   fi
-  rm -f "$missing" "$oversize" "$missing.sources"
-  return "$rc"
 }
 
 [ $# -ge 1 ] || { usage; exit 2; }
@@ -726,43 +738,160 @@ EOF
     fi
     ;;
   validate)
-    [ $# -eq 1 ] || { usage; exit 2; }
-    dir="$1"
+    dir=""
+    json=0
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) json=1; shift ;;
+        -*) echo "unknown option: $1" >&2; usage; exit 2 ;;
+        *)
+          [ -z "$dir" ] || { echo "ob-plugin: unexpected argument: $1" >&2; usage; exit 2; }
+          dir="$1"
+          shift
+          ;;
+      esac
+    done
+    [ -n "$dir" ] || { usage; exit 2; }
     file="$dir/$MANIFEST_FILE"
     [ -f "$file" ] || { echo "ob-plugin: missing $file" >&2; exit 2; }
-    body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
-    out=$(request POST /api/plugins/validate "$body")
-    fail_on_error "$out"
-    printf '%s' "$out" | jq -r 'if .ok then "valid\n" + (.permissions[]? | " - " + .) else "invalid\n" + ([.issues[]? | " - \(.path // "manifest"): \(.message)"] | join("\n")) end'
-    [ "$(printf '%s' "$out" | jq -r '.ok')" = "true" ] || exit 1
-    # Local pre-check: declared sources must exist and payloads must fit the
-    # security-review windows (the control plane validates JSON only).
-    local_payload_checks "$dir" "$file" || exit 1
-    # Local pre-check: bundle the declared dashboard frontend so build errors
-    # surface before a release is cut (frozen installs get this same build
-    # from the control plane at install). Skipped when bun is missing.
-    ui_entry=$(jq -r '.dashboard.pages.ui // empty' "$file")
-    if [ -n "$ui_entry" ]; then
-      if ! command -v bun >/dev/null 2>&1; then
-        echo "note: bun not found — skipping the dashboard UI build check"
-      elif [ ! -f "$dir/$ui_entry" ]; then
-        echo "invalid" >&2
-        echo " - dashboard.pages.ui: $ui_entry is not in the plugin directory" >&2
-        exit 1
-      else
-        build_dir=$(mktemp -d)
-        if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$build_dir" >"$build_dir/build.log" 2>&1; then
-          echo "ui build: ok"
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    errors="$work/errors"
+    warnings="$work/warnings"
+    : > "$errors"
+    : > "$warnings"
+    : > "$work/permissions"
+    : > "$work/issues"
+    : > "$work/validate.json"
+    : > "$work/build.log"
+    ui_entry=""
+    bundle_bytes=""
+    # (1) Local checks first — they need neither the control plane nor a build.
+    if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+      payload_scan "$dir" "$file"
+    else
+      parse_error=$(jq . "$file" 2>&1 >/dev/null | head -n 1 | tr -d '\n')
+      add_error "open-bot.plugin.json is not a valid JSON object${parse_error:+ — $parse_error}"
+    fi
+    # (2) Control-plane manifest validation — it validates JSON only and never
+    # sees the checkout. The request itself is a read (it mutates nothing).
+    manifest_state="invalid-json"
+    if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+      manifest_state="unverified"
+      body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
+      if request POST /api/plugins/validate "$body" > "$work/validate.json"; then
+        if jq -e 'type == "object" and .ok == true' "$work/validate.json" >/dev/null 2>&1; then
+          manifest_state="ok"
+          jq -r '.permissions[]? | " - " + .' "$work/validate.json" > "$work/permissions"
+        elif jq -e 'type == "object" and .ok == false' "$work/validate.json" >/dev/null 2>&1; then
+          manifest_state="invalid"
+          jq -r '.issues[]? | " - \(.path // "manifest"): \(.message)"' "$work/validate.json" > "$work/issues"
+          add_error "the manifest failed validation ($(count_lines "$work/issues") issue(s) listed above)"
         else
-          echo "invalid" >&2
-          echo " - dashboard.pages.ui: bun build failed — fix the frontend before publishing:" >&2
-          sed 's/^/   /' "$build_dir/build.log" | tail -10 >&2
-          rm -rf "$build_dir"
-          exit 1
+          reason=$(jq -r 'if type == "object" then (.error // "an answer without a verdict") else "" end' "$work/validate.json" 2>/dev/null || true)
+          [ -n "$reason" ] || reason="a non-JSON answer: $(non_json_digest < "$work/validate.json")"
+          add_error "the control plane refused the manifest check: $reason"
         fi
-        rm -rf "$build_dir"
+      else
+        add_error "the control plane did not answer the manifest check — the local checks ran, the manifest itself is unverified; retry when the control plane is reachable"
       fi
     fi
+    # (3) Bundle the declared dashboard frontend so build errors surface before
+    # a release is cut (frozen installs get this same build from the control
+    # plane at install). Skipped, as a warning, when bun is missing.
+    ui_entry=$(jq -r 'if type == "object" then (.dashboard.pages.ui // empty) else empty end' "$file" 2>/dev/null || true)
+    if [ -n "$ui_entry" ]; then
+      if ! command -v bun >/dev/null 2>&1; then
+        add_warning "bun not found — the dashboard UI build check was skipped"
+      elif [ ! -f "$dir/$ui_entry" ]; then
+        add_error "dashboard.pages.ui \"$ui_entry\" is not in the plugin directory"
+      else
+        mkdir -p "$work/build"
+        if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$work/build" > "$work/build.log" 2>&1; then
+          built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
+          if [ -n "$built" ]; then
+            bundle_bytes=$(wc -c < "$built" | tr -d ' ')
+          else
+            add_error "the dashboard UI build produced no HTML file for dashboard.pages.ui \"$ui_entry\""
+          fi
+        else
+          add_error "the dashboard UI build failed for dashboard.pages.ui \"$ui_entry\" — fix the frontend before publishing (the bun build output follows on stderr)"
+        fi
+      fi
+    fi
+    # (4) Decide the outcome once, after every check ran.
+    error_count=$(count_lines "$errors")
+    warning_count=$(count_lines "$warnings")
+    reason=""
+    if [ "$error_count" -gt 0 ]; then
+      verdict="rejected for publish"
+      reason=$(head -n 1 "$errors")
+      outcome="rejected for publish: $reason"
+      if [ "$error_count" -gt 1 ]; then
+        outcome="rejected for publish: $reason (+$((error_count - 1)) more problem(s) listed above)"
+      fi
+    elif [ "$warning_count" -gt 0 ]; then
+      verdict="valid with warnings"
+      outcome="valid with warnings"
+    else
+      verdict="valid"
+      outcome="valid"
+    fi
+    if [ "$error_count" -eq 0 ]; then valid_json=true; else valid_json=false; fi
+    if [ "$json" -eq 1 ]; then
+      jq -n \
+        --arg outcome "$outcome" \
+        --arg verdict "$verdict" \
+        --arg reason "$reason" \
+        --argjson valid "$valid_json" \
+        --arg uiEntry "$ui_entry" \
+        --argjson bundleBytes "${bundle_bytes:-null}" \
+        --rawfile errors "$errors" \
+        --rawfile warnings "$warnings" \
+        --rawfile validated "$work/validate.json" \
+        --rawfile buildLog "$work/build.log" '
+        def lines: split("\n") | map(select(length > 0));
+        ($validated | if test("^\\s*$") then null else (try fromjson catch null) end) as $v
+        | {
+            valid: $valid,
+            outcome: $outcome,
+            reason: (if $valid then null else $reason end),
+            warnings: ($warnings | lines),
+            errors: ($errors | lines),
+            manifest: {
+              ok: ($v | if type == "object" then (.ok == true) else false end),
+              verified: ($v | if type == "object" then (.ok == true or .ok == false) else false end),
+              issues: ($v | if type == "object" and .ok == false then (.issues // []) else [] end),
+              permissions: ($v | if type == "object" and .ok == true then (.permissions // []) else [] end),
+            },
+            ui: {
+              entry: (if $uiEntry == "" then null else $uiEntry end),
+              bundleBytes: $bundleBytes,
+            },
+            buildLog: ($buildLog | lines | .[-10:]),
+          }'
+    else
+      if [ "$manifest_state" = "ok" ]; then
+        echo "manifest: ok"
+        cat "$work/permissions"
+      elif [ "$manifest_state" = "invalid" ]; then
+        echo "manifest: invalid"
+        cat "$work/issues"
+      fi
+      if [ -n "$bundle_bytes" ]; then
+        echo "ui build: ok ($bundle_bytes bytes)"
+      fi
+      if [ -s "$work/build.log" ] && [ -z "$bundle_bytes" ] && [ -n "$ui_entry" ] && [ -f "$dir/$ui_entry" ]; then
+        tail -10 "$work/build.log" | sed 's/^/   /' >&2
+      fi
+      if [ "$error_count" -gt 1 ]; then
+        sed 's/^/  - /' "$errors"
+      elif [ "$error_count" -eq 0 ] && [ "$warning_count" -gt 0 ]; then
+        sed 's/^/warning: /' "$warnings"
+      fi
+      echo "$outcome"
+    fi
+    [ "$error_count" -eq 0 ]
     ;;
   publish)
     dir=""
@@ -1013,10 +1142,16 @@ EOF
     dir="$1"
     file="$dir/$MANIFEST_FILE"
     [ -f "$file" ] || { echo "ob-plugin: missing $file" >&2; exit 2; }
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    errors="$work/errors"
+    warnings="$work/warnings"
+    : > "$errors"
+    : > "$warnings"
     body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
     out=$(request POST /api/plugins/validate "$body")
     if printf '%s' "$out" | jq -e '.ok == true' >/dev/null 2>&1; then
-      echo "manifest: valid"
+      echo "manifest: ok"
     else
       echo "manifest: invalid"
       printf '%s' "$out" | jq -r '.issues[]? | " - \(.path // "manifest"): \(.message)"'
@@ -1088,11 +1223,14 @@ EOF
       fi
     done
     [ "$html_missing" -eq 1 ] && problems=1
-    # Declared-source existence + review-window sizes (same checks validate
-    # runs; doctor reports them as problems with fuller context).
-    if ! local_payload_checks "$dir" "$file"; then
-      problems=1
+    # Declared-source existence + review-window sizes — the same scan
+    # validate runs, reported as problems (details on stderr) and advisories.
+    payload_scan "$dir" "$file"
+    if [ -s "$errors" ]; then
+      sed 's/^/  - /' "$errors" >&2
+      problems=$((problems + 1))
     fi
+    sed 's/^/warning: /' "$warnings"
     # Pre-run the standalone UI build so bundle errors surface pre-publish.
     ui_entry=$(jq -r '.dashboard.pages.ui // empty' "$file")
     if [ -n "$ui_entry" ] && command -v bun >/dev/null 2>&1; then
@@ -1142,6 +1280,11 @@ EOF
       printf '%s\n' "$privacy_hits" | sed 's/^/  - /'
     fi
     if [ "$problems" -ne 0 ]; then
+      if [ -s "$errors" ]; then
+        echo "not ready: $problems problem(s) — fix them before publishing (payload and review-window problems are detailed on stderr)"
+      else
+        echo "not ready: $problems problem(s) — fix them before publishing"
+      fi
       exit 1
     fi
     echo "ready: ob-plugin publish $dir (pass --yes when publishing from a script)"
