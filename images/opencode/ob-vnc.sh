@@ -512,6 +512,87 @@ if [ "${1:-}" = "drag" ]; then
   printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"unverified","activeElement":"%s","hint":"queue completion is not page delivery — verify the effect (ob-page read) or pass --expect SELECTOR"}\n' "$drag_from" "$end_x" "$end_y" "$drag_active"
   exit 0
 fi
+if [ "${1:-}" = "file-dialog" ]; then
+  shift
+  # file-dialog PATH commits an absolute path into the native Save/Open File
+  # chooser that is already open (#244): focus it, open the location entry
+  # (ctrl-l), type the path with xdotool — never the clipboard — and press
+  # Return. Success is the chooser GONE and the file PRESENT, both verified;
+  # anything else exits 2 with committed:false and what was observed. The
+  # GTK location-entry behaviour is inferred from the toolkit, not proven on
+  # every chooser, so the receipt carries its own evidence.
+  if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+    echo "usage: ob-vnc --session SESSION file-dialog ABSOLUTE_PATH (into an open Save/Open File dialog)" >&2
+    exit 1
+  fi
+  fd_path=$1
+  case "$fd_path" in
+    /*) ;;
+    *)
+      echo "ob-vnc: file-dialog needs an absolute path (got \"$fd_path\")" >&2
+      exit 1
+      ;;
+  esac
+  # The chooser is a separate X window whose title BEGINS with a dialog verb
+  # ("Save File", "Open File", …). Anchoring at the start keeps a page whose
+  # title merely contains "Save" (a shop, a doc named "Save …") from being
+  # mistaken for the chooser; WM_CLASS is recorded as evidence, since
+  # Chrome's GTK chooser shares the browser's class.
+  fd_win=""
+  for win in $(DISPLAY=:$display xdotool search --onlyvisible --name "." 2>/dev/null); do
+    name=$(DISPLAY=:$display xdotool getwindowname "$win" 2>/dev/null || true)
+    case "$name" in
+      "Save File"* | "Save As"* | "Open File"* | "Open"* | "Save"* | "Export"* | "Upload"* | *"Save File"* | *"Open File"*)
+        cls=$(DISPLAY=:$display xprop -id "$win" WM_CLASS 2>/dev/null || true)
+        fd_win=$win
+        fd_name=$name
+        fd_class=$cls
+        break
+        ;;
+    esac
+  done
+  if [ -z "$fd_win" ]; then
+    active_name=$(DISPLAY=:$display xdotool getwindowname "$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null)" 2>/dev/null || true)
+    printf '{"fileDialog":false,"committed":false,"path":"%s","observed":"no Save/Open File window found","activeWindow":"%s","hint":"open the dialog first (it is a separate X window); list windows with ob-vnc windows"}\n' "$fd_path" "$active_name"
+    exit 2
+  fi
+  DISPLAY=:$display xdotool windowactivate --sync "$fd_win" 2>/dev/null || true
+  sleep 0.2
+  fd_active=$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null || true)
+  if [ "$fd_active" != "$fd_win" ]; then
+    printf '{"fileDialog":true,"committed":false,"path":"%s","window":{"id":"%s","name":"%s"},"observed":"could not activate the dialog (active window id %s)","hint":"focus it with ob-vnc focus %s and retry once"}\n' "$fd_path" "$fd_win" "$fd_name" "${fd_active:-unknown}" "$fd_win"
+    exit 2
+  fi
+  # Location entry, absolute path typed (no clipboard), commit.
+  DISPLAY=:$display xdotool key --clearmodifiers ctrl+l
+  sleep 0.15
+  DISPLAY=:$display xdotool type --clearmodifiers --delay 8 -- "$fd_path"
+  sleep 0.15
+  DISPLAY=:$display xdotool key --clearmodifiers Return
+  # The chooser closing is the first fact; the file existing is the second.
+  fd_closed=0
+  i=0
+  while [ "$i" -lt 20 ]; do
+    if ! DISPLAY=:$display xdotool search --onlyvisible --name "." 2>/dev/null | grep -qx "$fd_win"; then
+      fd_closed=1
+      break
+    fi
+    i=$((i + 1))
+    sleep 0.25
+  done
+  fd_exists=0
+  if [ -e "$fd_path" ]; then fd_exists=1; fi
+  if [ "$fd_closed" = 1 ] && [ "$fd_exists" = 1 ]; then
+    printf '{"fileDialog":true,"path":"%s","committed":true,"observed":"dialog closed and file present","window":{"id":"%s","name":"%s"},"note":"GTK location-entry path entry is inferred toolkit behaviour, verified here by the file on disk"}\n' "$fd_path" "$fd_win" "$fd_name"
+    exit 0
+  fi
+  fd_state="dialog still open"
+  [ "$fd_closed" = 1 ] && fd_state="dialog closed"
+  fd_file="file absent"
+  [ "$fd_exists" = 1 ] && fd_file="file present"
+  printf '{"fileDialog":true,"path":"%s","committed":false,"window":{"id":"%s","name":"%s"},"observed":"%s, %s","hint":"the path was typed and Return sent; if the dialog is still up it may have kept its own filename (type the Name field instead) or asked to confirm an overwrite — capture the screen (ob-vnc capture) and read the dialog before retrying"}\n' "$fd_path" "$fd_win" "$fd_name" "$fd_state" "$fd_file"
+  exit 2
+fi
 if [ "${1:-}" = "windows" ]; then
   shift
   if [ "$#" -gt 0 ]; then

@@ -87,12 +87,18 @@ printf '%s' "$ans"`,
   stub(
     "xdotool",
     `printf 'xdotool %s\\n' "$*" >>${calls}
+# the id / key name is always the LAST argument, whatever flags precede it
+for a in "$@"; do last=$a; done
 case "$1" in
   getmouselocation) printf '%s\\n' "${opts.pointer ?? "x:100 y:200 screen:0"}" ;;
   getdisplaygeometry) echo 1920 1200 ;;
-  search) [ -f ${join(root, "windows")} ] && cat ${join(root, "windows")} ;;
-  getwindowname) cat ${join(root, "name.$$")} 2>/dev/null || echo "Save File" ;;
-  getactivewindow) cat ${join(root, "active")} 2>/dev/null || echo 0 ;;
+  search) if [ -f ${join(root, "closed")} ]; then grep -vx 4242 ${join(root, "windows")}; else cat ${join(root, "windows")}; fi ;;
+  getwindowname) f=${join(root, "name.$last")}; [ -f "$f" ] && cat "$f" || echo "Untitled" ;;
+  getactivewindow) cat ${join(root, "active")} 2>/dev/null || echo 111 ;;
+  windowactivate) [ -f ${join(root, "noactivate")} ] || echo "$last" >${join(root, "active")} ;;
+  key) if [ "$last" = Return ] && [ -f ${join(root, "closes")} ]; then : >${join(root, "closed")}; fi
+     # a scenario may have the "download" land on Return
+     if [ "$last" = Return ] && [ -f ${join(root, "writes")} ]; then printf 'x' >"$(cat ${join(root, "writes")})"; fi ;;
   *) ;;
 esac
 exit 0`,
@@ -124,6 +130,8 @@ exit 0`,
     },
     run(args: string[], stdin = ""): Run {
       rmSync(calls, { force: true })
+      rmSync(join(root, "closed"), { force: true })
+      rmSync(join(root, "active"), { force: true })
       writeFileSync(join(root, "active.idx"), "0\n")
       writeFileSync(join(root, "len.idx"), "0\n")
       const proc = Bun.spawnSync(["sh", script, "--session", "sess", ...args], {
@@ -379,5 +387,131 @@ describe("native Ctrl+V postcondition (#207)", () => {
     // no process-wide pkill is ever issued
     expect(r.log).not.toMatch(/^pkill /m)
     theirs.kill()
+  })
+})
+
+// The chooser-close poll legitimately waits up to 5 s before answering
+// committed:false, so these get a wider timeout than the default.
+describe("file-dialog (#244)", () => {
+  const T = 15_000
+  // Stage a screen: window 111 is the browser ("My page — Chrome"), 4242 is
+  // the native chooser titled per `dialog`.
+  function staged(dialog: string) {
+    const s = sandbox({ chrome: ["BODY"] })
+    writeFileSync(join(s.root, "windows"), "111\n4242\n")
+    writeFileSync(join(s.root, "name.111"), "My page - Chrome\n")
+    writeFileSync(join(s.root, "name.4242"), `${dialog}\n`)
+    return s
+  }
+
+  test(
+    "a committed path: dialog focused, ctrl-l, typed, Return, closed, file present",
+    async () => {
+      const s = staged("Save File")
+      const target = join(mkdtemp(), "out.png")
+      s.set("closes", "1")
+      // the "download" lands when Return is pressed
+      s.set("writes", target)
+      const r = s.run(["file-dialog", target])
+      expect(r.code).toBe(0)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.fileDialog).toBe(true)
+      expect(receipt.committed).toBe(true)
+      expect(receipt.path).toBe(target)
+      expect(receipt.window).toEqual({ id: "4242", name: "Save File" })
+      // the sequence: activate, verify, ctrl-l, type the path, Return
+      expect(r.log).toContain("xdotool windowactivate --sync 4242")
+      expect(r.log).toContain("xdotool key --clearmodifiers ctrl+l")
+      expect(r.log).toContain(
+        `xdotool type --clearmodifiers --delay 8 -- ${target}`,
+      )
+      expect(r.log).toContain("xdotool key --clearmodifiers Return")
+      // never the clipboard
+      expect(r.log).not.toContain("xclip")
+      expect(r.log).not.toContain("ctrl+v")
+    },
+    T,
+  )
+
+  test(
+    "the dialog staying open is committed:false, exit 2, with what was seen",
+    () => {
+      const s = staged("Save File")
+      const target = join(mkdtemp(), "never.png")
+      const r = s.run(["file-dialog", target])
+      expect(r.code).toBe(2)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.fileDialog).toBe(true)
+      expect(receipt.committed).toBe(false)
+      expect(receipt.observed).toBe("dialog still open, file absent")
+      expect(receipt.hint).toContain("Name field")
+    },
+    T,
+  )
+
+  test(
+    "the dialog closing without the file is never a success",
+    () => {
+      const s = staged("Save File")
+      s.set("closes", "1")
+      const target = join(mkdtemp(), "missing.png")
+      const r = s.run(["file-dialog", target])
+      expect(r.code).toBe(2)
+      expect(JSON.parse(r.out).observed).toBe("dialog closed, file absent")
+    },
+    T,
+  )
+
+  test(
+    "no chooser on the screen refuses with the active window named",
+    () => {
+      const s = staged("Save File")
+      writeFileSync(join(s.root, "windows"), "111\n")
+      writeFileSync(join(s.root, "active"), "111\n")
+      const r = s.run(["file-dialog", "/tmp/x.png"])
+      expect(r.code).toBe(2)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.fileDialog).toBe(false)
+      expect(receipt.committed).toBe(false)
+      expect(receipt.observed).toBe("no Save/Open File window found")
+      expect(receipt.activeWindow).toBe("My page - Chrome")
+      expect(r.log).not.toContain("xdotool type")
+    },
+    T,
+  )
+
+  test(
+    "a page whose title merely contains Save is not mistaken for the chooser",
+    () => {
+      const s = staged("Save File")
+      writeFileSync(join(s.root, "windows"), "111\n")
+      writeFileSync(join(s.root, "name.111"), "Shop — Save 20% today\n")
+      const r = s.run(["file-dialog", "/tmp/x.png"])
+      expect(JSON.parse(r.out).fileDialog).toBe(false)
+    },
+    T,
+  )
+
+  test(
+    "an activatable-but-unfocused dialog reports the activation failure",
+    () => {
+      const s = staged("Open File")
+      // windowactivate is refused: the active window stays the browser
+      s.set("noactivate", "1")
+      writeFileSync(join(s.root, "active"), "111\n")
+      const r = s.run(["file-dialog", "/tmp/x.png"])
+      expect(r.code).toBe(2)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.committed).toBe(false)
+      expect(receipt.observed).toContain("could not activate")
+      expect(r.log).not.toContain("xdotool type")
+    },
+    T,
+  )
+
+  test("a relative path is a usage error", () => {
+    const s = staged("Save File")
+    expect(s.run(["file-dialog", "relative.png"]).code).toBe(1)
+    expect(s.run(["file-dialog"]).code).toBe(1)
   })
 })
