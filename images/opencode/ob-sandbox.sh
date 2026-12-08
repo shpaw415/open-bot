@@ -2,22 +2,40 @@
 # ob-sandbox — run one command offline, with the source tree read-only.
 #
 # The supported way to execute untrusted or hostile-review code on this
-# desktop (#12/#56). Bubblewrap cannot pivot_root in this container, so this
-# builds the box from util-linux namespaces instead (the desktop carries
+# desktop (#12/#56, #286). Bubblewrap cannot pivot_root in this container, so
+# this builds the box from util-linux namespaces instead (the desktop carries
 # SYS_ADMIN, which `unshare` needs and bwrap cannot use here):
 #   - fresh network namespace: no interfaces up, so no DNS and no TCP egress
-#   - fresh mount + IPC + PID namespaces, children killed with the parent
+#   - fresh mount + IPC + PID namespaces with a private /proc, children killed
+#     with the parent
 #   - the working directory bind-mounted read-only at $BASE/src
-#   - a size-capped tmpfs at $BASE/work as the only writable tree (also HOME)
+#   - a size-capped tmpfs at $BASE/work as the scratch tree (also HOME)
 #   - wall-clock timeout plus process/file-size ulimits
+#   - the command itself runs in a child user namespace: the mounts above were
+#     created by the privileged setup, and a user namespace locks the flags of
+#     every mount that exists when it is created. The command cannot remount
+#     the source read-write, holds no capability in the desktop's own
+#     namespaces (no setns back, no writes to the agent's files, no signals to
+#     other processes), and its root only covers uid 0.
+# Creating those namespaces needs root, which the agent user does not have
+# (`unshare` answers EPERM), so the script re-executes itself through the
+# desktop's passwordless sudo. When no privilege path exists it refuses with
+# exit 3 and a `confinement_unverified` receipt instead of running the code
+# unconfined.
 # `check` proves the box on this machine before anything trusts it: egress
-# and DNS must fail, a source write must fail, a work write must succeed.
+# and DNS must fail, a source write and a read-write remount must fail, a
+# write to the agent's home must fail, /proc must show only the box, and a
+# work write must succeed.
+# Limits, by design of this container: root-owned system paths (/usr, /etc,
+# /opt) stay writable for the command, and files of other users that are not
+# world-readable are unreadable. Hostile code belongs in a sandbox thread.
 set -eu
 
 usage() {
   echo "usage: ob-sandbox check" >&2
   echo "       ob-sandbox run [--timeout SECONDS] [--mem MB] [--copy] -- CMD [ARG...]" >&2
   echo "Runs CMD offline in a scratch dir (\$OB_SANDBOX_WORK; sources read-only at \$OB_SANDBOX_SRC); --copy seeds work with a writable copy of the cwd." >&2
+  echo "Exit: 0 ran, 1 command failed, 2 usage, 3 confinement could not be established (nothing ran), 124 timed out." >&2
   exit 2
 }
 
@@ -27,6 +45,43 @@ case "$verb" in
   *) usage ;;
 esac
 shift
+
+diagnostics() {
+  uid=$(id -u 2>/dev/null || echo "?")
+  maxns=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo "?")
+  capeff=$(awk '/^CapEff/ { print $2 }' /proc/self/status 2>/dev/null || true)
+  nnp=$(awk '/^NoNewPrivs/ { print $2 }' /proc/self/status 2>/dev/null || true)
+  seccomp=$(awk '/^Seccomp:/ { print $2 }' /proc/self/status 2>/dev/null || true)
+  version=$(unshare --version 2>/dev/null | head -n 1 | tr -d '"' || true)
+  sudook=no
+  sudo -n true 2>/dev/null && sudook=yes || true
+  printf '{"uid":"%s","maxUserNamespaces":"%s","capEff":"%s","noNewPrivs":"%s","seccomp":"%s","unshare":"%s","sudoNopasswd":"%s"}' \
+    "$uid" "$maxns" "${capeff:-?}" "${nnp:-?}" "${seccomp:-?}" "${version:-?}" "$sudook"
+}
+
+# Exit 3: nothing ran. The caller reports "confinement unverified" and stays
+# source-only; improvising a weaker box is never the caller's call.
+unverified() {
+  printf '{"ok":false,"tool":"ob-sandbox","state":"confinement_unverified","reason":"%s","message":"%s","diagnostics":%s,"next":"Do not run the code unconfined and do not improvise a weaker box. Say confinement is unverified in the reply and stay source-only; hostile code belongs in a sandbox thread (ob-thread start --sandbox PROFILE)."}\n' \
+    "$1" "$2" "$(diagnostics)"
+  exit 3
+}
+
+# The namespaces need root. The agent user has none, and the error it gets
+# from unshare is a bare EPERM that names no remedy: re-exec through the
+# desktop's passwordless sudo, keeping the caller's PATH and HOME so the
+# command resolves the same tools. A dry run never needs privileges.
+if [ "$(id -u)" != "0" ] && [ "${OB_SANDBOX_ELEVATED:-}" != "1" ] \
+  && [ "${OB_SANDBOX_DRYRUN:-}" != "1" ] && [ "${OB_SANDBOX_NO_ELEVATE:-}" != "1" ] \
+  && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  self=$0
+  case "$self" in
+    */*) ;;
+    *) self=$(command -v -- "$self" 2>/dev/null || echo "$self") ;;
+  esac
+  exec sudo -n env OB_SANDBOX_ELEVATED=1 PATH="$PATH" HOME="$HOME" \
+    ${LANG:+LANG="$LANG"} "$self" "$verb" "$@"
+fi
 
 timeout_s=120
 mem_mb=1024
@@ -52,23 +107,47 @@ case "$mem_mb" in '' | *[!0-9]*) usage ;; esac
 [ "$timeout_s" -ge 1 ] && [ "$timeout_s" -le 1800 ] || usage
 [ "$mem_mb" -ge 64 ] && [ "$mem_mb" -le 8192 ] || usage
 
-command -v unshare >/dev/null 2>&1 || { echo "ob-sandbox: unshare is not available on this desktop" >&2; exit 1; }
-command -v timeout >/dev/null 2>&1 || { echo "ob-sandbox: timeout is not available on this desktop" >&2; exit 1; }
-
 src=$(pwd -P)
 base=$(mktemp -d /tmp/.ob-sandbox.XXXXXX)
 trap 'rm -rf "$base"' EXIT HUP INT TERM
 mkdir -p "$base/src" "$base/work"
 
+# A dry run only prints the command: it needs neither privileges nor tools.
+if [ "${OB_SANDBOX_DRYRUN:-}" = "1" ]; then
+  printf 'timeout %s unshare --net --ipc --mount --pid --fork --mount-proc --kill-child sh -c <inner> sandbox %s %s %s %s --' \
+    "$timeout_s" "$base" "$src" "$mem_mb" "$copy"
+  for arg in "$@"; do printf ' %s' "$arg"; done
+  printf '\n'
+  exit 0
+fi
+
+command -v unshare >/dev/null 2>&1 || unverified "tool_missing" "unshare is not available on this desktop, so no namespace box can be built."
+command -v timeout >/dev/null 2>&1 || unverified "tool_missing" "timeout is not available on this desktop, so no bounded box can be built."
+[ "$(id -u)" = "0" ] || unverified "namespaces_refused" "Creating network, mount and PID namespaces needs root; this user has none and passwordless sudo is not available, so the code cannot be confined here."
+# The child user namespace is what locks the read-only source: refuse before
+# running anything if this kernel or security profile denies it.
+unshare --user --map-root-user true 2>/dev/null || unverified "user_namespace_refused" "This desktop refuses to create a user namespace, so the read-only source cannot be locked for the command."
+
 if [ "$verb" = "check" ]; then
   set -- python3 -c '
-import socket, sys
-src_file, work_file = sys.argv[1], sys.argv[2]
+import os, socket, subprocess, sys
+src_file, work_file, src_dir = sys.argv[1], sys.argv[2], sys.argv[3]
 try:
     open(src_file, "w").close()
     print("FAIL: source tree is writable"); sys.exit(1)
 except OSError:
     pass
+if subprocess.run(["mount", "-o", "remount,rw,bind", src_dir], capture_output=True).returncode == 0:
+    print("FAIL: the read-only source can be remounted read-write"); sys.exit(1)
+try:
+    open("/home/agent/.ob-sandbox-probe", "w").close()
+    os.unlink("/home/agent/.ob-sandbox-probe")
+    print("FAIL: the agent home is writable from the box"); sys.exit(1)
+except OSError:
+    pass
+procs = [name for name in os.listdir("/proc") if name.isdigit()]
+if len(procs) > 16:
+    print(f"FAIL: {len(procs)} processes are visible — /proc is not private"); sys.exit(1)
 try:
     with open(work_file, "w") as fh: fh.write("ok")
 except OSError as e:
@@ -84,7 +163,7 @@ try:
 except OSError:
     pass
 print("sandbox-ok")
-' "$base/src/.sandbox-probe" "$base/work/.sandbox-probe"
+' "$base/src/.sandbox-probe" "$base/work/.sandbox-probe" "$base/src"
 fi
 
 # The inner setup runs inside the new namespaces. Everything user-supplied
@@ -97,27 +176,36 @@ mount --make-rprivate /
 mount --bind "$src" "$base/src"
 mount -o remount,ro,bind "$base/src"
 mount -t tmpfs -o "size=${mem_mb}m" tmpfs "$base/work"
-if [ "$copy" = "1" ]; then cp -a "$base/src/." "$base/work/"; fi
-export HOME="$base/work" TMPDIR="$base/work" OB_SANDBOX_SRC="$base/src" OB_SANDBOX_WORK="$base/work"
-cd "$base/work"
-ulimit -u 512 2>/dev/null || true
-ulimit -f 1048576 2>/dev/null || true
-exec "$@"
-'
-
-if [ "${OB_SANDBOX_DRYRUN:-}" = "1" ]; then
-  printf 'timeout %s unshare --net --ipc --mount --pid --fork --kill-child sh -c <inner> sandbox %s %s %s %s --' \
-    "$timeout_s" "$base" "$src" "$mem_mb" "$copy"
-  for arg in "$@"; do printf ' %s' "$arg"; done
-  printf '\n'
-  exit 0
+if [ "$copy" = "1" ]; then
+  cp -a "$base/src/." "$base/work/"
+  # The copy is the writable tree: owned by the only uid the command is root
+  # over, so existing files can be modified, not just new ones created.
+  chown -R 0:0 "$base/work"
 fi
+# The command runs in a child user namespace. The mounts above already exist
+# when it is created, so their flags are locked: the read-only source cannot
+# be remounted, and the command has no capability in the desktop namespaces.
+exec unshare --user --map-root-user sh -c "
+  base=\$1
+  touch \"\$base/.started\"
+  export HOME=\"\$base/work\" TMPDIR=\"\$base/work\" OB_SANDBOX_SRC=\"\$base/src\" OB_SANDBOX_WORK=\"\$base/work\"
+  cd \"\$base/work\"
+  ulimit -u 512 2>/dev/null || true
+  ulimit -f 1048576 2>/dev/null || true
+  shift
+  exec \"\$@\"
+" sandbox "$base" "$@"
+'
 
 status=0
 timeout --foreground "$timeout_s" \
-  unshare --net --ipc --mount --pid --fork --kill-child \
+  unshare --net --ipc --mount --pid --fork --mount-proc --kill-child \
   sh -c "$inner" sandbox "$base" "$src" "$mem_mb" "$copy" "$@" || status=$?
 if [ "$status" -eq 124 ]; then
   echo "ob-sandbox: command timed out after ${timeout_s}s and was killed" >&2
+elif [ "$status" -ne 0 ] && [ ! -e "$base/.started" ]; then
+  # The command never started: the box itself failed to come up (its own
+  # error line is already on stderr).
+  unverified "namespaces_refused" "The namespace box could not be created on this desktop, so the code was not run."
 fi
 exit "$status"

@@ -5,10 +5,19 @@ import { join } from "node:path"
 
 const script = join(import.meta.dir, "ob-sandbox.sh")
 
-function run(args: string[], cwd: string, dry = true) {
+function run(
+  args: string[],
+  cwd: string,
+  dry = true,
+  extraEnv: Record<string, string> = {},
+) {
   const proc = Bun.spawnSync(["sh", script, ...args], {
     cwd,
-    env: { ...process.env, OB_SANDBOX_DRYRUN: dry ? "1" : "0" },
+    env: {
+      ...process.env,
+      OB_SANDBOX_DRYRUN: dry ? "1" : "0",
+      ...extraEnv,
+    },
   })
   return {
     code: proc.exitCode,
@@ -16,6 +25,8 @@ function run(args: string[], cwd: string, dry = true) {
     stderr: new TextDecoder().decode(proc.stderr),
   }
 }
+
+const source = await Bun.file(script).text()
 
 describe("ob-sandbox", () => {
   test("run builds the namespace command with network isolation (#12)", () => {
@@ -31,6 +42,31 @@ describe("ob-sandbox", () => {
     }
   })
 
+  test("the box gets a private /proc and the command a child user namespace (#286)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-sandbox-"))
+    try {
+      expect(run(["run", "--", "true"], dir).stdout).toContain(
+        "--fork --mount-proc --kill-child",
+      )
+      // The mounts exist before the user namespace is created, which is what
+      // locks the read-only source for the command.
+      const inner = source.slice(source.indexOf("inner='\n") + 8)
+      expect(inner.indexOf("remount,ro,bind")).toBeLessThan(
+        inner.indexOf("unshare --user --map-root-user"),
+      )
+      expect(inner).toContain('touch \\"\\$base/.started\\"')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("the inner setup script parses on its own", () => {
+    const inner = source.slice(source.indexOf("inner='\n") + 8)
+    const body = inner.slice(0, inner.indexOf("\n'\n"))
+    const proc = Bun.spawnSync(["sh", "-n", "-c", body], {})
+    expect(proc.exitCode).toBe(0)
+  })
+
   test("run validates bounds and requires a command", () => {
     const dir = mkdtempSync(join(tmpdir(), "ob-sandbox-"))
     try {
@@ -44,11 +80,41 @@ describe("ob-sandbox", () => {
     }
   })
 
-  test("check probes egress, DNS, and both write directions", async () => {
-    const source = await Bun.file(script).text()
+  test("without a privilege path nothing runs and the refusal is typed (#286)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "ob-sandbox-"))
+    try {
+      for (const args of [["check"], ["run", "--", "echo", "ran"]]) {
+        const result = run(args, dir, false, { OB_SANDBOX_NO_ELEVATE: "1" })
+        // Root on the test host can build the box; the refusal is the
+        // unprivileged path, which is the one the desktop agent is on.
+        if (process.getuid?.() === 0) {
+          expect([0, 1, 3]).toContain(result.code)
+          continue
+        }
+        expect(result.code).toBe(3)
+        expect(result.stdout).not.toContain("ran")
+        const receipt = JSON.parse(result.stdout)
+        expect(receipt).toMatchObject({
+          ok: false,
+          state: "confinement_unverified",
+          reason: "namespaces_refused",
+        })
+        expect(receipt.diagnostics).toHaveProperty("uid")
+        expect(receipt.diagnostics).toHaveProperty("capEff")
+        expect(receipt.next).toContain("unconfined")
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("check probes egress, DNS, both write directions, and the locks", async () => {
     expect(source).toContain("1.1.1.1")
     expect(source).toContain("getaddrinfo")
     expect(source).toContain("sandbox-ok")
     expect(source).toContain("remount,ro,bind")
+    expect(source).toContain("remount,rw,bind")
+    expect(source).toContain("/home/agent/.ob-sandbox-probe")
+    expect(source).toContain("/proc")
   })
 })
