@@ -98,12 +98,16 @@ Rules:
   own members are all done (one `[council: name]` per team), and the user
   gets a floating Councils button in this thread listing every team until
   one is opened — no need to make them scroll back to a marker.
-- `--steps unlimited` lifts the 256-step cap on that member. Council work is
-  exactly the long-job shape the cap was cut for — deep research, big
-  builds, multi-phase reviews — and a member that hits the cap ends
-  mid-task with no way to resume. Pass it on every member of a long council
+- `--steps unlimited` lifts the step cap (512 steps per turn by default) on
+  that member. Council work is exactly the long-job shape the cap was cut
+  for — deep research, big builds, multi-phase reviews. Pass it on every
+  member of a long council
   (`ob-thread start --council NAME --steps unlimited --from ... --role ...`).
-  A cut turn cannot resume itself, so decide when you start, not after.
+  A member that hits the cap ends its turn mid-task with a forced text-only
+  wrap-up that reads like a completion: `ob-thread council status NAME`
+  prints a STEP CAP line for it — verify its deliverables, then relaunch it
+  with `ob-thread post ID --steps unlimited "continue: ..."` (history is
+  kept). Decide when you start when you can; relaunch when you could not.
 - Subagents you spawn inside a member with the built-in task tool show up
   under "Subagents" in the viewer automatically, transcripts included.
   There is no plain `ob-thread start --hidden` helper anymore — loose

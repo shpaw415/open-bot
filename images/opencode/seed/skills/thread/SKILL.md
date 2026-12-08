@@ -41,9 +41,17 @@ Rules:
 - Titles cannot start with `worker:` or `cron-run:`; those prefixes are
   reserved.
 - `--steps unlimited` removes the agent step cap for this thread. Every turn
-  stops after 256 steps and a cut turn cannot resume itself — use it for
-  jobs you expect to run long (big builds, deep research, multi-phase work)
-  and decide before starting, not after the cap hit.
+  stops after 512 steps by default (the user can change that limit in
+  Config) and a cut turn ends mid-task with a forced text-only wrap-up —
+  use the flag for jobs you expect to run long (big builds, deep research,
+  multi-phase work). The cap is per turn and can also be changed later on a
+  live thread: `ob-thread post ID --steps unlimited TEXT` relaunches a cut
+  member without the cap, `ob-thread model ID --steps unlimited` switches it
+  without posting, and `--steps default` returns it to the capped agent.
+  `ob-thread model ID`, `ob-thread wait ID`, and `ob-thread council status`
+  show the cap each thread runs under (`steps: N` or `steps: unlimited`) and
+  name a turn that ran to the cap: its final reply is the forced wrap-up, not
+  a completion receipt — verify deliverables before relaunching.
 
 ## Folders (topics)
 
