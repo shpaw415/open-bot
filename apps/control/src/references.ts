@@ -49,7 +49,7 @@ async function skillItems(db: Db, userId: string): Promise<RefItem[]> {
     id: skill.name,
     name: skill.name,
     detail: `custom skill: ${skill.description}`,
-    hint: `read or replace with ob-skill (get ${skill.name} / save ${skill.name}); raw API: DELETE http://viking:1933/api/v1/skills/${skill.name} then POST /api/v1/skills (PUT can hang)`,
+    hint: `read or replace with ob-skill (get ${skill.name} / save ${skill.name}); raw API: POST http://viking:1933/api/v1/skills with {data:{name,description,content},wait:false} replaces in place — no delete first, PUT can hang)`,
   }))
 }
 

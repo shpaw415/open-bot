@@ -351,3 +351,274 @@ test(
     expect(result.stdout).toContain("mine")
   }),
 )
+
+// --- transport receipts and states (#179 #222 #234) --------------------------
+
+// A fake curl that fails at the transport level: the first `failures`
+// invocations exit with `code`, later ones answer with `ok`.
+function flakyCurl(home: string, failures: number, code: number, ok: string) {
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+n=$(cat '${home}/curl.count' 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > '${home}/curl.count'
+if [ "$n" -le ${failures} ]; then
+  echo "curl: (${code}) simulated transport failure" >&2
+  exit ${code}
+fi
+printf '%s\\n' '${ok.replace(/'/g, "'\\''")}'
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+}
+
+// Replaces the fake curl with one fixed JSON answer for every request.
+function answerWith(home: string, json: string) {
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' '${json.replace(/'/g, "'\\''")}'
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+}
+
+test(
+  "a transport failure on a read is retried, then reported as a typed receipt instead of ending on a raw curl line (#179)",
+  withHome(async (home) => {
+    flakyCurl(
+      home,
+      1,
+      52,
+      '{"name":"flaky","description":"d","state":"synced","body":"# Flaky"}',
+    )
+    const read = await run(home, ["get", "flaky"])
+    expect(read.code).toBe(0)
+    expect(read.stdout).toContain("# Flaky")
+    expect(Number(await Bun.file(join(home, "curl.count")).text())).toBe(2)
+    expect(read.stderr).not.toContain("control plane did not answer")
+  }),
+)
+
+test(
+  "a read the control plane never answers ends with a typed NOT-confirmed receipt and exit 1",
+  withHome(async (home) => {
+    flakyCurl(home, 99, 28, "{}")
+    const read = await run(home, ["get", "flaky"])
+    expect(read.code).toBe(1)
+    expect(read.stderr).toContain("ob-skill: control plane did not answer")
+    expect(read.stderr).toContain("curl 28")
+    expect(read.stderr).toContain("result NOT confirmed")
+    // Two attempts, then the receipt: the CLI never hangs or exits silently.
+    expect(Number(await Bun.file(join(home, "curl.count")).text())).toBe(2)
+  }),
+)
+
+test(
+  "a save whose acknowledgement is lost is never replayed and says the result is NOT confirmed",
+  withHome(async (home) => {
+    flakyCurl(home, 99, 52, "{}")
+    const saved = await run(home, [
+      "save",
+      "maybe-written",
+      "--description",
+      "d",
+      "--body",
+      "# body",
+    ])
+    expect(saved.code).toBe(1)
+    expect(saved.stderr).toContain("result NOT confirmed")
+    expect(saved.stderr).toContain("read back with ob-skill get")
+    // Exactly one write attempt: replaying a lost PUT could replace a
+    // newer edit.
+    expect(Number(await Bun.file(join(home, "curl.count")).text())).toBe(1)
+  }),
+)
+
+test(
+  "get prints state=accepted with the sync status, never a stale failure as the skill's state (#234)",
+  withHome(async (home) => {
+    fakeCurl(home, {
+      "GET /api/skills?name=late": JSON.stringify({
+        name: "late",
+        description: "d",
+        body: "# accepted body",
+        state: "accepted",
+        pending: true,
+        revision: 7,
+        sync: {
+          status: "retrying",
+          attempts: 2,
+          lastError: "replace of late failed at the write step (HTTP 429)",
+        },
+      }),
+    })
+    const read = await run(home, ["get", "late"])
+    expect(read.code).toBe(0)
+    expect(read.stdout).toContain("# accepted body")
+    expect(read.stderr).toContain("state=accepted (pending sync)")
+    expect(read.stderr).toContain("sync=retrying")
+    expect(read.stderr).toContain("nothing was lost")
+    expect(read.stderr).toContain("last sync attempt: replace of late failed")
+    expect(read.stderr).not.toContain("restoring the previous content failed")
+
+    answerWith(
+      home,
+      JSON.stringify({
+        name: "late",
+        description: "d",
+        body: "b",
+        state: "accepted",
+        pending: true,
+        sync: {
+          status: "blocked",
+          lastError: "OpenViking rejected this revision: x",
+        },
+      }),
+    )
+    const rejected = await run(home, ["get", "late"])
+    expect(rejected.stderr).toContain("sync=blocked")
+    expect(rejected.stderr).toContain("fix the body and save again")
+  }),
+)
+
+test(
+  "get on a stale-index entry names it and never suggests a blind re-save (#179)",
+  withHome(async (home) => {
+    fakeCurl(home, {
+      "GET /api/skills?name=ghost": JSON.stringify({
+        error:
+          "OpenViking lists ghost but returns no body for it: its index is stale or a replace is still settling.",
+        code: "skill_stale_index",
+        staleIndex: true,
+        retryable: true,
+        httpStatus: 404,
+      }),
+    })
+    const read = await run(home, ["get", "ghost"])
+    expect(read.code).toBe(1)
+    expect(read.stderr).toContain("ob-skill: stale index")
+    expect(read.stderr).not.toContain("may still be indexing")
+  }),
+)
+
+test(
+  "a non-JSON error answer from a proxy surfaces as a typed error, not silence",
+  withHome(async (home) => {
+    const bin = join(home, "bin")
+    mkdirSync(bin)
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+printf '<html>502 Bad Gateway</html>\\n502'
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    const read = await run(home, ["get", "any"])
+    expect(read.code).toBe(1)
+    expect(read.stderr).toContain(
+      "ob-skill: control plane answered with a non-JSON body",
+    )
+  }),
+)
+
+test(
+  "--json prints the server receipt for get and save",
+  withHome(async (home) => {
+    fakeCurl(home, {
+      "GET /api/skills?name=late": JSON.stringify({
+        name: "late",
+        description: "d",
+        body: "# accepted body",
+        state: "accepted",
+        pending: true,
+        sync: { status: "awaiting_confirmation" },
+      }),
+    })
+    const read = await run(home, ["get", "late", "--json"])
+    expect(read.code).toBe(0)
+    expect(JSON.parse(read.stdout)).toMatchObject({
+      state: "accepted",
+      pending: true,
+      sync: { status: "awaiting_confirmation" },
+    })
+
+    answerWith(
+      home,
+      JSON.stringify({
+        ok: true,
+        status: "committed",
+        state: "synced",
+        confirmed: true,
+      }),
+    )
+    const saved = await run(home, [
+      "save",
+      "late",
+      "--description",
+      "d",
+      "--body",
+      "# b",
+      "--json",
+    ])
+    expect(saved.code).toBe(0)
+    expect(JSON.parse(saved.stdout)).toMatchObject({
+      state: "synced",
+      confirmed: true,
+    })
+    expect(saved.stdout).not.toContain("saved late")
+  }),
+)
+
+test(
+  "save receipts name state=accepted for a parked write and state=synced when committed",
+  withHome(async (home) => {
+    answerWith(
+      home,
+      JSON.stringify({
+        ok: true,
+        status: "pending",
+        state: "accepted",
+        pending: true,
+        confirmed: false,
+      }),
+    )
+    const parked = await run(home, [
+      "save",
+      "parked",
+      "--description",
+      "d",
+      "--body",
+      "# b",
+    ])
+    expect(parked.code).toBe(0)
+    expect(parked.stdout).toContain("saved parked")
+    expect(parked.stdout).toContain("state=accepted")
+    expect(parked.stdout).toContain("do not retry")
+
+    answerWith(
+      home,
+      JSON.stringify({
+        ok: true,
+        status: "committed",
+        state: "synced",
+        confirmed: true,
+      }),
+    )
+    const committed = await run(home, [
+      "save",
+      "parked",
+      "--description",
+      "d",
+      "--body",
+      "# b",
+    ])
+    expect(committed.stdout).toContain("state=synced")
+    expect(committed.stdout).not.toContain("pending sync")
+  }),
+)
