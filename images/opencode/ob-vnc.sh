@@ -340,20 +340,55 @@ if [ "${1:-}" = "paste" ]; then
   vnc_input type "$text"
   exit 0
 fi
+# Where did page focus land after an input? Reused by the click, key and
+# drag receipts (#230/#240). Empty when CDP cannot answer.
+active_element() {
+  ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null || true
+}
+# Does SELECTOR match anything in the page right now? A postcondition for
+# verbs whose effect is a page fact, not a keystroke (#240). Prints "true"/
+# "false"; empty when CDP cannot answer (the caller treats that as unmet).
+expect_met() {
+  ob-chrome --session "$session" eval "!!document.querySelector($(printf '%s' "$1" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))'))" --raw 2>/dev/null || true
+}
 if [ "${1:-}" = "drag" ]; then
   shift
   # drag X2 Y2 drags from the current pointer position; drag X1 Y1 X2 Y2
   # starts at X1,Y1. Implemented as an explicit move/mousedown/move/mouseup
   # sequence — vncdotool's own drag verb hangs in the field (#72) and its
-  # parser rejects the 4-coordinate form.
+  # parser rejects the 4-coordinate form. Optional --expect SELECTOR adds a
+  # page postcondition (#240).
+  drag_expect=""
+  drag_coords=""
+  for arg in "$@"; do
+    if [ "$drag_expect" = "pending" ]; then
+      [ -n "$arg" ] || {
+        echo "usage: ob-vnc --session SESSION drag [--expect SELECTOR] X2 Y2 | X1 Y1 X2 Y2" >&2
+        exit 1
+      }
+      drag_expect=$arg
+      continue
+    fi
+    case "$arg" in
+      --expect) drag_expect=pending ;;
+      --expect=*) drag_expect=${arg#--expect=} ;;
+      *) drag_coords="$drag_coords $arg" ;;
+    esac
+  done
+  [ "$drag_expect" != "pending" ] || {
+    echo "usage: ob-vnc --session SESSION drag [--expect SELECTOR] X2 Y2 | X1 Y1 X2 Y2" >&2
+    exit 1
+  }
+  # shellcheck disable=SC2086 # word splitting re-joins the coordinate list
+  set -- $drag_coords
   if [ "$#" -ne 2 ] && [ "$#" -ne 4 ]; then
-    echo "usage: ob-vnc --session SESSION drag X2 Y2 | drag X1 Y1 X2 Y2" >&2
+    echo "usage: ob-vnc --session SESSION drag [--expect SELECTOR] X2 Y2 | X1 Y1 X2 Y2" >&2
     exit 1
   fi
   for value in "$@"; do
     case "$value" in
       '' | *[!0-9]*)
-        echo "usage: ob-vnc --session SESSION drag X2 Y2 | drag X1 Y1 X2 Y2" >&2
+        echo "usage: ob-vnc --session SESSION drag [--expect SELECTOR] X2 Y2 | X1 Y1 X2 Y2" >&2
         exit 1
         ;;
     esac
@@ -364,10 +399,49 @@ if [ "${1:-}" = "drag" ]; then
   input_gate
   if [ "$#" -eq 4 ]; then
     start_x=$1 start_y=$2 end_x=$3 end_y=$4
-    vnc_input move "$start_x" "$start_y" mousedown 1 move "$end_x" "$end_y" mouseup 1 || drag_status=$?
   else
-    vnc_input mousedown 1 move "$1" "$2" mouseup 1 || drag_status=$?
+    end_x=$1 end_y=$2
+    # The receipt's "from" is where the pointer really is, read from X —
+    # never an assumed position.
+    loc=$(DISPLAY=:$display xdotool getmouselocation 2>/dev/null || true)
+    start_x=$(printf '%s' "$loc" | sed -n 's/.*x:\([0-9]*\).*/\1/p')
+    start_y=$(printf '%s' "$loc" | sed -n 's/.*y:\([0-9]*\).*/\1/p')
+    case "$start_x$start_y" in
+      '' | *[!0-9]*) start_x="" start_y="" ;;
+    esac
   fi
+  # Intermediate pointer moves (#240): one down-then-up pair with a single
+  # jump gives a page no motion to react to — sliders and pointer-driven
+  # layouts see nothing change. Eight interpolated moves deliver a real
+  # drag. The first move positions the pointer before the button goes down
+  # (4-coordinate form); from the current position the pointer is already
+  # there, and if X could not say where, the motion is just the path to the
+  # end point.
+  drag_from_known=0
+  case "$start_x$start_y" in
+    '' | *[!0-9]*) ;;
+    *) drag_from_known=1 ;;
+  esac
+  drag_steps=""
+  if [ "$#" -eq 4 ]; then
+    drag_steps="$drag_steps move $start_x $start_y"
+  fi
+  drag_steps="$drag_steps mousedown 1"
+  i=1
+  while [ "$i" -le 8 ]; do
+    if [ "$drag_from_known" = 1 ]; then
+      mx=$((start_x + (end_x - start_x) * i / 8))
+      my=$((start_y + (end_y - start_y) * i / 8))
+    else
+      mx=$end_x
+      my=$end_y
+    fi
+    drag_steps="$drag_steps move $mx $my"
+    i=$((i + 1))
+  done
+  drag_steps="$drag_steps mouseup 1"
+  # shellcheck disable=SC2086 # the step list is meant to word-split
+  vnc_input $drag_steps || drag_status=$?
   if [ "$drag_status" -ne 0 ]; then
     # Never leave the button (or modifiers) held after a failed drag.
     vnc_input mouseup 1 >/dev/null 2>&1 || true
@@ -375,6 +449,24 @@ if [ "${1:-}" = "drag" ]; then
     echo "ob-vnc: drag failed — pointer button released; run ob-vnc recover if keys still misbehave" >&2
     exit "$drag_status"
   fi
+  # Drag receipt (#240): the sequence was acknowledged by the input channel;
+  # whether the page acted on it is not observable from here. `--expect`
+  # turns that into a page fact: unmet (or unreadable) exits 2.
+  drag_from='{"x":"unknown","y":"unknown"}'
+  if [ "$drag_from_known" = 1 ]; then
+    drag_from=$(printf '{"x":%s,"y":%s}' "$start_x" "$start_y")
+  fi
+  drag_active=$(active_element)
+  if [ -n "$drag_expect" ]; then
+    sleep 0.3
+    if [ "$(expect_met "$drag_expect")" = "true" ]; then
+      printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"expect met","expect":"%s","activeElement":"%s"}\n' "$drag_from" "$end_x" "$end_y" "$drag_expect" "$drag_active"
+      exit 0
+    fi
+    printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"expect unmet","expect":"%s","activeElement":"%s","hint":"the pointer sequence was sent; the page did not show SELECTOR — read the page (ob-page read) and do not repeat the drag blindly"}\n' "$drag_from" "$end_x" "$end_y" "$drag_expect" "$drag_active"
+    exit 2
+  fi
+  printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"unverified","activeElement":"%s","hint":"queue completion is not page delivery — verify the effect (ob-page read) or pass --expect SELECTOR"}\n' "$drag_from" "$end_x" "$end_y" "$drag_active"
   exit 0
 fi
 if [ "${1:-}" = "windows" ]; then
@@ -536,9 +628,12 @@ only_keys=0
 pending=0
 seen_key=0
 keys_ok=1
+# The key tokens dispatched, for the receipt (#240).
+key_names=""
 for arg in "$@"; do
   if [ "$pending" = "1" ]; then
     pending=0
+    key_names="$key_names $arg"
     continue
   fi
   case "$arg" in
@@ -558,6 +653,17 @@ fi
 if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
   DISPLAY=:$display xdotool getdisplaygeometry >/dev/null 2>&1; then
   xdotool_input "$@"
+  # Key receipt (#240): the chords were dispatched to X; whether the page
+  # received them is a separate fact. `activeElement` is where focus is now —
+  # BODY after a key that should have moved focus means the keys landed
+  # outside the page (the browser-chrome trap).
+  key_active=$(active_element)
+  key_list=""
+  for name in $key_names; do
+    key_list="$key_list,\"$name\""
+  done
+  key_list=${key_list#,}
+  printf '{"key":[%s],"dispatched":true,"activeElement":"%s"}\n' "$key_list" "$key_active"
   exit 0
 fi
 
@@ -566,8 +672,17 @@ if vnc_input "$@"; then
   # BODY answer means the click did not focus anything — actionable
   # instead of a silent exit 0.
   if [ "$dispatch_click" = 1 ]; then
-    active=$(ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null) || active=""
+    active=$(active_element)
     printf '{"clicked":true,"activeElement":"%s"}\n' "$active"
+  fi
+  # A pure key sequence that fell back to VNC gets the same receipt (#240).
+  if [ "$only_keys" = "1" ]; then
+    key_list=""
+    for name in $key_names; do
+      key_list="$key_list,\"$name\""
+    done
+    key_list=${key_list#,}
+    printf '{"key":[%s],"dispatched":true,"activeElement":"%s","via":"vnc"}\n' "$key_list" "$(active_element)"
   fi
   exit 0
 fi
