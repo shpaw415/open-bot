@@ -100,3 +100,49 @@ test("an unclassified stall stays honestly unknown", () => {
     "unknown",
   )
 })
+
+// A usage limit is a provider stop of its own kind (#285): the turn resumes
+// once the limit lifts, so it must never read as a policy refusal.
+const limited = lastTurnEnd([
+  {
+    info: {
+      role: "assistant",
+      error: {
+        name: "APIError",
+        data: {
+          message:
+            "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+        },
+      },
+    },
+    parts: [],
+  },
+])
+
+test("a usage limit is a provider stop with stopKind usage_limit", () => {
+  expect(stopSourceFor(db, user.id, "ses-f", limited, Date.now())).toEqual({
+    source: "provider",
+    detail:
+      "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+    stopKind: "usage_limit",
+  })
+})
+
+test("other stops keep their exact shape — no stopKind appears", () => {
+  expect(stopSourceFor(db, user.id, "ses-f", flagged, Date.now())).toEqual({
+    source: "provider",
+    detail: flagged.detail,
+  })
+  expect(stopSourceFor(db, user.id, "ses-f", aborted, null)).toEqual({
+    source: "unknown",
+    detail: aborted.detail,
+  })
+})
+
+test("the watchdog stays authoritative over a usage-limit error", () => {
+  const endedAt = Date.now()
+  stoppedFinding("ses-g", endedAt - 500)
+  const stop = stopSourceFor(db, user.id, "ses-g", limited, endedAt)
+  expect(stop.source).toBe("watchdog")
+  expect(stop.stopKind).toBeUndefined()
+})

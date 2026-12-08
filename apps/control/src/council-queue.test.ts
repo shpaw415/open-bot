@@ -176,6 +176,40 @@ test("a completion wake for a closed council is dropped unsent (#239)", async ()
   expect(db.threadQueue("u1", "parent")).toHaveLength(0)
 })
 
+test("a deferred-relaunch outcome is still delivered after the council closed (#285)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "member", "c1")
+  db.createCouncil({
+    id: "c1",
+    userId: "u1",
+    name: "auth-review",
+    createdAt: 1,
+  })
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[council: auth-review] Deferred relaunch delivered: member member was posted and is working again.",
+    hub,
+    {
+      kind: "notice",
+      councilId: "c1",
+      subject: "member",
+      emittedAt: Date.now(),
+    },
+  )
+  // The coordinator closes the council before it is idle again. Unlike a
+  // completion wake, the notice reports a job that already ran: dropping it
+  // would hide a relaunch that went out.
+  db.deleteDelegationWatches("u1", "member")
+  db.deleteCouncil("c1", "u1")
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toContain("Deferred relaunch delivered")
+  expect(db.threadQueue("u1", "parent")).toHaveLength(0)
+})
+
 test("a wake whose membership moved is delivered behind a stale banner (#238)", async () => {
   const { hub } = setup()
   recordDelegation(db, "u1", "council", "parent", "m1", "c1")

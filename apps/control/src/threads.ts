@@ -9,6 +9,8 @@ import { createSession, splitModelRef, UNLIMITED_STEPS_AGENT } from "./cron"
 import {
   delegationCreatorOf,
   lastTurnEnd,
+  PROVIDER_LIMIT,
+  providerResetAt,
   recordDelegation,
   resolveDelegationCreator,
   stopSourceFor,
@@ -35,7 +37,6 @@ import {
   type PersonaMatch,
   type PersonaView,
   personaScope,
-  personaSystem,
   resolvePersona,
 } from "./personas"
 import {
@@ -54,7 +55,6 @@ import { validateSandboxModel } from "./sandbox-broker"
 import {
   ensureThreadScreen,
   ensureThreadScreenWait,
-  provisionScreenPrompt,
   releaseThreadScreen,
   resolveRootSession,
   screenHeldBounded,
@@ -68,8 +68,20 @@ import {
   sanitizeDirName,
   type ThreadDirView,
 } from "./thread-dirs"
+import {
+  clearDeferredPosts,
+  parseDeferredAt,
+  pendingDeferredPost,
+  scheduleDeferredPost,
+  threadPostBody,
+  threadPromptSystem,
+} from "./thread-post"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { deleteSessionMedia } from "./workspace-snapshots"
+
+// The persona + screen system line of every agent-thread prompt lives with
+// the post builders in thread-post.ts; re-exported for its importers.
+export { threadPromptSystem } from "./thread-post"
 
 // Hidden threads reuse the worker: title prefix. The dashboard thread list and
 // the media vault already skip worker:/cron-run: titled sessions, so a hidden
@@ -122,6 +134,11 @@ export function isThreadRequest(pathname: string, method: string): boolean {
   )
     return true
   if (method === "GET" && /^\/api\/threads\/[^/]+\/status$/.test(pathname))
+    return true
+  if (
+    method === "GET" &&
+    /^\/api\/threads\/[^/]+\/post\/scheduled$/.test(pathname)
+  )
     return true
   if (
     (method === "GET" || method === "POST") &&
@@ -601,7 +618,17 @@ export async function handleThreads(
     if (managed[2] === "stop") return stopThread(id, db, agent)
     if (managed[2] === "notify-parent")
       return notifyParent(req, id, db, agent, hub)
-    return postThread(req, id, db, agent)
+    return postThread(req, id, db, agent, hub)
+  }
+  // The pending deferred post of one member (`ob-thread post ID
+  // --scheduled`): a read of the caller's own rows, no desktop round trip.
+  const scheduled = url.pathname.match(
+    /^\/api\/threads\/([^/]+)\/post\/scheduled$/,
+  )
+  if (scheduled && req.method === "GET") {
+    const id = decodeURIComponent(scheduled[1] ?? "")
+    if (!id) return json({ error: "not found" }, 404)
+    return json({ id, scheduled: pendingDeferredPost(db, agent.id, id) })
   }
   const status = url.pathname.match(/^\/api\/threads\/([^/]+)\/status$/)
   if (status && req.method === "GET") {
@@ -908,6 +935,9 @@ export async function cleanupDeletedThread(
   db.deleteDelegationWatches(userId, sessionId)
   db.deleteDelegationWatchesByCreator(userId, sessionId)
   db.deleteThreadRelayGrantsForTarget?.(userId, sessionId)
+  // A deferred relaunch aimed at a session that no longer exists must never
+  // fire: closing the council or deleting the member cancels it.
+  clearDeferredPosts(db, userId, sessionId)
   deleteSessionMedia(db, userId, sessionId)
   await stopThreadScreen(db, userId, sessionId)
 }
@@ -955,24 +985,6 @@ async function opencodeBase(db: Db, agent: User): Promise<ResolvedOpencode> {
       resolved.status,
     ),
   }
-}
-
-// The system line every agent-thread prompt carries: persona line (when
-// bound) + the screen id line, with the raced screen ensure the dashboard
-// prompt path runs. Shared by the first prompt (startThread) and every
-// ob-thread post follow-up — posts used to carry no system line at all, so
-// a council member briefed via post (or created without --message) never
-// learned its own screen/session id and could not drive ob-chrome/ob-vnc.
-export async function threadPromptSystem(
-  db: Db,
-  userId: string,
-  sessionId: string,
-  persona: PersonaView | null,
-): Promise<string> {
-  const screenLine = await provisionScreenPrompt(db, userId, sessionId)
-  return [personaSystem(persona), screenLine]
-    .filter((item): item is string => Boolean(item))
-    .join("\n\n")
 }
 
 async function startSandboxThread(
@@ -1779,10 +1791,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
       // detail field — same stalled semantics as council status.
       if (derived === "idle") body.state = "stalled"
       if (end.detail) body.lastError = end.detail
-      body.providerLimit =
-        /usage limit|rate.?limit|quota|too many requests|\b429\b/i.test(
-          end.detail,
-        )
+      body.providerLimit = PROVIDER_LIMIT.test(end.detail)
       const activity = lastActivityAt(messages)
       if (activity !== null) body.lastActivityAt = activity
       // A watchdog stop and a provider policy refusal both end with a
@@ -1791,6 +1800,10 @@ async function threadStatus(id: string, db: Db, agent: User) {
       body.stopSource = stop.source
       if (stop.source !== "unknown") body.stopDetail = stop.detail
       if (stop.findingId) body.watchdogFindingId = stop.findingId
+      // A usage limit names its kind and, when the provider printed one,
+      // when it lifts — the time a deferred relaunch waits for (#285).
+      if (stop.stopKind) body.stopKind = stop.stopKind
+      body.resetAt = providerResetAt(end.detail)
     }
     return json(body)
   }
@@ -1814,7 +1827,13 @@ async function stopThread(id: string, db: Db, agent: User) {
   return json({ id, stopped: true })
 }
 
-async function postThread(req: Request, id: string, db: Db, agent: User) {
+async function postThread(
+  req: Request,
+  id: string,
+  db: Db,
+  agent: User,
+  hub?: EventHub,
+) {
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   if (typeof body.message !== "string" || !body.message.trim())
     return json({ error: "message is required" }, 400)
@@ -1829,6 +1848,31 @@ async function postThread(req: Request, id: string, db: Db, agent: User) {
   if ("error" in parsedUpdate) return json({ error: parsedUpdate.error }, 400)
   const update = parsedUpdate.update
   const hasUpdate = update.model !== undefined || update.effort !== undefined
+  // Deferred relaunch (#285): `at` sends nothing now. Checked first since
+  // it is a pure read of the request — a bad time is refused before any
+  // desktop round trip.
+  const deferred = body.at !== undefined && body.at !== null
+  const at = deferred ? parseDeferredAt(body.at) : null
+  if (at && "error" in at) return json({ error: at.error, code: at.code }, 400)
+  if (deferred && hasUpdate)
+    return json(
+      {
+        error:
+          "a deferred post cannot switch model or effort — run `ob-thread model ID --model …` first; that pick applies to the deferred prompt",
+        code: "at_model_switch",
+      },
+      400,
+    )
+  // A sandbox lives on its own expiring container, not this desktop's
+  // scheduler: it cannot hold a deferred post, asleep or not.
+  if (deferred && db.sandboxBySession?.(id)?.userId === agent.id)
+    return json(
+      {
+        error: "sandbox threads cannot take a deferred post (--at)",
+        code: "at_sandbox",
+      },
+      400,
+    )
   const resolved = await opencodeBaseForSession(db, agent, id)
   if ("error" in resolved) return resolved.error
   const { base, headers } = resolved
@@ -1871,6 +1915,30 @@ async function postThread(req: Request, id: string, db: Db, agent: User) {
   }
   const allowed = await manageableThread(id, base, headers, db, agent)
   if (!("session" in allowed)) return allowed
+  if (deferred && at && !("error" in at)) {
+    // The session is manageable: the message becomes a durable one-shot
+    // job instead of a prompt. Nothing touches the in-memory delivery
+    // dedupe — the job's one-slot-per-member rule is the durable form.
+    const { job, replaced } = scheduleDeferredPost(
+      db,
+      agent.id,
+      id,
+      body.message,
+      at.atMs,
+    )
+    hub?.emit(agent.id, { type: "cron.changed" })
+    const scheduled = {
+      jobId: job.id,
+      atMs: job.atMs,
+      at: new Date(job.atMs ?? at.atMs).toISOString(),
+    }
+    return json(
+      replaced
+        ? { id, posted: false, scheduled, replaced: true }
+        : { id, posted: false, scheduled },
+      201,
+    )
+  }
   const dedupeId = parseDedupeId(body)
   const dedupeKey = dedupeId ? `${agent.id}:${id}:${dedupeId}` : null
   if (dedupeKey && deliverySeen(dedupeKey))
@@ -1887,28 +1955,16 @@ async function postThread(req: Request, id: string, db: Db, agent: User) {
     choice = next.choice
     effortDropped = next.effortDropped
   }
-  const promptBody: Record<string, unknown> = {
-    parts: [{ type: "text", text: body.message }],
-  }
   // Posts carry the same persona + screen system line as the first prompt:
   // a member created without --message is briefed through here, and every
   // member needs its screen/session id on each turn to drive the browser.
-  const binding = db.threadPersona(agent.id, id)
-  let boundPersona: PersonaView | null = null
-  try {
-    boundPersona = binding
-      ? resolvePersona(db, agent.id, binding.personaId)
-      : null
-  } catch {
-    // The persona line is best effort — a resolution failure must not lose
-    // the follow-up prompt itself.
-    boundPersona = null
-  }
-  const line = await threadPromptSystem(db, agent.id, id, boundPersona)
-  if (line) promptBody.system = line
-  // A follow-up into a member keeps the model/effort it was created with —
-  // or the switch this post carries, which then becomes the stored pick.
-  await applyModelChoice(db, agent.id, promptBody, choice)
+  const promptBody = await threadPostBody(
+    db,
+    agent.id,
+    id,
+    body.message,
+    choice,
+  )
   const posted = await fetch(
     `${base}/session/${encodeURIComponent(id)}/prompt_async`,
     {

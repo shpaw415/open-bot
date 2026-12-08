@@ -138,6 +138,8 @@ ob-thread activity ses_abc123 40
 ob-thread wait ses_abc123 --timeout 30
 ob-thread stop ses_abc123
 ob-thread post ses_abc123 "Stop editing; report what you changed so far"
+ob-thread post ses_abc123 --at 2026-12-08T07:25:34Z "continue: finish the report"
+ob-thread post ses_abc123 --scheduled
 ob-thread parent YOUR_SESSION_ID
 ob-thread notify-parent YOUR_SESSION_ID "Contract ready: POST /api/export accepts {format}"
 ob-thread relay obr_HANDLE "Voice transcript is ready"
@@ -205,7 +207,8 @@ you for, and never invent or guess one.
   stay. Use it to pull the brake on a delegation that went sideways (wrong
   task, runaway edits) instead of letting it finish.
 - `post` sends a follow-up prompt into the thread — a correction, missing
-  context, or a wrap-up instruction.
+  context, or a wrap-up instruction. `--at TIME` defers it instead (see
+  "Relaunching a member that hit a usage limit" below).
 - The server refuses all three for plain user chats and cron jobs; visible
   persona threads you started are manageable, other visible threads are not.
 
@@ -238,6 +241,46 @@ ob-thread model ses_abc123 --model default --effort default
   effort pin (the output reports `effortDropped`). An effort you pass
   explicitly that the model does not offer is refused with the available
   levels — then nothing is posted or stored, so fix the flag and rerun.
+
+## Relaunching a member that hit a usage limit (`post --at`)
+
+A member whose turn died on a provider usage limit ("Usage limit reached
+for 5 hour. Your limit will reset at 2026-12-08 07:20:34") cannot be
+resumed by posting now: the same limit answers. The wake names the reset
+time and the command — run that one command and stop. Never hand-schedule
+a cron job or a relaunch script for this.
+
+```sh
+ob-thread post ses_member --at 2026-12-08T07:25:34Z "continue: pick up where you stopped and finish the report"
+ob-thread post ses_member --scheduled
+```
+
+- `--at TIME` defers the message: nothing is posted until TIME (ISO 8601
+  with `Z` or an offset, `YYYY-MM-DD HH:MM:SS` for UTC, or `+30m` / `+2h`
+  from now; at least 30 s ahead, at most 30 days). At TIME the control
+  plane posts it exactly as a direct `post` would — same persona and
+  screen line, same model — and wakes the desktop if it sleeps.
+- Take the time from the wake (`resetAt` plus five minutes; the receipt
+  echoes `scheduled.at`). The provider prints the reset without a zone
+  and it is read as UTC. If the member stalls on the same limit again
+  after the relaunch, the new wake carries a new reset time — defer
+  again rather than posting early.
+- A member holds **one** deferred post: a second `--at` replaces the
+  first (`replaced: true` in the receipt). `ob-thread post ID
+  --scheduled` prints the pending one (job id, time, text preview) or
+  `none`; cancel it with `ob-cron remove JOBID`.
+- At TIME the job sends nothing, and is spent, when the member's session
+  is gone (deleted, or its council was closed), when it is already
+  running, or when it started a newer turn after you scheduled — someone
+  resumed it first. Deleting the member or closing the council cancels it
+  too. Either way you receive one `[council: …]` notice: delivered,
+  skipped (with the reason), or failed (then post directly).
+- `--at` cannot carry `--model`/`--effort`. To relaunch on another model,
+  switch first with `ob-thread model ID --model PROVIDER/MODEL`; the
+  deferred prompt uses it. Sandbox threads cannot take a deferred post.
+- `ob-thread council status NAME` prints the same command on a usage-limit
+  `STALLED` line (`stopKind: "usage_limit"`, `resetAt`), and `ob-thread
+  wait ID` reports `stopKind`/`resetAt` on a stalled state.
 
 ## Sandbox threads (untrusted prompts)
 

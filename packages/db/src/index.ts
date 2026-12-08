@@ -747,7 +747,12 @@ export type ThreadRelayGrant = {
 }
 
 export type CronScheduleKind = "cron" | "every" | "at"
-export type CronRunKind = "prompt" | "script" | "both" | "auto"
+/**
+ * `post` is a deferred thread follow-up (`ob-thread post ID --at TIME`):
+ * the one-shot job delivers its message into `targetSessionId` instead of
+ * running an agent in a fresh cron session. Created only by that route.
+ */
+export type CronRunKind = "prompt" | "script" | "both" | "auto" | "post"
 
 export type CronJob = {
   id: string
@@ -771,6 +776,9 @@ export type CronJob = {
   personaId: string | null
   runKind: CronRunKind
   script: string | null
+  // Optional so every existing row literal stays valid; a row read back
+  // from the database always carries it (null outside run kind "post").
+  targetSessionId?: string | null
 }
 
 export type CronNotice = {
@@ -1013,10 +1021,12 @@ function mapCronJob(
     runKind:
       row.runKind === "script" ||
       row.runKind === "both" ||
-      row.runKind === "auto"
+      row.runKind === "auto" ||
+      row.runKind === "post"
         ? row.runKind
         : "prompt",
     script: row.script,
+    targetSessionId: row.targetSessionId ?? null,
   }
 }
 
@@ -3431,16 +3441,42 @@ export function openDatabase(path: string) {
         .run()
       return this.cronJobById(id, userId)
     },
-    deleteCronJob(id: string, userId: string) {
+    /**
+     * Deferred thread posts (`runKind: "post"`) that target one session:
+     * the one slot a member's `--at` relaunch occupies. Read rows always
+     * carry `targetSessionId`; a hand-built row without one targets nothing.
+     */
+    postJobsForTarget(userId: string, targetSessionId: string) {
+      return this.cronJobs(userId).filter(
+        (job) =>
+          job.runKind === "post" && job.targetSessionId === targetSessionId,
+      )
+    },
+    /** Removes every deferred post targeting one session (the member was
+     * deleted, or a newer `--at` replaces it). Returns how many went. */
+    deleteCronJobsForTarget(userId: string, targetSessionId: string) {
+      let removed = 0
+      for (const job of this.postJobsForTarget(userId, targetSessionId))
+        if (this.deleteCronJob(job.id, userId)) removed++
+      return removed
+    },
+    deleteCronJob(
+      id: string,
+      userId: string,
+      opts: { keepNotices?: boolean } = {},
+    ) {
       if (!this.cronJobById(id, userId)) return false
       orm
         .delete(cronJobs)
         .where(and(eq(cronJobs.id, id), eq(cronJobs.userId, userId)))
         .run()
-      orm
-        .delete(cronNotices)
-        .where(and(eq(cronNotices.jobId, id), eq(cronNotices.userId, userId)))
-        .run()
+      // A fired one-shot post keeps its outcome notice: the notice is the
+      // record of a relaunch that already ran, not a card of a live job.
+      if (!opts.keepNotices)
+        orm
+          .delete(cronNotices)
+          .where(and(eq(cronNotices.jobId, id), eq(cronNotices.userId, userId)))
+          .run()
       return true
     },
     createCronNotice(notice: CronNotice) {

@@ -1,5 +1,6 @@
 import type { Db, ThreadQueueItem, User } from "@open-bot/db"
 import {
+  councilClosed,
   councilMembersHash,
   eventSessionId,
   lastTurnEnd,
@@ -326,6 +327,8 @@ export type ReconciledQueueRow = "keep" | "drop" | string
  * wake whose membership snapshot is stale is still delivered, but behind an
  * explicit stale banner naming the current member count, so the coordinator
  * reads it as history instead of proof that the present members finished.
+ * A deferred-relaunch outcome (`notice`) is never dropped: it reports a job
+ * that already ran, and a council closed since does not un-send it.
  */
 export function reconcileQueuedMeta(
   db: Db,
@@ -334,12 +337,10 @@ export function reconcileQueuedMeta(
 ): ReconciledQueueRow {
   const meta = parseQueueMeta(row.meta)
   if (!meta?.councilId) return "keep"
+  if (meta.kind === "notice") return "keep"
+  if (councilClosed(db, userId, meta.councilId)) return "drop"
   const council = db.councilById(meta.councilId, userId)
-  // Closed = the council row and every membership watch are gone (a close
-  // deletes the member sessions, which drops their watch rows). A missing
-  // row with surviving watches is an inconsistency, not a closure: deliver.
   const watches = db.delegationWatchesByCouncil(userId, meta.councilId)
-  if (!council && watches.length === 0) return "drop"
   if (
     meta.kind === "delegation" &&
     meta.membersHash &&

@@ -51,6 +51,23 @@ export function councilMembersHash(
   return new Bun.CryptoHasher("sha256").update(ids.join("\n")).digest("hex")
 }
 
+/**
+ * A council is closed once its row and every membership watch are gone (a
+ * close deletes the member sessions, which drops their watch rows). A
+ * missing row with surviving watches is an inconsistency, not a closure.
+ * The one test both the queue flush and a deferred relaunch use.
+ */
+export function councilClosed(
+  db: Db,
+  userId: string,
+  councilId: string,
+): boolean {
+  return (
+    !db.councilById(councilId, userId) &&
+    db.delegationWatchesByCouncil(userId, councilId).length === 0
+  )
+}
+
 export type ResolvedCreator = {
   creator: string | null
   warning: string | null
@@ -318,6 +335,101 @@ export type TurnEnd = {
   detail: string
 }
 
+// Provider errors that mean a metered limit, not a refusal: the same turn
+// can run again once the limit lifts (#65).
+export const PROVIDER_LIMIT =
+  /usage limit|rate.?limit|quota|too many requests|\b429\b/i
+
+// "reset at 2026-12-08 07:20:34", "resets at 2026-12-08T07:20:34+02:00".
+// Seconds are optional; the zone is whatever the provider printed, if any.
+const RESET_AT =
+  /\bresets?\s+at\s+(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(?:\s*(Z|[+-]\d{2}:?\d{2}))?/i
+
+/**
+ * When a provider usage limit lifts, read off the provider's own error
+ * text ("Your limit will reset at 2026-12-08 07:20:34") as an ISO instant,
+ * or null when the text names no stamp (#285). A stamp printed without a
+ * zone is read as UTC: nothing in the message states one. An impossible
+ * date (month 13, hour 25) is not a stamp — `Date.UTC` would silently roll
+ * it into another day — so the fields are checked before the instant is
+ * trusted.
+ */
+export function providerResetAt(detail: string): string | null {
+  const match = RESET_AT.exec(detail)
+  if (!match) return null
+  const [year, month, day, hour, minute] = match.slice(1, 6).map(Number)
+  const second = Number(match[6] ?? 0)
+  const zone = match[7]
+  const printed = new Date(Date.UTC(year, month - 1, day, hour, minute, second))
+  if (
+    printed.getUTCFullYear() !== year ||
+    printed.getUTCMonth() !== month - 1 ||
+    printed.getUTCDate() !== day ||
+    printed.getUTCHours() !== hour ||
+    printed.getUTCMinutes() !== minute
+  )
+    return null
+  let ms = printed.getTime()
+  if (zone && zone.toUpperCase() !== "Z") {
+    const offset = zoneOffsetMinutes(zone)
+    if (offset === null) return null
+    ms -= offset * 60_000
+  }
+  return new Date(ms).toISOString()
+}
+
+/**
+ * A zone offset as minutes east of UTC (`+02:00` → 120), or null when it
+ * is not a real one: hours past 23 or minutes past 59 are a typo, not a
+ * zone, and must not move a stamp by days.
+ */
+export function zoneOffsetMinutes(zone: string): number | null {
+  const match = /^([+-])(\d{2}):?(\d{2})$/.exec(zone)
+  if (!match) return null
+  const hours = Number(match[2])
+  const minutes = Number(match[3])
+  if (hours > 23 || minutes > 59) return null
+  return (match[1] === "+" ? 1 : -1) * (hours * 60 + minutes)
+}
+
+// How long after the provider's stated reset a relaunch is scheduled:
+// limits lift a moment after the printed minute, and the cron sweep has
+// its own 30 s granularity.
+export const DEFERRED_POST_MARGIN_MS = 5 * 60_000
+
+/** The `--at` value of a deferred relaunch: the reset plus the margin, ISO with `Z` and no milliseconds. */
+export function deferredRelaunchAt(resetAt: string): string {
+  return new Date(Date.parse(resetAt) + DEFERRED_POST_MARGIN_MS)
+    .toISOString()
+    .replace(/\.\d{3}Z$/, "Z")
+}
+
+/**
+ * The next action a coordinator takes for a member stalled on a usage
+ * limit: the relaunch is deferred to just after the reset, in one command.
+ * A post before then fails with the same limit.
+ */
+export function deferredRelaunchLine(
+  sessionId: string,
+  resetAt: string,
+): string {
+  return `The provider says the limit resets at ${resetAt}. Defer the relaunch: \`ob-thread post ${sessionId} --at ${deferredRelaunchAt(resetAt)} "continue: ..."\`.`
+}
+
+const TURN_DETAIL_LIMIT = 160
+
+// Provider text is kept verbatim up to the limit. A reset stamp past the
+// cut is appended rather than lost: it is the one datum a deferred
+// relaunch needs (#285).
+function clipErrorDetail(raw: string): string {
+  if (raw.length <= TURN_DETAIL_LIMIT) return raw
+  const head = `${raw.slice(0, TURN_DETAIL_LIMIT - 1)}…`
+  const stamp = RESET_AT.exec(raw)
+  if (stamp && stamp.index + stamp[0].length > TURN_DETAIL_LIMIT)
+    return `${head} (${stamp[0].trim()})`
+  return head
+}
+
 // How the newest assistant turn actually ended, for the stalled-vs-done
 // signal coordinators asked for: members were going idle mid-analysis
 // (output limit, provider error, aborted loop) and the wake said "finished
@@ -356,7 +468,7 @@ export function lastTurnEnd(messages: unknown): TurnEnd {
       if (raw)
         return {
           state: "error",
-          detail: raw.length > 160 ? `${raw.slice(0, 159)}…` : raw,
+          detail: clipErrorDetail(raw),
         }
     }
     const finish = typeof info.finish === "string" ? info.finish : ""
@@ -388,6 +500,9 @@ export type StopSource = {
   detail: string
   findingId?: string
   findingTitle?: string
+  /** `usage_limit` when the provider stopped the turn on a metered limit —
+   * the one stall a deferred relaunch fixes (#285). Absent otherwise. */
+  stopKind?: "usage_limit"
 }
 
 const PROVIDER_REFUSAL =
@@ -400,7 +515,9 @@ const PROVIDER_REFUSAL =
  * action "stopped" for exactly the session it aborted, so that is the
  * authority — matched by time against the turn's own end, never by prose.
  * Only a finding with no matching turn end falls back to classifying the
- * provider's error text; anything else stays honestly "unknown".
+ * provider's error text; anything else stays honestly "unknown". A usage
+ * limit is a provider stop of its own kind (#285): not a refusal, and the
+ * turn resumes by itself once `resetAt` passes.
  */
 export function stopSourceFor(
   db: Db,
@@ -432,6 +549,8 @@ export function stopSourceFor(
       }
     }
   }
+  if (end.state === "error" && PROVIDER_LIMIT.test(end.detail))
+    return { source: "provider", detail: end.detail, stopKind: "usage_limit" }
   if (end.state === "error" && PROVIDER_REFUSAL.test(end.detail))
     return { source: "provider", detail: end.detail }
   return { source: "unknown", detail: end.detail }
@@ -679,11 +798,18 @@ async function holderWake(
       continue
     }
     const reply = lastAssistantText(messages)
+    // A usage limit with a known reset is the one stall a plain post
+    // cannot fix: the same limit answers it. Name the deferred relaunch.
+    const resetAt = providerResetAt(end.detail)
     const text =
       `[council: ${council.name}] Member ${row.subjectSessionId} went idle without a completion receipt ` +
       `— its last turn ${end.detail || `ended (${end.state})`}. The council is still working, so this is not the completion wake. ` +
       `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${council.name}\`, \`ob-thread read ${row.subjectSessionId}\`) ` +
-      `before resuming it with \`ob-thread post ${row.subjectSessionId} "continue: ..."\`. Do not start a replacement writer.` +
+      `before resuming it` +
+      (resetAt
+        ? `. ${deferredRelaunchLine(row.subjectSessionId, resetAt)} A post before the reset fails with the same limit.`
+        : ` with \`ob-thread post ${row.subjectSessionId} "continue: ..."\`.`) +
+      ` Do not start a replacement writer.` +
       (reply ? `\n\nLast reply:\n${reply}` : "")
     holderWoken.add(key)
     enqueueDelegationMessage(db, userId, creator, text, hub, meta)
@@ -702,10 +828,17 @@ function wakeText(
   subjects: string[],
   summaries: Map<string, { title: string; reply: string; end: TurnEnd }>,
 ): string {
-  const stalledNote = (end: TurnEnd | undefined): string | null =>
-    end && turnEndStalled(end)
-      ? `It may have stopped mid-work (${end.detail || end.state}) — verify its deliverables exist before reporting, and relaunch it with \`ob-thread post\` if they are missing.`
-      : null
+  // A member stalled on a usage limit names the deferred relaunch instead
+  // of the bare "relaunch with ob-thread post": a post before the reset
+  // fails with the same limit (#285).
+  const stalledNote = (id: string, end: TurnEnd | undefined): string | null => {
+    if (!end || !turnEndStalled(end)) return null
+    const resetAt = providerResetAt(end.detail)
+    return (
+      `It may have stopped mid-work (${end.detail || end.state}) — verify its deliverables exist before reporting, and relaunch it with \`ob-thread post\` if they are missing.` +
+      (resetAt ? ` ${deferredRelaunchLine(id, resetAt)}` : "")
+    )
+  }
   if (group.kind === "persona") {
     const lines: string[] = []
     for (const id of subjects) {
@@ -714,7 +847,7 @@ function wakeText(
         ? `"${summary.title}"`
         : "your delegated teammate"
       lines.push(`Teammate ${label} (${id}) finished its current work.`)
-      const stalled = stalledNote(summary?.end)
+      const stalled = stalledNote(id, summary?.end)
       if (stalled) lines.push(stalled)
       lines.push(
         summary?.reply
@@ -745,7 +878,10 @@ function wakeText(
       const summary = summaries.get(id)
       if (!summary || !turnEndStalled(summary.end)) return null
       const label = summary.title ? `${id} (${summary.title})` : id
-      return `${label}: ${summary.end.detail || summary.end.state}`
+      const resetAt = providerResetAt(summary.end.detail)
+      return `${label}: ${summary.end.detail || summary.end.state}${
+        resetAt ? ` — ${deferredRelaunchLine(id, resetAt)}` : ""
+      }`
     })
     .filter((item): item is string => Boolean(item))
   const stalledLine =

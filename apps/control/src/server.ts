@@ -35,6 +35,7 @@ import {
   cleanupGuardSharedThread,
   cronModelFields,
   cronPersonaFields,
+  cronRunKindGuard,
   fireCronJob,
   GUARD_JOB_RE,
   nextRunMs,
@@ -4175,6 +4176,10 @@ async function handleCron(
         { error: "runKind must be prompt, script, both, or auto" },
         400,
       )
+    // A deferred thread post is minted by `ob-thread post --at` alone.
+    const reserved = cronRunKindGuard(null, body)
+    if (reserved)
+      return json({ error: reserved, code: "run_kind_reserved" }, 400)
     const normalized = normalizeCronRun({
       runKind,
       message: String(body.message ?? ""),
@@ -4226,6 +4231,10 @@ async function handleCron(
     const job = db.cronJobById(decodeURIComponent(idMatch[1] ?? ""), user.id)
     if (!job) return json({ error: "job not found" }, 404)
     const body = await readJson(req)
+    // A deferred post stays a one-shot post, and nothing else becomes one.
+    const reserved = cronRunKindGuard(job, body)
+    if (reserved)
+      return json({ error: reserved, code: "run_kind_reserved" }, 400)
     const changes: {
       name?: string
       message?: string

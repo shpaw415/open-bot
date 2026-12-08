@@ -910,6 +910,290 @@ test("post keeps flag-like words inside the text, and -- starts the text", async
   }
 })
 
+// A control plane answering the deferred-post routes: the post reply for
+// POSTs, the inspect reply for GETs.
+function fakeCurlWithDeferred(
+  home: string,
+  postReply: string,
+  inspectReply: string,
+) {
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+prev=""
+method=""
+for arg in "$@"; do
+  if [ "$prev" = "-d" ]; then printf '%s' "$arg" > "$CURL_BODY"; fi
+  if [ "$prev" = "-X" ]; then method="$arg"; fi
+  prev="$arg"
+done
+if [ "$method" = "GET" ]; then
+  printf '%s\\n' '${inspectReply}'
+else
+  printf '%s\\n' '${postReply}'
+fi
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+}
+
+const scheduledReceipt =
+  '{"id":"t1","posted":false,"scheduled":{"jobId":"job-1","atMs":1796721900000,"at":"2026-12-08T07:25:00.000Z"}}'
+
+test("post --at sends the time with the message and prints the scheduled receipt (#285)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithDeferred(home, scheduledReceipt, '{"id":"t1","scheduled":null}')
+    const result = await run(home, [
+      "post",
+      "t1",
+      "--at",
+      "2026-12-08T07:25:00Z",
+      "continue: finish",
+      "the report",
+    ])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      id: "t1",
+      posted: false,
+      scheduled: {
+        jobId: "job-1",
+        atMs: 1796721900000,
+        at: "2026-12-08T07:25:00.000Z",
+      },
+    })
+    const args = await argsOf(home)
+    expect(args.join(" ")).toContain("/api/threads/t1/post")
+    // The time travels as typed — the control plane reads it — and no
+    // in-memory dedupeId rides a deferred post: its slot is the dedupe.
+    expect(await bodyOf(home)).toEqual({
+      message: "continue: finish the report",
+      at: "2026-12-08T07:25:00Z",
+    })
+
+    // A relative time passes through the same way, and `--` still starts
+    // a text that itself looks like a flag.
+    const relative = await run(home, [
+      "post",
+      "t1",
+      "--at",
+      "+2h",
+      "--",
+      "--at looks like a flag",
+    ])
+    expect(relative.code).toBe(0)
+    expect(await bodyOf(home)).toEqual({
+      message: "--at looks like a flag",
+      at: "+2h",
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("post --at reports a replaced pending post and a server refusal", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithDeferred(
+      home,
+      '{"id":"t1","posted":false,"replaced":true,"scheduled":{"jobId":"job-2","atMs":1796722600000,"at":"2026-12-08T07:36:40.000Z"}}',
+      '{"id":"t1","scheduled":null}',
+    )
+    const replaced = await run(home, ["post", "t1", "--at", "+90m", "continue"])
+    expect(replaced.code).toBe(0)
+    expect(JSON.parse(replaced.stdout)).toMatchObject({
+      id: "t1",
+      posted: false,
+      replaced: true,
+    })
+
+    // The control plane's typed refusal (past, too far, unreadable) is
+    // surfaced like any other server error, not swallowed.
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' '{"error":"at must be at least 30 seconds ahead: \\"2020-01-01T00:00:00Z\\" is in the past","code":"at_in_past"}'
+`,
+    )
+    chmodSync(join(home, "bin/curl"), 0o755)
+    const refused = await run(home, [
+      "post",
+      "t1",
+      "--at",
+      "2020-01-01T00:00:00Z",
+      "continue",
+    ])
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain(
+      "ob-thread: at must be at least 30 seconds ahead",
+    )
+    expect(refused.stdout).toBe("")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("post --scheduled prints the pending deferred post, or none (#285)", async () => {
+  const empty = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithDeferred(
+      empty,
+      scheduledReceipt,
+      '{"id":"t1","scheduled":null}',
+    )
+    const result = await run(empty, ["post", "t1", "--scheduled"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toBe("none\n")
+    const args = await argsOf(empty)
+    expect(args.join(" ")).toContain("/api/threads/t1/post/scheduled")
+    expect(args).toContain("GET")
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+  const pending = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithDeferred(
+      pending,
+      scheduledReceipt,
+      '{"id":"t1","scheduled":{"jobId":"job-9","at":"2026-12-08T07:25:00.000Z","atMs":1796721900000,"text":"continue: finish the report"}}',
+    )
+    const result = await run(pending, ["post", "t1", "--scheduled"])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({
+      jobId: "job-9",
+      at: "2026-12-08T07:25:00.000Z",
+      atMs: 1796721900000,
+      text: "continue: finish the report",
+    })
+  } finally {
+    rmSync(pending, { recursive: true, force: true })
+  }
+})
+
+test("--at and --scheduled usage errors never call curl", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithDeferred(home, scheduledReceipt, '{"id":"t1","scheduled":null}')
+    // A missing time or text is a usage error — and so is an empty one:
+    // a coordinator building the time from an empty variable must get a
+    // refusal, never an immediate post.
+    const emptyAt = await run(home, ["post", "t1", "--at", "", "continue"])
+    expect(emptyAt.code).toBe(2)
+    expect(emptyAt.stderr).toContain("would post immediately")
+    expect(await Bun.file(join(home, "curl.body")).exists()).toBe(false)
+    expect((await run(home, ["post", "t1", "--at"])).code).toBe(2)
+    expect(
+      (await run(home, ["post", "t1", "--at", "2026-12-08T07:25:00Z"])).code,
+    ).toBe(2)
+    // --scheduled inspects only: no text, no time, no model flags.
+    expect(
+      (await run(home, ["post", "t1", "--scheduled", "continue"])).code,
+    ).toBe(2)
+    expect(
+      (await run(home, ["post", "t1", "--scheduled", "--at", "+1h"])).code,
+    ).toBe(2)
+    expect(
+      (await run(home, ["post", "t1", "--scheduled", "--model", "prov/fast"]))
+        .code,
+    ).toBe(2)
+    expect(
+      (await run(home, ["post", "t1", "--at", "+1h", "--scheduled"])).code,
+    ).toBe(2)
+    // --at cannot switch the model, whichever side of the other flag it sits on.
+    for (const argv of [
+      ["post", "t1", "--at", "+1h", "--model", "prov/fast", "continue"],
+      ["post", "t1", "--model", "prov/fast", "--at", "+1h", "continue"],
+      ["post", "t1", "--effort", "high", "--at", "+1h", "continue"],
+    ]) {
+      const refused = await run(home, argv)
+      expect(refused.code).toBe(2)
+      expect(refused.stderr).toContain("--at cannot switch model or effort")
+    }
+    expect(await Bun.file(join(home, "curl.args")).exists()).toBe(false)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("an --at typed after the text started is message text, not a flag", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlWithModel(home)
+    const result = await run(home, [
+      "post",
+      "t1",
+      "wait, then --at +1h",
+      "is not a flag here",
+    ])
+    expect(result.code).toBe(0)
+    expect(await bodyOf(home)).toEqual({
+      message: "wait, then --at +1h is not a flag here",
+      dedupeId: dedupeId("t1", "wait, then --at +1h is not a flag here"),
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("council status names the deferred relaunch for a usage-limit stall (#285)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const member = (overrides: Record<string, unknown>) =>
+      JSON.stringify({
+        sessionId: "ses_m",
+        role: "Researcher",
+        title: "OAuth paths",
+        status: "idle",
+        statusSource: "live",
+        lastReply: "",
+        endState: "error",
+        endDetail: "",
+        stalled: true,
+        providerLimit: false,
+        resetAt: null,
+        persona: "",
+        model: "",
+        effort: "",
+        ...overrides,
+      })
+    fakeCurlWithDeferred(
+      home,
+      "{}",
+      `{"name":"auth-review","statusVerified":true,"members":[${member({
+        sessionId: "ses_limit",
+        endDetail:
+          "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+        stopSource: "provider",
+        stopKind: "usage_limit",
+        providerLimit: true,
+        resetAt: "2026-12-08T07:20:34.000Z",
+      })},${member({
+        sessionId: "ses_refusal",
+        endDetail: "content flagged for cybersecurity risk",
+        stopSource: "provider",
+        stopDetail: "content flagged for cybersecurity risk",
+      })}]}`,
+    )
+    const result = await run(home, ["council", "status", "auth-review"])
+    expect(result.code).toBe(0)
+    // The ready-to-run command, five minutes past the reset.
+    expect(result.stdout).toContain(
+      'defer the relaunch with ob-thread post ses_limit --at 2026-12-08T07:25:34Z "continue: ..."',
+    )
+    expect(result.stdout).toContain("ob-cron remove JOBID cancels")
+    // A policy refusal keeps its own wording: it is not a usage limit.
+    expect(result.stdout).toContain(
+      "— refused by the model provider (content flagged for cybersecurity risk) — verify deliverables, relaunch with ob-thread post",
+    )
+    expect(result.stdout).not.toContain("ses_refusal --at")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 function fakeCurlWithStatus(home: string) {
   const bin = join(home, "bin")
   mkdirSync(bin)

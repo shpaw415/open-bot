@@ -10,6 +10,11 @@ import {
   type ScopeRule,
 } from "./personas"
 import { ensureThreadScreen, stopThreadScreen } from "./screens"
+import {
+  DEFERRED_POST_MESSAGE_LIMIT,
+  deferredPostPreludeFailure,
+  fireDeferredPost,
+} from "./thread-post"
 
 const MINUTE_MS = 60_000
 const SWEEP_MS = 30_000
@@ -183,9 +188,37 @@ export function parseRunKind(value: unknown): CronRunKind | null {
     value === "prompt" ||
     value === "script" ||
     value === "both" ||
-    value === "auto"
+    value === "auto" ||
+    // Accepted so a stored post row round-trips; the cron routes refuse to
+    // create or become one (cronRunKindGuard below) — only `ob-thread post
+    // --at` mints it, with the target session it needs.
+    value === "post"
   )
     return value
+  return null
+}
+
+/**
+ * `post` is not a cron-route run kind (#285). The create route cannot mint
+ * one — it has no target session to deliver into — and an edit cannot turn
+ * a post into a recurring schedule, where every fire would re-post the same
+ * message into the member, or an ordinary job into a post. Returns the
+ * refusal, or null when the request is fine.
+ */
+export function cronRunKindGuard(
+  job: CronJob | null,
+  body: Record<string, unknown>,
+): string | null {
+  const requested =
+    body.runKind === undefined ? null : parseRunKind(body.runKind)
+  if (requested === "post" && job?.runKind !== "post")
+    return "runKind post is created by `ob-thread post ID --at TIME`, not by the cron routes"
+  if (job?.runKind === "post") {
+    if (requested && requested !== "post")
+      return "a deferred post keeps runKind post"
+    if (body.kind !== undefined && body.kind !== "at")
+      return "a deferred post is a one-shot (kind at); it cannot recur"
+  }
   return null
 }
 
@@ -194,14 +227,18 @@ export function normalizeCronRun(input: {
   message: string
   script: string | null
 }): { message: string; script: string | null } | { error: string } {
-  const message = input.message.trim().slice(0, MESSAGE_LIMIT)
+  // A post's text was accepted by the post route, whose limit is wider.
+  const limit =
+    input.runKind === "post" ? DEFERRED_POST_MESSAGE_LIMIT : MESSAGE_LIMIT
+  const message = input.message.trim().slice(0, limit)
   const scriptRaw = input.script?.trim() ?? ""
   if (scriptRaw.length > SCRIPT_STORE_LIMIT)
     return { error: "script is too long" }
   const script = scriptRaw || null
   if (input.runKind !== "script" && !message)
     return { error: "message is required" }
-  if (input.runKind !== "prompt" && !script)
+  // A post is a prompt like any other from the validation's side.
+  if (input.runKind !== "prompt" && input.runKind !== "post" && !script)
     return { error: "script is required" }
   return { message, script }
 }
@@ -988,6 +1025,17 @@ export async function fireCronJob(
     }
     const base = await endpoint(job.userId, "opencode", 4096)
 
+    // A deferred thread post (#285) delivers into an existing session under
+    // its own skip rules; none of the run kinds below apply to it. On a
+    // null return the job is spent and its outcome notice outlives the row.
+    if (job.runKind === "post") {
+      error = await fireDeferredPost(db, job, base, headers, hub)
+      db.recordCronRun(job.id, error)
+      if (!error) db.deleteCronJob(job.id, job.userId, { keepNotices: true })
+      hub?.emit(job.userId, { type: "cron.changed" })
+      return error
+    }
+
     // Created lazily: a quiet auto run (no sentinel, no error) must not
     // resurrect a thread the user deleted.
     const ensureThread = async () => {
@@ -1118,6 +1166,12 @@ export async function fireCronJob(
     }
   } catch (caught) {
     error = caught instanceof Error ? caught.message : "cron run failed"
+    // A prelude failure (desktop start, endpoint) lands here with
+    // `nextRunAt` already nulled: without this the deferred relaunch sits
+    // on a row that is never due again, with no notice. Give it the same
+    // bounded retry the delivery gets, then retire it with a notice.
+    if (error && job.runKind === "post" && job.kind === "at")
+      error = deferredPostPreludeFailure(db, job, error, hub)
   }
   db.recordCronRun(job.id, error)
   if (!error && job.deleteAfterRun) db.deleteCronJob(job.id, job.userId)

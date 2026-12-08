@@ -29,6 +29,10 @@ mock.module("./docker", () => ({
 }))
 
 const {
+  DEFERRED_POST_MARGIN_MS,
+  councilClosed,
+  deferredRelaunchAt,
+  deferredRelaunchLine,
   dispatchDelegationWakes,
   eventSessionId,
   handleDelegationIdle,
@@ -36,6 +40,7 @@ const {
   isDelegationsPath,
   lastAssistantText,
   lastTurnEnd,
+  providerResetAt,
   recordDelegation,
   resolveDelegationCreator,
   wakeableSessionRow,
@@ -314,6 +319,96 @@ describe("dispatchDelegationWakes", () => {
     await handleDelegationIdle(store.db, "user-1", "m2")
     expect(store.queue).toHaveLength(2)
     expect(store.queue[1]?.text).toContain("All 2 members finished")
+  })
+
+  test("a usage-limit stall hands over the deferred relaunch with the reset time (#285)", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "l1", councilId: "c1" },
+      { id: "w2", creator: "chat1", subject: "l2", councilId: "c1" },
+    ])
+    store.councils.push({ id: "c1", userId: "user-1", name: "auth-review" })
+    messages = {
+      l1: [
+        {
+          info: {
+            role: "assistant",
+            error: {
+              name: "APIError",
+              data: {
+                message:
+                  "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+              },
+            },
+          },
+          parts: [],
+        },
+      ],
+    }
+    statusMap = { l1: { type: "idle" }, l2: { type: "busy" } }
+    await handleDelegationIdle(store.db, "user-1", "l1")
+    const holder = store.queue[0]?.text ?? ""
+    // One command, five minutes past the reset, is the whole next action.
+    expect(holder).toContain(
+      "The provider says the limit resets at 2026-12-08T07:20:34.000Z.",
+    )
+    expect(holder).toContain(
+      'Defer the relaunch: `ob-thread post l1 --at 2026-12-08T07:25:34Z "continue: ..."`.',
+    )
+    // The plain post that would fail on the same limit is not suggested.
+    expect(holder).not.toContain('`ob-thread post l1 "continue: ..."`')
+    expect(holder).toContain("Do not start a replacement writer")
+    // Once every member is idle, the completion wake carries the same line.
+    statusMap = { l1: { type: "idle" }, l2: { type: "idle" } }
+    messages = {
+      ...messages,
+      l2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+    }
+    await handleDelegationIdle(store.db, "user-1", "l2")
+    const completion = store.queue[1]?.text ?? ""
+    expect(completion).toContain("All 2 members finished")
+    expect(completion).toContain(
+      '`ob-thread post l1 --at 2026-12-08T07:25:34Z "continue: ..."`',
+    )
+    // The member that finished cleanly gets no deferred line.
+    expect(completion).not.toContain("ob-thread post l2 --at")
+  })
+
+  test("a persona teammate stalled on a usage limit gets the deferred line too", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      {
+        id: "w1",
+        kind: "persona",
+        creator: "chat1",
+        subject: "p1",
+        councilId: null,
+      },
+    ])
+    messages = {
+      p1: [
+        {
+          info: {
+            role: "assistant",
+            error: {
+              name: "APIError",
+              data: {
+                message:
+                  "Rate limit exceeded. Limit resets at 2026-12-09T01:00:00+02:00",
+              },
+            },
+          },
+          parts: [],
+        },
+      ],
+    }
+    statusMap = { p1: { type: "idle" } }
+    await handleDelegationIdle(store.db, "user-1", "p1")
+    const text = store.queue[0]?.text ?? ""
+    expect(text).toContain("[teammate]")
+    // A printed offset is normalized to UTC before the margin is added.
+    expect(text).toContain("resets at 2026-12-08T23:00:00.000Z")
+    expect(text).toContain("`ob-thread post p1 --at 2026-12-08T23:05:00Z")
   })
 
   test("a member that is still busy blocks the wake", async () => {
@@ -800,5 +895,88 @@ describe("wake helpers", () => {
     expect(lastTurnEnd([]).state).toBe("empty")
     expect(lastTurnEnd(null).state).toBe("unknown")
     expect(lastTurnEnd(msg({})).state).toBe("unknown")
+  })
+
+  test("providerResetAt reads the provider's reset stamp as an ISO instant (#285)", () => {
+    // The stamp providers print carries no zone: read as UTC.
+    expect(
+      providerResetAt(
+        "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+      ),
+    ).toBe("2026-12-08T07:20:34.000Z")
+    expect(providerResetAt("Limit resets at 2026-12-08T07:20Z")).toBe(
+      "2026-12-08T07:20:00.000Z",
+    )
+    expect(providerResetAt("resets at 2026-12-08 07:20:34Z")).toBe(
+      "2026-12-08T07:20:34.000Z",
+    )
+    // A printed offset is honored: 01:00+02:00 is 23:00Z the day before.
+    expect(providerResetAt("reset at 2026-12-09T01:00:00+02:00")).toBe(
+      "2026-12-08T23:00:00.000Z",
+    )
+    expect(providerResetAt("reset at 2026-12-08 07:20-0500")).toBe(
+      "2026-12-08T12:20:00.000Z",
+    )
+    // No stamp, a relative promise, or an impossible date is no reset time.
+    expect(providerResetAt("The usage limit has been reached")).toBeNull()
+    expect(providerResetAt("Rate limit reached. Try again in 12m")).toBeNull()
+    // Month 13 would roll over silently inside Date.UTC.
+    expect(providerResetAt("reset at 2026-13-45 25:61:61")).toBeNull()
+    // A zone offset past ±23:59 is a typo, not a zone.
+    expect(providerResetAt("reset at 2026-12-08 07:20:34+99:00")).toBeNull()
+    expect(providerResetAt("")).toBeNull()
+  })
+
+  test("a reset stamp past the detail clip survives in the clipped detail", () => {
+    const error = (message: string) => [
+      {
+        info: {
+          role: "assistant",
+          error: { name: "APIError", data: { message } },
+        },
+        parts: [],
+      },
+    ]
+    const beyond = lastTurnEnd(
+      error(`${"x".repeat(170)}. Your limit will reset at 2026-12-08 07:20:34`),
+    )
+    expect(beyond.state).toBe("error")
+    expect(beyond.detail.startsWith(`${"x".repeat(159)}…`)).toBe(true)
+    expect(providerResetAt(beyond.detail)).toBe("2026-12-08T07:20:34.000Z")
+    // A message with no stamp clips exactly as it did before.
+    expect(lastTurnEnd(error("y".repeat(200))).detail).toBe(
+      `${"y".repeat(159)}…`,
+    )
+    // A stamp inside the kept head is not repeated after the cut.
+    const inside = lastTurnEnd(
+      error(`reset at 2026-12-08 07:20:34 ${"z".repeat(200)}`),
+    )
+    expect(inside.detail).toHaveLength(160)
+    expect(inside.detail.match(/reset at/g)).toHaveLength(1)
+    expect(providerResetAt(inside.detail)).toBe("2026-12-08T07:20:34.000Z")
+  })
+
+  test("the deferred relaunch is scheduled five minutes past the reset", () => {
+    expect(DEFERRED_POST_MARGIN_MS).toBe(5 * 60_000)
+    expect(deferredRelaunchAt("2026-12-08T07:20:34.000Z")).toBe(
+      "2026-12-08T07:25:34Z",
+    )
+    expect(deferredRelaunchLine("ses_m", "2026-12-08T07:20:34.000Z")).toBe(
+      'The provider says the limit resets at 2026-12-08T07:20:34.000Z. Defer the relaunch: `ob-thread post ses_m --at 2026-12-08T07:25:34Z "continue: ..."`.',
+    )
+  })
+
+  test("councilClosed is the one test the queue flush and a deferred relaunch share", () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+    ])
+    store.councils.push({ id: "c1", userId: "user-1", name: "auth-review" })
+    expect(councilClosed(store.db, "user-1", "c1")).toBe(false)
+    // A missing row with surviving watches is an inconsistency, not a closure.
+    store.councils.length = 0
+    expect(councilClosed(store.db, "user-1", "c1")).toBe(false)
+    store.watches.length = 0
+    expect(councilClosed(store.db, "user-1", "c1")).toBe(true)
   })
 })
