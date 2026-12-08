@@ -49,14 +49,22 @@ ob-process kill p-1a2b3c4d
   (`{stopped, escalated, exitCode, signal}`). Prefer it over `kill` when
   the job owns files or sockets that need an orderly close.
 - A desktop restart kills every job. Afterwards `ob-process lost
-  [--session SESSION] [--json]` lists the jobs that died with it — each
-  with its last known log phase and no exit status — and `ob-process
-  relaunch ID` re-runs one as a NEW job from its exact stored command, in
-  its original directory, recording `relaunchOf`. `wait` on such a job
-  answers `state: "lost"`, never `exitCode: 0`. A receipt file a killed
-  phase wrote just before the restart may be empty or partial: verify the
-  phase's real output (hashes, sizes), not only that a receipt exists.
-  `log` strips NUL bytes from binary output and says so on stderr.
+  [--session SESSION] [--json]` lists the jobs that died with it and that
+  nobody has relaunched — each with its last known log phase and no exit
+  status — and `ob-process relaunch ID` re-runs one as a NEW job from its
+  exact stored command, in its original directory, recording `relaunchOf`.
+  `relaunch` also re-runs a job that finished, was stopped or was killed
+  (exit 0 when it did); a job already relaunched is refused with
+  `already_relaunched` unless you pass `--force`. Its refusals are typed:
+  `still_registered` (still running — stop it first), `no_launch_record`
+  (started before this image kept one), `cwd_missing`, `start_failed`.
+  `wait` on a job the restart killed answers `state: "lost"`, never
+  `exitCode: 0`. A receipt file a killed phase wrote just before the
+  restart may be empty or partial: verify the phase's real output (hashes,
+  sizes), not only that a receipt exists. `log` strips NUL bytes from
+  binary output and says so on stderr. Jobs started before this image
+  leave no tombstone: after an update, a job that vanished reads as an
+  ordinary exit.
 - `kill` stops the whole process group (TERM first, KILL after 5 s). Only
   ids from `ob-process list` are accepted — never guess or kill pids you did
   not start.
