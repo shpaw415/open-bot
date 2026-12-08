@@ -13,10 +13,12 @@
 import { readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  restoreRequestStale,
   shapeRestoreRequest,
   shapeRestoreResult,
   VIEWPORT_RESTORE_FILE,
   VIEWPORT_RESTORE_TIMEOUT_MS,
+  type ViewportRestoreRequest,
   type ViewportRestoreResult,
   viewportRestoreResultFile,
 } from "./viewport"
@@ -69,16 +71,23 @@ function readRestoreResult(dir: string, nonce: string) {
 
 // Recorder side: poll once for a pending request and, when one is there,
 // run `restore` (the clear-then-reapply on the recorder's own socket) and
-// answer it. Never throws into the recorder's loop.
+// answer it. A stale request — its capture gave up long ago — is dropped,
+// never applied. Never throws into the recorder's loop.
 export async function serveViewportRestore(
   dir: string,
-  restore: () => Promise<string>,
+  restore: (request: ViewportRestoreRequest) => Promise<string>,
+  now: number = Date.now(),
 ): Promise<boolean> {
   const request = readRestoreRequest(dir)
-  if (!request) return false
+  // The read already consumed it: a stale one is simply not answered.
+  if (!request || restoreRequestStale(request, now)) return false
   let result: ViewportRestoreResult
   try {
-    result = { nonce: request.nonce, ok: true, signature: await restore() }
+    result = {
+      nonce: request.nonce,
+      ok: true,
+      signature: await restore(request),
+    }
   } catch (error) {
     result = {
       nonce: request.nonce,
@@ -100,20 +109,37 @@ export async function serveViewportRestore(
 // answers in time — "unverified", never a claimed success.
 export async function requestViewportRestore(
   dir: string,
-  timeoutMs = VIEWPORT_RESTORE_TIMEOUT_MS,
+  options: { targetId?: string | null; timeoutMs?: number } = {},
 ): Promise<ViewportRestoreResult | null> {
   const nonce = crypto.randomUUID().replace(/-/g, "").slice(0, 24)
+  const path = restoreRequestFile(dir)
+  const timeoutMs = options.timeoutMs ?? VIEWPORT_RESTORE_TIMEOUT_MS
   try {
-    writeFileSync(restoreRequestFile(dir), JSON.stringify({ nonce }))
+    writeFileSync(
+      path,
+      JSON.stringify({
+        nonce,
+        at: Date.now(),
+        ...(options.targetId ? { targetId: options.targetId } : {}),
+      }),
+    )
   } catch {
     return null
   }
   const deadline = Date.now() + timeoutMs
-  for (;;) {
-    const result = readRestoreResult(dir, nonce)
-    if (result) return result
-    if (Date.now() >= deadline) return null
-    await Bun.sleep(100)
+  try {
+    for (;;) {
+      const result = readRestoreResult(dir, nonce)
+      if (result) return result
+      if (Date.now() >= deadline) return null
+      await Bun.sleep(100)
+    }
+  } finally {
+    // A request nobody answered must not wait on disk for a recorder that
+    // comes up later and heals on behalf of a capture that already left.
+    try {
+      unlinkSync(path)
+    } catch {}
   }
 }
 

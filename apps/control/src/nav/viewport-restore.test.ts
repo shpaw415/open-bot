@@ -3,12 +3,10 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
-  CAPTURE_VIEWPORT_EXPRESSION,
-  type CaptureViewport,
-  emulationDrift,
-  shapeCaptureViewport,
+  restoreRequestStale,
   shapeRestoreRequest,
   shapeRestoreResult,
+  VIEWPORT_RESTORE_MAX_AGE_MS,
   viewportRestoreResultFile,
 } from "./viewport"
 import {
@@ -20,72 +18,6 @@ import {
   writeRestoreResult,
 } from "./viewport-restore"
 
-// Live-observed numbers (Chrome 154, recorder holding `viewport 320x700`
-// mobile, xshot capturing on a fresh socket): the clipped capture wedges the
-// emulation to a 15 px classic scrollbar and dpr 1, and it outlives the
-// capturing socket.
-const WEDGED_PROBE = {
-  innerWidth: 320,
-  innerHeight: 700,
-  clientWidth: 305,
-  visualWidth: 305,
-  visualHeight: 700,
-  scale: 1,
-  dpr: 1,
-}
-const WHOLE_PROBE = {
-  ...WEDGED_PROBE,
-  clientWidth: 320,
-  visualWidth: 320,
-  dpr: 2,
-}
-
-describe("capture viewport facts (#303/#209)", () => {
-  test("shapeCaptureViewport derives the scrollbar width from the two widths", () => {
-    const facts = shapeCaptureViewport(WEDGED_PROBE)
-    expect(facts.clientWidth).toBe(305)
-    expect(facts.scrollbarWidth).toBe(15)
-    expect(facts.dpr).toBe(1)
-    expect(shapeCaptureViewport(WHOLE_PROBE).scrollbarWidth).toBe(0)
-  })
-
-  test("unreadable probe fields read as 0, never a guess", () => {
-    const facts = shapeCaptureViewport({ innerWidth: "320" })
-    expect(facts).toEqual({
-      innerWidth: 0,
-      innerHeight: 0,
-      clientWidth: 0,
-      visualWidth: 0,
-      visualHeight: 0,
-      scale: 1,
-      scrollbarWidth: 0,
-      dpr: 0,
-    })
-    expect(shapeCaptureViewport(null).innerWidth).toBe(0)
-  })
-
-  test("emulationDrift sees the wedge: scrollbar, layout width, dpr", () => {
-    const whole: CaptureViewport = shapeCaptureViewport(WHOLE_PROBE)
-    const wedged: CaptureViewport = shapeCaptureViewport(WEDGED_PROBE)
-    expect(emulationDrift(whole, wedged)).toBe(true)
-    expect(emulationDrift(whole, whole)).toBe(false)
-    // A dpr-only wedge (the --desktop case keeps its 15 px scrollbar).
-    expect(emulationDrift(whole, { ...whole, dpr: 1 })).toBe(true)
-    // The visual viewport scaling (pinch) is not a layout change.
-    expect(
-      emulationDrift(whole, { ...whole, visualWidth: 160, scale: 0.5 }),
-    ).toBe(false)
-  })
-
-  test("the probe expression reads the facts the receipt prints", () => {
-    expect(CAPTURE_VIEWPORT_EXPRESSION).toContain(
-      "clientWidth:document.documentElement.clientWidth",
-    )
-    expect(CAPTURE_VIEWPORT_EXPRESSION).toContain("visualViewport.scale")
-    expect(CAPTURE_VIEWPORT_EXPRESSION).toContain("devicePixelRatio")
-  })
-})
-
 describe("restore handshake shapes", () => {
   test("a request needs a well-formed nonce", () => {
     expect(shapeRestoreRequest({ nonce: "abc12345" })).toEqual({
@@ -95,6 +27,43 @@ describe("restore handshake shapes", () => {
     expect(shapeRestoreRequest({ nonce: "has spaces in it" })).toBeNull()
     expect(shapeRestoreRequest(null)).toBeNull()
     expect(shapeRestoreRequest("abc12345")).toBeNull()
+    expect(shapeRestoreRequest(["abc12345"])).toBeNull()
+  })
+
+  test("a request carries when it was written and the tab that was captured", () => {
+    expect(
+      shapeRestoreRequest({
+        nonce: "abc12345",
+        at: 1_700_000_000_000,
+        targetId: "TARGET_A",
+      }),
+    ).toEqual({
+      nonce: "abc12345",
+      at: 1_700_000_000_000,
+      targetId: "TARGET_A",
+    })
+    // junk fields are dropped, never guessed
+    expect(
+      shapeRestoreRequest({
+        nonce: "abc12345",
+        at: "soon",
+        targetId: 42,
+      }),
+    ).toEqual({ nonce: "abc12345" })
+    expect(shapeRestoreRequest({ nonce: "abc12345", targetId: "" })).toEqual({
+      nonce: "abc12345",
+    })
+  })
+
+  test("a request goes stale once its capture has certainly stopped waiting", () => {
+    const now = 1_700_000_000_000
+    const fresh = { nonce: "abc12345", at: now - 1_000 }
+    expect(restoreRequestStale(fresh, now)).toBe(false)
+    expect(
+      restoreRequestStale(fresh, now + VIEWPORT_RESTORE_MAX_AGE_MS + 1),
+    ).toBe(true)
+    // an unstamped request (an older capture tool) is never called stale
+    expect(restoreRequestStale({ nonce: "abc12345" }, now + 1e9)).toBe(false)
   })
 
   test("a result must echo the nonce and carry a boolean", () => {
@@ -203,15 +172,20 @@ describe("restore handshake files", () => {
 
   test("requestViewportRestore waits for the recorder's own answer", async () => {
     const dir = scratch()
-    const pending = requestViewportRestore(dir, 2_000)
+    const pending = requestViewportRestore(dir, {
+      targetId: "TARGET_A",
+      timeoutMs: 2_000,
+    })
     // the recorder consumes the request on its poll and answers the nonce
-    let request: { nonce: string } | null = null
+    let request: Awaited<ReturnType<typeof readRestoreRequest>> = null
     for (let i = 0; i < 20 && !request; i += 1) {
       await Bun.sleep(25)
       request = readRestoreRequest(dir)
     }
     if (!request) throw new Error("recorder never saw the request")
     expect(request.nonce).toHaveLength(24)
+    expect(request.targetId).toBe("TARGET_A")
+    expect(typeof request.at).toBe("number")
     writeRestoreResult(dir, {
       nonce: request.nonce,
       ok: true,
@@ -229,7 +203,7 @@ describe("restore handshake files", () => {
 
   test("another capture's answer never satisfies the wait", async () => {
     const dir = scratch()
-    const pending = requestViewportRestore(dir, 300)
+    const pending = requestViewportRestore(dir, { timeoutMs: 300 })
     await Bun.sleep(50)
     writeRestoreResult(dir, {
       nonce: "someoneelse00",
@@ -241,8 +215,44 @@ describe("restore handshake files", () => {
 
   test("requestViewportRestore resolves null when no recorder answers", async () => {
     const dir = scratch()
-    const result = await requestViewportRestore(dir, 250)
+    const result = await requestViewportRestore(dir, { timeoutMs: 250 })
     expect(result).toBeNull()
+    // and takes its request with it: a recorder that comes up later must
+    // not heal on behalf of a capture that already left
+    expect(readdirSync(dir)).toHaveLength(0)
+  })
+
+  test("a stale request is dropped, never applied by a late recorder", async () => {
+    const dir = scratch()
+    writeFileSync(
+      restoreRequestFile(dir),
+      JSON.stringify({
+        nonce: "abc12345",
+        at: Date.now() - VIEWPORT_RESTORE_MAX_AGE_MS - 1,
+      }),
+    )
+    let ran = 0
+    const served = await serveViewportRestore(dir, async () => {
+      ran += 1
+      return "320|700|2|1|"
+    })
+    expect(served).toBe(false)
+    expect(ran).toBe(0)
+    expect(readdirSync(dir)).toHaveLength(0)
+  })
+
+  test("the recorder's callback receives the captured tab", async () => {
+    const dir = scratch()
+    writeFileSync(
+      restoreRequestFile(dir),
+      JSON.stringify({ nonce: "abc12345", at: Date.now(), targetId: "T1" }),
+    )
+    let seen: unknown = null
+    await serveViewportRestore(dir, async (request) => {
+      seen = request
+      return "x"
+    })
+    expect(seen).toMatchObject({ nonce: "abc12345", targetId: "T1" })
   })
 
   test("sweepRestoreResults drops only stale answers", () => {

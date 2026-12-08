@@ -55,7 +55,7 @@ import {
   type ViewportSpec,
   viewportSignature,
 } from "./viewport"
-import { serveViewportRestore } from "./viewport-restore"
+import { serveViewportRestore, sweepRestoreResults } from "./viewport-restore"
 
 const MAX_LOG_BYTES = 2_000_000
 const SWEEP_MS = 5000
@@ -832,6 +832,9 @@ export async function record(session: string): Promise<void> {
     if (now - lastSweep > SWEEP_MS) {
       lastSweep = now
       for (const event of staleRequests(open, now)) writeEvent(file, event)
+      // A restore answer nobody came back for (its capture gave up) must
+      // not accumulate one file per capture.
+      sweepRestoreResults(dir)
     }
     if (socket && dialog?.state !== "open") {
       if (!domainsReady && dialog) {
@@ -855,12 +858,25 @@ export async function record(session: string): Promise<void> {
       // session and asks here for a restore (#303/#209): clear, then let the
       // normal sync below re-apply the desired spec on THIS socket — the one
       // that owns the override. A plain re-assert does not heal it.
-      await serveViewportRestore(dir, async () => {
+      await serveViewportRestore(dir, async (request) => {
+        // The emulation is the bound target's: healing another tab would
+        // re-assert nothing the capture measured. The capture side then
+        // reports the restore as unconfirmed, naming the tab.
+        if (request.targetId && request.targetId !== bound)
+          throw new Error(
+            `the recorder is attached to tab ${bound || "(none)"}, not the captured tab ${request.targetId} — make the captured tab the active one (ob-chrome tab switch N) so the recorder rebinds, then re-apply the viewport`,
+          )
         await held
           .call("Emulation.clearDeviceMetricsOverride")
           .catch(() => undefined)
         appliedViewport = "off"
         appliedViewport = await syncViewport(held, dir, appliedViewport, bound)
+        // syncViewport keeps the "off" it was handed when the override was
+        // refused: say so instead of answering ok with nothing re-applied.
+        if (appliedViewport === "off" && readDesiredViewport(dir))
+          throw new Error(
+            "the emulated viewport spec is set but Chromium refused to re-apply it",
+          )
         return appliedViewport
       })
       appliedViewport = await syncViewport(socket, dir, appliedViewport, bound)

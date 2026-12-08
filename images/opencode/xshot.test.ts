@@ -5,6 +5,7 @@ import {
   clipShifted,
   FACTS_EXPRESSION,
   factsDrifted,
+  pickCaptureTarget,
   pngSize,
   scaledClip,
   scrollbarWidth,
@@ -247,10 +248,12 @@ describe("stale frame recovery (#67)", () => {
   })
 })
 
-// Live-observed on Chrome 154 with the recorder holding `viewport 320x700`
-// (mobile): a clipped capture from xshot's fresh socket leaves the page at
-// clientWidth 305 (a 15 px classic scrollbar) and dpr 1, where it measured
-// 320 / dpr 2 before — and it stays that way past the capture.
+// Measured by `bun scripts/verify-viewport-wedge.ts` on Chrome 154 (a
+// development host, headless=new) with one socket holding `viewport
+// 320x700` mobile: a clipped capture from a second socket leaves the page at
+// clientWidth 305 (the 15 px classic scrollbar #303 reports) and dpr 1,
+// where it measured 320 / dpr 2 before — and it stays that way past the
+// capture. Not yet exercised on a desktop.
 const BEFORE = shapeFacts({
   innerWidth: 320,
   innerHeight: 700,
@@ -348,14 +351,43 @@ describe("screenshot-time facts (#303/#209)", () => {
     expect(facts.viewport.clientWidth).toBe(305)
     expect(facts.restore.state).toBe("unverified")
     expect(notes.join("\n")).toContain(
-      "could NOT be restored: no recorder answered",
+      "was not confirmed restored: no recorder answered",
     )
     expect(notes.join("\n")).toContain("ob-chrome viewport")
   })
 
-  test("a legitimate pre-existing scrollbar is stated, not inferred (#209)", () => {
+  test("an unreadable page prints no viewport and says so", () => {
+    // A blocked or navigating page must never read as a 0 px viewport (and
+    // so never as a wedge that calls for a restore).
+    const { line, notes } = captureReceipt({
+      clip: { x: 0, y: 0, width: 320, height: 700, scale: 2 },
+      before: null,
+      wedged: null,
+      after: null,
+      restore: { state: "not-needed" },
+    })
+    const facts = JSON.parse(line.slice("facts ".length))
+    expect(facts.viewport).toBeNull()
+    expect(facts.scrollbar).toBeNull()
+    expect(notes.join("\n")).toContain("could not be measured at capture time")
+    // an unconfirmed restore with nothing measured does not invent a change
+    const { notes: unsure } = captureReceipt({
+      clip: null,
+      before: null,
+      wedged: null,
+      after: BEFORE,
+      restore: { state: "unverified", reason: "x" },
+    })
+    expect(unsure.join("\n")).toContain(
+      "may have been disturbed and was not confirmed restored: x",
+    )
+    expect(unsure.join("\n")).not.toContain("changed the emulated viewport")
+  })
+
+  test("a legitimate pre-existing scrollbar is in the facts, not a warning (#209)", () => {
     // --desktop 1366 wide: 1351 is the layout, 15 px is the scrollbar, and
-    // the PNG is 2702 because 1351 x 2 — the receipt says so.
+    // the PNG is 2702 because 1351 x 2 — the facts line says so, once,
+    // without a note on every capture of a scrollable page.
     const desktop = { ...BEFORE, innerWidth: 1366, clientWidth: 1351 }
     const { line, notes } = captureReceipt({
       clip: { x: 0, y: 0, width: 1351, height: 700, scale: 2 },
@@ -365,10 +397,35 @@ describe("screenshot-time facts (#303/#209)", () => {
       restore: { state: "not-needed" },
     })
     const facts = JSON.parse(line.slice("facts ".length))
+    expect(facts.viewport.clientWidth).toBe(1351)
     expect(facts.scrollbar).toEqual({ width: 15 })
     expect(facts.restore).toEqual({ state: "not-needed" })
-    expect(notes.join("\n")).toContain("15 px classic scrollbar")
-    expect(notes.join("\n")).toContain("layout is 1351 wide, not 1366")
+    expect(notes).toEqual([])
+  })
+
+  test("the capture picks the tab the recorder binds to", () => {
+    const blank = {
+      id: "B",
+      url: "about:blank",
+      webSocketDebuggerUrl: "ws://b",
+    }
+    const page = {
+      id: "P",
+      url: "http://x.test/",
+      webSocketDebuggerUrl: "ws://p",
+    }
+    const other = {
+      id: "O",
+      url: "http://y.test/",
+      webSocketDebuggerUrl: "ws://o",
+    }
+    // the recorded active tab wins while it lives
+    expect(pickCaptureTarget([blank, page, other], "O")?.id).toBe("O")
+    // a dead active id falls back to the first page that is not about:blank
+    expect(pickCaptureTarget([blank, page, other], "GONE")?.id).toBe("P")
+    expect(pickCaptureTarget([blank, page, other], "")?.id).toBe("P")
+    expect(pickCaptureTarget([blank], "")?.id).toBe("B")
+    expect(pickCaptureTarget([], "")).toBeNull()
   })
 
   test("a resized (WxH) capture prints no clip and no restore", () => {
