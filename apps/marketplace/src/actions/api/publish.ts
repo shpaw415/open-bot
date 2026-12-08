@@ -14,9 +14,10 @@ import {
   enqueueSecurityReview,
   queuedPublishBody,
   reviewViewFromRow,
+  runInlineReview,
   schemaSelfCheck,
 } from "../../lib/review-store"
-import { fetchReadme, reviewPublish } from "../../lib/security"
+import { fetchReadme } from "../../lib/security"
 
 const enqueueError = {
   status: "error" as const,
@@ -127,7 +128,9 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       )
     }
   } else {
-    const review = await reviewPublish(context.env, manifest, readme)
+    // No queue consumer on this host: the review runs inline, with the same
+    // single stricter retry and the same structured failure detail.
+    const review = await runInlineReview(context.env, manifest, readme)
     await applySecurityReview(
       context.env,
       manifest,

@@ -510,6 +510,307 @@ test("ob-plugin publish stops with a clear message when no marketplace is config
   }
 })
 
+// Review payloads the control plane relays from the marketplace. A transient
+// failure (model call, empty or token-starved reply) is reported through
+// security.retry while the queue retries it and again once it is terminal.
+const REVIEW_BASE = {
+  pluginId: "price-scout",
+  version: "0.1.0",
+  pluginStatus: "pending",
+  enqueuedAt: 1,
+}
+const EXHAUSTED_DETAIL = {
+  pass: "security",
+  stage: "parse",
+  reason: "exhausted",
+  finishReason: "length",
+  contentChars: 8192,
+}
+const SECURITY_QUIET = {
+  severity: null,
+  findings: [],
+  issueUrl: null,
+  artifactKey: null,
+  artifactSha256: null,
+}
+const REVIEW_RETRYING = JSON.stringify({
+  ...REVIEW_BASE,
+  status: "running",
+  analyzedAt: null,
+  security: {
+    ...SECURITY_QUIET,
+    status: "running",
+    error: null,
+    retry: { ...EXHAUSTED_DETAIL, attempt: 1, final: false, maxAttempts: 3 },
+  },
+})
+const REVIEW_TERMINAL = JSON.stringify({
+  ...REVIEW_BASE,
+  status: "error",
+  analyzedAt: 2,
+  security: {
+    ...SECURITY_QUIET,
+    status: "error",
+    error: JSON.stringify({ ...EXHAUSTED_DETAIL, attempt: 3 }),
+    retry: { ...EXHAUSTED_DETAIL, attempt: 3, final: true, maxAttempts: 3 },
+  },
+})
+const REVIEW_PASSED = JSON.stringify({
+  ...REVIEW_BASE,
+  status: "pass",
+  pluginStatus: "approved",
+  analyzedAt: 3,
+  security: {
+    ...SECURITY_QUIET,
+    status: "pass",
+    error: null,
+    retry: null,
+  },
+})
+const REVIEW_PLAIN_ERROR = JSON.stringify({
+  ...REVIEW_BASE,
+  status: "error",
+  analyzedAt: 4,
+  security: {
+    ...SECURITY_QUIET,
+    status: "error",
+    error: "release tarball could not be fetched for payload review",
+    retry: null,
+  },
+})
+
+test("ob-plugin review says when the marketplace is retrying the review", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const bin = fakeCurl(home, REVIEW_RETRYING)
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(3)
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: review attempt 1 of 3 failed transiently — security pass: the model exhausted its token budget before a verdict — the marketplace retries it automatically; poll again with: ob-plugin review price-scout --version 0.1.0",
+    ])
+    expect(JSON.parse(result.stdout).security.retry.attempt).toBe(1)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin review names a terminal transient failure in one line", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const bin = fakeCurl(home, REVIEW_TERMINAL)
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: security review failed after 3 attempt(s) — security pass: the model exhausted its token budget before a verdict (finish_reason=length) — trim the plugin payload files, skills, or manifest content, then republish a new version",
+    ])
+    // The structured detail still rides the JSON for scripts.
+    expect(JSON.parse(JSON.parse(result.stdout).security.error)).toEqual({
+      ...EXHAUSTED_DETAIL,
+      attempt: 3,
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin review keeps its output for a plain error verdict", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const bin = fakeCurl(home, REVIEW_PLAIN_ERROR)
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr).toBe("")
+    expect(JSON.parse(result.stdout).security.error).toBe(
+      "release tarball could not be fetched for payload review",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+const PUBLISH_QUEUED = JSON.stringify({
+  ok: true,
+  pluginId: "price-scout",
+  version: "0.1.0",
+  marketplace: {
+    ok: true,
+    status: "pending",
+    security: { ...SECURITY_QUIET, status: "queued", error: null, retry: null },
+    review: { pluginId: "price-scout", version: "0.1.0", status: "queued" },
+  },
+  guardCronId: null,
+  review: { poll: "/api/plugins/review?id=price-scout&version=0.1.0" },
+})
+
+// Routes curl by URL and answers each review poll from a queue, so a publish
+// can be seen retrying before it lands. gh is "unauthenticated" and sleep is
+// a no-op so the poll loop never waits.
+function publishCurl(
+  home: string,
+  polls: string[],
+  publishResponse = PUBLISH_QUEUED,
+) {
+  const quote = (text: string) => text.replace(/'/g, `'\\''`)
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+url=""
+for arg in "$@"; do url="$arg"; done
+case "$url" in
+  *raw.githubusercontent.com*) exit 0 ;;
+  */api/plugins/market) printf '%s\\n' '{"plugins":[]}' ;;
+  */api/plugins/publish) printf '%s\\n' '${quote(publishResponse)}' ;;
+  */api/plugins/review*)
+    n=$(cat "$HOME/review.polls" 2>/dev/null || echo 0)
+    n=$((n + 1))
+    echo "$n" > "$HOME/review.polls"
+    case "$n" in
+    ${polls
+      .map((poll, index) => `${index + 1}) printf '%s\\n' '${quote(poll)}' ;;`)
+      .join("\n    ")}
+    *) printf '%s\\n' '${quote(polls[polls.length - 1] ?? "")}' ;;
+    esac
+    ;;
+esac
+`,
+  )
+  writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n")
+  writeFileSync(join(bin, "sleep"), "#!/bin/sh\nexit 0\n")
+  for (const name of ["curl", "gh", "sleep"]) chmodSync(join(bin, name), 0o755)
+  return bin
+}
+
+function publishFixture(home: string) {
+  const dir = join(home, "plugins-create/price-scout")
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(
+    join(dir, "open-bot.plugin.json"),
+    JSON.stringify({
+      id: "price-scout",
+      version: "0.1.0",
+      repo: "shpaw415/price-scout",
+    }),
+  )
+  return dir
+}
+
+async function runPublish(
+  home: string,
+  polls: string[],
+  publishResponse = PUBLISH_QUEUED,
+) {
+  const bin = publishCurl(home, polls, publishResponse)
+  const dir = publishFixture(home)
+  const result = await run(home, ["publish", dir, "--yes"], bin)
+  // stdout is the pretty-printed summary followed by a plain-text line.
+  const summary = JSON.parse(
+    result.stdout.slice(0, result.stdout.indexOf("guard cron")),
+  )
+  return { result, summary }
+}
+
+test("ob-plugin publish names a review that failed inline without a queue", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    // Loopback marketplaces review inside the publish request: the terminal
+    // transient failure is already in the response, so the poll path the
+    // body still carries is never taken.
+    const queued = JSON.parse(PUBLISH_QUEUED) as Record<string, unknown>
+    const inline = JSON.stringify({
+      ...queued,
+      marketplace: {
+        ...(queued.marketplace as Record<string, unknown>),
+        security: (JSON.parse(REVIEW_TERMINAL) as { security: unknown })
+          .security,
+        review: { pluginId: "price-scout", version: "0.1.0", status: "error" },
+      },
+    })
+    const { result } = await runPublish(home, [], inline)
+    expect(result.code).toBe(0)
+    expect(result.stderr).not.toContain("waiting for security review")
+    expect(result.stderr).toContain(
+      "ob-plugin: security review failed after 3 attempt(s) — security pass: the model exhausted its token budget",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish names a retried review once per attempt and its terminal failure", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    // Polled twice while retrying, then the last attempt gives up.
+    const { result, summary } = await runPublish(home, [
+      REVIEW_RETRYING,
+      REVIEW_RETRYING,
+      REVIEW_TERMINAL,
+    ])
+    expect(result.code).toBe(0)
+    expect(
+      result.stderr.match(/review attempt 1 of 3 failed transiently/g),
+    ).toHaveLength(1)
+    expect(result.stderr).toContain("the marketplace retries it automatically")
+    expect(result.stderr).toContain(
+      "security review failed after 3 attempt(s) — security pass: the model exhausted its token budget",
+    )
+    // The raw JSON detail is not echoed as an error message.
+    expect(result.stderr).not.toContain("security review error:")
+    expect(summary.marketplace.security.status).toBe("error")
+    expect(summary.marketplace.security.retry.final).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish stays quiet once a retried review passes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const { result, summary } = await runPublish(home, [
+      REVIEW_RETRYING,
+      REVIEW_PASSED,
+    ])
+    expect(result.code).toBe(0)
+    // The pre-existing waiting line, then the retry note once — and no
+    // error line for a review that landed.
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: waiting for security review...",
+      "ob-plugin: review attempt 1 of 3 failed transiently — security pass: the model exhausted its token budget before a verdict — the marketplace retries it automatically; poll again with: ob-plugin review price-scout --version 0.1.0",
+    ])
+    expect(summary.marketplace.security.status).toBe("pass")
+    expect(summary.marketplace.status).toBe("approved")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish keeps its error line for a non-transient review failure", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const { result } = await runPublish(home, [REVIEW_PLAIN_ERROR])
+    expect(result.code).toBe(0)
+    expect(result.stderr).not.toContain("attempt")
+    expect(result.stderr).toContain(
+      "ob-plugin: security review error: release tarball could not be fetched for payload review",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin guard status accepts a top-level JSON cron array", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-guard-"))
   try {

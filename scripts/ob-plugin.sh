@@ -203,6 +203,35 @@ fail_on_error() {
   fi
 }
 
+# A security review can fail for reasons that say nothing about the plugin:
+# the model call raised, ran out of tokens, or replied with no verdict. The
+# marketplace retries those on its queue, and security.retry reports which
+# pass failed on which attempt. Print ONE line for it — MODE=retrying while
+# the failure is being retried, MODE=final once it ended in a terminal error
+# — and nothing for any other state, so the existing output is unchanged.
+# Returns 0 when a line was printed.
+review_retry_note() {
+  mode="$1" doc="$2" id="$3" version="$4"
+  line=$(printf '%s' "$doc" | jq -r --arg mode "$mode" --arg id "$id" --arg version "$version" '
+    def reason_text:
+      if . == "exception" then "the model call raised an error"
+      elif . == "empty" then "the model returned no content"
+      elif . == "exhausted" then "the model exhausted its token budget before a verdict"
+      else "the model reply carried no verdict" end;
+    def hint:
+      if . == "exhausted" then "trim the plugin payload files, skills, or manifest content, then republish a new version"
+      else "republish to run the review again" end;
+    .security.retry? // empty
+    | select(if $mode == "final" then .final == true else .final != true end)
+    | if $mode == "final" then
+        "ob-plugin: security review failed after \(.attempt) attempt(s) — \(.pass) pass: \(.reason | reason_text)\(if .finishReason then " (finish_reason=\(.finishReason))" else "" end) — \(.reason | hint)"
+      else
+        "ob-plugin: review attempt \(.attempt) of \(.maxAttempts // 3) failed transiently — \(.pass) pass: \(.reason | reason_text) — the marketplace retries it automatically; poll again with: ob-plugin review \($id) --version \($version)"
+      end' 2>/dev/null) || return 1
+  [ -n "$line" ] || return 1
+  echo "$line" >&2
+}
+
 # Surface a failed page-server start from the install/update response. The
 # lifecycle is lazy — a fresh install reports attempted:false until the first
 # dashboard/webhook request boots the server, which is not a failure.
@@ -860,12 +889,19 @@ EOF
     if [ -n "$poll" ] && { [ "$security_status" = "queued" ] || [ "$security_status" = "running" ] || [ "$review_status" = "queued" ] || [ "$review_status" = "running" ]; }; then
       echo "ob-plugin: waiting for security review..." >&2
       deadline=$(( $(date +%s) + 480 ))
+      retry_seen=""
       while :; do
         polled=$(request GET "$poll")
         fail_on_error "$polled"
         status=$(printf '%s' "$polled" | jq -r '.security.status // .status // empty')
         case "$status" in
           queued|running|"")
+            # Name a transient failure once per attempt while it is retried.
+            retry_key=$(printf '%s' "$polled" | jq -r '.security.retry // empty | if .final then "" else "\(.attempt):\(.pass):\(.reason)" end' 2>/dev/null) || retry_key=""
+            if [ -n "$retry_key" ] && [ "$retry_key" != "$retry_seen" ]; then
+              review_retry_note retrying "$polled" "$plugin_id" "$version" || true
+              retry_seen="$retry_key"
+            fi
             if [ "$(date +%s)" -ge "$deadline" ]; then
               echo "ob-plugin: security review still ${status:-pending} after 8 minutes" >&2
               echo "  the publish is queued — check the verdict later with: ob-plugin review $plugin_id --version $version" >&2
@@ -876,12 +912,17 @@ EOF
           *)
             out=$(printf '%s' "$out" | jq --argjson polled "$polled" --arg status "$status" '.marketplace.security = $polled.security | .marketplace.review.status = $status | .marketplace.status = ($polled.pluginStatus // .marketplace.status)')
             if [ "$status" = "error" ]; then
-              echo "ob-plugin: security review error: $(printf '%s' "$polled" | jq -r '.security.error // "security review failed"')" >&2
+              # A transient failure says which pass gave up after how many attempts; any other error keeps its message.
+              review_retry_note final "$polled" "$plugin_id" "$version" || echo "ob-plugin: security review error: $(printf '%s' "$polled" | jq -r '.security.error // "security review failed"')" >&2
             fi
             break
             ;;
         esac
       done
+    elif [ "$security_status" = "error" ]; then
+      # Inline (loopback) review: there is no poll, the verdict is already in
+      # the publish response.
+      review_retry_note final "$(printf '%s' "$out" | jq '{security: .marketplace.security}')" "$plugin_id" "$version" || true
     fi
     printf '%s' "$out" | jq '{pluginId, version, marketplace, guardCronId, review}'
     if [ -d "$dir/.git" ]; then
@@ -952,10 +993,17 @@ EOF
     status=$(printf '%s' "$out" | jq -r '.review.status // .security.status // ""')
     case "$status" in
       queued|running|"")
-        echo "ob-plugin: review still in flight — poll again with: ob-plugin review $id --version $version" >&2
+        # A transient failure being retried replaces the generic line; it
+        # already says to poll again.
+        review_retry_note retrying "$out" "$id" "$version" ||
+          echo "ob-plugin: review still in flight — poll again with: ob-plugin review $id --version $version" >&2
         exit 3
         ;;
-      concern|error)
+      concern)
+        exit 1
+        ;;
+      error)
+        review_retry_note final "$out" "$id" "$version" || true
         exit 1
         ;;
     esac

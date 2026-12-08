@@ -13,6 +13,8 @@ import {
   listingOnEnqueue,
   listingOnVerdict,
   type PluginListing,
+  REVIEW_MAX_ATTEMPTS,
+  type ReviewRetry,
   type ReviewView,
   reviewPollPath,
   type SecurityReviewMessage,
@@ -20,6 +22,8 @@ import {
 import {
   fetchReadme,
   findingsComment,
+  isReviewTransientError,
+  parseFailureDetail,
   type ReviewRuntime,
   reviewPublish,
   type SecurityFinding,
@@ -81,6 +85,19 @@ function parseFindings(raw: string | null): SecurityFinding[] {
   }
 }
 
+function retryView(
+  errorText: string | null,
+  status: string,
+): ReviewRetry | null {
+  const detail = parseFailureDetail(errorText)
+  if (!detail) return null
+  return {
+    ...detail,
+    final: status === "error",
+    maxAttempts: REVIEW_MAX_ATTEMPTS,
+  }
+}
+
 export function reviewViewFromRow(row: VersionRow): ReviewView {
   const findings = parseFindings(row.security_findings)
   const status = row.security_status
@@ -99,7 +116,10 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
     issueUrl: row.issue_url,
     artifactKey: row.artifact_key,
     artifactSha256: row.artifact_sha256,
-    error: row.security_error,
+    // A transient failure is only an error once it is terminal; while it is
+    // being retried the row stays running and the detail rides `retry`.
+    error: phase === "error" ? row.security_error : null,
+    retry: retryView(row.security_error, phase),
   }
 }
 
@@ -112,6 +132,7 @@ export function reviewViewFromResult(review: SecurityReview): ReviewView {
     artifactKey: review.artifactKey,
     artifactSha256: review.artifactSha256,
     error: review.error,
+    retry: retryView(review.error, review.status),
   }
 }
 
@@ -379,6 +400,15 @@ function errorReview(message: string): SecurityReview {
   }
 }
 
+// What the consumer records on its last delivery attempt. A transient
+// failure becomes the compact JSON of transientDetailText (which pass, stage,
+// reason, and attempt) so an author can act on it; any other error keeps its
+// message.
+export function terminalReviewError(error: unknown, attempt: number): string {
+  if (isReviewTransientError(error)) return error.detailText(attempt)
+  return error instanceof Error ? error.message : "security review failed"
+}
+
 export async function failSecurityReview(
   env: ReviewEnv,
   message: SecurityReviewMessage,
@@ -401,9 +431,31 @@ export async function failSecurityReview(
   )
 }
 
+// A transient failure leaves the version 'running' (the listing stays
+// pending) and notes the failed attempt in security_error, so a poll can say
+// the review is being retried instead of reporting an opaque stall. Never
+// touches a row that already reached a verdict.
+export async function markReviewRetry(
+  db: D1Database,
+  message: SecurityReviewMessage,
+  detailText: string,
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE plugin_versions SET security_error = ?4
+       WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
+         AND security_status IN ('queued', 'running')`,
+    )
+    .bind(message.pluginId, message.version, message.enqueuedAt, detailText)
+    .run()
+}
+
+// `attempt` is the queue delivery attempt (1-based); the consumer passes
+// message.attempts so the recorded detail names the real attempt.
 export async function processSecurityReview(
   env: ReviewEnv,
   message: SecurityReviewMessage,
+  options: { attempt?: number } = {},
 ): Promise<void> {
   const version = await getVersionRow(env.DB, message.pluginId, message.version)
   if (!version || version.review_enqueued_at !== message.enqueuedAt) return
@@ -430,8 +482,39 @@ export async function processSecurityReview(
     (await fetchReadme(manifest.repo, tag, env.GITHUB_TOKEN)) ??
     plugin?.readme ??
     null
-  const review = await reviewPublish(env, manifest, readme)
+  let review: SecurityReview
+  try {
+    review = await reviewPublish(env, manifest, readme)
+  } catch (error) {
+    // Not terminal: nothing is decided about the version, so the error
+    // propagates and the consumer retries the delivery.
+    if (isReviewTransientError(error)) {
+      await markReviewRetry(
+        env.DB,
+        message,
+        error.detailText(options.attempt ?? 1),
+      ).catch(() => undefined)
+    }
+    throw error
+  }
   await applySecurityReview(env, manifest, review, message.enqueuedAt, readme)
+}
+
+// The loopback publish path has no queue behind it. The same single stricter
+// retry still runs inside reviewPublish; a transient failure that survives it
+// is recorded as terminal right away (attempt 1) — a republish runs the
+// review again.
+export async function runInlineReview(
+  env: ReviewEnv,
+  manifest: PluginManifest,
+  readme: string | null,
+): Promise<SecurityReview> {
+  try {
+    return await reviewPublish(env, manifest, readme)
+  } catch (error) {
+    if (!isReviewTransientError(error)) throw error
+    return errorReview(error.detailText(1))
+  }
 }
 
 export function queuedPublishBody(

@@ -1,0 +1,362 @@
+import { Database } from "bun:sqlite"
+import { describe, expect, test } from "bun:test"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import consumer from "../../../workers/review-worker/src/review-consumer"
+import { getPluginRow, getVersionRow, type VersionRow } from "./db"
+import { REVIEW_MAX_ATTEMPTS, type SecurityReviewMessage } from "./review-state"
+import {
+  enqueueSecurityReview,
+  failSecurityReview,
+  markReviewRetry,
+  processSecurityReview,
+  reviewViewFromResult,
+  reviewViewFromRow,
+  runInlineReview,
+  terminalReviewError,
+} from "./review-store"
+import {
+  EXHAUSTED,
+  fakeAi,
+  MANIFEST,
+  NO_VERDICT,
+  offline,
+  PASS,
+  PROSE,
+  passCalls,
+  type ScriptedAi,
+} from "./review-test-support"
+import { isReviewTransientError, ReviewTransientError } from "./security"
+
+// Minimal D1 adapter over bun:sqlite (same pattern as issues.test.ts), with
+// every migration applied for a real schema. The queue consumer has no test
+// harness of its own and the marketplace tsconfig already type-checks it, so
+// its tests live here against the real store.
+class SqliteD1 {
+  constructor(readonly raw: Database) {}
+  prepare(sql: string) {
+    return {
+      bind: (...params: unknown[]) => {
+        const stmt = this.raw.prepare(sql)
+        const runMeta = () => stmt.run(...(params as never[]))
+        return {
+          first: async <T>() =>
+            (stmt.all(...(params as never[]))[0] as T | undefined) ?? null,
+          all: async <T>() => ({
+            results: stmt.all(...(params as never[])) as T[],
+          }),
+          run: async () => ({ meta: { changes: runMeta().changes } }),
+        }
+      },
+    }
+  }
+}
+
+type TestEnv = Parameters<typeof processSecurityReview>[0]
+
+function openEnv(script: ScriptedAi) {
+  const sqlite = new Database(":memory:")
+  const dir = join(import.meta.dir, "../../migrations")
+  for (const file of readdirSync(dir).sort()) {
+    if (file.endsWith(".sql")) {
+      sqlite.exec(readFileSync(join(dir, file), "utf8"))
+    }
+  }
+  const { env: aiEnv, calls } = fakeAi(script)
+  const env = {
+    DB: new SqliteD1(sqlite) as unknown as D1Database,
+    AI: aiEnv.AI,
+  } as TestEnv
+  return { env, calls }
+}
+
+async function queued(env: TestEnv): Promise<SecurityReviewMessage> {
+  const { enqueuedAt } = await enqueueSecurityReview(env, MANIFEST, null, null)
+  return { pluginId: MANIFEST.id, version: MANIFEST.version, enqueuedAt }
+}
+
+async function version(env: TestEnv): Promise<VersionRow> {
+  const row = await getVersionRow(env.DB, MANIFEST.id, MANIFEST.version)
+  if (!row) throw new Error("version row missing")
+  return row
+}
+
+const caught = (error: unknown) => error
+
+describe("transient review failures in the store", () => {
+  test("an AI exception is thrown and nothing terminal is persisted", async () => {
+    const { env } = openEnv({
+      security_verdict: [new Error("ai timeout")],
+      privacy_verdict: [new Error("ai timeout")],
+    })
+    const message = await queued(env)
+    const error = await offline(() =>
+      processSecurityReview(env, message, { attempt: 1 }),
+    ).catch(caught)
+    expect(isReviewTransientError(error)).toBe(true)
+    expect(error).toMatchObject({ stage: "call", reason: "exception" })
+    const row = await version(env)
+    expect(row).toMatchObject({ security_status: "running", analyzed_at: null })
+    expect(reviewViewFromRow(row)).toMatchObject({
+      status: "running",
+      error: null,
+      retry: {
+        pass: "security",
+        stage: "call",
+        reason: "exception",
+        attempt: 1,
+        final: false,
+        maxAttempts: REVIEW_MAX_ATTEMPTS,
+      },
+    })
+    // The listing stays pending while the failure is retried.
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+      status: "pending",
+      security_status: "running",
+    })
+  })
+
+  test("the recorded attempt is the delivery attempt", async () => {
+    const { env } = openEnv({
+      security_verdict: [PROSE, NO_VERDICT],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    await offline(() =>
+      processSecurityReview(env, message, { attempt: 2 }),
+    ).catch(caught)
+    expect(reviewViewFromRow(await version(env)).retry).toMatchObject({
+      pass: "security",
+      reason: "unparseable",
+      attempt: 2,
+      final: false,
+    })
+  })
+
+  test("the final attempt records the structured detail as a terminal error", async () => {
+    const { env } = openEnv({
+      security_verdict: [EXHAUSTED],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    const error = await offline(() =>
+      processSecurityReview(env, message, { attempt: REVIEW_MAX_ATTEMPTS }),
+    ).catch(caught)
+    expect(isReviewTransientError(error)).toBe(true)
+    // Still nothing terminal before the consumer gives up on this delivery.
+    expect(await version(env)).toMatchObject({
+      security_status: "running",
+      analyzed_at: null,
+    })
+    // What the consumer does on its last delivery.
+    await failSecurityReview(
+      env,
+      message,
+      terminalReviewError(error, REVIEW_MAX_ATTEMPTS),
+    )
+    const row = await version(env)
+    expect(row.security_status).toBe("error")
+    expect(typeof row.analyzed_at).toBe("number")
+    expect(row.security_error).toBe(
+      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":3,"reason":"exhausted"}',
+    )
+    expect((row.security_error ?? "").length).toBeLessThanOrEqual(500)
+    expect(reviewViewFromRow(row)).toMatchObject({
+      status: "error",
+      error: row.security_error,
+      retry: { attempt: 3, final: true, maxAttempts: REVIEW_MAX_ATTEMPTS },
+    })
+    // An error verdict still leaves the listing pending, never approved.
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+      status: "pending",
+      security_status: "error",
+    })
+  })
+
+  test("a non-transient error keeps its message on the final attempt", () => {
+    expect(terminalReviewError(new Error("D1 is down"), 3)).toBe("D1 is down")
+    expect(terminalReviewError("nope", 3)).toBe("security review failed")
+    expect(
+      terminalReviewError(
+        new ReviewTransientError({
+          pass: "privacy",
+          stage: "parse",
+          reason: "unparseable",
+          finishReason: "stop",
+          contentChars: 12,
+        }),
+        2,
+      ),
+    ).toBe(
+      '{"pass":"privacy","stage":"parse","finishReason":"stop","contentChars":12,"attempt":2,"reason":"unparseable"}',
+    )
+  })
+
+  test("a redelivery that succeeds clears the marker and approves the listing", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: [PROSE, NO_VERDICT, PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    await offline(() =>
+      processSecurityReview(env, message, { attempt: 1 }),
+    ).catch(caught)
+    expect((await version(env)).security_error).toContain('"attempt":1')
+    await offline(() => processSecurityReview(env, message, { attempt: 2 }))
+    const row = await version(env)
+    expect(row).toMatchObject({ security_status: "pass", security_error: null })
+    expect(reviewViewFromRow(row)).toMatchObject({
+      status: "pass",
+      error: null,
+      retry: null,
+    })
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+      status: "approved",
+      security_status: "pass",
+      latest_version: "1.0.0",
+    })
+    expect(passCalls(calls, "security_verdict")).toHaveLength(3)
+  })
+
+  test("a retry marker never touches a version that reached a verdict", async () => {
+    const { env } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    await offline(() => processSecurityReview(env, message))
+    await markReviewRetry(
+      env.DB,
+      message,
+      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":2,"reason":"exhausted"}',
+    )
+    const row = await version(env)
+    expect(row).toMatchObject({ security_status: "pass", security_error: null })
+    expect(reviewViewFromRow(row).retry).toBeNull()
+  })
+
+  test("a settled version is not reviewed again on a redelivery", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    await offline(() => processSecurityReview(env, message))
+    // The model now fails outright: the settled verdict must stand.
+    const failing = fakeAi({
+      security_verdict: [new Error("ai timeout")],
+      privacy_verdict: [new Error("ai timeout")],
+    })
+    await offline(() =>
+      processSecurityReview({ ...env, AI: failing.env.AI }, message, {
+        attempt: 2,
+      }),
+    )
+    expect(await version(env)).toMatchObject({
+      security_status: "pass",
+      security_error: null,
+    })
+    expect(calls).toHaveLength(2)
+    expect(failing.calls).toHaveLength(0)
+  })
+})
+
+describe("inline review (loopback publish)", () => {
+  test("records a transient failure as terminal with the attempt-1 detail", async () => {
+    const { env } = openEnv({
+      security_verdict: [EXHAUSTED],
+      privacy_verdict: [PASS],
+    })
+    const review = await offline(() => runInlineReview(env, MANIFEST, null))
+    expect(review.status).toBe("error")
+    expect(review.error).toBe(
+      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":1,"reason":"exhausted"}',
+    )
+    expect(reviewViewFromResult(review)).toMatchObject({
+      status: "error",
+      retry: { attempt: 1, final: true },
+    })
+  })
+
+  test("uses the verdict once the stricter retry parses", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: [PROSE, PASS],
+      privacy_verdict: [PASS],
+    })
+    const review = await offline(() => runInlineReview(env, MANIFEST, null))
+    expect(review.status).toBe("pass")
+    expect(passCalls(calls, "security_verdict")).toHaveLength(2)
+  })
+})
+
+describe("review queue consumer", () => {
+  function delivery(message: SecurityReviewMessage, attempts: number) {
+    const calls = { ack: 0, retry: 0 }
+    const batch = {
+      queue: "open-bot-marketplace-security",
+      messages: [
+        {
+          id: "msg-1",
+          timestamp: Date.now(),
+          body: message,
+          attempts,
+          ack: () => {
+            calls.ack += 1
+          },
+          retry: () => {
+            calls.retry += 1
+          },
+        },
+      ],
+    } as unknown as MessageBatch<SecurityReviewMessage>
+    return { batch, calls }
+  }
+
+  test("a thrown transient error is retried, not acked, and nothing turns terminal", async () => {
+    const { env } = openEnv({
+      security_verdict: [new Error("ai timeout")],
+      privacy_verdict: [new Error("ai timeout")],
+    })
+    const message = await queued(env)
+    const { batch, calls } = delivery(message, 1)
+    await offline(() => consumer.queue(batch, env as unknown as Env))
+    expect(calls).toEqual({ ack: 0, retry: 1 })
+    const row = await version(env)
+    expect(row).toMatchObject({ security_status: "running", analyzed_at: null })
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+      status: "pending",
+    })
+  })
+
+  test("the last attempt records the terminal failure and acks", async () => {
+    const { env } = openEnv({
+      security_verdict: [EXHAUSTED],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    const { batch, calls } = delivery(message, REVIEW_MAX_ATTEMPTS)
+    await offline(() => consumer.queue(batch, env as unknown as Env))
+    expect(calls).toEqual({ ack: 1, retry: 0 })
+    const row = await version(env)
+    expect(row.security_status).toBe("error")
+    expect(row.security_error).toBe(
+      '{"pass":"security","stage":"parse","finishReason":"length","contentChars":0,"attempt":3,"reason":"exhausted"}',
+    )
+    expect(await getPluginRow(env.DB, MANIFEST.id)).toMatchObject({
+      status: "pending",
+      security_status: "error",
+    })
+  })
+
+  test("a completed review is acked once", async () => {
+    const { env } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    const { batch, calls } = delivery(message, 1)
+    await offline(() => consumer.queue(batch, env as unknown as Env))
+    expect(calls).toEqual({ ack: 1, retry: 0 })
+    expect((await version(env)).security_status).toBe("pass")
+  })
+})

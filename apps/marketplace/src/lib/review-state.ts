@@ -1,11 +1,26 @@
-import type { SecurityFinding, SecuritySeverity } from "./security"
+import type {
+  ReviewFailureDetail,
+  SecurityFinding,
+  SecuritySeverity,
+} from "./security"
 
 export type ReviewPhase = "queued" | "running" | "pass" | "concern" | "error"
+
+// Queue deliveries allowed for one review message. Mirrors max_retries in
+// apps/workers/review-worker/wrangler.jsonc: on this attempt the consumer
+// records the terminal failure itself instead of letting the queue retry.
+export const REVIEW_MAX_ATTEMPTS = 3
 
 export type SecurityReviewMessage = {
   pluginId: string
   version: string
   enqueuedAt: number
+}
+
+export type ReviewRetry = ReviewFailureDetail & {
+  // No delivery is left: the review ended in a terminal error.
+  final: boolean
+  maxAttempts: number
 }
 
 export type ReviewView = {
@@ -16,6 +31,10 @@ export type ReviewView = {
   artifactKey: string | null
   artifactSha256: string | null
   error: string | null
+  // Which pass failed transiently and on which delivery attempt, while that
+  // failure is being retried (status still queued or running) and on a
+  // terminal failure caused by one. Null when none was recorded.
+  retry: ReviewRetry | null
 }
 
 export type PluginListing = {
@@ -81,6 +100,7 @@ export function emptyReview(status: "queued" | "running"): ReviewView {
     artifactKey: null,
     artifactSha256: null,
     error: null,
+    retry: null,
   }
 }
 
