@@ -313,7 +313,7 @@ urlencode() {
 
 # Security-review coverage windows, mirrored from packages/plugin-kit
 # (REVIEW_* constants; the plugin-kit drift test asserts this text stays in
-# sync). Payload bytes and manifest JSON past these windows are NOT reviewed:
+# sync). Payload text and manifest JSON past these windows are NOT reviewed:
 # the marketplace fails the publish closed instead of silently truncating.
 REVIEW_PAYLOAD_FILE_CHARS=1000000
 REVIEW_PAYLOAD_TOTAL_CHARS=2000000
@@ -417,14 +417,14 @@ payload_scan() {
 # One row of the size budget: label, measured chars, the window it is held
 # to, and what is left of it.
 budget_row() {
-  label="$1"
-  chars="$2"
-  window="$3"
-  room=$((window - chars))
-  if [ "$room" -lt 0 ]; then
-    room="over by $((-room))"
+  row_label="$1"
+  row_chars="$2"
+  row_window="$3"
+  row_room=$((row_window - row_chars))
+  if [ "$row_room" -lt 0 ]; then
+    row_room="over by $((-row_room))"
   fi
-  printf '  %-46s %10s  %12s  %12s\n' "$label" "$chars" "/ $window" "$room"
+  printf '  %-46s %10s  %12s  %12s\n' "$row_label" "$row_chars" "/ $row_window" "$row_room"
 }
 
 # The size budget, measured on disk before anything is built: each declared
@@ -1029,7 +1029,8 @@ EOF
       fi
       if [ "$error_count" -gt 1 ]; then
         sed 's/^/  - /' "$errors"
-      elif [ "$error_count" -eq 0 ] && [ "$warning_count" -gt 0 ]; then
+      fi
+      if [ "$warning_count" -gt 0 ]; then
         sed 's/^/warning: /' "$warnings"
       fi
       echo "$outcome"
