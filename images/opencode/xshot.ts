@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
 const SCALE_MAX = 3
 const WIDTH_MAX = 3840
 const HEIGHT_MAX = 2400
@@ -85,6 +88,34 @@ export function captureTransform(input: {
 type Socket = {
   call(method: string, params?: Record<string, unknown>): Promise<unknown>
   close(): void
+}
+
+// Session's devtools dir (~/.open-bot/devtools/<session>): where the
+// recorder keeps its viewport files. Supplied by ob-vnc.sh, which knows the
+// session; absent when xshot is driven directly (then no restore handshake).
+const devtoolsDir = process.argv[5] || ""
+
+export function homeDir(): string {
+  return process.env.HOME || "/home/agent"
+}
+
+// The shared viewport helpers live in nav/ (copied to /opt/open-bot/nav in
+// the image; apps/control/src/nav in the repo). Resolve whichever layout this
+// file sits in. Both candidate paths are tried; neither is a guess about
+// which tree is "right".
+const NAV_CANDIDATES = [
+  join(import.meta.dir, "nav"),
+  join(import.meta.dir, "../../apps/control/src/nav"),
+]
+
+type NavModule = typeof import("../../apps/control/src/nav/viewport-restore")
+
+async function loadNav(): Promise<NavModule | null> {
+  for (const base of NAV_CANDIDATES) {
+    const path = join(base, "viewport-restore.ts")
+    if (existsSync(path)) return (await import(path)) as NavModule
+  }
+  return null
 }
 
 function openSocket(url: string) {
@@ -261,6 +292,118 @@ export function clipShifted(a: ScaledClip, b: ScaledClip): boolean {
   )
 }
 
+// ---- Screenshot-time facts on the receipt (#303 / #209) ----
+//
+// Reviewers measured the DOM before and after a scaled capture and found a
+// different layout (clientWidth 320 -> 305: a 15 px classic scrollbar) with
+// no word from the capture. The receipt now states what the clip framed and
+// what the viewport measured, so a PNG's width is never something to infer a
+// scrollbar from.
+
+export type ViewportFacts = {
+  innerWidth: number
+  innerHeight: number
+  clientWidth: number
+  visualWidth: number
+  visualHeight: number
+  scale: number
+  dpr: number
+}
+
+// Pure: shape the page probe's row. Unreadable numbers become 0, and the
+// scrollbar width is derived (innerWidth - clientWidth), never probed
+// separately, so it cannot disagree with the two widths beside it.
+export function shapeFacts(raw: unknown): ViewportFacts {
+  const row = (raw ?? {}) as Record<string, unknown>
+  const n = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0
+  const scale = n(row.scale) || 1
+  return {
+    innerWidth: Math.round(n(row.innerWidth)),
+    innerHeight: Math.round(n(row.innerHeight)),
+    clientWidth: Math.round(n(row.clientWidth)),
+    visualWidth: Math.round(n(row.visualWidth) * scale),
+    visualHeight: Math.round(n(row.visualHeight) * scale),
+    scale,
+    dpr: n(row.dpr),
+  }
+}
+
+export const FACTS_EXPRESSION =
+  "({innerWidth,innerHeight,clientWidth:document.documentElement.clientWidth,visualWidth:visualViewport.width,visualHeight:visualViewport.height,scale:visualViewport.scale,dpr:window.devicePixelRatio||1})"
+
+// The layout moved if a scrollbar appeared or disappeared, the layout width
+// changed, or the pixel ratio moved — the exact facts the receipt prints.
+export function factsDrifted(
+  before: ViewportFacts,
+  after: ViewportFacts,
+): boolean {
+  return (
+    before.innerWidth - before.clientWidth !==
+      after.innerWidth - after.clientWidth ||
+    before.clientWidth !== after.clientWidth ||
+    Math.abs(before.dpr - after.dpr) > 0.01
+  )
+}
+
+export function scrollbarWidth(facts: ViewportFacts): number {
+  return Math.max(0, facts.innerWidth - facts.clientWidth)
+}
+
+export type RestoreOutcome =
+  | { state: "not-needed" }
+  | { state: "restored"; signature: string }
+  | { state: "unverified"; reason: string }
+
+// Pure: the receipt's viewport/scrollbar/restore objects plus the stderr
+// notes. The printed `viewport` is the AFTER-restore measurement (the state
+// the page is left in); `restored` says whether a drift was undone.
+export function captureReceipt(input: {
+  clip: ScaledClip | null
+  before: ViewportFacts
+  // The viewport as the wedge left it, before any restore (=== before when
+  // nothing drifted).
+  wedged: ViewportFacts
+  after: ViewportFacts
+  restore: RestoreOutcome
+}): { line: string; notes: string[] } {
+  const view = input.after
+  const viewport = {
+    innerWidth: view.innerWidth,
+    innerHeight: view.innerHeight,
+    visualWidth: view.visualWidth,
+    visualHeight: view.visualHeight,
+    scale: view.scale,
+    clientWidth: view.clientWidth,
+    dpr: view.dpr,
+  }
+  const scrollbar = { width: scrollbarWidth(view) }
+  const clip = input.clip
+    ? {
+        x: input.clip.x,
+        y: input.clip.y,
+        width: input.clip.width,
+        height: input.clip.height,
+        scale: input.clip.scale,
+      }
+    : null
+  const line = `facts ${JSON.stringify({ clip, viewport, scrollbar, restore: input.restore })}`
+  const notes: string[] = []
+  if (scrollbar.width > 0)
+    notes.push(
+      `note: a ${scrollbar.width} px classic scrollbar is part of this viewport (innerWidth ${view.innerWidth}, clientWidth ${view.clientWidth}) — the page layout is ${view.clientWidth} wide, not ${view.innerWidth}`,
+    )
+  if (input.restore.state === "restored")
+    notes.push(
+      `note: the capture disturbed the emulated viewport (clientWidth ${input.wedged.clientWidth} px, scrollbar ${scrollbarWidth(input.wedged)} px, dpr ${input.wedged.dpr}) and the recorder re-applied it (${input.restore.signature}) — the page now measures clientWidth ${view.clientWidth}, dpr ${view.dpr}, as before the capture`,
+    )
+  if (input.restore.state === "unverified")
+    notes.push(
+      `warning: the capture changed the emulated viewport (clientWidth ${input.before.clientWidth} -> ${input.wedged.clientWidth}, dpr ${input.before.dpr} -> ${input.wedged.dpr}) and it could NOT be restored: ${input.restore.reason}. The page layout is now wrong for the emulated device — re-run \`ob-chrome viewport\` (same arguments) to re-apply it before measuring`,
+    )
+  return { line, notes }
+}
+
 function ratioText(value: number): string {
   return String(Math.round(value * 100) / 100)
 }
@@ -307,12 +450,14 @@ async function main() {
   const file = process.argv[3]
   const spec = shotSize(process.argv[4] ?? "")
   if (!file || !Number.isInteger(port))
-    throw new Error("usage: xshot.ts PORT FILE RESOLUTION")
+    throw new Error("usage: xshot.ts PORT FILE RESOLUTION [DEVTOOLS_DIR]")
   const socket = await pageSocket(port)
-  const statePath = `/home/agent/.open-bot/capture-${port}.json`
+  const statePath = join(homeDir(), ".open-bot", `capture-${port}.json`)
+  const readFacts = async (): Promise<ViewportFacts> =>
+    shapeFacts(await evaluateValue(socket, FACTS_EXPRESSION).catch(() => null))
   let previousHash = ""
   try {
-    const previous = JSON.parse(await Bun.file(statePath).text()) as {
+    const previous = JSON.parse(readFileSync(statePath, "utf8")) as {
       hash?: unknown
     }
     if (typeof previous.hash === "string") previousHash = previous.hash
@@ -387,6 +532,9 @@ async function main() {
       if (!shot.data) throw new Error("empty screenshot")
       return Buffer.from(shot.data, "base64")
     }
+    // The pre-shot measurement: every drift the capture causes is judged
+    // against this, never against a read taken after the first frame.
+    const factsBefore = await readFacts()
     let bytes = await takeShot()
     let hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
     let recovered = false
@@ -394,13 +542,23 @@ async function main() {
     // The first capture can flip Chromium's reported DIP space under
     // zoom+emulation (#126): if the clip computed from fresh metrics
     // moved, the shot just taken framed the old space — retake once.
+    // But NOT when the capture merely wedged the emulation (#303): then the
+    // fresh clip is narrower by the scrollbar the wedge inserted, the first
+    // frame is the correct one, and a retake would replace it with the
+    // shrunken layout. The wedge is recognised by its facts (scrollbar or
+    // dpr moved), so the two causes can never be confused.
+    let wedged = false
+    // The viewport as the wedge left it (pre-restore) — what the note reports.
+    let factsWedged: ViewportFacts = factsBefore
     if (!resized) {
       const fresh = scaledClip(
         await socket.call("Page.getLayoutMetrics").catch(() => metrics),
         scale,
       )
       const used = shotParams.clip as ScaledClip
-      if (clipShifted(used, fresh)) {
+      factsWedged = await readFacts()
+      wedged = factsDrifted(factsBefore, factsWedged)
+      if (clipShifted(used, fresh) && !wedged) {
         shotParams.clip = fresh
         bytes = await takeShot()
         hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
@@ -408,8 +566,8 @@ async function main() {
       }
     }
     // A byte-identical frame while the page animates is the frozen scaled
-    // surface (#67): settle two animation frames and retake ONCE instead
-    // of handing back pixels already known to be stale.
+    // surface (#67): settle two animation frames and retake ONCE instead of
+    // handing back pixels already known to be stale.
     if (shouldReshoot(previousHash, hash, await pageAnimating(socket))) {
       await evaluateValue(socket, FRAME_SETTLE_EXPRESSION).catch(() => null)
       const retry = await takeShot()
@@ -423,6 +581,55 @@ async function main() {
       }
     }
     await Bun.write(file, bytes)
+    // Restore LAST (#303/#209). Every clipped capture from this fresh socket
+    // wedges the recorder's emulation — classic scrollbar, shrunken layout,
+    // dpr reset — and the state outlives this socket. So no shot may follow
+    // the restore: it is the last thing this socket does with the page. The
+    // recorder, on the socket that owns the override, clears and re-applies
+    // the desired spec; an override set here would die with this socket and
+    // take the recorder's along.
+    let restore: RestoreOutcome = { state: "not-needed" }
+    let factsAfter = await readFacts()
+    if (wedged) {
+      const nav = await loadNav()
+      const specActive = devtoolsDir
+        ? existsSync(join(devtoolsDir, "viewport.json"))
+        : false
+      if (nav && devtoolsDir && specActive) {
+        const result = await nav.requestViewportRestore(devtoolsDir)
+        if (result?.ok) {
+          restore = { state: "restored", signature: result.signature }
+          factsAfter = await readFacts()
+        } else {
+          restore = {
+            state: "unverified",
+            reason: result
+              ? result.reason || "recorder refused"
+              : "no recorder answered",
+          }
+        }
+      } else {
+        restore = {
+          state: "unverified",
+          reason: nav
+            ? "no emulated viewport spec is active for this screen"
+            : "viewport helpers unavailable",
+        }
+      }
+    }
+    // Screenshot-time facts (#303/#209) on the receipt: the clip that
+    // framed the shot and the viewport as the page measures it, so a PNG's
+    // width is never something to infer a scrollbar from. `viewport` is the
+    // state the page is LEFT in; `before` is what the first frame saw.
+    const receipt = captureReceipt({
+      clip: resized ? null : (shotParams.clip as ScaledClip),
+      before: factsBefore,
+      wedged: factsWedged,
+      after: factsAfter,
+      restore,
+    })
+    console.log(receipt.line)
+    for (const note of receipt.notes) console.error(note)
     const png = pngSize(bytes) ?? {
       width: cssWidth * scale,
       height: cssHeight * scale,

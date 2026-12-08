@@ -254,6 +254,125 @@ export function userAgentOverride(spec: ViewportSpec) {
   return { userAgent: spec.userAgent }
 }
 
+// ---- Capture facts and emulation drift (#303 / #209) ----
+//
+// A clipped `Page.captureScreenshot` issued from a SECOND CDP session (the
+// capture tool's own socket — never the recorder's) wedges Chromium's
+// emulation target-wide, verified live on Chrome 154: the emulated viewport
+// grows a 15 px classic scrollbar (clientWidth 320 -> 305), the layout
+// shrinks with it, devicePixelRatio can drop to 1, and the state outlives
+// the capturing socket. The recorder's own poll never notices: its applied
+// signature still equals the desired one. Only a clear-then-reapply on the
+// socket that HOLDS the override heals it (a plain re-assert of identical
+// params is a no-op) — hence the restore handshake below, which rides the
+// recorder's existing nonce/request-file pattern.
+
+export type CaptureViewport = {
+  innerWidth: number
+  innerHeight: number
+  // document.documentElement.clientWidth — the layout width a reviewer
+  // measures; it is innerWidth minus a classic scrollbar.
+  clientWidth: number
+  // Device-visible CSS size (visualViewport x scale) — differs from the
+  // layout viewport on a page without <meta viewport>.
+  visualWidth: number
+  visualHeight: number
+  scale: number
+  // Classic (layout-consuming) scrollbar width: innerWidth - clientWidth.
+  scrollbarWidth: number
+  dpr: number
+}
+
+// Reads the screenshot-time viewport facts from the page. Pure shaping of
+// the probe's raw row; anything unreadable is 0, never a guess.
+export function shapeCaptureViewport(raw: unknown): CaptureViewport {
+  const row = (raw ?? {}) as Record<string, unknown>
+  const n = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0
+  const scale = n(row.scale) || 1
+  const innerWidth = Math.round(n(row.innerWidth))
+  const clientWidth = Math.round(n(row.clientWidth))
+  return {
+    innerWidth,
+    innerHeight: Math.round(n(row.innerHeight)),
+    clientWidth,
+    visualWidth: Math.round(n(row.visualWidth) * scale),
+    visualHeight: Math.round(n(row.visualHeight) * scale),
+    scale,
+    scrollbarWidth: Math.max(0, innerWidth - clientWidth),
+    dpr: n(row.dpr),
+  }
+}
+
+export const CAPTURE_VIEWPORT_EXPRESSION =
+  "({innerWidth,innerHeight,clientWidth:document.documentElement.clientWidth,visualWidth:visualViewport.width,visualHeight:visualViewport.height,scale:visualViewport.scale,dpr:window.devicePixelRatio||1})"
+
+// True when the clipped capture moved the emulated layout: a scrollbar
+// appeared/disappeared, the layout width changed, or the pixel ratio moved.
+// Compared on the facts a reviewer measures, so the receipt's decision and
+// its numbers can never disagree.
+export function emulationDrift(
+  before: CaptureViewport,
+  after: CaptureViewport,
+): boolean {
+  return (
+    before.scrollbarWidth !== after.scrollbarWidth ||
+    before.clientWidth !== after.clientWidth ||
+    Math.abs(before.dpr - after.dpr) > 0.01
+  )
+}
+
+// ---- Restore handshake (capture tool -> recorder) ----
+//
+// Same shape as the recorder's body-request channel: the capture tool writes
+// a request carrying a nonce, the recorder — on the socket that holds the
+// override — clears and re-applies the desired spec and writes a nonce-keyed
+// result. The capture tool waits for that result before closing its socket,
+// so the override is never left owned by a socket about to disappear.
+
+export const VIEWPORT_RESTORE_FILE = "viewport-restore.json"
+export const VIEWPORT_RESTORE_TIMEOUT_MS = 4_000
+
+export type ViewportRestoreRequest = { nonce: string }
+
+export type ViewportRestoreResult = {
+  nonce: string
+  ok: boolean
+  // The signature the recorder re-applied, "off" when no spec is desired.
+  signature: string
+  reason?: string
+}
+
+export function viewportRestoreResultFile(nonce: string): string {
+  return `viewport-restored-${nonce}.json`
+}
+
+export function shapeRestoreRequest(
+  raw: unknown,
+): ViewportRestoreRequest | null {
+  if (!raw || typeof raw !== "object") return null
+  const nonce = (raw as { nonce?: unknown }).nonce
+  if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce))
+    return null
+  return { nonce }
+}
+
+export function shapeRestoreResult(
+  raw: unknown,
+  nonce: string,
+): ViewportRestoreResult | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  if (row.nonce !== nonce || typeof row.ok !== "boolean") return null
+  return {
+    nonce,
+    ok: row.ok,
+    signature: typeof row.signature === "string" ? row.signature : "",
+    reason:
+      typeof row.reason === "string" ? row.reason.slice(0, 200) : undefined,
+  }
+}
+
 // ---- CLI request parsing ----
 
 export type ViewportRequest =

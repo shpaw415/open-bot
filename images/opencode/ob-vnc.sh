@@ -44,6 +44,9 @@ port=${host##*::}
 display=$((port - 5900))
 cdp=$((9222 + display))
 state=/home/agent/.open-bot/capture-$cdp.json
+# The screen's devtools recorder dir: it holds the emulated-viewport spec
+# (ob-chrome viewport) and receives the capture's restore handshake (#303).
+devtools=/home/agent/.open-bot/devtools/$session
 
 # --dialog: the caller is deliberately typing into a native dialog (a GTK
 # file chooser focused via `ob-vnc focus`), where the browser hasFocus gate
@@ -423,7 +426,7 @@ if [ "${1:-}" = "capture" ]; then
       echo "usage: ob-vnc --session SESSION capture --content FILE [1|2|3]" >&2
       exit 1
     fi
-    exec bun /opt/open-bot/xshot.ts "$cdp" "$out" "$res"
+    exec bun /opt/open-bot/xshot.ts "$cdp" "$out" "$res" "$devtools"
   fi
   out=${1:-}
   res=${2:-}
@@ -432,7 +435,7 @@ if [ "${1:-}" = "capture" ]; then
     exit 1
   fi
   if [ -n "$res" ]; then
-    exec bun /opt/open-bot/xshot.ts "$cdp" "$out" "$res"
+    exec bun /opt/open-bot/xshot.ts "$cdp" "$out" "$res" "$devtools"
   fi
   rm -f "$state"
   if DISPLAY=:$display python3 /opt/open-bot/xcap.py "$out"; then

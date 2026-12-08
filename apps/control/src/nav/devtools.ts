@@ -55,6 +55,7 @@ import {
   type ViewportSpec,
   viewportSignature,
 } from "./viewport"
+import { serveViewportRestore } from "./viewport-restore"
 
 const MAX_LOG_BYTES = 2_000_000
 const SWEEP_MS = 5000
@@ -849,6 +850,19 @@ export async function record(session: string): Promise<void> {
       }
     }
     if (socket && dialog?.state !== "open") {
+      const held = socket
+      // A scaled capture (xshot.ts) wedges the emulation from a second CDP
+      // session and asks here for a restore (#303/#209): clear, then let the
+      // normal sync below re-apply the desired spec on THIS socket — the one
+      // that owns the override. A plain re-assert does not heal it.
+      await serveViewportRestore(dir, async () => {
+        await held
+          .call("Emulation.clearDeviceMetricsOverride")
+          .catch(() => undefined)
+        appliedViewport = "off"
+        appliedViewport = await syncViewport(held, dir, appliedViewport, bound)
+        return appliedViewport
+      })
       appliedViewport = await syncViewport(socket, dir, appliedViewport, bound)
       await serveBodyRequest(socket, dir, snapshots)
     }
