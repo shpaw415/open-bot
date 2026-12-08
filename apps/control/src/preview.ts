@@ -1,10 +1,16 @@
+import type { Db, User } from "@open-bot/db"
+import { resolveDesktopDaemon } from "./desktop-daemon"
 import { endpoint, opencodeExec } from "./docker"
-import { screenSessionId } from "./screens"
+import { HttpError } from "./http-error"
+import { resolveRootSession, screenSessionId } from "./screens"
 
 export const PREVIEW_PORT_MIN = 4700
 export const PREVIEW_PORT_MAX = 4719
 export const PREVIEW_TTL_MS = 10 * 60 * 1000
 export const PREVIEW_HTML_LIMIT = 2_000_000
+// Connect plus response headers, per proxied request. Cleared once the
+// headers arrive, so a streamed body (SSE, a slow download) is never cut.
+export const PREVIEW_UPSTREAM_TIMEOUT_MS = 30_000
 
 const PORT_CACHE_MS = 5_000
 
@@ -18,6 +24,9 @@ type Grant = {
 }
 
 export type UpgradeServer = {
+  // Bun's server: drops the listener idle timeout for one request. A
+  // frame request that wakes a desktop holds open for its whole boot.
+  timeout?(req: Request, seconds: number): void
   upgrade(
     req: Request,
     options: {
@@ -33,6 +42,9 @@ export type UpgradeServer = {
 
 const grants = new Map<string, Grant>()
 const portCache = new Map<string, { port: number; at: number }>()
+// One in-flight restart per session: a page load fires many frame requests
+// at once, and two concurrent `ob-preview up` runs race on one registry.
+const restarts = new Map<string, Promise<number | null>>()
 
 export function previewRegistryPath(sessionId: string) {
   return `/home/agent/.open-bot/preview/${sessionId}`
@@ -69,6 +81,38 @@ export function parsePreviewRegistry(
   const root = rootRaw?.trim() ?? ""
   if (!previewRootAllowed(root)) return null
   return { port, root }
+}
+
+export type PreviewRegistry = {
+  port: number
+  root: string
+  kind: "dir" | "entry"
+  // The entry file for an entry preview, null for a directory preview or
+  // any registration that does not name a usable one.
+  entry: string | null
+}
+
+// The five lines `ob-preview up` writes: port, root, pid, kind, entry.
+export function parsePreviewRegistryFull(text: string): PreviewRegistry | null {
+  const basic = parsePreviewRegistry(text)
+  if (!basic) return null
+  const [, , , kindRaw, entryRaw] = text.split("\n")
+  const kind = kindRaw?.trim()
+  const entry = entryRaw?.trim() ?? ""
+  // Only a well-formed entry registration names an entry; anything else
+  // restarts as a directory preview of the root (the script re-validates
+  // both against the allowed roots before it runs anything).
+  const named =
+    kind === "entry" &&
+    entry.startsWith("/") &&
+    !entry.includes("\0") &&
+    previewRootAllowed(entry) &&
+    entry.slice(0, entry.lastIndexOf("/")) === basic.root
+  return {
+    ...basic,
+    kind: named ? "entry" : "dir",
+    entry: named ? entry : null,
+  }
 }
 
 export function parsePreviewFramePath(
@@ -224,9 +268,13 @@ export function touchPreviewToken(
 export function clearPreviewTokens() {
   grants.clear()
   portCache.clear()
+  restarts.clear()
 }
 
-export async function readPreviewPort(userId: string, sessionId: string) {
+export async function readPreviewRegistry(
+  userId: string,
+  sessionId: string,
+): Promise<PreviewRegistry | null> {
   if (!screenSessionId(sessionId)) return null
   const result = await opencodeExec(userId, [
     "cat",
@@ -234,7 +282,56 @@ export async function readPreviewPort(userId: string, sessionId: string) {
     previewRegistryPath(sessionId),
   ])
   if (result.code !== 0) return null
-  return parsePreviewRegistry(result.stdout)?.port ?? null
+  return parsePreviewRegistryFull(result.stdout)
+}
+
+export async function readPreviewPort(userId: string, sessionId: string) {
+  return (await readPreviewRegistry(userId, sessionId))?.port ?? null
+}
+
+// A desktop that slept lost every preview server (its containers stop with
+// it) while the registry files live on the home volume, so a frame request
+// that wakes the desktop still reaches a dead port. This reruns the
+// agent's own registration through `ob-preview up` — the command the agent
+// would run, on the desktop, with the script's own root/entry validation —
+// and answers the port it took, or null when nothing came up. Only the
+// wake path calls it; a preview that died under a running desktop stays
+// the agent's `ob-preview restart`.
+export function restartPreviewAfterWake(
+  userId: string,
+  sessionId: string,
+): Promise<number | null> {
+  const key = `${userId}\0${sessionId}`
+  const existing = restarts.get(key)
+  if (existing) return existing
+  const promise = restartPreviewAfterWakeInner(userId, sessionId).finally(
+    () => {
+      restarts.delete(key)
+    },
+  )
+  restarts.set(key, promise)
+  return promise
+}
+
+async function restartPreviewAfterWakeInner(userId: string, sessionId: string) {
+  const registry = await readPreviewRegistry(userId, sessionId).catch(
+    () => null,
+  )
+  if (!registry) return null
+  const target =
+    registry.kind === "entry" && registry.entry
+      ? ["--entry", registry.entry]
+      : [registry.root]
+  const result = await opencodeExec(userId, [
+    "/usr/local/bin/ob-preview",
+    "up",
+    "--session",
+    sessionId,
+    ...target,
+  ]).catch(() => null)
+  portCache.delete(`${userId}\0${sessionId}`)
+  if (!result || result.code !== 0) return null
+  return readPreviewPort(userId, sessionId).catch(() => null)
 }
 
 async function cachedPreviewPort(userId: string, sessionId: string) {
@@ -327,10 +424,88 @@ export function previewFrameCors(req: Request, response: Response) {
   })
 }
 
+// The dashboard's embed answered through an uncaught throw before (#182):
+// a dead preview port turned into a bare 500 "request failed", which the
+// edge reports as 502 while the agent's own `curl 127.0.0.1` answers 200.
+// Every hop the proxy adds is now a structured 502 naming the port and
+// the hop that failed.
+function upstreamError(
+  req: Request,
+  port: number,
+  hop: string,
+  error: unknown,
+) {
+  const reason = error instanceof Error ? error.message : String(error)
+  return previewFrameCors(
+    req,
+    Response.json(
+      {
+        error: "preview upstream unreachable",
+        code: "preview_upstream_unreachable",
+        port,
+        hop,
+        reason: reason.slice(0, 200),
+      },
+      { status: 502 },
+    ),
+  )
+}
+
+type UpstreamAttempt =
+  | { response: Response; hop?: undefined }
+  | {
+      response?: undefined
+      hop: "upstream_connect" | "upstream_timeout"
+      error: unknown
+    }
+
+// One upstream fetch bounded on connect plus headers only: the timer is
+// cleared the moment the headers arrive, so a long-lived streamed body is
+// never cut, and the hop names whether nothing answered or nothing came
+// back in time.
+async function fetchUpstream(
+  dest: URL,
+  req: Request,
+  headers: Headers,
+  timeoutMs: number,
+): Promise<UpstreamAttempt> {
+  const controller = new AbortController()
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, timeoutMs)
+  try {
+    const response = await fetch(dest, {
+      method: req.method,
+      headers,
+      body:
+        req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+      duplex: "half",
+      signal: controller.signal,
+    } as RequestInit)
+    return { response }
+  } catch (error) {
+    return { hop: timedOut ? "upstream_timeout" : "upstream_connect", error }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+export type PreviewProxyOptions = {
+  // Makes sure the caller's desktop is running — wakes a sleeping one
+  // through the shared idempotent path. The server wiring provides it;
+  // tests inject a fake. Without it a sleeping desktop answers 404 as
+  // before.
+  wake?: (userId: string) => Promise<unknown>
+  upstreamTimeoutMs?: number
+}
+
 export async function proxyPreview(
   req: Request,
   url: URL,
   server: UpgradeServer,
+  options: PreviewProxyOptions = {},
 ): Promise<Response | undefined> {
   const parsed = parsePreviewFramePath(url.pathname)
   if (!parsed)
@@ -344,14 +519,62 @@ export async function proxyPreview(
       req,
       new Response("preview expired", { status: 401 }),
     )
-  const port = await cachedPreviewPort(grant.userId, grant.sessionId)
+  // A missing port is also what a sleeping desktop answers (its exec
+  // cannot run). The embed stays open while the user reads a static page,
+  // so the desktop sleeps under it: wake it here instead of answering 404
+  // until someone reloads the dashboard. A running desktop costs one
+  // phase probe on this path only.
+  let port = await cachedPreviewPort(grant.userId, grant.sessionId).catch(
+    () => null,
+  )
+  let woke = false
+  if (port === null && options.wake) {
+    server.timeout?.(req, 0)
+    try {
+      await options.wake(grant.userId)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      return previewFrameCors(
+        req,
+        Response.json(
+          {
+            error: "the desktop could not be woken for this preview",
+            code: "preview_wake_failed",
+            reason: reason.slice(0, 200),
+          },
+          { status: 503 },
+        ),
+      )
+    }
+    woke = true
+    port = await readPreviewPort(grant.userId, grant.sessionId).catch(
+      () => null,
+    )
+  }
   if (port === null)
     return previewFrameCors(
       req,
       new Response("preview is not running", { status: 404 }),
     )
-  const base = await endpoint(grant.userId, "opencode", port)
-  if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+  const requestHeaders = new Headers(req.headers)
+  requestHeaders.delete("host")
+  requestHeaders.delete("accept-encoding")
+  requestHeaders.delete("cookie")
+  requestHeaders.delete("authorization")
+  const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
+  // The wake brought the desktop back, not its preview servers (they stop
+  // with the container while the registry survives): restart the session's
+  // own registration once before the first request goes through.
+  if (woke && upgrade) {
+    port =
+      (await restartPreviewAfterWake(grant.userId, grant.sessionId)) ?? port
+  }
+  const base = await endpoint(grant.userId, "opencode", port).catch(
+    (error: unknown) => error as never,
+  )
+  if (typeof base !== "string")
+    return upstreamError(req, port, "endpoint", base)
+  if (upgrade) {
     const wsBase = base.replace(/^http/, "ws")
     const ok = server.upgrade(req, {
       data: {
@@ -365,20 +588,125 @@ export async function proxyPreview(
       ? undefined
       : previewFrameCors(req, new Response("upgrade failed", { status: 400 }))
   }
-  const dest = new URL(`${parsed.rest}${url.search}`, base)
-  const headers = new Headers(req.headers)
-  headers.delete("host")
-  headers.delete("accept-encoding")
-  headers.delete("cookie")
-  headers.delete("authorization")
-  const upstream = await fetch(dest, {
-    method: req.method,
-    headers,
-    body: req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
-    duplex: "half",
-  } as RequestInit)
-  return previewFrameCors(
-    req,
-    await rewriteBody(upstream, previewFrameUrl(parsed.token)),
-  )
+  const timeoutMs = options.upstreamTimeoutMs ?? PREVIEW_UPSTREAM_TIMEOUT_MS
+  const send = (target: string) =>
+    fetchUpstream(
+      new URL(`${parsed.rest}${url.search}`, target),
+      req,
+      requestHeaders,
+      timeoutMs,
+    )
+  let attempt = await send(base)
+  if (
+    attempt.response === undefined &&
+    woke &&
+    attempt.hop === "upstream_connect"
+  ) {
+    // The wake brought the desktop back, not its preview servers (they
+    // stop with the container while the registry survives): rerun the
+    // session's own registration once. A sibling frame request may have
+    // done it already, so the registry is read again first.
+    portCache.delete(`${grant.userId}\0${grant.sessionId}`)
+    const current = await readPreviewPort(grant.userId, grant.sessionId).catch(
+      () => null,
+    )
+    let revived = current !== null && current !== port ? current : null
+    if (revived === null)
+      revived = await restartPreviewAfterWake(grant.userId, grant.sessionId)
+    if (revived !== null) {
+      port = revived
+      const next = await endpoint(grant.userId, "opencode", port).catch(
+        (error: unknown) => error as never,
+      )
+      if (typeof next !== "string")
+        return upstreamError(req, port, "endpoint", next)
+      attempt = await send(next)
+    }
+  }
+  if (attempt.response === undefined)
+    return upstreamError(req, port, attempt.hop, attempt.error)
+  try {
+    return previewFrameCors(
+      req,
+      await rewriteBody(attempt.response, previewFrameUrl(parsed.token)),
+    )
+  } catch (error) {
+    // The upstream died mid-body (the HTML/CSS rewrite buffers it).
+    return upstreamError(req, port, "upstream_body", error)
+  }
+}
+
+// The desktop daemon a preview mint resolves the session against. The
+// dashboard's mint wakes a sleeping desktop first; the agent's mint runs
+// inside its own desktop and only ever reports one that is not running.
+export type PreviewDaemon = { base: string; headers: HeadersInit }
+
+export async function agentPreviewDaemon(
+  db: Db,
+  agent: Pick<User, "id">,
+): Promise<PreviewDaemon | Response> {
+  const resolved = await resolveDesktopDaemon(db, agent)
+  if (!resolved.ready)
+    return Response.json(
+      {
+        error: resolved.error,
+        ...(resolved.desktop
+          ? { state: "desktop_down", desktop: resolved.desktop }
+          : {}),
+      },
+      { status: resolved.status },
+    )
+  return { base: resolved.base, headers: resolved.headers }
+}
+
+// POST /api/preview/frame for either caller. The caller is already
+// authenticated (session cookie, or the desktop LLM token), and everything
+// is resolved on THAT user's desktop: a session id that lives on another
+// user's desktop is simply not found, and a sandbox thread — which has no
+// desktop preview — never gets a frame. The grant binds the root session
+// (a subagent resolves to it), so the frame serves the preview its
+// coordinator registered.
+export async function mintPreviewFrame(
+  db: Pick<Db, "sandboxBySession">,
+  user: Pick<User, "id">,
+  sessionIdRaw: string,
+  daemon: () => Promise<PreviewDaemon | Response>,
+): Promise<Response> {
+  const sessionId = screenSessionId(sessionIdRaw)
+  if (!sessionId)
+    return Response.json(
+      { error: "invalid thread id", code: "bad_session" },
+      { status: 400 },
+    )
+  if (db.sandboxBySession?.(sessionId))
+    return Response.json(
+      { error: "sandbox threads have no preview", code: "preview_unavailable" },
+      { status: 400 },
+    )
+  const resolved = await daemon()
+  if (resolved instanceof Response) return resolved
+  let root: string
+  try {
+    root = await resolveRootSession(resolved.base, resolved.headers, sessionId)
+  } catch (error) {
+    if (error instanceof HttpError)
+      return Response.json(
+        { error: error.message, code: error.code },
+        { status: error.status },
+      )
+    throw error
+  }
+  if (db.sandboxBySession?.(root))
+    return Response.json(
+      { error: "sandbox threads have no preview", code: "preview_unavailable" },
+      { status: 400 },
+    )
+  const port = await readPreviewPort(user.id, root)
+  if (port === null)
+    return Response.json({ error: "preview is not running" }, { status: 404 })
+  const minted = mintPreviewToken(user.id, root)
+  return Response.json({
+    frameUrl: minted.frameUrl,
+    expiresAt: minted.expiresAt,
+  })
 }
