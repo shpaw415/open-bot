@@ -619,6 +619,8 @@ export type ThreadModel = {
   providerId: string | null
   modelId: string | null
   effort: string | null
+  /** Omitted = keep the stored agent (#168); null clears it. */
+  agent?: string | null
 }
 
 export type PendingSkillRow = {
@@ -2369,16 +2371,20 @@ export function openDatabase(path: string) {
         .run()
     },
     setThreadModel(row: ThreadModel) {
+      // The agent is present-set/omitted-keep: a caller that saves only the
+      // model halves (the dashboard pickers) must not drop a stored binding.
+      const set: Partial<typeof threadModels.$inferInsert> = {
+        providerId: row.providerId,
+        modelId: row.modelId,
+        effort: row.effort,
+      }
+      if (row.agent !== undefined) set.agent = row.agent
       orm
         .insert(threadModels)
-        .values(row)
+        .values({ ...row, agent: row.agent ?? null })
         .onConflictDoUpdate({
           target: [threadModels.userId, threadModels.sessionId],
-          set: {
-            providerId: row.providerId,
-            modelId: row.modelId,
-            effort: row.effort,
-          },
+          set,
         })
         .run()
     },

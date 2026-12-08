@@ -246,6 +246,13 @@
       "when": 1796703602132,
       "tag": "0034_clear_risque",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "6",
+      "when": 1796741069325,
+      "tag": "0035_careless_wraith",
+      "breakpoints": true
     }
   ]
 }

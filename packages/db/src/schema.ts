@@ -301,6 +301,11 @@ export const threadModels = sqliteTable(
     providerId: text("provider_id"),
     modelId: text("model_id"),
     effort: text("effort"),
+    // The opencode agent the thread's prompts run on (#168): "build-unlimited"
+    // (steps:"unlimited" at start or a later --steps unlimited) or "build" (an
+    // explicit --steps default). Null = never chosen: prompts carry no agent
+    // and run on the desktop default.
+    agent: text("agent"),
   },
   (table) => [primaryKey({ columns: [table.userId, table.sessionId] })],
 )

@@ -1026,6 +1026,7 @@ describe("personas", () => {
       providerId: "prov",
       modelId: "reasoner",
       effort: "high",
+      agent: null,
     })
     db.setThreadModel({
       userId: "a",
@@ -1050,6 +1051,69 @@ describe("personas", () => {
     expect(db.threadModels("a")).toHaveLength(1)
     db.deleteUser("a")
     expect(db.threadModels("a")).toHaveLength(0)
+  })
+
+  test("the thread's agent binding roundtrips and survives model-only saves", () => {
+    const db = openDatabase(
+      join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
+    )
+    db.createUser(user({ id: "a", email: "a@localhost", role: "user" }))
+    // An agent-only row: the member started with steps:"unlimited" and no
+    // model pick.
+    db.setThreadModel({
+      userId: "a",
+      sessionId: "ses",
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: "build-unlimited",
+    })
+    expect(db.threadModel("a", "ses")).toEqual({
+      userId: "a",
+      sessionId: "ses",
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: "build-unlimited",
+    })
+    // A caller that omits the agent (the dashboard model pickers) keeps the
+    // stored binding instead of clearing it.
+    db.setThreadModel({
+      userId: "a",
+      sessionId: "ses",
+      providerId: "prov",
+      modelId: "reasoner",
+      effort: "high",
+    })
+    expect(db.threadModel("a", "ses")).toEqual({
+      userId: "a",
+      sessionId: "ses",
+      providerId: "prov",
+      modelId: "reasoner",
+      effort: "high",
+      agent: "build-unlimited",
+    })
+    // An explicit switch and an explicit clear both land.
+    db.setThreadModel({
+      userId: "a",
+      sessionId: "ses",
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: "build",
+    })
+    expect(db.threadModel("a", "ses")?.agent).toBe("build")
+    db.setThreadModel({
+      userId: "a",
+      sessionId: "ses",
+      providerId: null,
+      modelId: null,
+      effort: null,
+      agent: null,
+    })
+    expect(db.threadModel("a", "ses")?.agent).toBeNull()
+    db.clearThreadModel("a", "ses")
+    expect(db.threadModel("a", "ses")).toBeNull()
   })
 
   test("sandbox profiles and threads roundtrip; token lookup and wipes work", () => {
