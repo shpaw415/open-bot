@@ -74,11 +74,54 @@ input_gate() {
   printf '%s\n' '{"ok":false,"code":"browser-window-not-focused","hasFocus":false,"hint":"click into the page (ob-page click ID or ob-vnc move/click) and retry once; typing into a native dialog? focus it with ob-vnc focus WINDOW_ID and re-run with --dialog"}'
   exit 3
 }
+# Kill the xclip processes serving THIS screen's display only (#207). The old
+# `pkill -x xclip` matched every xclip on the machine, and each thread has its
+# own X display — so one thread's paste killed another thread's serving
+# xclip and that thread's next paste silently served nothing. Ownership is
+# read from each process's own DISPLAY environment, never assumed.
+kill_display_xclip() {
+  for pid in $(pgrep -x xclip 2>/dev/null); do
+    if tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | grep -qx "DISPLAY=:$display"; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done
+}
 # Value length of the focused editable, empty when CDP cannot answer or the
 # focus is not value-bearing. Length only: the pasted/typed text never
 # enters an argument or a receipt (#228/#229).
 focused_length() {
   ob-chrome --session "$session" eval '(() => { const el = document.activeElement; return el && "value" in el ? String(el.value || "").length : -1 })()' --raw 2>/dev/null || true
+}
+# Normalize a length probe to a non-negative integer or "".
+clean_length() {
+  case "$1" in
+    '' | *[!0-9]* | -*) printf '' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+# A Ctrl+V chord pastes from the clipboard; whether the page accepted it is a
+# separate fact (#207). Compares the focused editable's value length before
+# and after and prints the shared paste receipt: exit 2 + hint when nothing
+# changed, 0 when it did, and an explicit "unverified" when no value-bearing
+# editable is focused. Never a bare success.
+paste_receipt() {
+  before_len=$(clean_length "$1")
+  [ -n "$before_len" ] || {
+    printf '{"pasted":true,"observed":"unverified","via":"key","hint":"no value-bearing focused editable — verify with ob-page read"}\n'
+    return 0
+  }
+  sleep 0.35
+  after_len=$(clean_length "$(focused_length)")
+  [ -n "$after_len" ] || {
+    printf '{"pasted":true,"observed":"unverified","via":"key","length":{"before":%s},"hint":"the focused editable became unreadable — verify with ob-page read"}\n' "$before_len"
+    return 0
+  }
+  if [ "$after_len" = "$before_len" ]; then
+    printf '{"pasted":false,"observed":"length unchanged in the focused editable","via":"key","length":{"before":%s,"after":%s},"hint":"the Ctrl+V chord was sent but the page took nothing — the clipboard may be empty or owned by another selection (serve it with ob-vnc paste), or the page refused the paste; confirm content with ob-page read before retrying"}\n' "$before_len" "$after_len"
+    return 2
+  fi
+  printf '{"pasted":true,"observed":"length changed","via":"key","length":{"before":%s,"after":%s}}\n' "$before_len" "$after_len"
+  return 0
 }
 
 # The VNC server lives on the computer container (vnc-up.sh) and can die while
@@ -299,7 +342,7 @@ if [ "${1:-}" = "paste" ]; then
     case "$before_len" in
       '' | *[!0-9]* | -*) before_len="" ;;
     esac
-    pkill -x xclip >/dev/null 2>&1 || true
+    kill_display_xclip
     # Serve UTF8_STRING explicitly: xclip's default STRING target cannot
     # carry code points outside latin-1 (U+2019 was silently dropped, #132).
     printf '%s' "$text" | DISPLAY=:$display xclip -selection clipboard -t UTF8_STRING >/dev/null 2>&1 &
@@ -650,6 +693,20 @@ done
 if [ "$seen_key" = "1" ] && [ "$keys_ok" = "1" ] && [ "$pending" = "0" ]; then
   only_keys=1
 fi
+# A Ctrl+V chord in a pure key sequence is a native paste (#207): take the
+# focused editable's length BEFORE anything is sent so the same postcondition
+# `ob-vnc paste` uses can judge it afterwards. The chord matches any
+# spelling once lowercased ("ctrl-v", "ctrl+V", "Ctrl-V").
+paste_chord=0
+for name in $key_names; do
+  case "$(printf '%s' "$name" | tr 'A-Z+' 'a-z-')" in
+    ctrl-v | ctrl-v-*) paste_chord=1 ;;
+  esac
+done
+paste_before=""
+if [ "$only_keys" = "1" ] && [ "$paste_chord" = 1 ]; then
+  paste_before=$(clean_length "$(focused_length)")
+fi
 if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
   DISPLAY=:$display xdotool getdisplaygeometry >/dev/null 2>&1; then
   xdotool_input "$@"
@@ -663,6 +720,12 @@ if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
     key_list="$key_list,\"$name\""
   done
   key_list=${key_list#,}
+  # The paste postcondition (#207) replaces the plain key receipt: it
+  # states whether the page took the clipboard, and exits 2 when it did not.
+  if [ "$paste_chord" = 1 ]; then
+    paste_receipt "$paste_before"
+    exit $?
+  fi
   printf '{"key":[%s],"dispatched":true,"activeElement":"%s"}\n' "$key_list" "$key_active"
   exit 0
 fi

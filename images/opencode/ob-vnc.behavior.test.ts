@@ -30,6 +30,8 @@ type Run = {
 // repeats. Everything the script invokes is recorded in calls.log.
 function sandbox(opts: {
   chrome: string[]
+  // focused-editable value lengths, in probe order (the last repeats)
+  lengths?: (number | string)[]
   pointer?: string
   xclip?: boolean
   windows?: Record<string, string>
@@ -45,6 +47,8 @@ function sandbox(opts: {
   mkdirSync(join(home, ".open-bot/devtools/sess"), { recursive: true })
   writeFileSync(join(vnc, "sess"), "computer::5902\n")
   const calls = join(root, "calls.log")
+  const lengthsPath = join(root, "lengths.json")
+  writeFileSync(lengthsPath, JSON.stringify(opts.lengths ?? []))
   const stub = (name: string, body: string) => {
     const p = join(bin, name)
     writeFileSync(p, `#!/bin/sh\n${body}\n`)
@@ -62,6 +66,9 @@ last=''
 for a in "$@"; do last=$a; done
 case "$*" in
   *hasFocus*) ans=$(cat ${join(root, "focus")} 2>/dev/null || echo true) ;;
+  *"String(el.value"*) idx=$(cat ${join(root, "len.idx")} 2>/dev/null || echo 0)
+     ans=$(python3 -c "import json,sys; r=json.load(open('${join(root, "lengths.json")}')); i=int(sys.argv[1]); print(r[min(i,len(r)-1)])" "$idx")
+     echo $((idx+1)) >${join(root, "len.idx")} ;;
   *activeElement*) idx=$(cat ${join(root, "active.idx")} 2>/dev/null || echo 0)
      ans=$(python3 -c "import json,sys; r=json.load(open('${chromePath}')); i=int(sys.argv[1]); print(r[min(i,len(r)-1)])" "$idx")
      echo $((idx+1)) >${join(root, "active.idx")} ;;
@@ -118,6 +125,7 @@ exit 0`,
     run(args: string[], stdin = ""): Run {
       rmSync(calls, { force: true })
       writeFileSync(join(root, "active.idx"), "0\n")
+      writeFileSync(join(root, "len.idx"), "0\n")
       const proc = Bun.spawnSync(["sh", script, "--session", "sess", ...args], {
         stdout: "pipe",
         stderr: "pipe",
@@ -279,5 +287,97 @@ describe("key receipt (#240)", () => {
     const r = s.run(["key", "Left"])
     expect(r.code).toBe(3)
     expect(r.log).not.toMatch(/xdotool key|vncdo/)
+  })
+})
+
+describe("native Ctrl+V postcondition (#207)", () => {
+  test("a paste chord that changed the focused editable is observed", () => {
+    const s = sandbox({ chrome: ["TEXTAREA"], lengths: [0, 12] })
+    const r = s.run(["key", "ctrl-v"])
+    expect(r.code).toBe(0)
+    const receipt = JSON.parse(r.out)
+    expect(receipt.pasted).toBe(true)
+    expect(receipt.observed).toBe("length changed")
+    expect(receipt.via).toBe("key")
+    expect(receipt.length).toEqual({ before: 0, after: 12 })
+    expect(r.log).toContain("xdotool key ctrl+v")
+  })
+
+  test("a paste chord the page ignored exits 2 with a hint, never a bare success", () => {
+    const s = sandbox({ chrome: ["TEXTAREA"], lengths: [0, 0] })
+    const r = s.run(["key", "ctrl-v"])
+    expect(r.code).toBe(2)
+    const receipt = JSON.parse(r.out)
+    expect(receipt.pasted).toBe(false)
+    expect(receipt.observed).toBe("length unchanged in the focused editable")
+    expect(receipt.hint).toContain("clipboard")
+    // the chord was still sent exactly once
+    expect(r.log.match(/xdotool key ctrl\+v/g)).toHaveLength(1)
+  })
+
+  test("no value-bearing focus is reported as unverified, exit 0", () => {
+    const s = sandbox({ chrome: ["BODY"], lengths: [-1] })
+    const r = s.run(["key", "ctrl-v"])
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.out)).toMatchObject({
+      pasted: true,
+      observed: "unverified",
+      via: "key",
+    })
+  })
+
+  test("chord spellings ctrl+V and Ctrl-V are all recognised as a paste", () => {
+    for (const chord of ["ctrl+V", "Ctrl-V", "ctrl-v"]) {
+      const s = sandbox({ chrome: ["TEXTAREA"], lengths: [3, 9] })
+      const r = s.run(["key", chord])
+      expect(r.code).toBe(0)
+      expect(JSON.parse(r.out).via).toBe("key")
+    }
+    // an unrelated chord keeps the plain key receipt
+    const s = sandbox({ chrome: ["INPUT"], lengths: [1, 2] })
+    const r = s.run(["key", "ctrl-a"])
+    expect(JSON.parse(r.out).key).toEqual(["ctrl-a"])
+    expect(JSON.parse(r.out).pasted).toBeUndefined()
+  })
+
+  test("the xclip kill is scoped to this display, never every xclip", async () => {
+    // Two live processes standing in for xclip servers, each with its own
+    // DISPLAY in its real /proc environ — only ours may be signalled. The
+    // `ob-vnc paste` path is the one that clears the previous server.
+    const sleep = Bun.which("sleep") ?? "/bin/sleep"
+    const spawn = (display: string) =>
+      Bun.spawn([sleep, "30"], {
+        env: { PATH: "/usr/bin:/bin", DISPLAY: display },
+        stdout: "ignore",
+        stderr: "ignore",
+      })
+    const mine = spawn(":2")
+    const theirs = spawn(":7")
+    await Bun.sleep(80)
+    const s = sandbox({ chrome: ["TEXTAREA"], lengths: [0, 5] })
+    // pgrep -x xclip => the two pids above (the process NAME is irrelevant:
+    // the script reads ownership from /proc/<pid>/environ, by design)
+    const pgrep = join(s.root, "bin", "pgrep")
+    writeFileSync(pgrep, `#!/bin/sh\necho ${mine.pid}\necho ${theirs.pid}\n`)
+    chmodSync(pgrep, 0o755)
+    const r = s.run(["paste", "hello"])
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.out).pasted).toBe(true)
+    await Bun.sleep(200)
+    // ground truth is the process table, not a lazily-set exitCode
+    const alive = (pid: number) => {
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+    expect(alive(mine.pid)).toBe(false)
+    expect(mine.signalCode).toBe("SIGTERM")
+    expect(alive(theirs.pid)).toBe(true)
+    // no process-wide pkill is ever issued
+    expect(r.log).not.toMatch(/^pkill /m)
+    theirs.kill()
   })
 })
