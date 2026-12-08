@@ -36,6 +36,13 @@ export const EXHAUSTED = {
     },
   ],
 }
+export const PRIVACY_CONCERN = modelReply(
+  '{"verdict":"concern","severity":"high","findings":[{"title":"hard-coded email","severity":"high","detail":"a personal address in the readme","path":"README"}]}',
+)
+// Low privacy findings are informational: they never block on their own.
+export const PRIVACY_LOW = modelReply(
+  '{"verdict":"concern","severity":"low","findings":[{"title":"example email","severity":"low","detail":"an example address in the docs","path":"README"}]}',
+)
 // Content, but no verdict in it.
 export const PROSE = modelReply("I reviewed the plugin and it looks clean.")
 export const NO_VERDICT = modelReply('{"verdict":"maybe","findings":[]}')

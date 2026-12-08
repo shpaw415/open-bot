@@ -75,10 +75,11 @@ type GlmRunner = {
 
 export const GLM_REVIEW_MAX_TOKENS = 8192
 // The one in-worker retry for a reply that carries content but no verdict:
-// less reasoning (more of the token budget left for the answer) and an
-// explicit JSON-only instruction appended to the system prompt, so the
-// untrusted plugin content stays confined to its own user message.
-export const GLM_RETRY_REASONING_EFFORT = "low"
+// the same reasoning effort (a verdict reached with less reasoning is not an
+// equal verdict) and an explicit JSON-only instruction appended to the
+// system prompt, so the untrusted plugin content stays confined to its own
+// user message.
+export const GLM_RETRY_REASONING_EFFORT = "high"
 export const STRICT_VERDICT_INSTRUCTION =
   "Reply with a single JSON object matching the schema only — no prose, no code fences."
 
@@ -1119,17 +1120,40 @@ export async function reviewPublish(
   // information. Both must return a usable verdict — a missing one is thrown
   // as a ReviewTransientError (retried by the consumer) so the version is
   // never passed unreviewed and never parked as a terminal error either.
-  const [securityVerdict, privacyVerdict] = await Promise.all([
+  // One exception: a blocking concern the other pass already reached is
+  // applied, not retried away — a redelivery that happens to pass must never
+  // erase it.
+  const settled = await Promise.allSettled([
     runGlmReview(env.AI, userContent),
     runPrivacyReview(env.AI, userContent),
   ])
+  const failure = settled.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected",
+  )
+  // Stands in for a pass that threw: it blocks nothing, so the verdict that
+  // did come back decides alone, and a clean one rethrows the failure below.
+  const unreviewed: GlmVerdict = {
+    verdict: "pass",
+    findings: [],
+    exhausted: false,
+  }
+  const securityVerdict =
+    settled[0].status === "fulfilled" ? settled[0].value : unreviewed
+  const privacyVerdict =
+    settled[1].status === "fulfilled" ? settled[1].value : unreviewed
   const merged = mergeReviewVerdicts(securityVerdict, privacyVerdict)
   if (merged.status === "error") {
-    throw ReviewTransientError.fromVerdict(
-      securityVerdict.verdict === "invalid" ? "security" : "privacy",
-      securityVerdict.verdict === "invalid" ? securityVerdict : privacyVerdict,
+    throw (
+      failure?.reason ??
+      ReviewTransientError.fromVerdict(
+        securityVerdict.verdict === "invalid" ? "security" : "privacy",
+        securityVerdict.verdict === "invalid"
+          ? securityVerdict
+          : privacyVerdict,
+      )
     )
   }
+  if (failure && merged.status !== "concern") throw failure.reason
   findings.push(...merged.findings)
 
   if (merged.status === "concern") {

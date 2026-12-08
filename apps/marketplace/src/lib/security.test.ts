@@ -9,6 +9,8 @@ import {
   NO_VERDICT,
   offline,
   PASS,
+  PRIVACY_CONCERN,
+  PRIVACY_LOW,
   PROSE,
   passCalls,
 } from "./review-test-support"
@@ -238,7 +240,7 @@ describe("merge of security and privacy verdicts", () => {
 })
 
 describe("transient review failures", () => {
-  test("the retry request is stricter and reasons less", () => {
+  test("the retry request is stricter and keeps the reasoning effort", () => {
     const pairs = [
       [glmReviewRequest, glmRetryRequest],
       [privacyReviewRequest, privacyRetryRequest],
@@ -246,7 +248,8 @@ describe("transient review failures", () => {
     for (const [first, retry] of pairs) {
       const retryRequest = retry("review this plugin")
       const firstRequest = first("review this plugin")
-      expect(retryRequest.reasoning_effort).toBe("low")
+      // Less reasoning would make the retried verdict a weaker one.
+      expect(retryRequest.reasoning_effort).toBe("high")
       expect(firstRequest.reasoning_effort).toBe("high")
       expect(retryRequest.max_tokens).toBe(GLM_REVIEW_MAX_TOKENS)
       expect(retryRequest.max_completion_tokens).toBe(GLM_REVIEW_MAX_TOKENS)
@@ -441,6 +444,46 @@ describe("reviewPublish against the model", () => {
     expect(error).toMatchObject({ pass: "privacy", reason: "empty" })
   })
 
+  test("a blocking concern survives the other pass's transient failure", async () => {
+    // Security flagged the plugin and privacy's model call failed. Retrying
+    // the whole review could land a pass on the redelivery and erase it.
+    const { env } = fakeAi({
+      security_verdict: [CONCERN],
+      privacy_verdict: [new Error("workers ai 502")],
+    })
+    const review = await offline(() => reviewPublish(env, MANIFEST, null))
+    expect(review.status).toBe("concern")
+    expect(review.findings.map((finding) => finding.title)).toContain(
+      "curl|bash",
+    )
+  })
+
+  test("a blocking privacy concern survives the security pass's transient failure", async () => {
+    const { env } = fakeAi({
+      security_verdict: [new Error("workers ai 502")],
+      privacy_verdict: [PRIVACY_CONCERN],
+    })
+    const review = await offline(() => reviewPublish(env, MANIFEST, null))
+    expect(review.status).toBe("concern")
+    expect(review.findings.map((finding) => finding.title)).toContain(
+      "hard-coded email",
+    )
+  })
+
+  test("a clean verdict on one side does not rescue the other side's transient failure", async () => {
+    for (const privacy of [PASS, PRIVACY_LOW]) {
+      const { env } = fakeAi({
+        security_verdict: [new Error("workers ai 502")],
+        privacy_verdict: [privacy],
+      })
+      const error = await offline(() =>
+        reviewPublish(env, MANIFEST, null),
+      ).catch((caught: unknown) => caught)
+      expect(isReviewTransientError(error)).toBe(true)
+      expect(error).toMatchObject({ pass: "security", reason: "exception" })
+    }
+  })
+
   test("an unparsable reply gets one stricter retry and its verdict is used", async () => {
     const { env, calls } = fakeAi({
       security_verdict: [PROSE, CONCERN],
@@ -454,7 +497,12 @@ describe("reviewPublish against the model", () => {
     const securityCalls = passCalls(calls, "security_verdict")
     expect(securityCalls).toHaveLength(2)
     expect(securityCalls[0].request.reasoning_effort).toBe("high")
-    expect(securityCalls[1].request.reasoning_effort).toBe("low")
+    // The retried verdict counts as much as a first-attempt one, so it is
+    // reached with the same reasoning effort; only the instruction changed.
+    expect(securityCalls[1].request.reasoning_effort).toBe("high")
+    expect(
+      (securityCalls[1].request.messages as { content: string }[])[0].content,
+    ).toContain(STRICT_VERDICT_INSTRUCTION)
     // The passing pass is not asked again.
     expect(passCalls(calls, "privacy_verdict")).toHaveLength(1)
   })
