@@ -1,7 +1,10 @@
 #!/bin/sh
 set -eu
 
-REGDIR=/home/agent/.open-bot/preview
+# The registry the control plane reads back (previewRegistryPath in
+# apps/control/src/preview.ts); the override is a test seam only.
+REGDIR="${OB_PREVIEW_REGDIR:-/home/agent/.open-bot/preview}"
+BASE="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}"
 PORT_MIN=4700
 PORT_MAX=4719
 SPAWN=/opt/open-bot/preview-spawn.ts
@@ -11,7 +14,8 @@ usage() {
   echo "       ob-preview up --session SESSION --entry FILE" >&2
   echo "       ob-preview restart --session SESSION" >&2
   echo "       ob-preview down --session SESSION" >&2
-  echo "       ob-preview status --session SESSION" >&2
+  echo "       ob-preview status --session SESSION [--json]" >&2
+  echo "       ob-preview relay --session SESSION" >&2
   exit 2
 }
 
@@ -25,6 +29,206 @@ allowed_path() {
     /home/agent/plugins-create | /home/agent/plugins-create/*) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# One bounded GET on the loopback route the preview serves: what this
+# desktop gets straight from the server, never what the dashboard's relay
+# answers (that is `relay`). Prints "<status> <ms>" for any HTTP answer
+# (3xx included, never followed) and "0 <ms> <reason>" when nothing
+# answered. An observation only: it never fails the caller.
+http_probe() {
+  bun -e '
+    const port = process.argv[1]
+    const started = performance.now()
+    const ms = () => Math.round(performance.now() - started)
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/`, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(2000),
+      })
+      await res.body?.cancel().catch(() => {})
+      console.log(`${res.status} ${ms()}`)
+    } catch (error) {
+      const code = String(error?.code ?? "")
+      const name = String(error?.name ?? "")
+      if (name === "TimeoutError" || code === "ETIMEDOUT")
+        console.log(`0 ${ms()} timeout`)
+      else if (code === "ECONNREFUSED")
+        console.log(`0 ${ms()} connection_refused`)
+      else if (code === "ECONNRESET" || code === "ECONNPIPE" || name === "ConnectionClosed")
+        console.log(`0 ${ms()} connection_reset`)
+      else console.log(`0 ${ms()} unreachable`)
+    }
+  ' "$1" 2>/dev/null || printf '0 0 unavailable\n'
+}
+
+json_int() {
+  case "$1" in
+    '' | *[!0-9]*) printf 'null' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Fills the st_* variables with the LOCAL view of one session's preview:
+# the registered process, and one HTTP probe of the port it registered.
+read_status() {
+  st_up=false
+  st_port=""
+  st_pid=""
+  st_root=""
+  st_entry=""
+  st_http_status=""
+  st_http_ms=0
+  st_http_error=""
+  st_port_probed=""
+  if [ -f "$reg" ]; then
+    read_reg "$reg"
+    st_port=$reg_port
+    st_pid=$reg_pid
+    st_root=$reg_root
+    st_entry=$reg_entry
+    if alive "$reg_pid"; then st_up=true; fi
+  else
+    reg_port=""
+    reg_root=""
+    reg_pid=""
+    reg_kind=""
+    reg_entry=""
+  fi
+  # The probe runs whenever a port is registered, even for a dead pid: a
+  # port that still answers belongs to someone else now.
+  if [ -n "$st_port" ]; then
+    st_port_probed=$st_port
+    probe=$(http_probe "$st_port")
+    st_http_status=$(printf '%s\n' "$probe" | awk '{print $1}')
+    st_http_ms=$(printf '%s\n' "$probe" | awk '{print $2}')
+    st_http_error=$(printf '%s\n' "$probe" | awk '{print $3}')
+    case "$st_http_ms" in
+      '' | *[!0-9]*) st_http_ms=0 ;;
+    esac
+  fi
+}
+
+# The local view as one JSON object, shared by `status --json` and `relay`.
+status_json() {
+  if [ -z "$st_port_probed" ]; then
+    http=null
+  elif [ "$st_http_status" = "0" ]; then
+    http=$(jq -c -n --argjson ms "$st_http_ms" --arg error "$st_http_error" \
+      '{status:null, ms:$ms, error:$error}')
+  else
+    http=$(jq -c -n --argjson status "$st_http_status" --argjson ms "$st_http_ms" \
+      '{status:$status, ms:$ms}')
+  fi
+  jq -c -n --argjson up "$st_up" \
+    --argjson port "$(json_int "$st_port")" \
+    --argjson pid "$(json_int "$st_pid")" \
+    --arg root "$st_root" --arg kind "$reg_kind" --arg entry "$st_entry" \
+    --argjson http "$http" \
+    '{up:$up, port:$port, pid:$pid, root:(if $root == "" then null else $root end),
+      entry:(if $kind == "entry" and $entry != "" then $entry else null end),
+      http:$http}'
+}
+
+# One bounded call to the control plane. Fills call_rc (curl's exit code, 0
+# when it answered), call_code (HTTP status, 0 when none), call_ms, and
+# call_body (the response body file). curl's own stderr is kept out of the
+# output: a transport failure is reported by the typed envelope below.
+control_call() {
+  call_method=$1
+  call_path=$2
+  call_body_file=${3:-}
+  call_max=$4
+  call_auth=${5:-1}
+  call_rc=0
+  call_code=0
+  call_ms=0
+  call_body="$relay_tmp/body"
+  : >"$call_body"
+  set -- --silent --show-error --connect-timeout 5 --max-time "$call_max" \
+    --request "$call_method" --header "content-type: application/json" \
+    --output "$call_body" --write-out '%{http_code} %{time_total}'
+  if [ "$call_auth" = 1 ]; then
+    set -- "$@" --header "Authorization: Bearer $TOKEN"
+  fi
+  if [ -n "$call_body_file" ]; then
+    set -- "$@" --data-binary "@$call_body_file"
+  fi
+  call_meta=$(curl "$@" "$BASE$call_path" 2>"$relay_tmp/err") || call_rc=$?
+  if [ "$call_rc" -eq 0 ]; then
+    call_code=${call_meta% *}
+    case "$call_code" in
+      [1-5][0-9][0-9]) ;;
+      *) call_code=0 ;;
+    esac
+    call_ms=$(printf '%s\n' "${call_meta#* }" | awk '{printf "%d", $1 * 1000}')
+    case "$call_ms" in
+      '' | *[!0-9]*) call_ms=0 ;;
+    esac
+  fi
+}
+
+# A lost transport answer is not a verdict: stdout stays a typed JSON
+# envelope and the exit code is 3 (waitable), never a raw curl line.
+transport_error() {
+  retryable=false
+  case "$2" in 6 | 7 | 18 | 28 | 52 | 55 | 56) retryable=true ;; esac
+  jq -c -n --arg step "$1" --argjson rc "$2" --argjson retryable "$retryable" \
+    --argjson local "$local_json" \
+    '{code:"transport_unavailable", step:$step, curlExit:$rc, retryable:$retryable,
+      error:("the control plane did not answer the " + $step + " request (curl " + ($rc|tostring) + ") — relay result NOT confirmed; rerun ob-preview relay"),
+      local:$local}'
+  exit 3
+}
+
+# Reads the first 64 KB of a response body as JSON and prints one field:
+# `.code // empty` style lookups that answer empty for any non-JSON body
+# (an edge error page), so such a body never becomes a raw line.
+body_field() {
+  head -c 65536 "$1" 2>/dev/null | jq -r "$2" 2>/dev/null || printf ''
+}
+
+# The human-facing detail of an error body: a JSON body's `error` field,
+# else a bare text line. HTML (an edge error page) and anything unreadable
+# answer empty, so no page markup ever reaches the receipt.
+body_detail() {
+  if head -c 65536 "$1" 2>/dev/null | jq -e 'type == "object"' >/dev/null 2>&1; then
+    body_field "$1" '.error // empty'
+    return
+  fi
+  detail=$(head -c 201 "$1" 2>/dev/null | tr '\n\r\t' '   ' | sed 's/^ *//;s/ *$//')
+  case "$detail" in
+    '' | '<'* | *'<!DOCTYPE'*) detail="" ;;
+  esac
+  if [ "${#detail}" -gt 200 ]; then detail=""; fi
+  printf '%s' "$detail"
+}
+
+# A stable machine name for what the relay answered: the control plane's
+# structured `code` when it sent one, else its plain-text verdict, else the
+# HTTP status.
+relay_error_name() {
+  name=$(body_field "$2" '.code // empty')
+  if [ -z "$name" ]; then
+    name=$(body_field "$2" '
+      if .error == "preview expired" then "preview_expired"
+      elif .error == "preview is not running" then "preview_not_running"
+      elif .error == "unauthorized" then "unauthorized"
+      else empty end')
+  fi
+  if [ -z "$name" ]; then
+    text=$(body_detail "$2")
+    case "$text" in
+      "preview expired") name=preview_expired ;;
+      "preview is not running") name=preview_not_running ;;
+      not_found | "not found") name=not_found ;;
+      *) name="" ;;
+    esac
+  fi
+  if [ -z "$name" ]; then
+    if [ "$1" = "0" ]; then name="no_answer"; else name="http_$1"; fi
+  fi
+  printf '%s' "$name"
 }
 
 port_free() {
@@ -185,6 +389,7 @@ shift
 session=""
 entry=""
 dir=""
+json=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --session)
@@ -194,6 +399,10 @@ while [ $# -gt 0 ]; do
     --entry)
       entry=${2:-}
       shift 2
+      ;;
+    --json)
+      json=1
+      shift
       ;;
     --)
       shift
@@ -209,6 +418,8 @@ while [ $# -gt 0 ]; do
 done
 
 valid_session "$session" || usage
+# --json is a status spelling; relay always answers JSON.
+[ "$json" = 0 ] || case "$cmd" in status | relay) ;; *) usage ;; esac
 reg="$REGDIR/$session"
 log="$REGDIR/$session.log"
 mkdir -p "$REGDIR"
@@ -241,19 +452,128 @@ case "$cmd" in
     deregister_process "$session"
     ;;
   status)
-    if [ ! -f "$reg" ]; then
+    # LOCAL health only (#182): the registered process plus one HTTP probe
+    # of its port on this desktop. It says nothing about the dashboard's
+    # relay — `ob-preview relay` answers that.
+    [ -z "$entry" ] && [ -z "$dir" ] || usage
+    read_status
+    if [ "$json" = 1 ]; then
+      jq -c -n --argjson local "$(status_json)" '{scope:"local"} + $local'
+      exit 0
+    fi
+    if [ "$st_up" != true ]; then
       echo "down"
       exit 0
     fi
-    read_reg "$reg"
-    if alive "$reg_pid"; then
-      # Name the served entry, not just the folder (#249): a directory can
-      # hold several entries and `up` may have kept an older one alive.
-      echo "up $reg_port $reg_root$([ -n "$reg_entry" ] && printf ' entry=%s' "$reg_entry")"
+    if [ "$st_http_status" = "0" ]; then
+      http_text="http=unreachable($st_http_error)"
     else
-      echo "down"
+      http_text="http=$st_http_status"
     fi
+    # Name the served entry, not just the folder (#249): a directory can
+    # hold several entries and `up` may have kept an older one alive.
+    echo "up $st_port $st_root$([ -n "$st_entry" ] && printf ' entry=%s' "$st_entry") $http_text (local)"
     exit 0
+    ;;
+  relay)
+    # The user-facing truth (#182): mint a fresh frame through the control
+    # plane with the desktop token, then fetch that frame once the way the
+    # dashboard's embed does. `local` is this desktop's server; `relay` is
+    # what the embed gets back from the control plane. Always one JSON
+    # line: exit 0 when the relay answered 2xx, 1 for a definite failure,
+    # 3 when the control plane did not answer (waitable).
+    [ -z "$entry" ] && [ -z "$dir" ] || usage
+    read_status
+    local_json=$(status_json)
+    if [ -z "${OPEN_BOT_LLM_TOKEN:-}" ]; then
+      jq -c -n --argjson local "$local_json" \
+        '{code:"token_missing", retryable:false, error:"OPEN_BOT_LLM_TOKEN is not set: ob-preview relay needs the desktop token", local:$local}'
+      exit 1
+    fi
+    TOKEN=$OPEN_BOT_LLM_TOKEN
+    relay_tmp=$(mktemp -d "$REGDIR/.relay.XXXXXX")
+    trap 'rm -rf "$relay_tmp"' EXIT
+    printf '{"sessionId":"%s"}\n' "$session" >"$relay_tmp/request"
+    control_call POST /api/preview/frame "$relay_tmp/request" 45
+    if [ "$call_rc" -ne 0 ]; then transport_error mint "$call_rc"; fi
+    if [ "$call_code" != 200 ]; then
+      error_name=$(relay_error_name "$call_code" "$call_body")
+      relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
+        --arg error "$error_name" --arg code "$(body_field "$call_body" '.code // empty')" \
+        --arg detail "$(body_detail "$call_body")" \
+        '{status:$status, ms:$ms, error:$error}
+          + (if $code != "" then {code:$code} else {} end)
+          + (if $detail != "" then {detail:$detail} else {} end)')
+      jq -c -n --argjson ok false --arg session "$session" \
+        --argjson local "$local_json" --argjson relay "$relay" \
+        --argjson expires null \
+        '{ok:$ok, session:$session, local:$local, relay:$relay, frame:{expiresAt:$expires}}'
+      case "$error_name" in
+        preview_not_running)
+          echo "ob-preview: no preview is registered for this session — start one with ob-preview up, then send the embed line again" >&2 ;;
+        *)
+          echo "ob-preview: the control plane refused to mint a preview frame — relay NOT verified" >&2 ;;
+      esac
+      exit 1
+    fi
+    frame_url=$(body_field "$call_body" '.frameUrl // empty')
+    case "$frame_url" in
+      /api/preview/frame/*) ;;
+      *)
+        jq -c -n --argjson local "$local_json" \
+          '{code:"bad_mint_receipt", retryable:true, error:"the control plane answered no frame URL — relay NOT verified; rerun ob-preview relay", local:$local}'
+        exit 1
+        ;;
+    esac
+    expires=$(body_field "$call_body" '.expiresAt // null')
+    case "$expires" in
+      '' | *[!0-9]*) expires=null ;;
+    esac
+    # The frame URL is a capability: it is fetched, never printed.
+    control_call GET "$frame_url" "" 60 0
+    if [ "$call_rc" -ne 0 ]; then transport_error frame "$call_rc"; fi
+    ok=false
+    case "$call_code" in
+      2[0-9][0-9]) ok=true ;;
+    esac
+    if [ "$ok" = true ]; then
+      relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
+        '{status:$status, ms:$ms}')
+    else
+      error_name=$(relay_error_name "$call_code" "$call_body")
+      relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
+        --arg error "$error_name" --arg code "$(body_field "$call_body" '.code // empty')" \
+        --arg detail "$(body_detail "$call_body")" \
+        --arg port "$(body_field "$call_body" '.port // null')" \
+        --arg hop "$(body_field "$call_body" '.hop // empty')" \
+        '{status:$status, ms:$ms, error:$error}
+          + (if $code != "" then {code:$code} else {} end)
+          + (if $detail != "" then {detail:$detail} else {} end)
+          + (if $port == "" or $port == "null" then {} else {port:($port | tonumber)} end)
+          + (if $hop != "" then {hop:$hop} else {} end)')
+    fi
+    jq -c -n --argjson ok "$ok" --arg session "$session" \
+      --argjson local "$local_json" --argjson relay "$relay" --argjson expires "$expires" \
+      '{ok:$ok, session:$session, local:$local, relay:$relay, frame:{expiresAt:$expires}}'
+    if [ "$ok" = true ]; then
+      exit 0
+    fi
+    case "$error_name" in
+      preview_expired)
+        echo "ob-preview: the dashboard's embed token is gone (control-plane restart, or ~10 idle minutes) — send the ![preview](open-bot://preview) line again so the chat re-mints it" >&2 ;;
+      preview_not_running)
+        echo "ob-preview: the control plane finds no preview for this session — run ob-preview up --session $session DIR (or --entry FILE), then send the embed line again" >&2 ;;
+      preview_wake_failed)
+        echo "ob-preview: the desktop could not be woken for the relay — retry once with ob-preview relay; a definite refusal (capacity, images) needs the user" >&2 ;;
+      preview_upstream_unreachable)
+        echo "ob-preview: the control plane cannot reach the preview server — run ob-preview restart --session $session, then ob-preview relay again" >&2 ;;
+      *)
+        echo "ob-preview: the relay answered $call_code — local health and relay answer differ; check the control plane, then ob-preview relay again" >&2 ;;
+    esac
+    if [ "$st_up" != true ]; then
+      echo "ob-preview: the local preview server is not running either (local.up=false) — ob-preview up --session $session DIR (or --entry FILE) first" >&2
+    fi
+    exit 1
     ;;
   up) ;;
   *) usage ;;
