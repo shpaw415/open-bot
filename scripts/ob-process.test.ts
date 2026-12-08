@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   utimesSync,
   writeFileSync,
 } from "node:fs"
@@ -286,8 +287,11 @@ test("a job killed by a desktop restart leaves a tombstone and never reads as su
       rowPath(dir, id),
       JSON.stringify({ ...row, boot: `${row.boot}0` }),
     )
-    // `list` prunes the dead row — into a tombstone, not into nothing.
-    expect((await run(dir, ["list", "--json"])).code).toBe(0)
+    // No verb has swept yet: `lost` finds the tombstone on its own (it used
+    // to depend on a `list` having run first).
+    const lostFirst = JSON.parse((await run(dir, ["lost", "--json"])).stdout)
+    expect(lostFirst).toHaveLength(1)
+    expect(lostFirst[0]).toMatchObject({ id, lastPhase: "phase-2" })
     const marker = JSON.parse(
       readFileSync(finishedPath(dir, id), "utf8"),
     ) as Record<string, unknown>
@@ -323,21 +327,191 @@ test("a job killed by a desktop restart leaves a tombstone and never reads as su
     ).toEqual([])
     const lostText = await run(dir, ["lost"])
     expect(lostText.stderr).toContain("killed by a desktop restart")
-    // relaunch re-runs the exact command as a NEW job that records its origin.
-    const relaunched = JSON.parse((await run(dir, ["relaunch", id])).stdout)
-    expect(relaunched).toMatchObject({ ok: true, relaunchOf: id })
-    expect(relaunched.id).not.toBe(id)
+    // relaunch re-runs the exact command as a NEW job that records its
+    // origin — and a successful relaunch exits 0 (it used to fall through
+    // to the usage text and exit 1, which invites a duplicate retry).
+    const relaunchedRun = await run(dir, ["relaunch", id])
+    expect(relaunchedRun.code).toBe(0)
+    expect(relaunchedRun.stderr).toBe("")
+    const receipt = JSON.parse(relaunchedRun.stdout)
+    expect(receipt).toMatchObject({ ok: true, relaunchOf: id })
+    expect(receipt.id).not.toBe(id)
     const newRow = JSON.parse(
-      readFileSync(rowPath(dir, relaunched.id), "utf8"),
+      readFileSync(rowPath(dir, receipt.id), "utf8"),
     ) as { relaunchOf?: string; argv: string[]; name: string }
     expect(newRow.relaunchOf).toBe(id)
     expect(newRow.argv).toEqual(["sh", "-c", "echo phase-2; sleep 60"])
     expect(newRow.name).toBe("campaign")
-    expect((await run(dir, ["stop", relaunched.id])).code).toBe(0)
+    // the relaunched job is listed as a relaunch of the old one
+    const listed = JSON.parse((await run(dir, ["list", "--json"])).stdout)
+    expect(
+      listed.find((row: { id: string }) => row.id === receipt.id),
+    ).toMatchObject({ relaunchOf: id })
+    // Relaunching retires the tombstone: lost no longer names it, and a
+    // second relaunch is refused rather than starting a duplicate.
+    expect(JSON.parse((await run(dir, ["lost", "--json"])).stdout)).toEqual([])
+    const again = await run(dir, ["relaunch", id])
+    expect(again.code).toBe(1)
+    expect(JSON.parse(again.stdout)).toMatchObject({
+      ok: false,
+      code: "already_relaunched",
+      relaunchedAs: receipt.id,
+    })
+    expect((await run(dir, ["stop", receipt.id])).code).toBe(0)
+    // --force is the explicit way to run it again anyway.
+    const forced = await run(dir, ["relaunch", id, "--force"])
+    expect(forced.code).toBe(0)
+    expect((await run(dir, ["stop", JSON.parse(forced.stdout).id])).code).toBe(
+      0,
+    )
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 }, 30000)
+
+test("the tombstone never depends on which verb runs first (#291)", async () => {
+  // wait, stop, kill and history each used to retire a dead row their own
+  // way, without the tombstone and without the launch record.
+  for (const verb of ["wait", "stop", "kill", "history", "list"]) {
+    const dir = home()
+    try {
+      const id = await start(dir, "first", "echo phase-9; sleep 60")
+      await Bun.sleep(700)
+      const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
+        pid: number
+        pgid: number
+        boot?: string
+      }
+      try {
+        process.kill(-row.pgid, "SIGKILL")
+      } catch {
+        process.kill(row.pid, "SIGKILL")
+      }
+      writeFileSync(
+        rowPath(dir, id),
+        JSON.stringify({ ...row, boot: `${row.boot}0` }),
+      )
+      const takesId = verb === "wait" || verb === "stop" || verb === "kill"
+      const first = await run(dir, takesId ? [verb, id] : [verb])
+      expect(first.code).toBe(0)
+      if (verb === "wait")
+        expect(JSON.parse(first.stdout)).toMatchObject({ state: "lost" })
+      const marker = JSON.parse(
+        readFileSync(finishedPath(dir, id), "utf8"),
+      ) as Record<string, unknown>
+      expect(marker).toMatchObject({
+        id,
+        killedBy: "desktop_restart",
+        lastPhase: "phase-9",
+        argv: ["sh", "-c", "echo phase-9; sleep 60"],
+      })
+      expect(existsSync(rowPath(dir, id))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+}, 60000)
+
+test("relaunch re-runs a job that finished and one that was stopped, without leaking its tag", async () => {
+  const dir = home()
+  try {
+    // finished on its own: the runner's marker merges the launch record
+    const finished = await start(
+      dir,
+      "quick",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell parameter expansion, not a template
+      'echo "tag=${OB_RELAUNCH_OF:-unset}"; sleep 1',
+    )
+    expect((await run(dir, ["wait", finished, "--timeout", "10"])).code).toBe(0)
+    const rerun = await run(dir, ["relaunch", finished])
+    expect(rerun.code).toBe(0)
+    const rerunId = JSON.parse(rerun.stdout).id as string
+    expect((await run(dir, ["wait", rerunId, "--timeout", "10"])).code).toBe(0)
+    // the relaunch tag is for `start`, never for the job itself
+    const rerunLog = join(
+      dir,
+      ".open-bot",
+      "processes",
+      "logs",
+      `${rerunId}.log`,
+    )
+    expect(readFileSync(rerunLog, "utf8")).toBe("tag=unset\n")
+    // stopped by hand: stop's marker keeps the launch record too
+    const stopped = await start(dir, "held", "sleep 60")
+    expect((await run(dir, ["stop", stopped])).code).toBe(0)
+    const again = await run(dir, ["relaunch", stopped])
+    expect(again.code).toBe(0)
+    expect(JSON.parse(again.stdout)).toMatchObject({
+      ok: true,
+      relaunchOf: stopped,
+    })
+    expect((await run(dir, ["stop", JSON.parse(again.stdout).id])).code).toBe(0)
+    // killed outright: the runner's own marker (TERM is caught) merges the
+    // launch record too
+    const killed = await start(dir, "doomed", "sleep 60")
+    expect((await run(dir, ["kill", killed])).code).toBe(0)
+    const afterKill = await run(dir, ["relaunch", killed])
+    expect(afterKill.code).toBe(0)
+    expect(JSON.parse(afterKill.stdout)).toMatchObject({
+      ok: true,
+      relaunchOf: killed,
+    })
+    expect(
+      (await run(dir, ["stop", JSON.parse(afterKill.stdout).id])).code,
+    ).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("lost honours --limit, and log reads only the end of a large log", async () => {
+  const dir = home()
+  try {
+    mkdirSync(join(dir, ".open-bot", "processes", "finished"), {
+      recursive: true,
+    })
+    mkdirSync(join(dir, ".open-bot", "processes", "logs"), { recursive: true })
+    for (const id of ["p-00000001", "p-00000002", "p-00000003"]) {
+      writeFileSync(
+        finishedPath(dir, id),
+        JSON.stringify({
+          id,
+          name: id,
+          session: "ses_1",
+          exitCode: null,
+          // recent: the sweep drops markers older than a week
+          finishedAt: Math.floor(Date.now() / 1000) + Number(id.slice(-2)),
+          killedBy: "desktop_restart",
+        }),
+      )
+    }
+    expect(
+      JSON.parse((await run(dir, ["lost", "--json"])).stdout),
+    ).toHaveLength(3)
+    const limited = JSON.parse(
+      (await run(dir, ["lost", "--limit", "2", "--json"])).stdout,
+    )
+    expect(limited.map((row: { id: string }) => row.id)).toEqual([
+      "p-00000003",
+      "p-00000002",
+    ])
+    expect((await run(dir, ["lost", "--limit", "0"])).code).toBe(1)
+    // a log far bigger than the read window still answers with its last lines
+    const log = join(dir, ".open-bot", "processes", "logs", "p-00000001.log")
+    const line = "x".repeat(1024)
+    const body = Array.from({ length: 3000 }, (_, i) => `${i} ${line}`)
+    writeFileSync(log, `${body.join("\n")}\nlast\n`)
+    expect(statSync(log).size).toBeGreaterThan(1024 * 1024)
+    const tail = await run(dir, ["log", "p-00000001", "--tail", "2"])
+    expect(tail.code).toBe(0)
+    const lines = tail.stdout.trimEnd().split("\n")
+    expect(lines).toHaveLength(2)
+    expect(lines[1]).toBe("last")
+    expect(lines[0].startsWith("2999 ")).toBe(true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 test("relaunch refuses a running job and a job without a launch record", async () => {
   const dir = home()
