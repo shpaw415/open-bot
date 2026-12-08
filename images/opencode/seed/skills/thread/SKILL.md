@@ -154,7 +154,12 @@ your own unused screen (thread data kept). After an in-place relaunch the
 screen can sit in `allocating` for about a minute while Chromium cold-starts:
 browser CLIs wait for it boundedly and exit 3 with `state: "provisioning"` when
 it is still not up — rerun the same command once after ~30 s, never switch
-screens. `ob-thread models` retries a restarting desktop on its own.
+screens. `ob-thread screen ID --ensure` follows the same contract: exit 0 is
+`ready`; exit 3 is waitable — `allocating`, or a lost control-plane answer
+(typed `transport_unavailable` envelope on stdout, result not confirmed; rerun
+with `--ensure --wait SEC` or the same command once after ~30 s); exit 1 is a
+definite refusal (`capacity`, `failed`, `held`). `ob-thread models` retries a
+restarting desktop on its own.
 
 A relay handle (`obr_…`) is different: the user mints it from the target
 ordinary chat's dashboard menu for one exact delivery. `relay` prompts
