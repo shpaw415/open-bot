@@ -1,7 +1,7 @@
 // Behavioural harness for images/opencode/ob-vnc.sh (#240/#207/#244).
 // Runs the REAL script with its hardcoded external touchpoints redirected to
 // stubs: screen-heal, ob-chrome (hasFocus / activeElement / querySelector),
-// vncdo, xdotool, xprop, xclip. The control flow under test is the script's.
+// vncdo, xdotool, xclip. The control flow under test is the script's.
 import { describe, expect, test } from "bun:test"
 import {
   chmodSync,
@@ -54,8 +54,6 @@ function sandbox(opts: {
     writeFileSync(p, `#!/bin/sh\n${body}\n`)
     chmodSync(p, 0o755)
   }
-  const log = (text: string) =>
-    `printf '%s\\n' ${JSON.stringify(text)} >>${calls}`
   // ob-chrome: answer by the expression it is asked to eval
   const chromePath = join(root, "chrome.json")
   writeFileSync(chromePath, JSON.stringify(opts.chrome))
@@ -91,27 +89,23 @@ printf '%s' "$ans"`,
 for a in "$@"; do last=$a; done
 case "$1" in
   getmouselocation) printf '%s\\n' "${opts.pointer ?? "x:100 y:200 screen:0"}" ;;
-  getdisplaygeometry) echo 1920 1200 ;;
+  getdisplaygeometry) if [ -f ${join(root, "geo.fail")} ]; then exit 1; fi; echo 1920 1200 ;;
   search) if [ -f ${join(root, "closed")} ]; then grep -vx 4242 ${join(root, "windows")}; else cat ${join(root, "windows")}; fi ;;
   getwindowname) f=${join(root, "name.$last")}; [ -f "$f" ] && cat "$f" || echo "Untitled" ;;
   getactivewindow) cat ${join(root, "active")} 2>/dev/null || echo 111 ;;
   windowactivate) [ -f ${join(root, "noactivate")} ] || echo "$last" >${join(root, "active")} ;;
-  key) if [ "$last" = Return ] && [ -f ${join(root, "closes")} ]; then : >${join(root, "closed")}; fi
+  key) if [ -f ${join(root, "keyfail")} ]; then exit 1; fi
+      if [ "$last" = Return ] && [ -f ${join(root, "closes")} ]; then : >${join(root, "closed")}; fi
      # a scenario may have the "download" land on Return
      if [ "$last" = Return ] && [ -f ${join(root, "writes")} ]; then printf 'x' >"$(cat ${join(root, "writes")})"; fi ;;
   *) ;;
 esac
 exit 0`,
   )
-  stub(
-    "xprop",
-    `printf 'xprop %s\\n' "$*" >>${calls}; echo 'WM_CLASS(STRING) = "chrome", "Google-chrome"'`,
-  )
   stub("pkill", `printf 'pkill %s\\n' "$*" >>${calls}; exit 0`)
   stub("xclip", `printf 'xclip %s\\n' "$*" >>${calls}`)
   // test(1) is a shell builtin; `test -e PATH` must see scenario files, so
   // the harness passes real existing paths.
-  void opts
   const script = join(root, "ob-vnc.sh")
   // redirect hardcoded paths
   writeFileSync(
@@ -296,6 +290,16 @@ describe("key receipt (#240)", () => {
     expect(r.code).toBe(3)
     expect(r.log).not.toMatch(/xdotool key|vncdo/)
   })
+
+  test("a sequence xdotool refuses is never reported as dispatched", () => {
+    const s = sandbox({ chrome: ["BODY"] })
+    s.set("keyfail", "1")
+    const r = s.run(["key", "no-such-key"])
+    expect(r.code).toBe(1)
+    const receipt = JSON.parse(r.out)
+    expect(receipt.dispatched).toBe(false)
+    expect(receipt.key).toEqual(["no-such-key"])
+  })
 })
 
 describe("native Ctrl+V postcondition (#207)", () => {
@@ -346,6 +350,18 @@ describe("native Ctrl+V postcondition (#207)", () => {
     const r = s.run(["key", "ctrl-a"])
     expect(JSON.parse(r.out).key).toEqual(["ctrl-a"])
     expect(JSON.parse(r.out).pasted).toBeUndefined()
+  })
+
+  test("the VNC fallback judges the same paste postcondition", () => {
+    // no usable local X display for xdotool => the chord goes through vncdo
+    const s = sandbox({ chrome: ["TEXTAREA"], lengths: [0, 0] })
+    s.set("geo.fail", "1")
+    const r = s.run(["key", "ctrl-v"])
+    expect(r.code).toBe(2)
+    const receipt = JSON.parse(r.out)
+    expect(receipt.pasted).toBe(false)
+    expect(receipt.key).toBeUndefined()
+    expect(r.log).toContain("vncdo -s computer::5902 key")
   })
 
   test("the xclip kill is scoped to this display, never every xclip", async () => {
@@ -488,6 +504,68 @@ describe("file-dialog (#244)", () => {
       writeFileSync(join(s.root, "name.111"), "Shop — Save 20% today\n")
       const r = s.run(["file-dialog", "/tmp/x.png"])
       expect(JSON.parse(r.out).fileDialog).toBe(false)
+    },
+    T,
+  )
+
+  test(
+    "a page whose title merely STARTS with a dialog verb is not the chooser",
+    () => {
+      // A prefix match would type the path into the browser's address bar.
+      const s = staged("Save File")
+      writeFileSync(join(s.root, "windows"), "111\n222\n")
+      writeFileSync(join(s.root, "name.111"), "OpenAI — Chrome\n")
+      writeFileSync(join(s.root, "name.222"), "Save the date - YouTube\n")
+      const r = s.run(["file-dialog", "/tmp/x.png"])
+      expect(r.code).toBe(2)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.fileDialog).toBe(false)
+      // the screen's windows are named so the caller sees what is open
+      expect(receipt.windows).toEqual([
+        "OpenAI — Chrome",
+        "Save the date - YouTube",
+      ])
+      expect(r.log).not.toContain("xdotool type")
+      expect(r.log).not.toContain("xdotool key")
+    },
+    T,
+  )
+
+  test(
+    "a target that already existed and was not rewritten is not a commit",
+    () => {
+      const s = staged("Save File")
+      s.set("closes", "1")
+      const target = join(mkdtemp(), "already-there.png")
+      writeFileSync(target, "old")
+      const r = s.run(["file-dialog", target])
+      expect(r.code).toBe(2)
+      const receipt = JSON.parse(r.out)
+      expect(receipt.committed).toBe(false)
+      expect(receipt.observed).toBe(
+        "dialog closed, file present but unmodified since before the command",
+      )
+      expect(receipt.hint).toContain("not proof of the save")
+    },
+    T,
+  )
+
+  test(
+    "quotes in a path or a window title still produce a parseable receipt",
+    () => {
+      const s = staged("Save File")
+      const target = join(mkdtemp(), 'out"1.png')
+      s.set("closes", "1")
+      s.set("writes", target)
+      const r = s.run(["file-dialog", target])
+      expect(r.code).toBe(0)
+      expect(JSON.parse(r.out).path).toBe(target)
+      // the same receipt family names windows when nothing matched
+      const s2 = staged("Save File")
+      writeFileSync(join(s2.root, "windows"), "111\n")
+      writeFileSync(join(s2.root, "name.111"), 'Say "hi" — Chrome\n')
+      const r2 = s2.run(["file-dialog", "/tmp/x.png"])
+      expect(JSON.parse(r2.out).windows).toEqual(['Say "hi" — Chrome'])
     },
     T,
   )

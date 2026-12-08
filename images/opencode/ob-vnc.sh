@@ -199,31 +199,34 @@ xkey() {
 }
 
 xdotool_input() {
+  # Every xdotool failure is returned, never swallowed by the trailing
+  # return: a caller that reports "dispatched" must be able to trust the
+  # status (set -e does not apply inside a function called by `if`/`||`).
   cmd=$1
   shift
   case "$cmd" in
     move)
-      DISPLAY=:$display xdotool mousemove "$1" "$2"
+      DISPLAY=:$display xdotool mousemove "$1" "$2" || return $?
       shift 2
       ;;
     click)
-      DISPLAY=:$display xdotool click "$1"
+      DISPLAY=:$display xdotool click "$1" || return $?
       shift
       ;;
     mousedown)
-      DISPLAY=:$display xdotool mousedown "$1"
+      DISPLAY=:$display xdotool mousedown "$1" || return $?
       shift
       ;;
     mouseup)
-      DISPLAY=:$display xdotool mouseup "$1"
+      DISPLAY=:$display xdotool mouseup "$1" || return $?
       shift
       ;;
     key | keyup)
-      DISPLAY=:$display xdotool "$cmd" "$(xkey "$1")"
+      DISPLAY=:$display xdotool "$cmd" "$(xkey "$1")" || return $?
       shift
       ;;
     type)
-      DISPLAY=:$display xdotool type --delay 8 -- "$1"
+      DISPLAY=:$display xdotool type --delay 8 -- "$1" || return $?
       shift
       ;;
     *)
@@ -231,7 +234,10 @@ xdotool_input() {
       return 1
       ;;
   esac
-  [ "$#" -gt 0 ] && xdotool_input "$@"
+  if [ "$#" -gt 0 ]; then
+    xdotool_input "$@"
+    return $?
+  fi
   return 0
 }
 
@@ -388,6 +394,12 @@ fi
 active_element() {
   ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null || true
 }
+# One JSON string for a receipt (#240/#244): a selector, a path or a window
+# title is caller- or page-chosen and may carry quotes or backslashes — an
+# unescaped one would make the whole receipt line unparseable.
+jstr() {
+  python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | tr -d '\\"')"
+}
 # Does SELECTOR match anything in the page right now? A postcondition for
 # verbs whose effect is a page fact, not a keystroke (#240). Prints "true"/
 # "false"; empty when CDP cannot answer (the caller treats that as unmet).
@@ -499,17 +511,18 @@ if [ "${1:-}" = "drag" ]; then
   if [ "$drag_from_known" = 1 ]; then
     drag_from=$(printf '{"x":%s,"y":%s}' "$start_x" "$start_y")
   fi
-  drag_active=$(active_element)
+  drag_active=$(jstr "$(active_element)")
   if [ -n "$drag_expect" ]; then
     sleep 0.3
+    drag_expect_json=$(jstr "$drag_expect")
     if [ "$(expect_met "$drag_expect")" = "true" ]; then
-      printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"expect met","expect":"%s","activeElement":"%s"}\n' "$drag_from" "$end_x" "$end_y" "$drag_expect" "$drag_active"
+      printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"expect met","expect":%s,"activeElement":%s}\n' "$drag_from" "$end_x" "$end_y" "$drag_expect_json" "$drag_active"
       exit 0
     fi
-    printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"expect unmet","expect":"%s","activeElement":"%s","hint":"the pointer sequence was sent; the page did not show SELECTOR — read the page (ob-page read) and do not repeat the drag blindly"}\n' "$drag_from" "$end_x" "$end_y" "$drag_expect" "$drag_active"
+    printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"expect unmet","expect":%s,"activeElement":%s,"hint":"the pointer sequence was sent; the page did not show SELECTOR (or the selector is invalid) — read the page (ob-page read) and do not repeat the drag blindly"}\n' "$drag_from" "$end_x" "$end_y" "$drag_expect_json" "$drag_active"
     exit 2
   fi
-  printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"unverified","activeElement":"%s","hint":"queue completion is not page delivery — verify the effect (ob-page read) or pass --expect SELECTOR"}\n' "$drag_from" "$end_x" "$end_y" "$drag_active"
+  printf '{"dragged":true,"dispatch":"acknowledged","from":%s,"to":{"x":%s,"y":%s},"observed":"unverified","activeElement":%s,"hint":"queue completion is not page delivery — verify the effect (ob-page read) or pass --expect SELECTOR"}\n' "$drag_from" "$end_x" "$end_y" "$drag_active"
   exit 0
 fi
 if [ "${1:-}" = "file-dialog" ]; then
@@ -533,43 +546,50 @@ if [ "${1:-}" = "file-dialog" ]; then
       exit 1
       ;;
   esac
-  # The chooser is a separate X window whose title BEGINS with a dialog verb
-  # ("Save File", "Open File", …). Anchoring at the start keeps a page whose
-  # title merely contains "Save" (a shop, a doc named "Save …") from being
-  # mistaken for the chooser; WM_CLASS is recorded as evidence, since
-  # Chrome's GTK chooser shares the browser's class.
+  # The chooser is a separate X window carrying the toolkit's own dialog
+  # title — exactly "Save File", "Open File", …, never a prefix match: a page
+  # may be titled "OpenAI" or "Save the date", and a path typed into THAT
+  # window lands in the address bar and navigates the browser. A title that is
+  # not recognized is an explicit unsupported result naming what is on screen.
   fd_win=""
+  fd_titles=""
   for win in $(DISPLAY=:$display xdotool search --onlyvisible --name "." 2>/dev/null); do
     name=$(DISPLAY=:$display xdotool getwindowname "$win" 2>/dev/null || true)
-    case "$name" in
-      "Save File"* | "Save As"* | "Open File"* | "Open"* | "Save"* | "Export"* | "Upload"* | *"Save File"* | *"Open File"*)
-        cls=$(DISPLAY=:$display xprop -id "$win" WM_CLASS 2>/dev/null || true)
-        fd_win=$win
-        fd_name=$name
-        fd_class=$cls
-        break
-        ;;
-    esac
+    fd_titles="$fd_titles,$(jstr "${name:-Untitled}")"
+    if [ -z "$fd_win" ]; then
+      case "$name" in
+        "Save File" | "Save As" | "Open File" | "Open Files" | "Open Folder" | "Select Folder" | "Export File")
+          fd_win=$win
+          fd_name=$name
+          ;;
+      esac
+    fi
   done
+  fd_titles=${fd_titles#,}
   if [ -z "$fd_win" ]; then
     active_name=$(DISPLAY=:$display xdotool getwindowname "$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null)" 2>/dev/null || true)
-    printf '{"fileDialog":false,"committed":false,"path":"%s","observed":"no Save/Open File window found","activeWindow":"%s","hint":"open the dialog first (it is a separate X window); list windows with ob-vnc windows"}\n' "$fd_path" "$active_name"
+    printf '{"fileDialog":false,"committed":false,"path":%s,"observed":"no Save/Open File window found","activeWindow":%s,"windows":[%s],"hint":"open the dialog first (it is a separate X window titled Save File / Open File); list windows with ob-vnc windows"}\n' "$(jstr "$fd_path")" "$(jstr "$active_name")" "$fd_titles"
     exit 2
   fi
   DISPLAY=:$display xdotool windowactivate --sync "$fd_win" 2>/dev/null || true
   sleep 0.2
   fd_active=$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null || true)
   if [ "$fd_active" != "$fd_win" ]; then
-    printf '{"fileDialog":true,"committed":false,"path":"%s","window":{"id":"%s","name":"%s"},"observed":"could not activate the dialog (active window id %s)","hint":"focus it with ob-vnc focus %s and retry once"}\n' "$fd_path" "$fd_win" "$fd_name" "${fd_active:-unknown}" "$fd_win"
+    printf '{"fileDialog":true,"committed":false,"path":%s,"window":{"id":%s,"name":%s},"observed":"could not activate the dialog (active window id %s)","hint":"focus it with ob-vnc focus %s and retry once"}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")" "${fd_active:-unknown}" "$fd_win"
     exit 2
   fi
+  # A target that existed before the command proves nothing by being there:
+  # its presence is evidence of the save only when it is new or was rewritten
+  # (its mtime moved).
+  fd_pre_mtime=$(stat -c %Y "$fd_path" 2>/dev/null || true)
   # Location entry, absolute path typed (no clipboard), commit.
   DISPLAY=:$display xdotool key --clearmodifiers ctrl+l
   sleep 0.15
   DISPLAY=:$display xdotool type --clearmodifiers --delay 8 -- "$fd_path"
   sleep 0.15
   DISPLAY=:$display xdotool key --clearmodifiers Return
-  # The chooser closing is the first fact; the file existing is the second.
+  # The chooser closing is the first fact; the file being there (new or
+  # rewritten) is the second.
   fd_closed=0
   i=0
   while [ "$i" -lt 20 ]; do
@@ -581,16 +601,29 @@ if [ "${1:-}" = "file-dialog" ]; then
     sleep 0.25
   done
   fd_exists=0
-  if [ -e "$fd_path" ]; then fd_exists=1; fi
-  if [ "$fd_closed" = 1 ] && [ "$fd_exists" = 1 ]; then
-    printf '{"fileDialog":true,"path":"%s","committed":true,"observed":"dialog closed and file present","window":{"id":"%s","name":"%s"},"note":"GTK location-entry path entry is inferred toolkit behaviour, verified here by the file on disk"}\n' "$fd_path" "$fd_win" "$fd_name"
+  fd_written=0
+  if [ -e "$fd_path" ]; then
+    fd_exists=1
+    fd_mtime=$(stat -c %Y "$fd_path" 2>/dev/null || true)
+    # unreadable mtimes fall back to presence alone
+    if [ -z "$fd_pre_mtime" ] || [ "$fd_mtime" != "$fd_pre_mtime" ]; then fd_written=1; fi
+  fi
+  if [ "$fd_closed" = 1 ] && [ "$fd_written" = 1 ]; then
+    printf '{"fileDialog":true,"path":%s,"committed":true,"observed":"dialog closed and file present","window":{"id":%s,"name":%s},"note":"GTK location-entry path entry is inferred toolkit behaviour, verified here by the file on disk"}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")"
     exit 0
   fi
   fd_state="dialog still open"
   [ "$fd_closed" = 1 ] && fd_state="dialog closed"
   fd_file="file absent"
-  [ "$fd_exists" = 1 ] && fd_file="file present"
-  printf '{"fileDialog":true,"path":"%s","committed":false,"window":{"id":"%s","name":"%s"},"observed":"%s, %s","hint":"the path was typed and Return sent; if the dialog is still up it may have kept its own filename (type the Name field instead) or asked to confirm an overwrite — capture the screen (ob-vnc capture) and read the dialog before retrying"}\n' "$fd_path" "$fd_win" "$fd_name" "$fd_state" "$fd_file"
+  fd_hint="the path was typed and Return sent; if the dialog is still up it may have kept its own filename (type the Name field instead) or asked to confirm an overwrite — capture the screen (ob-vnc capture) and read the dialog before retrying"
+  if [ "$fd_exists" = 1 ]; then
+    fd_file="file present"
+    if [ "$fd_written" = 0 ]; then
+      fd_file="file present but unmodified since before the command"
+      fd_hint="$fd_hint; the target already existed and was not rewritten, so its presence is not proof of the save"
+    fi
+  fi
+  printf '{"fileDialog":true,"path":%s,"committed":false,"window":{"id":%s,"name":%s},"observed":"%s, %s","hint":%s}\n' "$(jstr "$fd_path")" "$(jstr "$fd_win")" "$(jstr "$fd_name")" "$fd_state" "$fd_file" "$(jstr "$fd_hint")"
   exit 2
 fi
 if [ "${1:-}" = "windows" ]; then
@@ -790,24 +823,30 @@ if [ "$only_keys" = "1" ] && [ "$paste_chord" = 1 ]; then
 fi
 if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
   DISPLAY=:$display xdotool getdisplaygeometry >/dev/null 2>&1; then
-  xdotool_input "$@"
+  key_status=0
+  xdotool_input "$@" || key_status=$?
   # Key receipt (#240): the chords were dispatched to X; whether the page
   # received them is a separate fact. `activeElement` is where focus is now —
   # BODY after a key that should have moved focus means the keys landed
-  # outside the page (the browser-chrome trap).
-  key_active=$(active_element)
+  # outside the page (the browser-chrome trap). A refusal from xdotool is
+  # never reported as dispatched.
+  key_active=$(jstr "$(active_element)")
   key_list=""
   for name in $key_names; do
-    key_list="$key_list,\"$name\""
+    key_list="$key_list,$(jstr "$name")"
   done
   key_list=${key_list#,}
+  if [ "$key_status" -ne 0 ]; then
+    printf '{"key":[%s],"dispatched":false,"activeElement":%s,"hint":"xdotool refused the sequence (status %s) — an unknown key name? nothing is confirmed as sent"}\n' "$key_list" "$key_active" "$key_status"
+    exit 1
+  fi
   # The paste postcondition (#207) replaces the plain key receipt: it
   # states whether the page took the clipboard, and exits 2 when it did not.
   if [ "$paste_chord" = 1 ]; then
     paste_receipt "$paste_before"
     exit $?
   fi
-  printf '{"key":[%s],"dispatched":true,"activeElement":"%s"}\n' "$key_list" "$key_active"
+  printf '{"key":[%s],"dispatched":true,"activeElement":%s}\n' "$key_list" "$key_active"
   exit 0
 fi
 
@@ -816,17 +855,21 @@ if vnc_input "$@"; then
   # BODY answer means the click did not focus anything — actionable
   # instead of a silent exit 0.
   if [ "$dispatch_click" = 1 ]; then
-    active=$(active_element)
-    printf '{"clicked":true,"activeElement":"%s"}\n' "$active"
+    printf '{"clicked":true,"activeElement":%s}\n' "$(jstr "$(active_element)")"
   fi
-  # A pure key sequence that fell back to VNC gets the same receipt (#240).
+  # A pure key sequence that fell back to VNC gets the same receipt (#240),
+  # and a Ctrl+V chord the same paste postcondition (#207).
   if [ "$only_keys" = "1" ]; then
     key_list=""
     for name in $key_names; do
-      key_list="$key_list,\"$name\""
+      key_list="$key_list,$(jstr "$name")"
     done
     key_list=${key_list#,}
-    printf '{"key":[%s],"dispatched":true,"activeElement":"%s","via":"vnc"}\n' "$key_list" "$(active_element)"
+    if [ "$paste_chord" = 1 ]; then
+      paste_receipt "$paste_before"
+      exit $?
+    fi
+    printf '{"key":[%s],"dispatched":true,"activeElement":%s,"via":"vnc"}\n' "$key_list" "$(jstr "$(active_element)")"
   fi
   exit 0
 fi
