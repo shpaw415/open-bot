@@ -167,13 +167,18 @@ function positiveInt(value: string, flag: string, max: number): number {
   return Number(value)
 }
 
+// A mistyped verb or option is echoed back to the caller: bound it, argv is
+// the caller's and can be anything.
+const shown = (value: string) =>
+  JSON.stringify(value.length > 48 ? `${value.slice(0, 48)}…` : value)
+
 export function parseArgs(argv: string[]): Parsed {
   if (argv.length === 0) throw usageError("missing verb")
   const [verb, ...rest] = argv
   if (verb === "help" || verb === "--help" || verb === "-h")
     return { verb: "help" }
   const spec = SPECS[verb]
-  if (!spec) throw usageError(`unknown verb "${verb}"`)
+  if (!spec) throw usageError(`unknown verb ${shown(verb)}`)
 
   const positional: string[] = []
   const flags: Record<string, string> = {}
@@ -192,11 +197,11 @@ export function parseArgs(argv: string[]): Parsed {
     const eq = arg.indexOf("=")
     const name = eq === -1 ? arg : arg.slice(0, eq)
     if (!spec.flags.includes(name))
-      throw usageError(`unknown option "${name}" for "${verb}"`)
+      throw usageError(`unknown option ${shown(name)} for ${shown(verb)}`)
     const value = eq === -1 ? rest[++i] : arg.slice(eq + 1)
     if (value === undefined || value === "")
-      throw usageError(`option "${name}" needs a value`)
-    if (name in flags) throw usageError(`option "${name}" was given twice`)
+      throw usageError(`option ${shown(name)} needs a value`)
+    if (name in flags) throw usageError(`option ${shown(name)} was given twice`)
     flags[name] = value
   }
   if (positional.length !== spec.positional)
@@ -491,6 +496,7 @@ type Ctx = {
   secrets: Set<string>
   auth: Auth
   account: string | null
+  accountHint: string | null
   canRenew: boolean
   wrangler: string | null
 }
@@ -545,7 +551,9 @@ function findWrangler(ctx: Ctx): string | null {
   return which("wrangler")
 }
 
-const WRANGLER_PROBE = ["pages", "project", "list", "--json"] as const
+// No `--json`: older Wranglers (4.59 answers "Unknown argument: json") would
+// fail before renewing anything, and only the exit code and stderr are read.
+const WRANGLER_PROBE = ["pages", "project", "list"] as const
 
 /** Run a read-only Wrangler command. `CI=true` keeps Wrangler non-interactive:
  * it renews an expired session itself when the refresh token is still valid,
@@ -553,10 +561,13 @@ const WRANGLER_PROBE = ["pages", "project", "list", "--json"] as const
 async function runWrangler(ctx: Ctx, args: string[]): Promise<RunResult> {
   if (!ctx.wrangler) throw new Error("internal: wrangler missing")
   const timeoutMs = ctx.deps.wranglerTimeoutMs ?? WRANGLER_TIMEOUT_MS
+  // A multi-account credential cannot pick its account non-interactively.
+  const account = ctx.account ?? ctx.accountHint
   const overrides = {
     CI: "true",
     WRANGLER_SEND_METRICS: "false",
     NO_COLOR: "1",
+    ...(account ? { CLOUDFLARE_ACCOUNT_ID: account } : {}),
   }
   if (ctx.deps.run) {
     const result = await ctx.deps.run(
@@ -699,15 +710,18 @@ async function resolveAuth(ctx: Ctx): Promise<Auth> {
   const probe = ctx.wrangler
     ? await runWrangler(ctx, [...WRANGLER_PROBE])
     : null
+  // Wrangler renews the session on disk before it answers, and can still
+  // fail afterwards (a multi-account credential cannot pick an account
+  // non-interactively): the store decides, not the exit code.
+  const renewed = await tokenAfterWrangler(
+    ctx,
+    await readWranglerStore(ctx.deps),
+  )
+  if (renewed) {
+    ctx.secrets.add(renewed.token)
+    return renewed
+  }
   if (probe?.ok) {
-    const renewed = await tokenAfterWrangler(
-      ctx,
-      await readWranglerStore(ctx.deps),
-    )
-    if (renewed) {
-      ctx.secrets.add(renewed.token)
-      return renewed
-    }
     // Wrangler is authenticated but stores the session where this process
     // cannot read it (keyring-encrypted store, or several named profiles).
     return { kind: "wrangler_only", store: store.status }
@@ -788,21 +802,26 @@ async function renew(
   if (!ctx.canRenew || !ctx.wrangler)
     return { ok: false, checked: false, error: null }
   ctx.canRenew = false
+  const rejected = ctx.auth.kind === "token" ? ctx.auth.token : null
   const probe = await runWrangler(ctx, [...WRANGLER_PROBE])
+  const renewed = await tokenAfterWrangler(
+    ctx,
+    await readWranglerStore(ctx.deps),
+  )
+  // The session the API just rejected is not a renewal: only a token
+  // Wrangler actually changed counts here.
+  if (renewed && renewed.token !== rejected) {
+    ctx.secrets.add(renewed.token)
+    ctx.auth = renewed
+    return { ok: true }
+  }
   if (!probe.ok)
     return {
       ok: false,
       checked: wranglerAnswered(probe),
       error: wranglerFailure(probe),
     }
-  const renewed = await tokenAfterWrangler(
-    ctx,
-    await readWranglerStore(ctx.deps),
-  )
-  if (!renewed) return { ok: false, checked: true, error: null }
-  ctx.secrets.add(renewed.token)
-  ctx.auth = renewed
-  return { ok: true }
+  return { ok: false, checked: true, error: null }
 }
 
 // ---------------------------------------------------------------------------
@@ -1510,6 +1529,7 @@ export async function main(argv: string[], deps: Deps = {}): Promise<number> {
       secrets,
       auth: { kind: "wrangler_only", store: "missing" },
       account: null,
+      accountHint: "account" in parsed ? parsed.account : null,
       canRenew: false,
       wrangler: null,
     }

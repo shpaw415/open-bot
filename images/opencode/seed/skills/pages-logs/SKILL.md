@@ -19,7 +19,7 @@ The build log and the build command that actually ran come from here.
 
 ```sh
 # 0. only if the project name is unknown
-wrangler pages project list --json
+wrangler pages project list
 
 # 1. find the deployment (newest first)
 ob-pages-logs deployments PROJECT --env production --json

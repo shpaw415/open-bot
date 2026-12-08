@@ -831,7 +831,6 @@ describe("ob-pages-logs auth answers", () => {
         "pages",
         "project",
         "list",
-        "--json",
       ])
       expect(result.wranglerCalls[0]?.env).toEqual({
         CI: "true",
@@ -954,7 +953,6 @@ describe("ob-pages-logs auth answers", () => {
         "pages",
         "project",
         "list",
-        "--json",
       ])
       // The session rides only in the request header — never in the child argv or env.
       expect(JSON.stringify(result.wranglerCalls)).not.toContain(TOKEN)
@@ -1112,7 +1110,7 @@ describe("ob-pages-logs auth answers", () => {
       })
       expect(listed.json.note).toContain("reports no created time")
       expect(listed.wranglerCalls.map((call) => call.argv.slice(1))).toEqual([
-        ["pages", "project", "list", "--json"],
+        ["pages", "project", "list"],
         ["pages", "deployment", "list", "--project-name", "my-site", "--json"],
       ])
       expect(listed.calls).toHaveLength(0)
@@ -1138,7 +1136,6 @@ describe("ob-pages-logs auth answers", () => {
         "pages",
         "project",
         "list",
-        "--json",
       ])
     } finally {
       cleanup()
@@ -1694,7 +1691,6 @@ printf '[]'
         "pages",
         "project",
         "list",
-        "--json",
       ])
       expectNoSecrets(stderr + result.stdout)
     } finally {
@@ -1767,4 +1763,49 @@ describe("ob-pages-logs stays under the desktop watchdog", () => {
 
 test("every request the suite observed was a GET", () => {
   expect(nonGetRequests).toBe(0)
+})
+
+test("a renewal Wrangler wrote to disk counts even when Wrangler then fails", async () => {
+  const home = withHome()
+  try {
+    const file = home.writeOAuth(TOKEN, EARLIER)
+    const renewed = wranglerToken("FAKErenewedaccesstoken0123456789abcdef")
+    const result = await run(
+      ["deployments", "my-site", "--json", "--account", ACCOUNT],
+      {
+        home: home.home,
+        wrangler: "wrangler",
+        onWrangler: (_argv, env) => {
+          // Wrangler refreshes the session on disk, then cannot pick an
+          // account non-interactively and exits non-zero.
+          writeFileSync(file, oAuthFile(renewed, LATER))
+          expect(env.CLOUDFLARE_ACCOUNT_ID).toBe(ACCOUNT)
+          return {
+            ok: false,
+            code: 1,
+            stdout: "",
+            stderr: "more than one account available",
+            timedOut: false,
+          }
+        },
+        routes: [
+          {
+            match: new RegExp(`${deploymentsPath(ACCOUNT)}\\?`),
+            body: {
+              result: [],
+              success: true,
+              errors: [],
+              messages: [],
+              result_info: {},
+            },
+          },
+        ],
+      },
+    )
+    expect(result.code).toBe(0)
+    expect(result.calls[0]?.authorization).toBe(`Bearer ${renewed}`)
+    expect(result.stderr).not.toContain("token_expired")
+  } finally {
+    home.cleanup()
+  }
 })
