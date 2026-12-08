@@ -4,14 +4,22 @@ import {
   capText,
   closeTab,
   devOrigin,
+  dialogExitCode,
+  dialogPlan,
+  dialogRequest,
   EVAL_TIMEOUT_MAX_MS,
   EVAL_TIMEOUT_MS,
   evalRequest,
   flagsFrom,
   matchTab,
+  newTab,
+  newTabSchemeError,
   nextActiveAfterClose,
+  normalizeNewTabTarget,
   normalizeTarget,
   orderedTabs,
+  parseConsoleScope,
+  parseSince,
   recoveryAdvice,
   redactTabUrl,
   STATE_SCRIPT,
@@ -21,11 +29,9 @@ import {
   storageRequest,
   tabArgError,
   tabsLine,
+  USAGE,
   verbFrom,
 } from "./chrome"
-
-const USAGE =
-  "usage: chrome.ts PORT navigate URL | tab [list|new [URL]|close [N]|switch N] | newtab URL | tabs | switch N | closetab N | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console | network [N] | metrics | dom | eval JS | viewport [list | mobile [PRESET] | PRESET | WxH | rotate | off]"
 
 test("navigate target adds the scheme to a bare domain", () => {
   expect(normalizeTarget("example.com")).toBe("https://example.com")
@@ -62,6 +68,34 @@ test("scheme error explains unsupported schemes and passes known ones", () => {
   expect(schemeError("file:///tmp/x.html")).toBeNull()
   expect(schemeError("example.com")).toBeNull()
   expect(schemeError("")).toBeNull()
+  // navigate keeps its scheme set; the in-page schemes point at tab new.
+  expect(schemeError("data:text/html,<b>x</b>")).toContain("tab new")
+  expect(schemeError("about:blank")).toContain("tab new")
+})
+
+test("tab new takes data: and about: pages and refuses the rest by name (#302)", () => {
+  expect(normalizeNewTabTarget("data:text/html,<title>t</title><input>")).toBe(
+    "data:text/html,<title>t</title><input>",
+  )
+  expect(normalizeNewTabTarget("about:blank")).toBe("about:blank")
+  expect(normalizeNewTabTarget("  DATA:text/plain,hi  ")).toBe(
+    "DATA:text/plain,hi",
+  )
+  expect(normalizeNewTabTarget("")).toBe("about:blank")
+  expect(normalizeNewTabTarget("https://a.test/x")).toBe("https://a.test/x")
+  expect(normalizeNewTabTarget("file:///tmp/x.html")).toBe("file:///tmp/x.html")
+  expect(normalizeNewTabTarget("example.com/p")).toBe("https://example.com/p")
+  expect(normalizeNewTabTarget("javascript:alert(1)")).toBeNull()
+  expect(normalizeNewTabTarget("not a domain")).toBeNull()
+  expect(newTabSchemeError("javascript:alert(1)")).toContain(
+    "unsupported URL scheme 'javascript:'",
+  )
+  expect(newTabSchemeError("javascript:alert(1)")).toContain("data:")
+  expect(newTabSchemeError("vbscript:x")).toContain("vbscript")
+  expect(newTabSchemeError("data:text/html,x")).toBeNull()
+  expect(newTabSchemeError("about:blank")).toBeNull()
+  expect(newTabSchemeError("https://a.test/")).toBeNull()
+  expect(newTabSchemeError("not a domain")).toBeNull()
 })
 
 test("verbs parse positional and --url forms", () => {
@@ -121,6 +155,23 @@ test("tab namespace maps onto the flat tab verbs", () => {
     arg: "docs",
   })
   expect(verbFrom(["tab", "bogus"])).toEqual({ verb: "tab" })
+  // `--last` is a flag, never the tab argument.
+  expect(verbFrom(["tab", "close", "--last"])).toEqual({
+    verb: "closetab",
+    arg: "",
+  })
+  expect(verbFrom(["tab", "close", "2", "--last"])).toEqual({
+    verb: "closetab",
+    arg: "2",
+  })
+  expect(verbFrom(["closetab", "--last"])).toEqual({
+    verb: "closetab",
+    arg: "",
+  })
+  expect(verbFrom(["dialog", "stay"])).toEqual({ verb: "dialog" })
+  expect(verbFrom(["dialog", "leave", "--text", "ok"])).toEqual({
+    verb: "dialog",
+  })
 })
 
 test("page state shapes to a flat json line", () => {
@@ -187,9 +238,14 @@ test("usage names every verb", () => {
     "eval",
     "cache",
     "viewport",
+    "dialog",
   ]) {
     expect(USAGE).toContain(verb)
   }
+  // The new contracts are named where the agent reads them.
+  expect(USAGE).toContain("dialog stay|leave [--text TEXT]")
+  expect(USAGE).toContain("close [N] [--last]")
+  expect(USAGE).toContain("--all | --since ISO|+5m] [--origin URL]")
 })
 
 test("capText truncates with a marker flag only when needed", () => {
@@ -473,65 +529,115 @@ test("a numeric tab miss names the recovery instead of a bare no-match", () => {
   expect(tabArgError("nope")).toBe("no tab matches nope")
 })
 
-test("closing the last tab reports browserClosed instead of unreachable", async () => {
+const singleTab = (id = "t1", url = "https://a.test/") => [
+  {
+    type: "page",
+    id,
+    url,
+    title: "First",
+    webSocketDebuggerUrl: "ws://a",
+  },
+]
+
+// /json/list for one tab whose close may or may not take the browser with
+// it; `closes` counts the /json/close hits.
+function closeFixture(targets: unknown[], onClose: () => Response) {
   const real = globalThis.fetch
-  let lists = 0
+  let closes = 0
   globalThis.fetch = (async (input: RequestInfo | URL) => {
     const url = String(input)
     if (url.endsWith("/json/list")) {
-      lists += 1
-      // First list sees the one tab; after the close the browser is gone.
-      if (lists === 1)
-        return Response.json([
-          {
-            type: "page",
-            id: "t1",
-            url: "https://a.test/",
-            title: "First",
-            webSocketDebuggerUrl: "ws://a",
-          },
-        ])
-      throw new Error("Unable to connect")
+      // Chromium exits with its last tab: once a close went out, the
+      // listing that verifies it is unreachable.
+      if (closes > 0 && targets.length <= 1)
+        throw new Error("Unable to connect")
+      return Response.json(targets)
     }
     if (url.includes("/json/close/")) {
-      // Chromium exits with its last tab, dropping the close response.
-      throw new Error("Unable to connect")
+      closes += 1
+      return onClose()
     }
     throw new Error(`unexpected ${url}`)
   }) as unknown as typeof fetch
+  return {
+    closes: () => closes,
+    restore: () => {
+      globalThis.fetch = real
+    },
+  }
+}
+
+test("a bare close of the last tab is a typed refusal and closes nothing (#302)", async () => {
+  const fixture = closeFixture(singleTab(), () => new Response("nope"))
   try {
-    const state = await closeTab(9222, undefined, "1")
-    expect(state.browserClosed).toBe(true)
-    expect(state.url).toBe("")
+    const state = await closeTab(9222, undefined, "")
+    expect(fixture.closes()).toBe(0)
+    expect(state).toMatchObject({
+      url: "https://a.test/",
+      title: "First",
+      refused: true,
+      code: "last_tab",
+      dispatch: "not_sent",
+      tabs: 1,
+      nextAction: "tab close --last",
+    })
+    expect(state.browserClosed).toBeUndefined()
+    // The indexed form of the same close is guarded the same way.
+    const indexed = await closeTab(9222, undefined, "1")
+    expect(fixture.closes()).toBe(0)
+    expect(indexed).toMatchObject({ refused: true, code: "last_tab" })
+  } finally {
+    fixture.restore()
+  }
+})
+
+test("an unreadable target list never authorizes a close, --last or not", async () => {
+  const real = globalThis.fetch
+  let closes = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("/json/close/")) closes += 1
+    throw new Error("fetch failed")
+  }) as unknown as typeof fetch
+  try {
+    await expect(closeTab(9222, undefined, "")).rejects.toThrow("fetch failed")
+    await expect(
+      closeTab(9222, undefined, "1", { last: true }),
+    ).rejects.toThrow("fetch failed")
+    expect(closes).toBe(0)
   } finally {
     globalThis.fetch = real
   }
 })
 
-test("closetab still fails when the tab survives the close", async () => {
-  const real = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL) => {
-    const url = String(input)
-    if (url.endsWith("/json/list"))
-      return Response.json([
-        {
-          type: "page",
-          id: "t1",
-          url: "https://a.test/",
-          title: "First",
-          webSocketDebuggerUrl: "ws://a",
-        },
-      ])
-    if (url.includes("/json/close/"))
-      return new Response("nope", { status: 500 })
-    throw new Error(`unexpected ${url}`)
-  }) as unknown as typeof fetch
+test("tab close --last closes the last tab and reports browserClosed", async () => {
+  const fixture = closeFixture(singleTab(), () => {
+    throw new Error("Unable to connect")
+  })
   try {
+    const state = await closeTab(9222, undefined, "", { last: true })
+    expect(fixture.closes()).toBe(1)
+    expect(state.browserClosed).toBe(true)
+    expect(state.url).toBe("")
+    expect((state as Record<string, unknown>).refused).toBeUndefined()
+  } finally {
+    fixture.restore()
+  }
+})
+
+test("an indexed close of a non-last tab is unchanged", async () => {
+  const two = [
+    ...singleTab("t2", "https://b.test/"),
+    ...singleTab("t1", "https://a.test/?q=SYNTHETIC#f"),
+  ]
+  const fixture = closeFixture(two, () => new Response("nope", { status: 500 }))
+  try {
+    // The listing keeps showing both tabs, so the close did not land.
     await expect(closeTab(9222, undefined, "1")).rejects.toThrow(
       "tab did not close",
     )
+    expect(fixture.closes()).toBe(1)
   } finally {
-    globalThis.fetch = real
+    fixture.restore()
   }
 })
 
@@ -574,4 +680,220 @@ test("eval timeout flag is bounded and defaults to the eval ceiling (#107)", asy
   expect(parseEvalTimeoutMs({ timeout: "9999" })).toBe(180_000)
   expect(parseEvalTimeoutMs({ timeout: "0" })).toBe(1_000)
   expect(parseEvalTimeoutMs({ timeout: "junk" })).toBe(EVAL_TIMEOUT_MS)
+})
+
+// ---- #293 console scope ----
+
+test("--since parses relative spans and absolute times, and refuses the rest", () => {
+  const now = Date.parse("2026-12-08T15:30:00Z")
+  expect(parseSince("+5m", now)).toBe(now - 5 * 60_000)
+  expect(parseSince("+90s", now)).toBe(now - 90_000)
+  expect(parseSince("+2h", now)).toBe(now - 2 * 3_600_000)
+  expect(parseSince("+3d", now)).toBe(now - 3 * 86_400_000)
+  expect(parseSince("2026-12-08T10:00:00Z", now)).toBe(
+    Date.parse("2026-12-08T10:00:00Z"),
+  )
+  expect(parseSince("2026-12-08T10:00:00-05:00", now)).toBe(
+    Date.parse("2026-12-08T15:00:00Z"),
+  )
+  // A zone-less date-time is UTC on this desktop, never the host's local
+  // zone: the answer must not depend on where the CLI runs.
+  expect(parseSince("2026-12-08T10:00:00", now)).toBe(
+    Date.parse("2026-12-08T10:00:00Z"),
+  )
+  expect(parseSince("2026-12-08", now)).toBe(Date.parse("2026-12-08T00:00:00Z"))
+  expect(() => parseSince("soon", now)).toThrow("--since")
+  expect(() => parseSince("+5", now)).toThrow("--since")
+  expect(() => parseSince("+5w", now)).toThrow("--since")
+  expect(() => parseSince("2026-13-40", now)).toThrow("--since")
+})
+
+test("console scope defaults to the current document; --all, --since and --origin refine it", () => {
+  const now = Date.parse("2026-12-08T15:30:00Z")
+  expect(parseConsoleScope({}, now)).toEqual({ scope: "document" })
+  const { flags } = flagsFrom(["console", "--all"])
+  expect(parseConsoleScope(flags, now)).toEqual({ scope: "all" })
+  const since = flagsFrom(["console", "--since", "+5m"]).flags
+  expect(parseConsoleScope(since, now)).toEqual({
+    scope: "since",
+    since: now - 5 * 60_000,
+  })
+  const { flags: iso } = flagsFrom([
+    "console",
+    "--since=2026-12-08T15:00:00Z",
+    "--level",
+    "error",
+  ])
+  expect(parseConsoleScope(iso, now)).toEqual({
+    scope: "since",
+    since: Date.parse("2026-12-08T15:00:00Z"),
+  })
+  const origin = flagsFrom(["console", "--origin", "127.0.0.1:33753"]).flags
+  expect(parseConsoleScope(origin, now)).toEqual({
+    scope: "document",
+    origin: "http://127.0.0.1:33753",
+  })
+  const both = flagsFrom([
+    "console",
+    "--all",
+    "--origin=https://a.test/path",
+    "--since",
+    "+1h",
+  ]).flags
+  expect(parseConsoleScope(both, now)).toEqual({
+    scope: "since",
+    since: now - 3_600_000,
+    origin: "https://a.test",
+  })
+  expect(() =>
+    parseConsoleScope(
+      flagsFrom(["console", "--origin", "not a url"]).flags,
+      now,
+    ),
+  ).toThrow("--origin")
+  expect(() =>
+    parseConsoleScope(
+      flagsFrom(["console", "--origin", "file:///tmp/x"]).flags,
+      now,
+    ),
+  ).toThrow("--origin")
+  expect(() =>
+    parseConsoleScope(flagsFrom(["console", "--since", "soon"]).flags, now),
+  ).toThrow("--since")
+})
+
+// ---- #282 dialog ----
+
+test("dialog request takes stay or leave and --text only as a string", () => {
+  const parse = (argv: string[]) => {
+    const { positional, flags } = flagsFrom(argv)
+    return dialogRequest(positional.slice(1), flags)
+  }
+  expect(parse(["dialog", "stay"])).toEqual({ action: "stay" })
+  expect(parse(["dialog", "leave"])).toEqual({ action: "leave" })
+  expect(parse(["dialog", "leave", "--text", "the answer"])).toEqual({
+    action: "leave",
+    text: "the answer",
+  })
+  expect(parse(["dialog", "stay", "--text=ignored"])).toEqual({
+    action: "stay",
+    text: "ignored",
+  })
+  expect(() => parse(["dialog"])).toThrow("usage: dialog stay | leave")
+  expect(() => parse(["dialog", "accept"])).toThrow(
+    "usage: dialog stay | leave",
+  )
+  expect(() => parse(["dialog", "leave", "now"])).toThrow("usage: dialog")
+})
+
+test("dialog plan maps the answer onto the dialog type", () => {
+  expect(dialogPlan({ action: "stay" }, "beforeunload")).toEqual({
+    params: { accept: false },
+  })
+  expect(dialogPlan({ action: "stay", text: "x" }, "prompt")).toEqual({
+    params: { accept: false },
+  })
+  expect(dialogPlan({ action: "leave" }, "beforeunload")).toEqual({
+    params: { accept: true },
+  })
+  expect(dialogPlan({ action: "leave" }, "confirm")).toEqual({
+    params: { accept: true },
+  })
+  expect(dialogPlan({ action: "leave" }, "alert")).toEqual({
+    params: { accept: true },
+  })
+  expect(dialogPlan({ action: "leave", text: "" }, "prompt")).toEqual({
+    params: { accept: true, promptText: "" },
+  })
+  // --text only ever reaches a prompt.
+  expect(dialogPlan({ action: "leave", text: "x" }, "confirm")).toEqual({
+    params: { accept: true },
+  })
+  expect(dialogPlan({ action: "leave" }, "prompt")).toMatchObject({
+    code: "prompt_text_required",
+  })
+  expect(dialogPlan({ action: "stay" }, "alert")).toMatchObject({
+    code: "alert_only_leave",
+  })
+  // An unclassified dialog is cancelled, never accepted.
+  expect(dialogPlan({ action: "stay" }, "unknown")).toEqual({
+    params: { accept: false },
+  })
+  expect(dialogPlan({ action: "leave", text: "x" }, "unknown")).toMatchObject({
+    code: "dialog_type_unknown",
+  })
+})
+
+test("dialog exit codes follow the receipt, not the navigation outcome", () => {
+  const base = {
+    url: "",
+    title: "",
+    action: "stay" as const,
+    dialog: null,
+  }
+  const navigation = {
+    outcome: "ready" as const,
+    dispatch: "acknowledged" as const,
+    targetId: "t",
+    browserEpoch: "e",
+    elapsedMs: 1,
+    nextAction: "none" as const,
+  }
+  expect(dialogExitCode({ ...base, state: "closed", navigation })).toBe(0)
+  // A closed dialog whose released navigation is still loading is still a
+  // confirmed close.
+  expect(
+    dialogExitCode({
+      ...base,
+      state: "closed",
+      navigation: { ...navigation, outcome: "loading", nextAction: "wait" },
+    }),
+  ).toBe(0)
+  expect(dialogExitCode({ ...base, state: "open", navigation })).toBe(2)
+  expect(dialogExitCode({ ...base, state: "unknown", navigation })).toBe(2)
+  expect(
+    dialogExitCode({
+      ...base,
+      state: "open",
+      refused: true,
+      code: "no_dialog",
+      navigation: { ...navigation, dispatch: "not_sent" },
+    }),
+  ).toBe(1)
+})
+
+test("a refused tab new prints a typed receipt and creates no target (#302)", async () => {
+  const real = globalThis.fetch
+  let created = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    if (String(input).includes("/json/new")) created += 1
+    throw new Error(`unexpected ${String(input)}`)
+  }) as unknown as typeof fetch
+  try {
+    const state = await newTab(
+      9222,
+      undefined,
+      "javascript:alert(document.cookie)",
+    )
+    expect(created).toBe(0)
+    expect(state).toMatchObject({
+      url: "",
+      via: "new-tab",
+      navigation: {
+        outcome: "failed",
+        dispatch: "not_sent",
+        code: "unsupported_url_scheme",
+        nextAction: "none",
+      },
+    })
+    expect((state.navigation as { detail?: string }).detail).toContain(
+      "'javascript:'",
+    )
+    await expect(newTab(9222, undefined, "not a domain")).rejects.toThrow(
+      "usage:",
+    )
+    expect(created).toBe(0)
+  } finally {
+    globalThis.fetch = real
+  }
 })

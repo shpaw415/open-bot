@@ -17,20 +17,31 @@ import {
 } from "./cdp"
 import {
   type BodyResult,
+  clearDialogAnswer,
+  DIALOG_ANSWER_TIMEOUT_MS,
+  type DocumentMarker,
   ensureRecorder,
   eventsDir,
   eventsFile,
   readAppliedSignature,
   readBodyResult,
-  readConsole,
+  readConsoleWindow,
   readDesiredViewport,
+  readDialogAnswerResult,
+  readDocumentMarker,
   readNetwork,
   writeBodyRequest,
   writeDesiredViewport,
+  writeDialogAnswer,
 } from "./devtools"
-import { readDialogRecord } from "./page-dialogs"
+import {
+  type DialogInfo,
+  type DialogRecord,
+  readDialogRecord,
+} from "./page-dialogs"
 import {
   BrowserOperationError,
+  type NavigationState,
   type PageReceipt,
   PageSession,
 } from "./page-state"
@@ -49,8 +60,8 @@ import {
   viewportSignature,
 } from "./viewport"
 
-const USAGE =
-  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N]|switch N] | newtab URL | tabs [--full] | switch N | closetab N | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console | network [N] | metrics | dom | eval [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
+export const USAGE =
+  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [N] | metrics | dom | eval [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
 
 export type PageState = {
   url: string
@@ -106,7 +117,32 @@ export function schemeError(raw: string): string | null {
   if (!match) return null
   const scheme = match[1].toLowerCase()
   if (scheme === "http" || scheme === "https" || scheme === "file") return null
+  if (scheme === "data" || scheme === "about")
+    return `navigate does not take ${scheme}: URLs — open one in a new tab with tab new ${scheme}…, or use http(s):// or file://`
   return `unsupported URL scheme '${scheme}:' — use http(s):// or file:// (serve local files over HTTP for full page interactions)`
+}
+
+// `tab new` opens a blank target and navigates it itself (#191), so it takes
+// the URLs `navigate` refuses: inline `data:` pages for a quick review
+// fixture, `about:blank` (#302). Everything else is still refused.
+const NEWTAB_SCHEMES = new Set(["http", "https", "file", "data", "about"])
+
+export function normalizeNewTabTarget(raw: string): string | null {
+  const value = raw.trim()
+  if (!value) return "about:blank"
+  if (/^(https?|file):\/\//i.test(value)) return value
+  if (/^(data|about):/i.test(value)) return value
+  if (/^[\w-]+(\.[\w-]+)+/.test(value)) return `https://${value}`
+  return null
+}
+
+export function newTabSchemeError(raw: string): string | null {
+  const value = raw.trim()
+  const match = value.match(/^([a-z][a-z0-9+.-]*):/i)
+  if (!match) return null
+  const scheme = match[1].toLowerCase()
+  if (NEWTAB_SCHEMES.has(scheme)) return null
+  return `unsupported URL scheme '${scheme}:' — tab new takes http(s)://, file://, data: and about: URLs`
 }
 
 // url, title, heading and the page body text ride back together so "navigate
@@ -131,11 +167,10 @@ async function readState(socket: CdpSocket): Promise<PageState> {
   return shapeState(await evaluate(socket, STATE_SCRIPT))
 }
 
-async function resolvePage(
+async function resolveTarget(
   port: number,
   session?: string,
-  callTimeoutMs?: number,
-): Promise<{ target: PageTarget; socket: CdpSocket }> {
+): Promise<PageTarget> {
   let targets = await listPageTargets(port)
   // A just-opened tab can miss one /json/list pass while VNC already shows
   // it (#98) — one short re-list before declaring the screen pageless.
@@ -150,6 +185,15 @@ async function resolvePage(
       `no page on this screen (cdp port ${port}: ${targets.length} page target(s)${epoch ? `, browser epoch ${epoch}` : ", browser version unreachable"}) — the managed browser has no open tab (a standalone Chrome window is not reachable here; open one with ob-chrome navigate URL)`,
     )
   }
+  return target
+}
+
+async function resolvePage(
+  port: number,
+  session?: string,
+  callTimeoutMs?: number,
+): Promise<{ target: PageTarget; socket: CdpSocket }> {
+  const target = await resolveTarget(port, session)
   const socket = await openSocket(
     target.webSocketDebuggerUrl,
     undefined,
@@ -187,8 +231,29 @@ export async function newTab(
   deadline = Date.now() + NAVIGATION_BUDGET_MS,
 ): Promise<PageState> {
   const startedAt = deadline - NAVIGATION_BUDGET_MS
-  const url = raw.trim() ? normalizeTarget(raw) : "about:blank"
-  if (!url) throw new Error(schemeError(raw) ?? USAGE)
+  const url = normalizeNewTabTarget(raw)
+  if (!url) {
+    const refusal = newTabSchemeError(raw)
+    if (!refusal) throw new Error(USAGE)
+    // Refused before anything was created: a typed receipt, never a bare
+    // stderr line that reads as a silent no-tab success (#302).
+    return {
+      url: "",
+      title: "",
+      via: "new-tab",
+      navigation: {
+        outcome: "failed",
+        dispatch: "not_sent",
+        targetId: "",
+        browserEpoch: "",
+        elapsedMs: Date.now() - startedAt,
+        requestedUrl: redactBrowserUrl(raw.trim()),
+        code: "unsupported_url_scheme",
+        detail: refusal,
+        nextAction: "none",
+      },
+    }
+  }
   // Create one blank target, then issue ONE Page.navigate. Supplying the URL
   // here and then navigating again duplicates loads/side effects (#191).
   let target: { id: string; url: string; webSocketDebuggerUrl: string }
@@ -371,10 +436,41 @@ export function nextActiveAfterClose(
   )
 }
 
+export type LastTabRefusal = PageState & {
+  refused: true
+  code: "last_tab"
+  dispatch: "not_sent"
+  tabs: number
+  note: string
+  nextAction: string
+}
+
+// Closing the last page target exits Chromium: the screen keeps its Xvfb but
+// loses the browser, the emulated viewport and every open page (#302). The
+// guard needs a verified listing — an unreadable one is never read as "one
+// tab left" — and only `--last` states that this is what the caller meant.
+export function lastTabRefusal(
+  target: PageTarget,
+  tabs: number,
+): LastTabRefusal {
+  return {
+    ...shapeState(null),
+    url: redactBrowserUrl(target.url),
+    title: redactBrowserText(target.title),
+    refused: true,
+    code: "last_tab",
+    dispatch: "not_sent",
+    tabs,
+    note: "this is the last tab — closing it exits the browser and drops the emulated viewport; nothing was closed",
+    nextAction: "tab close --last",
+  }
+}
+
 export async function closeTab(
   port: number,
   session: string | undefined,
   arg: string,
+  options: { last?: boolean } = {},
 ): Promise<PageState> {
   const activeId = readActiveTabId(session)
   const targets = await listPageTargets(port)
@@ -382,6 +478,8 @@ export async function closeTab(
     ? matchTab(orderedTabs(targets), arg)
     : pickPageTarget(targets, activeId)
   if (!target) throw new Error(arg.trim() ? tabArgError(arg) : USAGE)
+  if (targets.length <= 1 && options.last !== true)
+    return lastTabRefusal(target, targets.length)
   const gone = await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`, {
     signal: AbortSignal.timeout(4000),
   }).catch(() => null)
@@ -525,6 +623,363 @@ async function reload(
   }
 }
 
+// ---- native dialogs ----
+//
+// `dialog stay|leave` is the one explicit, agent-authored answer to a native
+// alert/confirm/prompt/beforeunload dialog (#282). Chrome honors
+// `Page.handleJavaScriptDialog` only from a session whose Page domain was
+// enabled when the dialog opened: a session that attaches later is answered
+// "No dialog is showing" and blocks at `Page.enable` until the dialog closes
+// (measured on Chrome 158). The screen's recorder holds that one enabled
+// session, so this verb hands it the answer through a one-shot request file
+// and never opens a socket while the dialog is open. Confirmation is the
+// recorder's own record going `closed`, so the receipt never claims more than
+// the recorder saw. Nothing here auto-answers: an unknown record is a
+// refusal, an answer is handed over once, and an unconfirmed one is never
+// resent.
+
+export type DialogAction = "stay" | "leave"
+export type DialogRequest = { action: DialogAction; text?: string }
+export type DialogType = DialogInfo["type"]
+export type DialogReceipt = {
+  url: string
+  title: string
+  heading?: string
+  text?: string
+  dialog: { type: DialogType; hasBrowserHandler: boolean | null } | null
+  action: DialogAction
+  state: "closed" | "open" | "unknown"
+  refused?: true
+  code?: string
+  detail?: string
+  note?: string
+  navigation: NavigationState & { documentChanged?: boolean }
+}
+
+const DIALOG_CONFIRM_MS = 3000
+const DIALOG_NAVIGATION_SETTLE_MS = 2500
+
+export function dialogRequest(
+  args: string[],
+  flags: Record<string, string | boolean>,
+): DialogRequest {
+  const [action = "", ...rest] = args
+  if ((action !== "stay" && action !== "leave") || rest.length)
+    throw new Error("usage: dialog stay | leave [--text TEXT]")
+  const text = typeof flags.text === "string" ? flags.text : undefined
+  return { action, ...(text !== undefined ? { text } : {}) }
+}
+
+export type DialogPlan =
+  | { params: { accept: boolean; promptText?: string } }
+  | { code: string; detail: string }
+
+// `stay` cancels (accept:false) and `leave` accepts (accept:true). An alert
+// has only OK, a prompt that is accepted needs its typed answer, and a type
+// the recorder could not classify is never accepted on the agent's behalf.
+export function dialogPlan(
+  request: DialogRequest,
+  type: DialogType,
+): DialogPlan {
+  if (request.action === "stay") {
+    return type === "alert"
+      ? {
+          code: "alert_only_leave",
+          detail: "an alert only has OK — run dialog leave",
+        }
+      : { params: { accept: false } }
+  }
+  if (type === "unknown")
+    return {
+      code: "dialog_type_unknown",
+      detail:
+        "the dialog type is not known, so it is not accepted — run dialog stay to cancel it",
+    }
+  if (type === "prompt" && request.text === undefined)
+    return {
+      code: "prompt_text_required",
+      detail:
+        "accepting a prompt needs the typed answer — run dialog leave --text TEXT",
+    }
+  return {
+    params: {
+      accept: true,
+      ...(type === "prompt" && request.text !== undefined
+        ? { promptText: request.text }
+        : {}),
+    },
+  }
+}
+
+export function dialogExitCode(receipt: DialogReceipt): 0 | 1 | 2 {
+  if (receipt.refused === true) return 1
+  return receipt.state === "closed" ? 0 : 2
+}
+
+type AnswerDispatch = {
+  dispatch: NavigationState["dispatch"]
+  error?: string
+}
+
+// Hands the answer to the recorder and waits for its receipt. Without one
+// the outcome is unknown — the recorder may have read the request — so the
+// request is withdrawn and never rewritten.
+async function sendDialogAnswer(
+  dir: string,
+  record: DialogRecord,
+  params: { accept: boolean; promptText?: string },
+  timeoutMs = DIALOG_ANSWER_TIMEOUT_MS + 2000,
+): Promise<AnswerDispatch> {
+  const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  writeDialogAnswer(dir, {
+    targetId: record.targetId,
+    browserEpoch: record.browserEpoch,
+    nonce,
+    sequence: record.sequence,
+    accept: params.accept,
+    ...(params.promptText !== undefined
+      ? { promptText: params.promptText }
+      : {}),
+    expiresAt: Date.now() + timeoutMs,
+  })
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const result = readDialogAnswerResult(dir, nonce)
+    if (result) {
+      if (result.state === "sent") return { dispatch: "acknowledged" }
+      return {
+        dispatch: result.state === "not_sent" ? "not_sent" : "unknown",
+        ...(result.error ? { error: result.error } : {}),
+      }
+    }
+    if (Date.now() >= deadline) {
+      clearDialogAnswer(dir)
+      return {
+        dispatch: "unknown",
+        error: "the screen's devtools recorder did not take the answer",
+      }
+    }
+    await Bun.sleep(50)
+  }
+}
+
+// Latest record state once the recorder reports the dialog closed, or the
+// last record read when the bound passes.
+async function waitDialogClosed(
+  dir: string,
+  binding: { targetId: string; browserEpoch: string },
+  boundMs: number,
+): Promise<DialogRecord | null> {
+  const deadline = Date.now() + boundMs
+  for (;;) {
+    const record = readDialogRecord(dir, binding)
+    if (record?.state === "closed" || Date.now() >= deadline) return record
+    await Bun.sleep(50)
+  }
+}
+
+export async function dialogCmd(
+  port: number,
+  session: string | undefined,
+  request: DialogRequest,
+): Promise<{ receipt: DialogReceipt; exitCode: 0 | 1 | 2 }> {
+  const startedAt = Date.now()
+  const budget = NAVIGATION_BUDGET_MS + DIALOG_ANSWER_TIMEOUT_MS + 2000
+  const target = await resolveTarget(port, session)
+  const binding = {
+    targetId: target.id,
+    browserEpoch: (await fetchBrowserEpoch(port)) ?? "",
+  }
+  if (!session) throw new Error("dialog needs a session")
+  const dir = eventsDir(session)
+  ensureRecorder(session)
+  const observed = (state: DialogReceipt["state"]) => ({
+    url: redactBrowserUrl(target.url),
+    title: redactBrowserText(target.title),
+    action: request.action,
+    state,
+  })
+  const refusal = (
+    info: DialogReceipt["dialog"],
+    state: DialogReceipt["state"],
+    code: string,
+    detail: string,
+  ): DialogReceipt => ({
+    ...observed(state),
+    dialog: info,
+    refused: true,
+    code,
+    detail,
+    note: detail,
+    navigation: {
+      outcome: "unknown",
+      dispatch: "not_sent",
+      ...binding,
+      elapsedMs: Date.now() - startedAt,
+      code,
+      detail,
+      nextAction: "inspect",
+    },
+  })
+  const record = readDialogRecord(dir, binding)
+  const info = record?.state === "open" ? (record.dialog ?? null) : null
+  if (!info || !record) {
+    const detail =
+      record?.state === "closed"
+        ? "no dialog is open on this tab (the recorder saw the last one close) — nothing was sent"
+        : "no known dialog is open on this tab — the recorder has not seen one open, or lost coverage; nothing was sent"
+    return {
+      receipt: refusal(null, record?.state ?? "unknown", "no_dialog", detail),
+      exitCode: 1,
+    }
+  }
+  const plan = dialogPlan(request, info.type)
+  if ("code" in plan)
+    return {
+      receipt: refusal(info, "open", plan.code, plan.detail),
+      exitCode: 1,
+    }
+  const marker = readDocumentMarker(dir)
+  const before = marker?.targetId === target.id ? marker.loaderId : null
+  const answered = await sendDialogAnswer(dir, record, plan.params)
+  if (answered.dispatch === "not_sent") {
+    const after = await waitDialogClosed(dir, binding, 500)
+    const detail = `the browser rejected the answer (${answered.error ?? "unknown error"}) — it was not applied`
+    return {
+      receipt: refusal(info, after?.state ?? "open", "answer_rejected", detail),
+      exitCode: 1,
+    }
+  }
+  const after = await waitDialogClosed(dir, binding, DIALOG_CONFIRM_MS)
+  if (after?.state !== "closed") {
+    const state = after?.state ?? "unknown"
+    const code = state === "open" ? "dialog_still_open" : "dialog_state_unknown"
+    const note =
+      state === "open"
+        ? "answer handed over, dialog still recorded open — do not resend blindly; check ob-page read or the screen"
+        : "answer handed over, outcome unverified — do not resend blindly; check ob-page read or the screen"
+    return {
+      receipt: {
+        ...observed(state),
+        dialog: { type: info.type, hasBrowserHandler: info.hasBrowserHandler },
+        code,
+        detail:
+          answered.error ??
+          (state === "open"
+            ? "the recorder still reports the dialog open"
+            : "the recorder lost coverage of this tab"),
+        note,
+        navigation: {
+          outcome: "unknown",
+          dispatch: answered.dispatch,
+          ...binding,
+          elapsedMs: Date.now() - startedAt,
+          code,
+          nextAction: "inspect",
+        },
+      },
+      exitCode: 2,
+    }
+  }
+  const dialog = { type: info.type, hasBrowserHandler: info.hasBrowserHandler }
+  const unreadable = (code: string, detail: string): DialogReceipt => ({
+    ...observed("closed"),
+    dialog,
+    code,
+    detail,
+    navigation: {
+      outcome: "unknown",
+      dispatch: answered.dispatch,
+      ...binding,
+      elapsedMs: Date.now() - startedAt,
+      code,
+      detail,
+      nextAction: "inspect",
+    },
+  })
+  // The recorder confirmed the close: a fresh session's Page.enable is safe
+  // from here, and only now.
+  let socket: CdpSocket
+  try {
+    socket = await openSocket(target.webSocketDebuggerUrl, undefined, budget)
+  } catch {
+    return {
+      receipt: unreadable(
+        "dialog_closed_page_unreadable",
+        "the dialog is closed but the page could not be observed",
+      ),
+      exitCode: 0,
+    }
+  }
+  const page = await observePageSocket(port, session, target, socket, startedAt)
+  page.dispatch = answered.dispatch
+  const deadline = startedAt + budget
+  try {
+    await page.initialize(deadline)
+    const settles = request.action === "leave" && info.type === "beforeunload"
+    if (settles && before) await waitLoaderChange(page, before, deadline)
+    await page.read(STATE_SCRIPT, deadline, { wait: true })
+    return {
+      receipt: withDialog(
+        page.receipt("ready"),
+        dialog,
+        request.action,
+        before,
+      ),
+      exitCode: 0,
+    }
+  } catch (error) {
+    return {
+      receipt: withDialog(
+        page.failure(error, "dialog_navigation_unverified").receipt,
+        dialog,
+        request.action,
+        before,
+      ),
+      exitCode: 0,
+    }
+  } finally {
+    page.close()
+    socket.close()
+  }
+}
+
+function withDialog(
+  receipt: PageReceipt,
+  dialog: NonNullable<DialogReceipt["dialog"]>,
+  action: DialogAction,
+  before: string | null,
+): DialogReceipt {
+  const loader = receipt.navigation?.loaderId
+  const documentChanged =
+    before !== null && loader !== undefined ? loader !== before : undefined
+  return {
+    ...receipt,
+    dialog,
+    action,
+    state: "closed",
+    navigation: {
+      ...(receipt.navigation as NavigationState),
+      ...(documentChanged !== undefined ? { documentChanged } : {}),
+    },
+  }
+}
+
+// A `leave` that releases a blocked reload/navigation commits a new loader
+// within moments. Waiting on events only (no renderer round trip) keeps a
+// still-blocked or slow destination from being read as the old document.
+async function waitLoaderChange(
+  page: PageSession,
+  before: string,
+  deadline: number,
+) {
+  const bound = Math.min(deadline, Date.now() + DIALOG_NAVIGATION_SETTLE_MS)
+  while (Date.now() < bound) {
+    if (page.frame?.loaderId !== before) return
+    await Bun.sleep(25)
+  }
+}
+
 // ---- devtools verbs ----
 
 // `console --level error --limit 20` and `network --filter api --limit 10 3
@@ -565,7 +1020,96 @@ function numFlag(
   return Number.isInteger(value) && value > 0 ? value : fallback
 }
 
-async function consoleCmd(
+// `--since` takes an absolute ISO time or a relative `+5m`/`+90s`/`+2h`/`+3d`
+// (that long ago). A zone-less date-time is read as UTC, like every other
+// desktop schedule, and the calendar is checked instead of trusting the
+// engine's lenient fallback (JSC happily turns 2026-13-40 into a 2001 date).
+const RELATIVE_SINCE = /^\+(\d+)(s|m|h|d)$/
+const ISO_SINCE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/
+const SINCE_UNIT_MS = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 }
+const BARE_LOOPBACK = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i
+
+export function parseSince(value: string, now = Date.now()): number {
+  const text = value.trim()
+  const relative = RELATIVE_SINCE.exec(text)
+  if (relative)
+    return (
+      now -
+      Number(relative[1]) *
+        SINCE_UNIT_MS[relative[2] as keyof typeof SINCE_UNIT_MS]
+    )
+  const iso = ISO_SINCE.exec(text)
+  if (iso) {
+    const [year, month, day] = [iso[1], iso[2], iso[3]].map(Number)
+    const hour = Number(iso[4] ?? 0)
+    const minute = Number(iso[5] ?? 0)
+    const second = Number(iso[6] ?? 0)
+    const zone = iso[7]
+    const utc = Date.UTC(year, month - 1, day, hour, minute, second)
+    const date = new Date(utc)
+    if (
+      month >= 1 &&
+      month <= 12 &&
+      date.getUTCMonth() === month - 1 &&
+      date.getUTCDate() === day &&
+      hour <= 23 &&
+      minute <= 59 &&
+      second <= 59
+    ) {
+      const sign = zone && zone !== "Z" && zone.startsWith("-") ? -1 : 1
+      const offset =
+        zone && zone !== "Z"
+          ? sign *
+            (Number(zone.slice(1, 3)) * 3_600_000 +
+              Number(zone.slice(-2)) * 60_000)
+          : 0
+      return utc - offset
+    }
+  }
+  throw new Error(
+    `bad --since ${text} — use an ISO time (2026-12-08T15:30:00Z) or a relative +5m, +90s, +2h, +3d`,
+  )
+}
+
+export type ConsoleScopeRequest = {
+  scope: "document" | "since" | "all"
+  since?: number
+  origin?: string
+}
+
+// Default scope is the active tab's current document (#293): the buffer is a
+// rolling history of the whole browser profile, and stale errors from an
+// earlier navigation (a killed loopback fixture on another port) used to
+// lead the list. `--since` widens the scan to the whole journal; `--all`
+// drops the time bound; `--origin` keeps one origin on top of either.
+export function parseConsoleScope(
+  flags: Record<string, string | boolean>,
+  now = Date.now(),
+): ConsoleScopeRequest {
+  const request: ConsoleScopeRequest = { scope: "document" }
+  const since = typeof flags.since === "string" ? flags.since.trim() : ""
+  if (since) request.scope = "since"
+  else if (flags.all === true) request.scope = "all"
+  if (since) request.since = parseSince(since, now)
+  const originFlag = typeof flags.origin === "string" ? flags.origin.trim() : ""
+  if (originFlag) {
+    // A bare loopback host[:port] is the dev fixture everyone filters by;
+    // it is http, not the https a bare domain would get.
+    const origin = devOrigin(
+      BARE_LOOPBACK.test(originFlag) ? `http://${originFlag}` : originFlag,
+    )
+    if (!origin)
+      throw new Error(
+        `bad --origin ${originFlag} — use a http(s) url, origin, or domain`,
+      )
+    request.origin = origin
+  }
+  return request
+}
+
+export async function consoleCmd(
+  port: number,
   session: string | undefined,
   flags: Record<string, string | boolean>,
 ): Promise<Record<string, unknown>> {
@@ -578,8 +1122,61 @@ async function consoleCmd(
     } catch {}
     return { cleared: true }
   }
+  const request = parseConsoleScope(flags)
   const level = typeof flags.level === "string" ? flags.level : ""
-  return { console: readConsole(file, level, numFlag(flags, "limit", 40)) }
+  let scope: string = request.scope
+  let since = request.since
+  let note: string | undefined
+  if (scope === "document") {
+    // The document start comes from the recorder's marker for the tab the
+    // CLIs treat as active. No marker for that tab means the scope is
+    // unknown: say so and show the journal rather than inventing a window.
+    const marker = await activeDocumentMarker(port, session)
+    if (marker) since = marker.startedAt
+    else {
+      scope = "journal"
+      note =
+        "document start unknown (the screen's devtools recorder has not attached to the active tab) — showing the whole journal; use --since or --origin to narrow it"
+    }
+  }
+  const { rows, total } = readConsoleWindow(
+    file,
+    level,
+    numFlag(flags, "limit", 40),
+    {
+      ...(since !== undefined ? { since } : {}),
+      ...(request.origin ? { origin: request.origin } : {}),
+    },
+  )
+  return {
+    scope,
+    window: {
+      since: since === undefined ? null : new Date(since).toISOString(),
+      shown: rows.length,
+      total,
+    },
+    ...(request.origin ? { origin: request.origin } : {}),
+    ...(note ? { note } : {}),
+    console: rows,
+  }
+}
+
+async function activeDocumentMarker(
+  port: number,
+  session: string,
+): Promise<DocumentMarker | null> {
+  let activeId = readActiveTabId(session)
+  try {
+    if (!activeId) {
+      const targets = await listPageTargets(boundCdpPort(session, port))
+      activeId = pickPageTarget(targets, "")?.id ?? ""
+    }
+  } catch {
+    return null
+  }
+  if (!activeId) return null
+  const marker = readDocumentMarker(eventsDir(session))
+  return marker?.targetId === activeId ? marker : null
 }
 
 const TEXTUAL =
@@ -1412,6 +2009,8 @@ async function main() {
       return run()
     })
   let state: PageState | TabLine | Record<string, unknown>
+  // Nonzero exits that are typed receipts rather than thrown errors.
+  let receiptExit = 0
   if (verb === "navigate")
     state = await onScreen(() => navigate(port, session, url ?? ""))
   else if (verb === "newtab")
@@ -1424,15 +2023,23 @@ async function main() {
     if (!arg) throw new Error(USAGE)
     state = await onScreen(() => switchTab(port, session, arg))
   } else if (verb === "closetab")
-    state = await onScreen(() => closeTab(port, session, arg ?? ""))
-  else if (verb === "url") state = await onScreen(() => current(port, session))
+    state = await onScreen(() =>
+      closeTab(port, session, arg ?? "", { last: flags.last === true }),
+    )
+  else if (verb === "dialog") {
+    const request = dialogRequest(args, flags)
+    const answered = await onScreen(() => dialogCmd(port, session, request))
+    state = answered.receipt
+    receiptExit = answered.exitCode
+  } else if (verb === "url")
+    state = await onScreen(() => current(port, session))
   else if (verb === "back")
     state = await onScreen(() => history(port, session, -1))
   else if (verb === "forward")
     state = await onScreen(() => history(port, session, 1))
   else if (verb === "reload")
     state = await onScreen(() => reload(port, session, flags.fresh === true))
-  else if (verb === "console") state = await consoleCmd(session, flags)
+  else if (verb === "console") state = await consoleCmd(port, session, flags)
   else if (verb === "network")
     state = await withHeal(session, () => networkCmd(session, args, flags))
   else if (verb === "metrics")
@@ -1457,12 +2064,25 @@ async function main() {
     return
   }
   console.log(JSON.stringify(redactBrowserReceipt(state)))
+  const row = state as Record<string, unknown>
+  const navigation = (row.navigation ?? undefined) as PageReceipt["navigation"]
   if (
     ["navigate", "newtab", "reload"].includes(verb) &&
-    "navigation" in state &&
-    (state.navigation as PageReceipt["navigation"])?.outcome !== "ready"
+    navigation &&
+    navigation.outcome !== "ready"
   )
     process.exitCode = 1
+  if (verb === "closetab" && row.refused === true) receiptExit = 1
+  if (receiptExit !== 0) {
+    const note =
+      typeof row.note === "string"
+        ? row.note
+        : verb === "newtab" && navigation?.code === "unsupported_url_scheme"
+          ? navigation.detail
+          : undefined
+    if (note) console.error(redactBrowserText(note))
+    process.exitCode = receiptExit
+  }
 }
 
 // The stderr line for a failed verb. A dead-renderer timeout recovers by
