@@ -17,6 +17,8 @@ import { join } from "node:path"
 
 const HEAL_SRC = join(import.meta.dir, "..", "images/opencode/screen-heal.sh")
 const UP_SRC = join(import.meta.dir, "..", "images/opencode/screen-up.sh")
+const LIST_SRC = join(import.meta.dir, "..", "images/opencode/screen-list.sh")
+const ENTRY_SRC = join(import.meta.dir, "..", "images/opencode/entrypoint.sh")
 
 type Sandbox = {
   tmp: string
@@ -28,6 +30,7 @@ type Sandbox = {
   state: string
   listFile: string
   pgrepExtra: string
+  pgrepPids: string
   sudoLog: string
   fakeLog: string
   logFile: string
@@ -76,6 +79,7 @@ async function makeSandbox(): Promise<Sandbox> {
     state: join(tmp, "state"),
     listFile: join(tmp, "screen-list.txt"),
     pgrepExtra: join(tmp, "pgrep-extra.txt"),
+    pgrepPids: join(tmp, "pgrep-pids.txt"),
     sudoLog: join(tmp, "sudo.log"),
     fakeLog: join(tmp, "fake.log"),
     logFile: join(tmp, "home", ".open-bot", "screens.log"),
@@ -93,7 +97,12 @@ async function makeSandbox(): Promise<Sandbox> {
     "pgrep",
     `[ "$1" = "-f" ] || exit 1
 pattern=$2
-if [ -s "$PGREP_EXTRA" ] && grep -Eq -- "$pattern" "$PGREP_EXTRA"; then exit 0; fi
+if [ -s "$PGREP_EXTRA" ] && grep -Eq -- "$pattern" "$PGREP_EXTRA"; then
+  # A match reports the fixture's fake servers (one pid per line), like the
+  # real pgrep -f, so a script that reads /proc/<pid> of each hit works.
+  cat "$PGREP_PIDS" 2>/dev/null
+  exit 0
+fi
 for d in /proc/[0-9]*; do
   [ -r "$d/cmdline" ] || continue
   # real pgrep never reports itself; the shim's own argv holds the pattern
@@ -179,6 +188,13 @@ setTimeout(() => process.exit(0), 6000)
     rewrite(await Bun.file(HEAL_SRC).text(), s),
   )
   chmodSync(join(s.bin, "screen-heal.sh"), 0o755)
+  // The real listing script under its own name: the shim above answers the
+  // other scripts' screen-list calls from a fixture file.
+  writeFileSync(
+    join(s.bin, "screen-list-real.sh"),
+    rewrite(await Bun.file(LIST_SRC).text(), s),
+  )
+  chmodSync(join(s.bin, "screen-list-real.sh"), 0o755)
   return s
 }
 
@@ -205,6 +221,30 @@ function livePid(s: Sandbox): number {
   return helper.pid
 }
 
+// A stand-in Xvfb for display DISPLAY: argv[0] is the real server's command
+// line and, when SESSION is given, its environment carries the owner marker
+// start_group stamps on every screen process. SESSION null models a server
+// from a pre-marker image.
+function xvfbPid(s: Sandbox, session: string | null, display: number): number {
+  const helper = Bun.spawn(
+    [
+      "bash",
+      "-c",
+      `exec -a "Xvfb :${display} -screen 0 1920x1200x24" sleep 60`,
+    ],
+    {
+      env: {
+        PATH: process.env.PATH ?? "",
+        ...(session ? { OB_SCREEN_SESSION: session } : {}),
+      },
+      stdout: "ignore",
+      stderr: "ignore",
+    },
+  )
+  s.helpers.push(helper)
+  return helper.pid
+}
+
 function writeRunDir(
   s: Sandbox,
   session: string,
@@ -220,7 +260,7 @@ function writeRunDir(
 
 async function run(
   s: Sandbox,
-  script: "screen-heal.sh" | "screen-up.sh",
+  script: "screen-heal.sh" | "screen-up.sh" | "screen-list-real.sh",
   ...args: string[]
 ) {
   const proc = Bun.spawn(["sh", join(s.bin, script), ...args], {
@@ -230,6 +270,7 @@ async function run(
       PATH: `${s.bin}:${process.env.PATH ?? ""}`,
       SANDBOX: s.tmp,
       PGREP_EXTRA: s.pgrepExtra,
+      PGREP_PIDS: s.pgrepPids,
       SUDO_LOG: s.sudoLog,
       FAKE_LOG: s.fakeLog,
       SCREEN_LIST_FIXTURE: s.listFile,
@@ -338,9 +379,11 @@ test("a live screen with a mismatched CDP binding requests allocator recovery", 
 test("screen-up refuses a display held by another live session", async () => {
   const s = await makeSandbox()
   try {
-    writeRunDir(s, "ses_b", 3, livePid(s))
+    const owner = xvfbPid(s, "ses_b", 3)
+    writeRunDir(s, "ses_b", 3, owner)
     socketAt(s, 3)
     writeFileSync(s.pgrepExtra, "Xvfb :3 -screen 0 1920x1200x24\n")
+    writeFileSync(s.pgrepPids, `${owner}\n`)
     const result = await run(s, "screen-up.sh", "ses_a", "3")
     expect(result.code).toBe(1)
     expect(result.stderr).toContain("display 3 is in use by another session")
@@ -392,3 +435,146 @@ test("a same-session display claim never blocks its own screen-up", async () => 
     cleanup(s)
   }
 }, 30000)
+
+const listedSessions = (stdout: string) =>
+  stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ")[0])
+
+test("a stale claim is retired once a new owner holds the display (#289)", async () => {
+  const s = await makeSandbox()
+  try {
+    // ses_a took display 3 over after ses_b's Xvfb died (container restart):
+    // ses_a's own Xvfb is live and marked, ses_b's claim and pid file
+    // survived in /run. Before the owner marker, ses_a's own Xvfb answered
+    // for ses_b's claim and every ensure of the real owner was refused.
+    const owner = xvfbPid(s, "ses_a", 3)
+    writeRunDir(s, "ses_a", 3, owner)
+    writeRunDir(s, "ses_b", 3, 99999999)
+    socketAt(s, 3)
+    writeFileSync(s.pgrepExtra, "Xvfb :3 -screen 0 1920x1200x24\n")
+    writeFileSync(s.pgrepPids, `${owner}\n`)
+    const result = await run(s, "screen-up.sh", "ses_a", "3")
+    expect(result.stderr).not.toContain("in use by another session")
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("ok 3")
+    expect(await Bun.file(join(s.run, "ses_b", "display")).exists()).toBe(false)
+    // Only the claim is retired; the dead owner's run_dir is not touched.
+    expect(await Bun.file(join(s.run, "ses_b", "xvfb.pid")).exists()).toBe(true)
+    const log = await Bun.file(s.logFile).text()
+    expect(log).toContain("stale-claim ses_a owner:ses_b")
+    expect(log).not.toContain("refused ses_a")
+  } finally {
+    cleanup(s)
+  }
+}, 30000)
+
+test("screen-up still refuses a display whose owner runs a pre-marker Xvfb", async () => {
+  const s = await makeSandbox()
+  try {
+    const owner = xvfbPid(s, null, 3)
+    writeRunDir(s, "ses_b", 3, owner)
+    socketAt(s, 3)
+    writeFileSync(s.pgrepExtra, "Xvfb :3 -screen 0 1920x1200x24\n")
+    writeFileSync(s.pgrepPids, `${owner}\n`)
+    const result = await run(s, "screen-up.sh", "ses_a", "3")
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("display 3 is in use by another session")
+    expect(await Bun.file(s.logFile).text()).toContain(
+      "refused ses_a owner:ses_b",
+    )
+  } finally {
+    cleanup(s)
+  }
+}, 20000)
+
+test("screen-up refuses an unlisted Xvfb that still backs another session's browser", async () => {
+  const s = await makeSandbox()
+  try {
+    // ses_b lost its run_dir, so it left no claim and is not listed, but its
+    // Xvfb and Chromium are alive: a working screen, never a stale one.
+    const other = xvfbPid(s, "ses_b", 3)
+    socketAt(s, 3)
+    writeFileSync(
+      s.pgrepExtra,
+      "Xvfb :3 -screen 0 1920x1200x24\nuser-data-dir=" +
+        s.profiles +
+        "/ses_b\n",
+    )
+    writeFileSync(s.pgrepPids, `${other}\n`)
+    const result = await run(s, "screen-up.sh", "ses_a", "3")
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("display 3 is in use by another session")
+    expect(await Bun.file(s.logFile).text()).toContain(
+      "refused-unlisted ses_a owner:ses_b",
+    )
+    expect(await Bun.file(join(s.run, "ses_a", "display")).exists()).toBe(false)
+  } finally {
+    cleanup(s)
+  }
+}, 20000)
+
+test("screen-up reclaims an orphaned Xvfb whose session has no browser left", async () => {
+  const s = await makeSandbox()
+  try {
+    const other = xvfbPid(s, "ses_b", 3)
+    socketAt(s, 3)
+    writeFileSync(s.pgrepExtra, "Xvfb :3 -screen 0 1920x1200x24\n")
+    writeFileSync(s.pgrepPids, `${other}\n`)
+    const result = await run(s, "screen-up.sh", "ses_a", "3")
+    expect(result.stderr).not.toContain("in use by another session")
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("ok 3")
+  } finally {
+    cleanup(s)
+  }
+}, 30000)
+
+test("screen-list drops a session whose Xvfb died on a display another session took over", async () => {
+  const s = await makeSandbox()
+  try {
+    const owner = xvfbPid(s, "ses_a", 3)
+    writeRunDir(s, "ses_a", 3, owner)
+    writeRunDir(s, "ses_b", 3, 99999999)
+    socketAt(s, 3)
+    // ses_b's Chromium is still up: the pid-file rule listed it on ses_a's
+    // Xvfb, and the allocator refused the whole user with a binding conflict.
+    writeFileSync(
+      s.pgrepExtra,
+      "Xvfb :3 -screen 0 1920x1200x24\nuser-data-dir=" +
+        s.profiles +
+        "/ses_b\n",
+    )
+    writeFileSync(s.pgrepPids, `${owner}\n`)
+    const result = await run(s, "screen-list-real.sh")
+    expect(result.code).toBe(0)
+    expect(listedSessions(result.stdout)).toEqual(["ses_a"])
+  } finally {
+    cleanup(s)
+  }
+}, 20000)
+
+test("screen-list keeps a session that runs a pre-marker Xvfb", async () => {
+  const s = await makeSandbox()
+  try {
+    const owner = xvfbPid(s, null, 3)
+    writeRunDir(s, "ses_a", 3, owner)
+    socketAt(s, 3)
+    writeFileSync(s.pgrepExtra, "Xvfb :3 -screen 0 1920x1200x24\n")
+    writeFileSync(s.pgrepPids, `${owner}\n`)
+    const result = await run(s, "screen-list-real.sh")
+    expect(listedSessions(result.stdout)).toEqual(["ses_a"])
+  } finally {
+    cleanup(s)
+  }
+}, 20000)
+
+test("the desktop entrypoint sweeps screen claims and X sockets before anything starts", async () => {
+  const entry = await Bun.file(ENTRY_SRC).text()
+  const sweep = entry.indexOf("rm -rf /run/open-bot/screens")
+  expect(sweep).toBeGreaterThan(0)
+  expect(entry.indexOf("rm -f /tmp/.X11-unix/X[0-9]*")).toBeGreaterThan(0)
+  // Ahead of the first thing that can own or serve a screen.
+  expect(sweep).toBeLessThan(entry.indexOf("seed-muse.sh"))
+})

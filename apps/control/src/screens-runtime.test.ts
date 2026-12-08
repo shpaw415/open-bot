@@ -3,6 +3,9 @@ import type { Db } from "@open-bot/db"
 import { HttpError } from "./http-error"
 import {
   ensureThreadScreen,
+  reconcileLostScreens,
+  releaseThreadScreen,
+  SCREEN_LOST_GRACE_MS,
   type ScreenProvisionState,
   type ScreenRuntime,
   screenProvisionLine,
@@ -160,4 +163,125 @@ test("conflicting bindings fail closed and readiness failures never publish a re
   f.runtime.ready = async () => {}
   await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
   expect(screenProvisionState(f.user, "ses_new").state).toBe("ready")
+})
+
+function fullDesktop() {
+  const f = fixture()
+  const cap = threadScreenCap()
+  const alive = Array.from({ length: cap }, (_, i) => ({
+    sessionId: `ses_idle${i}`,
+    display: i + 2,
+  }))
+  f.setAlive(alive)
+  for (const [index, row] of alive.entries()) {
+    f.rows.set(row.sessionId, {
+      sessionId: row.sessionId,
+      display: row.display,
+      lastActiveAt: (index + 1) * 1000,
+    })
+  }
+  return { ...f, cap, alive }
+}
+
+test("an LRU eviction persists the evicted session's downgrade and clears its row (#289)", async () => {
+  const f = fullDesktop()
+  const view = await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
+  // The least recently active idle screen gave up its display.
+  expect(view.display).toBe(2)
+  expect(f.rows.has("ses_idle0")).toBe(false)
+  expect(screenProvisionState(f.user, "ses_idle0")).toMatchObject({
+    state: "unallocated",
+    code: "screen_evicted",
+  })
+  expect(f.receipts).toContainEqual(
+    expect.objectContaining({
+      sessionId: "ses_idle0",
+      state: "unallocated",
+      code: "screen_evicted",
+    }),
+  )
+  expect(
+    f.receipts.filter((row) => row.sessionId === "ses_idle0"),
+  ).toHaveLength(1)
+})
+
+test("one failed eviction keeps its screen alive, its row, and is named in the capacity receipt", async () => {
+  const f = fullDesktop()
+  const run = f.runtime.run
+  f.runtime.run = async (user, role, script, args) => {
+    if (script.endsWith("screen-down.sh") && args[0] === "ses_idle0")
+      throw new HttpError(502, "desktop exec timed out", "screen_failed")
+    return run(user, role, script, args)
+  }
+  await expect(
+    ensureThreadScreen(f.db, f.user, "ses_new", f.runtime),
+  ).rejects.toMatchObject({ status: 429, code: "screen_capacity" })
+  expect(f.rows.has("ses_idle0")).toBe(true)
+  expect(f.receipts.some((row) => row.code === "screen_evicted")).toBe(false)
+  expect(screenProvisionLine(f.user, "ses_new")).toContain(
+    "1 idle screen(s) could not be evicted",
+  )
+})
+
+test("a stored allocation that stays unlisted is retired only after the grace", async () => {
+  const f = fixture()
+  f.rows.set("ses_gone", { sessionId: "ses_gone", display: 4, lastActiveAt: 1 })
+  const firstSeen = Date.now()
+  // First observation only starts the clock: a screen that is merely
+  // starting is unlisted for a few seconds.
+  await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
+  expect(f.rows.has("ses_gone")).toBe(true)
+  expect(f.receipts.some((row) => row.sessionId === "ses_gone")).toBe(false)
+  const later = firstSeen + SCREEN_LOST_GRACE_MS
+  expect(
+    await reconcileLostScreens(f.db, f.user, [], later - 1, f.runtime),
+  ).toEqual([])
+  // Coming back on the listing clears the clock…
+  expect(
+    await reconcileLostScreens(
+      f.db,
+      f.user,
+      [{ sessionId: "ses_gone" }],
+      later,
+      f.runtime,
+    ),
+  ).toEqual([])
+  // …so the loss has to hold for a full grace from scratch.
+  expect(
+    await reconcileLostScreens(
+      f.db,
+      f.user,
+      [{ sessionId: "ses_new" }],
+      later,
+      f.runtime,
+    ),
+  ).toEqual([])
+  expect(
+    await reconcileLostScreens(
+      f.db,
+      f.user,
+      [{ sessionId: "ses_new" }],
+      later + SCREEN_LOST_GRACE_MS,
+      f.runtime,
+    ),
+  ).toEqual(["ses_gone"])
+  expect(f.rows.has("ses_gone")).toBe(false)
+  expect(screenProvisionState(f.user, "ses_gone")).toMatchObject({
+    state: "unallocated",
+    code: "screen_lost",
+  })
+  expect(screenProvisionLine(f.user, "ses_gone")).toContain(
+    "ob-thread screen ses_gone --ensure",
+  )
+})
+
+test("releasing a screen persists its receipt", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_mine", f.runtime)
+  await releaseThreadScreen(f.db, f.user, "ses_mine", f.runtime)
+  expect(f.receipts.at(-1)).toMatchObject({
+    sessionId: "ses_mine",
+    state: "unallocated",
+    code: "screen_released",
+  })
 })

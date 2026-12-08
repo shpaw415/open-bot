@@ -92,6 +92,73 @@ async function persistProvisionState(
   ])
 }
 
+// The on-disk receipt outlives the control process and is what agents and
+// humans read (`ob-thread screen`, screens-state). Every state the allocator
+// leaves in memory is persisted too: until it was, eviction, release and
+// stop only changed the map, and 58 receipts read "ready" over 3 live
+// displays (#289).
+async function downgradeScreen(
+  runtime: Pick<ScreenRuntime, "persist">,
+  userId: string,
+  sessionId: string,
+  code: string,
+  message?: string,
+): Promise<ScreenProvisionState> {
+  const state: ScreenProvisionState = {
+    sessionId,
+    state: "unallocated",
+    code,
+    updatedAt: Date.now(),
+    ...(message ? { message } : {}),
+  }
+  provisionStates.set(`${userId}\0${sessionId}`, state)
+  capacitySnapshots.delete(`${userId}\0${sessionId}`)
+  await runtime.persist(userId, state).catch(() => {})
+  return state
+}
+
+// A stored allocation whose session dropped off the live listing has lost
+// its screen (crash, container restart, desktop-side teardown) while its
+// receipt still says ready. The loss must hold across SCREEN_LOST_GRACE_MS
+// on two separate ensures before it is retired: a screen that is merely
+// starting is unlisted for a few seconds and must never be downgraded.
+export const SCREEN_LOST_GRACE_MS = 120_000
+const unlistedSince = new Map<string, number>()
+
+export async function reconcileLostScreens(
+  db: Db,
+  userId: string,
+  listed: { sessionId: string }[],
+  now: number,
+  runtime: Pick<ScreenRuntime, "persist">,
+): Promise<string[]> {
+  const lost: string[] = []
+  for (const row of db.threadScreens(userId)) {
+    const key = `${userId}\0${row.sessionId}`
+    if (listed.some((item) => item.sessionId === row.sessionId)) {
+      unlistedSince.delete(key)
+      continue
+    }
+    const since = unlistedSince.get(key)
+    if (since === undefined) {
+      unlistedSince.set(key, now)
+      continue
+    }
+    if (now - since < SCREEN_LOST_GRACE_MS) continue
+    unlistedSince.delete(key)
+    db.clearThreadScreen(userId, row.sessionId)
+    await downgradeScreen(
+      runtime,
+      userId,
+      row.sessionId,
+      "screen_lost",
+      `The display process behind this allocation is gone. Request ob-thread screen ${row.sessionId} --ensure to allocate a new one.`,
+    )
+    lost.push(row.sessionId)
+  }
+  return lost
+}
+
 export function screenProvisionLine(userId: string, sessionId: string): string {
   const state = screenProvisionState(userId, sessionId)
   const prefix = `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}.`
@@ -377,6 +444,7 @@ async function ensureInner(
       "Conflicting live display claims; refusing to drive another session's screen.",
       "screen_binding_conflict",
     )
+  await reconcileLostScreens(db, userId, listed, Date.now(), runtime)
   const row = db.threadScreen(userId, sessionId)
   const current = listed.find((item) => item.sessionId === sessionId)
   if (await runtime.held(userId, sessionId)) {
@@ -439,23 +507,29 @@ async function ensureInner(
           ...listed.filter((row) => row.held).map((row) => row.sessionId),
         ],
   )
+  // One failing teardown must not abort the others: a victim whose
+  // screen-down fails simply stays alive and keeps its display below.
+  const evicted: string[] = []
+  const failedEvictions: unknown[] = []
   for (const victim of victims) {
-    await runtime.run(userId, "opencode", "/opt/open-bot/screen-down.sh", [
-      victim,
-      "--note",
-      "lru",
-    ])
-    await runtime.run(userId, "computer", "/opt/open-bot/vnc-down.sh", [victim])
-    db.clearThreadScreen(userId, victim)
-    provisionStates.set(`${userId}\0${victim}`, {
-      sessionId: victim,
-      state: "unallocated",
-      code: "screen_evicted",
-      updatedAt: Date.now(),
-    })
+    try {
+      await runtime.run(userId, "opencode", "/opt/open-bot/screen-down.sh", [
+        victim,
+        "--note",
+        "lru",
+      ])
+      await runtime.run(userId, "computer", "/opt/open-bot/vnc-down.sh", [
+        victim,
+      ])
+      db.clearThreadScreen(userId, victim)
+      await downgradeScreen(runtime, userId, victim, "screen_evicted")
+      evicted.push(victim)
+    } catch (error) {
+      failedEvictions.push(error)
+    }
   }
   const busyDisplays = listed
-    .filter((item) => !victims.includes(item.sessionId))
+    .filter((item) => !evicted.includes(item.sessionId))
     .map((item) => item.display)
   const display = pickDisplay(busyDisplays, row?.display ?? null)
   if (display === null || busyDisplays.length >= threadScreenCap()) {
@@ -465,6 +539,10 @@ async function ensureInner(
     // other screen's identity is exposed.
     const cap = threadScreenCap()
     const heldCount = listed.filter((item) => item.held).length
+    const evictionNote =
+      failedEvictions.length > 0
+        ? ` ${failedEvictions.length} idle screen(s) could not be evicted (desktop-side teardown failed); re-request --ensure shortly.`
+        : ""
     const snapshot: ScreenCapacitySnapshot =
       busy === null
         ? {
@@ -488,8 +566,8 @@ async function ensureInner(
     throw new HttpError(
       429,
       busy === null
-        ? `Thread screen capacity could not be verified: ${listed.length} screen(s) alive (${heldCount} held) of ${cap}, but the busy-status check failed — refusing to evict. Re-request --ensure shortly; no other screen was taken.`
-        : `Thread screen capacity is occupied: ${busyDisplays.length - heldCount} active + ${heldCount} held of ${cap}. Wait for a screen to free, then request --ensure; no other screen was taken.`,
+        ? `Thread screen capacity could not be verified: ${listed.length} screen(s) alive (${heldCount} held) of ${cap}, but the busy-status check failed — refusing to evict. Re-request --ensure shortly; no other screen was taken.${evictionNote}`
+        : `Thread screen capacity is occupied: ${busyDisplays.length - heldCount} active + ${heldCount} held of ${cap}. Wait for a screen to free, then request --ensure; no other screen was taken.${evictionNote}`,
       "screen_capacity",
     )
   }
@@ -776,12 +854,7 @@ export async function releaseThreadScreen(
     }
     await runtime.stop(userId, id, false, "released")
     db.clearThreadScreen(userId, id)
-    provisionStates.set(`${userId}\0${id}`, {
-      sessionId: id,
-      state: "unallocated",
-      code: "screen_released",
-      updatedAt: Date.now(),
-    })
+    await downgradeScreen(runtime, userId, id, "screen_released")
   })
   return { released: true, keptData: true }
 }
@@ -801,7 +874,9 @@ export function stopThreadScreen(
       // desktop may be asleep, or the image has not been rebuilt yet
     }
     db.clearThreadScreen(userId, id)
-    provisionStates.delete(`${userId}\0${id}`)
+    // Not awaited: thread deletion must not wait on the desktop, which may
+    // be asleep — the receipt is best-effort like the teardown above.
+    void downgradeScreen(screenRuntime, userId, id, "screen_stopped")
   })
 }
 

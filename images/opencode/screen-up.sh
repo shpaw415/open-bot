@@ -26,12 +26,14 @@ chmod 1777 /tmp/.X11-unix
 
 audit() {
   # One line per start/stop/heal so a "who took the screen" question has an
-  # answer. Never fatal.
+  # answer. Three scripts append here: write under a lock, or two of them
+  # interleave into a corrupted line exactly when the transition matters.
+  # Never fatal.
   local file=/home/agent/.open-bot/screens.log
   (touch "$file" && chmod 0666 "$file") 2>/dev/null || true
-  printf '%s %s %s %s\n' \
-    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" "$session" "${2:-$display}" \
-    >>"$file" 2>/dev/null || true
+  (exec 7>>"$file" && flock 7 && printf '%s %s %s %s\n' \
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$1" "$session" "${2:-$display}" >&7) \
+    2>/dev/null || true
 }
 
 # Per-display claim: a prompt-time ensure (control plane) and a CLI-side heal
@@ -82,6 +84,7 @@ start_group() {
     HOME=/home/agent \
     DISPLAY=":$display" \
     XDG_RUNTIME_DIR="/tmp/open-bot-runtime-$display" \
+    OB_SCREEN_SESSION="$session" \
     "$@" >/tmp/open-bot-$name-$display.log 2>&1 8>&- 9>&- &
   echo $! >"$run_dir/$name.pid"
 }
@@ -137,18 +140,65 @@ start_chromium() {
   fi
 }
 
+# Ownership is a property of the live Xvfb: start_group stamps every server
+# with OB_SCREEN_SESSION, so the display's holder is read off the process.
+# A claim file in /run outlives none of its processes yet survives a
+# container restart (writable layer), and a claim whose owner died must
+# never refuse the session that now runs on the display (#289).
+xvfb_pids() {
+  pgrep -f "^Xvfb :$1 " 2>/dev/null || true
+}
+
+environ_marker() {
+  tr '\0' '\n' <"/proc/$1/environ" 2>/dev/null | grep '^OB_SCREEN_SESSION=' || true
+}
+
+cmdline_is_xvfb() {
+  tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "Xvfb :$2 "
+}
+
+# claim_live OWNER DISPLAY — true only when an Xvfb on DISPLAY belongs to
+# OWNER. An Xvfb from a pre-marker image falls back to the claimant's own pid
+# file, which is the rule that let a stale claim pass once a new owner's
+# Xvfb answered for it.
+claim_live() {
+  claim_dir=/run/open-bot/screens/$1
+  for xp in $(xvfb_pids "$2"); do
+    marker=$(environ_marker "$xp")
+    if [ -n "$marker" ]; then
+      [ "$marker" = "OB_SCREEN_SESSION=$1" ] && return 0
+      continue
+    fi
+    claim_pid=$(cat "$claim_dir/xvfb.pid" 2>/dev/null || true)
+    case "$claim_pid" in
+      '' | *[!0-9]*) continue ;;
+    esac
+    kill -0 "$claim_pid" 2>/dev/null || continue
+    cmdline_is_xvfb "$claim_pid" "$2" && return 0
+  done
+  return 1
+}
+
+refuse_display() {
+  audit "$1" "$2"
+  rm -f "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/cdp/$session"
+  echo "display $display is in use by another session" >&2
+  exit 1
+}
+
 for claim in /run/open-bot/screens/*/display; do
   [ -f "$claim" ] || continue
   owner=$(basename "$(dirname "$claim")")
   [ "$owner" = "$session" ] && continue
-  if [ "$(cat "$claim" 2>/dev/null)" = "$display" ] \
-    && [ -S "/tmp/.X11-unix/X$display" ] \
-    && pgrep -f "^Xvfb :$display " >/dev/null 2>&1; then
-    audit refused "owner:$owner"
-    rm -f "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/cdp/$session"
-    echo "display $display is in use by another session" >&2
-    exit 1
+  [ "$(cat "$claim" 2>/dev/null)" = "$display" ] || continue
+  if ! claim_live "$owner" "$display"; then
+    # Only the claim is retired, never the owner's run_dir: its own screen-up
+    # may be mid-start and writes fresh pid files there.
+    rm -f "$claim"
+    audit stale-claim "owner:$owner"
+    continue
   fi
+  refuse_display refused "owner:$owner"
 done
 
 if [ -f "$run_dir/display" ] && [ "$(cat "$run_dir/display")" = "$display" ]; then
@@ -176,6 +226,20 @@ fi
 # prompt picks a free display. A claim only counts while a live Xvfb actually
 # holds the display: a crashed owner (SIGKILLed container, OOM) leaves a stale
 # run_dir and socket behind, and the takeover below reclaims those safely.
+# The same goes for an Xvfb whose owner lost its run_dir and so is invisible
+# to the allocator: it is reclaimed once that session's browser is gone, and
+# refused while a browser still runs behind it — tearing that down would
+# destroy somebody's working screen.
+for xp in $(xvfb_pids "$display"); do
+  marker=$(environ_marker "$xp")
+  case "$marker" in
+    '' | "OB_SCREEN_SESSION=$session") continue ;;
+  esac
+  other=${marker#OB_SCREEN_SESSION=}
+  if pgrep -f "user-data-dir=/home/agent/.config/chromium-threads/$other" >/dev/null 2>&1; then
+    refuse_display refused-unlisted "owner:$other"
+  fi
+done
 for name in xvfb openbox chromium devtools; do
   if [ -f "$run_dir/$name.pid" ]; then
     pid=$(cat "$run_dir/$name.pid")

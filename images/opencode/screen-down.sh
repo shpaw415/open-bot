@@ -76,14 +76,15 @@ if [ -n "$display" ]; then
   pkill -f "Xvfb :$display " 2>/dev/null || true
   rm -f "/tmp/.X11-unix/X$display"
 fi
-rm -f "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/vnc/$session.hold"
+rm -f "/home/agent/.open-bot/vnc/$session" "/home/agent/.open-bot/vnc/$session.hold" \
+  "/home/agent/.open-bot/cdp/$session"
 if [ "$purge" -eq 1 ]; then
   rm -rf "$profile"
   rm -rf "/home/agent/.config/apps/chrome/$session" "/home/agent/.config/apps/chrome/$session"-* 2>/dev/null || true
 fi
 file=/home/agent/.open-bot/screens.log
 (touch "$file" && chmod 0666 "$file") 2>/dev/null || true
-printf '%s down %s %s %s\n' \
-  "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$session" "${display:-none}" "$note" \
-  >>"$file" 2>/dev/null || true
+(exec 7>>"$file" && flock 7 && printf '%s down %s %s %s\n' \
+  "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$session" "${display:-none}" "$note" >&7) \
+  2>/dev/null || true
 echo ok

@@ -2,6 +2,12 @@
 set -eu
 export HOME=/home/agent
 mkdir -p /home/agent/workspace /home/agent/plugins-create /home/agent/.config/opencode/skills /home/agent/.local/bin /home/agent/.local/share/opencode /home/agent/.openviking /home/agent/.open-bot /tmp/.X11-unix /home/agent/.config/chromium /home/agent/.config/chromium-threads
+# Per-thread screen claims and X sockets outlive a container restart (both
+# sit on the writable layer) while none of their processes do. A claim left
+# by the previous boot refused the display's next real owner on every ensure
+# (#289); no Xvfb survives the restart, so every one of them is stale.
+rm -rf /run/open-bot/screens
+rm -f /tmp/.X11-unix/X[0-9]* /tmp/.X11-unix/.X[0-9]*-lock
 if [ -d /opt/image-usr-local ]; then
   mkdir -p /usr/local
   cp -a /opt/image-usr-local/. /usr/local/
