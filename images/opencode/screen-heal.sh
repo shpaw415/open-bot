@@ -10,12 +10,13 @@ case "$session" in
 esac
 audit() {
   # Recovery/refusal events only — the healthy fast path runs on every CLI
-  # call and must stay cheap and quiet.
+  # call and must stay cheap and quiet. Appended under a lock: screen-up and
+  # screen-down write the same file.
   file=/home/agent/.open-bot/screens.log
   (touch "$file" && chmod 0666 "$file") 2>/dev/null || true
-  printf '%s heal %s %s %s\n' \
-    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$session" "${1:-}" "${2:-}" \
-    >>"$file" 2>/dev/null || true
+  (exec 7>>"$file" && flock 7 && printf '%s heal %s %s %s\n' \
+    "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$session" "${1:-}" "${2:-}" >&7) \
+    2>/dev/null || true
 }
 list=/opt/open-bot/screen-list.sh
 chromium() {
