@@ -3,6 +3,8 @@ import * as docker from "./docker"
 import {
   desktopProcesses,
   killDesktopProcess,
+  lostDesktopProcesses,
+  noticePhase,
   parseProcessList,
 } from "./processes"
 
@@ -119,6 +121,97 @@ describe("control routes ride opencodeExec on the shim", () => {
       await expect(desktopProcesses("u1")).rejects.toThrow(
         "update the desktop image",
       )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
+describe("lostDesktopProcesses (#291)", () => {
+  test("lists the session's tombstones with the relaunch command", async () => {
+    const spy = spyOn(docker, "opencodeExec").mockImplementation(async () =>
+      execResult(
+        JSON.stringify([
+          {
+            id: "p-abcdef01",
+            name: "c12-run",
+            session: "ses_1",
+            lastPhase: "phase-2",
+          },
+        ]),
+      ),
+    )
+    try {
+      expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([
+        {
+          id: "p-abcdef01",
+          name: "c12-run",
+          lastPhase: "phase-2",
+          relaunch: "ob-process relaunch p-abcdef01",
+        },
+      ])
+      expect(spy.mock.calls[0]?.[1]).toEqual([
+        "/usr/local/bin/ob-process",
+        "lost",
+        "--session",
+        "ses_1",
+        "--json",
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test("a last phase is text a notice may quote: no ANSI, no secret, capped", () => {
+    expect(noticePhase("\u001b[1;32mphase-3\u001b[0m  done\n")).toBe(
+      "phase-3 done",
+    )
+    expect(
+      noticePhase("token Bearer sk-abcdefghijklmnopqrstuvwx used"),
+    ).not.toContain("sk-abcdefghijklmnopqrstuvwx")
+    expect(noticePhase("x".repeat(400))?.length).toBe(160)
+    expect(noticePhase(7)).toBeNull()
+    expect(noticePhase("   ")).toBeNull()
+  })
+
+  test("junk rows and a desktop that cannot answer are nothing known", async () => {
+    const spy = spyOn(docker, "opencodeExec")
+    try {
+      spy.mockImplementation(async () =>
+        execResult('[null, {"id": 5}, {"id": "p-okokokok"}]'),
+      )
+      expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([
+        {
+          id: "p-okokokok",
+          name: "?",
+          lastPhase: null,
+          relaunch: "ob-process relaunch p-okokokok",
+        },
+      ])
+      spy.mockImplementation(async () => execResult("not json"))
+      expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([])
+      spy.mockImplementation(async () => {
+        throw new Error("desktop does not have ob-process")
+      })
+      expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test("a lookup that never answers gives up within its budget", async () => {
+    // The screen route awaits this inside its per-user lock at the very
+    // moment a desktop is saturated (#279): it must not hang the route.
+    const spy = spyOn(docker, "opencodeExec").mockImplementation(
+      () => new Promise(() => {}),
+    )
+    try {
+      const started = Date.now()
+      expect(await lostDesktopProcesses("u1", "ses_1", 80)).toEqual([])
+      expect(Date.now() - started).toBeLessThan(2_000)
+      // and the exec client itself is killed soon after the wait (the
+      // budget plus a margin, so a late answer is still read)
+      expect(spy.mock.calls[0]?.[2]).toBeGreaterThanOrEqual(1_500)
     } finally {
       spy.mockRestore()
     }

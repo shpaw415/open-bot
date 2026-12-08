@@ -1,10 +1,19 @@
 import type { Db } from "@open-bot/db"
 import { desktopExec, endpoint, opencodeExec } from "./docker"
 import { maxThreadScreens } from "./env"
+import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
 import { lostDesktopProcesses } from "./processes"
 import { parseSessionStatusMap } from "./session-state"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
+
+// A replacement whose allocation failed after the browser had started
+// (a readiness timeout): the next ensure finds the screen alive and would
+// take the "already there" path, so the notice is owed until delivered.
+const pendingReplacement = new Map<
+  string,
+  NonNullable<EnsuredScreen["replaced"]>
+>()
 
 export const DISPLAY_MIN = 2
 export const DISPLAY_MAX = 9
@@ -439,7 +448,10 @@ async function ensureInner(
   // The receipt as it was before this ensure touched it: the eviction and
   // release codes are the evidence of WHY a screen has to be replaced.
   prior: ScreenProvisionState | undefined,
+  hooks: { onReplacing?: () => Promise<void> } = {},
 ): Promise<EnsuredScreen> {
+  const key = `${userId}\0${sessionId}`
+  const owed = pendingReplacement.get(key)
   const listed = parseScreenList(
     await runtime.run(userId, "opencode", "/opt/open-bot/screen-list.sh", []),
   )
@@ -459,12 +471,15 @@ async function ensureInner(
   const row = db.threadScreen(userId, sessionId)
   const current = listed.find((item) => item.sessionId === sessionId)
   if (await runtime.held(userId, sessionId)) {
-    if (current)
+    if (current) {
+      if (owed) pendingReplacement.delete(key)
       return {
         ...view(sessionId, current.display),
         held: true,
         system: `${vncSystemLine(sessionId, rfbPortFor(current.display))} ${holdSystemLine()}`,
+        ...(owed ? { replaced: owed } : {}),
       }
+    }
     throw new HttpError(
       423,
       "The user holds this screen. Stop input until they return control.",
@@ -490,8 +505,29 @@ async function ensureInner(
       rfbPort: port,
       lastActiveAt: Date.now(),
     })
-    return view(sessionId, current.display)
+    // A replacement that failed at readiness left the browser up: this
+    // "already there" pass is where its notice is finally delivered.
+    if (owed) pendingReplacement.delete(key)
+    return owed
+      ? { ...view(sessionId, current.display), replaced: owed }
+      : view(sessionId, current.display)
   }
+
+  // The session is not listed: any allocation below replaces a screen that
+  // was lost under it (#288). The eviction and release receipts say so
+  // exactly; anything else (a restart, a crash) is a restart-class loss
+  // and is not guessed further.
+  const replacing: EnsuredScreen["replaced"] =
+    prior?.code === "screen_evicted"
+      ? "evicted"
+      : prior?.code === "screen_released"
+        ? "released"
+        : (row !== undefined && row !== null) ||
+            prior?.state === "ready" ||
+            prior?.state === "held" ||
+            prior?.code === "screen_lost"
+          ? "desktop_restart"
+          : (owed ?? undefined)
 
   const stored = db.threadScreens(userId)
   // CLI tools drive screens without bumping lastActiveAt in the DB; the
@@ -583,6 +619,14 @@ async function ensureInner(
     )
   }
   const port = rfbPortFor(display)
+  if (replacing) {
+    // Owed from the first attempt on: a failure below (a readiness timeout
+    // after the browser started) must not cost the thread its notice. And
+    // a screen that read `ready` while dead reads `allocating` while it is
+    // being replaced, not `ready`.
+    pendingReplacement.set(key, replacing)
+    await hooks.onReplacing?.()
+  }
   await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
     sessionId,
     String(display),
@@ -600,23 +644,9 @@ async function ensureInner(
     rfbPort: port,
     lastActiveAt: Date.now(),
   })
-  // The session was not listed but had a screen: this allocation replaces
-  // one that was lost under it (#288). The eviction and release receipts
-  // say so exactly; anything else (a restart, a crash) is a restart-class
-  // loss and is not guessed further.
-  const replaced: EnsuredScreen["replaced"] =
-    prior?.code === "screen_evicted"
-      ? "evicted"
-      : prior?.code === "screen_released"
-        ? "released"
-        : (row !== undefined && row !== null) ||
-            prior?.state === "ready" ||
-            prior?.state === "held" ||
-            prior?.code === "screen_lost"
-          ? "desktop_restart"
-          : undefined
-  return replaced
-    ? { ...view(sessionId, display), replaced }
+  pendingReplacement.delete(key)
+  return replacing
+    ? { ...view(sessionId, display), replaced: replacing }
     : view(sessionId, display)
 }
 
@@ -633,16 +663,21 @@ async function notifyScreenReplaced(
   sessionId: string,
   replaced: NonNullable<EnsuredScreen["replaced"]>,
   runtime: ScreenRuntime,
+  hub?: EventHub,
 ) {
   // Only the job list is best-effort: a desktop that cannot answer must
-  // not cost the thread its notice.
+  // not cost the thread its notice. Jobs are attached to a restart only:
+  // eviction and release stop the screen's processes, not the user's jobs,
+  // and old restart tombstones must not read as "died with it".
   let lost: Awaited<ReturnType<typeof lostDesktopProcesses>> = []
-  try {
-    lost = runtime.lost
-      ? await runtime.lost(userId, sessionId)
-      : await lostDesktopProcesses(userId, sessionId)
-  } catch {
-    lost = []
+  if (replaced === "desktop_restart") {
+    try {
+      lost = runtime.lost
+        ? await runtime.lost(userId, sessionId)
+        : await lostDesktopProcesses(userId, sessionId)
+    } catch {
+      lost = []
+    }
   }
   try {
     const cause =
@@ -663,14 +698,11 @@ async function notifyScreenReplaced(
           `- ${job.name} (${job.id})${job.lastPhase ? `, last phase: ${job.lastPhase}` : ""} — resume with \`${job.relaunch}\``,
         )
     }
-    await enqueueDelegationMessage(
-      db,
-      userId,
-      sessionId,
-      lines.join("\n"),
-      undefined,
-      { kind: "notice", subject: sessionId, emittedAt: Date.now() },
-    )
+    enqueueDelegationMessage(db, userId, sessionId, lines.join("\n"), hub, {
+      kind: "notice",
+      subject: sessionId,
+      emittedAt: Date.now(),
+    })
   } catch (caught) {
     console.error("screen replacement notice not enqueued", caught)
   }
@@ -805,6 +837,7 @@ export function ensureThreadScreen(
   userId: string,
   sessionId: string,
   runtime = screenRuntime,
+  hub?: EventHub,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
@@ -813,13 +846,18 @@ export function ensureThreadScreen(
   if (existing) return existing
   // A healthy screen stays `ready` while it is re-ensured (every prompt
   // re-ensures): publishing `allocating` here made a working screen read
-  // as still-provisioning for the length of the check (#288/#305).
+  // as still-provisioning for the length of the check (#288/#305). The
+  // receipt's code rides along, so an eviction or release stays visible
+  // as the reason the next allocation is a replacement.
   const previous = provisionStates.get(key)
   if (previous?.state !== "ready" && previous?.state !== "held") {
     provisionStates.set(key, {
       sessionId: id,
       state: "allocating",
       updatedAt: Date.now(),
+      ...(previous?.code
+        ? { code: previous.code, message: previous.message }
+        : {}),
     })
   }
   const publish = async (state: ScreenProvisionState) => {
@@ -827,16 +865,26 @@ export function ensureThreadScreen(
     await runtime.persist(userId, state).catch(() => {})
   }
   const job = lockUser(userId, async () => {
+    // Read under the lock: an operation that ran before this one may have
+    // changed the receipt since the call.
+    const prior = provisionStates.get(key) ?? previous
     await publish(screenProvisionState(userId, id))
     try {
-      const view = await ensureInner(db, userId, id, runtime, previous)
+      const view = await ensureInner(db, userId, id, runtime, prior, {
+        onReplacing: () =>
+          publish({
+            sessionId: id,
+            state: "allocating",
+            updatedAt: Date.now(),
+          }),
+      })
       await publish({
         sessionId: id,
         state: view.held ? "held" : "ready",
         updatedAt: Date.now(),
       })
       if (view.replaced)
-        await notifyScreenReplaced(db, userId, id, view.replaced, runtime)
+        await notifyScreenReplaced(db, userId, id, view.replaced, runtime, hub)
       const { replaced: _replaced, ...plain } = view
       return plain
     } catch (error) {
@@ -883,6 +931,7 @@ export async function ensureThreadScreenWait(
   sessionId: string,
   waitSeconds: number,
   runtime = screenRuntime,
+  hub?: EventHub,
 ): Promise<ThreadScreenView> {
   const requested = Number.isFinite(waitSeconds) ? Math.floor(waitSeconds) : 0
   const capped = Math.max(0, Math.min(requested, SCREEN_WAIT_MAX_SECONDS))
@@ -890,7 +939,7 @@ export async function ensureThreadScreenWait(
   const startedAt = Date.now()
   for (;;) {
     try {
-      return await ensureThreadScreen(db, userId, sessionId, runtime)
+      return await ensureThreadScreen(db, userId, sessionId, runtime, hub)
     } catch (error) {
       if (
         !(error instanceof HttpError) ||

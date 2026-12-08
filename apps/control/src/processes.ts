@@ -1,5 +1,7 @@
 import { opencodeExec } from "./docker"
 import { HttpError } from "./http-error"
+import { stripAnsi } from "./login-urls"
+import { redactSecrets } from "./watchdog-rules"
 
 export const PROCESS_ID_PATTERN = /^p-[0-9a-f]{8}$/
 const MAX_PROCESSES = 100
@@ -16,11 +18,16 @@ export type DesktopProcess = {
   rssBytes: number | null
 }
 
-async function runObProcess(userId: string, args: string[]) {
-  const result = await opencodeExec(userId, [
-    "/usr/local/bin/ob-process",
-    ...args,
-  ])
+async function runObProcess(
+  userId: string,
+  args: string[],
+  timeoutMs?: number,
+) {
+  const result = await opencodeExec(
+    userId,
+    ["/usr/local/bin/ob-process", ...args],
+    timeoutMs,
+  )
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim()
     if (/not found|No such file/i.test(detail)) {
@@ -104,8 +111,11 @@ export function parseProcessList(text: string): DesktopProcess[] {
 
 export async function desktopProcesses(
   userId: string,
+  timeoutMs?: number,
 ): Promise<DesktopProcess[]> {
-  return parseProcessList(await runObProcess(userId, ["list", "--json"]))
+  return parseProcessList(
+    await runObProcess(userId, ["list", "--json"], timeoutMs),
+  )
 }
 
 export type LostProcess = {
@@ -115,26 +125,54 @@ export type LostProcess = {
   relaunch: string
 }
 
+// The `lost` lookup runs inside the screen route's per-user lock, at the
+// very moment a desktop is saturated by its relaunch (#279): the caller
+// waits no longer than this, and the exec client is killed soon after so
+// none is left hanging behind the wait.
+export const LOST_PROCESSES_BUDGET_MS = 4_000
+export const LOST_PHASE_MAX = 160
+
+/**
+ * A job's last log line as a notice may quote it: ANSI stripped, secrets
+ * redacted (a build can echo a token), whitespace folded, capped.
+ */
+export function noticePhase(text: unknown): string | null {
+  if (typeof text !== "string") return null
+  const clean = redactSecrets(stripAnsi(text)).replace(/\s+/g, " ").trim()
+  return clean ? clean.slice(0, LOST_PHASE_MAX) : null
+}
+
 /**
  * Jobs a desktop restart killed for one session (#291): ob-process
  * tombstones. Best-effort by design — an image without `lost`, or a
- * desktop that cannot answer, is "nothing known", never an error for the
- * caller, because this only feeds an informational notice.
+ * desktop that cannot answer within the budget, is "nothing known", never
+ * an error for the caller, because this only feeds an informational notice.
  */
 export async function lostDesktopProcesses(
   userId: string,
   sessionId: string,
+  budgetMs: number = LOST_PROCESSES_BUDGET_MS,
 ): Promise<LostProcess[]> {
   let text: string
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    text = await runObProcess(userId, [
-      "lost",
-      "--session",
-      sessionId,
-      "--json",
+    text = await Promise.race([
+      runObProcess(
+        userId,
+        ["lost", "--session", sessionId, "--json"],
+        budgetMs + 1_500,
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("lost lookup timed out")),
+          budgetMs,
+        )
+      }),
     ])
   } catch {
     return []
+  } finally {
+    clearTimeout(timer)
   }
   try {
     const rows = JSON.parse(text)
@@ -150,10 +188,7 @@ export async function lostDesktopProcesses(
           typeof (row as Record<string, unknown>).name === "string"
             ? String((row as Record<string, unknown>).name)
             : "?",
-        lastPhase:
-          typeof (row as Record<string, unknown>).lastPhase === "string"
-            ? String((row as Record<string, unknown>).lastPhase)
-            : null,
+        lastPhase: noticePhase((row as Record<string, unknown>).lastPhase),
         relaunch: `ob-process relaunch ${id}`,
       })
     }

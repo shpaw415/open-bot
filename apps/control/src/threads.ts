@@ -577,7 +577,9 @@ export async function handleThreads(
           )
         } else {
           await Promise.race([
-            ensureThreadScreen(db, agent.id, root).catch(() => null),
+            ensureThreadScreen(db, agent.id, root, undefined, hub).catch(
+              () => null,
+            ),
             new Promise<null>((resolve) => {
               timer = setTimeout(() => resolve(null), 2000)
             }),

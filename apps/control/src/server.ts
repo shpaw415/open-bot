@@ -2006,7 +2006,7 @@ async function api(
       basic(desktop.opencodePassword),
       String(body.sessionId ?? ""),
     )
-    const screen = await ensureThreadScreen(db, user.id, root)
+    const screen = await ensureThreadScreen(db, user.id, root, undefined, hub)
     return json({
       sessionId: screen.sessionId,
       path: screen.path,
@@ -2037,7 +2037,7 @@ async function api(
       basic(desktop.opencodePassword),
       String(body.sessionId ?? ""),
     )
-    const screen = await ensureThreadScreen(db, user.id, root)
+    const screen = await ensureThreadScreen(db, user.id, root, undefined, hub)
     await setScreenHold(user.id, root, true)
     return json({
       sessionId: screen.sessionId,
@@ -2123,7 +2123,7 @@ async function api(
       basic(desktop.opencodePassword),
       String(body.sessionId ?? ""),
     )
-    const screen = await ensureThreadScreen(db, user.id, root)
+    const screen = await ensureThreadScreen(db, user.id, root, undefined, hub)
     const launch = await launchDesktopApp(
       user.id,
       root,
