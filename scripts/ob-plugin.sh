@@ -319,6 +319,13 @@ REVIEW_PAYLOAD_FILE_CHARS=1000000
 REVIEW_PAYLOAD_TOTAL_CHARS=2000000
 REVIEW_MANIFEST_CHARS=150000
 REVIEW_TAR_PATH_MAX=99
+# The control plane bundles dashboard.pages.ui into one HTML file at install
+# and refuses a bundle past this many bytes (MAX_UI_BUNDLE_BYTES in
+# apps/control/src/plugin-artifact.ts; the plugin-kit drift test pins both).
+UI_BUNDLE_CAP_BYTES=8388608
+# A payload this close to a window still publishes; the headroom warning says
+# so before the next edit tips it over.
+REVIEW_HEADROOM_PERCENT=80
 
 # `ob-plugin validate` ends with exactly ONE outcome line — the last line on
 # stdout, and the only place the words "valid" and "rejected" appear:
@@ -334,17 +341,34 @@ add_error() { printf '%s\n' "$1" >> "$errors"; }
 add_warning() { printf '%s\n' "$1" >> "$warnings"; }
 count_lines() { wc -l < "$1" | tr -d ' '; }
 
-# Local filesystem pre-checks the control-plane validate cannot do (it never
-# sees the checkout): every declared files[].source must exist on disk — a
-# typo passes validate and only 404s at install, or worse, after the tag and
-# release are cut — and payload/manifest sizes must fit the security-review
-# windows. Window constants mirror packages/plugin-kit (REVIEW_*); the
-# plugin-kit drift test asserts this text stays in sync. Findings append to
-# $errors; the scan never decides the outcome itself.
+# Characters as the marketplace review counts them: UTF-16 code units of the
+# decoded text (a JavaScript string's length). iconv -t UTF-16BE writes two
+# bytes per unit; a file that is not valid UTF-8, or a host without iconv,
+# falls back to the byte count, which is never smaller than the review's count.
+file_chars() {
+  chars=$(wc -c < "$1" | tr -d ' ')
+  if command -v iconv >/dev/null 2>&1 && iconv -f UTF-8 -t UTF-16BE < "$1" > "$work/utf16" 2>/dev/null; then
+    chars=$(( $(wc -c < "$work/utf16" | tr -d ' ') / 2 ))
+  fi
+  printf '%s' "$chars"
+}
+
+# Local pre-checks the control-plane validate cannot do (it never sees the
+# checkout): every declared files[].source must exist on disk — a typo passes
+# validate and only 404s at install, or worse, after the tag and release are
+# cut — and payload/manifest sizes must fit the security-review windows, so
+# the budget is known before a vendor bundle is inlined, not after. Window
+# constants mirror packages/plugin-kit (REVIEW_*); the plugin-kit drift test
+# asserts this text stays in sync. One record per declared source lands in
+# $work/budget (state, source, bytes, chars, counted — tab-separated); the
+# findings append to $errors/$warnings and the scan never decides the outcome.
 payload_scan() {
   dir="$1"
   file="$2"
-  total=0
+  total_chars=0
+  payload_files=0
+  ui_entry=""
+  : > "$work/budget"
   jq -r '[(.files // [])[] | .source] | .[]' "$file" > "$work/sources" 2>/dev/null || : > "$work/sources"
   while IFS= read -r source; do
     [ -n "$source" ] || continue
@@ -358,22 +382,126 @@ payload_scan() {
     fi
     if [ ! -f "$dir/$source" ]; then
       add_error "declared files[] source \"$source\" is missing from the plugin directory — fix the spelling or add the file (the release review cannot read it, and the install would only 404 later)"
+      printf 'missing\t%s\t0\t0\t0\n' "$source" >> "$work/budget"
       continue
     fi
-    size=$(wc -c < "$dir/$source" | tr -d ' ')
+    bytes=$(wc -c < "$dir/$source" | tr -d ' ')
+    chars=$(file_chars "$dir/$source")
+    counted=0
+    # CONFIG.md is reviewed as the config guide, outside both payload windows.
     if [ "$source" != "CONFIG.md" ]; then
-      if [ "$size" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
-        add_error "payload file \"$source\" is $size chars; the security-review window is $REVIEW_PAYLOAD_FILE_CHARS chars per file — split it into a second files[] payload the page loads lazily, or shorten it"
+      counted=1
+      if [ "$chars" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
+        add_error "payload file \"$source\" is $chars chars; the security-review window is $REVIEW_PAYLOAD_FILE_CHARS chars per file — split it into a second files[] payload the page loads lazily, or shorten it"
+      elif [ $((chars * 100)) -ge $((REVIEW_PAYLOAD_FILE_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
+        add_warning "payload file \"$source\" is at $((chars * 100 / REVIEW_PAYLOAD_FILE_CHARS))% of the $REVIEW_PAYLOAD_FILE_CHARS-char per-file security-review window ($((REVIEW_PAYLOAD_FILE_CHARS - chars)) chars left)"
       fi
-      total=$((total + size))
+      total_chars=$((total_chars + chars))
+      payload_files=$((payload_files + 1))
     fi
+    printf 'ok\t%s\t%s\t%s\t%s\n' "$source" "$bytes" "$chars" "$counted" >> "$work/budget"
   done < "$work/sources"
-  if [ "$total" -gt "$REVIEW_PAYLOAD_TOTAL_CHARS" ]; then
-    add_error "payload files total $total chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — trim or split the payloads"
+  if [ "$total_chars" -gt "$REVIEW_PAYLOAD_TOTAL_CHARS" ]; then
+    add_error "payload files total $total_chars chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — trim or split the payloads"
+  elif [ "$payload_files" -gt 0 ] && [ $((total_chars * 100)) -ge $((REVIEW_PAYLOAD_TOTAL_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
+    add_warning "payload files total $total_chars chars is at $((total_chars * 100 / REVIEW_PAYLOAD_TOTAL_CHARS))% of the $REVIEW_PAYLOAD_TOTAL_CHARS-char total security-review window ($((REVIEW_PAYLOAD_TOTAL_CHARS - total_chars)) chars left)"
   fi
-  manifest_chars=$(jq -S . "$file" | wc -c | tr -d ' ')
+  jq -S . "$file" > "$work/manifest.json" 2>/dev/null || : > "$work/manifest.json"
+  manifest_chars=$(file_chars "$work/manifest.json")
   if [ "$manifest_chars" -gt "$REVIEW_MANIFEST_CHARS" ]; then
     add_error "open-bot.plugin.json is $manifest_chars chars; the security-review window is $REVIEW_MANIFEST_CHARS — trim skills/personas/tools/cron content"
+  fi
+  ui_entry=$(jq -r 'if type == "object" then (.dashboard.pages.ui // empty) else empty end' "$file" 2>/dev/null || true)
+}
+
+# One row of the size budget: label, measured chars, the window it is held
+# to, and what is left of it.
+budget_row() {
+  label="$1"
+  chars="$2"
+  window="$3"
+  room=$((window - chars))
+  if [ "$room" -lt 0 ]; then
+    room="over by $((-room))"
+  fi
+  printf '  %-46s %10s  %12s  %12s\n' "$label" "$chars" "/ $window" "$room"
+}
+
+# The size budget, measured on disk before anything is built: each declared
+# files[] source against the per-file window, their total against the total
+# window, the manifest against its own, and the dashboard bundle cap the
+# installer enforces after its build.
+budget_table() {
+  if [ -s "$work/budget" ]; then
+    echo "size budget — declared files[] sources measured on disk, before any build (chars are counted as the security review counts them):"
+    printf '  %-46s %10s  %12s  %12s\n' "file" "chars" "window" "headroom"
+    tab="$(printf '\t')"
+    while IFS="$tab" read -r state source bytes chars counted; do
+      if [ "$state" != "ok" ]; then
+        printf '  %-46s %10s  %12s  %12s\n' "$source" "missing" "" ""
+      elif [ "$counted" = "1" ]; then
+        budget_row "$source" "$chars" "$REVIEW_PAYLOAD_FILE_CHARS"
+      else
+        printf '  %-46s %10s  %12s  %12s\n' "$source" "$chars" "not counted" "(config guide)"
+      fi
+    done < "$work/budget"
+    budget_row "payload total ($payload_files files)" "$total_chars" "$REVIEW_PAYLOAD_TOTAL_CHARS"
+  else
+    echo "size budget — no files[] payloads declared (per-file window $REVIEW_PAYLOAD_FILE_CHARS chars, total window $REVIEW_PAYLOAD_TOTAL_CHARS)"
+  fi
+  budget_row "open-bot.plugin.json (sorted, compact)" "$manifest_chars" "$REVIEW_MANIFEST_CHARS"
+  if [ -n "$ui_entry" ]; then
+    printf '  %-46s %10s  %12s  %s\n' "ui bundle (built from $ui_entry)" "-" "$UI_BUNDLE_CAP_BYTES bytes" "measured after the build"
+  fi
+}
+
+# The same budget as one JSON value (--json): the scan's records plus the
+# windows they are held to, so a caller never re-derives them.
+budget_json() {
+  jq -Rn '
+    [ inputs
+      | split("\t")
+      | {
+          state: .[0],
+          source: .[1],
+          bytes: (.[2] | tonumber),
+          chars: (.[3] | tonumber),
+          counted: (.[4] == "1"),
+        } ]' "$work/budget" > "$work/budget.files.json" 2>/dev/null \
+    || echo "[]" > "$work/budget.files.json"
+  jq -n \
+    --slurpfile files "$work/budget.files.json" \
+    --argjson totalChars "$total_chars" \
+    --argjson manifestChars "$manifest_chars" \
+    --argjson bundleBytes "${bundle_bytes:-null}" \
+    --arg uiEntry "$ui_entry" \
+    --argjson perFileWindow "$REVIEW_PAYLOAD_FILE_CHARS" \
+    --argjson totalWindow "$REVIEW_PAYLOAD_TOTAL_CHARS" \
+    --argjson manifestWindow "$REVIEW_MANIFEST_CHARS" \
+    --argjson uiBundleCap "$UI_BUNDLE_CAP_BYTES" \
+    --argjson headroomPercent "$REVIEW_HEADROOM_PERCENT" \
+    '{
+       perFileWindowChars: $perFileWindow,
+       totalWindowChars: $totalWindow,
+       manifestWindowChars: $manifestWindow,
+       uiBundleCapBytes: $uiBundleCap,
+       headroomWarnPercent: $headroomPercent,
+       files: $files[0],
+       totalChars: $totalChars,
+       manifestChars: $manifestChars,
+       uiBundleBytes: $bundleBytes,
+       uiEntry: (if $uiEntry == "" then null else $uiEntry end),
+     }'
+}
+
+# The measured dashboard bundle against the installer's cap (text mode).
+bundle_line() {
+  [ -n "$bundle_bytes" ] || return 0
+  room=$((UI_BUNDLE_CAP_BYTES - bundle_bytes))
+  if [ "$room" -lt 0 ]; then
+    echo "ui build: ok — bundle $bundle_bytes bytes of $UI_BUNDLE_CAP_BYTES (over by $((-room)))"
+  else
+    echo "ui build: ok — bundle $bundle_bytes bytes of $UI_BUNDLE_CAP_BYTES (headroom $room)"
   fi
 }
 
@@ -766,9 +894,13 @@ EOF
     : > "$work/build.log"
     ui_entry=""
     bundle_bytes=""
+    total_chars=0
+    payload_files=0
+    manifest_chars=0
     # (1) Local checks first — they need neither the control plane nor a build.
     if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
       payload_scan "$dir" "$file"
+      [ "$json" -eq 1 ] || budget_table
     else
       parse_error=$(jq . "$file" 2>&1 >/dev/null | head -n 1 | tr -d '\n')
       add_error "open-bot.plugin.json is not a valid JSON object${parse_error:+ — $parse_error}"
@@ -799,10 +931,11 @@ EOF
     # (3) Bundle the declared dashboard frontend so build errors surface before
     # a release is cut (frozen installs get this same build from the control
     # plane at install). Skipped, as a warning, when bun is missing.
-    ui_entry=$(jq -r 'if type == "object" then (.dashboard.pages.ui // empty) else empty end' "$file" 2>/dev/null || true)
+    # The scan already read the ui entry (it shapes the budget table); when
+    # the manifest is not an object there is nothing to build anyway.
     if [ -n "$ui_entry" ]; then
       if ! command -v bun >/dev/null 2>&1; then
-        add_warning "bun not found — the dashboard UI build check was skipped"
+        add_warning "bun not found — the dashboard UI build check was skipped (the $UI_BUNDLE_CAP_BYTES-byte bundle cap is unverified)"
       elif [ ! -f "$dir/$ui_entry" ]; then
         add_error "dashboard.pages.ui \"$ui_entry\" is not in the plugin directory"
       else
@@ -811,6 +944,9 @@ EOF
           built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
           if [ -n "$built" ]; then
             bundle_bytes=$(wc -c < "$built" | tr -d ' ')
+            if [ "$bundle_bytes" -gt "$UI_BUNDLE_CAP_BYTES" ]; then
+              add_error "the dashboard UI bundle is $bundle_bytes bytes; the cap is $UI_BUNDLE_CAP_BYTES bytes — inline fewer or smaller assets (a vendor renderer belongs in a second files[] payload the page loads lazily)"
+            fi
           else
             add_error "the dashboard UI build produced no HTML file for dashboard.pages.ui \"$ui_entry\""
           fi
@@ -849,8 +985,9 @@ EOF
         --rawfile errors "$errors" \
         --rawfile warnings "$warnings" \
         --rawfile validated "$work/validate.json" \
-        --rawfile buildLog "$work/build.log" '
-        def lines: split("\n") | map(select(length > 0));
+        --rawfile buildLog "$work/build.log" \
+        --argjson budget "$(budget_json)" '
+        def lines: split("\n") | map(select(length > 0) | .[0:200]);
         ($validated | if test("^\\s*$") then null else (try fromjson catch null) end) as $v
         | {
             valid: $valid,
@@ -868,6 +1005,7 @@ EOF
               entry: (if $uiEntry == "" then null else $uiEntry end),
               bundleBytes: $bundleBytes,
             },
+            budget: $budget,
             buildLog: ($buildLog | lines | .[-10:]),
           }'
     else
@@ -878,11 +1016,11 @@ EOF
         echo "manifest: invalid"
         cat "$work/issues"
       fi
-      if [ -n "$bundle_bytes" ]; then
-        echo "ui build: ok ($bundle_bytes bytes)"
-      fi
+      bundle_line
       if [ -s "$work/build.log" ] && [ -z "$bundle_bytes" ] && [ -n "$ui_entry" ] && [ -f "$dir/$ui_entry" ]; then
-        tail -10 "$work/build.log" | sed 's/^/   /' >&2
+        # bun quotes the offending source line; a minified vendor file makes
+        # that line megabytes long, so cap it like every other diagnostic.
+        tail -10 "$work/build.log" | cut -c1-200 | sed 's/^/   /' >&2
       fi
       if [ "$error_count" -gt 1 ]; then
         sed 's/^/  - /' "$errors"
@@ -1157,6 +1295,10 @@ EOF
       printf '%s' "$out" | jq -r '.issues[]? | " - \(.path // "manifest"): \(.message)"'
       exit 1
     fi
+    # Size budget first: measured on disk before any build, so an oversize
+    # payload is visible before a release is cut (same scan as validate).
+    payload_scan "$dir" "$file"
+    budget_table
     repo=$(jq -r '.repo' "$file")
     version=$(jq -r '.version' "$file")
     problems=0
@@ -1225,23 +1367,33 @@ EOF
     [ "$html_missing" -eq 1 ] && problems=1
     # Declared-source existence + review-window sizes — the same scan
     # validate runs, reported as problems (details on stderr) and advisories.
-    payload_scan "$dir" "$file"
     if [ -s "$errors" ]; then
       sed 's/^/  - /' "$errors" >&2
       problems=$((problems + 1))
     fi
     sed 's/^/warning: /' "$warnings"
     # Pre-run the standalone UI build so bundle errors surface pre-publish.
-    ui_entry=$(jq -r '.dashboard.pages.ui // empty' "$file")
     if [ -n "$ui_entry" ] && command -v bun >/dev/null 2>&1; then
-      build_dir=$(mktemp -d)
-      if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$build_dir" >/dev/null 2>&1; then
-        echo "ui build: ok ($ui_entry)"
+      mkdir -p "$work/build"
+      if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$work/build" >/dev/null 2>&1; then
+        built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
+        if [ -n "$built" ]; then
+          bundle_bytes=$(wc -c < "$built" | tr -d ' ')
+          bundle_line
+          if [ "$bundle_bytes" -gt "$UI_BUNDLE_CAP_BYTES" ]; then
+            echo "ui build: FAILED — the bundle is $bundle_bytes bytes; the installer's cap is $UI_BUNDLE_CAP_BYTES bytes — inline fewer or smaller assets"
+            problems=1
+          fi
+        else
+          echo "ui build: FAILED for $ui_entry — the build produced no HTML file"
+          problems=1
+        fi
       else
         echo "ui build: FAILED for $ui_entry — run: bun build --compile --target=browser $dir/$ui_entry --outdir /tmp/ui-check"
         problems=1
       fi
-      rm -rf "$build_dir"
+    elif [ -n "$ui_entry" ]; then
+      echo "warning: bun not found — the dashboard UI build and the $UI_BUNDLE_CAP_BYTES-byte bundle cap were not checked"
     fi
     # Run the plugin's own tests when any exist (advisory: doctor is author-
     # invoked, so flaky tests cost the author a look — never a publish gate).

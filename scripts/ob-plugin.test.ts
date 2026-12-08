@@ -636,7 +636,9 @@ test("ob-plugin validate ends with valid and exit 0 inside the review windows", 
     const result = await runValidate(home, dir)
     expect(result.code).toBe(0)
     expect(result.last).toBe("valid")
-    expect(result.stdout).toContain("ui build: ok (")
+    expect(result.stdout).toMatch(
+      /^ui build: ok — bundle \d+ bytes of 8388608 \(headroom \d+\)$/m,
+    )
     expect(result.stdout).toContain(" - Installs 4 payload files")
     expect(result.stdout).not.toMatch(/^rejected for publish/m)
   } finally {
@@ -834,6 +836,278 @@ test("ob-plugin validate rejects an unknown option as a usage error", async () =
     expect(result.stderr).toContain("unknown option: --yaml")
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+// ---- validate/doctor size preflight (#294) ------------------------------------
+// The review windows (1,000,000 chars per files[] payload, 2,000,000 in
+// total) and the installer's 8 MB bundle cap used to surface only after a
+// vendor bundle was inlined. Both commands now measure the declared sources
+// on disk first and print the budget before anything is built.
+
+const hasIconv = Boolean(Bun.which("iconv"))
+
+// Page fixture whose sizes are known: a CSS file of `cssChars` spaces (valid
+// CSS at any length) and one non-ASCII app.ts — "é" is 2 UTF-8 bytes and 1
+// UTF-16 unit, "😀" is 4 bytes and 2 units, exactly how the marketplace
+// review counts characters.
+function budgetPage(cssChars: number): FixtureFile[] {
+  return [
+    TINY_PAGE[0] as FixtureFile,
+    TINY_PAGE[1] as FixtureFile,
+    {
+      name: "app.ts",
+      source: "server/app.ts",
+      exec: false,
+      body: 'const label = "é😀"\n',
+    },
+    {
+      name: "styles.css",
+      source: "server/styles.css",
+      exec: false,
+      body: " ".repeat(cssChars),
+    },
+  ]
+}
+// bytes: 15 + 2 + 4 + 1 + 1 = 23; UTF-16 units: 15 + 1 + 2 + 1 + 1 = 20
+const APP_TS_BYTES = 23
+const APP_TS_CHARS = hasIconv ? 20 : APP_TS_BYTES
+
+test("ob-plugin validate prints the size budget before any build with the measured numbers", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    const dir = pluginFixture(home, budgetPage(2500), DASHBOARD)
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid")
+    const out = result.stdout
+    const tableAt = out.indexOf(
+      "size budget — declared files[] sources measured on disk, before any build",
+    )
+    const buildAt = out.indexOf("ui build: ok — bundle ")
+    expect(tableAt).toBeGreaterThanOrEqual(0)
+    // The budget is printed before the manifest check and the build, and the
+    // build line reports the measured bundle against the cap.
+    expect(tableAt).toBeLessThan(out.indexOf("manifest: ok"))
+    expect(tableAt).toBeLessThan(buildAt)
+    expect(out).toContain("server/styles.css")
+    expect(out).toMatch(/server\/styles\.css\s+2500\s+\/ 1000000\s+997500/)
+    expect(out).toMatch(
+      new RegExp(`server/app\\.ts\\s+${APP_TS_CHARS}\\s+/ 1000000\\s+`),
+    )
+    const serverTs = TINY_PAGE[0]?.body as string
+    const indexHtml = TINY_PAGE[1]?.body as string
+    const total = serverTs.length + indexHtml.length + APP_TS_CHARS + 2500
+    expect(out).toMatch(
+      new RegExp(
+        `payload total \\(4 files\\)\\s+${total}\\s+/ 2000000\\s+${2_000_000 - total}`,
+      ),
+    )
+    expect(out).toMatch(
+      /open-bot\.plugin\.json \(sorted, compact\)\s+\d+\s+\/ 150000\s+/,
+    )
+    expect(out).toMatch(
+      /ui bundle \(built from server\/index\.html\)\s+-\s+8388608 bytes\s+measured after the build/,
+    )
+    const built =
+      /ui build: ok — bundle (\d+) bytes of 8388608 \(headroom (\d+)\)/.exec(
+        out,
+      )
+    expect(built).not.toBeNull()
+    expect(Number(built?.[1]) + Number(built?.[2])).toBe(8_388_608)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("a payload near the window is a headroom warning, never a rejection", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    const dir = pluginFixture(home, budgetPage(850_000), DASHBOARD)
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid with warnings")
+    expect(result.stdout).toMatch(
+      /warning: payload file "server\/styles\.css" is at 85% of the 1000000-char per-file security-review window \(150000 chars left\)/,
+    )
+    expect(result.stdout).toMatch(
+      /server\/styles\.css\s+850000\s+\/ 1000000\s+150000/,
+    )
+    expect(result.stdout).not.toContain("rejected for publish")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("the budget table marks an oversize file over by the exact amount", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    const dir = pluginFixture(home, budgetPage(1_000_001))
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(1)
+    expect(result.stdout).toMatch(
+      /server\/styles\.css\s+1000001\s+\/ 1000000\s+over by 1/,
+    )
+    expect(result.last).toMatch(
+      /^rejected for publish: payload file "server\/styles\.css" is 1000001 chars/,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate rejects a dashboard bundle past the installer's 8 MB cap", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    // Every declared source is tiny; an undeclared 6.5 MB asset the page
+    // imports inflates the built bundle to ~8.67 MB of base64 — a shape the
+    // installer refuses at install time (ui_build_size), previously invisible
+    // until then.
+    const dir = pluginFixture(
+      home,
+      [
+        TINY_PAGE[0] as FixtureFile,
+        {
+          name: "index.html",
+          source: "server/index.html",
+          exec: false,
+          body: '<!doctype html><html><body><img id="i" /><script type="module" src="./app.ts"></script></body></html>\n',
+        },
+        {
+          name: "app.ts",
+          source: "server/app.ts",
+          exec: false,
+          body: 'import art from "./big.png"\n;(document.getElementById("i") as HTMLImageElement).src = art\n',
+        },
+      ],
+      DASHBOARD,
+    )
+    writeFileSync(join(dir, "server/big.png"), Buffer.alloc(6_500_000, 7))
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(1)
+    expect(result.last).toMatch(
+      /^rejected for publish: the dashboard UI bundle is \d+ bytes; the cap is 8388608 bytes — inline fewer or smaller assets/,
+    )
+    expect(result.stdout).toMatch(
+      /ui build: ok — bundle \d+ bytes of 8388608 \(over by \d+\)/,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("ob-plugin validate --json carries the same budget as numbers", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    const dir = pluginFixture(home, budgetPage(2500), DASHBOARD)
+    const result = await runValidate(home, dir, ["--json"])
+    expect(result.code).toBe(0)
+    const budget = JSON.parse(result.stdout).budget
+    expect(budget).toMatchObject({
+      perFileWindowChars: 1_000_000,
+      totalWindowChars: 2_000_000,
+      manifestWindowChars: 150_000,
+      uiBundleCapBytes: 8_388_608,
+      headroomWarnPercent: 80,
+    })
+    const byName = Object.fromEntries(
+      (
+        budget.files as {
+          source: string
+          chars: number
+          bytes: number
+          counted: boolean
+          state: string
+        }[]
+      ).map((file) => [file.source, file]),
+    )
+    expect(byName["server/styles.css"]).toMatchObject({
+      chars: 2500,
+      bytes: 2500,
+      counted: true,
+      state: "ok",
+    })
+    expect(byName["server/app.ts"]).toMatchObject({
+      chars: APP_TS_CHARS,
+      bytes: APP_TS_BYTES,
+    })
+    expect(budget.totalChars).toBe(
+      budget.files
+        .filter((f: { counted: boolean }) => f.counted)
+        .reduce((n: number, f: { chars: number }) => n + f.chars, 0),
+    )
+    expect(typeof budget.manifestChars).toBe("number")
+    expect(budget.uiEntry).toBe("server/index.html")
+    expect(typeof budget.uiBundleBytes).toBe("number")
+    // Text-only output never leaks into the JSON document.
+    expect(result.stdout.trim().startsWith("{")).toBe(true)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin doctor prints the size budget and treats an oversize payload as a problem", async () => {
+  // in-window: budget printed, still ready
+  const ok = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    flakyRawCurl(ok, true)
+    const bin = join(ok, "bin")
+    writeFileSync(
+      join(bin, "gh"),
+      '#!/bin/sh\n[ "$1" = api ] && echo shpaw415/price-scout\n',
+    )
+    chmodSync(join(bin, "gh"), 0o755)
+    writeFileSync(
+      join(bin, "git"),
+      "#!/bin/sh\necho 'abc123\trefs/tags/v0.1.0'\n",
+    )
+    chmodSync(join(bin, "git"), 0o755)
+    const dir = pluginFixture(ok, budgetPage(1200), DASHBOARD)
+    writeFileSync(join(dir, "CONFIG.md"), "# price-scout config guide\n")
+    const result = await run(ok, ["doctor", dir], bin)
+    expect(result.code).toBe(0)
+    const out = result.stdout
+    expect(
+      out.indexOf(
+        "size budget — declared files[] sources measured on disk, before any build",
+      ),
+    ).toBeGreaterThanOrEqual(0)
+    expect(out).toMatch(/server\/styles\.css\s+1200\s+\/ 1000000\s+998800/)
+    expect(out).toMatch(/payload total \(4 files\)/)
+    expect(out).toMatch(
+      /ui bundle \(built from server\/index\.html\)\s+-\s+8388608 bytes/,
+    )
+    expect(out).toMatch(
+      /ui build: ok — bundle \d+ bytes of 8388608 \(headroom \d+\)/,
+    )
+    expect(out).toContain("ready: ob-plugin publish")
+    expect(out).not.toContain("manifest: valid")
+    expect(out).toContain("manifest: ok")
+  } finally {
+    rmSync(ok, { recursive: true, force: true })
+  }
+  // oversize: budget printed, exit 1, not ready
+  const over = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
+  try {
+    flakyRawCurl(over, true)
+    const bin = join(over, "bin")
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 1\n")
+    chmodSync(join(bin, "gh"), 0o755)
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(bin, "git"), 0o755)
+    const dir = pluginFixture(over, budgetPage(1_000_001))
+    const result = await run(over, ["doctor", dir], bin)
+    expect(result.code).toBe(1)
+    expect(result.stdout).toMatch(
+      /server\/styles\.css\s+1000001\s+\/ 1000000\s+over by 1/,
+    )
+    expect(result.stderr).toContain(
+      'payload file "server/styles.css" is 1000001 chars; the security-review window is 1000000 chars per file',
+    )
+    expect(result.stdout).toMatch(/^not ready: \d+ problem\(s\)/m)
+    expect(result.stdout).not.toContain("ready: ob-plugin publish")
+  } finally {
+    rmSync(over, { recursive: true, force: true })
   }
 })
 
