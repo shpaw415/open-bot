@@ -110,12 +110,15 @@ Rules:
   shows `wake` ("armed"); passing `--from <your session id>` (the screen id
   in your system line) makes it reliable. A wake-up is not a user reply:
   read what the members produced — `ob-thread council status NAME` prints
-  each member's state and last reply, `ob-thread read ID` a transcript, and
-  files you asked them to write are on disk — decide, and answer the user
-  here. The council is their workspace, not the conversation.
+  each member's state and last reply, `ob-thread read ID` a transcript,
+  `ob-thread activity ID` a member's recent tool calls (a working member
+  has little text yet), and files you asked them to write are on disk —
+  decide, and answer the user here. The council is their workspace, not
+  the conversation.
 - To block until a single member finishes instead, use `ob-thread wait <id>`
   (ids from `ob-thread list`) — it is recognized by the stuck-command
-  watchdog with a long budget (cap your `--timeout` at 110 minutes). Never
+  watchdog with a long budget (`--timeout` is minutes, `90s` for seconds;
+  cap it at 110 minutes). Never
   hold a raw `sleep` loop or any other command in one bash call past ~15
   minutes: the watchdog kills it and wraps your turn up. For longer waits,
   end the turn — an idle session is never killed, and the wake-up brings you

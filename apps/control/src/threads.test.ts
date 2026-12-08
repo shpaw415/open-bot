@@ -2962,6 +2962,102 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     ).toBe(true)
   })
 
+  test("read serves the compact activity view and keeps the legacy array without it (#200)", async () => {
+    installManageFetch({
+      w1: [
+        {
+          info: { role: "user", time: { created: 1000 } },
+          parts: [
+            {
+              type: "text",
+              synthetic: true,
+              text: "<openviking-context>profile, skills…</openviking-context>",
+            },
+            { type: "text", text: "do the job" },
+          ],
+        },
+        {
+          info: { role: "assistant", summary: true },
+          parts: [{ type: "text", text: "compaction summary" }],
+        },
+        {
+          info: { role: "assistant", time: { created: 2000 } },
+          parts: [
+            {
+              type: "tool",
+              tool: "bash",
+              state: {
+                status: "completed",
+                title: "bun test",
+                time: { start: 2000, end: 2400 },
+                input: { command: "bun test" },
+              },
+            },
+          ],
+        },
+        {
+          info: { role: "assistant", time: { created: 3000 } },
+          parts: [
+            {
+              type: "tool",
+              tool: "write",
+              state: {
+                status: "error",
+                title: "out.csv",
+                time: { start: 3000, end: 3050 },
+                input: { filePath: "/home/agent/workspace/out.csv" },
+                error: "disk full",
+              },
+            },
+          ],
+        },
+      ],
+    })
+    const activity = await read(
+      "/api/opencode/session/w1/message?view=activity&limit=3",
+    )
+    expect(activity.status).toBe(200)
+    expect(await activity.json()).toEqual({
+      rows: [
+        {
+          at: 2000,
+          tool: "bash",
+          title: "bun test",
+          status: "completed",
+          ms: 400,
+        },
+        {
+          at: 3000,
+          tool: "write",
+          title: "out.csv",
+          status: "error",
+          ms: 50,
+          paths: ["/home/agent/workspace/out.csv"],
+          error: "disk full",
+        },
+      ],
+      elided: { synthetic: 0, toolOnly: 2, summary: 1 },
+      total: 4,
+      scanned: 3,
+      dropped: 0,
+    })
+    // Without a limit the window is the default 40 messages.
+    const whole = await read("/api/opencode/session/w1/message?view=activity")
+    expect(((await whole.json()) as { scanned: number }).scanned).toBe(4)
+    // No view keeps the plain-array contract `ob-thread read` is built on.
+    const legacy = await read("/api/opencode/session/w1/message")
+    expect(legacy.status).toBe(200)
+    expect(await legacy.json()).toHaveLength(4)
+    // A misspelled view is a 400, never a silent full transcript.
+    const unknown = await read("/api/opencode/session/w1/message?view=bogus")
+    expect(unknown.status).toBe(400)
+    expect(
+      calls
+        .filter((call) => call.url.includes("/message"))
+        .every((call) => !/[?&]view=/.test(call.url)),
+    ).toBe(true)
+  })
+
   test("read refuses plain chats, cron jobs, and unknown ids", async () => {
     installManageFetch()
     expect((await read("/api/opencode/session/u1/message")).status).toBe(403)

@@ -14,7 +14,8 @@ ob-thread start [--title TEXT] [--persona NAME] [--model PROVIDER/MODEL] [--effo
                 [--display] [--hidden] [--dir NAME] [--message TEXT]
                 [--steps unlimited] [--from SESSION_ID] [--council NAME]
                 [--sandbox PROFILE] [--copy-in PATH]
-ob-thread list | wait ID [--timeout MIN] | read ID [N] | post ID TEXT | stop ID | delete ID
+ob-thread list | wait ID [--timeout MIN|Ns|Nm] | read ID [N] | activity ID [N] [--json]
+ob-thread post ID TEXT | stop ID | delete ID
 ob-thread model ID [--model PROVIDER/MODEL | --effort LEVEL]
 ob-thread dirs | councils | council status NAME | council close NAME
 ```
@@ -25,7 +26,10 @@ ob-thread dirs | councils | council status NAME | council close NAME
 - `--dir NAME` (alias `--topic`) files the new thread into a dashboard folder, creating the folder when the name is new; it implies a visible thread.
 - `--model` / `--effort` validate against the desktop's connected models at start; `ob-thread models` lists what is available.
 - `--steps unlimited` opts the thread out of the per-turn step cap (see below).
-- `list` returns the hidden threads (`GET /api/threads`); `wait` blocks until the thread's current turn finishes; `read ID [N]` returns the last N messages; `post`, `stop` and `delete` manage a running thread.
+- `list` returns the hidden threads (`GET /api/threads`); `post`, `stop` and `delete` manage a running thread.
+- `wait` blocks until the thread's current turn finishes. `--timeout` is **minutes** (default 60, cap 110; `2m` is the same, `90s` is seconds — unlike `screen --wait`, which is seconds): the unit is printed on stderr when the wait starts and every output line carries `timeoutSeconds`, `timeoutMinutes` and `deadlineAt`.
+- `read ID [N]` returns the last N text messages. The session-start memory/profile/skills injection, other synthetic or ignored text, compaction summaries and tool-only entries are skipped, and the footnote counts how many.
+- `activity ID [N]` is the bounded view for a teammate whose recent messages are all tool calls: `GET /api/opencode/session/:id/message?view=activity&limit=N` derives one line per tool call of the newest N messages (default 40) — time, tool, status, title, duration, touched paths — plus 160-character text leads, capped at 40 rows (`apps/control/src/thread-activity.ts`). `--json` prints the raw object.
 
 For prompts you do not trust, `--sandbox PROFILE` runs the thread in a disposable container instead of the desktop — see [Sandbox threads](/docs/sandbox).
 

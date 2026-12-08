@@ -62,6 +62,7 @@ import {
   stopThreadScreen,
 } from "./screens"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
+import { parseActivityLimit, threadActivity } from "./thread-activity"
 import {
   findOrCreateThreadDir,
   sanitizeDirName,
@@ -821,7 +822,7 @@ export async function handleThreadRelay(
 }
 
 /** The one opencode passthrough the agent's LLM token may use: reading a
- * managed thread's messages for `ob-thread read`. */
+ * managed thread's messages for `ob-thread read` and `ob-thread activity`. */
 export function isOpencodeReadRequest(
   pathname: string,
   method: string,
@@ -858,6 +859,22 @@ export async function handleOpencodeRead(
     return json({ error: "message list failed" }, 502)
   const parsed: unknown = await upstream.json().catch(() => null)
   if (!Array.isArray(parsed)) return json({ error: "message list failed" }, 502)
+  // `?view=activity` (ob-thread activity, #200/#201): the compact tool
+  // tail of the newest `limit` messages instead of the transcript — the
+  // bounded answer for a teammate whose recent work is all tool calls.
+  // Only this one view exists; any other name is a 400 rather than a
+  // silent fall-through to the full list this view exists to avoid.
+  const view = url.searchParams.get("view")
+  if (view !== null) {
+    if (view !== "activity")
+      return json(
+        { error: "unknown message view", code: "message_view_unknown" },
+        400,
+      )
+    return json(
+      threadActivity(parsed, parseActivityLimit(url.searchParams.get("limit"))),
+    )
+  }
   // Same optional paging as the dashboard route (?limit/&before; see
   // messages-page.ts). No params keeps the plain array `ob-thread read`
   // and its jq pipeline are built on.
