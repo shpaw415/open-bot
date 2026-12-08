@@ -131,14 +131,22 @@ describe("docs drift", () => {
         readable(UI_BUNDLE_MAX_BYTES),
       )
     }
+    // The headroom advisory is the CLI's constant; the card that explains it
+    // must quote the same percentage.
+    const headroom = cli.match(/^REVIEW_HEADROOM_PERCENT=(\d+)$/m)?.[1]
+    expect(headroom).toBeDefined()
+    expect(
+      readFileSync(seedSkill("plugin-creator/payloads.md"), "utf8"),
+    ).toContain(`${headroom}% of a window is a warning`)
   })
 
   // #297: validate's verdict is its last line only. Every surface that tells
-  // the agent how to read validate must name the three outcomes.
+  // the agent how to read validate must name the outcomes.
   test("the skills teach validate's single outcome line", () => {
     const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
     expect(cli).toContain('outcome="valid with warnings"')
     expect(cli).toContain('outcome="rejected for publish: $reason"')
+    expect(cli).toContain('outcome="unverified: $reason"')
     for (const doc of [
       "plugin/SKILL.md",
       "plugin-creator/pages-theme.md",
@@ -147,6 +155,7 @@ describe("docs drift", () => {
     ]) {
       const text = readFileSync(seedSkill(doc), "utf8")
       expect(text, doc).toContain("rejected for publish")
+      expect(text, doc).toContain("unverified")
       expect(text, doc).toContain("valid with warnings")
     }
     // The lazy-payload card is reachable from the index.

@@ -15,8 +15,9 @@ Usage:
                                      (also adds it to the dashboard project list, plugins group)
   ob-plugin validate DIR [--json]    validate DIR/open-bot.plugin.json; the last line is the
                                        one outcome: valid | valid with warnings (exit 0) |
-                                       rejected for publish: <reason> (exit 1); --json prints
-                                       {valid, outcome, warnings[], errors[]} instead
+                                       rejected for publish: <reason> | unverified: <reason>
+                                       (control plane unreachable) (exit 1); --json prints
+                                       {valid, outcome, verdict, warnings[], errors[]} instead
   ob-plugin publish DIR [--yes]      publish the plugin to the marketplace (repo + release must
                                       exist; --yes skips the non-TTY confirmation, so scripts
                                       don't need `yes |`)
@@ -332,6 +333,9 @@ REVIEW_HEADROOM_PERCENT=80
 #   valid                            exit 0
 #   valid with warnings              exit 0 (warnings are advisory)
 #   rejected for publish: <reason>   exit 1
+#   unverified: <reason>             exit 1 (only the control-plane check
+#                                     failed: nothing local is wrong, the
+#                                     manifest itself was not validated)
 # Every check appends its findings to the files named by $errors and
 # $warnings (one entry per line) instead of printing a verdict of its own, so
 # the outcome is decided once, after everything ran. A check that finds a
@@ -380,6 +384,11 @@ payload_scan() {
       add_error "files[] source \"$source\" has a path segment longer than $REVIEW_TAR_PATH_MAX chars — the review tarball cannot match it; shorten the path"
       continue
     fi
+    if [ -L "$dir/$source" ]; then
+      add_error "declared files[] source \"$source\" is a symlink — the release review and the installer refuse symlinks; ship a regular file"
+      printf 'missing\t%s\t0\t0\t0\n' "$source" >> "$work/budget"
+      continue
+    fi
     if [ ! -f "$dir/$source" ]; then
       add_error "declared files[] source \"$source\" is missing from the plugin directory — fix the spelling or add the file (the release review cannot read it, and the install would only 404 later)"
       printf 'missing\t%s\t0\t0\t0\n' "$source" >> "$work/budget"
@@ -406,7 +415,9 @@ payload_scan() {
   elif [ "$payload_files" -gt 0 ] && [ $((total_chars * 100)) -ge $((REVIEW_PAYLOAD_TOTAL_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
     add_warning "payload files total $total_chars chars is at $((total_chars * 100 / REVIEW_PAYLOAD_TOTAL_CHARS))% of the $REVIEW_PAYLOAD_TOTAL_CHARS-char total security-review window ($((REVIEW_PAYLOAD_TOTAL_CHARS - total_chars)) chars left)"
   fi
-  jq -S . "$file" > "$work/manifest.json" 2>/dev/null || : > "$work/manifest.json"
+  # Compact and key-sorted: the length the control plane enforces is
+  # JSON.stringify(manifest), and a pretty-printed copy over-counts it.
+  jq -cS . "$file" > "$work/manifest.json" 2>/dev/null || : > "$work/manifest.json"
   manifest_chars=$(file_chars "$work/manifest.json")
   if [ "$manifest_chars" -gt "$REVIEW_MANIFEST_CHARS" ]; then
     add_error "open-bot.plugin.json is $manifest_chars chars; the security-review window is $REVIEW_MANIFEST_CHARS — trim skills/personas/tools/cron content"
@@ -499,7 +510,7 @@ bundle_line() {
   [ -n "$bundle_bytes" ] || return 0
   room=$((UI_BUNDLE_CAP_BYTES - bundle_bytes))
   if [ "$room" -lt 0 ]; then
-    echo "ui build: ok — bundle $bundle_bytes bytes of $UI_BUNDLE_CAP_BYTES (over by $((-room)))"
+    echo "ui build: built — bundle $bundle_bytes bytes of $UI_BUNDLE_CAP_BYTES (over by $((-room)))"
   else
     echo "ui build: ok — bundle $bundle_bytes bytes of $UI_BUNDLE_CAP_BYTES (headroom $room)"
   fi
@@ -926,7 +937,14 @@ EOF
           add_error "the manifest failed validation ($(count_lines "$work/issues") issue(s) listed above)"
         else
           reason=$(jq -r 'if type == "object" then (.error // "an answer without a verdict") else "" end' "$work/validate.json" 2>/dev/null || true)
-          [ -n "$reason" ] || reason="a non-JSON answer: $(non_json_digest < "$work/validate.json")"
+          if [ -z "$reason" ]; then
+            digest=$(non_json_digest < "$work/validate.json")
+            if [ -n "$digest" ]; then
+              reason="an answer without a verdict: $digest"
+            else
+              reason="an empty answer"
+            fi
+          fi
           add_error "the control plane refused the manifest check: $reason"
         fi
       else
@@ -946,8 +964,12 @@ EOF
       else
         mkdir -p "$work/build"
         if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$work/build" > "$work/build.log" 2>&1; then
+          # The installer requires exactly one HTML file from this build.
           built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
-          if [ -n "$built" ]; then
+          built_count=$(find "$work/build" -maxdepth 1 -name '*.html' | wc -l | tr -d ' ')
+          if [ "$built_count" -gt 1 ]; then
+            add_error "the dashboard UI build produced $built_count HTML files for dashboard.pages.ui \"$ui_entry\" — the installer requires exactly one"
+          elif [ -n "$built" ]; then
             bundle_bytes=$(wc -c < "$built" | tr -d ' ')
             if [ "$bundle_bytes" -gt "$UI_BUNDLE_CAP_BYTES" ]; then
               add_error "the dashboard UI bundle is $bundle_bytes bytes; the cap is $UI_BUNDLE_CAP_BYTES bytes — inline fewer or smaller assets (a vendor renderer belongs in a second files[] payload the page loads lazily)"
@@ -965,11 +987,23 @@ EOF
     warning_count=$(count_lines "$warnings")
     reason=""
     if [ "$error_count" -gt 0 ]; then
-      verdict="rejected for publish"
       reason=$(head -n 1 "$errors")
-      outcome="rejected for publish: $reason"
-      if [ "$error_count" -gt 1 ]; then
-        outcome="rejected for publish: $reason (+$((error_count - 1)) more problem(s) listed above)"
+      # An unreachable control plane leaves the manifest unverified — a
+      # different fact from a rejection, and only the whole story when
+      # nothing else is wrong.
+      if [ "$manifest_state" = "unverified" ] && [ "$error_count" -eq 1 ]; then
+        verdict="unverified"
+        outcome="unverified: $reason"
+      else
+        verdict="rejected for publish"
+        outcome="rejected for publish: $reason"
+        if [ "$error_count" -gt 1 ]; then
+          if [ "$json" -eq 1 ]; then
+            outcome="rejected for publish: $reason (+$((error_count - 1)) more problem(s), see errors[])"
+          else
+            outcome="rejected for publish: $reason (+$((error_count - 1)) more problem(s) listed above)"
+          fi
+        fi
       fi
     elif [ "$warning_count" -gt 0 ]; then
       verdict="valid with warnings"
@@ -993,13 +1027,16 @@ EOF
         --rawfile buildLog "$work/build.log" \
         --argjson budget "$(budget_json)" '
         def lines: split("\n") | map(select(length > 0) | .[0:200]);
+        # errors[0] is `reason` uncapped, so the two can never disagree.
+        def errlines: split("\n") | map(select(length > 0)) | to_entries | map(if .key == 0 then .value else .value[0:200] end);
         ($validated | if test("^\\s*$") then null else (try fromjson catch null) end) as $v
         | {
             valid: $valid,
             outcome: $outcome,
+            verdict: $verdict,
             reason: (if $valid then null else $reason end),
             warnings: ($warnings | lines),
-            errors: ($errors | lines),
+            errors: ($errors | errlines),
             manifest: {
               ok: ($v | if type == "object" then (.ok == true) else false end),
               verified: ($v | if type == "object" then (.ok == true or .ok == false) else false end),

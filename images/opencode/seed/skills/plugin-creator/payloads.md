@@ -6,12 +6,12 @@ Read this when a `files[]` file approaches the security-review window, or the pa
 
 | what | window | past it |
 | --- | --- | --- |
-| one `files[]` source | 1,000,000 chars | publish rejected — the review does not read the rest |
+| one `files[]` source | 1,000,000 chars | publish rejected (the review fails the publish closed) |
 | all `files[]` sources together | 2,000,000 chars | publish rejected |
 | `open-bot.plugin.json` | 150,000 chars | publish rejected |
 | the built dashboard bundle (`dashboard.pages.ui` → one HTML file) | 8,388,608 bytes (8 MB) | install fails (`ui_build_size`) |
 
-- A char is what the review counts: UTF-16 code units of the decoded text. `ob-plugin validate` measures the same way and prints each file, the total, and the headroom; 80% of a window is a warning (`valid with warnings`, exit 0), past it a `rejected for publish: <reason>` line (exit 1). CONFIG.md is reviewed separately as the config guide and is not counted.
+- A char is what the review counts: UTF-16 code units of the decoded text. `ob-plugin validate` measures the same way and prints each file, the total, and the headroom; 80% of a window is a warning (`valid with warnings`, exit 0), past it a `rejected for publish: <reason>` line (exit 1). `unverified: <reason>` (exit 1) means only the control-plane manifest check failed — nothing local is wrong, but the manifest was not validated: retry once the control plane answers. CONFIG.md is reviewed separately as the config guide and is not counted.
 - The windows are review policy, not a tuning knob: a 2–3 MB minified renderer cannot ship as one file at all. File the need with `ob-improve` instead of working around the review, and keep each shipped file reviewable.
 
 ## The shape: a second `files[]` payload, loaded at runtime
@@ -20,7 +20,7 @@ Whatever the page does not need on first paint stays out of the bundle. The inst
 
 The rules that make it work:
 
-1. **Declare the vendor file in `files[]`** with `exec: false`. `name` is the installed file name (lowercase letters, digits, dot, hyphen, underscore; at most 64 chars); `source` is the repo path. Keep it beside the server source so the checkout layout below holds.
+1. **Declare the vendor file in `files[]`** with `exec: false`. `name` is the installed file name (starts with a lowercase letter or digit; then lowercase letters, digits, dot, hyphen, underscore; at most 64 chars — `FILE_NAME_PATTERN`); `source` is the repo path, a regular file (a symlink is refused). Keep it beside the server source so the checkout layout below holds.
 2. **Never import it with a literal specifier.** `import("./vendor-renderer.js")` is resolved and inlined by the installer's bundler — the problem being avoided. Build the URL at runtime and import that: the bundler leaves a computed import alone, and `document.baseURI` already carries the dashboard's `/api/pages/_frame/<token>/` (or `/api/pages/<id>/`) prefix through the injected `<base>`.
 3. **Serve it from `fetch()` after `authorized()`**, with an explicit `content-type: text/javascript; charset=utf-8` — module scripts refuse any other MIME type. An entry in Bun's `routes` map runs before `fetch()`, so it would skip the token check.
 4. **Locate the sibling for both install modes.** Frozen installs flatten `files[]` into `/usr/local/bin/ob-plugin-<id>-<name>`; local installs, `ob-preview`, and `bun test` run the checkout layout. Probe the frozen path, fall back to the checkout path.

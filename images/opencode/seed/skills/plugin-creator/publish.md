@@ -16,7 +16,7 @@ Dev versions pass the same security review and consent as stable but stay out of
 ## Pre-publish gate (every time)
 
 1. `bun test` green.
-2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix.
+2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix. `unverified: <reason>` means the control plane did not answer — retry the validate, nothing local is wrong.
 3. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, the `*.test.ts` run, CONFIG.md placeholder and privacy checks in one pass. Fix everything it flags before publishing.
 4. **Privacy self-check:** load the `plugin-privacy` skill. No real names, contacts, addresses, keys, or schedule entries in any file — placeholders (`Acme Corp`, `Alex`, `example.com`) and runtime personalization only. The marketplace AI review rejects leaks and reads CONFIG.md as a steering vector, so CONFIG.md configures this plugin and nothing else.
 5. CONFIG.md filled (when configs/vault exist), README written for the person deciding whether to install.

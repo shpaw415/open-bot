@@ -783,7 +783,7 @@ test("ob-plugin validate names a missing declared source, a failed manifest, and
   }
 })
 
-test("ob-plugin validate stays a rejection when the control plane does not answer", async () => {
+test("ob-plugin validate says unverified, not rejected, when the control plane does not answer", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
     const dir = pluginFixture(home, TINY_PAGE)
@@ -808,9 +808,35 @@ test("ob-plugin validate stays a rejection when the control plane does not answe
     expect(code).toBe(1)
     const last = stdout.trimEnd().split("\n").pop() ?? ""
     expect(last).toMatch(
-      /^rejected for publish: the control plane did not answer the manifest check/,
+      /^unverified: the control plane did not answer the manifest check/,
     )
+    // nothing local is wrong, so this is not a rejection — and never a pass
+    expect(stdout).not.toMatch(/^rejected for publish/m)
     expect(stdout).not.toMatch(/^valid/m)
+    // --json says the same thing
+    const asJson = Bun.spawn(["sh", script, "validate", dir, "--json"], {
+      env: {
+        ...process.env,
+        HOME: home,
+        OPEN_BOT_LLM_TOKEN: "test",
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+        CURL_ARGS: join(home, "curl.args"),
+        CURL_BODY: join(home, "curl.body"),
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [jsonOut, , jsonCode] = await Promise.all([
+      new Response(asJson.stdout).text(),
+      new Response(asJson.stderr).text(),
+      asJson.exited,
+    ])
+    expect(jsonCode).toBe(1)
+    const doc = JSON.parse(jsonOut)
+    expect(doc.valid).toBe(false)
+    expect(doc.verdict).toBe("unverified")
+    expect(doc.outcome).toBe(last)
+    expect(doc.manifest.verified).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -1021,12 +1047,127 @@ test("ob-plugin validate rejects a dashboard bundle past the installer's 8 MB ca
       /^rejected for publish: the dashboard UI bundle is \d+ bytes; the cap is 8388608 bytes — inline fewer or smaller assets/,
     )
     expect(result.stdout).toMatch(
-      /ui build: ok — bundle \d+ bytes of 8388608 \(over by \d+\)/,
+      /ui build: built — bundle \d+ bytes of 8388608 \(over by \d+\)/,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
 }, 30_000)
+
+const payload = (name: string, body: number | string): FixtureFile => ({
+  name,
+  source: `server/${name}`,
+  exec: false,
+  body,
+})
+
+test("ob-plugin validate keeps the warning lines visible beside a rejection", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, [
+      payload("big.js", 1_000_001),
+      payload("near.js", 850_000),
+    ])
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(1)
+    expect(result.last).toMatch(
+      /^rejected for publish: payload file "server\/big\.js" is 1000001 chars/,
+    )
+    // the headroom warning on the other file is not swallowed by the verdict
+    expect(result.stdout).toMatch(
+      /^warning: payload file "server\/near\.js" is at 85% of the 1000000-char per-file security-review window/m,
+    )
+    expect(result.stdout.match(/^warning: /gm)).toHaveLength(2)
+    const doc = JSON.parse((await runValidate(home, dir, ["--json"])).stdout)
+    expect(doc.valid).toBe(false)
+    expect(doc.errors[0]).toMatch(
+      /payload file "server\/big\.js" is 1000001 chars/,
+    )
+    expect(doc.warnings.join("\n")).toContain('"server/near.js" is at 85%')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate lists several problems and counts them in the outcome", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, [
+      payload("a.js", 1_000_001),
+      payload("gone.js", "x"),
+      payload("gone-too.js", "x"),
+    ])
+    rmSync(join(dir, "server/gone.js"))
+    rmSync(join(dir, "server/gone-too.js"))
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(1)
+    expect(result.last).toMatch(
+      /^rejected for publish: .*\(\+2 more problem\(s\) listed above\)$/,
+    )
+    // every problem is listed above the outcome, once each
+    expect(result.stdout).toContain(
+      '  - declared files[] source "server/gone.js" is missing from the plugin directory',
+    )
+    expect(result.stdout).toContain(
+      '  - declared files[] source "server/gone-too.js" is missing from the plugin directory',
+    )
+    const doc = JSON.parse((await runValidate(home, dir, ["--json"])).stdout)
+    expect(doc.outcome).toMatch(/\(\+2 more problem\(s\), see errors\[\]\)$/)
+    expect(doc.errors).toHaveLength(3)
+    // errors[0] is the reason, uncapped, so the two cannot disagree
+    expect(doc.reason).toBe(doc.errors[0])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate rejects payloads past the total window", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    // each file fits its own window; together they do not
+    const dir = pluginFixture(home, [
+      payload("one.js", 900_000),
+      payload("two.js", 900_000),
+      payload("three.js", 900_000),
+    ])
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(1)
+    expect(result.last).toMatch(
+      /^rejected for publish: payload files total 2700000 chars; the security-review window is 2000000/,
+    )
+    const doc = JSON.parse((await runValidate(home, dir, ["--json"])).stdout)
+    expect(doc.budget.totalChars).toBe(2_700_000)
+    expect(doc.budget.totalWindowChars).toBe(2_000_000)
+    expect(doc.budget.perFileWindowChars).toBe(1_000_000)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate leaves CONFIG.md outside the payload windows", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    // far past the per-file window, and not counted against either
+    const dir = pluginFixture(home, [
+      { name: "CONFIG.md", source: "CONFIG.md", exec: false, body: 1_500_000 },
+      payload("tiny.js", "export const x = 1\n"),
+    ])
+    const result = await runValidate(home, dir)
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid")
+    expect(result.stdout).toMatch(/CONFIG\.md\s+1500000\s+not counted/)
+    const doc = JSON.parse((await runValidate(home, dir, ["--json"])).stdout)
+    expect(doc.valid).toBe(true)
+    expect(
+      doc.budget.files.find(
+        (row: { source: string }) => row.source === "CONFIG.md",
+      ),
+    ).toMatchObject({ chars: 1_500_000, counted: false })
+    expect(doc.budget.totalChars).toBe("export const x = 1\n".length)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test("ob-plugin validate --json carries the same budget as numbers", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
