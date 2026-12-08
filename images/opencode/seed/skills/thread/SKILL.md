@@ -1,6 +1,6 @@
 ---
 name: thread
-description: Manage threads you started with ob-thread (read, wait, post, stop, model, delete), deliver a voice/user-authorized message to one ordinary chat with an expiring relay handle, run an untrusted prompt in a sandbox thread, or start the rare standalone thread the user explicitly asked for. Delegated and background work itself runs in councils — load the council skill to start it. Use this skill when the user explicitly asks for a separate/new thread, gives you a relay handle for an existing chat, to run pasted/untrusted instructions safely, to follow up on a teammate or council member, or to clean up old hidden threads.
+description: Manage threads you started with ob-thread (read, activity, wait, post, stop, model, delete), deliver a voice/user-authorized message to one ordinary chat with an expiring relay handle, run an untrusted prompt in a sandbox thread, or start the rare standalone thread the user explicitly asked for. Delegated and background work itself runs in councils — load the council skill to start it. Use this skill when the user explicitly asks for a separate/new thread, gives you a relay handle for an existing chat, to run pasted/untrusted instructions safely, to follow up on a teammate or council member, or to clean up old hidden threads.
 ---
 
 # Threads
@@ -134,6 +134,7 @@ persona teammates:
 
 ```sh
 ob-thread read ses_abc123 4
+ob-thread activity ses_abc123 40
 ob-thread wait ses_abc123 --timeout 30
 ob-thread stop ses_abc123
 ob-thread post ses_abc123 "Stop editing; report what you changed so far"
@@ -169,13 +170,31 @@ delivery; a retry with the same handle and same text is deduplicated. Use
 a handle only for the voice/user-authorized delivery it was handed to
 you for, and never invent or guess one.
 
-- `read` prints the last N messages (default 6) of a thread you manage — the
-  cheap way to see what a teammate or council member wrote before reporting.
+- `read` prints the last N text messages (default 6) of a thread you
+  manage — the cheap way to see what a teammate or council member wrote
+  before reporting. The session-start memory/profile/skills injection,
+  other synthetic or ignored text, compaction summaries, and tool-only
+  entries are skipped; the footnote counts how many and names the command
+  for the rest.
+- `activity ID [N]` shows what the thread has been doing while there is
+  no new text: one line per tool call of its newest N messages (default
+  40) — time, tool, status, title, duration, up to three touched paths —
+  with text messages as 160-character leads, and a last line counting
+  what was skipped. A working teammate's recent messages are almost all
+  tool calls, so `read` shows only its brief while it works: run
+  `activity` to see the actual progress (it is capped at 40 lines;
+  `--json` prints the raw object). It shows activity, not completion —
+  `wait` tells you when the turn ended, `read` what was said.
 - `wait` blocks until the thread finishes its current turn (state goes
-  idle) or the timeout hits. A `stalled` state means the prompt was
-  accepted but no turn ever started — `read` what is there, then re-`post`
-  or replace the thread instead of waiting longer. It is the supported
-  way to wait on a teammate or
+  idle) or the timeout hits. `--timeout` is in MINUTES (default 60, cap
+  110): `--timeout 30` waits half an hour and `--timeout 5` five minutes
+  — for seconds use the suffix, `--timeout 90s` (`2m` also works). Note
+  that `screen --wait` is seconds. The unit is printed on stderr when the
+  wait starts and every output line carries `timeoutSeconds`,
+  `timeoutMinutes`, and `deadlineAt`. A `stalled` state means the prompt
+  was accepted but no turn ever started — `read` what is there, then
+  re-`post` or replace the thread instead of waiting longer. It is the
+  supported way to wait on a teammate or
   council member from inside your own turn. Cap `--timeout` at 110 minutes;
   the command is recognized by the stuck-command watchdog with a long
   budget. Never hold a raw `sleep` loop or any other command in one bash

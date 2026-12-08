@@ -17,7 +17,8 @@ Usage:
   ob-thread models
   ob-thread list
   ob-thread read ID [N]
-  ob-thread wait ID [--timeout MIN]
+  ob-thread activity ID [N] [--json]
+  ob-thread wait ID [--timeout MIN|Nm|Ns]
   ob-thread screen ID [--ensure [--wait SEC]] [--release]
   ob-thread dirs
   ob-thread councils
@@ -117,10 +118,25 @@ decide before you start, not after.
 
 list shows the hidden threads created through this tool.
 
-read ID [N] prints the last N messages (default 6) of a thread you manage
-(same scope as stop): role and text per message. Use it to read what a
-council member or teammate wrote — one cheap call instead of the council
-pane.
+read ID [N] prints the last N text messages (default 6) of a thread you
+manage (same scope as stop): role and text per message. Use it to read
+what a council member or teammate wrote — one cheap call instead of the
+council pane. The session-start memory/profile/skills injection, other
+synthetic or ignored text, compaction summaries, and tool-only entries
+are skipped; a footnote says how many, and points at `activity` when the
+recent work was all tool calls.
+
+activity ID [N] prints what the thread has been DOING: one line per tool
+call of its newest N raw messages (default 40) — time, tool, status,
+title, duration, and up to three touched paths — with text messages as
+160-character leads, oldest first:
+  14:03:20 read completed src/index.ts (12ms) [src/index.ts]
+  14:03:21 bash error bun test (3000ms)  ! exit code 1
+A teammate that is busy reads as "nothing new" through `read` when its
+recent messages are all tool calls; activity shows that progress. The
+last line counts what was skipped (synthetic/ignored text parts,
+summaries, tool-only messages) and the rows cut by the 40-row cap.
+--json prints the raw object.
 
 screen ID shows the latest control-plane provisioning receipt (not a continuous
 liveness probe). screen ID --ensure requests safe allocation/recovery through
@@ -132,9 +148,14 @@ foreign screens.
 
 wait blocks until a thread you manage (same scope as stop) finishes its
 current turn, polling every few seconds — the supported way to wait on a
-teammate or council member from inside your own turn. --timeout MIN caps
-the block (default 60, maximum 110 minutes, which stays under the
-stuck-command watchdog budget this command is recognized by). It prints one
+teammate or council member from inside your own turn. --timeout is
+MINUTES (#164): a bare number counts minutes (default 60, maximum 110,
+which stays under the stuck-command watchdog budget this command is
+recognized by) and so does an explicit Nm; Ns counts seconds
+(--timeout 90s). Mind the difference with the sibling
+`screen ID --ensure --wait SEC`, which is seconds. The unit is spelled
+out on stderr when the wait starts, and every JSON line carries
+timeoutMinutes, timeoutSeconds, and deadlineAt. It prints one
 JSON line with the final state and exits 0 whether the thread went idle or
 the timeout hit ("timeout": true tells them apart); transient control-plane
 hiccups are tolerated. An unverified wait returns running:null, state:unknown
@@ -208,10 +229,13 @@ Examples:
   ob-thread councils
   ob-thread council status auth-review
   ob-thread read ses_member123 4
+  ob-thread activity ses_member123 40
+  ob-thread activity ses_member123 --json
   ob-thread council close auth-review
   ob-thread dirs
   ob-thread list
   ob-thread wait ses_abc123 --timeout 30
+  ob-thread wait ses_abc123 --timeout 90s
   ob-thread delete ses_abc123
   ob-thread delete --all
   ob-thread stop ses_abc123
@@ -609,20 +633,89 @@ case "$cmd" in
     fail_on_error "$out"
     # Filter to text-bearing messages BEFORE taking the last N: a busy
     # teammate mid tool-loop has text-less last entries, and slicing first
-    # printed a successful empty page (#106).
-    printf '%s' "$out" | jq -r --argjson n "$count" '
+    # printed a successful empty page (#106). Visible text follows the
+    # dashboard rule: synthetic/ignored parts (the session-start memory,
+    # profile and skills injection) and summary messages never print
+    # (#200). The footnote counts visible messages, so "the last K of M"
+    # is true whenever it appears, and names what was skipped.
+    printf '%s' "$out" | jq -r --argjson n "$count" --arg id "$id" '
       if type != "array" then "(no messages)"
       else
         (map(
           . as $m |
-          ([ $m.parts[]? | select(.type == "text") | .text ] | join("\n")) as $text |
+          (if ($m.info.summary // false) == true then ""
+           else ([ $m.parts[]?
+                  | select(((.type // "text") == "text") and ((.synthetic // false) | not) and ((.ignored // false) | not))
+                  | .text // empty
+                  | select(type == "string")
+                  | select(length > 0) ] | join("\n"))
+           end) as $text |
           select($text | length > 0) | "[\($m.info.role)] \($text)"
         )) as $visible |
-        if ($visible | length) == 0
-        then "(no text messages yet — recent activity is tool calls only; the thread may still be working, check ob-thread wait)"
-        else ($visible[-$n:] | join("\n\n")) + (if ($visible | length) < length then "\n\n(showing the last \($visible[-$n:] | length) visible of \(length) message(s); tool-only entries hidden)" else "" end)
+        ($visible | length) as $shown_total |
+        (length - $shown_total) as $hidden |
+        if $shown_total == 0
+        then "(no text messages yet — recent activity is tool calls only, or only synthetic text and summaries; the thread may still be working: `ob-thread activity \($id)` shows the recent tool work, `ob-thread wait \($id)` blocks until it finishes)"
+        elif $n == 0 or $shown_total <= $n
+        then ($visible[-$n:] | join("\n\n")) + (if $hidden > 0 then "\n\n(all \($shown_total) text message(s) shown; \($hidden) more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries; recent tool work: `ob-thread activity \($id)`)" else "" end)
+        else ($visible[-$n:] | join("\n\n")) + "\n\n(showing the last \($n) visible of \($shown_total) text message(s)" + (if $hidden > 0 then "; \($hidden) more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries" else "" end) + "; older text: `ob-thread read \($id) 0`; recent tool work: `ob-thread activity \($id)`)"
         end
       end'
+    ;;
+  activity)
+    [ $# -ge 1 ] || { usage; exit 2; }
+    id="$1"
+    shift
+    count=""
+    json=0
+    for arg in "$@"; do
+      case "$arg" in
+        --json) json=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *)
+          if [ -n "$count" ]; then
+            echo "unknown option: $arg" >&2; usage; exit 2
+          fi
+          count="$arg" ;;
+      esac
+    done
+    count="${count:-40}"
+    case "$count" in
+      ''|*[!0-9]*|0)
+        echo "ob-thread: message count must be a whole number of at least 1" >&2
+        exit 2 ;;
+    esac
+    # The compact tail for a busy teammate (#200): the control plane
+    # derives bounded rows from the newest N raw messages on the same
+    # manageable scope and route as `read`.
+    out=$(request_retry_transient GET "/api/opencode/session/$(urlencode "$id")/message?view=activity&limit=$count")
+    fail_on_error "$out"
+    if [ "$(printf '%s' "$out" | jq -r 'if type == "object" and ((.rows // null) | type) == "array" then "activity" else "other" end' 2>/dev/null)" != "activity" ]; then
+      echo "ob-thread: the control plane did not return the activity view for $id — it predates it (update the instance with bun run update), or did not answer JSON; ob-thread read $id still works" >&2
+      exit 1
+    fi
+    if [ "$json" = 1 ]; then
+      printf '%s' "$out" | jq -c .
+      exit 0
+    fi
+    # Times are UTC (the desktop is UTC, like cron); a row with no
+    # timestamp prints --:--:-- instead of the epoch.
+    printf '%s' "$out" | jq -r '
+      def clock: if . == null or . <= 0 then "--:--:--" else (. / 1000 | floor | strftime("%H:%M:%S")) end;
+      def span: if .ms != null then "\(.ms)ms" elif .status == "running" or .status == "pending" then "running" else "no timing" end;
+      . as $v |
+      (if ($v.rows | length) == 0
+       then "(no activity rows in the newest \($v.scanned) message(s) — only synthetic text, summaries, or empty entries)"
+       else ($v.rows[] |
+         if .tool == "text" then
+           "\(.at | clock) text [\(.role // "?")] \(.title)"
+         else
+           "\(.at | clock) \(.tool) \(.status | if . == null or . == "" then "-" else . end) \(.title) (\(span))" +
+           (if (.paths // []) | length > 0 then "  [\(.paths | join(", "))]" else "" end) +
+           (if (.error // "") != "" then "  ! \(.error)" else "" end)
+         end)
+       end),
+      "elided: synthetic=\($v.elided.synthetic // 0) toolOnly=\($v.elided.toolOnly // 0) summary=\($v.elided.summary // 0) dropped=\($v.dropped // 0)  total: \($v.total) message(s), scanned: \($v.scanned)"'
     ;;
   councils)
     out=$(request GET /api/councils)
@@ -724,36 +817,79 @@ case "$cmd" in
     [ $# -ge 1 ] || { usage; exit 2; }
     id="$1"
     shift
-    timeout_min=60
+    timeout_arg="60"
     while [ $# -gt 0 ]; do
       case "$1" in
         --timeout)
           [ $# -ge 2 ] || { usage; exit 2; }
-          timeout_min="$2"; shift 2 ;;
+          timeout_arg="$2"; shift 2 ;;
         -h|--help)
           usage; exit 0 ;;
         *)
           echo "unknown option: $1" >&2; usage; exit 2 ;;
       esac
     done
-    case "$timeout_min" in
+    # --timeout is MINUTES (#164): a bare number, or Nm. Ns is the explicit
+    # seconds form. The sibling `screen --wait SEC` is seconds, so the unit
+    # is never left implicit: it is announced on stderr below and every
+    # JSON line carries timeoutSeconds/timeoutMinutes/deadlineAt.
+    timeout_unit=min
+    case "$timeout_arg" in
+      *[!0-9mMsS]*)
+        timeout_arg="invalid" ;;
+      *[mM])
+        timeout_arg="${timeout_arg%[mM]}" ;;
+      *[sS])
+        timeout_arg="${timeout_arg%[sS]}"
+        timeout_unit=sec ;;
+    esac
+    case "$timeout_arg" in
       ''|*[!0-9]*)
-        echo "ob-thread: --timeout must be a whole number of minutes" >&2
+        echo "ob-thread: --timeout must be a whole number of minutes (a bare number, or Nm) or seconds (Ns) — e.g. --timeout 30, 2m, 90s" >&2
         exit 2 ;;
     esac
-    if [ "$timeout_min" -lt 1 ] || [ "$timeout_min" -gt 110 ]; then
-      echo "ob-thread: --timeout is limited to 1-110 minutes" >&2
+    # Strip leading zeros: shell arithmetic reads 08/09 as broken octal
+    # and 010 as eight, so "05" must become "5" before any $(( ... )).
+    while [ "${#timeout_arg}" -gt 1 ] && [ "${timeout_arg#0}" != "$timeout_arg" ]; do
+      timeout_arg="${timeout_arg#0}"
+    done
+    # Six or more digits can only be out of range, and keeps the shell's
+    # integer comparisons away from overflow.
+    if [ "${#timeout_arg}" -ge 6 ]; then
+      echo "ob-thread: --timeout is limited to 1-110 minutes (up to 6600s)" >&2
       exit 2
     fi
+    if [ "$timeout_unit" = sec ]; then
+      if [ "$timeout_arg" -lt 1 ] || [ "$timeout_arg" -gt 6600 ]; then
+        echo "ob-thread: --timeout is limited to 1-110 minutes (up to 6600s)" >&2
+        exit 2
+      fi
+      timeout_seconds="$timeout_arg"
+    else
+      if [ "$timeout_arg" -lt 1 ] || [ "$timeout_arg" -gt 110 ]; then
+        echo "ob-thread: --timeout is limited to 1-110 minutes" >&2
+        exit 2
+      fi
+      timeout_seconds=$(( timeout_arg * 60 ))
+    fi
     started=$(date +%s)
-    deadline=$(( started + timeout_min * 60 ))
+    deadline=$(( started + timeout_seconds ))
+    if [ $(( timeout_seconds % 60 )) -eq 0 ]; then
+      budget="$(( timeout_seconds / 60 )) min (${timeout_seconds}s)"
+    else
+      budget="${timeout_seconds}s"
+    fi
+    echo "ob-thread: waiting up to $budget for $id — --timeout is minutes; use a suffix like 90s for seconds" >&2
     errors=0
     while :; do
       now=$(date +%s)
       remaining=$((deadline - now))
       if [ "$remaining" -le 0 ]; then
         jq -n --arg id "$id" --argjson waited "$((now - started))" \
-          '{id:$id, running:null, state:"unknown", waitedSeconds:$waited, timeout:true, code:"status_unavailable"}'
+          --argjson seconds "$timeout_seconds" --argjson deadline "$deadline" \
+          '{id:$id, running:null, state:"unknown", waitedSeconds:$waited, timeout:true,
+            timeoutSeconds:$seconds, timeoutMinutes:(($seconds / 60 * 100 | round) / 100),
+            deadlineAt:($deadline | todate), code:"status_unavailable"}'
         exit 1
       fi
       request_budget=20
@@ -778,12 +914,18 @@ case "$cmd" in
         now=$(date +%s)
         if [ "$state" != "busy" ] && [ "$state" != "starting" ]; then
           printf '%s' "$out" | jq --argjson waited "$((now - started))" \
-            '. + {waitedSeconds: $waited, timeout: false}'
+            --argjson seconds "$timeout_seconds" --argjson deadline "$deadline" \
+            '. + {waitedSeconds:$waited, timeout:false,
+                  timeoutSeconds:$seconds, timeoutMinutes:(($seconds / 60 * 100 | round) / 100),
+                  deadlineAt:($deadline | todate)}'
           exit 0
         fi
         if [ "$now" -ge "$deadline" ]; then
           printf '%s' "$out" | jq --argjson waited "$((now - started))" \
-            '. + {waitedSeconds: $waited, timeout: true}'
+            --argjson seconds "$timeout_seconds" --argjson deadline "$deadline" \
+            '. + {waitedSeconds:$waited, timeout:true,
+                  timeoutSeconds:$seconds, timeoutMinutes:(($seconds / 60 * 100 | round) / 100),
+                  deadlineAt:($deadline | todate)}'
           exit 0
         fi
       else
@@ -792,7 +934,10 @@ case "$cmd" in
           echo "ob-thread: status check keeps failing" >&2
           now=$(date +%s)
           jq -n --arg id "$id" --argjson waited "$((now - started))" \
-            '{id:$id, running:null, state:"unknown", waitedSeconds:$waited, timeout:false, code:"status_unavailable"}'
+            --argjson seconds "$timeout_seconds" --argjson deadline "$deadline" \
+            '{id:$id, running:null, state:"unknown", waitedSeconds:$waited, timeout:false,
+              timeoutSeconds:$seconds, timeoutMinutes:(($seconds / 60 * 100 | round) / 100),
+              deadlineAt:($deadline | todate), code:"status_unavailable"}'
           exit 1
         fi
       fi

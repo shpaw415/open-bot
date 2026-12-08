@@ -971,6 +971,12 @@ test("wait validates the timeout and id before calling curl", async () => {
     const tooBig = await run(home, ["wait", "t1", "--timeout", "111"])
     expect(tooBig.code).toBe(2)
     expect(tooBig.stderr).toContain("limited to 1-110 minutes")
+    // The seconds form (#164) is bounded by the same 110-minute cap.
+    for (const bad of ["0s", "6661s", "1.5m", "2ms", "5x", "999999"]) {
+      const refused = await run(home, ["wait", "t1", "--timeout", bad])
+      expect(refused.code).toBe(2)
+      expect(refused.stderr).toMatch(/whole number of minutes|1-110 minutes/)
+    }
     expect(await Bun.file(join(home, "curl.args")).exists()).toBe(false)
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -1454,6 +1460,395 @@ printf '%s\\n' '{"sessionId":"ses_fixture","state":"ready"}'
     const tooLong = await run(home, ["screen", "ses_fixture", "--wait", "241"])
     expect(tooLong.code).toBe(2)
     expect(tooLong.stderr).toContain("1-240 seconds")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+function fakeCurlRecording(home: string, body: string) {
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+printf '%s\\n' '${body}'
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+}
+
+const ACTIVITY_BODY = JSON.stringify({
+  rows: [
+    {
+      at: Date.UTC(2026, 11, 8, 14, 3, 12),
+      tool: "text",
+      title: "Implement CSV export",
+      status: "",
+      ms: null,
+      role: "user",
+    },
+    {
+      at: Date.UTC(2026, 11, 8, 14, 3, 20),
+      tool: "read",
+      title: "src/index.ts",
+      status: "completed",
+      ms: 12,
+      paths: ["src/index.ts", "src/other.ts"],
+    },
+    {
+      at: Date.UTC(2026, 11, 8, 14, 3, 21),
+      tool: "bash",
+      title: "bun test",
+      status: "error",
+      ms: 3000,
+      error: "exit code 1",
+    },
+    {
+      at: Date.UTC(2026, 11, 8, 14, 3, 22),
+      tool: "grep",
+      title: "TODO",
+      status: "running",
+      ms: null,
+    },
+    { at: 0, tool: "edit", title: "x", status: "completed", ms: null },
+  ],
+  elided: { synthetic: 1, toolOnly: 4, summary: 0 },
+  total: 45,
+  scanned: 5,
+  dropped: 2,
+})
+
+test("activity prints one bounded line per row and scans the newest N messages (#200)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-activity-"))
+  try {
+    fakeCurlRecording(home, ACTIVITY_BODY)
+    const result = await run(home, ["activity", "ses_1"])
+    expect(result.code).toBe(0)
+    expect(result.stderr).toBe("")
+    expect(result.stdout).toBe(
+      [
+        "14:03:12 text [user] Implement CSV export",
+        "14:03:20 read completed src/index.ts (12ms)  [src/index.ts, src/other.ts]",
+        "14:03:21 bash error bun test (3000ms)  ! exit code 1",
+        "14:03:22 grep running TODO (running)",
+        "--:--:-- edit completed x (no timing)",
+        "elided: synthetic=1 toolOnly=4 summary=0 dropped=2  total: 45 message(s), scanned: 5",
+        "",
+      ].join("\n"),
+    )
+    expect((await argsOf(home)).join(" ")).toContain(
+      "/api/opencode/session/ses_1/message?view=activity&limit=40",
+    )
+    // N bounds the raw messages scanned; --json prints the raw object.
+    const bounded = await run(home, ["activity", "ses_1", "12", "--json"])
+    expect(bounded.code).toBe(0)
+    expect(JSON.parse(bounded.stdout)).toEqual(JSON.parse(ACTIVITY_BODY))
+    expect(bounded.stdout.trim().split("\n")).toHaveLength(1)
+    expect((await argsOf(home)).join(" ")).toContain(
+      "/api/opencode/session/ses_1/message?view=activity&limit=12",
+    )
+    // No id, a non-numeric or zero count, or an unknown flag never call curl.
+    for (const args of [
+      ["activity"],
+      ["activity", "ses_1", "abc"],
+      ["activity", "ses_1", "0"],
+      ["activity", "ses_1", "--bogus"],
+      ["activity", "ses_1", "5", "7"],
+    ]) {
+      const refused = await run(home, args)
+      expect(refused.code).toBe(2)
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("activity names a control plane without the view instead of printing a transcript", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-activity-"))
+  try {
+    fakeCurlRecording(
+      home,
+      JSON.stringify([
+        { info: { role: "user" }, parts: [{ type: "text", text: "legacy" }] },
+      ]),
+    )
+    const legacy = await run(home, ["activity", "ses_1"])
+    expect(legacy.code).toBe(1)
+    expect(legacy.stdout).toBe("")
+    expect(legacy.stderr).toContain("did not return the activity view")
+    expect(legacy.stderr).toContain("bun run update")
+    // An older control plane that reads `limit` as paging answers the page
+    // object; that is still not the activity view.
+    fakeCurlRecording(
+      home,
+      JSON.stringify({ messages: [], total: 0, hasMore: false }),
+    )
+    const paged = await run(home, ["activity", "ses_1"])
+    expect(paged.code).toBe(1)
+    expect(paged.stderr).toContain("did not return the activity view")
+    // A server error keeps the shared typed error path.
+    fakeCurlRecording(
+      home,
+      JSON.stringify({
+        error: "only worker: or persona-bound threads can be managed",
+      }),
+    )
+    const denied = await run(home, ["activity", "ses_1"])
+    expect(denied.code).toBe(1)
+    expect(denied.stderr).toContain("only worker: or persona-bound threads")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("activity explains an empty window", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-activity-"))
+  try {
+    fakeCurlRecording(
+      home,
+      JSON.stringify({
+        rows: [],
+        elided: { synthetic: 0, toolOnly: 0, summary: 0 },
+        total: 3,
+        scanned: 3,
+        dropped: 0,
+      }),
+    )
+    const result = await run(home, ["activity", "ses_1", "3"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toBe(
+      "(no activity rows in the newest 3 message(s) — only synthetic text, summaries, or empty entries)\nelided: synthetic=0 toolOnly=0 summary=0 dropped=0  total: 3 message(s), scanned: 3\n",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("read hides synthetic/ignored text and summaries, and its footnote counts visible messages (#200)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const messages = JSON.stringify([
+      {
+        info: { role: "user", summary: { diffs: [] } },
+        parts: [
+          {
+            type: "text",
+            text: "<openviking-context>PROFILE</openviking-context>",
+            synthetic: true,
+          },
+          { type: "text", text: "do the job" },
+        ],
+      },
+      {
+        info: { role: "assistant", summary: true },
+        parts: [{ type: "text", text: "compaction summary" }],
+      },
+      {
+        info: { role: "assistant" },
+        parts: [
+          { type: "text", text: "hidden reminder", ignored: true },
+          { type: "text", text: "first" },
+        ],
+      },
+      { info: { role: "assistant" }, parts: [{ type: "tool", tool: "bash" }] },
+      {
+        info: { role: "assistant" },
+        parts: [{ type: "text", text: "second" }],
+      },
+      { info: { role: "assistant" }, parts: [{ type: "text", text: "third" }] },
+    ])
+    fakeCurlMessages(home, messages)
+    const last = await run(home, ["read", "ses_1", "1"])
+    expect(last.code).toBe(0)
+    expect(last.stdout).toContain("[assistant] third")
+    expect(last.stdout).not.toContain("[user] do the job")
+    // Four visible messages, not six raw ones: the footnote used to read
+    // "the last 1 visible of 6" whenever any tool-only entry existed.
+    expect(last.stdout).toBe(
+      "[assistant] third\n\n(showing the last 1 visible of 4 text message(s); 2 more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries; older text: `ob-thread read ses_1 0`; recent tool work: `ob-thread activity ses_1`)\n",
+    )
+    const all = await run(home, ["read", "ses_1", "6"])
+    expect(all.stdout).toContain("[user] do the job")
+    expect(all.stdout).toContain("[assistant] first")
+    expect(all.stdout).toContain("[assistant] second")
+    expect(all.stdout).toContain(
+      "(all 4 text message(s) shown; 2 more message(s) carry no visible text — tool-only entries hidden, plus synthetic/ignored parts and summaries; recent tool work: `ob-thread activity ses_1`)",
+    )
+    expect(all.stdout).not.toContain("showing the last")
+    // A transcript with nothing hidden gets no "0 more message(s)" clause.
+    const plainJson = JSON.stringify([
+      { info: { role: "user" }, parts: [{ type: "text", text: "one" }] },
+      { info: { role: "assistant" }, parts: [{ type: "text", text: "two" }] },
+      { info: { role: "user" }, parts: [{ type: "text", text: "three" }] },
+    ])
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh\nprintf '%s\\n' '${plainJson}'\n`,
+    )
+    const plain = await run(home, ["read", "ses_1", "1"])
+    expect(plain.stdout).toBe(
+      "[user] three\n\n(showing the last 1 visible of 3 text message(s); older text: `ob-thread read ses_1 0`; recent tool work: `ob-thread activity ses_1`)\n",
+    )
+    // Everything the dashboard hides stays out of the transcript.
+    for (const hidden of ["PROFILE", "compaction summary", "hidden reminder"])
+      expect(all.stdout).not.toContain(hidden)
+    // A clean transcript keeps the bare output, with no footnote at all.
+    fakeCurlRecording(
+      home,
+      JSON.stringify([
+        { info: { role: "user" }, parts: [{ type: "text", text: "go" }] },
+        {
+          info: { role: "assistant" },
+          parts: [{ type: "text", text: "done" }],
+        },
+      ]),
+    )
+    const clean = await run(home, ["read", "ses_1"])
+    expect(clean.stdout).toBe("[user] go\n\n[assistant] done\n")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("read points at activity when the thread has no visible text at all (#200)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurlMessages(
+      home,
+      JSON.stringify([
+        {
+          info: { role: "user" },
+          parts: [
+            { type: "text", text: "<openviking-context>", synthetic: true },
+          ],
+        },
+        {
+          info: { role: "assistant", summary: true },
+          parts: [{ type: "text", text: "summary" }],
+        },
+        {
+          info: { role: "assistant" },
+          parts: [{ type: "tool", tool: "bash" }],
+        },
+      ]),
+    )
+    const result = await run(home, ["read", "ses_1", "2"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toContain("no text messages yet")
+    expect(result.stdout).toContain("`ob-thread activity ses_1` shows")
+    expect(result.stdout).toContain("`ob-thread wait ses_1` blocks")
+    expect(result.stdout).not.toContain("openviking-context")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+function fakeWaitClock(home: string, epoch: number, step = 0) {
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+printf '%s\\n' '{"id":"t1","running":false,"state":"idle"}'
+`,
+  )
+  // A fixed clock: every JSON line can be asserted exactly, deadlineAt
+  // included. The default step of 0 never lets the deadline pass.
+  writeFileSync(
+    join(bin, "date"),
+    `#!/bin/sh
+n=$(cat "$HOME/clock" 2>/dev/null || echo 0)
+n=$((n+1))
+printf '%s' "$n" > "$HOME/clock"
+echo $(( ${epoch} + (n - 1) * ${step} ))
+`,
+  )
+  for (const name of ["curl", "date"]) chmodSync(join(bin, name), 0o755)
+}
+
+test("wait states its units on stderr and in every JSON line, and accepts Ns and Nm (#164)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-wait-"))
+  try {
+    // 2023-11-14T22:13:20Z on a frozen clock.
+    fakeWaitClock(home, 1_700_000_000)
+    const minutes = await run(home, ["wait", "t1", "--timeout", "30"])
+    expect(minutes.code).toBe(0)
+    expect(JSON.parse(minutes.stdout)).toEqual({
+      id: "t1",
+      running: false,
+      state: "idle",
+      waitedSeconds: 0,
+      timeout: false,
+      timeoutSeconds: 1800,
+      timeoutMinutes: 30,
+      deadlineAt: "2023-11-14T22:43:20Z",
+    })
+    expect(minutes.stderr).toContain(
+      "waiting up to 30 min (1800s) for t1 — --timeout is minutes; use a suffix like 90s for seconds",
+    )
+    // A bare 5 is five minutes — the trap in the report — and says so.
+    const five = await run(home, ["wait", "t1", "--timeout", "5"])
+    expect(JSON.parse(five.stdout)).toMatchObject({
+      timeoutSeconds: 300,
+      timeoutMinutes: 5,
+      deadlineAt: "2023-11-14T22:18:20Z",
+    })
+    expect(five.stderr).toContain("waiting up to 5 min (300s) for t1")
+    const seconds = await run(home, ["wait", "t1", "--timeout", "90s"])
+    expect(JSON.parse(seconds.stdout)).toMatchObject({
+      timeoutSeconds: 90,
+      timeoutMinutes: 1.5,
+      deadlineAt: "2023-11-14T22:14:50Z",
+    })
+    expect(seconds.stderr).toContain("waiting up to 90s for t1")
+    const explicit = await run(home, ["wait", "t1", "--timeout", "2m"])
+    expect(JSON.parse(explicit.stdout)).toMatchObject({
+      timeoutSeconds: 120,
+      timeoutMinutes: 2,
+      deadlineAt: "2023-11-14T22:15:20Z",
+    })
+    expect(explicit.stderr).toContain("waiting up to 2 min (120s) for t1")
+    // Leading zeros are decimal, never shell octal ("08" used to abort
+    // after passing validation, "010" read as eight minutes).
+    const padded = await run(home, ["wait", "t1", "--timeout", "090s"])
+    expect(JSON.parse(padded.stdout)).toMatchObject({ timeoutSeconds: 90 })
+    const paddedMinutes = await run(home, ["wait", "t1", "--timeout", "08"])
+    expect(JSON.parse(paddedMinutes.stdout)).toMatchObject({
+      timeoutSeconds: 480,
+      timeoutMinutes: 8,
+      deadlineAt: "2023-11-14T22:21:20Z",
+    })
+    // The default is still 60 minutes.
+    const defaults = await run(home, ["wait", "t1"])
+    expect(JSON.parse(defaults.stdout)).toMatchObject({
+      timeoutSeconds: 3600,
+      timeoutMinutes: 60,
+    })
+    expect(defaults.stderr).toContain("waiting up to 60 min (3600s) for t1")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("the wait timeout line carries the same unit fields", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-wait-"))
+  try {
+    // The clock jumps past a 90s deadline before the first status check.
+    fakeWaitClock(home, 1_700_000_000, 200)
+    const result = await run(home, ["wait", "t1", "--timeout", "90s"])
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout)).toEqual({
+      id: "t1",
+      running: null,
+      state: "unknown",
+      waitedSeconds: 200,
+      timeout: true,
+      timeoutSeconds: 90,
+      timeoutMinutes: 1.5,
+      deadlineAt: "2023-11-14T22:14:50Z",
+      code: "status_unavailable",
+    })
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

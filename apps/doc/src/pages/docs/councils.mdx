@@ -37,7 +37,8 @@ Clicking it opens a split pane beside the chat (overlay on phones, fullscreen on
 ```sh
 ob-thread councils                     # list councils
 ob-thread council status researchers   # per-member idle/busy + last-reply tail
-ob-thread read ses_member_id 6         # last N messages of one member
+ob-thread read ses_member_id 6         # last N text messages of one member
+ob-thread activity ses_member_id 40    # recent tool calls of a member still working
 ob-thread post ses_member_id "…"       # follow-up to a member
 ob-thread council close researchers    # delete every member session
 ```
@@ -51,7 +52,7 @@ Councils and teammates no longer strand the coordinator:
 - When **every** member of a council is idle (or a plain teammate finishes), the coordinator thread is re-prompted with a `[council: name]` / `[teammate]` message. A busy coordinator defers until its own turn ends.
 - The wake names possibly-stalled members, so the coordinator verifies deliverables and can relaunch with `ob-thread post` instead of assuming success. There is no blind auto-resume.
 - Any follow-up posted to a member re-arms its watch, so iterative delegation keeps waking the coordinator.
-- `ob-thread wait ID [--timeout MIN]` blocks until a managed thread finishes its current turn — useful for the agent to synchronize on one teammate.
+- `ob-thread wait ID [--timeout MIN]` blocks until a managed thread finishes its current turn — useful for the agent to synchronize on one teammate. `--timeout` is minutes (default 60, cap 110); `--timeout 90s` waits seconds.
 
 <Callout type="tip">
 The dashboard thread list hides `worker:` member threads by design — the council viewer is where you follow them. Deleting a member from the list (or closing the council) keeps the rest of the council consistent.
