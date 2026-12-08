@@ -797,9 +797,12 @@ case "$cmd" in
           # member runs under (#168; absent on an older control plane).
           def tags: [(.persona // ""), (.model // ""), (.effort // ""), ((.stepCap // null) | if . == null then "" else "steps: " + tostring end)] | map(select(. != ""));
           # Registered jobs a stalled or step-cut member still owns. Absent
-          # means the desktop did not answer: unknown, never "none".
+          # means the desktop did not answer: unknown, never "none". Jobs
+          # started without --session belong to nobody in particular: they
+          # are counted, so "none" never hides them.
           def owned:
             if (.processes // null) == null then ""
+            elif (.processes | length) == 0 and ((.unattributedProcesses // 0) > 0) then "\n    owned processes: none registered under this member — \(.unattributedProcesses) job(s) on this desktop were started without --session and cannot be attributed (start jobs with ob-process start --session SESSION so the status of a stalled member lists them)"
             elif (.processes | length) == 0 then "\n    owned processes: none running"
             else "\n    owned processes still running: " + (.processes | map("\(.id) \(.name) (\(.state))") | join(", ")) + " — collect their receipts with ob-process wait ID"
             end;
@@ -814,8 +817,11 @@ case "$cmd" in
             (.members[] |
             "- [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(if .status == "unknown" and $verified == false then "unknown — could not verify" else .status end)\(if .title != "" then " — " + .title else "" end))" +
             (if (tags | length) > 0 then " [" + (tags | join(" · ")) + "]" else "" end) +
-            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end + owned) else "" end) +
-            (if .stepCapReached then "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\"" + owned else "" end) +
+            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end) else "" end) +
+            (if .stepCapReached then "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\"" else "" end) +
+            # The owned-jobs line follows both verdicts, once, and only for a
+            # member they apply to.
+            (if (.stalled or .stepCapReached) then owned else "" end) +
             (if .lastReply != "" then "\n    " + (.lastReply | gsub("\n"; "\n    ") | .[0:280]) else "" end))
           end'
         ;;
@@ -1250,6 +1256,11 @@ $1"; fi
       out=$(REQ_MAX_TIME=45 request_retry_transient POST "/api/threads/$(urlencode "$id")/post" "$body")
       fail_on_error "$out"
       warn_effort_dropped "$out"
+      # An older control plane drops the `steps` key and posts on the old
+      # cap: say so, instead of letting the switch look applied.
+      if [ -n "$steps" ] && [ "$(printf '%s' "$out" | jq -r 'has("steps")' 2>/dev/null)" != "true" ]; then
+        echo "ob-thread: the control plane did not confirm the --steps switch (it may predate it) — the message was posted; read the cap with \`ob-thread model $id\`" >&2
+      fi
       printf '%s' "$out" | jq '{id, posted} + (if .deduplicated then {deduplicated: .deduplicated} else {} end) + (if .model then {model: .model} else {} end) + (if .effort then {effort: .effort} else {} end) + (if .steps then {steps: .steps} else {} end) + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
     fi
     ;;

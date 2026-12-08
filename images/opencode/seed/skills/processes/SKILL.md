@@ -10,7 +10,7 @@ uptime — and stop them.
 ## Commands
 
 ```sh
-ob-process start --name webapp -- npm run dev
+ob-process start --name webapp --session SESSION -- npm run dev
 ob-process start --name watch --session SESSION -- make watch
 ob-process list
 ob-process list --json
@@ -28,8 +28,13 @@ ob-process kill p-1a2b3c4d
   `cmd &` or `nohup`. A job started outside ob-process is invisible to the
   user and to every other thread on this desktop.
 - `--name` is a short slug (letters, digits, dot, dash, underscore; defaults
-  to the command name). `--session` (the screen id in your system line) is
-  optional attribution shown on the dashboard.
+  to the command name). `--session SESSION` (the screen id in your system
+  line) is the job's owner: pass it on every job you start. It shows on the
+  dashboard, and it is what lets a coordinator find the job —
+  `ob-thread council status` and `ob-thread wait` name the registered jobs
+  a stalled or step-cut member still owns by that attribution. A job
+  started without it belongs to nobody in particular: it can be counted,
+  never collected.
 - The command's output is captured to a log. Read it with
   `ob-process log ID --tail N` while the job runs and after it dies — the
   log survives the process.

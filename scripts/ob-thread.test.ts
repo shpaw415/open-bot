@@ -968,6 +968,29 @@ test("--steps must be unlimited or default, refused before curl (#168)", async (
   }
 })
 
+test("post --steps on an older control plane says the switch was not confirmed (#168)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    // fakeCurlWithModel's post receipt predates the steps switch: it
+    // carries no `steps`, so the switch cannot have been applied.
+    fakeCurlWithModel(home)
+    const result = await run(home, [
+      "post",
+      "t1",
+      "--steps",
+      "unlimited",
+      "continue",
+    ])
+    // the message was posted; only the switch is in doubt
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout).posted).toBe(true)
+    expect(result.stderr).toContain("did not confirm the --steps switch")
+    expect(result.stderr).toContain("ob-thread model t1")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("post --steps unlimited rides the message body and the receipt (#168)", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {
@@ -1359,11 +1382,25 @@ test("council status names each member's step cap, a step-cut member, and the jo
       stalled: true,
       stepCap: 256,
       processes: [],
+      // two jobs on this desktop were started without --session
+      unattributedProcesses: 2,
+    })
+    // stalled AND step-cut: the owned-jobs line follows both verdicts, once
+    const both = member({
+      sessionId: "ses_both",
+      role: "Mover",
+      endState: "error",
+      endDetail: "provider error",
+      stalled: true,
+      stepCap: 512,
+      stepCapReached: true,
+      steps: 512,
+      processes: [{ id: "job-8", name: "pack", state: "running" }],
     })
     fakeCurlWithDeferred(
       home,
       "{}",
-      `{"name":"build","statusVerified":true,"members":[${cut},${unlimited},${stalled}]}`,
+      `{"name":"build","statusVerified":true,"members":[${cut},${unlimited},${stalled},${both}]}`,
     )
     const result = await run(home, ["council", "status", "build"])
     expect(result.code).toBe(0)
@@ -1382,9 +1419,19 @@ test("council status names each member's step cap, a step-cut member, and the jo
     expect(result.stdout).toContain(
       "owned processes still running: job-9 test-run (running)",
     )
-    expect(result.stdout).toContain("owned processes: none running")
-    // an absent `processes` is unknown, never printed as none
-    expect(result.stdout.match(/owned processes/g)).toHaveLength(2)
+    // jobs started without --session are counted, never folded into none
+    expect(result.stdout).toContain(
+      "owned processes: none registered under this member — 2 job(s) on this desktop were started without --session",
+    )
+    expect(result.stdout).toContain("ob-process start --session SESSION")
+    // a member that is both stalled and step-cut lists its jobs ONCE
+    expect(result.stdout.match(/job-8 pack \(running\)/g)).toHaveLength(1)
+    // once per member the verdicts apply to: cut, stalled, both
+    expect(result.stdout.match(/owned processes/g)).toHaveLength(3)
+    expect(result.stdout).toContain(
+      "STALLED: last turn did not end cleanly (provider error)",
+    )
+    expect(result.stdout).not.toContain("owned processes: none running")
     // an older control plane that reports no cap: no tag, no verdict
     const olderHome = mkdtempSync(join(tmpdir(), "ob-thread-"))
     try {
