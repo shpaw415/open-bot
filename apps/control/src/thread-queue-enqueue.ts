@@ -9,9 +9,12 @@ import type { EventHub } from "./events"
  * - `interim`: a mid-work update from one subject; superseded (deleted,
  *   unflushed) once that subject's completion lands (#255).
  * - `holder`: a member went idle without a completion receipt (#227).
+ * - `notice`: the outcome of a deferred relaunch (`ob-thread post --at`,
+ *   #285) — delivered, skipped or failed. A fact about a job that already
+ *   ran, so the flush never drops it, not even for a closed council.
  */
 export type QueueMeta = {
-  kind: "delegation" | "interim" | "holder"
+  kind: "delegation" | "interim" | "holder" | "notice"
   councilId?: string
   membersHash?: string
   subject?: string
@@ -28,7 +31,8 @@ export function parseQueueMeta(
       value &&
       (value.kind === "delegation" ||
         value.kind === "interim" ||
-        value.kind === "holder")
+        value.kind === "holder" ||
+        value.kind === "notice")
     )
       return value as QueueMeta
   } catch {

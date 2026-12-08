@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import type { Db, User } from "@open-bot/db"
+import { type Db, openDatabase, type User } from "@open-bot/db"
 
 // The screen route's hold probe must answer promptly even when the desktop
 // never runs the exec (#279); a short budget keeps that test fast. Set
@@ -1700,6 +1700,10 @@ describe("DELETE /api/threads", () => {
       ) => {
         cleanupLog.push(`watch-creator:${sessionId}`)
       },
+      deleteCronJobsForTarget: (_userId: string, sessionId: string) => {
+        cleanupLog.push(`deferred:${sessionId}`)
+        return 1
+      },
       workspaceMediaForSession: () => [],
       deleteWorkspaceMedia: () => {},
       clearThreadScreen: () => {},
@@ -1739,6 +1743,8 @@ describe("DELETE /api/threads", () => {
       "council:s1",
       "watch-subject:s1",
       "watch-creator:s1",
+      // A deferred relaunch aimed at a deleted thread must never fire.
+      "deferred:s1",
     ])
     const del = calls.find(
       (call) =>
@@ -1773,6 +1779,7 @@ describe("DELETE /api/threads", () => {
       "council:s1",
       "watch-subject:s1",
       "watch-creator:s1",
+      "deferred:s1",
     ])
   })
 
@@ -2246,6 +2253,74 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     expect(body.lastError).toContain("usage limit")
     expect(body.providerLimit).toBe(true)
     expect(body.lastActivityAt).toBe(3)
+    // A usage limit is a provider stop of its own kind (#285); with no
+    // reset stamp in the text there is no reset time to wait for.
+    expect(body.stopSource).toBe("provider")
+    expect(body.stopKind).toBe("usage_limit")
+    expect(body.resetAt).toBeNull()
+  })
+
+  test("status names when a usage limit lifts (#285)", async () => {
+    installManageFetch({
+      w1: [
+        { info: { role: "user", time: { created: 1 } }, parts: [] },
+        {
+          info: {
+            role: "assistant",
+            error: {
+              name: "APIError",
+              data: {
+                message:
+                  "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+              },
+            },
+            time: { created: 2, completed: 3 },
+          },
+          parts: [],
+        },
+      ],
+    })
+    statuses = {}
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      undefined,
+      "GET",
+    )
+    const body = (await res.json()) as Record<string, unknown>
+    expect(body.state).toBe("stalled")
+    expect(body.providerLimit).toBe(true)
+    expect(body.stopKind).toBe("usage_limit")
+    expect(body.stopSource).toBe("provider")
+    expect(body.resetAt).toBe("2026-12-08T07:20:34.000Z")
+  })
+
+  test("a stall that is not a usage limit carries neither stopKind nor a reset", async () => {
+    installManageFetch({
+      w1: [
+        {
+          info: {
+            role: "assistant",
+            finish: "tool-calls",
+            time: { created: 2, completed: 3 },
+          },
+          parts: [],
+        },
+      ],
+    })
+    statuses = {}
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      undefined,
+      "GET",
+    )
+    const body = (await res.json()) as Record<string, unknown>
+    expect(body.state).toBe("stalled")
+    expect(body.providerLimit).toBe(false)
+    expect(body.stopSource).toBe("unknown")
+    expect(body.stopKind).toBeUndefined()
+    expect(body.resetAt).toBeNull()
   })
 
   test("notify-parent queues only for the recorded creator and dedupes retries (#62)", async () => {
@@ -2330,6 +2405,298 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     expect(
       calls.filter((call) => call.url.endsWith("/session/p1/prompt_async")),
     ).toHaveLength(2)
+  })
+
+  // Deferred relaunch (#285): `at` turns the post into a durable one-shot
+  // cron job instead of a prompt sent now.
+  function deferredDb() {
+    const real = openDatabase(":memory:")
+    real.createUser({
+      id: "user-1",
+      email: "user-1@local",
+      passwordHash: "x",
+      role: "user",
+      createdAt: 1,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    real.ensureDesktop({
+      userId: "user-1",
+      llmToken: "tok",
+      opencodePassword: "pw",
+      vikingKey: "v",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    return real
+  }
+
+  test("post --at schedules a durable one-shot job and sends nothing now (#285)", async () => {
+    installManageFetch()
+    const real = deferredDb()
+    try {
+      const atMs = Date.now() + 3_600_000
+      const res = await manage(
+        "/api/threads/w1/post",
+        {
+          message: "continue: finish the report",
+          at: new Date(atMs).toISOString(),
+          dedupeId: "deferred-post-dedupe",
+        },
+        real,
+      )
+      expect(res.status).toBe(201)
+      const body = (await res.json()) as {
+        id: string
+        posted: boolean
+        scheduled: { jobId: string; atMs: number; at: string }
+        replaced?: boolean
+      }
+      expect(body.id).toBe("w1")
+      expect(body.posted).toBe(false)
+      expect(body.replaced).toBeUndefined()
+      expect(body.scheduled.atMs).toBe(atMs)
+      expect(body.scheduled.at).toBe(new Date(atMs).toISOString())
+      const job = real.cronJobById(body.scheduled.jobId, "user-1")
+      expect(job).toMatchObject({
+        kind: "at",
+        runKind: "post",
+        targetSessionId: "w1",
+        message: "continue: finish the report",
+        deleteAfterRun: true,
+        atMs,
+        nextRunAt: atMs,
+        sessionId: null,
+      })
+      expect(job?.name).toBe("deferred-post w1")
+      // Nothing was prompted — the manageability read is the only traffic
+      // to the member, and no prompt_async went out at all.
+      expect(
+        calls.filter((call) => call.url.endsWith("/prompt_async")),
+      ).toHaveLength(0)
+
+      // A second --at for the same member replaces the pending one, even
+      // under the same dedupeId: the durable slot is what dedupes here.
+      const again = await manage(
+        "/api/threads/w1/post",
+        {
+          message: "continue: the corrected brief",
+          at: new Date(atMs + 60_000).toISOString(),
+          dedupeId: "deferred-post-dedupe",
+        },
+        real,
+      )
+      expect(again.status).toBe(201)
+      expect(await again.json()).toMatchObject({
+        id: "w1",
+        posted: false,
+        replaced: true,
+        scheduled: { atMs: atMs + 60_000 },
+      })
+      const rows = real.postJobsForTarget("user-1", "w1")
+      expect(rows).toHaveLength(1)
+      expect(rows[0]).toMatchObject({
+        message: "continue: the corrected brief",
+        atMs: atMs + 60_000,
+      })
+      expect(real.cronJobById(body.scheduled.jobId, "user-1")).toBeNull()
+      expect(
+        calls.filter((call) => call.url.endsWith("/prompt_async")),
+      ).toHaveLength(0)
+    } finally {
+      real.close()
+    }
+  })
+
+  test("post --at accepts a zone-less stamp as UTC and +Nh relative", async () => {
+    installManageFetch()
+    const real = deferredDb()
+    try {
+      // The stamp a provider prints, handed back by the wake with the
+      // margin added: no zone means UTC, whatever the server's zone is.
+      const target = new Date(
+        Math.floor((Date.now() + 7_200_000) / 1000) * 1000,
+      )
+      const stamp = target.toISOString().slice(0, 19).replace("T", " ")
+      const res = await manage(
+        "/api/threads/w1/post",
+        { message: "continue", at: stamp },
+        real,
+      )
+      expect(res.status).toBe(201)
+      expect(await res.json()).toMatchObject({
+        scheduled: { atMs: target.getTime() },
+      })
+      const before = Date.now()
+      const relative = await manage(
+        "/api/threads/w1/post",
+        { message: "continue", at: "+90m" },
+        real,
+      )
+      expect(relative.status).toBe(201)
+      const body = (await relative.json()) as {
+        scheduled: { atMs: number }
+      }
+      expect(body.scheduled.atMs).toBeGreaterThanOrEqual(before + 90 * 60_000)
+      expect(body.scheduled.atMs).toBeLessThanOrEqual(Date.now() + 90 * 60_000)
+      expect(real.postJobsForTarget("user-1", "w1")).toHaveLength(1)
+    } finally {
+      real.close()
+    }
+  })
+
+  test("post --at refuses the past, the far future, and unusable times, typed", async () => {
+    installManageFetch()
+    const post = (at: unknown) =>
+      manage("/api/threads/p1/post", { message: "continue", at })
+    const past = await post(new Date(Date.now() - 60_000).toISOString())
+    expect(past.status).toBe(400)
+    expect(await past.json()).toMatchObject({ code: "at_in_past" })
+    // Under 30 s ahead the cron sweep would already be late.
+    const soon = await post(new Date(Date.now() + 5_000).toISOString())
+    expect(soon.status).toBe(400)
+    expect(await soon.json()).toMatchObject({ code: "at_in_past" })
+    const far = await post(new Date(Date.now() + 31 * 86_400_000).toISOString())
+    expect(far.status).toBe(400)
+    expect(await far.json()).toMatchObject({ code: "at_too_far" })
+    for (const unusable of ["tomorrow", "", "2026-13-45 25:61:61", 42]) {
+      const bad = await post(unusable)
+      expect(bad.status).toBe(400)
+      expect(await bad.json()).toMatchObject({ code: "at_invalid" })
+    }
+    // Every refusal is decided from the request alone: nothing reached the
+    // desktop, and nothing was scheduled.
+    expect(calls).toHaveLength(0)
+  })
+
+  test("post --at cannot switch the model, and a sandbox cannot defer", async () => {
+    installManageFetch()
+    const at = new Date(Date.now() + 3_600_000).toISOString()
+    const switched = await manage("/api/threads/p1/post", {
+      message: "continue",
+      at,
+      model: "prov/fast",
+    })
+    expect(switched.status).toBe(400)
+    expect(await switched.json()).toMatchObject({ code: "at_model_switch" })
+    const effort = await manage("/api/threads/p1/post", {
+      message: "continue",
+      at,
+      effort: "high",
+    })
+    expect(effort.status).toBe(400)
+    expect(await effort.json()).toMatchObject({ code: "at_model_switch" })
+    // Refused before the switch is validated or anything is scheduled.
+    expect(calls).toHaveLength(0)
+
+    installManageFetch()
+    const sandbox = Object.assign(managedDb(["p1"]), {
+      sandboxBySession: (id: string) =>
+        id === "p1" ? { id: "sbx", userId: "user-1", state: "running" } : null,
+    }) as Db
+    const res = await manage(
+      "/api/threads/p1/post",
+      { message: "continue", at },
+      sandbox,
+    )
+    expect(res.status).toBe(400)
+    expect(await res.json()).toMatchObject({ code: "at_sandbox" })
+    expect(calls).toHaveLength(0)
+    // `at: null` is no deferral: the post stays immediate.
+    const immediate = await manage("/api/threads/p1/post", {
+      message: "continue",
+      at: null,
+    })
+    expect(immediate.status).toBe(200)
+    expect(await immediate.json()).toEqual({ id: "p1", posted: true })
+    expect(
+      calls.filter((call) => call.url.endsWith("/session/p1/prompt_async")),
+    ).toHaveLength(1)
+  })
+
+  test("an unmanaged or missing thread cannot be scheduled, like a post", async () => {
+    installManageFetch()
+    const real = deferredDb()
+    try {
+      const at = new Date(Date.now() + 3_600_000).toISOString()
+      expect(
+        (await manage("/api/threads/u1/post", { message: "x", at }, real))
+          .status,
+      ).toBe(403)
+      expect(
+        (await manage("/api/threads/nope/post", { message: "x", at }, real))
+          .status,
+      ).toBe(404)
+      expect(real.cronJobs("user-1")).toEqual([])
+      expect(
+        calls.filter((call) => call.url.endsWith("/prompt_async")),
+      ).toEqual([])
+    } finally {
+      real.close()
+    }
+  })
+
+  test("--scheduled reads the member's pending deferred post back", async () => {
+    installManageFetch()
+    const real = deferredDb()
+    try {
+      expect(isThreadRequest("/api/threads/w1/post/scheduled", "GET")).toBe(
+        true,
+      )
+      expect(isThreadRequest("/api/threads/w1/post/scheduled", "POST")).toBe(
+        false,
+      )
+      const none = await manage(
+        "/api/threads/w1/post/scheduled",
+        undefined,
+        real,
+        "GET",
+      )
+      expect(none.status).toBe(200)
+      expect(await none.json()).toEqual({ id: "w1", scheduled: null })
+      const atMs = Date.now() + 3_600_000
+      const scheduled = await manage(
+        "/api/threads/w1/post",
+        {
+          message: "continue: finish the report",
+          at: new Date(atMs).toISOString(),
+        },
+        real,
+      )
+      const jobId = (
+        (await scheduled.json()) as { scheduled: { jobId: string } }
+      ).scheduled.jobId
+      const res = await manage(
+        "/api/threads/w1/post/scheduled",
+        undefined,
+        real,
+        "GET",
+      )
+      expect(await res.json()).toEqual({
+        id: "w1",
+        scheduled: {
+          jobId,
+          at: new Date(atMs).toISOString(),
+          atMs,
+          text: "continue: finish the report",
+        },
+      })
+      // The inspect is a read of the caller's own rows: no desktop round
+      // trip, and another member's slot reads empty.
+      calls.length = 0
+      const other = await manage(
+        "/api/threads/other/post/scheduled",
+        undefined,
+        real,
+        "GET",
+      )
+      expect(await other.json()).toEqual({ id: "other", scheduled: null })
+      expect(calls).toHaveLength(0)
+    } finally {
+      real.close()
+    }
   })
 
   test("relay handle delivers once to its exact ordinary chat and nowhere else (#134)", async () => {

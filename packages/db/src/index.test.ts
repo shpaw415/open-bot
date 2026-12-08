@@ -859,6 +859,82 @@ describe("cron store", () => {
     expect(db.cronNoticeById("n3")).toBeNull()
   })
 
+  test("deferred post jobs hold one slot per target and keep their outcome notice (#285)", () => {
+    const db = openDatabase(
+      join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
+    )
+    db.createUser(user({ id: "a", email: "a@localhost", role: "user" }))
+    db.createUser(user({ id: "b", email: "b@localhost", role: "user" }))
+    const post = (id: string, userId: string, atMs: number) =>
+      cron({
+        id,
+        userId,
+        name: "deferred-post ses_x",
+        kind: "at",
+        cronExpr: null,
+        everySeconds: null,
+        atMs,
+        deleteAfterRun: true,
+        runKind: "post",
+        targetSessionId: "ses_x",
+      })
+    db.createCronJob(post("p1", "a", 5000))
+    db.createCronJob(cron({ id: "plain", userId: "a" }))
+    expect(db.cronJobById("p1", "a")).toMatchObject({
+      runKind: "post",
+      targetSessionId: "ses_x",
+      kind: "at",
+      deleteAfterRun: true,
+    })
+    // Rows outside the post kind read a null target, never undefined.
+    expect(db.cronJobById("plain", "a")?.targetSessionId).toBeNull()
+    expect(db.postJobsForTarget("a", "ses_x").map((job) => job.id)).toEqual([
+      "p1",
+    ])
+    // The slot is owner-scoped and keyed on the exact session.
+    expect(db.postJobsForTarget("b", "ses_x")).toEqual([])
+    expect(db.postJobsForTarget("a", "ses_other")).toEqual([])
+    expect(db.dueCronJobs(6000).map((job) => job.id)).toContain("p1")
+
+    // A fired one-shot keeps its outcome notice when the job row goes.
+    db.createCronNotice({
+      id: "n-post",
+      userId: "a",
+      jobId: "p1",
+      jobName: "deferred-post ses_x",
+      runSessionId: null,
+      summary: "deferred relaunch delivered",
+      createdAt: 1,
+      viewedAt: null,
+    })
+    expect(db.deleteCronJob("p1", "a", { keepNotices: true })).toBe(true)
+    expect(db.cronJobById("p1", "a")).toBeNull()
+    expect(db.cronNoticeById("n-post")?.summary).toBe(
+      "deferred relaunch delivered",
+    )
+    // The default still sweeps the job's notices, as every other caller expects.
+    db.createCronNotice({
+      id: "n-plain",
+      userId: "a",
+      jobId: "plain",
+      jobName: "hourly",
+      runSessionId: null,
+      summary: "done",
+      createdAt: 1,
+      viewedAt: null,
+    })
+    expect(db.deleteCronJob("plain", "a")).toBe(true)
+    expect(db.cronNoticeById("n-plain")).toBeNull()
+
+    // Replacing or deleting a member clears its slot and nothing else.
+    db.createCronJob(post("p2", "a", 9000))
+    db.createCronJob(cron({ id: "keep", userId: "a" }))
+    expect(db.deleteCronJobsForTarget("a", "ses_x")).toBe(1)
+    expect(db.postJobsForTarget("a", "ses_x")).toEqual([])
+    expect(db.cronJobById("keep", "a")).not.toBeNull()
+    expect(db.deleteCronJobsForTarget("b", "ses_x")).toBe(0)
+  })
+
   test("maps llm tokens to user ids and cleans up on delete", () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),

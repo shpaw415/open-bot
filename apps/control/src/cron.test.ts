@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import type { CronJob } from "@open-bot/db"
 import {
   autoRunDecision,
   clipScriptOutput,
@@ -7,6 +8,7 @@ import {
   cronPrompt,
   cronResultMessage,
   cronRunBody,
+  cronRunKindGuard,
   interpretScriptRun,
   nextCronTime,
   nextRunMs,
@@ -502,6 +504,60 @@ describe("cron script runs", () => {
     expect(parseRunKind("auto")).toBe("auto")
     expect(parseRunKind("both")).toBe("both")
     expect(parseRunKind("nope")).toBeNull()
+  })
+
+  test("a post validates like a prompt and keeps the post route's wider text", () => {
+    expect(parseRunKind("post")).toBe("post")
+    expect(
+      normalizeCronRun({
+        runKind: "post",
+        message: "  continue  ",
+        script: null,
+      }),
+    ).toEqual({ message: "continue", script: null })
+    expect(
+      normalizeCronRun({ runKind: "post", message: " ", script: null }),
+    ).toEqual({ error: "message is required" })
+    // A cron prompt clips at 4000; a deferred post was accepted up to 8000.
+    const long = "c".repeat(6000)
+    expect(
+      normalizeCronRun({ runKind: "post", message: long, script: null }),
+    ).toEqual({ message: long, script: null })
+    expect(
+      normalizeCronRun({ runKind: "prompt", message: long, script: null }),
+    ).toEqual({ message: "c".repeat(4000), script: null })
+  })
+
+  test("the cron routes can neither mint a post nor make one recur (#285)", () => {
+    const post = { runKind: "post" } as CronJob
+    const prompt = { runKind: "prompt" } as CronJob
+    // Create: no target session to deliver into.
+    expect(cronRunKindGuard(null, { runKind: "post", kind: "at" })).toContain(
+      "ob-thread post ID --at",
+    )
+    expect(cronRunKindGuard(null, { runKind: "prompt" })).toBeNull()
+    expect(cronRunKindGuard(null, { runKind: "script" })).toBeNull()
+    // Edit: a post keeps its kind, text, time, and pause; nothing else.
+    expect(cronRunKindGuard(post, {})).toBeNull()
+    expect(
+      cronRunKindGuard(post, { runKind: "post", message: "new text" }),
+    ).toBeNull()
+    expect(cronRunKindGuard(post, { kind: "at", atMs: 1 })).toBeNull()
+    expect(cronRunKindGuard(post, { enabled: false })).toBeNull()
+    expect(
+      cronRunKindGuard(post, { kind: "every", everySeconds: 60 }),
+    ).toContain("cannot recur")
+    expect(
+      cronRunKindGuard(post, { kind: "cron", cronExpr: "* * * * *" }),
+    ).toContain("cannot recur")
+    expect(cronRunKindGuard(post, { runKind: "prompt" })).toContain(
+      "keeps runKind post",
+    )
+    // And an ordinary job cannot become one.
+    expect(cronRunKindGuard(prompt, { runKind: "post" })).toContain(
+      "ob-thread post ID --at",
+    )
+    expect(cronRunKindGuard(prompt, { runKind: "script" })).toBeNull()
   })
 
   test("auto wakes the agent only on the sentinel line", () => {

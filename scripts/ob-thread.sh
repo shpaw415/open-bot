@@ -25,7 +25,8 @@ Usage:
   ob-thread council close NAME [--force]
   ob-thread delete ID [ID...] | --all
   ob-thread stop ID
-  ob-thread post ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] TEXT
+  ob-thread post ID [--model PROVIDER/MODEL|default] [--effort LEVEL|default] [--at TIME] TEXT
+  ob-thread post ID --scheduled
   ob-thread parent ID
   ob-thread notify-parent ID TEXT
   ob-thread relay HANDLE TEXT
@@ -168,6 +169,23 @@ stop) — a correction, extra context, or a wrap-up instruction. The teammate
 sees it as a new prompt. The model flags go before the text (use `--` when
 the text itself starts with a flag).
 
+post --at TIME defers the message instead of sending it now: nothing is
+posted until TIME, then it is delivered exactly as a post typed then would
+be (same persona and screen line, same model). Use it to relaunch a member
+that stalled on a provider usage limit — post before the limit lifts and
+the same error answers. TIME is ISO 8601 with Z or an offset
+(2026-12-08T07:25:00Z), "YYYY-MM-DD HH:MM:SS" for UTC, or +30m / +2h from
+now; at least 30 s ahead, at most 30 days. A member holds ONE deferred
+post: a second --at replaces the first (the receipt says replaced: true),
+and `ob-thread post ID --scheduled` prints the pending one or `none`.
+At TIME the job sends nothing, and is spent, when the member's session is
+gone, its council was closed, it is already running, or it started a newer
+turn after you scheduled — someone resumed it first. Either way its
+coordinator gets one [council: ...] notice. Cancel with `ob-cron remove
+JOBID` (the id from the receipt or --scheduled). --at cannot carry
+--model/--effort: switch the pick first with `ob-thread model ID --model
+PROVIDER/MODEL`.
+
 relay delivers TEXT to the one ordinary dashboard chat named by an expiring
 relay HANDLE. The user mints that handle from the target chat's dashboard
 menu; it can prompt only that chat, cannot read it or reach any other chat,
@@ -218,6 +236,8 @@ Examples:
   ob-thread post ses_abc123 "Stop editing; report what you changed so far"
   ob-thread relay obr_HANDLE "Voice transcript is ready"
   ob-thread post ses_abc123 --model openai/gpt-5 --effort high "Now the hard part: redesign the token cache"
+  ob-thread post ses_member --at 2026-12-08T07:25:00Z "continue: finish the report where you stopped"
+  ob-thread post ses_member --scheduled
   ob-thread model ses_abc123
   ob-thread model ses_abc123 --model default --effort default
 EOF
@@ -640,7 +660,7 @@ case "$cmd" in
             (.members[] |
             "- [\(.sessionId)] \(if .role != "" then .role + " " else "" end)(\(if .status == "unknown" and $verified == false then "unknown — could not verify" else .status end)\(if .title != "" then " — " + .title else "" end))" +
             (if ([(.persona // ""), (.model // ""), (.effort // "")] | map(select(. != "")) | length) > 0 then " [" + ([(.persona // ""), (.model // ""), (.effort // "")] | map(select(. != "")) | join(" · ")) + "]" else "" end) +
-            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))\(if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) — verify deliverables, relaunch with ob-thread post" else "" end) +
+            (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end) else "" end) +
             (if .lastReply != "" then "\n    " + (.lastReply | gsub("\n"; "\n    ") | .[0:280]) else "" end))
           end'
         ;;
@@ -937,6 +957,8 @@ $1"; fi
     shift
     model=""
     effort=""
+    at=""
+    scheduled=""
     # Flags come before the text; the first non-flag word (or --) starts it,
     # so message text may itself contain --model later on.
     while [ $# -gt 0 ]; do
@@ -947,6 +969,11 @@ $1"; fi
         --effort)
           [ $# -ge 2 ] || { usage; exit 2; }
           effort="$2"; shift 2 ;;
+        --at)
+          [ $# -ge 2 ] || { usage; exit 2; }
+          at="$2"; shift 2 ;;
+        --scheduled)
+          scheduled=1; shift ;;
         --)
           shift; break ;;
         --*)
@@ -955,16 +982,45 @@ $1"; fi
           break ;;
       esac
     done
+    if [ -n "$scheduled" ]; then
+      # Inspect only: the member's pending deferred post, or `none`.
+      if [ $# -gt 0 ] || [ -n "$at" ] || [ -n "$model" ] || [ -n "$effort" ]; then
+        echo "ob-thread: --scheduled takes no text, --at, or model flags (it only prints the pending deferred post)" >&2
+        exit 2
+      fi
+      out=$(request GET "/api/threads/$(urlencode "$id")/post/scheduled")
+      fail_on_error "$out"
+      if [ -z "$(printf '%s' "$out" | jq -r '.scheduled.jobId // empty' 2>/dev/null)" ]; then
+        echo "none"
+      else
+        printf '%s' "$out" | jq '.scheduled'
+      fi
+      exit 0
+    fi
     [ $# -ge 1 ] || { usage; exit 2; }
     if [ -n "$model" ]; then
       check_model_flag "$model"
     fi
+    if [ -n "$at" ] && { [ -n "$model" ] || [ -n "$effort" ]; }; then
+      echo "ob-thread: --at cannot switch model or effort — run \`ob-thread model $id --model PROVIDER/MODEL\` first; that pick applies to the deferred prompt" >&2
+      exit 2
+    fi
     text="$*"
-    body=$(jq -n --arg message "$text" '{message: $message}' | jq_model_half model "$model" | jq_model_half effort "$effort" | jq_dedupe "$(dedupe_id "$id" "$text")")
-    out=$(REQ_MAX_TIME=45 request_retry_transient POST "/api/threads/$(urlencode "$id")/post" "$body")
-    fail_on_error "$out"
-    warn_effort_dropped "$out"
-    printf '%s' "$out" | jq '{id, posted} + (if .deduplicated then {deduplicated: .deduplicated} else {} end) + (if .model then {model: .model} else {} end) + (if .effort then {effort: .effort} else {} end) + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
+    if [ -n "$at" ]; then
+      # A deferred post is durable and deduplicated by its one slot per
+      # member, so it carries no in-memory dedupeId (a lost receipt is
+      # resolved by --scheduled, never by a blind replay).
+      body=$(jq -n --arg message "$text" --arg at "$at" '{message: $message, at: $at}')
+      out=$(REQ_MAX_TIME=45 request_retry_transient POST "/api/threads/$(urlencode "$id")/post" "$body")
+      fail_on_error "$out"
+      printf '%s' "$out" | jq '{id, posted, scheduled} + (if .replaced then {replaced: true} else {} end)'
+    else
+      body=$(jq -n --arg message "$text" '{message: $message}' | jq_model_half model "$model" | jq_model_half effort "$effort" | jq_dedupe "$(dedupe_id "$id" "$text")")
+      out=$(REQ_MAX_TIME=45 request_retry_transient POST "/api/threads/$(urlencode "$id")/post" "$body")
+      fail_on_error "$out"
+      warn_effort_dropped "$out"
+      printf '%s' "$out" | jq '{id, posted} + (if .deduplicated then {deduplicated: .deduplicated} else {} end) + (if .model then {model: .model} else {} end) + (if .effort then {effort: .effort} else {} end) + (if .effortDropped then {effortDropped: .effortDropped} else {} end)'
+    fi
     ;;
   model)
     [ $# -ge 1 ] || { usage; exit 2; }

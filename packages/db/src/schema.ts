@@ -585,12 +585,21 @@ export const cronJobs = sqliteTable(
     providerId: text("provider_id"),
     modelId: text("model_id"),
     personaId: text("persona_id"),
-    runKind: text("run_kind", { enum: ["prompt", "script", "both", "auto"] })
+    runKind: text("run_kind", {
+      enum: ["prompt", "script", "both", "auto", "post"],
+    })
       .notNull()
       .default("prompt"),
     script: text("script"),
+    // A deferred thread post (`ob-thread post ID --at`): the session the
+    // stored message is delivered to when the job fires. Null for every
+    // other run kind. At most one post job exists per (user, target).
+    targetSessionId: text("target_session_id"),
   },
-  (table) => [index("cron_user_due").on(table.userId, table.nextRunAt)],
+  (table) => [
+    index("cron_user_due").on(table.userId, table.nextRunAt),
+    index("cron_user_target").on(table.userId, table.targetSessionId),
+  ],
 )
 
 export const improvements = sqliteTable(

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test"
-import type { Db, User } from "@open-bot/db"
+import { type Db, openDatabase, type User } from "@open-bot/db"
 
 let phase = "running"
 let failDeletes = false
@@ -41,6 +41,7 @@ const {
   sanitizeCouncilName,
   sanitizeRole,
 } = await import("./councils")
+const { scheduleDeferredPost } = await import("./thread-post")
 
 const user = { id: "user-1", disabled: false } as unknown as User
 
@@ -542,6 +543,109 @@ describe("DELETE /api/councils/:name", () => {
     expect(del).toBeDefined()
   })
 
+  test("closing a council cancels its members' pending deferred posts (#285)", async () => {
+    installFetch()
+    // A real store: the pending posts are cron rows the cleanup must delete.
+    const real = openDatabase(":memory:")
+    real.createUser({
+      id: "user-1",
+      email: "user-1@local",
+      passwordHash: "x",
+      role: "user",
+      createdAt: 1,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    real.ensureDesktop({
+      userId: "user-1",
+      llmToken: "tok",
+      opencodePassword: "pw",
+      vikingKey: "v",
+      selectedProvider: null,
+      selectedModel: null,
+      thinkingEffort: null,
+      lastActiveAt: 1,
+    })
+    const council = findOrCreateCouncil(real, "user-1", "auth-review")
+    for (const [sessionId, role] of [
+      ["s1", "Researcher"],
+      ["s2", "Reviewer"],
+    ] as const) {
+      real.setCouncilMember({
+        councilId: council.id,
+        userId: "user-1",
+        sessionId,
+        role,
+        createdAt: 1,
+      })
+      scheduleDeferredPost(
+        real,
+        "user-1",
+        sessionId,
+        `continue: ${role}`,
+        Date.now() + 3_600_000,
+      )
+    }
+    real.createCronJob({
+      id: "keep",
+      userId: "user-1",
+      name: "hourly",
+      message: "unrelated job",
+      kind: "every",
+      cronExpr: null,
+      everySeconds: 3600,
+      atMs: null,
+      enabled: true,
+      deleteAfterRun: false,
+      sessionId: null,
+      createdAt: 1,
+      lastRunAt: null,
+      nextRunAt: Date.now() + 3600,
+      runCount: 0,
+      lastError: null,
+      providerId: null,
+      modelId: null,
+      personaId: null,
+      runKind: "prompt",
+      script: null,
+    })
+    expect(real.postJobsForTarget("user-1", "s1")).toHaveLength(1)
+    expect(real.postJobsForTarget("user-1", "s2")).toHaveLength(1)
+
+    // A close whose member deletes fail keeps the council — and its posts.
+    failDeletes = true
+    const refused = (await handleCouncils(
+      new Request("http://control/api/councils/auth-review", {
+        method: "DELETE",
+      }),
+      new URL("http://control/api/councils/auth-review"),
+      real,
+      user,
+      makeHub() as never,
+    )) as Response
+    expect((await refused.json()).closed).toBe(false)
+    expect(real.postJobsForTarget("user-1", "s1")).toHaveLength(1)
+
+    failDeletes = false
+    const res = (await handleCouncils(
+      new Request("http://control/api/councils/auth-review", {
+        method: "DELETE",
+      }),
+      new URL("http://control/api/councils/auth-review"),
+      real,
+      user,
+      makeHub() as never,
+    )) as Response
+    expect(await res.json()).toMatchObject({
+      deleted: ["s1", "s2"],
+      closed: true,
+    })
+    expect(real.postJobsForTarget("user-1", "s1")).toEqual([])
+    expect(real.postJobsForTarget("user-1", "s2")).toEqual([])
+    // The user's other jobs are untouched.
+    expect(real.cronJobs("user-1").map((job) => job.id)).toEqual(["keep"])
+  })
+
   test("keeps the council tracked when a member delete fails", async () => {
     installFetch()
     failDeletes = true
@@ -837,6 +941,8 @@ describe("GET /api/councils/:name/status", () => {
           endState: "unknown",
           endDetail: "",
           stalled: false,
+          providerLimit: false,
+          resetAt: null,
           persona: "",
           model: "",
           effort: "",
@@ -851,12 +957,77 @@ describe("GET /api/councils/:name/status", () => {
           endState: "unknown",
           endDetail: "",
           stalled: false,
+          providerLimit: false,
+          resetAt: null,
           persona: "",
           model: "",
           effort: "",
         },
       ],
     })
+  })
+
+  test("a usage-limit stall names its kind, the reset time, and providerLimit (#285)", async () => {
+    installStatusFetch({
+      status: { s1: { type: "idle" }, s2: { type: "idle" } },
+      messages: {
+        s1: [
+          {
+            info: {
+              role: "assistant",
+              error: {
+                name: "APIError",
+                data: {
+                  message:
+                    "Usage limit reached for 5 hour. Your limit will reset at 2026-12-08 07:20:34",
+                },
+              },
+              time: { created: 1, completed: 2 },
+            },
+            parts: [],
+          },
+        ],
+        s2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+      },
+    })
+    const store = makeDb()
+    const council = findOrCreateCouncil(store.db, "user-1", "auth-review")
+    for (const [sessionId, role] of [
+      ["s1", "Researcher"],
+      ["s2", "Reviewer"],
+    ] as const)
+      store.members.push({
+        councilId: council.id,
+        userId: "user-1",
+        sessionId,
+        role,
+        createdAt: 1,
+      })
+    const res = await statusRequest("auth-review", store.db)
+    const body = (await res.json()) as {
+      members: Record<string, unknown>[]
+    }
+    expect(body.members[0]).toMatchObject({
+      sessionId: "s1",
+      status: "idle",
+      stalled: true,
+      endState: "error",
+      providerLimit: true,
+      resetAt: "2026-12-08T07:20:34.000Z",
+      stopSource: "provider",
+      stopKind: "usage_limit",
+    })
+    expect(String(body.members[0]?.stopDetail)).toContain(
+      "reset at 2026-12-08 07:20:34",
+    )
+    // A member that finished cleanly carries the fields empty.
+    expect(body.members[1]).toMatchObject({
+      sessionId: "s2",
+      providerLimit: false,
+      resetAt: null,
+    })
+    expect(body.members[1]?.stopKind).toBeUndefined()
+    expect(body.members[1]?.stopSource).toBeUndefined()
   })
 
   test("an idle member whose turn was cut reads as stalled, not done", async () => {
@@ -946,6 +1117,8 @@ describe("GET /api/councils/:name/status", () => {
           endState: "unknown",
           endDetail: "",
           stalled: false,
+          providerLimit: false,
+          resetAt: null,
           persona: "",
           model: "",
           effort: "",
@@ -983,6 +1156,8 @@ describe("GET /api/councils/:name/status", () => {
           endState: "unknown",
           endDetail: "",
           stalled: false,
+          providerLimit: false,
+          resetAt: null,
           persona: "",
           model: "",
           effort: "",

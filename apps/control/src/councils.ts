@@ -2,6 +2,8 @@ import type { Db, User } from "@open-bot/db"
 import {
   lastAssistantText,
   lastTurnEnd,
+  PROVIDER_LIMIT,
+  providerResetAt,
   stopSourceFor,
   turnEndStalled,
 } from "./delegations"
@@ -220,6 +222,11 @@ async function councilStatus(
     // Who ended a stalled turn: watchdog | provider | unknown (#169).
     stopSource?: "watchdog" | "provider" | "unknown"
     stopDetail?: string
+    // A turn that died on a provider usage limit, and when the provider
+    // says it lifts — the two inputs of a deferred relaunch (#285).
+    stopKind?: "usage_limit"
+    providerLimit: boolean
+    resetAt: string | null
     persona: string
     model: string
     effort: string
@@ -239,6 +246,8 @@ async function councilStatus(
     endState: "unknown",
     endDetail: "",
     stalled: false,
+    providerLimit: false,
+    resetAt: null,
     persona: meta.get(row.sessionId)?.persona ?? "",
     model: meta.get(row.sessionId)?.model ?? "",
     effort: meta.get(row.sessionId)?.effort ?? "",
@@ -314,6 +323,11 @@ async function councilStatus(
           const end = lastTurnEnd(messages)
           member.endState = end.state
           member.endDetail = end.detail
+          // Only a provider error carries the provider's text.
+          if (end.state === "error") {
+            member.providerLimit = PROVIDER_LIMIT.test(end.detail)
+            member.resetAt = providerResetAt(end.detail)
+          }
           // A finished newest turn is stable terminal proof the member is
           // idle, even when /session/status is down — message evidence
           // never un-finishes, so the verdict stops flapping (#153). No
@@ -331,6 +345,7 @@ async function councilStatus(
             )
             member.stopSource = stop.source
             if (stop.source !== "unknown") member.stopDetail = stop.detail
+            if (stop.stopKind) member.stopKind = stop.stopKind
           }
         }),
       )

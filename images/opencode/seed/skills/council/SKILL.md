@@ -57,10 +57,14 @@ Rules:
   running on the shared filesystem — treat that as live claims, not noise.
   Writes are guarded: a write to a file that changed since your session
   read it is refused (`changed on disk since you read it`) — re-read, merge
-  the teammate's content, then write; never force around it. A member whose
+  the   teammate's content, then write; never force around it. A member whose
   status reads `STALLED` in `ob-thread council status` stopped mid-work:
   verify its deliverables exist and relaunch it with `ob-thread post`
-  instead of redoing its job yourself.
+  instead of redoing its job yourself. When the stall is a provider usage
+  limit, the status line and the wake carry a ready `ob-thread post ID
+  --at <time> "continue: ..."`: the limit lifts at a known time, an early
+  post fails on the same limit, so run that one command and end the turn
+  — never a hand-scheduled cron job (the `thread` skill has the rules).
 - One member is a valid council — the shape for a single helper or one
   persona teammate. Two to five members suit parallel work; more rarely
   helps. A one-member council you wait on inline still closes the same way:
