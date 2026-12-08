@@ -1567,6 +1567,11 @@ async function cli(args: string[], env: Record<string, string>) {
   return { exitCode, stdout, stderr }
 }
 
+// The end-to-end cases spawn the real CLI, whose clock is the real one: a
+// fixed "later" expires the moment wall-clock time passes it, so the session
+// is minted one hour ahead of now instead.
+const anHourAhead = () => new Date(Date.now() + 3_600_000).toISOString()
+
 describe("ob-pages-logs end to end", () => {
   test("the real CLI sends GET with the session header and prints no token", async () => {
     const { home, writeOAuth, cleanup } = withHome()
@@ -1608,7 +1613,7 @@ describe("ob-pages-logs end to end", () => {
       },
     })
     try {
-      writeOAuth()
+      writeOAuth(TOKEN, anHourAhead())
       const env = {
         HOME: home,
         PATH: "/usr/bin:/bin",
@@ -1703,7 +1708,7 @@ describe("ob-pages-logs stays under the desktop watchdog", () => {
   test("outputs that carry credential-shaped build log lines trip no watchdog rule", async () => {
     const { home, writeOAuth, cleanup } = withHome()
     try {
-      writeOAuth()
+      writeOAuth(TOKEN, anHourAhead())
       const env = { CLOUDFLARE_ACCOUNT_ID: ACCOUNT }
       const outputs = [
         await run(["build", "my-site", DEPLOYMENT, "--json"], {
