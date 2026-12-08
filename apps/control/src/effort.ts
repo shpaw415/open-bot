@@ -395,19 +395,57 @@ function infoAt(messages: unknown[], index: number): MessageInfo | undefined {
   return message && typeof message === "object" ? message.info : undefined
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+/**
+ * A user-role message opencode itself wrote mid-turn, never a person's
+ * prompt: the compaction request (a `compaction` part) or the
+ * auto-compaction "Continue if you have next steps…" follow-up (a
+ * `synthetic` text part carrying `metadata.compaction_continue`). Both are
+ * read off the 1.19.6 source (`session/compaction.ts`); the marker is
+ * documented there as unstable, so its disappearance only brings back the
+ * under-count below, never a false boundary. A user message that merely
+ * follows a summary is NOT treated as one — after a manual /compact that is
+ * the person's next real prompt.
+ */
+export function isCompactionUserMessage(
+  messages: unknown[],
+  index: number,
+): boolean {
+  const message = messages[index]
+  if (!isRecord(message) || !Array.isArray(message.parts)) return false
+  return message.parts.some((part) => {
+    if (!isRecord(part)) return false
+    if (part.type === "compaction") return true
+    return Boolean(isRecord(part.metadata) && part.metadata.compaction_continue)
+  })
+}
+
+function isTurnBoundary(messages: unknown[], index: number): boolean {
+  return (
+    infoAt(messages, index)?.role === "user" &&
+    !isCompactionUserMessage(messages, index)
+  )
+}
+
 /**
  * Steps the newest turn took: its assistant messages, compaction summaries
  * excluded, counted back to the user prompt that started them. opencode
  * writes one assistant message per step (measured on 1.19.6: a 3-step cap
- * leaves exactly three). Null when the list is unreadable or holds no turn.
- * A lower bound — compaction and pruned messages hide steps — which is all
- * the check below needs.
+ * leaves exactly three) and its own step counter is not reset by a
+ * mid-turn compaction, so the walk skips opencode's compaction messages and
+ * keeps counting across them — a 512-step turn that compacted once still
+ * reads 512, not the steps since the compaction. Null when the list is
+ * unreadable or holds no turn. Still a lower bound: pruned messages hide
+ * steps, which only keeps the check below from firing.
  */
 export function turnSteps(messages: unknown): number | null {
   if (!Array.isArray(messages)) return null
   let start = -1
   for (let i = messages.length - 1; i >= 0; i--) {
-    if (infoAt(messages, i)?.role === "user") {
+    if (isTurnBoundary(messages, i)) {
       start = i
       break
     }
@@ -422,11 +460,6 @@ export function turnSteps(messages: unknown): number | null {
   return steps
 }
 
-/**
- * The agent the newest turn actually ran on, as its last assistant message
- * recorded it; null when the turn holds no assistant message or the shape
- * predates the field.
- */
 export function turnAgent(messages: unknown): string | null {
   if (!Array.isArray(messages)) return null
   const agent = newestTurnAssistant(messages)?.agent
@@ -446,6 +479,9 @@ function newestTurnAssistant(messages: unknown[]):
   | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const info = infoAt(messages, i)
+    // Any user-role message before an assistant one — a person's prompt or
+    // opencode's "Continue…" right after a compaction — means nothing has
+    // been answered yet: the turn is in flight, not over.
     if (info?.role === "user") return null
     if (info?.role !== "assistant" || info.summary === true) continue
     return info
@@ -459,11 +495,14 @@ function newestTurnAssistant(messages: unknown[]):
  * agent.steps` and records nothing else (measured on 1.19.6: finish "stop",
  * no error), so a cut turn reads as a clean `done`. What can be measured is
  * structural: a turn cannot take `cap` assistant messages without the
- * limit being in force on its last step. Sound, not complete — an
- * under-count (compaction, pruned messages) simply does not fire, and this
- * says nothing about a turn that ended before the cap. Only a finished turn
- * is read: in flight the count is merely partial, and a hung one may never
- * reach the step it was driving at.
+ * limit being in force on its last step. Not complete — an under-count
+ * (pruned messages) simply does not fire, and this says nothing about a
+ * turn that ended before the cap — and not perfectly sound either: the
+ * comparison uses the user's cap as it stands NOW, so a turn that ended
+ * cleanly under a higher cap reads as cut once the cap is lowered beneath
+ * its step count (verify the deliverables either way). Only a finished
+ * turn is read: in flight the count is merely partial, and a hung one may
+ * never reach the step it was driving at.
  */
 export function stepLimitReached(input: {
   messages: unknown

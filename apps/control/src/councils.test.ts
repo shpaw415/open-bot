@@ -1313,6 +1313,35 @@ describe("GET /api/councils/:name/status", () => {
     ).toHaveLength(1)
   })
 
+  test("jobs started without --session are counted on the cut member only (#168)", async () => {
+    installStatusFetch({
+      status: {},
+      messages: { s1: turn("build", 3), s2: turn("build", 1) },
+    })
+    const store = councilOf("s1", "s2")
+    Object.assign(store.db, {
+      desktop: (id: string) =>
+        id === "user-1" ? { opencodePassword: "pw", agentStepCap: 3 } : null,
+    })
+    processList = JSON.stringify([
+      { id: "p-0c000000", name: "orphan-a", session: "unknown", pid: 7 },
+      { id: "p-0d000000", name: "orphan-b", session: "unknown", pid: 8 },
+    ])
+    const body = (await (
+      await statusRequest("auth-review", store.db)
+    ).json()) as {
+      members: Record<string, unknown>[]
+    }
+    expect(body.members[0]).toMatchObject({
+      stepCapReached: true,
+      processes: [],
+    })
+    expect(body.members[0].unattributedProcesses).toBe(2)
+    // an ordinary member gets neither the list nor the count
+    expect(body.members[1]).not.toHaveProperty("processes")
+    expect(body.members[1]).not.toHaveProperty("unattributedProcesses")
+  })
+
   test("owned jobs are left off when the desktop cannot answer", async () => {
     installStatusFetch({
       status: {},

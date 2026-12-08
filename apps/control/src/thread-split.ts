@@ -1,4 +1,5 @@
 import type { Db } from "@open-bot/db"
+import { storedThreadAgent } from "./effort"
 import { CRON_TITLE_PREFIX, WORKER_TITLE_PREFIX } from "./threads"
 
 // Split a dashboard thread at one message: the new thread ends at the
@@ -184,21 +185,25 @@ export async function splitThread(opts: {
 
   // The branch continues the same conversation, so it inherits the
   // source thread's control-plane bindings: persona (its scope re-applies
-  // on the next dashboard prompt), model/effort pick, and folder. Best
+  // on the next dashboard prompt), model/effort pick, step-cap binding, and folder. Best
   // effort — the fork already exists, so a binding failure must not turn
   // the split into an error that strands it.
   try {
     const persona = db.threadPersona(userId, sessionId)
     if (persona) db.setThreadPersona(userId, newId, persona.personaId)
     const model = db.threadModel(userId, sessionId)
-    if (model)
+    if (model) {
+      // The fork continues the conversation on the same step cap (#168).
+      const agent = storedThreadAgent(model)
       db.setThreadModel({
         userId,
         sessionId: newId,
         providerId: model.providerId,
         modelId: model.modelId,
         effort: model.effort,
+        ...(agent ? { agent } : {}),
       })
+    }
     const assignment = db
       .threadDirAssignments(userId)
       .find((row) => row.sessionId === sessionId)

@@ -47,7 +47,7 @@ import {
   personaScope,
   resolvePersona,
 } from "./personas"
-import { desktopProcesses } from "./processes"
+import { type DesktopProcess, desktopProcesses } from "./processes"
 import {
   destroySandboxBySession,
   launchSandbox,
@@ -486,7 +486,11 @@ function threadModelView(db: Db, userId: string, sessionId: string) {
         ? `${resolved.providerID}/${resolved.modelID}`
         : null,
     effort: resolved.thinkingEffort,
-    stepCap: threadStepCap(stored, desktop?.agentStepCap),
+    // A sandbox profile sets its own step limit: the user's cap would be
+    // a lie about a sandbox thread, so it is simply not reported.
+    ...(db.sandboxBySession?.(sessionId)
+      ? {}
+      : { stepCap: threadStepCap(stored, desktop?.agentStepCap) }),
     thread: {
       model:
         resolved.thread?.providerID && resolved.thread.modelID
@@ -530,9 +534,23 @@ function statusStepCap(
 
 export type OwnedProcessView = { id: string; name: string; state: string }
 
+export type OwnedProcessReport = {
+  /** Live jobs registered under exactly this session. */
+  owned: OwnedProcessView[]
+  /**
+   * Live jobs started without `--session` (`ob-process` records them under
+   * "unknown"): they belong to nobody in particular, so they are counted,
+   * never listed as this member's and never folded into "none".
+   */
+  unattributed: number
+}
+
 // A desktop saturated by a cold Chromium start can hold a `docker exec` for
 // tens of seconds (#279): the receipt must not wait on it.
-const OWNED_PROCESSES_BUDGET_MS = 4_000
+export const OWNED_PROCESSES_BUDGET_MS = 4_000
+// The exec client itself is killed past this, so a saturated desktop does
+// not accumulate one hanging `docker exec` per status call behind the race.
+export const OWNED_PROCESSES_EXEC_MS = OWNED_PROCESSES_BUDGET_MS + 1_500
 
 /**
  * The live ob-process jobs a member still owns (#168): the issue's stalled
@@ -542,23 +560,26 @@ const OWNED_PROCESSES_BUDGET_MS = 4_000
  * or does not have ob-process yet; the caller omits the field then, which
  * is not the same as "none running".
  */
-export async function ownedProcesses(
+export async function ownedProcessReport(
   userId: string,
   sessionId: string,
-  listing?: ReturnType<typeof desktopProcesses> | null,
-): Promise<OwnedProcessView[] | null> {
+  listing?: Promise<DesktopProcess[]> | null,
+): Promise<OwnedProcessReport | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const listed = await Promise.race([
-      listing ?? desktopProcesses(userId),
+      listing ?? desktopProcesses(userId, OWNED_PROCESSES_EXEC_MS),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), OWNED_PROCESSES_BUDGET_MS)
       }),
     ])
     if (!listed) return null
-    return listed
-      .filter((row) => row.session === sessionId)
-      .map((row) => ({ id: row.id, name: row.name, state: "running" }))
+    return {
+      owned: listed
+        .filter((row) => row.session === sessionId)
+        .map((row) => ({ id: row.id, name: row.name, state: "running" })),
+      unattributed: listed.filter((row) => row.session === "unknown").length,
+    }
   } catch {
     return null
   } finally {
@@ -1949,8 +1970,12 @@ async function threadStatus(id: string, db: Db, agent: User) {
     // receipts nobody will collect (#168): name them when the desktop
     // answers, and say nothing when it does not.
     if (body.state === "stalled" || limit) {
-      const owned = await ownedProcesses(agent.id, id)
-      if (owned) body.processes = owned
+      const report = await ownedProcessReport(agent.id, id)
+      if (report) {
+        body.processes = report.owned
+        if (report.unattributed > 0)
+          body.unattributedProcesses = report.unattributed
+      }
     }
     return json(body)
   }

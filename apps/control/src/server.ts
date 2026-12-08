@@ -82,6 +82,7 @@ import {
   clearModelVariants,
   fetchModelVariants,
   resolveThreadModel,
+  storedThreadAgent,
   supportsEffort,
   type ThreadModelChoice,
   validateModelChoice,
@@ -682,16 +683,22 @@ async function createOpencodeSession(
       // return the upstream body even if the id cannot be stored
     }
   }
-  if (upstream.ok && threadPick) {
+  // The step-cap binding is stored, not only sent on the create body:
+  // opencode reads a turn's agent off each prompt, and the dashboard's
+  // prompts re-apply the stored one (#168) — without this row the
+  // « Sans limite d'étapes » checkbox capped every turn after the first.
+  const threadAgent = raw.steps === "unlimited" ? UNLIMITED_STEPS_AGENT : null
+  if (upstream.ok && (threadPick || threadAgent)) {
     try {
       const created = JSON.parse(text) as { id?: string }
       if (created.id)
         db.setThreadModel({
           userId,
           sessionId: created.id,
-          providerId: threadPick.providerID,
-          modelId: threadPick.modelID,
-          effort: threadPick.effort,
+          providerId: threadPick?.providerID ?? null,
+          modelId: threadPick?.modelID ?? null,
+          effort: threadPick?.effort ?? null,
+          ...(threadAgent ? { agent: threadAgent } : {}),
         })
     } catch {
       // return the upstream body even if the pick cannot be stored
@@ -1699,22 +1706,6 @@ async function api(
         if (handled) return handled
         return json({ error: "not found" }, 404)
       }
-    }
-  }
-  // The agent reads its own step cap on the LLM token too (#168): the
-  // `ob-thread` receipts name a member's effective cap, and this is the
-  // value they resolve it against. Same body as the cookie route below.
-  if (url.pathname === "/api/agent-cap" && req.method === "GET") {
-    const agent = userFromLlmToken(req, db)
-    if (agent) {
-      if (passwordChangeBlocked(agent, url.pathname))
-        return json({ error: "password change required" }, 403)
-      const desktop = db.desktop(agent.id)
-      return json({
-        stepCap: desktop?.agentStepCap ?? null,
-        defaultStepCap: DEFAULT_AGENT_STEP_CAP,
-        effectiveStepCap: desktop?.agentStepCap ?? DEFAULT_AGENT_STEP_CAP,
-      })
     }
   }
   const user = userFrom(req, db)
@@ -3633,7 +3624,11 @@ async function api(
       }
       const providerId = current.thread?.providerID ?? null
       const modelId = current.thread?.modelID ?? null
-      if (!providerId && !effort) db.clearThreadModel(user.id, sessionId)
+      // A step-cap binding outlives the model halves: clearing an effort
+      // must not drop it (#168). setThreadModel keeps an omitted agent.
+      const bound = storedThreadAgent(db.threadModel(user.id, sessionId))
+      if (!providerId && !effort && !bound)
+        db.clearThreadModel(user.id, sessionId)
       else
         db.setThreadModel({
           userId: user.id,

@@ -16,11 +16,16 @@ export type DesktopProcess = {
   rssBytes: number | null
 }
 
-async function runObProcess(userId: string, args: string[]) {
-  const result = await opencodeExec(userId, [
-    "/usr/local/bin/ob-process",
-    ...args,
-  ])
+async function runObProcess(
+  userId: string,
+  args: string[],
+  timeoutMs?: number,
+) {
+  const result = await opencodeExec(
+    userId,
+    ["/usr/local/bin/ob-process", ...args],
+    timeoutMs,
+  )
   if (result.code !== 0) {
     const detail = result.stderr.trim() || result.stdout.trim()
     if (/not found|No such file/i.test(detail)) {
@@ -104,8 +109,11 @@ export function parseProcessList(text: string): DesktopProcess[] {
 
 export async function desktopProcesses(
   userId: string,
+  timeoutMs?: number,
 ): Promise<DesktopProcess[]> {
-  return parseProcessList(await runObProcess(userId, ["list", "--json"]))
+  return parseProcessList(
+    await runObProcess(userId, ["list", "--json"], timeoutMs),
+  )
 }
 
 export async function killDesktopProcess(

@@ -62,6 +62,7 @@ function stubDb() {
             providerId: "prov",
             modelId: "reasoner",
             effort: "high",
+            agent: "build-unlimited",
           }
         : null,
     setThreadModel: (row: Record<string, unknown>) =>
@@ -163,9 +164,38 @@ describe("splitThread", () => {
           providerId: "prov",
           modelId: "reasoner",
           effort: "high",
+          // the fork continues the conversation on the same step cap (#168)
+          agent: "build-unlimited",
         },
       ],
       ["dir", "u1", "ses_new", "d1"],
+    ])
+  })
+
+  test("a value opencode would refuse is never copied as the step-cap binding", async () => {
+    const { db, calls } = stubDb()
+    db.threadModel = ((_userId: string, sessionId: string) =>
+      sessionId === "s1"
+        ? {
+            userId: "u1",
+            sessionId: "s1",
+            providerId: "prov",
+            modelId: "reasoner",
+            effort: null,
+            agent: "plugin-agent",
+          }
+        : null) as typeof db.threadModel
+    const res = await split({ messageId: "m2" }, db)
+    expect(res.status).toBe(201)
+    expect(calls).toContainEqual([
+      "model",
+      {
+        userId: "u1",
+        sessionId: "ses_new",
+        providerId: "prov",
+        modelId: "reasoner",
+        effort: null,
+      },
     ])
   })
 

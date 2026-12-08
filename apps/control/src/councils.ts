@@ -22,8 +22,9 @@ import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import {
   cleanupDeletedThread,
   lastActivityAt,
+  OWNED_PROCESSES_EXEC_MS,
   type OwnedProcessView,
-  ownedProcesses,
+  ownedProcessReport,
 } from "./threads"
 
 export const COUNCIL_NAME_MAX = 48
@@ -251,6 +252,10 @@ async function councilStatus(
     /** Live ob-process jobs the member still owns — present only when the
      * desktop answered; absent is "unknown", never "none". */
     processes?: OwnedProcessView[]
+    /** Live jobs on this desktop started without `--session`: counted, not
+     * listed — they are nobody's in particular. Present only beside
+     * `processes`, and only when there are some. */
+    unattributedProcesses?: number
   }
   const meta = councilMemberMeta(
     db,
@@ -401,15 +406,21 @@ async function councilStatus(
         (member) => member.stalled || member.stepCapReached,
       )
       if (owing.length > 0) {
-        const listing: Promise<DesktopProcess[]> = desktopProcesses(user.id)
+        const listing: Promise<DesktopProcess[]> = desktopProcesses(
+          user.id,
+          OWNED_PROCESSES_EXEC_MS,
+        )
         await Promise.all(
           owing.map(async (member) => {
-            const owned = await ownedProcesses(
+            const report = await ownedProcessReport(
               user.id,
               member.sessionId,
               listing,
             )
-            if (owned) member.processes = owned
+            if (!report) return
+            member.processes = report.owned
+            if (report.unattributed > 0)
+              member.unattributedProcesses = report.unattributed
           }),
         )
       }

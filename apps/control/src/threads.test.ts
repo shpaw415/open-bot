@@ -12,6 +12,11 @@ let hangHoldProbe = false
 // What `ob-process list --json` answers; null = the desktop cannot be asked.
 let processList: string | null = null
 let execArgs: string[][] = []
+// The timeout each exec was given (undefined = none): the owned-jobs
+// lookup must bound the exec client itself, not only its own wait.
+let execTimeouts: (number | undefined)[] = []
+// A scenario may leave the ob-process list unanswered (#279-style hang).
+let hangProcessList = false
 let death: {
   running: boolean
   oomKilled: boolean
@@ -30,12 +35,15 @@ mock.module("./docker", () => ({
     return "http://opencode:4096"
   },
   isRunning: () => false,
-  opencodeExec: (_user: string, args: string[]) => {
+  opencodeExec: (_user: string, args: string[], timeout?: number) => {
     execArgs.push(args)
+    execTimeouts.push(timeout)
     // A desktop mid-relaunch can leave even a `test -f` exec unanswered
     // (#279): the hold probe must not block the screen route on it.
     if (hangHoldProbe && args[0] === "test") return new Promise(() => {})
     // The owned-jobs lookup of a stalled member (#168) reads this list.
+    if (hangProcessList && args[0] === "/usr/local/bin/ob-process")
+      return new Promise(() => {})
     if (processList !== null && args[0] === "/usr/local/bin/ob-process")
       return Promise.resolve({ code: 0, stdout: processList, stderr: "" })
     throw new Error("not mocked")
@@ -182,6 +190,8 @@ afterEach(() => {
   phaseStatuses = {}
   processList = null
   execArgs = []
+  execTimeouts = []
+  hangProcessList = false
   calls = []
 })
 
@@ -4046,6 +4056,98 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       processes: [],
     })
   })
+
+  test("jobs started without --session are counted, never folded into none (#168)", async () => {
+    installManageFetch({
+      // a prompt ten minutes old and nothing answered: a stalled turn
+      w1: [
+        {
+          info: { role: "user", time: { created: Date.now() - 600_000 } },
+          parts: [],
+        },
+      ],
+    })
+    statuses = {}
+    processList = JSON.stringify([
+      {
+        id: "p-0c000000",
+        name: "orphan",
+        session: "unknown",
+        pid: 9,
+        cmd: "x",
+      },
+    ])
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      managedDb(),
+      "GET",
+    )
+    const body = await res.json()
+    expect(body).toMatchObject({ state: "stalled", processes: [] })
+    expect(body.unattributedProcesses).toBe(1)
+    // nothing unattributed: the count is not there at all
+    processList = "[]"
+    const clean = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      managedDb(),
+      "GET",
+    )
+    const cleanBody = await clean.json()
+    expect(cleanBody).toMatchObject({ processes: [] })
+    expect(cleanBody).not.toHaveProperty("unattributedProcesses")
+  })
+
+  test("the owned-jobs lookup bounds the exec client itself", async () => {
+    installManageFetch({
+      // a prompt ten minutes old and nothing answered: a stalled turn
+      w1: [
+        {
+          info: { role: "user", time: { created: Date.now() - 600_000 } },
+          parts: [],
+        },
+      ],
+    })
+    statuses = {}
+    processList = "[]"
+    await manage("/api/threads/w1/status", undefined, managedDb(), "GET")
+    const index = execArgs.findIndex(
+      (args) => args[0] === "/usr/local/bin/ob-process",
+    )
+    expect(index).toBeGreaterThanOrEqual(0)
+    // slightly above the 4 s wait: a saturated desktop keeps no hanging
+    // `docker exec` behind the race
+    expect(execTimeouts[index]).toBeGreaterThan(4_000)
+    expect(execTimeouts[index]).toBeLessThanOrEqual(6_000)
+  }, 20_000)
+
+  test("a lookup that never answers is absent within the budget, not a hang", async () => {
+    installManageFetch({
+      // a prompt ten minutes old and nothing answered: a stalled turn
+      w1: [
+        {
+          info: { role: "user", time: { created: Date.now() - 600_000 } },
+          parts: [],
+        },
+      ],
+    })
+    statuses = {}
+    hangProcessList = true
+    const started = Date.now()
+    const res = await manage(
+      "/api/threads/w1/status",
+      undefined,
+      managedDb(),
+      "GET",
+    )
+    // the 4 s budget, with slack for a loaded machine
+    expect(Date.now() - started).toBeLessThan(8_000)
+    const body = await res.json()
+    expect(body).toMatchObject({ state: "stalled" })
+    expect(body).not.toHaveProperty("processes")
+    expect(body).not.toHaveProperty("unattributedProcesses")
+  }, 20_000)
 
   test("sandbox threads cannot switch steps: the profile sets the limit", async () => {
     installManageFetch()
