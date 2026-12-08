@@ -57,6 +57,18 @@ Notes:
   editing by hand.
 - Saving a job correction after the user fixes a deliverable is the
   `refine` skill's workflow; it uses `ob-skill save` too.
+- Receipts name a state. `save` ends with `state=synced` (OpenViking
+  confirmed the write) or `state=accepted` (pending sync: the body is stored
+  durably, `get` already returns it, and synchronization retries by itself —
+  never re-save to push it). `get` prints `state=accepted` and a `sync=`
+  line on stderr when it serves the accepted body; a "last sync attempt"
+  line describes that one attempt only — the skill itself is intact.
+- `get` answering "stale index" means search lists the skill but OpenViking
+  has no body for it: wait a minute and read again. Never re-save or delete
+  it to recover the read.
+- "control plane did not answer" means open-bot's control plane, not
+  OpenViking, failed, so the result is unknown: read back before retrying a
+  save. `--json` prints the raw receipt.
 - Never store secrets in a skill body. Do not write a local SKILL.md —
   custom skills live in OpenViking, not on disk.
 - A custom skill is a single file: the saved body is the whole skill.

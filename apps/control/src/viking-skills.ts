@@ -11,6 +11,12 @@ export const reservedSkillNames = new Set([
   "skill",
 ])
 const skillNamePattern = /^[A-Za-z0-9_-]{1,64}$/
+// A skill written through this client is exactly these three files.
+const STANDARD_SKILL_FILES = new Set([
+  "SKILL.md",
+  ".abstract.md",
+  ".overview.md",
+])
 const maxDescription = 1024
 const maxBody = 64 * 1024
 
@@ -321,6 +327,32 @@ export function createVikingSkills(
     return { name, description, body: skillBody(content) || overview.trim() }
   }
 
+  // Files of an installed skill, null when it is absent. A skill written
+  // through this client holds exactly SKILL.md plus the two generated
+  // summaries; anything else is a multi-file skill from another client.
+  async function files(
+    name: string,
+    deadline?: number,
+  ): Promise<string[] | null> {
+    const nameError = skillNameError(name)
+    if (nameError) throw new HttpError(400, nameError, "skill_name")
+    let result: unknown
+    try {
+      result = await call(
+        `/api/v1/skills/${encodeURIComponent(name)}?include_content=false&include_files=true`,
+        undefined,
+        deadline,
+      )
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return null
+      throw error
+    }
+    if (!isRecord(result) || !Array.isArray(result.files)) return []
+    return result.files.flatMap((item) =>
+      isRecord(item) && typeof item.path === "string" ? [item.path] : [],
+    )
+  }
+
   function data(input: SkillDetail) {
     return {
       name: input.name,
@@ -429,6 +461,32 @@ export function createVikingSkills(
     throw lastError
   }
 
+  // A replace POST onto an existing skill answers 409 while the previous
+  // revision is still being indexed (6-15 s on a loaded OpenViking). Poll
+  // the conflict inside the same budget the delete gate uses. Unlike the
+  // delete-first sequence this replaced, waiting here costs nothing: the
+  // old body stays readable the whole time (#222).
+  async function postReplace(
+    payload: string,
+    deadline: number,
+    reconcile: () => Promise<boolean>,
+  ) {
+    const limit = Math.min(Date.now() + deleteWaitMs, deadline)
+    for (;;) {
+      try {
+        return await postSkill(payload, deadline, reconcile)
+      } catch (error) {
+        if (
+          !(error instanceof HttpError) ||
+          error.status !== 409 ||
+          Date.now() >= limit
+        )
+          throw error
+        await sleep(deletePollDelayMs)
+      }
+    }
+  }
+
   // Best-effort pre-delete snapshot of an existing skill: the rollback
   // payload when a same-name replace's POST cannot land. Absent skills (or
   // two failed reads) return null — nothing to roll back to. An empty-body
@@ -504,6 +562,8 @@ export function createVikingSkills(
 
     get,
 
+    files,
+
     async save(
       input: SkillDetail,
       previousName = "",
@@ -554,57 +614,76 @@ export function createVikingSkills(
           )
         }
       } else {
-        // Same-name updates used to go through PUT, which wedges on a loaded
-        // OpenViking (no response even at 120 s while POST answers fast).
-        // DELETE + POST is the same replace through the fast paths — but the
-        // delete landing before a failed POST is the one window where the
-        // skill could vanish (field 2026-11-07: a 429'd POST right after a
-        // successful delete left the skill missing). Snapshot the current
-        // content first and roll it back if the POST cannot land.
-        const snapshot = await snapshotSkill(input.name, deadline)
-        try {
-          await deleteWithRetry(input.name, deadline)
-        } catch (error) {
-          throw indexingError(input.name, error)
-        }
-        try {
-          await postSkill(payload, deadline, () => bodyLanded(input))
-        } catch (error) {
-          // Never roll back over a write that actually landed: a final
-          // reconcile covers the timeout that exhausted the POST retries.
-          if (await bodyLanded(input)) {
-            return { confirmed: true }
-          }
-          if (!snapshot) throw error
-          const reason = error instanceof Error ? error.message : "post failed"
-          // Recovery gets a grace past the normal budget — restoring the
-          // previous content matters more than answering fast.
-          let restored = false
+        // Same-name replace. OpenViking's POST overwrites an existing skill
+        // in place: SKILL.md under the package lock, then a re-index that
+        // replaces the previous vectors. Verified on the deployed build —
+        // no NOT_FOUND across 165 concurrent reads during a replace, and no
+        // trace of the old body left in storage afterwards. The old body
+        // therefore stays readable until the new one lands, and a failed
+        // POST leaves it untouched. The delete-first sequence this replaces
+        // is what opened the direct-read NOT_FOUND window (#222: 27 of 313
+        // reads during one replace) and the hole a failed POST could leave.
+        // PUT stays unused: it wedges on a loaded OpenViking. A skill that
+        // carries other files than SKILL.md and its two summaries keeps
+        // delete-and-restore, because an in-place write would leave those
+        // previous files behind.
+        const existing = await files(input.name, deadline).catch(() => null)
+        const standalone =
+          existing === null ||
+          existing.every((path) => STANDARD_SKILL_FILES.has(path))
+        if (standalone) {
           try {
-            await postSkill(
-              JSON.stringify({ data: data(snapshot), wait: false }),
-              deadline + 5_000,
-              () => bodyLanded(snapshot),
+            await postReplace(payload, deadline, () => bodyLanded(input))
+          } catch (error) {
+            throw indexingError(input.name, error)
+          }
+        } else {
+          const snapshot = await snapshotSkill(input.name, deadline)
+          try {
+            await deleteWithRetry(input.name, deadline)
+          } catch (error) {
+            throw indexingError(input.name, error)
+          }
+          try {
+            await postSkill(payload, deadline, () => bodyLanded(input))
+          } catch (error) {
+            // Never roll back over a write that actually landed: a final
+            // reconcile covers the timeout that exhausted the POST retries.
+            if (await bodyLanded(input)) {
+              return { confirmed: true }
+            }
+            if (!snapshot) throw error
+            const reason =
+              error instanceof Error ? error.message : "post failed"
+            // Recovery gets a grace past the normal budget — restoring the
+            // previous content matters more than answering fast.
+            let restored = false
+            try {
+              await postSkill(
+                JSON.stringify({ data: data(snapshot), wait: false }),
+                deadline + 5_000,
+                () => bodyLanded(snapshot),
+              )
+              restored = true
+            } catch {
+              // rollback failed too — reported below
+            }
+            // Never declare a loss (or order a re-save) without one last
+            // read: the new body may have landed during the rollback, or the
+            // rollback may have landed despite its error (#115 — the CLI
+            // reported a failed restore over a fully written skill).
+            if (!restored) {
+              if (await bodyLanded(input)) return { confirmed: true }
+              if (await bodyLanded(snapshot)) restored = true
+            }
+            throw new HttpError(
+              502,
+              restored
+                ? `replace of ${input.name} failed at the write step (${reason}) — the previous content is still in place at viking://~/skills/${input.name}/SKILL.md, retry the save`
+                : `replace of ${input.name} failed at the write step (${reason}) and restoring the previous content failed too — check viking://~/skills/${input.name}/SKILL.md, then re-save the skill now`,
+              "skill_replace",
             )
-            restored = true
-          } catch {
-            // rollback failed too — reported below
           }
-          // Never declare a loss (or order a re-save) without one last
-          // read: the new body may have landed during the rollback, or the
-          // rollback may have landed despite its error (#115 — the CLI
-          // reported a failed restore over a fully written skill).
-          if (!restored) {
-            if (await bodyLanded(input)) return { confirmed: true }
-            if (await bodyLanded(snapshot)) restored = true
-          }
-          throw new HttpError(
-            502,
-            restored
-              ? `replace of ${input.name} failed at the write step (${reason}) — the previous content is still in place at viking://~/skills/${input.name}/SKILL.md, retry the save`
-              : `replace of ${input.name} failed at the write step (${reason}) and restoring the previous content failed too — check viking://~/skills/${input.name}/SKILL.md, then re-save the skill now`,
-            "skill_replace",
-          )
         }
       }
       const confirmed = await confirmSave(input, deadline)

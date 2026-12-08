@@ -12,13 +12,17 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-skill list
-  ob-skill get NAME
+  ob-skill get NAME [--json]
   ob-skill save NAME --description "one line" (--file FILE|- | --body TEXT)
                       [--group LABEL]
   ob-skill rename OLD NEW
   ob-skill delete NAME
   ob-skill group NAME --label LABEL | --none
 
+Receipts name a state: state=synced (OpenViking returned the skill) or
+state=accepted (pending sync: this body is the durable authored revision,
+reads return it, and OpenViking synchronization retries on read and wake —
+do not re-save). --json prints the server receipt instead of the text.
 save creates or replaces a skill (same name = replace). --group files it
 into the skill group LABEL, creating the group when missing — the one-call
 "make a skill and put it in its group". rename keeps the group membership.
@@ -27,6 +31,9 @@ Skill names: kebab-case slugs, 1-64 chars, not a built-in name.
 EOF
 }
 
+# One request, one attempt: a transport failure is a typed receipt, not a raw
+# curl line ending the command (#179: `curl: (52) Empty reply from server`
+# came from that exit). Replays live in request_read below.
 request() {
   method="$1"
   path="$2"
@@ -34,12 +41,56 @@ request() {
   # --max-time: the server bounds a save to ~15 s (plus a short rollback
   # grace); 35 s is the hard stop so the CLI never hangs forever on a
   # wedged control plane, and never outlives callers by minutes.
+  req_rc=0
   if [ -n "$body" ]; then
-    curl -sS --max-time 35 -X "$method" -H "Authorization: Bearer $TOKEN" \
-      -H "content-type: application/json" -d "$body" "$BASE$path"
+    req_out=$(curl -sS --connect-timeout 5 --max-time 35 -X "$method" \
+      -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+      -d "$body" --write-out '\n%{http_code}' "$BASE$path") || req_rc=$?
   else
-    curl -sS --max-time 35 -X "$method" -H "Authorization: Bearer $TOKEN" "$BASE$path"
+    req_out=$(curl -sS --connect-timeout 5 --max-time 35 -X "$method" \
+      -H "Authorization: Bearer $TOKEN" --write-out '\n%{http_code}' \
+      "$BASE$path") || req_rc=$?
   fi
+  if [ "$req_rc" -ne 0 ]; then
+    retryable=false
+    case "$req_rc" in 6|7|18|28|52|55|56) retryable=true ;; esac
+    printf '{"code":"transport_unavailable","retryable":%s,"error":"request to the control plane failed or timed out (curl %s) — result NOT confirmed; read back with ob-skill get before retrying a save"}\n' "$retryable" "$req_rc"
+    return 0
+  fi
+  newline='
+'
+  http_code=${req_out##*"$newline"}
+  case "$http_code" in
+    [1-5][0-9][0-9]) req_out=${req_out%"$newline"*} ;;
+    *) http_code=0 ;;
+  esac
+  # A non-2xx answer is an object with .error, .code and .httpStatus — also
+  # when a proxy answered with HTML instead of JSON.
+  case "$http_code" in
+    [1-5][0-9][0-9])
+      if printf '%s' "$req_out" | jq -e 'type == "object"' >/dev/null 2>&1; then
+        req_out=$(printf '%s' "$req_out" | jq --argjson status "$http_code" \
+          '. + {httpStatus:$status} | if .error then . else . + {error:"control plane answered without an error body", code:(.code // "http_error")} end')
+      else
+        req_out=$(jq -cn --argjson status "$http_code" \
+          '{error:"control plane answered with a non-JSON body", code:"http_error", httpStatus:$status}')
+      fi
+      ;;
+  esac
+  printf '%s' "$req_out"
+}
+
+# A read repeats exactly once when the first outcome was transient (a
+# transport failure or a 5xx). A save, rename or delete is never replayed on
+# a lost acknowledgement — the caller reads back first, because a replayed
+# write could replace a newer edit.
+request_read() {
+  out=$(request GET "$1")
+  if [ "$(printf '%s' "$out" | jq -r '(.retryable // false) or ((.httpStatus // 0) >= 500)' 2>/dev/null)" = "true" ]; then
+    sleep 1
+    out=$(request GET "$1")
+  fi
+  printf '%s' "$out"
 }
 
 fail_on_error() {
@@ -120,6 +171,7 @@ description=""
 group_label=""
 body_text=""
 file=""
+json_output="false"
 pos_count=0
 name=""
 old_name=""
@@ -143,6 +195,8 @@ while [ $# -gt 0 ]; do
       group_label="$2"; shift 2 ;;
     --none)
       group_label="none"; shift 1 ;;
+    --json)
+      json_output="true"; shift 1 ;;
     --*)
       echo "unknown option: $1" >&2; usage; exit 2 ;;
     *)
@@ -172,25 +226,65 @@ case "$cmd" in
     ;;
   get)
     [ -n "$name" ] && [ "$pos_count" -eq 1 ] || { usage; exit 2; }
-    out=$(request GET "/api/skills?name=$(urlencode "$name")")
+    out=$(request_read "/api/skills?name=$(urlencode "$name")")
     msg=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || msg=""
+    code=$(printf '%s' "$out" | jq -r '.code // empty' 2>/dev/null) || code=""
+    if [ "$json_output" = "true" ]; then printf '%s\n' "$out"; fi
     if [ -n "$msg" ]; then
-      case "$msg" in
-        *"not found"*|*"Not found"*)
-          echo "ob-skill: $msg (if this follows a save within seconds, OpenViking may still be indexing — retry shortly)" >&2
+      case "$code" in
+        transport_unavailable)
+          # Nothing is known about the skill: the control plane, not
+          # OpenViking, failed to answer.
+          echo "ob-skill: control plane did not answer — $msg" >&2
+          ;;
+        skill_stale_index)
+          # Search lists the skill but OpenViking has no body for it: an
+          # upstream inconsistency. A blind re-save or delete would not
+          # recover the read and could destroy the only good copy.
+          echo "ob-skill: stale index — $msg" >&2
           ;;
         *)
-          echo "ob-skill: $msg" >&2
+          case "$msg" in
+            *"not found"* | *"Not found"*)
+              echo "ob-skill: $msg (if this follows a save within seconds, OpenViking may still be indexing — retry shortly)" >&2
+              ;;
+            *)
+              echo "ob-skill: $msg" >&2
+              ;;
+          esac
           ;;
       esac
       exit 1
     fi
-    if [ "$(printf '%s' "$out" | jq -r '.pending // false')" = "true" ]; then
-      echo "ob-skill: pending sync — serving the durable accepted body" >&2
-      sync_error=$(printf '%s' "$out" | jq -r '.syncError // empty')
-      if [ -n "$sync_error" ]; then printf 'ob-skill: %s\n' "$sync_error" >&2; fi
+    state=$(printf '%s' "$out" | jq -r '.state // (if .pending then "accepted" else "synced" end)' 2>/dev/null) || state="synced"
+    if [ "$state" = "accepted" ]; then
+      # The body below is the durable authored revision, not OpenViking's.
+      echo "ob-skill: state=accepted (pending sync) — serving the durable accepted body; OpenViking synchronization continues automatically, do not re-save" >&2
+      sync_status=$(printf '%s' "$out" | jq -r '.sync.status // empty' 2>/dev/null) || sync_status=""
+      last=$(printf '%s' "$out" | jq -r '.sync.lastError // .syncError // empty' 2>/dev/null) || last=""
+      case "$sync_status" in
+        blocked)
+          echo "ob-skill: sync=blocked — OpenViking rejected the revision; fix the body and save again" >&2
+          ;;
+        awaiting_confirmation)
+          echo "ob-skill: sync=awaiting_confirmation — OpenViking took the write; its read-back is still catching up" >&2
+          ;;
+        retrying)
+          # The diagnostic belongs to the last sync attempt only. It never
+          # describes the accepted body, which is intact (#234).
+          echo "ob-skill: sync=retrying — the last sync attempt failed; nothing was lost, the accepted body above is intact and is what the next successful attempt writes" >&2
+          ;;
+        *)
+          echo "ob-skill: sync=in_progress" >&2
+          ;;
+      esac
+      if [ -n "$last" ]; then
+        printf 'ob-skill: last sync attempt: %s\n' "$last" >&2
+      fi
     fi
-    printf '%s' "$out" | jq -r '"# " + .name + " — " + .description, "", .body'
+    if [ "$json_output" != "true" ]; then
+      printf '%s' "$out" | jq -r '"# " + .name + " — " + .description, "", .body'
+    fi
     ;;
   save)
     [ -n "$name" ] && [ "$pos_count" -eq 1 ] && [ -n "$description" ] || { usage; exit 2; }
@@ -201,14 +295,24 @@ case "$cmd" in
     fail_on_error "$out"
     confirmed=$(printf '%s' "$out" | jq -r 'if .confirmed == false then "false" else "true" end' 2>/dev/null) || confirmed="true"
     pending=$(printf '%s' "$out" | jq -r 'if .pending == true then "true" else "false" end' 2>/dev/null) || pending="false"
+    # state=synced: OpenViking returned the write. state=accepted: parked in
+    # the control plane, readable now, syncing on read and wake.
+    state=$(printf '%s' "$out" | jq -r '.state // (if (.pending // false) or .confirmed == false then "accepted" else "synced" end)' 2>/dev/null) || state="synced"
+    if [ "$json_output" = "true" ]; then
+      printf '%s\n' "$out"
+      if [ -n "$group_label" ]; then assign_group "$name" "$group_label"; fi
+      exit 0
+    fi
     index_note=""
-    if [ "$pending" = "true" ]; then
+    if [ "$state" = "accepted" ] && [ "$pending" = "true" ]; then
       # OpenViking could not take the write (e.g. model quota): the skill
       # is parked in the control-plane pending store, reads back now, and
       # syncs on read/wake. It is saved — a retry would just re-park it.
-      index_note=" (pending sync — the skill is stored durably, ob-skill get already returns it, and synchronization continues automatically; do not retry)"
-    elif [ "$confirmed" = "false" ]; then
-      index_note=" (OpenViking is still indexing — ob-skill get may 404 for a few seconds; the write is durable, do not retry)"
+      index_note=" — state=accepted (pending sync: the skill is stored durably, ob-skill get already returns it, and synchronization continues automatically; do not retry)"
+    elif [ "$state" = "accepted" ]; then
+      index_note=" — state=accepted (OpenViking is still indexing — ob-skill get may 404 for a few seconds; the write is durable, do not retry)"
+    else
+      index_note=" — state=synced (OpenViking confirmed the write)"
     fi
     if [ -n "$group_label" ]; then
       assign_group "$name" "$group_label"

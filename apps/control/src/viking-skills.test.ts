@@ -101,31 +101,42 @@ describe("viking skills", () => {
   })
 
   test("creates a skill without blocking on indexing", async () => {
+    let posted = false
     const { calls, fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
       if (url.endsWith("/validate"))
         return { status: "ok", result: { valid: true } }
+      if (method === "POST" && url.endsWith("/skills")) posted = true
       if (method === "GET" && url.includes("/api/v1/skills/search-web"))
-        return {
-          status: "ok",
-          result: {
-            name: "search-web",
-            description: skill.description,
-            content: skill.body,
-          },
-        }
+        return posted
+          ? {
+              status: "ok",
+              result: {
+                name: "search-web",
+                description: skill.description,
+                content: skill.body,
+              },
+            }
+          : Response.json(
+              { status: "error", error: { message: "not found" } },
+              { status: 404 },
+            )
       return { status: "ok", result: {} }
     })
     const skills = createVikingSkills("http://viking:1933/", "k", fetchImpl)
-    await skills.save(skill)
-    // Snapshots the (absent) skill, deletes first so a retry after a lost
-    // response can never 409 on an existing name (the duplicate-creation
-    // failure mode from the field), then posts.
-    expect(calls[1]?.init?.method ?? "GET").toBe("GET")
-    expect(calls[2]?.init?.method).toBe("DELETE")
-    expect(calls[3]?.init?.method).toBe("POST")
-    expect(calls[3]?.url).toBe("http://viking:1933/api/v1/skills")
-    expect(JSON.parse(String(calls[3]?.init?.body))).toEqual({
+    await expect(skills.save(skill)).resolves.toEqual({ confirmed: true })
+    // Probes the name (absent), then posts. Nothing is deleted first: a
+    // retry after a lost response overwrites in place instead of needing
+    // the name cleared.
+    expect(
+      calls.map((call) => `${call.init?.method ?? "GET"} ${call.url}`),
+    ).toEqual([
+      "POST http://viking:1933/api/v1/skills/validate",
+      "GET http://viking:1933/api/v1/skills/search-web?include_content=false&include_files=true",
+      "POST http://viking:1933/api/v1/skills",
+      "GET http://viking:1933/api/v1/skills/search-web?include_content=true&include_files=false",
+    ])
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({
       data: {
         name: "search-web",
         description: skill.description,
@@ -133,39 +144,110 @@ describe("viking skills", () => {
       },
       wait: false,
     })
-    // The read-back confirm proves the write landed without a sync wait.
-    expect(calls[4]?.init?.method ?? "GET").toBe("GET")
   })
-
-  test("updates in place by delete and post instead of the wedging PUT", async () => {
+  test("replaces in place with one POST and no delete, so the old body never disappears (#222)", async () => {
+    const updated = { ...skill, body: `${skill.body}\n\nUpdated.` }
     const { calls, fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
       if (url.endsWith("/validate"))
         return { status: "ok", result: { valid: true } }
+      if (method === "GET" && url.includes("include_files=true"))
+        return {
+          status: "ok",
+          result: {
+            name: "search-web",
+            files: [
+              { name: ".abstract.md", path: ".abstract.md", kind: "summary" },
+              { name: ".overview.md", path: ".overview.md", kind: "summary" },
+              { name: "SKILL.md", path: "SKILL.md", kind: "definition" },
+            ],
+          },
+        }
       if (method === "GET" && url.includes("/api/v1/skills/search-web"))
         return {
           status: "ok",
           result: {
             name: "search-web",
             description: skill.description,
-            content: skill.body,
+            content: updated.body,
           },
         }
       return { status: "ok", result: {} }
     })
     const skills = createVikingSkills("http://viking:1933", "k", fetchImpl)
-    await skills.save(skill, "search-web")
+    await expect(skills.save(updated, "search-web")).resolves.toEqual({
+      confirmed: true,
+    })
+    // OpenViking overwrites an existing skill in place, so the replace is
+    // probe + POST + read-back. The delete-first sequence this replaced is
+    // what made the skill's SKILL.md answer NOT_FOUND between the writes.
     expect(
       calls.map((call) => `${call.init?.method ?? "GET"} ${call.url}`),
     ).toEqual([
       "POST http://viking:1933/api/v1/skills/validate",
-      "GET http://viking:1933/api/v1/skills/search-web?include_content=true&include_files=false",
-      "DELETE http://viking:1933/api/v1/skills/search-web",
+      "GET http://viking:1933/api/v1/skills/search-web?include_content=false&include_files=true",
       "POST http://viking:1933/api/v1/skills",
       "GET http://viking:1933/api/v1/skills/search-web?include_content=true&include_files=false",
     ])
   })
 
+  test("a multi-file skill keeps the delete-and-restore replace", async () => {
+    const { calls, fetchImpl } = mockFetch((url, init) => {
+      const method = init?.method ?? "GET"
+      if (url.endsWith("/validate"))
+        return { status: "ok", result: { valid: true } }
+      if (method === "GET" && url.includes("include_files=true"))
+        return {
+          status: "ok",
+          result: {
+            name: "search-web",
+            files: [{ path: "SKILL.md" }, { path: "references/guide.md" }],
+          },
+        }
+      if (method === "GET" && url.includes("/api/v1/skills/search-web"))
+        return {
+          status: "ok",
+          result: { name: "search-web", content: skill.body },
+        }
+      return { status: "ok", result: {} }
+    })
+    const skills = createVikingSkills("http://viking:1933", "k", fetchImpl)
+    await skills.save(skill, "search-web")
+    // An in-place write would leave references/guide.md behind, so this
+    // one still snapshots, deletes, posts and confirms.
+    expect(calls.map((call) => call.init?.method ?? "GET")).toEqual([
+      "POST",
+      "GET",
+      "GET",
+      "DELETE",
+      "POST",
+      "GET",
+    ])
+  })
+
+  test("an unreadable file listing never deletes: the replace is posted in place", async () => {
+    const { calls, fetchImpl } = mockFetch((url, init) => {
+      const method = init?.method ?? "GET"
+      if (url.endsWith("/validate"))
+        return { status: "ok", result: { valid: true } }
+      if (method === "GET" && url.includes("include_files=true"))
+        return Response.json(
+          { status: "error", error: { message: "boom" } },
+          { status: 500 },
+        )
+      if (method === "GET" && url.includes("/api/v1/skills/search-web"))
+        return {
+          status: "ok",
+          result: { name: "search-web", content: skill.body },
+        }
+      return { status: "ok", result: {} }
+    })
+    const skills = createVikingSkills("http://viking:1933", "k", fetchImpl)
+    await expect(skills.save(skill, "search-web")).resolves.toEqual({
+      confirmed: true,
+    })
+    expect(calls.some((call) => call.init?.method === "DELETE")).toBe(false)
+  })
   test("renames by adding the new skill and deleting the old one", async () => {
     const { calls, fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
@@ -248,26 +330,31 @@ describe("viking skills", () => {
     ).toBe(true)
   })
 
-  test("update waits out the indexing 409 before posting the replacement", async () => {
-    let deletes = 0
+  test("a replace waits out the indexing 409 with the previous revision still in place", async () => {
+    let posts = 0
     const updated = { ...skill, body: `${skill.body}\n\nUpdated.` }
     const { calls, fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
       if (url.endsWith("/validate"))
         return { status: "ok", result: { valid: true } }
-      if (method === "DELETE") {
-        deletes += 1
-        if (deletes < 3)
+      if (method === "POST" && url.endsWith("/skills")) {
+        posts += 1
+        if (posts < 3)
           return Response.json(
             { status: "error", error: { message: "conflict" } },
             { status: 409 },
           )
         return { status: "ok", result: {} }
       }
+      if (method === "GET" && url.includes("include_files=true"))
+        return { status: "ok", result: { name: "search-web", files: [] } }
       if (method === "GET" && url.includes("/api/v1/skills/search-web"))
         return {
           status: "ok",
-          result: { name: "search-web", content: updated.body },
+          result: {
+            name: "search-web",
+            content: posts < 3 ? "# previous body" : updated.body,
+          },
         }
       return { status: "ok", result: {} }
     })
@@ -276,21 +363,18 @@ describe("viking skills", () => {
       deletePollDelayMs: 1,
       confirmAttempts: 1,
     })
-    await skills.save(updated)
-    expect(deletes).toBe(3)
-    const deleteIndex = calls.findIndex(
-      (call) => call.init?.method === "DELETE",
-    )
-    const postIndex = calls.findIndex(
-      (call) => call.init?.method === "POST" && call.url.endsWith("/skills"),
-    )
-    expect(postIndex).toBeGreaterThan(deleteIndex)
+    await expect(skills.save(updated, "search-web")).resolves.toEqual({
+      confirmed: true,
+    })
+    expect(posts).toBe(3)
+    // Nothing is deleted at any point: the conflicts are polled while the
+    // previous revision stays readable.
+    expect(calls.some((call) => call.init?.method === "DELETE")).toBe(false)
   })
-
-  test("save fails with a retryable error when the delete 409 never clears", async () => {
+  test("save fails with a retryable error when the replace 409 never clears", async () => {
     const { calls, fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
-      if (method === "DELETE")
+      if (method === "POST" && url.endsWith("/skills"))
         return Response.json(
           { status: "error", error: { message: "conflict" } },
           { status: 409 },
@@ -304,13 +388,8 @@ describe("viking skills", () => {
       deletePollDelayMs: 1,
     })
     await expect(skills.save(skill)).rejects.toThrow("still being indexed")
-    expect(
-      calls.some(
-        (call) => call.init?.method === "POST" && call.url.endsWith("/skills"),
-      ),
-    ).toBe(false)
+    expect(calls.some((call) => call.init?.method === "DELETE")).toBe(false)
   })
-
   test("confirm accepts the overview body when content is absent", async () => {
     const { fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
@@ -424,7 +503,49 @@ describe("viking skills", () => {
     expect(posts).toBe(3)
   })
 
-  test("a failed replace restores the previous content instead of losing the skill", async () => {
+  test("a failed replace leaves the previous content in place: nothing is deleted, so nothing is restored", async () => {
+    const postBodies: string[] = []
+    const { calls, fetchImpl } = mockFetch((url, init) => {
+      const method = init?.method ?? "GET"
+      if (url.endsWith("/validate"))
+        return { status: "ok", result: { valid: true } }
+      if (method === "POST" && url.endsWith("/skills")) {
+        postBodies.push(String(init?.body))
+        return Response.json(
+          { status: "error", error: { message: "rate limited" } },
+          { status: 429 },
+        )
+      }
+      if (method === "GET" && url.includes("include_files=true"))
+        return {
+          status: "ok",
+          result: { name: "search-web", files: [{ path: "SKILL.md" }] },
+        }
+      if (method === "GET" && url.includes("/api/v1/skills/search-web"))
+        return {
+          status: "ok",
+          result: {
+            name: "search-web",
+            description: "old",
+            content: "# previous body",
+          },
+        }
+      return { status: "ok", result: {} }
+    })
+    const skills = createVikingSkills("http://viking:1933", "k", fetchImpl, {
+      postRetryDelayMs: 1,
+      confirmPollDelayMs: 1,
+    })
+    await expect(skills.save(skill, "search-web")).rejects.toThrow(
+      "rate limited",
+    )
+    // Only the replace attempts. The previous body is still the one
+    // upstream, so there is no rollback write and no loss to report.
+    expect(postBodies.length).toBe(3)
+    expect(calls.some((call) => call.init?.method === "DELETE")).toBe(false)
+  })
+
+  test("a failed replace of a multi-file skill restores the previous content instead of losing it", async () => {
     const postBodies: string[] = []
     const { fetchImpl } = mockFetch((url, init) => {
       const method = init?.method ?? "GET"
@@ -441,11 +562,15 @@ describe("viking skills", () => {
           { status: 429 },
         )
       }
-      if (method === "DELETE")
-        return Response.json(
-          { status: "error", error: { message: "not found" } },
-          { status: 404 },
-        )
+      if (method === "DELETE") return { status: "ok", result: {} }
+      if (method === "GET" && url.includes("include_files=true"))
+        return {
+          status: "ok",
+          result: {
+            name: "search-web",
+            files: [{ path: "SKILL.md" }, { path: "references/guide.md" }],
+          },
+        }
       if (method === "GET" && url.includes("/api/v1/skills/search-web"))
         return {
           status: "ok",
@@ -461,7 +586,7 @@ describe("viking skills", () => {
       postRetryDelayMs: 1,
       confirmPollDelayMs: 1,
     })
-    await expect(skills.save(skill)).rejects.toThrow(
+    await expect(skills.save(skill, "search-web")).rejects.toThrow(
       "previous content is still in place",
     )
     // 3 replace attempts + 1 successful rollback; the last POST carries the
@@ -469,9 +594,9 @@ describe("viking skills", () => {
     expect(postBodies.length).toBe(4)
     expect(JSON.parse(postBodies[3]).data.content).toBe("# previous body")
   })
-
-  test("a failed replace whose rollback also fails names the loss", async () => {
-    // The delete lands (the skill is really gone afterwards) and every
+  test("a failed multi-file replace whose rollback also fails names the loss", async () => {
+    // Only the delete-and-restore branch can lose anything: the delete lands
+    // (the skill is really gone afterwards) and every
     // POST fails — the one world where "re-save now" is the truth.
     let deleted = false
     const { fetchImpl } = mockFetch((url, init) => {
@@ -483,6 +608,14 @@ describe("viking skills", () => {
           { status: "error", error: { message: "server error" } },
           { status: 500 },
         )
+      if (method === "GET" && url.includes("include_files=true"))
+        return {
+          status: "ok",
+          result: {
+            name: "search-web",
+            files: [{ path: "SKILL.md" }, { path: "references/guide.md" }],
+          },
+        }
       if (method === "DELETE") {
         deleted = true
         return { status: "ok", result: {} }
@@ -790,9 +923,9 @@ describe("viking skills", () => {
     const { danglingSkillRefs } = await import("./viking-skills")
     // The reported refine procedure used "reference/history" as ordinary
     // prose — no extension, no file to ship.
-    expect(danglingSkillRefs("Store it under reference/history or journal.")).toEqual(
-      [],
-    )
+    expect(
+      danglingSkillRefs("Store it under reference/history or journal."),
+    ).toEqual([])
     // A real bundle file keeps the guard.
     expect(danglingSkillRefs("Store it under reference/history.md")).toEqual([
       "reference/history.md",

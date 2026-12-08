@@ -41,6 +41,36 @@ function pendingDetail(row: PendingSkillRow): SkillDetail {
   return { name: row.name, description: row.description, body: row.body }
 }
 
+// The sync half of a receipt. `lastError` describes the LAST sync attempt
+// only — never the accepted body, which is intact and authoritative — so a
+// stale "write failed" line can no longer read as a loss (#234).
+function pendingSync(row: PendingSkillRow) {
+  return {
+    status: row.lastError.startsWith(REJECTED)
+      ? "blocked"
+      : row.lastError === INDEXING
+        ? "awaiting_confirmation"
+        : row.lastError
+          ? "retrying"
+          : "in_progress",
+    attempts: row.attempts,
+    updatedAt: row.updatedAt,
+    lastError: row.lastError || undefined,
+  }
+}
+
+// One bounded retry for a transient read failure (#179): an empty reply or
+// a timeout is usually followed by a normal answer.
+async function readSkill(skills: VikingSkills, name: string) {
+  try {
+    return await skills.get(name)
+  } catch (error) {
+    if (!(error instanceof HttpError) || error.status < 500) throw error
+    await new Promise((resolve) => setTimeout(resolve, readRetryDelayMs()))
+    return skills.get(name)
+  }
+}
+
 // Serialize upstream writes per user, including renames/deletes, and coalesce
 // read-triggered flushes. Reads of the durable row never wait for this queue.
 const syncQueues = new WeakMap<Db, Map<string, Promise<unknown>>>()
@@ -49,6 +79,16 @@ const deleting = new WeakMap<Db, Set<string>>()
 const INDEXING = "Write accepted by OpenViking; awaiting read-back confirmation"
 const REJECTED = "OpenViking rejected this revision: "
 const RECEIPT_BUDGET_MS = 250
+// A pending read waits this long for its own reconciliation before answering
+// from the durable copy (#234): one upstream read (~20 ms) usually proves a
+// revision that already landed, so the read answers "synced" instead of
+// printing the previous attempt's failure over a body that is in place.
+const RECONCILE_BUDGET_MS = 600
+// Read at call time so tests can tighten them.
+const reconcileBudgetMs = () =>
+  Number(process.env.OPEN_BOT_SKILL_RECONCILE_BUDGET_MS ?? RECONCILE_BUDGET_MS)
+const readRetryDelayMs = () =>
+  Number(process.env.OPEN_BOT_SKILL_READ_RETRY_MS ?? 300)
 
 function serializeSkills<T>(
   db: Db,
@@ -82,13 +122,16 @@ function currentRevision(db: Db, row: PendingSkillRow): boolean {
   )
 }
 
-async function quickResult<T>(job: Promise<T>): Promise<{ value: T } | null> {
+async function quickResult<T>(
+  job: Promise<T>,
+  budgetMs = RECEIPT_BUDGET_MS,
+): Promise<{ value: T } | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([
       job.then((value) => ({ value })),
       new Promise<null>((resolve) => {
-        timer = setTimeout(() => resolve(null), RECEIPT_BUDGET_MS)
+        timer = setTimeout(() => resolve(null), budgetMs)
       }),
     ])
   } finally {
@@ -125,7 +168,7 @@ export function withDanglingWarning<T extends SkillDetail>(detail: T) {
 }
 
 // Reconcile first: an accepted-but-unindexed write needs reads, not another
-// DELETE+POST. Keep the local body until the exact upstream revision is proven.
+// write. Keep the local body until the exact upstream revision is proven.
 async function flushPendingSkill(
   db: Db,
   user: User,
@@ -163,8 +206,13 @@ async function flushPendingSkill(
     return false
   }
   if (!currentRevision(db, row)) return false
-  await mirrorSkill(user.id, detail, row.previousName)
-  return db.deletePendingSkillRevision(row)
+  // Clear the row the moment the landing is proven: a pending read
+  // reconciles against this row, and the file mirror below is a best-effort
+  // docker exec (150 ms on an idle host, seconds on a loaded desktop) that
+  // must not delay that answer (#234).
+  if (!(await db.deletePendingSkillRevision(row))) return false
+  void mirrorSkill(user.id, detail, row.previousName)
+  return true
 }
 
 /** Retries every pending skill save for a user (desktop wake). */
@@ -234,8 +282,6 @@ async function skillsRoutes(
       if (nameError) return json({ error: nameError }, 400)
     }
     if (name) {
-      // Return before creating an upstream client, waking a desktop, or
-      // syncing. The durable fallback must work when all of those are down.
       const pendingResponse = (pending: PendingSkillRow) => {
         void flushPendingSkills(db, user, makeClient)
           .then((synced) => {
@@ -245,26 +291,65 @@ async function skillsRoutes(
         return json(
           withDanglingWarning({
             ...pendingDetail(pending),
+            // Receipt contract: `accepted` = this body is the durable
+            // authored revision (authoritative, reads never wait for
+            // OpenViking); `synced` = OpenViking returned it.
+            state: "accepted",
             pending: true,
             revision: pending.updatedAt,
+            sync: pendingSync(pending),
+            // The last attempt's raw diagnostic, kept for older callers.
             syncError: pending.lastError || undefined,
           }),
         )
       }
       const pending = db.pendingSkill(user.id, name)
-      if (pending) return pendingResponse(pending)
+      if (pending) {
+        // Always answers within the budget, with everything upstream down:
+        // the durable copy never waits for a client, a desktop, or a sync.
+        const landed = await quickResult(
+          flushPendingSkills(db, user, makeClient)
+            .then(() => db.pendingSkill(user.id, name) === null)
+            .catch(() => false),
+          reconcileBudgetMs(),
+        )
+        if (landed?.value !== true)
+          return pendingResponse(db.pendingSkill(user.id, name) ?? pending)
+        hub.emit(user.id, { type: "catalog.changed" })
+      }
+      let skills: VikingSkills | undefined
       try {
-        const skills = await makeClient()
-        const remote = await skills.get(name)
+        skills = await makeClient()
+        const remote = await readSkill(skills, name)
         // A save may have been accepted while the read was in flight. Its
         // local revision wins over a stale remote body or replacement gap.
         const latest = db.pendingSkill(user.id, name)
         return latest
           ? pendingResponse(latest)
-          : json(withDanglingWarning(remote))
+          : json(withDanglingWarning({ ...remote, state: "synced" }))
       } catch (error) {
         const latest = db.pendingSkill(user.id, name)
         if (latest) return pendingResponse(latest)
+        if (error instanceof HttpError && error.status === 404 && skills) {
+          // A catalog entry without a body is an upstream inconsistency,
+          // not a missing skill (#179). Name it, and never steer the caller
+          // into a blind re-save or delete to recover the read.
+          const listed = await skills.list().catch(() => null)
+          if (listed?.some((skill) => skill.name === name))
+            return json(
+              {
+                error: `OpenViking lists ${name} but returns no body for it: its index is stale or a replace is still settling. Wait a minute and read again (ob-skill get ${name}); do not re-save or delete it to recover the read.`,
+                code: "skill_stale_index",
+                staleIndex: true,
+                retryable: true,
+              },
+              404,
+            )
+          return json(
+            { error: `skill not found: ${name}`, code: "skill_not_found" },
+            404,
+          )
+        }
         throw error
       }
     }
@@ -396,10 +481,10 @@ async function skillsRoutes(
         : null
     // Durable acceptance first (#135/#143/#146): park the exact authored
     // body in the control-plane pending store *before* the upstream save.
-    // The upstream replace is delete+post, so this closes the window where
-    // an update temporarily removed the existing skill, covers a control
-    // crash mid-save, and keeps the skill when OpenViking's model quota
-    // 429s the write. Success below clears the row.
+    // The upstream replace overwrites in place (the old body stays readable
+    // until the new one lands), so this covers a control crash mid-save,
+    // an unreadable upstream during the write, and keeps the skill when
+    // OpenViking's model quota 429s the write. Success below clears the row.
     const priorPending = db.pendingSkill(user.id, input.name)
     const parkedAt = Math.max(Date.now(), (priorPending?.updatedAt ?? 0) + 1)
     const revision: PendingSkillRow = {
@@ -422,6 +507,7 @@ async function skillsRoutes(
       json({
         ok: true,
         status: "pending",
+        state: "accepted",
         pending: true,
         confirmed: false,
         uri,
@@ -470,6 +556,7 @@ async function skillsRoutes(
       return json({
         ok: true,
         status: "committed",
+        state: "synced",
         confirmed: true,
         uri,
         revision: revision.updatedAt,

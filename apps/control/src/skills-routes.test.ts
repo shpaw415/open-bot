@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -647,5 +647,231 @@ describe("handleSkills", () => {
     )
     expect(missingDescription.status).toBe(400)
     expect(fake.store.size).toBe(0)
+  })
+})
+
+describe("skill read receipts", () => {
+  // Tight budgets: the reconcile-first wait and the read retry are exercised
+  // without real delays.
+  const budgets = {
+    reconcile: process.env.OPEN_BOT_SKILL_RECONCILE_BUDGET_MS,
+    retry: process.env.OPEN_BOT_SKILL_READ_RETRY_MS,
+  }
+  beforeEach(() => {
+    process.env.OPEN_BOT_SKILL_RECONCILE_BUDGET_MS = "40"
+    process.env.OPEN_BOT_SKILL_READ_RETRY_MS = "1"
+  })
+  afterEach(() => {
+    for (const [key, value] of [
+      ["OPEN_BOT_SKILL_RECONCILE_BUDGET_MS", budgets.reconcile],
+      ["OPEN_BOT_SKILL_READ_RETRY_MS", budgets.retry],
+    ] as const)
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+  })
+
+  function harness(client: VikingSkills) {
+    const db = open()
+    seedUser(db)
+    const user = userOf(db)
+    const call = (url: string, method: string, body?: unknown) =>
+      handleSkills(
+        req(url, method, body),
+        new URL(`http://control${url}`),
+        db,
+        user,
+        hub,
+        async () => client,
+      )
+    return { db, user, call }
+  }
+
+  test("a pending read reconciles first: a revision that landed answers synced, not the stale failure (#234)", async () => {
+    const fake = fakeClient()
+    let failOnce = true
+    const flaky = {
+      ...fake.client,
+      async save(input: SkillDetail, previousName = "") {
+        if (failOnce) {
+          failOnce = false
+          throw new HttpError(429, "model quota exceeded", "viking_skills")
+        }
+        return fake.client.save(input, previousName)
+      },
+    } as VikingSkills
+    const { db, call } = harness(flaky)
+    const saved = (await (
+      await call("/api/skills", "PUT", {
+        name: "late-landing",
+        description: "d",
+        body: "# Late\n\nlanded anyway",
+      })
+    ).json()) as Record<string, unknown>
+    expect(saved).toMatchObject({ state: "accepted", pending: true })
+    expect(db.pendingSkill("u", "late-landing")?.lastError).toContain(
+      "model quota exceeded",
+    )
+
+    // The write completes server-side after the client gave up: one read now
+    // proves it, so the answer is the plain synced skill.
+    fake.store.set("late-landing", {
+      name: "late-landing",
+      description: "d",
+      body: "# Late\n\nlanded anyway",
+    })
+    const read = await call("/api/skills?name=late-landing", "GET")
+    expect(read.status).toBe(200)
+    const detail = (await read.json()) as Record<string, unknown>
+    expect(detail).toMatchObject({
+      state: "synced",
+      body: "# Late\n\nlanded anyway",
+    })
+    expect(detail.pending).toBeUndefined()
+    expect(detail.syncError).toBeUndefined()
+    expect(db.pendingSkill("u", "late-landing")).toBeNull()
+  })
+
+  test("a pending read that cannot reconcile yet keeps the durable copy and names the sync state", async () => {
+    const fake = fakeClient()
+    const blocked = {
+      ...fake.client,
+      async save() {
+        throw new HttpError(429, "model quota exceeded", "viking_skills")
+      },
+    } as VikingSkills
+    const { db, call } = harness(blocked)
+    await call("/api/skills", "PUT", {
+      name: "waiting-skill",
+      description: "d",
+      body: "accepted body",
+    })
+    const read = await call("/api/skills?name=waiting-skill", "GET")
+    expect(read.status).toBe(200)
+    const detail = (await read.json()) as {
+      body: string
+      state: string
+      pending: boolean
+      sync: Record<string, unknown>
+    }
+    expect(detail.body).toBe("accepted body")
+    expect(detail.state).toBe("accepted")
+    expect(detail.pending).toBe(true)
+    expect(detail.sync).toMatchObject({ status: "retrying" })
+    expect(String(detail.sync.lastError)).toContain("model quota exceeded")
+    expect(db.pendingSkill("u", "waiting-skill")).not.toBeNull()
+  })
+
+  test("a hard rejection is not retried: the receipt says blocked, not retrying", async () => {
+    const fake = fakeClient()
+    harness(fake.client)
+    // Seeded directly: no earlier flush can rewrite the diagnostic.
+    const db = open()
+    seedUser(db)
+    const user = userOf(db)
+    const row = {
+      userId: "u",
+      name: "rejected-skill",
+      previousName: "",
+      description: "d",
+      body: "authored body",
+      attempts: 2,
+      lastError: "OpenViking rejected this revision: skill is invalid",
+      createdAt: 1,
+      updatedAt: 2,
+    }
+    db.setPendingSkill(row)
+    const read = await handleSkills(
+      req("/api/skills?name=rejected-skill", "GET"),
+      new URL("http://control/api/skills?name=rejected-skill"),
+      db,
+      user,
+      hub,
+      async () => fake.client,
+    )
+    expect(read.status).toBe(200)
+    const detail = (await read.json()) as {
+      body: string
+      state: string
+      sync: Record<string, unknown>
+    }
+    expect(detail.body).toBe("authored body")
+    expect(detail.state).toBe("accepted")
+    expect(detail.sync).toMatchObject({ status: "blocked", attempts: 2 })
+    // A rejected revision is never resubmitted behind the caller's back.
+    expect(fake.store.has("rejected-skill")).toBe(false)
+    expect(db.pendingSkill("u", "rejected-skill")?.attempts).toBe(2)
+  })
+
+  test("a committed save clears the pending row and reads back as synced", async () => {
+    const fake = fakeClient()
+    const { db, user, call } = harness(fake.client)
+    const saved = (await (
+      await call("/api/skills", "PUT", {
+        name: "plain-skill",
+        description: "d",
+        body: "b",
+      })
+    ).json()) as Record<string, unknown>
+    // The fast receipt answers before the sync queue has drained, or with
+    // the committed result when it finished inside the receipt budget.
+    expect(["accepted", "synced"]).toContain(String(saved.state))
+    // Drain the serialized queue behind the save.
+    await flushPendingSkills(db, user, async () => fake.client)
+    expect(fake.store.get("plain-skill")?.body).toBe("b")
+    expect(db.pendingSkill("u", "plain-skill")).toBeNull()
+    const read = await call("/api/skills?name=plain-skill", "GET")
+    expect(await read.json()).toMatchObject({ state: "synced", body: "b" })
+  })
+
+  test("a listed skill without a body is a typed stale-index answer, not a missing skill (#179)", async () => {
+    const fake = fakeClient()
+    const ghost = {
+      ...fake.client,
+      async get(name: string) {
+        throw new HttpError(
+          404,
+          `Skill not found: viking://user/agent/skills/${name}`,
+          "viking_skills",
+        )
+      },
+      async list() {
+        return [{ name: "ghost-skill", description: "listed by search" }]
+      },
+    } as VikingSkills
+    const { call } = harness(ghost)
+    const stale = await call("/api/skills?name=ghost-skill", "GET")
+    expect(stale.status).toBe(404)
+    expect(await stale.json()).toMatchObject({
+      code: "skill_stale_index",
+      staleIndex: true,
+      retryable: true,
+    })
+    // A skill that is nowhere is an ordinary not-found.
+    const absent = await call("/api/skills?name=absent-skill", "GET")
+    expect(absent.status).toBe(404)
+    expect(await absent.json()).toMatchObject({ code: "skill_not_found" })
+  })
+
+  test("a transient read failure is retried once before it surfaces (#179)", async () => {
+    const fake = fakeClient()
+    fake.store.set("flaky-skill", {
+      name: "flaky-skill",
+      description: "d",
+      body: "b",
+    })
+    let failures = 1
+    const flaky = {
+      ...fake.client,
+      async get(name: string) {
+        if (failures-- > 0)
+          throw new HttpError(502, "Empty reply from server", "viking_skills")
+        return fake.client.get(name)
+      },
+    } as VikingSkills
+    const { call } = harness(flaky)
+    const read = await call("/api/skills?name=flaky-skill", "GET")
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ state: "synced", body: "b" })
+    expect(failures).toBe(-1)
   })
 })
