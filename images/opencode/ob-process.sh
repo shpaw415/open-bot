@@ -12,6 +12,8 @@ usage() {
   echo "       ob-process wait ID [--timeout SEC]   block for a registered job's exit status (cap 1800)" >&2
   echo "       ob-process stop ID [--grace SEC]     cleanup-aware stop: TERM, bounded wait, then KILL, outcome reported" >&2
   echo "       ob-process history [--name NAME] [--limit N] [--json]   completed jobs (newest first)" >&2
+  echo "       ob-process lost [--session SESSION] [--json]   jobs a desktop restart killed (tombstones)" >&2
+  echo "       ob-process relaunch ID   re-run a finished or lost job's exact command as a new job" >&2
   echo "       ob-process kill ID" >&2
   exit 1
 }
@@ -169,10 +171,21 @@ if [ "${1:-}" = "start" ]; then
   case "$pgrp" in '' | *[!0-9]*) pgrp=$pid ;; esac
   case "$start_ticks" in '' | *[!0-9]*) start_ticks=0 ;; esac
 
+  # The container's own identity (pid 1 start time). A registered job whose
+  # boot differs from the current one did not exit on its own: the whole
+  # desktop was restarted under it (#291).
+  boot=$(sed -e 's/.*) //' /proc/1/stat 2>/dev/null | awk '{print $20}') || boot=""
+  case "$boot" in
+    '' | *[!0-9]*) boot="" ;;
+  esac
+
+  # The exact argv is kept beside the display string so `relaunch` re-runs the
+  # same command, quotes included.
   REG="$REG" OB_ID="$id" OB_NAME="$name" OB_SESSION="$session" \
     OB_PID="$pid" OB_PGRP="$pgrp" OB_STARTTICKS="$start_ticks" OB_CMD="$*" \
-    OB_LOG="$log" OB_CWD="$(pwd -P)" python3 - <<'PY'
-import json, os, time
+    OB_BOOT="$boot" OB_RELAUNCH_OF="${OB_RELAUNCH_OF:-}" \
+    OB_LOG="$log" OB_CWD="$(pwd -P)" python3 - "$@" <<'PY'
+import json, os, sys, time
 row = {
     "id": os.environ["OB_ID"],
     "name": os.environ["OB_NAME"],
@@ -180,11 +193,16 @@ row = {
     "pid": int(os.environ["OB_PID"]),
     "pgid": int(os.environ["OB_PGRP"]),
     "startTime": int(os.environ["OB_STARTTICKS"]),
-    "cmd": os.environ["OB_CMD"][:256],
+    "cmd": os.environ["OB_CMD"][:8192],
+    "argv": sys.argv[1:],
     "startedAt": int(time.time() * 1000),
     "cwd": os.environ["OB_CWD"],
     "log": os.environ["OB_LOG"],
 }
+if os.environ.get("OB_BOOT"):
+    row["boot"] = os.environ["OB_BOOT"]
+if os.environ.get("OB_RELAUNCH_OF"):
+    row["relaunchOf"] = os.environ["OB_RELAUNCH_OF"]
 reg = os.environ["REG"]
 tmp = os.path.join(reg, f".{row['id']}.tmp")
 with open(tmp, "w") as fh:
@@ -245,6 +263,33 @@ def uptime_text(seconds):
     return f"{seconds // 86400}d{(seconds % 86400) // 3600:02d}h"
 
 
+def current_boot():
+    try:
+        with open("/proc/1/stat", "rb") as fh:
+            data = fh.read().decode("utf-8", "replace")
+        tail = data[data.rfind(")") + 1 :].split()
+        return tail[19]
+    except Exception:
+        return None
+
+
+BOOT = current_boot()
+
+
+def last_phase(log_path):
+    # The job's last known phase: its last non-empty log line, printable.
+    try:
+        with open(log_path, "rb") as fh:
+            lines = fh.read().decode("utf-8", "replace").splitlines()
+    except Exception:
+        return None
+    for line in reversed(lines):
+        text = "".join(ch for ch in line if ch == "\t" or ch >= " ").strip()
+        if text:
+            return text[:160]
+    return None
+
+
 def record_dead(row, reg):
     # Dead jobs started before exit capture have no runner marker; record a
     # best-effort one so `wait` and `history` keep answering for them. The
@@ -266,18 +311,27 @@ def record_dead(row, reg):
             if os.path.exists(log_path)
             else int(time.time())
         )
+        marker = {
+            "id": job_id,
+            "name": row.get("name", "?"),
+            "exitCode": None,
+            "signal": "",
+            "finishedAt": finished_at,
+            "estimated": True,
+        }
+        # The launch record rides along so `relaunch` can re-run the job.
+        for key in ("session", "cmd", "argv", "cwd", "log"):
+            if row.get(key) is not None:
+                marker[key] = row[key]
+        boot = str(row.get("boot") or "")
+        if boot and BOOT and boot != BOOT:
+            # The desktop was restarted under this job (#291). Never an exit
+            # status: a phase whose receipt was cut short by the kill must
+            # not read as success.
+            marker["killedBy"] = "desktop_restart"
+            marker["lastPhase"] = last_phase(log_path)
         with open(marker_path, "w") as fh:
-            json.dump(
-                {
-                    "id": job_id,
-                    "name": row.get("name", "?"),
-                    "exitCode": None,
-                    "signal": "",
-                    "finishedAt": finished_at,
-                    "estimated": True,
-                },
-                fh,
-            )
+            json.dump(marker, fh)
     except Exception:
         pass
 
@@ -401,7 +455,26 @@ if [ "${1:-}" = "log" ]; then
     echo "no log for $id (never started here, or the log was cleaned)" >&2
     exit 1
   fi
-  tail -n "$tail_n" "$log"
+  # Job output can be binary (a killed build, a tool dumping bytes): strip
+  # NUL, say so once, and never refuse the file (#291).
+  OB_LOG="$log" OB_TAIL="$tail_n" python3 - <<'PY'
+import os, sys
+
+data = open(os.environ["OB_LOG"], "rb").read()
+lines = data.split(b"\n")
+if lines and lines[-1] == b"":
+    lines.pop()
+chunk = b"\n".join(lines[-int(os.environ["OB_TAIL"]) :])
+nuls = chunk.count(b"\0")
+text = chunk.replace(b"\0", b"").decode("utf-8", "replace")
+sys.stdout.write(text + ("\n" if text else ""))
+if nuls:
+    print(
+        f"ob-process: stripped {nuls} NUL byte(s) from the log tail "
+        "(the job wrote binary output)",
+        file=sys.stderr,
+    )
+PY
   exit 0
 fi
 
@@ -605,7 +678,7 @@ def read_json(path):
         return None
 
 
-def output(running, exit_code, waited, timed_out, note=None):
+def output(running, exit_code, waited, timed_out, note=None, extra=None):
     row = {
         "id": job_id,
         "running": running,
@@ -617,12 +690,30 @@ def output(running, exit_code, waited, timed_out, note=None):
     }
     if note:
         row["note"] = note
+    if extra:
+        row.update(extra)
     print(json.dumps(row))
 
 
 marker = read_json(marker_path)
 if marker is not None:
-    output(False, marker.get("exitCode"), 0, False)
+    if marker.get("killedBy"):
+        # A desktop restart killed this job (#291): no exit status exists.
+        output(
+            False,
+            None,
+            0,
+            False,
+            "the desktop restarted under this job; it has no exit status",
+            {
+                "state": "lost",
+                "killedBy": marker["killedBy"],
+                "lastPhase": marker.get("lastPhase"),
+                "relaunch": f"ob-process relaunch {job_id}",
+            },
+        )
+    else:
+        output(False, marker.get("exitCode"), 0, False)
     raise SystemExit(0)
 row = read_json(os.path.join(reg, f"{job_id}.json"))
 if row is None:
@@ -966,7 +1057,7 @@ else:
     for row in rows:
         exit_code = row.get("exitCode")
         exited = "-" if exit_code is None else str(exit_code)
-        signal = row.get("signal") or ""
+        signal = row.get("signal") or row.get("killedBy") or ""
         if row.get("estimated"):
             exited = f"{exited}~"
         finished = time.strftime(
@@ -978,6 +1069,177 @@ else:
         )
 PY
   exit 0
+fi
+
+if [ "${1:-}" = "lost" ]; then
+  shift
+  session=""
+  as_json=""
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      --session)
+        [ "$#" -ge 2 ] || usage
+        session=$2
+        shift 2
+        ;;
+      --session=*)
+        session=${1#--session=}
+        shift
+        ;;
+      --json)
+        as_json="--json"
+        shift
+        ;;
+      *)
+        usage
+        ;;
+    esac
+  done
+  if [ -n "$session" ] && ! validate_session "$session"; then
+    echo "bad session id" >&2
+    exit 1
+  fi
+  # Tombstones (#291): jobs a desktop restart killed, with their last known
+  # phase and the command that re-runs each as a new job.
+  REG="$REG" OB_SESSION="$session" OB_JSON="$as_json" python3 - <<'PY'
+import glob, json, os, sys, time
+
+reg = os.environ["REG"]
+session = os.environ.get("OB_SESSION", "")
+rows = []
+for path in glob.glob(os.path.join(reg, "finished", "*.json")):
+    try:
+        with open(path) as fh:
+            row = json.load(fh)
+    except Exception:
+        continue
+    if not isinstance(row, dict) or row.get("killedBy") != "desktop_restart":
+        continue
+    if session and row.get("session") != session:
+        continue
+    rows.append(row)
+rows.sort(key=lambda r: int(r.get("finishedAt") or 0), reverse=True)
+out = [
+    {
+        "id": row.get("id"),
+        "name": row.get("name", "?"),
+        "session": row.get("session", "unknown"),
+        "cmd": row.get("cmd", ""),
+        "cwd": row.get("cwd", ""),
+        "finishedAt": row.get("finishedAt"),
+        "lastPhase": row.get("lastPhase"),
+        "relaunchOf": row.get("relaunchOf"),
+        "relaunch": f"ob-process relaunch {row.get('id')}",
+    }
+    for row in rows
+]
+if os.environ.get("OB_JSON") == "--json":
+    print(json.dumps(out))
+else:
+    print(f"{'ID':<12} {'NAME':<18} {'SESSION':<26} {'KILLED':>8}  LAST PHASE")
+    for row in out:
+        killed = time.strftime(
+            "%H:%M:%S", time.localtime(int(row.get("finishedAt") or 0))
+        )
+        phase = (row.get("lastPhase") or "-")[:60]
+        print(
+            f"{row['id']:<12} {str(row['name'])[:18]:<18} "
+            f"{str(row['session'])[:26]:<26} {killed:>8}  {phase}"
+        )
+    print(
+        f"{len(out)} job(s) killed by a desktop restart — "
+        "`ob-process relaunch ID` re-runs one as a new job",
+        file=sys.stderr,
+    )
+PY
+  exit 0
+fi
+
+if [ "${1:-}" = "relaunch" ]; then
+  [ "$#" -eq 2 ] || usage
+  id=$2
+  validate_id "$id"
+  self=$0
+  case "$self" in
+    */*) ;;
+    *) self=$(command -v ob-process 2>/dev/null || echo "$self") ;;
+  esac
+  # Re-run a job's exact stored command where it ran, as a NEW job that
+  # records what it relaunches (#288/#291). Refuses a job still registered.
+  REG="$REG" OB_ID="$id" OB_SELF="$self" python3 - <<'PY'
+import json, os, subprocess, sys
+
+reg = os.environ["REG"]
+job_id = os.environ["OB_ID"]
+
+
+def read_json(path):
+    try:
+        with open(path) as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def refuse(code, error):
+    print(
+        json.dumps(
+            {"ok": False, "id": job_id, "relaunched": False, "code": code, "error": error}
+        )
+    )
+    raise SystemExit(1)
+
+
+if os.path.exists(os.path.join(reg, f"{job_id}.json")):
+    refuse("still_registered", f"job {job_id} is still registered — stop it before relaunching")
+marker = read_json(os.path.join(reg, "finished", f"{job_id}.json")) or {}
+argv = marker.get("argv")
+if not isinstance(argv, list) or not argv:
+    refuse(
+        "no_launch_record",
+        f"no launch record for {job_id} (started before relaunch support) — "
+        "start it again with ob-process start",
+    )
+name = marker.get("name") or "relaunched"
+cwd = marker.get("cwd") or os.getcwd()
+if not os.path.isdir(cwd):
+    refuse("cwd_missing", f"the job's working directory no longer exists: {cwd}")
+proc = subprocess.run(
+    [
+        "sh",
+        os.environ["OB_SELF"],
+        "start",
+        "--name",
+        name,
+        "--session",
+        marker.get("session") or "unknown",
+        "--",
+        *argv,
+    ],
+    cwd=cwd,
+    env={**os.environ, "OB_RELAUNCH_OF": job_id},
+    capture_output=True,
+    text=True,
+)
+try:
+    receipt = json.loads(proc.stdout.strip().splitlines()[-1])
+except Exception:
+    receipt = {}
+print(
+    json.dumps(
+        {
+            "ok": proc.returncode == 0,
+            "id": receipt.get("id"),
+            "relaunchOf": job_id,
+            "name": name,
+            "relaunched": proc.returncode == 0,
+        }
+    )
+)
+if proc.returncode != 0:
+    print(proc.stderr.strip(), file=sys.stderr)
+raise SystemExit(proc.returncode)
+PY
 fi
 
 usage

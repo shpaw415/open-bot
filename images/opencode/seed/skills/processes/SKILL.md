@@ -18,6 +18,8 @@ ob-process log p-1a2b3c4d --tail 100
 ob-process wait p-1a2b3c4d --timeout 120
 ob-process stop p-1a2b3c4d --grace 10
 ob-process history --name webapp --json
+ob-process lost --session SESSION --json
+ob-process relaunch p-1a2b3c4d
 ob-process kill p-1a2b3c4d
 ```
 
@@ -46,6 +48,15 @@ ob-process kill p-1a2b3c4d
   only if something is still alive, and report which outcome landed
   (`{stopped, escalated, exitCode, signal}`). Prefer it over `kill` when
   the job owns files or sockets that need an orderly close.
+- A desktop restart kills every job. Afterwards `ob-process lost
+  [--session SESSION] [--json]` lists the jobs that died with it — each
+  with its last known log phase and no exit status — and `ob-process
+  relaunch ID` re-runs one as a NEW job from its exact stored command, in
+  its original directory, recording `relaunchOf`. `wait` on such a job
+  answers `state: "lost"`, never `exitCode: 0`. A receipt file a killed
+  phase wrote just before the restart may be empty or partial: verify the
+  phase's real output (hashes, sizes), not only that a receipt exists.
+  `log` strips NUL bytes from binary output and says so on stderr.
 - `kill` stops the whole process group (TERM first, KILL after 5 s). Only
   ids from `ob-process list` are accepted — never guess or kill pids you did
   not start.

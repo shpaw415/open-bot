@@ -256,3 +256,154 @@ function touchSyncReplacement(path: string): void {
   const now = new Date()
   utimesSync(path, now, now)
 }
+
+function rowPath(home: string, id: string) {
+  return join(home, ".open-bot", "processes", `${id}.json`)
+}
+
+test("a job killed by a desktop restart leaves a tombstone and never reads as success (#291)", async () => {
+  const dir = home()
+  try {
+    const id = await start(dir, "campaign", "echo phase-2; sleep 60")
+    // Let the job print its phase, then take the whole group down the way a
+    // container restart does (SIGKILL: the runner cannot land its marker)
+    // and mark the row as belonging to an earlier boot.
+    await Bun.sleep(700)
+    const row = JSON.parse(readFileSync(rowPath(dir, id), "utf8")) as {
+      pid: number
+      pgid: number
+      boot?: string
+      argv: string[]
+    }
+    expect(row.boot).toMatch(/^[0-9]+$/)
+    expect(row.argv).toEqual(["sh", "-c", "echo phase-2; sleep 60"])
+    try {
+      process.kill(-row.pgid, "SIGKILL")
+    } catch {
+      process.kill(row.pid, "SIGKILL")
+    }
+    writeFileSync(
+      rowPath(dir, id),
+      JSON.stringify({ ...row, boot: `${row.boot}0` }),
+    )
+    // `list` prunes the dead row — into a tombstone, not into nothing.
+    expect((await run(dir, ["list", "--json"])).code).toBe(0)
+    const marker = JSON.parse(
+      readFileSync(finishedPath(dir, id), "utf8"),
+    ) as Record<string, unknown>
+    expect(marker).toMatchObject({
+      id,
+      exitCode: null,
+      killedBy: "desktop_restart",
+      lastPhase: "phase-2",
+      argv: ["sh", "-c", "echo phase-2; sleep 60"],
+    })
+    // wait never reports this as a completion.
+    const waited = JSON.parse((await run(dir, ["wait", id])).stdout)
+    expect(waited).toMatchObject({
+      state: "lost",
+      exitCode: null,
+      killedBy: "desktop_restart",
+    })
+    expect(waited.relaunch).toBe(`ob-process relaunch ${id}`)
+    // history and lost both list it, scoped by session.
+    const history = JSON.parse(
+      (await run(dir, ["history", "--json"])).stdout,
+    ) as { id: string; killedBy?: string }[]
+    expect(history.find((entry) => entry.id === id)?.killedBy).toBe(
+      "desktop_restart",
+    )
+    const lost = JSON.parse((await run(dir, ["lost", "--json"])).stdout)
+    expect(lost).toHaveLength(1)
+    expect(lost[0]).toMatchObject({ id, lastPhase: "phase-2" })
+    expect(
+      JSON.parse(
+        (await run(dir, ["lost", "--session", "other", "--json"])).stdout,
+      ),
+    ).toEqual([])
+    const lostText = await run(dir, ["lost"])
+    expect(lostText.stderr).toContain("killed by a desktop restart")
+    // relaunch re-runs the exact command as a NEW job that records its origin.
+    const relaunched = JSON.parse((await run(dir, ["relaunch", id])).stdout)
+    expect(relaunched).toMatchObject({ ok: true, relaunchOf: id })
+    expect(relaunched.id).not.toBe(id)
+    const newRow = JSON.parse(
+      readFileSync(rowPath(dir, relaunched.id), "utf8"),
+    ) as { relaunchOf?: string; argv: string[]; name: string }
+    expect(newRow.relaunchOf).toBe(id)
+    expect(newRow.argv).toEqual(["sh", "-c", "echo phase-2; sleep 60"])
+    expect(newRow.name).toBe("campaign")
+    expect((await run(dir, ["stop", relaunched.id])).code).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("relaunch refuses a running job and a job without a launch record", async () => {
+  const dir = home()
+  try {
+    const id = await start(dir, "longjob", "sleep 30")
+    const running = await run(dir, ["relaunch", id])
+    expect(running.code).toBe(1)
+    expect(JSON.parse(running.stdout)).toMatchObject({
+      ok: false,
+      code: "still_registered",
+    })
+    await run(dir, ["stop", id])
+    const legacyId = "p-01234567"
+    mkdirSync(join(dir, ".open-bot", "processes", "finished"), {
+      recursive: true,
+    })
+    writeFileSync(
+      finishedPath(dir, legacyId),
+      JSON.stringify({ id: legacyId, name: "old", exitCode: 1 }),
+    )
+    const legacy = await run(dir, ["relaunch", legacyId])
+    expect(legacy.code).toBe(1)
+    expect(JSON.parse(legacy.stdout)).toMatchObject({
+      ok: false,
+      code: "no_launch_record",
+    })
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30000)
+
+test("log strips NUL bytes from binary output and says so (#291)", async () => {
+  const dir = home()
+  try {
+    const id = "p-abcdef01"
+    mkdirSync(join(dir, ".open-bot", "processes", "logs"), {
+      recursive: true,
+    })
+    writeFileSync(
+      join(dir, ".open-bot", "processes", "logs", `${id}.log`),
+      Buffer.from("pha\0se\0\0 ok\nlast line\n"),
+    )
+    const result = await run(dir, ["log", id, "--tail", "5"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).not.toContain("\0")
+    expect(result.stdout).toContain("phase ok")
+    expect(result.stdout).toContain("last line")
+    expect(result.stderr).toContain("3 NUL byte(s)")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a job that exits on its own in the same boot keeps its real exit status", async () => {
+  const dir = home()
+  try {
+    const id = await start(dir, "quick", "sleep 1; exit 4")
+    await run(dir, ["wait", id, "--timeout", "15"])
+    await run(dir, ["list", "--json"])
+    const marker = JSON.parse(
+      readFileSync(finishedPath(dir, id), "utf8"),
+    ) as Record<string, unknown>
+    expect(marker.exitCode).toBe(4)
+    expect(marker.killedBy).toBeUndefined()
+    expect(JSON.parse((await run(dir, ["lost", "--json"])).stdout)).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30000)

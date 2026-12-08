@@ -108,6 +108,61 @@ export async function desktopProcesses(
   return parseProcessList(await runObProcess(userId, ["list", "--json"]))
 }
 
+export type LostProcess = {
+  id: string
+  name: string
+  lastPhase: string | null
+  relaunch: string
+}
+
+/**
+ * Jobs a desktop restart killed for one session (#291): ob-process
+ * tombstones. Best-effort by design — an image without `lost`, or a
+ * desktop that cannot answer, is "nothing known", never an error for the
+ * caller, because this only feeds an informational notice.
+ */
+export async function lostDesktopProcesses(
+  userId: string,
+  sessionId: string,
+): Promise<LostProcess[]> {
+  let text: string
+  try {
+    text = await runObProcess(userId, [
+      "lost",
+      "--session",
+      sessionId,
+      "--json",
+    ])
+  } catch {
+    return []
+  }
+  try {
+    const rows = JSON.parse(text)
+    if (!Array.isArray(rows)) return []
+    const out: LostProcess[] = []
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue
+      const id = (row as Record<string, unknown>).id
+      if (typeof id !== "string" || !id) continue
+      out.push({
+        id,
+        name:
+          typeof (row as Record<string, unknown>).name === "string"
+            ? String((row as Record<string, unknown>).name)
+            : "?",
+        lastPhase:
+          typeof (row as Record<string, unknown>).lastPhase === "string"
+            ? String((row as Record<string, unknown>).lastPhase)
+            : null,
+        relaunch: `ob-process relaunch ${id}`,
+      })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
 export async function killDesktopProcess(
   userId: string,
   id: string,

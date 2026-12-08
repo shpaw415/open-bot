@@ -22,6 +22,14 @@ function fixture() {
   let alive: { sessionId: string; display: number; held?: boolean }[] = []
   const calls: string[] = []
   const receipts: ScreenProvisionState[] = []
+  const notices: string[] = []
+  const lost: {
+    id: string
+    name: string
+    session: string
+    lastPhase: string | null
+    relaunch: string
+  }[] = []
   const db = {
     threadScreen: (_: string, id: string) => rows.get(id) ?? null,
     threadScreens: () => [...rows.values()],
@@ -31,6 +39,10 @@ function fixture() {
       lastActiveAt: number
     }) => rows.set(row.sessionId, row),
     clearThreadScreen: (_: string, id: string) => rows.delete(id),
+    enqueueThreadMessage: (row: { text: string }) => {
+      notices.push(row.text)
+      return row
+    },
   } as unknown as Db
   const runtime: ScreenRuntime = {
     async run(_user, _role, script, args) {
@@ -56,6 +68,10 @@ function fixture() {
     persist: async (_, state) => {
       receipts.push(state)
     },
+    lost: async (_user, sessionId) =>
+      lost
+        .filter((job) => job.session === sessionId)
+        .map(({ session: _s, ...job }) => job),
     stop: async (_user, _sessionId, _purge, _note) => {
       calls.push("stop (fake)")
     },
@@ -66,6 +82,8 @@ function fixture() {
     rows,
     calls,
     receipts,
+    notices,
+    lost,
     runtime,
     setAlive: (value: typeof alive) => {
       alive = value
@@ -284,4 +302,79 @@ test("releasing a screen persists its receipt", async () => {
     state: "unallocated",
     code: "screen_released",
   })
+})
+
+test("a healthy screen stays ready while it is re-ensured (#288)", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_keep", f.runtime)
+  expect(screenProvisionState(f.user, "ses_keep").state).toBe("ready")
+  const before = f.receipts.length
+  f.runtime.ready = async () => {
+    // Mid-check, a reader must still see the working screen as ready.
+    expect(screenProvisionState(f.user, "ses_keep").state).toBe("ready")
+  }
+  await ensureThreadScreen(f.db, f.user, "ses_keep", f.runtime)
+  expect(f.receipts.slice(before).map((row) => row.state)).toEqual([
+    "ready",
+    "ready",
+  ])
+  // A healthy re-ensure is not a replacement.
+  expect(f.notices).toHaveLength(0)
+})
+
+test("replacing a lost screen enqueues one notice with the cause and the jobs that died with it (#288)", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_gone", f.runtime)
+  expect(f.notices).toHaveLength(0)
+  // The desktop restarts under the session: its screen is gone from the
+  // listing (row and ready receipt remain), and a background job died.
+  f.setAlive([])
+  f.lost.push({
+    id: "p-abcdef01",
+    name: "c12-qualification-04",
+    session: "ses_gone",
+    lastPhase: "phase-2",
+    relaunch: "ob-process relaunch p-abcdef01",
+  })
+  await ensureThreadScreen(f.db, f.user, "ses_gone", f.runtime)
+  expect(f.notices).toHaveLength(1)
+  const notice = f.notices[0]
+  expect(notice).toContain("[screen]")
+  expect(notice).toContain("restarted or the screen crashed")
+  expect(notice).toContain("about:blank")
+  expect(notice).toContain("c12-qualification-04 (p-abcdef01)")
+  expect(notice).toContain("last phase: phase-2")
+  expect(notice).toContain("`ob-process relaunch p-abcdef01`")
+  // Jobs of other sessions never leak into this thread's notice.
+  f.lost.push({
+    id: "p-other001",
+    name: "theirs",
+    session: "ses_other",
+    lastPhase: null,
+    relaunch: "x",
+  })
+  expect(f.notices[0]).not.toContain("theirs")
+})
+
+test("an evicted screen names its cause in the notice", async () => {
+  const f = fullDesktop()
+  await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
+  // ses_idle0 was the LRU victim of that allocation (real eviction path).
+  await ensureThreadScreen(f.db, f.user, "ses_idle0", f.runtime)
+  expect(f.notices.at(-1)).toContain("evicted to free capacity")
+})
+
+test("a released screen names its cause, and the notice never fails the ensure", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_rel", f.runtime)
+  await releaseThreadScreen(f.db, f.user, "ses_rel", f.runtime)
+  // The real release tears the screen down (the fixture's stop is a stub).
+  f.setAlive([])
+  f.runtime.lost = async () => {
+    throw new Error("desktop cannot answer")
+  }
+  const view = await ensureThreadScreen(f.db, f.user, "ses_rel", f.runtime)
+  expect(view.display).toBeGreaterThanOrEqual(2)
+  expect("replaced" in view).toBe(false)
+  expect(f.notices.at(-1)).toContain("released")
 })
