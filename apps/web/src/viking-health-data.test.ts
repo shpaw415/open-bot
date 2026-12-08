@@ -6,9 +6,12 @@ import {
   numericColumnIndexes,
   paddedRows,
   queueChartOption,
+  searchHeadline,
   toNumber,
-  vikingdbChartOption,
   type VikingComponentHealth,
+  type VikingSemanticProbe,
+  type VikingSemanticState,
+  vikingdbChartOption,
 } from "./viking-health-data"
 
 const THEME = { text: "#1c1b1f" }
@@ -165,7 +168,7 @@ describe("cellTone", () => {
 })
 
 describe("normalizeVikingHealthBody", () => {
-  test("passes a well-formed body through untouched", () => {
+  test("passes a well-formed body through and fills the search and backend fields", () => {
     const body = normalizeVikingHealthBody({
       status: "healthy",
       detail: "",
@@ -182,6 +185,8 @@ describe("normalizeVikingHealthBody", () => {
         },
       ],
     })
+    // An older control plane sends no search verdict and no backend names:
+    // both degrade to "nothing to show", never to a crash.
     expect(body).toEqual({
       status: "healthy",
       detail: "",
@@ -197,7 +202,76 @@ describe("normalizeVikingHealthBody", () => {
           rows: [["1", "2"]],
         },
       ],
+      semantic: null,
+      embeddingProvider: "",
+      embeddingModel: "",
+      vlmSource: "",
+      vlmProvider: "",
+      vlmBackend: "",
+      vlmModel: "",
     })
+  })
+
+  test("reads the search verdict and the backend names of a #273 body", () => {
+    const body = normalizeVikingHealthBody({
+      status: "healthy",
+      detail: "",
+      errors: [],
+      components: [],
+      checkedAt: 123,
+      semantic: {
+        state: "upstream_credential",
+        ms: 4312,
+        status: 401,
+        detail:
+          "the embedding/VLM provider rejected OpenViking's credential (HTTP 401): OpenAI API error 401 Authentication error (code 10000)",
+      },
+      embeddingProvider: "cloudflare-workers-ai",
+      embeddingModel: "@cf/qwen/qwen3-embedding-0.6b",
+      vlmSource: "opencode",
+      vlmProvider: "zai-coding-plan",
+      vlmBackend: "glm",
+      vlmModel: "glm-5.3",
+    })
+    expect(body?.semantic).toEqual({
+      state: "upstream_credential",
+      ms: 4312,
+      status: 401,
+      detail: expect.stringContaining("(HTTP 401)"),
+    })
+    expect(body?.embeddingProvider).toBe("cloudflare-workers-ai")
+    expect(body?.vlmBackend).toBe("glm")
+    expect(body?.vlmSource).toBe("opencode")
+    // Observer health is untouched; the search verdict is separate.
+    expect(body?.status).toBe("healthy")
+    expect(searchHeadline(body?.semantic ?? null)).toBe("failing")
+  })
+
+  test("a malformed search verdict degrades instead of crashing", () => {
+    expect(normalizeVikingHealthBody({ semantic: "oops" })?.semantic).toBeNull()
+    expect(normalizeVikingHealthBody({ semantic: [] })?.semantic).toBeNull()
+    // A state this bundle does not know is shown as a failure, never hidden.
+    expect(
+      normalizeVikingHealthBody({ semantic: { state: "quantum" } })?.semantic,
+    ).toEqual({ state: "error", ms: 0, status: null, detail: "" })
+    expect(
+      normalizeVikingHealthBody({
+        semantic: { state: "ok", ms: "12", status: NaN, detail: 7 },
+      })?.semantic,
+    ).toEqual({ state: "ok", ms: 0, status: null, detail: "" })
+  })
+
+  test("backend names keep strings only", () => {
+    const body = normalizeVikingHealthBody({
+      embeddingProvider: 42,
+      embeddingModel: "embed",
+      vlmBackend: { nested: true },
+      vlmModel: "vlm",
+    })
+    expect(body?.embeddingProvider).toBe("")
+    expect(body?.embeddingModel).toBe("embed")
+    expect(body?.vlmBackend).toBe("")
+    expect(body?.vlmModel).toBe("vlm")
   })
 
   test("fills every gap — the crash regression (reading .length on undefined)", () => {
@@ -249,5 +323,29 @@ describe("normalizeVikingHealthBody", () => {
     expect(body?.errors).toEqual(["keep"])
     expect(body?.components[0]?.columns).toEqual(["A"])
     expect(body?.components[0]?.rows).toEqual([["1", "2"], ["3"]])
+  })
+})
+
+describe("searchHeadline", () => {
+  test("hard failures are failing, a timeout is degraded, the rest changes nothing", () => {
+    const probe = (state: VikingSemanticState): VikingSemanticProbe => ({
+      state,
+      ms: 1,
+      status: null,
+      detail: "",
+    })
+    for (const state of [
+      "auth",
+      "upstream_credential",
+      "upstream",
+      "unavailable",
+      "error",
+    ] as const)
+      expect(searchHeadline(probe(state))).toBe("failing")
+    expect(searchHeadline(probe("slow"))).toBe("degraded")
+    expect(searchHeadline(probe("ok"))).toBeNull()
+    expect(searchHeadline(probe("unsupported"))).toBeNull()
+    // No verdict (asleep, unreachable, older control plane): no opinion.
+    expect(searchHeadline(null)).toBeNull()
   })
 })
