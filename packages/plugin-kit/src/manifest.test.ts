@@ -4,16 +4,15 @@ import {
   isPaidManifest,
   isPublicRoutePattern,
   manifestIssuesText,
-  nearestKey,
   parsePluginManifest,
   pluginPermissionSummary,
   publicRouteAllowed,
   renderTemplate,
   resolveCardData,
-  unknownManifestFields,
   validateConfigValue,
   validatePluginManifest,
-} from "./index"
+} from "./manifest"
+import { nearestKey, unknownManifestFields } from "./unknown-fields"
 
 const valid = {
   id: "weather-pro",
