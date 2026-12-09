@@ -160,7 +160,11 @@ import {
   resyncPluginsForLanguage,
   resyncPluginsForVaultSlug,
 } from "./plugins-apply"
-import { agentPreviewDaemon, mintPreviewFrame, proxyPreview } from "./preview"
+import {
+  agentPreviewDaemon,
+  mintPreviewFrame,
+  proxyPreviewFrame,
+} from "./preview"
 import {
   desktopProcesses,
   killDesktopProcess,
@@ -1245,7 +1249,7 @@ export function createServer(
         // nobody is looking at never keeps a desktop up or brings back one
         // that was stopped on purpose.
         if (url.pathname.startsWith("/api/preview/frame/"))
-          return await proxyPreview(req, url, server, {
+          return await proxyPreviewFrame(req, url, server, {
             wake: (userId) => wakeDesktopForPage(db, userId),
             inflight: (userId) => currentStart(userId),
             phase: (userId) => desktopPhase(userId),

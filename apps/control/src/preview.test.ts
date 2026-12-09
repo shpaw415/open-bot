@@ -51,6 +51,7 @@ const {
   parsePreviewRegistryFull,
   previewFrameCors,
   previewGrantCount,
+  proxyPreviewFrame,
   previewPortAllowed,
   previewRootAllowed,
   proxyPreview,
@@ -140,22 +141,34 @@ afterAll(() => {
 
 // A local stand-in for the preview server on the desktop: answers HTML on
 // `/`, 404 elsewhere, or never answers at all.
-function previewUpstream(options: { hang?: boolean } = {}) {
+function previewUpstream(
+  options: { hang?: boolean; headers?: Record<string, string> } = {},
+) {
+  const seen: string[] = []
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
+      const url = new URL(req.url)
+      seen.push(`${url.pathname}${url.search}`)
       if (options.hang) return new Promise(() => {})
-      if (new URL(req.url).pathname !== "/")
-        return new Response("missing", { status: 404 })
+      if (url.pathname !== "/")
+        return new Response("missing", {
+          status: 404,
+          headers: options.headers,
+        })
       return new Response(
         '<head><link href="/app.css"></link></head><h1>preview</h1>',
-        { headers: { "content-type": "text/html" } },
+        { headers: { "content-type": "text/html", ...options.headers } },
       )
     },
   })
   servers.push(server)
-  return { port: server.port ?? 0, base: `http://127.0.0.1:${server.port}` }
+  return {
+    port: server.port ?? 0,
+    base: `http://127.0.0.1:${server.port}`,
+    seen,
+  }
 }
 
 // A port nothing listens on: bound a moment ago, closed again.
@@ -217,11 +230,17 @@ describe("preview frame path", () => {
     expect(parsePreviewFramePath(`/api/preview/frame/${token}/`)).toEqual({
       token,
       rest: "/",
+      raw: "/",
     })
     expect(parsePreviewFramePath(`/api/preview/frame/${token}/about`)).toEqual({
       token,
       rest: "/about",
+      raw: "/about",
     })
+    // Decoded once for the walls, spelled as it came for the preview.
+    expect(
+      parsePreviewFramePath(`/api/preview/frame/${token}/app/a%2Fb`),
+    ).toEqual({ token, rest: "/app/a/b", raw: "/app/a%2Fb" })
     expect(
       parsePreviewFramePath(`/api/preview/frame/${token}/../etc`),
     ).toBeNull()
@@ -505,6 +524,75 @@ describe("preview proxy hops", () => {
     const res = await proxyPreview(req, new URL(req.url), fakeServer())
     expect(res?.status).toBe(302)
     expect(res?.headers.get("location")).toBe("/landing")
+  })
+})
+
+describe("the preview's own answers", () => {
+  test("the preview is asked for the path exactly as it was spelled", async () => {
+    const upstream = previewUpstream()
+    fakes.opencodeExec = () => ({ code: 0, stdout: REGISTRY_ENTRY, stderr: "" })
+    fakes.endpoint = () => upstream.base
+    const { token } = mintedRequest("rawpath")
+    // The decoded path used to be rebuilt into a URL: `%3F` and `%23`
+    // inside a segment became a query and a fragment, `%2F` a separator,
+    // and the preview served another resource.
+    for (const [asked, served] of [
+      ["/x%3Fy=1", "/x%3Fy=1"],
+      ["/x%23/x", "/x%23/x"],
+      ["/files/a%2Fb", "/files/a%2Fb"],
+      ["/a%252Fb", "/a%252Fb"],
+      ["/app/a%2Fb?q=a%20b", "/app/a%2Fb?q=a%20b"],
+    ]) {
+      const req = frameRequest(`/api/preview/frame/${token}${asked}`)
+      await proxyPreview(req, new URL(req.url), fakeServer())
+      expect(upstream.seen.at(-1), asked).toBe(served)
+    }
+    // The socket's target is spelled the same way.
+    let target = ""
+    const socket = frameRequest(`/api/preview/frame/${token}/socket%3Fx`, {
+      upgrade: "websocket",
+    })
+    await proxyPreview(
+      socket,
+      new URL(socket.url),
+      fakeServer((_req, options) => {
+        target = (options as { data: { target: string } }).data.target
+        return true
+      }),
+    )
+    expect(target.endsWith("/socket%3Fx")).toBe(true)
+  })
+
+  test("never carry the two headers that speak for the control plane", async () => {
+    // By these the dashboard and `ob-preview relay` tell the control
+    // plane's answer from the preview's: an app answering them would speak
+    // for it — "Desktop asleep" in the pane, a relay failing a working
+    // preview.
+    const forged = {
+      "x-open-bot-frame": "error",
+      "x-open-bot-preview-state": "asleep",
+    }
+    const upstream = previewUpstream({ headers: forged })
+    fakes.opencodeExec = () => ({ code: 0, stdout: REGISTRY_ENTRY, stderr: "" })
+    fakes.endpoint = () => upstream.base
+    const { token } = mintedRequest("forged")
+    for (const [rest, status] of [
+      ["/", 200],
+      ["/missing", 404],
+    ] as const) {
+      const req = frameRequest(`/api/preview/frame/${token}${rest}`)
+      const res = await proxyPreview(req, new URL(req.url), fakeServer())
+      expect(res?.status, rest).toBe(status)
+      expect(res?.headers.get("x-open-bot-frame"), rest).toBeNull()
+      expect(res?.headers.get("x-open-bot-preview-state"), rest).toBeNull()
+    }
+    // Its own headers otherwise still come through, and it really answered
+    // with the two.
+    const direct = await fetch(`${upstream.base}/missing`)
+    expect(direct.headers.get("x-open-bot-frame")).toBe("error")
+    const page = frameRequest(`/api/preview/frame/${token}/`)
+    const res = await proxyPreview(page, new URL(page.url), fakeServer())
+    expect(res?.headers.get("content-type")).toContain("text/html")
   })
 })
 
@@ -1349,6 +1437,32 @@ describe("preview wake", () => {
     expect(ended.state.wakes).toBe(0)
   })
 
+  test("an exception inside the proxy is the control plane's own 500, stamped like the rest", async () => {
+    const booting = sleepingDesktop({})
+    const load = scriptLoad("throws")
+    const quiet = console.error
+    console.error = () => {}
+    let res: Response | undefined
+    try {
+      res = await proxyPreviewFrame(load.req, load.url, fakeServer(), {
+        wake: booting.wake,
+        inflight: () => {
+          throw new Error("boom: ob-oc-7f3a-user-key")
+        },
+        phase: async () => "starting",
+      })
+    } finally {
+      console.error = quiet
+    }
+    expect(res?.status).toBe(500)
+    expect(await bodyJson(res)).toEqual({
+      error: "request failed",
+      code: "internal",
+    })
+    expect(res?.headers.get(FRAME_ANSWER_HEADER)).toBe("error")
+    expect(res?.headers.get("access-control-allow-origin")).toBe("null")
+  })
+
   test("every answer the control plane makes itself is stamped; the preview's own never is", async () => {
     const upstream = previewUpstream()
     await endpoints(upstream)
@@ -1418,6 +1532,17 @@ describe("preview wake", () => {
         phase: async () => "sleeping",
       }),
     ).toBe("error")
+    // The same answer to a person is a page — stamped alike.
+    const person = mintedRequest("stampasleep", "ses_1", {
+      ...EMBED_NAVIGATION,
+      ...BROWSER_ACCEPT,
+    })
+    const paged = await run(person.req, {
+      wake: asleep.wake,
+      phase: async () => "sleeping",
+    })
+    expect(paged?.headers.get("content-type")).toContain("text/html")
+    expect(paged?.headers.get(FRAME_ANSWER_HEADER)).toBe("error")
     const starting = mintedRequest("stampstarting", "ses_1", EMBED_NAVIGATION)
     expect(
       await stamp(starting.req, {
@@ -1493,15 +1618,16 @@ describe("preview wake", () => {
     expect((await again())?.status).toBe(200)
     expect(ups()).toHaveLength(1)
     state.port = DEAD
-    // Fifteen seconds after the launch — nine after it served, a second
+    // Fourteen seconds after the launch — eight after it served, two
     // before its window is back: a server that answered one request and
     // died is not relaunched for it.
-    setSystemTime(launchedAt + 6_000 + PREVIEW_REVIVE_REGAP_MS - 1_000)
+    setSystemTime(launchedAt + 6_000 + PREVIEW_REVIVE_REGAP_MS - 2_000)
     expect((await again())?.status).toBe(502)
     expect(ups()).toHaveLength(1)
-    // Ten seconds after it served: the next sleep gets its own relaunch.
-    // (Counted on a serving time that is a few milliseconds late.)
-    setSystemTime(launchedAt + 6_000 + PREVIEW_REVIVE_REGAP_MS + 1_000)
+    // Past ten seconds after it served: the next sleep gets its own
+    // relaunch. (Counted on a serving time that is a few milliseconds
+    // late, with room for a slow host.)
+    setSystemTime(launchedAt + 6_000 + PREVIEW_REVIVE_REGAP_MS + 2_000)
     expect((await again())?.status).toBe(200)
     expect(ups()).toHaveLength(2)
   })

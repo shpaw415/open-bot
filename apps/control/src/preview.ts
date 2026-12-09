@@ -175,12 +175,17 @@ export function parsePreviewRegistryFull(text: string): PreviewRegistry | null {
 
 export function parsePreviewFramePath(
   pathname: string,
-): { token: string; rest: string } | null {
+): { token: string; rest: string; raw: string } | null {
   const match = pathname.match(
     /^\/api\/preview\/frame\/([A-Za-z0-9_-]{43,})(\/.*)?$/,
   )
   if (!match?.[1]) return null
-  let rest = match[2] && match[2] !== "/" ? match[2] : "/"
+  // `raw` is the path as it was spelled — exactly what the preview is
+  // asked for. `rest` is the same decoded once: what every wall below
+  // judges, since a URL parser strips TAB/CR/LF and resolves `\` and `..`
+  // behind whatever the spelling hid.
+  const raw = match[2] && match[2] !== "/" ? match[2] : "/"
+  let rest = raw
   if (rest.includes("\0") || rest.includes("\\") || rest.includes(".."))
     return null
   try {
@@ -202,7 +207,7 @@ export function parsePreviewFramePath(
     rest.includes("..")
   )
     return null
-  return { token: match[1], rest }
+  return { token: match[1], rest, raw }
 }
 
 // Where the path is used it is judged once more, for the request as for the
@@ -485,6 +490,12 @@ function strippedHeaders(headers: Headers) {
   out.delete("content-encoding")
   out.delete("content-length")
   out.delete("x-frame-options")
+  // By these two the dashboard and `ob-preview relay` tell the control
+  // plane's own answer from the preview's: an app that answered them would
+  // speak for it — "Desktop asleep" in the pane, a relay that fails a
+  // working preview.
+  out.delete(FRAME_ANSWER_HEADER)
+  out.delete("x-open-bot-preview-state")
   out.set("cache-control", "no-cache")
   out.set("referrer-policy", "no-referrer")
   return out
@@ -955,6 +966,30 @@ async function upstreamAlive(base: string): Promise<boolean> {
 
 type Addressed = { ok: true; base: string } | { ok: false; response: Response }
 
+// The route's own catch. An exception inside the proxy is still the control
+// plane answering on the frame route, so it carries the stamp like every
+// other answer of its own — the generic 500 must never read as a page the
+// preview served (`ob-preview relay` tells the two apart by that header).
+export async function proxyPreviewFrame(
+  req: Request,
+  url: URL,
+  server: UpgradeServer,
+  options: PreviewProxyOptions = {},
+): Promise<Response | undefined> {
+  try {
+    return await proxyPreview(req, url, server, options)
+  } catch (error) {
+    console.error(error)
+    return ownAnswer(
+      req,
+      Response.json(
+        { error: "request failed", code: "internal" },
+        { status: 500 },
+      ),
+    )
+  }
+}
+
 export async function proxyPreview(
   req: Request,
   url: URL,
@@ -1077,7 +1112,7 @@ export async function proxyPreview(
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
-        target: `${wsBase}${parsed.rest}${url.search}`,
+        target: `${wsBase}${parsed.raw}${url.search}`,
         upstream: null,
         queue: [],
       },
@@ -1087,9 +1122,12 @@ export async function proxyPreview(
       : ownAnswer(req, new Response("upgrade failed", { status: 400 }))
   }
   const timeoutMs = options.upstreamTimeoutMs ?? PREVIEW_UPSTREAM_TIMEOUT_MS
+  // The raw spelling: forwarded as it was asked. The decoded one used to be
+  // rebuilt into a URL, which turned `%3F` and `%23` inside a segment into a
+  // query and a fragment and `%2F` into a separator — another resource.
   const send = (target: string) =>
     fetchUpstream(
-      new URL(`${parsed.rest}${url.search}`, target),
+      new URL(`${parsed.raw}${url.search}`, target),
       req,
       requestHeaders,
       timeoutMs,
