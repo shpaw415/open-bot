@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs"
@@ -25,8 +26,9 @@ const script = join(
   "ob-preview.sh",
 )
 
-// Every structured answer the control plane produces on the frame route
-// carries this header; a previewed app's answer never does.
+// Every answer the control plane produces on the frame route carries this
+// header, and it strips it from whatever the preview answers: a previewed
+// app's answer never has it.
 const CONTROL = "x-open-bot-frame: error"
 const MINT_BODY = JSON.stringify({
   frameUrl:
@@ -160,10 +162,11 @@ async function run(
   f: Fixture,
   args: string[],
   extra: Record<string, string> = {},
+  scriptPath = script,
 ) {
   const log = join(f.home, "curl.log")
   writeFileSync(log, "")
-  const proc = Bun.spawn(["sh", script, ...args], {
+  const proc = Bun.spawn(["sh", scriptPath, ...args], {
     cwd: f.home,
     env: {
       ...process.env,
@@ -946,12 +949,15 @@ test("down stops that session's own server — and nothing else", async () => {
     expect(stopped(theirs)).toBe(false)
     expect(existsSync(join(f.regdir, "ses_theirs"))).toBe(false)
 
-    // A server started before the mark existed is known by the one
-    // command line that is ours alone.
-    const legacy = marked({}, "/opt/open-bot/preview-server.ts")
-    registerPid(f, "ses_legacy", legacy)
-    expect((await run(f, ["down", "--session", "ses_legacy"])).code).toBe(0)
-    expect(stopped(legacy)).toBe(true)
+    // A process without the mark is never signalled, whatever its command
+    // line says: no command line is ours alone (a static server's path in
+    // an argument is a `tail -f` away), and after a desktop restart the
+    // registered number can be anybody's.
+    const unmarked = marked({}, "/opt/open-bot/preview-server.ts")
+    registerPid(f, "ses_unmarked", unmarked)
+    expect((await run(f, ["down", "--session", "ses_unmarked"])).code).toBe(0)
+    expect(stopped(unmarked)).toBe(false)
+    expect(existsSync(join(f.regdir, "ses_unmarked"))).toBe(false)
 
     // A pid of 0 would have signalled the caller's own process group.
     registerPid(f, "ses_zero", 0)
@@ -963,23 +969,85 @@ test("down stops that session's own server — and nothing else", async () => {
   }
 }, 30_000)
 
-test("a flag with no value is a usage error on every verb", async () => {
+test("a flag with no value — or another flag, or nothing, as its value — is a usage error on every verb", async () => {
   const f = await fixture({ listen: false, alive: false })
   try {
     for (const args of [
       ["status", "--session"],
       ["relay", "--session"],
       ["down", "--session"],
+      ["up", "--session", "ses_1", "--entry"],
       ["relay", "--session", "ses_1", "--path"],
+      // The next word is another flag, or the value is empty: neither
+      // names a session, a route or a file.
+      ["status", "--session", "--json"],
+      ["relay", "--session", "ses_1", "--path", ""],
+      ["up", "--session", "ses_1", "--entry", "", "/home/agent/workspace/site"],
     ]) {
+      const label = JSON.stringify(args)
       const result = await run(f, args)
-      expect(result.code, args.join(" ")).toBe(2)
-      expect(result.calls, args.join(" ")).toEqual([])
+      expect(result.code, label).toBe(2)
+      // Said in the script's own words — not as a shell fault, a `shift`
+      // with nothing left to shift.
+      expect(result.stderr, label).toContain("usage: ob-preview up")
+      expect(result.calls, label).toEqual([])
     }
   } finally {
     cleanup(f)
   }
 })
+
+// A preview server as the spawn starts it: detached, so it leads its own
+// process group, marked with its session — and with a child in that group,
+// like a dev tool's.
+async function detachedServer(session: string, childFile: string) {
+  const child = Bun.spawn({
+    cmd: ["sh", "-c", 'sleep 60 & echo $! >"$OB_TEST_CHILD_FILE"; wait'],
+    env: {
+      ...process.env,
+      OB_PREVIEW_SESSION: session,
+      OB_TEST_CHILD_FILE: childFile,
+    },
+    detached: true,
+    stdout: "ignore",
+    stderr: "ignore",
+  })
+  children.push(child)
+  for (let i = 0; i < 100 && !existsSync(childFile); i += 1) await Bun.sleep(20)
+  const grandChild = Number(readFileSync(childFile, "utf8").trim())
+  return { pid: child.pid, grandChild }
+}
+
+test("down takes the whole tree of the server it started, and only that tree", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  let theirs: { pid: number; grandChild: number } | undefined
+  try {
+    const tree = await detachedServer("ses_tree", join(f.home, "tree.pid"))
+    expect(Number.isInteger(tree.grandChild)).toBe(true)
+    expect(tree.grandChild).toBeGreaterThan(1)
+    registerPid(f, "ses_tree", tree.pid)
+    expect((await run(f, ["down", "--session", "ses_tree"])).code).toBe(0)
+    expect(stopped(tree.pid)).toBe(true)
+    // The child went with it: it carries the mark too, and used to outlive
+    // a `down` that signalled its parent alone.
+    expect(stopped(tree.grandChild)).toBe(true)
+
+    // Another session's tree, named by a registry row of its own: neither
+    // the server nor its child is signalled.
+    theirs = await detachedServer("ses_other", join(f.home, "other.pid"))
+    registerPid(f, "ses_theirs", theirs.pid)
+    expect((await run(f, ["down", "--session", "ses_theirs"])).code).toBe(0)
+    expect(stopped(theirs.pid)).toBe(false)
+    expect(stopped(theirs.grandChild)).toBe(false)
+  } finally {
+    try {
+      if (theirs) process.kill(-theirs.pid, "SIGKILL")
+    } catch {
+      // already gone
+    }
+    cleanup(f)
+  }
+}, 30_000)
 
 test("what the relay verifies is told by the control plane's stamp, not by a body", async () => {
   // A JSON route of the previewed app answers its own `code` on both
@@ -1068,6 +1136,233 @@ test("a transport failure that will not heal is final, not waitable", async () =
     cleanup(f)
   }
 })
+
+// A preview server for the fixture: `bun --hot` runs it like the real one,
+// on the port and host `up` hands over its environment.
+const FAKE_SERVER = `
+const port = Number(process.env.PORT)
+Bun.serve({
+  hostname: process.env.HOST ?? "0.0.0.0",
+  port,
+  fetch() {
+    return new Response(
+      "<h1>preview " + (process.env.OB_PREVIEW_SESSION ?? "") + "</h1>",
+      { headers: { "content-type": "text/html" } },
+    )
+  },
+})
+`
+
+// `up` needs what only the desktop image has: the spawn script at its
+// installed path, and a root under /home/agent/workspace. It runs here
+// against a copy of the script with those paths pointed at the fixture —
+// the real spawn script starting a real `bun --hot` entry on a loopback
+// port inside the proxied range (the directory mode serves the image's
+// static server, which only the image has) — so `up`, `restart` and the
+// eviction of the oldest registration are exercised end to end, as they
+// are on a desktop.
+async function runningScript(f: Fixture) {
+  const workspace = join(realpathSync(f.home), "workspace")
+  const root = join(workspace, "site")
+  mkdirSync(root, { recursive: true })
+  const entry = join(root, "server.ts")
+  writeFileSync(entry, FAKE_SERVER)
+  const second = join(workspace, "site-2")
+  mkdirSync(second, { recursive: true })
+  const entry2 = join(second, "server.ts")
+  writeFileSync(entry2, FAKE_SERVER)
+  const spawn = join(
+    import.meta.dir,
+    "..",
+    "images",
+    "opencode",
+    "preview-spawn.ts",
+  )
+  let text = readFileSync(script, "utf8")
+  for (const [from, to] of [
+    ["SPAWN=/opt/open-bot/preview-spawn.ts", `SPAWN=${spawn}`],
+    ["/home/agent/workspace", workspace],
+    [
+      "/home/agent/plugins-create",
+      join(realpathSync(f.home), "plugins-create"),
+    ],
+  ]) {
+    expect(text, from).toContain(from)
+    text = text.split(from).join(to)
+  }
+  const copy = join(f.home, "ob-preview.sh")
+  writeFileSync(copy, text)
+  return { copy, root, entry, entry2, workspace }
+}
+
+function registration(f: Fixture, session: string) {
+  const lines = readFileSync(join(f.regdir, session), "utf8").trim().split("\n")
+  return { port: Number(lines[0]), root: lines[1], pid: Number(lines[2]) }
+}
+
+// The session a server's mark names — what `up` launched it for.
+function markOf(pid: number) {
+  try {
+    return (
+      readFileSync(`/proc/${pid}/environ`, "utf8").match(
+        /OB_PREVIEW_SESSION=([^\0]*)/,
+      )?.[1] ?? null
+    )
+  } catch {
+    return null
+  }
+}
+
+// The servers a test started and could leave behind: taken with their
+// whole group (the spawn starts each one detached).
+function takeTrees(pids: number[]) {
+  for (const pid of pids) {
+    try {
+      process.kill(-pid, "SIGKILL")
+    } catch {
+      // already gone
+    }
+  }
+}
+
+test("up starts this session's marked server, is a no-op the second time, and restart replaces it", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  const started: number[] = []
+  try {
+    const { copy, entry, root } = await runningScript(f)
+    const first = await run(
+      f,
+      ["up", "--session", "ses_e2e", "--entry", entry],
+      {},
+      copy,
+    )
+    expect(first.stderr).toBe("")
+    expect(first.stdout.trim()).toBe("![preview](open-bot://preview)")
+    const one = registration(f, "ses_e2e")
+    started.push(one.pid)
+    expect(one.port).toBeGreaterThanOrEqual(4700)
+    expect(one.port).toBeLessThanOrEqual(4719)
+    expect(one.root).toBe(root)
+    expect(markOf(one.pid)).toBe("ses_e2e")
+    const page = await fetch(`http://127.0.0.1:${one.port}/`)
+    expect(await page.text()).toContain("preview ses_e2e")
+
+    // The second `up` is a no-op: the same server stays.
+    const again = await run(
+      f,
+      ["up", "--session", "ses_e2e", "--entry", entry],
+      {},
+      copy,
+    )
+    expect(again.code).toBe(0)
+    expect(registration(f, "ses_e2e").pid).toBe(one.pid)
+    expect(markOf(one.pid)).toBe("ses_e2e")
+
+    // `restart` replaces it — it used to leave the old server on its port
+    // and move to another: the old one is gone, the new one holds the port.
+    const restarted = await run(
+      f,
+      ["restart", "--session", "ses_e2e"],
+      {},
+      copy,
+    )
+    expect(restarted.stderr).toBe("")
+    expect(restarted.code).toBe(0)
+    const two = registration(f, "ses_e2e")
+    started.push(two.pid)
+    expect(two.pid).not.toBe(one.pid)
+    expect(stopped(one.pid)).toBe(true)
+    expect(two.port).toBe(one.port)
+    expect(markOf(two.pid)).toBe("ses_e2e")
+    const again2 = await fetch(`http://127.0.0.1:${two.port}/`)
+    expect(await again2.text()).toContain("preview ses_e2e")
+
+    // `down` takes it and forgets it.
+    expect(
+      (await run(f, ["down", "--session", "ses_e2e"], {}, copy)).code,
+    ).toBe(0)
+    expect(stopped(two.pid)).toBe(true)
+    expect(existsSync(join(f.regdir, "ses_e2e"))).toBe(false)
+
+    // A registration whose number now belongs to somebody else — the pid
+    // alive, the port answering, the same entry — is not trusted as
+    // "already up": it is replaced, and that process is left alone.
+    writeFileSync(
+      join(f.regdir, "ses_reused"),
+      `${[String(f.serverPort), root, String(f.pid), "entry", entry].join("\n")}\n`,
+    )
+    const replaced = await run(
+      f,
+      ["up", "--session", "ses_reused", "--entry", entry],
+      {},
+      copy,
+    )
+    expect(replaced.stderr).toBe("")
+    expect(replaced.code).toBe(0)
+    const three = registration(f, "ses_reused")
+    started.push(three.pid)
+    expect(three.pid).not.toBe(f.pid)
+    expect(three.port).not.toBe(f.serverPort)
+    expect(markOf(three.pid)).toBe("ses_reused")
+    expect(stopped(f.pid)).toBe(false)
+    expect((await fetch(`http://127.0.0.1:${f.serverPort}/`)).status).toBe(200)
+  } finally {
+    takeTrees(started)
+    cleanup(f)
+  }
+}, 60_000)
+
+test("up with no free port evicts the oldest registration — stopping that session's server", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  const held: ReturnType<typeof Bun.listen>[] = []
+  const started: number[] = []
+  try {
+    const { copy, entry, entry2 } = await runningScript(f)
+    const older = await run(
+      f,
+      ["up", "--session", "ses_old", "--entry", entry],
+      {},
+      copy,
+    )
+    expect(older.stderr).toBe("")
+    const old = registration(f, "ses_old")
+    started.push(old.pid)
+    expect(markOf(old.pid)).toBe("ses_old")
+    // Every other port of the range is taken.
+    for (let port = 4700; port <= 4719; port += 1) {
+      if (port === old.port) continue
+      try {
+        held.push(
+          Bun.listen({ hostname: "0.0.0.0", port, socket: { data() {} } }),
+        )
+      } catch {
+        // already someone's: taken all the same
+      }
+    }
+    const next = await run(
+      f,
+      ["up", "--session", "ses_new", "--entry", entry2],
+      {},
+      copy,
+    )
+    expect(next.stderr).toBe("")
+    expect(next.code).toBe(0)
+    // The oldest registration lost its place — its server stopped, its row
+    // gone (the evicted session is the file's own, never the caller's) —
+    // and the new preview took its port.
+    expect(existsSync(join(f.regdir, "ses_old"))).toBe(false)
+    expect(stopped(old.pid)).toBe(true)
+    const fresh = registration(f, "ses_new")
+    started.push(fresh.pid)
+    expect(fresh.port).toBe(old.port)
+    expect(stopped(fresh.pid)).toBe(false)
+    expect(markOf(fresh.pid)).toBe("ses_new")
+  } finally {
+    for (const server of held) void server.stop(true)
+    takeTrees(started)
+    cleanup(f)
+  }
+}, 90_000)
 
 afterAll(() => {
   for (const server of servers) void server.stop(true)
