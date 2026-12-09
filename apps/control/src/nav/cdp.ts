@@ -333,6 +333,15 @@ export async function connectCdp(
 // old drop-unknown-messages behavior. callTimeoutMs overrides the per-call
 // deadline (tests); every call rejects cleanly on timeout and the socket
 // stays usable for the next one.
+export class CdpProtocolError extends Error {
+  constructor(
+    message: string,
+    readonly code?: number,
+  ) {
+    super(message)
+  }
+}
+
 export function openSocket(
   url: string,
   onEvent?: (message: unknown) => void,
@@ -357,7 +366,7 @@ export function openSocket(
     const message = JSON.parse(String(event.data)) as {
       id?: number
       result?: unknown
-      error?: { message?: string }
+      error?: { message?: string; code?: number }
     }
     if (message.id !== undefined && stale.has(message.id)) {
       stale.delete(message.id)
@@ -374,7 +383,14 @@ export function openSocket(
     if (!waiter) return
     clearTimeout(waiter.timer)
     if (message.error) {
-      waiter.reject(new Error(message.error.message || "cdp failed"))
+      // Tagged so a caller can tell the browser's own refusal (a definite
+      // non-application) from a timeout or a lost connection (unknown).
+      waiter.reject(
+        new CdpProtocolError(
+          message.error.message || "cdp failed",
+          message.error.code,
+        ),
+      )
       return
     }
     waiter.resolve(message.result)

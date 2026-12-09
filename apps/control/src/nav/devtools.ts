@@ -24,6 +24,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import {
+  CdpProtocolError,
   type CdpSocket,
   evaluate,
   fetchBrowserEpoch,
@@ -62,6 +63,7 @@ const SWEEP_MS = 5000
 const OPEN_STALE_MS = 10_000
 const DEAD_SCREEN_MS = 120_000
 const POLL_MS = 1000
+export const DIALOG_ANSWER_TIMEOUT_MS = 4000
 
 export type RequestEvent = {
   ts: number
@@ -551,38 +553,438 @@ function tailLines(file: string, max: number): string[] {
   return lines.slice(-max)
 }
 
-export type ConsoleRow = { n: number; level: string; text: string; url: string }
+export type ConsoleRow = {
+  n: number
+  ts: number
+  level: string
+  text: string
+  url: string
+}
+export type ConsoleWindow = {
+  rows: ConsoleRow[]
+  // Entries matching every filter before the limit cut.
+  total: number
+}
 
-export function readConsole(
+// Origin of a journal entry's url, or null when it has none (eval'd code,
+// unreadable). Compared as an origin so a loopback port or a path suffix
+// cannot pass for the requested site.
+export function eventOrigin(url: string): string | null {
+  try {
+    const parsed = new URL(url)
+    return /^https?:$/.test(parsed.protocol) ? parsed.origin : null
+  } catch {
+    return null
+  }
+}
+
+// The whole journal is scanned: a document scope has to reach back to its
+// start even when chatty pages pushed thousands of request lines after it.
+function journalLines(file: string): string[] {
+  const out: string[] = []
+  for (const path of [prevFile(file), file]) {
+    let raw = ""
+    try {
+      raw = readFileSync(path, "utf8")
+    } catch {
+      continue
+    }
+    for (const line of raw.split("\n")) if (line.trim() !== "") out.push(line)
+  }
+  return out
+}
+
+export type ConsoleWindowOptions = {
+  // Inclusive lower bound on the entry timestamp (epoch ms).
+  since?: number
+  // Exact origin an entry's url must come from.
+  origin?: string
+}
+
+export function readConsoleWindow(
   file: string,
   level: string,
   limit: number,
-): ConsoleRow[] {
+  options: ConsoleWindowOptions = {},
+): ConsoleWindow {
   const out: Omit<ConsoleRow, "n">[] = []
-  for (const line of tailLines(file, 600)) {
+  const since = options.since
+  const origin = options.origin ?? ""
+  for (const line of journalLines(file)) {
     let event: DevEvent
     try {
       event = JSON.parse(line) as DevEvent
     } catch {
       continue
     }
+    let rowLevel: string
     if (event.kind === "console") {
       if (level && event.level !== level) continue
-      out.push({ level: event.level, text: event.text, url: event.url })
+      rowLevel = event.level
     } else if (event.kind === "error") {
       if (level && level !== "error") continue
-      out.push({ level: "error", text: event.text, url: event.url })
+      rowLevel = "error"
     } else if (event.kind === "log") {
       if (level && event.level !== level) continue
-      out.push({ level: event.level, text: event.text, url: event.url })
+      rowLevel = event.level
+    } else continue
+    if (
+      since !== undefined &&
+      !(Number.isFinite(event.ts) && event.ts >= since)
+    )
+      continue
+    if (origin && eventOrigin(event.url) !== origin) continue
+    out.push({
+      ts: event.ts,
+      level: rowLevel,
+      text: event.text,
+      url: event.url,
+    })
+  }
+  return {
+    total: out.length,
+    rows: out.slice(-limit).map((row, index) => ({
+      ...row,
+      text: redactBrowserText(row.text),
+      url: redactBrowserUrl(row.url),
+      n: index + 1,
+    })),
+  }
+}
+
+export function readConsole(
+  file: string,
+  level: string,
+  limit: number,
+): ConsoleRow[] {
+  return readConsoleWindow(file, level, limit).rows
+}
+
+// ---- recorder-mediated dialog answer ----
+//
+// `Page.handleJavaScriptDialog` is honored only from a session whose Page
+// domain was enabled when the dialog opened: a session that attaches later is
+// answered "No dialog is showing" and its `Page.enable` blocks until the
+// dialog closes (measured on Chrome 158). The recorder holds the one enabled
+// session, so `ob-chrome dialog` hands it the answer through a one-shot
+// request file. The request names the exact dialog (record sequence) and
+// expires, so a late or stale request can never answer a different dialog.
+// The sequence restarts at 0 whenever the recorder starts or re-attaches, so
+// the request also names the record's generation: a restarted recorder
+// tracking a new first dialog on the same tab must not receive an old answer.
+
+export type DialogAnswerRequest = PageBinding & {
+  nonce: string
+  observerId: string
+  sequence: number
+  accept: boolean
+  promptText?: string
+  expiresAt: number
+}
+
+export type DialogAnswerResult = {
+  nonce: string
+  state: "sent" | "not_sent" | "unknown"
+  error?: string
+}
+
+function dialogAnswerFile(dir: string) {
+  return join(dir, "dialog-answer.json")
+}
+
+function dialogAnswerResultFile(dir: string) {
+  return join(dir, "dialog-answer-result.json")
+}
+
+export function writeDialogAnswer(dir: string, request: DialogAnswerRequest) {
+  mkdirSync(dir, { recursive: true })
+  try {
+    unlinkSync(dialogAnswerResultFile(dir))
+  } catch {}
+  // Renamed into place: the recorder's poll must never read half a request.
+  const file = dialogAnswerFile(dir)
+  const temp = `${file}.${process.pid}.tmp`
+  // A prompt answer is typed text: same permissions as the dialog record.
+  writeFileSync(temp, JSON.stringify(request), { mode: 0o600 })
+  renameSync(temp, file)
+}
+
+export function readDialogAnswer(dir: string): DialogAnswerRequest | null {
+  try {
+    const raw = JSON.parse(
+      readFileSync(dialogAnswerFile(dir), "utf8"),
+    ) as Record<string, unknown>
+    if (
+      typeof raw.nonce !== "string" ||
+      !raw.nonce ||
+      typeof raw.observerId !== "string" ||
+      !raw.observerId ||
+      typeof raw.targetId !== "string" ||
+      typeof raw.browserEpoch !== "string" ||
+      !Number.isSafeInteger(raw.sequence) ||
+      typeof raw.accept !== "boolean" ||
+      !Number.isFinite(raw.expiresAt) ||
+      (raw.promptText !== undefined && typeof raw.promptText !== "string")
+    )
+      return null
+    return {
+      nonce: raw.nonce,
+      observerId: String(raw.observerId),
+      targetId: raw.targetId,
+      browserEpoch: raw.browserEpoch,
+      sequence: Number(raw.sequence),
+      accept: raw.accept,
+      ...(typeof raw.promptText === "string"
+        ? { promptText: raw.promptText }
+        : {}),
+      expiresAt: Number(raw.expiresAt),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function clearDialogAnswer(dir: string) {
+  try {
+    unlinkSync(dialogAnswerFile(dir))
+  } catch {}
+}
+
+export function writeDialogAnswerResult(
+  dir: string,
+  result: DialogAnswerResult,
+) {
+  mkdirSync(dir, { recursive: true })
+  const file = dialogAnswerResultFile(dir)
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, JSON.stringify(result), { mode: 0o600 })
+  renameSync(temp, file)
+}
+
+// Returns the matching result and consumes it, or null while nothing arrived.
+export function readDialogAnswerResult(
+  dir: string,
+  nonce: string,
+): DialogAnswerResult | null {
+  let raw = ""
+  try {
+    raw = readFileSync(dialogAnswerResultFile(dir), "utf8")
+  } catch {
+    return null
+  }
+  let result: DialogAnswerResult
+  try {
+    result = JSON.parse(raw) as DialogAnswerResult
+  } catch {
+    return null
+  }
+  if (result.nonce !== nonce) return null
+  try {
+    unlinkSync(dialogAnswerResultFile(dir))
+  } catch {}
+  return result
+}
+
+export async function serveDialogAnswer(
+  socket: CdpSocket,
+  dir: string,
+  dialog: DialogRecord | null,
+  now = Date.now(),
+) {
+  const request = readDialogAnswer(dir)
+  if (!request) return
+  clearDialogAnswer(dir)
+  const refuse = (error: string) => ({
+    nonce: request.nonce,
+    state: "not_sent" as const,
+    error,
+  })
+  let result: DialogAnswerResult
+  if (
+    !dialog ||
+    dialog.state !== "open" ||
+    dialog.targetId !== request.targetId ||
+    dialog.browserEpoch !== request.browserEpoch ||
+    // Another recorder generation: its sequence numbers mean other dialogs.
+    dialog.observerId !== request.observerId ||
+    dialog.sequence !== request.sequence ||
+    now > request.expiresAt
+  )
+    result = refuse("the recorder is not tracking this dialog")
+  else {
+    try {
+      await socket.call(
+        "Page.handleJavaScriptDialog",
+        {
+          accept: request.accept,
+          ...(request.promptText !== undefined
+            ? { promptText: request.promptText }
+            : {}),
+        },
+        { timeoutMs: DIALOG_ANSWER_TIMEOUT_MS },
+      )
+      result = { nonce: request.nonce, state: "sent" }
+    } catch (error) {
+      // Only the browser's own protocol error is a definite non-application.
+      result =
+        error instanceof CdpProtocolError
+          ? refuse(error.message)
+          : {
+              nonce: request.nonce,
+              state: "unknown",
+              error:
+                error instanceof Error ? error.message : "dialog answer failed",
+            }
     }
   }
-  return out.slice(-limit).map((row, index) => ({
-    ...row,
-    text: redactBrowserText(row.text),
-    url: redactBrowserUrl(row.url),
-    n: index + 1,
-  }))
+  try {
+    writeDialogAnswerResult(dir, result)
+  } catch {}
+}
+
+// ---- per-tab document start ----
+//
+// `ob-chrome console` defaults to the active tab's current document. The
+// recorder is the one socket that sees the main frame commit, so it stamps
+// the document start here: at every cross-document main-frame navigation,
+// and at (re)attach from the page's own `performance.timeOrigin` (a tab
+// created and loaded before the recorder attached has no navigation event
+// to wait for).
+
+export type DocumentMarker = {
+  version: 1
+  targetId: string
+  frameId: string
+  loaderId: string
+  url: string
+  startedAt: number
+  source: "navigation" | "attach"
+}
+
+function documentFile(dir: string) {
+  return join(dir, "document.json")
+}
+
+// Same-document navigations (hash change, pushState) keep the document: the
+// console scope must not reset on every SPA route change.
+export function documentMarkerFromEvent(
+  targetId: string,
+  raw: unknown,
+  now = Date.now(),
+): DocumentMarker | null {
+  const message = raw as {
+    method?: string
+    params?: {
+      frame?: {
+        id?: unknown
+        loaderId?: unknown
+        url?: unknown
+        parentId?: unknown
+      }
+      type?: unknown
+    }
+  } | null
+  if (message?.method !== "Page.frameNavigated") return null
+  const frame = message.params?.frame
+  if (!frame || frame.parentId || typeof frame.id !== "string") return null
+  if (message.params?.type === "navigatedWithinDocument") return null
+  return {
+    version: 1,
+    targetId,
+    frameId: frame.id,
+    loaderId: String(frame.loaderId ?? ""),
+    url: redactBrowserUrl(String(frame.url ?? "")),
+    startedAt: now,
+    source: "navigation",
+  }
+}
+
+// A back-forward-cache restore replays `Page.frameNavigated` for a document
+// that never went away: same loaderId and same `performance.timeOrigin`
+// (measured on Chrome 158). The document did not start over, so its earlier
+// entries stay in the console scope — the stamp on disk is kept.
+export function nextDocumentMarker(
+  dir: string,
+  marker: DocumentMarker,
+): DocumentMarker {
+  if (!marker.loaderId) return marker
+  const current = readDocumentMarker(dir)
+  return current &&
+    current.targetId === marker.targetId &&
+    current.loaderId === marker.loaderId
+    ? current
+    : marker
+}
+
+export function writeDocumentMarker(dir: string, marker: DocumentMarker) {
+  mkdirSync(dir, { recursive: true })
+  const file = documentFile(dir)
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, JSON.stringify(marker))
+  renameSync(temp, file)
+}
+
+export function readDocumentMarker(dir: string): DocumentMarker | null {
+  try {
+    const raw = JSON.parse(readFileSync(documentFile(dir), "utf8")) as Record<
+      string,
+      unknown
+    >
+    if (
+      raw.version !== 1 ||
+      typeof raw.targetId !== "string" ||
+      !raw.targetId ||
+      typeof raw.frameId !== "string" ||
+      typeof raw.loaderId !== "string" ||
+      !Number.isFinite(raw.startedAt) ||
+      (raw.source !== "navigation" && raw.source !== "attach")
+    )
+      return null
+    return {
+      version: 1,
+      targetId: raw.targetId,
+      frameId: raw.frameId,
+      loaderId: raw.loaderId,
+      url: redactBrowserUrl(String(raw.url ?? "")),
+      startedAt: Number(raw.startedAt),
+      source: raw.source,
+    }
+  } catch {
+    return null
+  }
+}
+
+// Best-effort seed on attach: ids from the frame tree, the start from the
+// page itself. Anything unreadable falls back to "now", which is still
+// truthful for a socket that records nothing earlier than its own attach.
+async function seedDocumentMarker(
+  socket: CdpSocket,
+  dir: string,
+  targetId: string,
+): Promise<void> {
+  const tree = (await socket
+    .call("Page.getFrameTree", undefined, { timeoutMs: 2000 })
+    .catch(() => null)) as {
+    frameTree?: { frame?: Record<string, unknown> }
+  } | null
+  const page = await evaluate(
+    socket,
+    "Math.floor(performance.timeOrigin)",
+  ).catch(() => null)
+  const frame = tree?.frameTree?.frame
+  const startedAt =
+    typeof page === "number" && Number.isFinite(page) ? page : Date.now()
+  try {
+    writeDocumentMarker(dir, {
+      version: 1,
+      targetId,
+      frameId: typeof frame?.id === "string" ? frame.id : "",
+      loaderId: String(frame?.loaderId ?? ""),
+      url: redactBrowserUrl(String(frame?.url ?? "")),
+      startedAt,
+      source: "attach",
+    })
+  } catch {}
 }
 
 export type RequestRow = Omit<RequestEvent, "kind" | "flushed">
@@ -746,6 +1148,7 @@ export async function record(session: string): Promise<void> {
       publishDialog()
     }
   }
+  let markerTarget = ""
   const onMessage = (raw: unknown) => {
     if (dialog) {
       const changed = observeDialog(dialog, raw)
@@ -757,6 +1160,14 @@ export async function record(session: string): Promise<void> {
     const method = (raw as { method?: string } | null)?.method
     if (method === "Inspector.targetCrashed" || method === "Inspector.detached")
       invalidateDialog()
+    if (markerTarget) {
+      const marker = documentMarkerFromEvent(markerTarget, raw, Date.now())
+      if (marker) {
+        try {
+          writeDocumentMarker(dir, nextDocumentMarker(dir, marker))
+        } catch {}
+      }
+    }
     handleEvent(open, file, raw, snapshots, () => socket)
   }
   let socket: CdpSocket | null = null
@@ -789,6 +1200,7 @@ export async function record(session: string): Promise<void> {
           }
           dialog = newDialogRecord(binding, readDialogRecord(dir, binding))
           publishDialog()
+          markerTarget = target.id
           const attached = await attach(
             target,
             onMessage,
@@ -801,8 +1213,10 @@ export async function record(session: string): Promise<void> {
           // A fresh socket carries no override: say so before re-applying,
           // so a stale applied file never claims a dead browser's viewport.
           writeAppliedSignature(dir, "off", bound)
-          if (dialog.state !== "open")
+          if (dialog.state !== "open") {
+            if (domainsReady) await seedDocumentMarker(socket, dir, bound)
             appliedViewport = await syncViewport(socket, dir, "off", bound)
+          }
         } catch {
           invalidateDialog()
           socket = null
@@ -852,6 +1266,9 @@ export async function record(session: string): Promise<void> {
         }
       }
     }
+    // Served while a dialog is open too: answering it is the one recorder
+    // action that must not wait for the renderer to be unblocked.
+    if (socket) await serveDialogAnswer(socket, dir, dialog)
     if (socket && dialog?.state !== "open") {
       const held = socket
       // A scaled capture (xshot.ts) wedges the emulation from a second CDP

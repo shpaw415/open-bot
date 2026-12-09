@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test"
+import { afterAll, beforeEach, describe, expect, mock, test } from "bun:test"
 import type { Desktop, User } from "@open-bot/db"
 
 const shCalls: string[][] = []
@@ -85,6 +85,12 @@ beforeEach(() => {
     new Response(JSON.stringify({ search: { status: "connected" } }), {
       status: 200,
     })) as unknown as typeof fetch
+})
+// The stub above replaces fetch for the whole test process: taken back
+// here, or every later test file inherits it — a test that fetches its
+// own loopback server then reads this stub's body instead.
+afterAll(() => {
+  globalThis.fetch = Bun.fetch
 })
 
 describe("pluginMcpOwners", () => {

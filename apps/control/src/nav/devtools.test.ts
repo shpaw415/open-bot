@@ -1,20 +1,27 @@
 import { afterAll, expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   consoleText,
+  type DocumentMarker,
+  documentMarkerFromEvent,
+  eventOrigin,
   mergeNetworkEvent,
   type NetMap,
+  nextDocumentMarker,
   readAppliedSignature,
   readConsole,
+  readConsoleWindow,
   readDesiredViewport,
+  readDocumentMarker,
   readNetwork,
   shapeConsole,
   shapeException,
   shapeLogEntry,
   staleRequests,
   writeDesiredViewport,
+  writeDocumentMarker,
 } from "./devtools"
 import { findPreset, viewportSignature } from "./viewport"
 
@@ -40,9 +47,7 @@ test("console text joins primitives and object previews", () => {
     consoleText([{ type: "string", value: "x".repeat(600) }]),
   ).toHaveLength(600)
   // The cap carries an explicit marker instead of ending mid-word (#211).
-  const clipped = consoleText([
-    { type: "string", value: "y".repeat(5000) },
-  ])
+  const clipped = consoleText([{ type: "string", value: "y".repeat(5000) }])
   expect(clipped).toHaveLength(2000 + "…[truncated]".length)
   expect(clipped.endsWith("…[truncated]")).toBe(true)
 })
@@ -266,21 +271,246 @@ test("console reads fold kinds into level rows with filters", () => {
     "not json",
   ])
   expect(readConsole(file, "", 10)).toEqual([
-    { n: 1, level: "log", text: "one", url: "a" },
-    { n: 2, level: "error", text: "boom", url: "b" },
-    { n: 3, level: "error", text: "two", url: "c" },
-    { n: 4, level: "error", text: "net", url: "d" },
+    { n: 1, ts: 1, level: "log", text: "one", url: "a" },
+    { n: 2, ts: 2, level: "error", text: "boom", url: "b" },
+    { n: 3, ts: 3, level: "error", text: "two", url: "c" },
+    { n: 4, ts: 4, level: "error", text: "net", url: "d" },
   ])
   expect(readConsole(file, "error", 10)).toEqual([
-    { n: 1, level: "error", text: "boom", url: "b" },
-    { n: 2, level: "error", text: "two", url: "c" },
-    { n: 3, level: "error", text: "net", url: "d" },
+    { n: 1, ts: 2, level: "error", text: "boom", url: "b" },
+    { n: 2, ts: 3, level: "error", text: "two", url: "c" },
+    { n: 3, ts: 4, level: "error", text: "net", url: "d" },
   ])
   expect(readConsole(file, "", 2)).toEqual([
-    { n: 1, level: "error", text: "two", url: "c" },
-    { n: 2, level: "error", text: "net", url: "d" },
+    { n: 1, ts: 3, level: "error", text: "two", url: "c" },
+    { n: 2, ts: 4, level: "error", text: "net", url: "d" },
   ])
   expect(readConsole(join(dir, "missing.jsonl"), "", 10)).toEqual([])
+})
+
+// ---- console scope (#293) ----
+
+test("console scope: since keeps the document's entries and drops stale ones", () => {
+  const file = writeEvents("scoped.jsonl", [
+    {
+      ts: 1000,
+      kind: "log",
+      level: "error",
+      text: "old port refused",
+      url: "http://127.0.0.1:36833/app.js",
+    },
+    {
+      ts: 1100,
+      kind: "console",
+      level: "log",
+      text: "old page",
+      url: "http://127.0.0.1:36833/app.js",
+    },
+    {
+      ts: 5000,
+      kind: "console",
+      level: "log",
+      text: "new page",
+      url: "http://127.0.0.1:33753/app.js",
+    },
+    {
+      ts: 5100,
+      kind: "error",
+      text: "boom",
+      url: "http://127.0.0.1:33753/app.js",
+    },
+    {
+      ts: 5200,
+      kind: "request",
+      id: "r",
+      method: "GET",
+      url: "http://127.0.0.1:33753/x",
+      type: "XHR",
+    },
+  ])
+  const scoped = readConsoleWindow(file, "", 40, { since: 4000 })
+  expect(scoped.total).toBe(2)
+  expect(scoped.rows.map((row) => row.text)).toEqual(["new page", "boom"])
+  expect(scoped.rows.map((row) => row.ts)).toEqual([5000, 5100])
+  // Rows are numbered inside the printed window, so a scope restarts at 1.
+  expect(scoped.rows.map((row) => row.n)).toEqual([1, 2])
+  // No bound is the whole journal; the limit cuts the tail and `total`
+  // still counts what matched.
+  const all = readConsoleWindow(file, "", 40)
+  expect(all.total).toBe(4)
+  const tail = readConsoleWindow(file, "", 2)
+  expect(tail.total).toBe(4)
+  expect(tail.rows.map((row) => row.text)).toEqual(["new page", "boom"])
+})
+
+test("console scope: origin filters by the entry's origin, not a substring", () => {
+  const file = writeEvents("origins.jsonl", [
+    {
+      ts: 1,
+      kind: "console",
+      level: "log",
+      text: "a",
+      url: "http://127.0.0.1:33753/app.js?x=1#f",
+    },
+    {
+      ts: 2,
+      kind: "console",
+      level: "log",
+      text: "b",
+      url: "https://evil.test/http://127.0.0.1:33753/x",
+    },
+    { ts: 3, kind: "console", level: "log", text: "c", url: "" },
+    {
+      ts: 4,
+      kind: "log",
+      level: "error",
+      text: "d",
+      url: "http://127.0.0.1:33753",
+    },
+    {
+      ts: 5,
+      kind: "console",
+      level: "log",
+      text: "e",
+      url: "data:text/html,<script>1</script>",
+    },
+  ])
+  const rows = readConsoleWindow(file, "", 10, {
+    origin: "http://127.0.0.1:33753",
+  })
+  expect(rows.rows.map((row) => row.text)).toEqual(["a", "d"])
+  expect(rows.total).toBe(2)
+  expect(eventOrigin("http://127.0.0.1:33753/app.js")).toBe(
+    "http://127.0.0.1:33753",
+  )
+  expect(eventOrigin("")).toBeNull()
+  expect(eventOrigin("data:text/html,x")).toBeNull()
+})
+
+test("console scope: the rotated previous file is part of the journal", () => {
+  const file = join(dir, "rotated.jsonl")
+  writeFileSync(
+    join(dir, "rotated.1.jsonl"),
+    JSON.stringify({
+      ts: 10,
+      kind: "console",
+      level: "log",
+      text: "old file",
+      url: "a",
+    }),
+  )
+  writeFileSync(
+    file,
+    JSON.stringify({
+      ts: 20,
+      kind: "console",
+      level: "log",
+      text: "new file",
+      url: "b",
+    }),
+  )
+  expect(readConsole(file, "", 10).map((row) => row.text)).toEqual([
+    "old file",
+    "new file",
+  ])
+})
+
+// ---- per-tab document start ----
+
+test("document markers follow cross-document main-frame navigations only", () => {
+  const frame = {
+    id: "main",
+    loaderId: "L2",
+    url: "https://a.test/next?token=SYNTHETIC#x",
+  }
+  const marker = documentMarkerFromEvent(
+    "target",
+    {
+      method: "Page.frameNavigated",
+      params: { frame, type: "Navigation" },
+    },
+    500,
+  )
+  expect(marker).toEqual({
+    version: 1,
+    targetId: "target",
+    frameId: "main",
+    loaderId: "L2",
+    url: "https://a.test/next",
+    startedAt: 500,
+    source: "navigation",
+  })
+  expect(JSON.stringify(marker)).not.toContain("SYNTHETIC")
+  // Same-document route changes keep the document and its scope. Chrome
+  // reports them as `Page.navigatedWithinDocument`, never as a frameNavigated
+  // with that type.
+  expect(
+    documentMarkerFromEvent("target", {
+      method: "Page.navigatedWithinDocument",
+      params: { frame, type: "navigatedWithinDocument" },
+    }),
+  ).toBeNull()
+  // Sub-frames never move the main document's start.
+  expect(
+    documentMarkerFromEvent("target", {
+      method: "Page.frameNavigated",
+      params: { frame: { ...frame, id: "child", parentId: "main" } },
+    }),
+  ).toBeNull()
+  expect(
+    documentMarkerFromEvent("target", {
+      method: "Page.frameNavigated",
+      params: {},
+    }),
+  ).toBeNull()
+  expect(
+    documentMarkerFromEvent("target", { method: "Page.loadEventFired" }),
+  ).toBeNull()
+  expect(documentMarkerFromEvent("target", null)).toBeNull()
+})
+
+test("document markers round-trip, bind to the tab, and reject corrupt files", () => {
+  expect(readDocumentMarker(dir)).toBeNull()
+  writeDocumentMarker(dir, {
+    version: 1,
+    targetId: "t1",
+    frameId: "main",
+    loaderId: "L1",
+    url: "https://a.test/",
+    startedAt: 1234,
+    source: "attach",
+  })
+  expect(readDocumentMarker(dir)).toEqual({
+    version: 1,
+    targetId: "t1",
+    frameId: "main",
+    loaderId: "L1",
+    url: "https://a.test/",
+    startedAt: 1234,
+    source: "attach",
+  })
+  writeFileSync(join(dir, "document.json"), "{not json")
+  expect(readDocumentMarker(dir)).toBeNull()
+  writeFileSync(
+    join(dir, "document.json"),
+    JSON.stringify({ version: 1, targetId: "t1", startedAt: "soon" }),
+  )
+  expect(readDocumentMarker(dir)).toBeNull()
+  writeFileSync(
+    join(dir, "document.json"),
+    JSON.stringify({
+      version: 2,
+      targetId: "t1",
+      frameId: "main",
+      loaderId: "",
+      startedAt: 1,
+      source: "attach",
+    }),
+  )
+  expect(readDocumentMarker(dir)).toBeNull()
+  try {
+    unlinkSync(join(dir, "document.json"))
+  } catch {}
 })
 
 test("network reads fold duplicate ids to the last line and filter", () => {
@@ -357,4 +587,57 @@ test("applied signature defaults to off without a recorder report", () => {
     }),
   )
   expect(readAppliedSignature(dir)).toBe(viewportSignature(spec))
+})
+
+test("a back-forward-cache restore keeps the document's start, a new document replaces it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-devtools-test-"))
+  try {
+    const first: DocumentMarker = {
+      version: 1,
+      targetId: "target",
+      frameId: "main",
+      loaderId: "L1",
+      url: "https://a.test/page",
+      startedAt: 100,
+      source: "navigation",
+    }
+    writeDocumentMarker(dir, first)
+    // The restore replays the navigation of a document that never went away:
+    // same loader, a later "now" — the original start must survive.
+    const restore = documentMarkerFromEvent(
+      "target",
+      {
+        method: "Page.frameNavigated",
+        params: {
+          frame: { id: "main", loaderId: "L1", url: "https://a.test/page" },
+          type: "BackForwardCacheRestore",
+        },
+      },
+      9_000,
+    ) as DocumentMarker
+    expect(restore?.startedAt).toBe(9_000)
+    expect(nextDocumentMarker(dir, restore as DocumentMarker)).toEqual(first)
+    // A real navigation (new loader) and another tab each replace the stamp.
+    const next = documentMarkerFromEvent(
+      "target",
+      {
+        method: "Page.frameNavigated",
+        params: {
+          frame: { id: "main", loaderId: "L2", url: "https://a.test/next" },
+        },
+      },
+      9_500,
+    ) as DocumentMarker
+    expect(nextDocumentMarker(dir, next as DocumentMarker)).toEqual(next)
+    const elsewhere = { ...restore, targetId: "other" }
+    expect(nextDocumentMarker(dir, elsewhere)).toEqual(elsewhere)
+    // An unreadable loader is never taken as "the same document".
+    const blind = { ...restore, loaderId: "" }
+    expect(nextDocumentMarker(dir, blind)).toEqual(blind)
+    // Nothing on disk yet: the marker stands.
+    rmSync(dir, { recursive: true, force: true })
+    expect(nextDocumentMarker(dir, restore as DocumentMarker)).toEqual(restore)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
