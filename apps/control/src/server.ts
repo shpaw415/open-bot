@@ -258,7 +258,20 @@ import {
   isVikingEmbedProviderId,
   vikingEmbedCatalogPublic,
 } from "./viking-embedding-catalog"
-import { probeVikingHealth, type VikingHealth } from "./viking-health"
+import {
+  failureDetail,
+  probeVikingHealth,
+  type VikingHealth,
+  vikingHealthSummary,
+} from "./viking-health"
+
+// The agent route's last health answer per user, and how long it is reused.
+const VIKING_HEALTH_AGENT_WINDOW_MS = 15_000
+const vikingHealthAgentAnswers = new Map<
+  string,
+  { at: number; body: ReturnType<typeof vikingHealthSummary> }
+>()
+
 import { supportedVlmProviderIds, vikingBackendNames } from "./viking-models"
 import { createVikingSkills } from "./viking-skills"
 import { vikingUserKey } from "./viking-user"
@@ -482,11 +495,10 @@ async function vikingHealthAnswer(
       ...backendFields,
     }
   } catch (error) {
+    const why = failureDetail(error)
     return unreachable(
       "down",
-      error instanceof Error
-        ? `the OpenViking container is unreachable: ${error.message}`
-        : "the OpenViking container is unreachable",
+      `the OpenViking container is unreachable${why ? `: ${why}` : ""}`,
     )
   }
 }
@@ -1774,7 +1786,20 @@ async function api(
     const agent = userFromLlmToken(req, db)
     if (agent && passwordChangeBlocked(agent, url.pathname))
       return json({ error: "password change required" }, 403)
-    if (agent) return json(await vikingHealthAnswer(db, agent.id))
+    if (agent) {
+      // The probe is two upstream calls and one embedding call: an agent
+      // asking twice in a row is answered from its last answer, which says
+      // when it was checked.
+      const last = vikingHealthAgentAnswers.get(agent.id)
+      if (last && Date.now() - last.at < VIKING_HEALTH_AGENT_WINDOW_MS)
+        return json({ ...last.body, cached: true })
+      // Up to 12 s of upstream work: the request must outlive the idle limit.
+      holdOpen?.()
+      const body = vikingHealthSummary(await vikingHealthAnswer(db, agent.id))
+      if (vikingHealthAgentAnswers.size > 500) vikingHealthAgentAnswers.clear()
+      vikingHealthAgentAnswers.set(agent.id, { at: Date.now(), body })
+      return json(body)
+    }
   }
   const user = userFrom(req, db)
   if (!user)
@@ -2357,7 +2382,9 @@ async function api(
   }
   if (url.pathname === "/api/viking/health" && req.method === "GET") {
     // Passive health read — never wakes a sleeping desktop. Shared with the
-    // agent-token route (vikingHealthAnswer).
+    // agent-token route (vikingHealthAnswer). Up to 12 s of upstream work:
+    // the request must outlive the idle limit.
+    holdOpen?.()
     return json(await vikingHealthAnswer(db, user.id))
   }
   if (url.pathname === "/api/viking" && req.method === "GET") {

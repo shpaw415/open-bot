@@ -28,6 +28,14 @@ const HEALTH_TIMEOUT_MS = 4_000
 // The opencode MCP client gives a tool call 15 s and reports -32001 past
 // that; the probe keeps its own margin below it.
 const SEMANTIC_TIMEOUT_MS = 10_000
+// The same budget, overridable for a test or a diagnosis and clamped to
+// stay under the tool call's own limit.
+export function semanticTimeoutMs() {
+  const raw = Number(process.env.OPEN_BOT_VIKING_PROBE_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw >= 200
+    ? Math.min(Math.floor(raw), 12_000)
+    : SEMANTIC_TIMEOUT_MS
+}
 const SEMANTIC_QUERY = "health probe"
 // Generous payload guard only — never a visible truncation. Observer tables
 // are a few hundred bytes; 8 KB per component leaves room for a chatty
@@ -128,10 +136,17 @@ function clip(value: string, max: number) {
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
 }
 
+// The observer's own words travel into a prompt on the agent route: every
+// string kept from it is clipped and secret-scrubbed, errors and status
+// tables alike (a provider failure can echo a credential).
+function safeText(value: string, max: number) {
+  return redactSecrets(clip(value, max))
+}
+
 function errorText(value: unknown): string {
-  if (typeof value === "string") return clip(value, MAX_ERROR_TEXT)
+  if (typeof value === "string") return safeText(value, MAX_ERROR_TEXT)
   if (isRecord(value) && typeof value.message === "string")
-    return clip(value.message, MAX_ERROR_TEXT)
+    return safeText(value.message, MAX_ERROR_TEXT)
   return ""
 }
 
@@ -248,7 +263,9 @@ function componentFromEntry(
 ): VikingComponentHealth | null {
   if (!isRecord(value)) return null
   const status =
-    typeof value.status === "string" ? clip(value.status, MAX_STATUS_TEXT) : ""
+    typeof value.status === "string"
+      ? safeText(value.status, MAX_STATUS_TEXT)
+      : ""
   const table = parseStatusTable(status)
   return {
     name: typeof value.name === "string" && value.name ? value.name : name,
@@ -291,8 +308,8 @@ export function parseVikingObserver(
 
 type FetchLike = typeof fetch
 
-function failureDetail(error: unknown) {
-  return error instanceof Error ? clip(error.message, MAX_ERROR_TEXT) : ""
+export function failureDetail(error: unknown) {
+  return error instanceof Error ? safeText(error.message, MAX_ERROR_TEXT) : ""
 }
 
 function isTimeout(error: unknown) {
@@ -340,12 +357,13 @@ function upstreamFailure(
  */
 export function classifySemanticProbe(
   outcome: VikingSemanticOutcome,
+  timeoutMs: number = SEMANTIC_TIMEOUT_MS,
 ): VikingSemanticVerdict {
   if (outcome.kind === "timeout")
     return {
       state: "slow",
       status: null,
-      detail: `no answer within ${SEMANTIC_TIMEOUT_MS / 1000} s — the search tools report this as -32001`,
+      detail: `no answer within ${timeoutMs / 1000} s — the search tools report this as -32001`,
     }
   if (outcome.kind === "network")
     return {
@@ -400,6 +418,7 @@ async function semanticOutcome(
   rootKey: string,
   fetchImpl: FetchLike,
   peerId: string | undefined,
+  timeoutMs: number,
 ): Promise<VikingSemanticOutcome> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -413,7 +432,7 @@ async function semanticOutcome(
       method: "POST",
       headers,
       body: JSON.stringify({ query: SEMANTIC_QUERY, limit: 1 }),
-      signal: AbortSignal.timeout(SEMANTIC_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const body: unknown = await res.json().catch(() => null)
     return { kind: "response", status: res.status, body }
@@ -430,8 +449,10 @@ async function probeSemantic(
   peerId: string | undefined,
 ): Promise<VikingSemanticProbe> {
   const started = Date.now()
+  const timeoutMs = semanticTimeoutMs()
   const verdict = classifySemanticProbe(
-    await semanticOutcome(base, rootKey, fetchImpl, peerId),
+    await semanticOutcome(base, rootKey, fetchImpl, peerId, timeoutMs),
+    timeoutMs,
   )
   return { ...verdict, ms: Date.now() - started }
 }
@@ -517,5 +538,46 @@ async function pingFallback(
       checkedAt,
       semantic: null,
     }
+  }
+}
+
+/**
+ * What the agent's prompt needs from a health answer: the verdicts, the
+ * backend names, the errors and one line per component — never the
+ * components' tables, which are the dashboard's to draw. Everything kept
+ * is already clipped and scrubbed.
+ */
+export function vikingHealthSummary(health: VikingHealth) {
+  const semantic = health.semantic
+  const backends = health.embeddingProvider
+    ? {
+        embeddingProvider: health.embeddingProvider,
+        embeddingModel: health.embeddingModel,
+        vlmSource: health.vlmSource,
+        vlmProvider: health.vlmProvider,
+        vlmBackend: health.vlmBackend,
+        vlmModel: health.vlmModel,
+      }
+    : {}
+  return {
+    status: health.status,
+    detail: health.detail,
+    errors: health.errors.slice(0, 5),
+    components: health.components
+      .slice(0, 12)
+      .map(
+        (component) =>
+          `${component.name}: ${component.hasErrors ? "errors" : component.healthy ? "ok" : "unhealthy"}`,
+      ),
+    semantic: semantic
+      ? {
+          state: semantic.state,
+          ms: semantic.ms,
+          status: semantic.status,
+          detail: semantic.detail,
+        }
+      : null,
+    checkedAt: health.checkedAt,
+    ...backends,
   }
 }
