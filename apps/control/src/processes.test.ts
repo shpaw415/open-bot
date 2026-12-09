@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test"
 import * as docker from "./docker"
 import {
   desktopProcesses,
+  desktopProcessesOrUnknown,
   killDesktopProcess,
   parseProcessList,
 } from "./processes"
@@ -119,6 +120,43 @@ describe("control routes ride opencodeExec on the shim", () => {
       await expect(desktopProcesses("u1")).rejects.toThrow(
         "update the desktop image",
       )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+})
+
+describe("desktopProcessesOrUnknown", () => {
+  test("the listing when it is one, null when the desktop answered anything else", async () => {
+    const spy = spyOn(docker, "opencodeExec")
+    try {
+      spy.mockImplementation(async () => execResult(JSON.stringify([validRow])))
+      expect(await desktopProcessesOrUnknown("u1", 5_000)).toMatchObject([
+        { id: "p-1a2b3c4d", name: "webapp" },
+      ])
+      expect(spy.mock.calls[0]?.[1]).toEqual([
+        "/usr/local/bin/ob-process",
+        "list",
+        "--json",
+      ])
+      expect(spy.mock.calls[0]?.[2]).toBe(5_000)
+      // An older image's text, a truncated answer, an object, nothing.
+      for (const text of [
+        "ob-process: list: command failed",
+        '[{"id":',
+        "{}",
+        "",
+      ]) {
+        spy.mockImplementation(async () => execResult(text))
+        expect(await desktopProcessesOrUnknown("u1"), text).toBeNull()
+      }
+      // The dashboard's listing stays tolerant where this one refuses.
+      spy.mockImplementation(async () => execResult("not a listing"))
+      expect(await desktopProcesses("u1")).toEqual([])
+      spy.mockImplementation(async () => {
+        throw new Error("desktop does not have ob-process")
+      })
+      await expect(desktopProcessesOrUnknown("u1")).rejects.toThrow()
     } finally {
       spy.mockRestore()
     }

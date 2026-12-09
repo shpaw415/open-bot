@@ -116,6 +116,27 @@ export async function desktopProcesses(
   )
 }
 
+/**
+ * The same listing, judged: null when what came back is not the JSON array
+ * `ob-process list --json` prints (an older image's text, a truncated
+ * answer) — "the jobs could not be read", which a receipt must not turn
+ * into "none running". The dashboard's route stays tolerant; a status
+ * receipt that vouches for a member does not.
+ */
+export async function desktopProcessesOrUnknown(
+  userId: string,
+  timeoutMs?: number,
+): Promise<DesktopProcess[] | null> {
+  const text = await runObProcess(userId, ["list", "--json"], timeoutMs)
+  let raw: unknown
+  try {
+    raw = JSON.parse(text.trim())
+  } catch {
+    return null
+  }
+  return Array.isArray(raw) ? parseProcessList(text) : null
+}
+
 export async function killDesktopProcess(
   userId: string,
   id: string,

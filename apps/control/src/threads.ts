@@ -47,7 +47,7 @@ import {
   personaScope,
   resolvePersona,
 } from "./personas"
-import { type DesktopProcess, desktopProcesses } from "./processes"
+import { type DesktopProcess, desktopProcessesOrUnknown } from "./processes"
 import {
   destroySandboxBySession,
   launchSandbox,
@@ -556,19 +556,20 @@ export const OWNED_PROCESSES_EXEC_MS = OWNED_PROCESSES_BUDGET_MS + 1_500
  * The live ob-process jobs a member still owns (#168): the issue's stalled
  * worker had a registered test job whose receipt nobody collected. Every
  * listed row is live (`ob-process list` prunes the dead), so the state is
- * "running". Best effort — null when the desktop did not answer in budget
- * or does not have ob-process yet; the caller omits the field then, which
- * is not the same as "none running".
+ * "running". Best effort — null when the desktop did not answer in budget,
+ * does not have ob-process yet, or answered something that is not its
+ * listing; the caller omits the field then, which is not the same as
+ * "none running".
  */
 export async function ownedProcessReport(
   userId: string,
   sessionId: string,
-  listing?: Promise<DesktopProcess[]> | null,
+  listing?: Promise<DesktopProcess[] | null> | null,
 ): Promise<OwnedProcessReport | null> {
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const listed = await Promise.race([
-      listing ?? desktopProcesses(userId, OWNED_PROCESSES_EXEC_MS),
+      listing ?? desktopProcessesOrUnknown(userId, OWNED_PROCESSES_EXEC_MS),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), OWNED_PROCESSES_BUDGET_MS)
       }),

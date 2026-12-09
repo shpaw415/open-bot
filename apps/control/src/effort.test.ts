@@ -483,12 +483,30 @@ describe("turnSteps / stepLimitReached (#168)", () => {
       cap,
     })
 
-  test("a turn that compacted keeps the steps it took before the compaction", () => {
-    // opencode's step counter is not reset by the compaction; neither is ours
-    expect(turnSteps(compactedTurn(400, 112))).toBe(512)
-    expect(cut(compactedTurn(400, 112))).toEqual({ steps: 512, cap: 512 })
-    expect(cut(compactedTurn(400, 111))).toBeNull()
-    expect(turnSteps(compactedTurn(400, 0))).toBe(400)
+  test("a mid-turn compaction is a step: a cut turn reads its cap exactly", () => {
+    // Measured on opencode 1.19.6 with a stub provider: with a cap of 6 and
+    // one mid-turn compaction the forced text-only reply comes at FIVE main
+    // assistant messages — the compaction spent the sixth and left a summary
+    // where a main message would be. Counted with its summary the turn
+    // reads six; without it a cut turn read five and passed for a clean one,
+    // so the cap verdict, the STEP CAP line and the wait warning stayed
+    // silent on real turns, which nearly all compact.
+    for (const cap of [6, 9]) {
+      const once = compactedTurn(cap - 2, 1)
+      expect(turnSteps(once), `cap ${cap}`).toBe(cap)
+      expect(cut(once, cap), `cap ${cap}`).toEqual({ steps: cap, cap })
+      // One step fewer before the compaction: a turn that stopped short.
+      expect(cut(compactedTurn(cap - 3, 1), cap), `cap ${cap}`).toBeNull()
+    }
+    // With no compaction at all the cap is read exactly, as before.
+    const plain = [user(), ...steps(1, 6)]
+    expect(turnSteps(plain)).toBe(6)
+    expect(cut(plain, 6)).toEqual({ steps: 6, cap: 6 })
+    // The counter is not reset by the compaction: it keeps adding, and a
+    // turn in flight right after one is no verdict yet either way.
+    expect(turnSteps(compactedTurn(400, 112))).toBe(513)
+    expect(cut(compactedTurn(400, 111))).toEqual({ steps: 512, cap: 512 })
+    expect(cut(compactedTurn(400, 110))).toBeNull()
   })
 
   test("only opencode's compaction messages fail to start a turn", () => {

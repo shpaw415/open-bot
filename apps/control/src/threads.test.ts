@@ -4057,6 +4057,32 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     })
   })
 
+  test('a listing that cannot be read is unknown, never "none running"', async () => {
+    installManageFetch({
+      w1: [
+        {
+          info: { role: "user", time: { created: Date.now() - 600_000 } },
+          parts: [],
+        },
+      ],
+    })
+    statuses = {}
+    // The command answered, but not with its listing: an older image's
+    // text, a truncated answer, an object where the array should be.
+    for (const text of ["ob-process: list: command failed", '[{"id":', "{}"]) {
+      processList = text
+      const res = await manage(
+        "/api/threads/w1/status",
+        undefined,
+        managedDb(),
+        "GET",
+      )
+      const body = await res.json()
+      expect(body, text).toMatchObject({ state: "stalled" })
+      expect(body, text).not.toHaveProperty("processes")
+    }
+  })
+
   test("jobs started without --session are counted, never folded into none (#168)", async () => {
     installManageFetch({
       // a prompt ten minutes old and nothing answered: a stalled turn

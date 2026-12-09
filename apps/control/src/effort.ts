@@ -253,9 +253,10 @@ export function threadStepsView(
 
 /**
  * The agent a control-plane-authored prompt into `sessionId` runs on: the
- * thread's own binding, else the default capped agent. The stuck nudge and
- * the watchdog wrap-up use it, so an unlimited member's wrap-up is not
- * nudged onto the capped agent (#168). Never throws on a stub db.
+ * thread's own binding, else the default capped agent. The stuck sweep's
+ * wrap-up nudge uses it, so an unlimited member's wrap-up is not nudged
+ * onto the capped agent (#168). The watchdog's own wrap-up deliberately
+ * does not: a security stop always runs capped. Never throws on a stub db.
  */
 export function threadNudgeAgent(
   db: Db,
@@ -431,15 +432,17 @@ function isTurnBoundary(messages: unknown[], index: number): boolean {
 }
 
 /**
- * Steps the newest turn took: its assistant messages, compaction summaries
- * excluded, counted back to the user prompt that started them. opencode
- * writes one assistant message per step (measured on 1.19.6: a 3-step cap
- * leaves exactly three) and its own step counter is not reset by a
- * mid-turn compaction, so the walk skips opencode's compaction messages and
- * keeps counting across them — a 512-step turn that compacted once still
- * reads 512, not the steps since the compaction. Null when the list is
- * unreadable or holds no turn. Still a lower bound: pruned messages hide
- * steps, which only keeps the check below from firing.
+ * Steps the newest turn took: every assistant message from the user prompt
+ * that started them, a mid-turn compaction's summary included. opencode
+ * spends one step of the cap on that compaction and records it as a
+ * summary where a main message would be (measured on 1.19.6: a 6-step cap
+ * with one compaction is cut at five main messages, a 9-step cap at
+ * eight; with none, exactly at the cap) — so main messages plus summaries
+ * is the count that reads the cap, and skipping the summaries left a cut
+ * turn one short of it, passing for a clean one. The walk keeps counting
+ * across opencode's compaction messages: its counter is not reset by them.
+ * Null when the list is unreadable or holds no turn. Still a lower bound:
+ * pruned messages hide steps, which only keeps the check below from firing.
  */
 export function turnSteps(messages: unknown): number | null {
   if (!Array.isArray(messages)) return null
@@ -454,7 +457,9 @@ export function turnSteps(messages: unknown): number | null {
   let steps = 0
   for (let i = start + 1; i < messages.length; i++) {
     const info = infoAt(messages, i)
-    if (info?.role !== "assistant" || info.summary === true) continue
+    if (info?.role !== "assistant") continue
+    // The compaction's summary counts like any other assistant message:
+    // it is where the step it spent was recorded.
     steps++
   }
   return steps
