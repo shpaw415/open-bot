@@ -9,13 +9,20 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "ob-snapshots-"))
 const db: Db = openDatabase(join(process.env.DATA_DIR, "bot.sqlite"))
 
 const {
+  ADOPT_MAX,
   DEFAULT_MEDIA_CAP_MB,
   MEDIA_CAP_KEY,
   MAX_MEDIA_CAP_MB,
   MEDIA_DIR,
+  adoptSessionMedia,
+  adoptTarget,
+  adoptTargets,
+  adoptable,
+  adoptionDone,
   collectTargets,
   deleteSessionMedia,
   mediaCapMb,
+  mediaManifest,
   pruneWorkspaceMedia,
   snapshotOne,
   snapshotUrlFor,
@@ -173,6 +180,8 @@ test("pruneWorkspaceMedia deletes oldest rows over the cap", () => {
     messageId: "mo",
     path: "/home/agent/workspace/a.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 600_000,
     createdAt: 1,
   })
@@ -183,6 +192,8 @@ test("pruneWorkspaceMedia deletes oldest rows over the cap", () => {
     messageId: "mm",
     path: "/home/agent/workspace/b.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 600_000,
     createdAt: 2,
   })
@@ -193,6 +204,8 @@ test("pruneWorkspaceMedia deletes oldest rows over the cap", () => {
     messageId: "mn",
     path: "/home/agent/workspace/c.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 600_000,
     createdAt: 3,
   })
@@ -220,6 +233,8 @@ test("deleteSessionMedia removes a thread's snapshots", () => {
     messageId: "m9",
     path: "/home/agent/workspace/d.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 10,
     createdAt: Date.now(),
   })
@@ -271,4 +286,128 @@ test("admin settings route validates and applies the cap", async () => {
       role: "user",
     })) as Response,
   ).toMatchObject({ status: 403 })
+})
+
+const sized = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82,
+  0, 0, 7, 0x80, 0, 0, 4, 0xb0, 8, 2, 0, 0, 0,
+])
+
+function contentServer(payload: Buffer, hits: { count: number }) {
+  return Bun.serve({
+    port: 0,
+    fetch() {
+      hits.count += 1
+      return new Response(
+        JSON.stringify({
+          type: "binary",
+          encoding: "base64",
+          content: payload.toString("base64"),
+        }),
+        { headers: { "content-type": "application/json" } },
+      )
+    },
+  })
+}
+
+test("adoptTarget keeps workspace media only", () => {
+  expect(adoptTarget("m1", "/home/agent/workspace/a.png")).toEqual({
+    messageId: "m1",
+    path: "/home/agent/workspace/a.png",
+    kind: "image",
+  })
+  expect(adoptTarget("m1", "file:///home/agent/workspace/v/a.mp4")?.kind).toBe(
+    "video",
+  )
+  expect(adoptTarget("m1", "/home/agent/workspace/scene.glb")?.kind).toBe(
+    "model3d",
+  )
+  expect(adoptTarget("m1", "/etc/passwd")).toBeNull()
+  expect(adoptTarget("m1", "/home/agent/.ssh/id_rsa")).toBeNull()
+  expect(adoptTarget("", "/home/agent/workspace/a.png")).toBeNull()
+  expect(adoptTarget(null, "/home/agent/workspace/a.png")).toBeNull()
+  expect(adoptTarget("m1", 42)).toBeNull()
+})
+
+test("adoptable queues nothing while the store is off and caps a request", () => {
+  const targets = Array.from({ length: ADOPT_MAX + 5 }, (_, index) => ({
+    messageId: `m${index}`,
+    path: `/home/agent/workspace/${index}.png`,
+    kind: "image" as const,
+  }))
+  expect(adoptable(db, targets)).toHaveLength(ADOPT_MAX)
+  db.setSetting(MEDIA_CAP_KEY, "0")
+  expect(adoptable(db, targets)).toEqual([])
+  expect(adoptSessionMedia(db, "u1", "s-adopt", targets)).toBe(0)
+  db.setSetting(MEDIA_CAP_KEY, "512")
+})
+
+test("adoptTargets reads each target once, with its pixel size in the manifest", async () => {
+  const hits = { count: 0 }
+  const server = contentServer(sized, hits)
+  try {
+    const base = `http://127.0.0.1:${server.port}`
+    const targets = [
+      {
+        messageId: "ma",
+        path: "/home/agent/workspace/old-a.png",
+        kind: "image" as const,
+      },
+      {
+        messageId: "mb",
+        path: "/home/agent/workspace/old-b.png",
+        kind: "image" as const,
+      },
+    ]
+    await adoptTargets(db, "u1", "s-adopt", base, {}, targets)
+    await adoptTargets(db, "u1", "s-adopt", base, {}, targets)
+    expect(hits.count).toBe(2)
+    const manifest = mediaManifest(db, "u1", "s-adopt")
+    expect(manifest.map((row) => row.path.split("/").pop())).toEqual([
+      "old-a.png",
+      "old-b.png",
+    ])
+    expect(manifest[0]).toMatchObject({
+      messageId: "ma",
+      width: 1920,
+      height: 1200,
+    })
+    expect(manifest[0]?.url).toMatch(
+      /^\/api\/workspace\/snapshot\/[^/]+\/old-a\.png$/,
+    )
+    expect(mediaManifest(db, "u1", "s-other")).toEqual([])
+    expect(mediaManifest(db, "someone-else", "s-adopt")).toEqual([])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("adoptSessionMedia queues per user and reads a target once", async () => {
+  const hits = { count: 0 }
+  const server = contentServer(sized, hits)
+  try {
+    const source = async () => ({
+      base: `http://127.0.0.1:${server.port}`,
+      auth: {},
+    })
+    const target = {
+      messageId: "mq",
+      path: "/home/agent/workspace/queued.png",
+      kind: "image" as const,
+    }
+    expect(adoptSessionMedia(db, "u1", "s-queue", [target], source)).toBe(1)
+    expect(adoptSessionMedia(db, "u1", "s-queue", [target], source)).toBe(1)
+    expect(adoptSessionMedia(db, "u1", "s-queue", [], source)).toBe(0)
+    await adoptionDone("u1")
+    expect(hits.count).toBe(1)
+    expect(mediaManifest(db, "u1", "s-queue")).toHaveLength(1)
+    const failing = async () => {
+      throw new Error("desktop stopped")
+    }
+    expect(adoptSessionMedia(db, "u1", "s-queue", [target], failing)).toBe(1)
+    await adoptionDone("u1")
+    expect(mediaManifest(db, "u1", "s-queue")).toHaveLength(1)
+  } finally {
+    server.stop(true)
+  }
 })

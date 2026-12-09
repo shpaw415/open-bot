@@ -73,10 +73,20 @@ class FakeSocket {
   onerror: (() => void) | null = null
   onmessage: ((event: { data: string }) => void) | null = null
   closed = false
-  constructor(_url: string) { FakeSocket.sockets.push(this) }
-  close() { this.closed = true; this.onclose?.() }
-  open() { this.onopen?.(); this.sendEvent("opencode.up") }
-  sendEvent(type: string) { this.onmessage?.({ data: JSON.stringify({ type }) }) }
+  constructor(_url: string) {
+    FakeSocket.sockets.push(this)
+  }
+  close() {
+    this.closed = true
+    this.onclose?.()
+  }
+  open() {
+    this.onopen?.()
+    this.sendEvent("opencode.up")
+  }
+  sendEvent(type: string) {
+    this.onmessage?.({ data: JSON.stringify({ type }) })
+  }
 }
 
 function StreamProbe() {
@@ -94,7 +104,7 @@ test("shared event stream reconnects after close and retires a silent half-open 
   FakeSocket.sockets = []
   const probe = await mountProbe(<StreamProbe />)
   try {
-    const socket = FakeSocket.sockets.at(-1)!
+    const socket = lastSocket()
     await act(async () => socket.open())
     expect(probe.text("live")).toBe("true")
     await act(async () => socket.close())
@@ -102,20 +112,90 @@ test("shared event stream reconnects after close and retires a silent half-open 
     const before = FakeSocket.sockets.length
     await flush(1100)
     expect(FakeSocket.sockets.length).toBe(before + 1)
-    const reconnected = FakeSocket.sockets.at(-1)!
+    const reconnected = lastSocket()
     await act(async () => reconnected.open())
     expect(probe.text("live")).toBe("true")
     clock += 91_000
-    await act(async () => { window.dispatchEvent(new Event("online")) })
+    await act(async () => {
+      window.dispatchEvent(new Event("online"))
+    })
     expect(reconnected.closed).toBe(true)
     expect(probe.text("live")).toBe("false")
-    const recovered = FakeSocket.sockets.at(-1)!
+    const recovered = lastSocket()
     expect(recovered).not.toBe(reconnected)
     await act(async () => recovered.open())
     expect(probe.text("live")).toBe("true")
   } finally {
     await probe.unmount()
     Date.now = originalNow
+    globalThis.WebSocket = originalSocket
+  }
+})
+
+function lastSocket(): FakeSocket {
+  const socket = FakeSocket.sockets.at(-1)
+  if (!socket) throw new Error("the stream opened no socket")
+  return socket
+}
+
+function ReconnectProbe({ enabled }: { enabled: boolean }) {
+  const { live, reconnects } = useEventStream(enabled)
+  return (
+    <>
+      <span data-testid="live">{String(live)}</span>
+      <span data-testid="reconnects">{reconnects}</span>
+    </>
+  )
+}
+
+test("reconnects counts re-connections only: the first connect of a mount is not one", async () => {
+  const originalSocket = globalThis.WebSocket
+  ;(globalThis as any).WebSocket = FakeSocket
+  FakeSocket.sockets = []
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  let root: Root | null = null
+  await act(async () => {
+    root = createRoot(container)
+    root.render(<ReconnectProbe enabled />)
+  })
+  const text = (id: string) =>
+    container.querySelector(`[data-testid="${id}"]`)?.textContent
+  try {
+    const first = lastSocket()
+    expect(text("live")).toBe("false")
+    await act(async () => first.open())
+    expect(text("live")).toBe("true")
+    expect(text("reconnects")).toBe("0")
+
+    // A drop and a recovery is one re-connection.
+    await act(async () => first.close())
+    expect(text("reconnects")).toBe("0")
+    await flush(1100)
+    const second = lastSocket()
+    expect(second).not.toBe(first)
+    await act(async () => second.open())
+    expect(text("reconnects")).toBe("1")
+
+    // Disabled (desktop asleep) and enabled again: the stream was live
+    // before, but this is that consumer's first connection since.
+    await act(async () => root?.render(<ReconnectProbe enabled={false} />))
+    expect(text("live")).toBe("false")
+    await act(async () => root?.render(<ReconnectProbe enabled />))
+    const third = lastSocket()
+    expect(third).not.toBe(second)
+    await act(async () => third.open())
+    expect(text("live")).toBe("true")
+    expect(text("reconnects")).toBe("1")
+
+    await act(async () => third.close())
+    await flush(1100)
+    const fourth = lastSocket()
+    await act(async () => fourth.open())
+    expect(text("reconnects")).toBe("2")
+  } finally {
+    await act(async () => root?.unmount())
+    container.remove()
     globalThis.WebSocket = originalSocket
   }
 })

@@ -38,6 +38,7 @@ import {
   api,
   clientId,
   type DesktopStatus,
+  getJson,
   isTeamLockedError,
   type Me,
   waitForDesktop,
@@ -78,7 +79,6 @@ import {
   handoffStamp,
   lastHandoffStamp,
   type MediaMap,
-  mediaKey,
   modelActivity,
   nearBottom,
   type PluginCardBlock,
@@ -99,6 +99,7 @@ import {
 } from "./chat-view"
 import { Chip } from "./chip"
 import { ComposerPickers } from "./composer-controls"
+import { useConversations } from "./conversations"
 import {
   clearComposerSeed,
   consumeComposerSeed,
@@ -130,6 +131,7 @@ import {
   useElementWidth,
   useEventStream,
   useMobile,
+  useSettledTask,
   useUnreadThreads,
   useViewportBelow,
 } from "./hooks"
@@ -173,9 +175,19 @@ import {
 } from "./join-file"
 import { JoinedFiles } from "./joined-files"
 import { createLatestGuard } from "./latest-guard"
-import { MediaImage } from "./MediaDownload"
+import { MediaImage, MediaScopeProvider, type MediaSize } from "./MediaDownload"
 import { MediaVault } from "./MediaVault"
-import { useConversations } from "./conversations"
+import {
+  forgetManifest,
+  type MediaEntry,
+  manifestEntries,
+  mediaMapOf,
+  mediaRefs,
+  mediaSizesOf,
+  mediaSourcesOf,
+  readManifest,
+  writeManifest,
+} from "./media-manifest"
 import {
   EMPTY_PAGE_META,
   infoPredatesWindow,
@@ -312,6 +324,8 @@ type ThreadDirInfo = {
 type SessionStatus = { type?: string }
 
 const FOLDERS_COLLAPSED_KEY = "ob-thread-folders-collapsed"
+/** The manifest request is small; a control plane that cannot answer must not hold images back for long. */
+const MEDIA_REQUEST_MS = 4000
 
 type Phase = "starting" | "running" | "sleeping"
 type LocalReceipt = SendReceipt & { sessionId: string }
@@ -2883,6 +2897,26 @@ export function Workspace({
   const prependScrollRef = useRef<{ height: number; top: number } | null>(null)
   const topSentinelRef = useRef<HTMLDivElement | null>(null)
   const [mediaMap, setMediaMap] = useState<MediaMap>(new Map())
+  // Pixel size by snapshot URL (the manifest carries it) and whether this
+  // thread's manifest has settled: an image must not start on a live URL
+  // that its snapshot is about to replace — that downloaded each one twice.
+  const [mediaSizes, setMediaSizes] = useState<Map<string, MediaSize>>(
+    () => new Map(),
+  )
+  const [mediaThumbs, setMediaThumbs] = useState<Map<string, string>>(
+    () => new Map(),
+  )
+  const applyMedia = useCallback((entries: ReadonlyMap<string, MediaEntry>) => {
+    setMediaMap(mediaMapOf(entries))
+    setMediaSizes(mediaSizesOf(entries))
+    const thumbs = new Map<string, string>()
+    for (const [thumb, source] of mediaSourcesOf(entries))
+      thumbs.set(source, thumb)
+    setMediaThumbs(thumbs)
+  }, [])
+  const [mediaReady, setMediaReady] = useState(true)
+  const mediaAskedRef = useRef("")
+  const brokenMediaRef = useRef(new Set<string>())
   const draftRef = useRef("")
   const draftSessionRef = useRef("")
   const joinedStore = useRef(new Map<string, JoinedFile[]>())
@@ -3471,7 +3505,15 @@ export function Workspace({
   const stoppingRef = useRef(false)
 
   const running = phase === "running"
-  const { live, subscribe } = useEventStream(running)
+  const { live, reconnects, subscribe } = useEventStream(running)
+  const [mountedTabs, setMountedTabs] = useState<ReadonlySet<WorkspaceTab>>(
+    () => new Set(tab === "chat" || tab === "desktop" ? [] : [tab]),
+  )
+  useEffect(() => {
+    setMountedTabs((current) =>
+      current.has(tab) ? current : new Set([...current, tab]),
+    )
+  }, [tab])
 
   useEffect(() => {
     return subscribe((event) => {
@@ -3731,7 +3773,7 @@ export function Workspace({
       setQueueItems([])
     }
     void loadQueue(sessionId)
-  }, [sessionId, loadQueue, live])
+  }, [sessionId, loadQueue, reconnects])
   // Screen back on: the page may have been frozen with the socket
   // still nominally open, so no reconnect (no live toggle) ever
   // signals the missed queue.changed events. Resync the dock on
@@ -4043,14 +4085,8 @@ export function Workspace({
         // The desktop routes start the desktop server-side (ensure), so a
         // failed poll here means "unavailable right now" — never an empty
         // list. The status is kept per-source and surfaced with a retry.
-        fetch("/api/opencode/session").then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          return res.json()
-        }),
-        fetch("/api/opencode/session/status").then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          return res.json()
-        }),
+        getJson("/api/opencode/session"),
+        getJson("/api/opencode/session/status"),
         // Auxiliary sources fail soft but NOT to empty: null keeps the last
         // good data on screen instead of wiping folders/personas/assignments
         // because one auxiliary request hiccuped.
@@ -4240,22 +4276,30 @@ export function Workspace({
     }
   }, [running])
 
-  useEffect(() => {
-    if (!running) {
-      setModels([])
-      setModelsError("")
-      return
-    }
+  // The catalog probes every provider and takes seconds: the composer
+  // shows the current model meanwhile, so the list is asked for once the
+  // open thread has painted instead of sharing its first load.
+  const [modelsWanted, setModelsWanted] = useState(false)
+  const modelsSettled = running && !messagesLoading
+  useSettledTask(() => {
+    setModelsWanted(true)
     void loadModels()
-  }, [running, loadModels])
+  }, modelsSettled)
+  useEffect(() => {
+    if (running) return
+    setModels([])
+    setModelsError("")
+    setModelsWanted(false)
+  }, [running])
 
   // retry while the list is empty: opencode restarts after a provider login,
   // so the first fetch can land mid-restart
   useEffect(() => {
-    if (!running || models.length > 0 || modelsLoading) return
+    if (!running || !modelsWanted) return
+    if (models.length > 0 || modelsLoading) return
     const timer = setInterval(() => void loadModels(), 5000)
     return () => clearInterval(timer)
-  }, [running, models.length, modelsLoading, loadModels])
+  }, [running, modelsWanted, models.length, modelsLoading, loadModels])
 
   // the control plane restarts OpenCode when its model catalog goes stale
   // (new model releases); refetch so they appear without a dashboard reload
@@ -4292,7 +4336,13 @@ export function Workspace({
     stickRef.current = true
     setAtBottom(true)
     setReadingMode(false)
-    setMediaMap(new Map())
+    // A manifest kept from an earlier visit pins and sizes every image at
+    // once; this visit's answer (still to come) is what lets the rest load.
+    const stored = sessionId ? readManifest(sessionId) : null
+    applyMedia(stored ?? new Map())
+    setMediaReady(!sessionId)
+    mediaAskedRef.current = ""
+    brokenMediaRef.current = new Set()
     setMessagesError(false)
     let cancelled = false
     if (sessionId && !cached) {
@@ -4312,37 +4362,112 @@ export function Workspace({
   const loadMedia = useCallback(async () => {
     const id = sessionId
     if (!id || !running) {
-      setMediaMap(new Map())
+      applyMedia(new Map())
+      setMediaReady(true)
       return
     }
     const seq = mediaGuard.current.begin()
     try {
-      const res = await fetch(
-        `/api/workspace/snapshots?sessionId=${encodeURIComponent(id)}`,
-      )
-      if (!res.ok) return
+      // One round trip: the thread's snapshots come back, and the media
+      // without one (an older thread's images) is copied into the store in
+      // the background — served from there, yearly cached, from then on.
+      const body = await api<{ media?: unknown }>("/api/workspace/snapshots", {
+        method: "POST",
+        body: JSON.stringify({
+          sessionId: id,
+          media: mediaRefs(messagesRef.current),
+        }),
+        signal: AbortSignal.timeout(MEDIA_REQUEST_MS),
+      }).catch(async (caught: unknown) => {
+        // A control plane without the adoption route still lists snapshots.
+        if (caught instanceof ApiHttpError && caught.status === 404)
+          return api<{ media?: unknown }>(
+            `/api/workspace/snapshots?sessionId=${encodeURIComponent(id)}`,
+            { signal: AbortSignal.timeout(MEDIA_REQUEST_MS) },
+          )
+        throw caught
+      })
       // A late response for the previous thread must not replace the
       // current thread's media map.
       if (!mediaGuard.current.isCurrent(seq) || sessionIdRef.current !== id)
         return
-      const body = (await res.json()) as {
-        media?: { messageId: string; path: string; url: string }[]
-      }
-      const next = new Map<string, string>()
-      for (const row of body.media ?? [])
-        next.set(mediaKey(row.messageId, row.path), row.url)
-      setMediaMap(next)
+      const entries = manifestEntries(body)
+      for (const url of brokenMediaRef.current)
+        for (const [key, entry] of entries)
+          if (entry.url === url) entries.delete(key)
+      writeManifest(id, entries)
+      applyMedia(entries)
     } catch {
       // keep the previous map; live paths still render
+    } finally {
+      if (mediaGuard.current.isCurrent(seq) && sessionIdRef.current === id)
+        setMediaReady(true)
     }
-  }, [sessionId, running])
+  }, [sessionId, running, applyMedia])
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: live re-runs the load after a reconnect
   useEffect(() => {
-    void loadMedia()
-  }, [loadMedia, live])
+    if (reconnects) void loadMedia()
+  }, [loadMedia, reconnects])
 
   const scheduleMediaLoad = useDebounced(() => void loadMedia(), 500)
+
+  // The media the loaded window shows: a new set (first paint of a cold
+  // thread, an older page, a reply with new images) asks for its manifest.
+  const mediaSignature = useMemo(
+    () =>
+      mediaRefs(messages)
+        .map((ref) => `${ref.messageId}\n${ref.path}`)
+        .join("\n"),
+    [messages],
+  )
+  useEffect(() => {
+    if (!sessionId || !running) return
+    // An empty window has not loaded yet: nothing is "ready" until its
+    // messages say whether they show media.
+    if (!mediaSignature) {
+      if (messages.length > 0) setMediaReady(true)
+      return
+    }
+    if (mediaAskedRef.current === mediaSignature) return
+    mediaAskedRef.current = mediaSignature
+    void loadMedia()
+  }, [mediaSignature, sessionId, running, loadMedia, messages.length])
+
+  const reportBrokenMedia = useCallback(
+    (src: string) => {
+      // A stored snapshot is gone (pruned under the cap): this visit falls
+      // back to the live path, and the control plane snapshots it anew.
+      const id = sessionIdRef.current
+      if (!id) return
+      brokenMediaRef.current.add(src)
+      forgetManifest(id)
+      setMediaMap((current) => {
+        if (![...current.values()].includes(src)) return current
+        const next = new Map(current)
+        for (const [key, url] of current) if (url === src) next.delete(key)
+        return next
+      })
+      setMediaSizes((current) => {
+        if (!current.has(src)) return current
+        const next = new Map(current)
+        next.delete(src)
+        return next
+      })
+      mediaAskedRef.current = ""
+      scheduleMediaLoad()
+    },
+    [scheduleMediaLoad],
+  )
+
+  const mediaScope = useMemo(
+    () => ({
+      ready: mediaReady,
+      sizeOf: (src: string) => mediaSizes.get(src) ?? null,
+      thumbOf: (src: string) => mediaThumbs.get(src) ?? null,
+      reportBroken: reportBrokenMedia,
+    }),
+    [mediaReady, mediaSizes, mediaThumbs, reportBrokenMedia],
+  )
 
   const tick = useCallback(async () => {
     const id = sessionId
@@ -4351,10 +4476,8 @@ export function Workspace({
     const isCurrent = () =>
       tickGuard.current.isCurrent(seq) && sessionIdRef.current === id
     // Status must not wait behind a large first-time history backfill.
-    void fetch("/api/opencode/session/status")
-      .then(async (response) => {
-        if (!response.ok) return
-        const status = await response.json()
+    void getJson("/api/opencode/session/status")
+      .then((status) => {
         if (isCurrent() && status && typeof status === "object")
           setSessionStatus(status as Record<string, SessionStatus>)
       })
@@ -4391,7 +4514,7 @@ export function Workspace({
   // biome-ignore lint/correctness/useExhaustiveDependencies: live re-runs the load after a reconnect
   useEffect(() => {
     void tick()
-  }, [tick, live])
+  }, [tick, reconnects])
 
   const scheduleTick = useDebounced(() => void tick(), 250)
 
@@ -4528,6 +4651,7 @@ export function Workspace({
         deadThreadsRef.current.add(sessionId)
         writeDraft(localStorage, sessionId, "")
         void conversations.remove(sessionId)
+        forgetManifest(sessionId)
         setQueueItems([])
         setSessionId("")
         setMessages([])
@@ -4607,7 +4731,7 @@ export function Workspace({
     }
     setSessionsLoading(true)
     void loadThreads()
-  }, [running, loadThreads, live])
+  }, [running, loadThreads, reconnects])
 
   const scheduleThreads = useDebounced(() => void loadThreads(), 300)
 
@@ -4779,7 +4903,15 @@ export function Workspace({
     }
     window.addEventListener(OPEN_THREAD_EVENT, onOpen)
     return () => window.removeEventListener(OPEN_THREAD_EVENT, onOpen)
-  }, [sessionId, mobile, onTab, blankChatRef, scheduleTick, applyPageMeta, conversations])
+  }, [
+    sessionId,
+    mobile,
+    onTab,
+    blankChatRef,
+    scheduleTick,
+    applyPageMeta,
+    conversations,
+  ])
 
   // the composer owns the draft text; track which thread it belongs to so a
   // draft typed before a thread exists can migrate to the first thread
@@ -6021,10 +6153,13 @@ export function Workspace({
 
   const scheduleCron = useDebounced(() => void loadCron(), 300)
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: live re-runs the load after a reconnect
+  // The cron list feeds the composer's @cron references; it is not on the
+  // first screen, so it is asked for once the open thread has painted.
+  const cronSettled = running && !messagesLoading
+  useSettledTask(() => void loadCron(), cronSettled)
   useEffect(() => {
-    void loadCron()
-  }, [loadCron, live])
+    if (reconnects) void loadCron()
+  }, [loadCron, reconnects])
 
   // @cron composer references stay fresh without the cron view
   useEffect(() => {
@@ -6797,105 +6932,108 @@ export function Workspace({
                         ) : null}
                       </Stack>
                     ) : (
-                      <div className="ob-chat-log-inner" ref={attachLogInner}>
-                        {pageMetaState.hasMore ? (
-                          <div ref={topSentinelRef} className="ob-load-older">
-                            {olderLoading ? (
-                              <MessageSkeletons
-                                rows={3}
-                                label={THREADS_UI.loadingOlder}
-                              />
-                            ) : olderError ? (
-                              <Button
-                                size="small"
-                                variant="outlined"
-                                onClick={() => void loadOlder()}
-                              >
-                                {`${THREADS_UI.olderLoadFailed} ${THREADS_UI.retry}`}
-                              </Button>
+                      <MediaScopeProvider value={mediaScope}>
+                        <div className="ob-chat-log-inner" ref={attachLogInner}>
+                          {pageMetaState.hasMore ? (
+                            <div ref={topSentinelRef} className="ob-load-older">
+                              {olderLoading ? (
+                                <MessageSkeletons
+                                  rows={3}
+                                  label={THREADS_UI.loadingOlder}
+                                />
+                              ) : olderError ? (
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  onClick={() => void loadOlder()}
+                                >
+                                  {`${THREADS_UI.olderLoadFailed} ${THREADS_UI.retry}`}
+                                </Button>
+                              ) : (
+                                <Button
+                                  size="small"
+                                  variant="text"
+                                  onClick={() => void loadOlder()}
+                                >
+                                  {THREADS_UI.loadOlder}
+                                </Button>
+                              )}
+                            </div>
+                          ) : null}
+                          {timeline.map((row) =>
+                            row.kind === "work" ? (
+                              <WorkLine key={row.key} work={row.work} />
                             ) : (
-                              <Button
-                                size="small"
-                                variant="text"
-                                onClick={() => void loadOlder()}
-                              >
-                                {THREADS_UI.loadOlder}
-                              </Button>
-                            )}
-                          </div>
-                        ) : null}
-                        {timeline.map((row) =>
-                          row.kind === "work" ? (
-                            <WorkLine key={row.key} work={row.work} />
-                          ) : (
-                            <MessageBubble
-                              key={bubbleKeys[row.index]}
-                              entry={row.entry}
-                              index={row.index}
-                              bubbleKey={bubbleKeys[row.index] ?? ""}
-                              speechKey={speakingKey}
-                              speechLoading={speechLoadingKey}
-                              lastHandoff={lastHandoff}
-                              held={held}
-                              screenOutcome={screenOutcome}
-                              screenLive={screenLive}
-                              screenPath={screen?.path ?? ""}
-                              screenError={screenError}
-                              screenOpened={screenMode !== "closed"}
-                              screenReloadKey={desktopKey}
-                              running={running}
-                              sending={sending}
-                              stopping={stopping}
-                              controlBusy={controlBusy}
-                              renderers={pluginRenderers}
-                              onTakeControl={bubbleActions.takeControl}
-                              onScreenDone={bubbleActions.screenDone}
-                              onReleaseSilent={bubbleActions.releaseSilent}
-                              onScreenLater={bubbleActions.screenLater}
-                              onScreenResume={bubbleActions.screenResume}
-                              onOpenScreen={bubbleActions.openScreen}
-                              onCloseScreen={bubbleActions.closeScreen}
-                              onScreenRetry={bubbleActions.screenRetry}
-                              onStartDesktop={bubbleActions.startDesktop}
-                              onOpenPreview={bubbleActions.openPreview}
-                              onOpenCouncil={bubbleActions.openCouncil}
-                              openedCouncil={
-                                councilMode !== "closed" ? councilName : ""
-                              }
-                              previewLive={showLivePreview({
-                                preview: Boolean(row.entry.message.preview),
-                                isLast: row.index === lastPreview,
-                              })}
-                              previewOpened={previewMode !== "closed"}
-                              previewSrc={previewSrc}
-                              previewError={previewError}
-                              onSpeak={speakText}
-                              onStopSpeak={stopSpeaking}
-                              onSplit={bubbleActions.splitThread}
-                              splitting={
-                                splittingId !== "" &&
-                                splittingId === row.entry.message.lastMessageId
-                              }
-                              splitDisabled={
-                                splittingId !== "" || sending || stopping
-                              }
+                              <MessageBubble
+                                key={bubbleKeys[row.index]}
+                                entry={row.entry}
+                                index={row.index}
+                                bubbleKey={bubbleKeys[row.index] ?? ""}
+                                speechKey={speakingKey}
+                                speechLoading={speechLoadingKey}
+                                lastHandoff={lastHandoff}
+                                held={held}
+                                screenOutcome={screenOutcome}
+                                screenLive={screenLive}
+                                screenPath={screen?.path ?? ""}
+                                screenError={screenError}
+                                screenOpened={screenMode !== "closed"}
+                                screenReloadKey={desktopKey}
+                                running={running}
+                                sending={sending}
+                                stopping={stopping}
+                                controlBusy={controlBusy}
+                                renderers={pluginRenderers}
+                                onTakeControl={bubbleActions.takeControl}
+                                onScreenDone={bubbleActions.screenDone}
+                                onReleaseSilent={bubbleActions.releaseSilent}
+                                onScreenLater={bubbleActions.screenLater}
+                                onScreenResume={bubbleActions.screenResume}
+                                onOpenScreen={bubbleActions.openScreen}
+                                onCloseScreen={bubbleActions.closeScreen}
+                                onScreenRetry={bubbleActions.screenRetry}
+                                onStartDesktop={bubbleActions.startDesktop}
+                                onOpenPreview={bubbleActions.openPreview}
+                                onOpenCouncil={bubbleActions.openCouncil}
+                                openedCouncil={
+                                  councilMode !== "closed" ? councilName : ""
+                                }
+                                previewLive={showLivePreview({
+                                  preview: Boolean(row.entry.message.preview),
+                                  isLast: row.index === lastPreview,
+                                })}
+                                previewOpened={previewMode !== "closed"}
+                                previewSrc={previewSrc}
+                                previewError={previewError}
+                                onSpeak={speakText}
+                                onStopSpeak={stopSpeaking}
+                                onSplit={bubbleActions.splitThread}
+                                splitting={
+                                  splittingId !== "" &&
+                                  splittingId ===
+                                    row.entry.message.lastMessageId
+                                }
+                                splitDisabled={
+                                  splittingId !== "" || sending || stopping
+                                }
+                              />
+                            ),
+                          )}
+                          {messagesLoading ? (
+                            <MessageSkeletons
+                              rows={2}
+                              label={THREADS_UI.messagesCatchingUp}
                             />
-                          ),
-                        )}
-                        {messagesLoading ? (
-                          <MessageSkeletons
-                            rows={2}
-                            label={THREADS_UI.messagesCatchingUp}
+                          ) : null}
+                          <QueueDock
+                            items={queueItems}
+                            busyId={queueBusyId}
+                            onSendNow={(id) => void sendNowQueued(id)}
+                            onRemove={(id) => void removeQueuedMessage(id)}
+                            onSaveEdit={saveQueuedEdit}
                           />
-                        ) : null}
-                        <QueueDock
-                          items={queueItems}
-                          busyId={queueBusyId}
-                          onSendNow={(id) => void sendNowQueued(id)}
-                          onRemove={(id) => void removeQueuedMessage(id)}
-                          onSaveEdit={saveQueuedEdit}
-                        />
-                      </div>
+                        </div>
+                      </MediaScopeProvider>
                     )}
                     {!atBottom && shown.length > 0 ? (
                       <div className="ob-jump-wrap">
@@ -7133,6 +7271,7 @@ export function Workspace({
                   onSelect={selectCouncilMember}
                   subscribe={subscribe}
                   live={live}
+                  reconnects={reconnects}
                   mobile={mobile}
                   councils={councilSwitcherRows}
                   selectedCouncilName={councilName}
@@ -7242,6 +7381,7 @@ export function Workspace({
               onSelect={selectCouncilMember}
               subscribe={subscribe}
               live={live}
+              reconnects={reconnects}
               mobile={mobile}
               councils={councilSwitcherRows}
               selectedCouncilName={councilName}
@@ -7328,6 +7468,9 @@ export function Workspace({
             )}
           </Box>
 
+          {/* Projects and Media mount on first use and stay mounted after:
+              a hidden view must not load — the vault alone fetched every
+              album cover, full size, on each dashboard open. */}
           {/* Projects */}
           <Box
             sx={{
@@ -7337,11 +7480,13 @@ export function Workspace({
               flexDirection: "column",
             }}
           >
-            <MemoProjects
-              subscribe={subscribe}
-              threadBar={threadBar}
-              onThreadDock={onThreadDock}
-            />
+            {mountedTabs.has("projects") ? (
+              <MemoProjects
+                subscribe={subscribe}
+                threadBar={threadBar}
+                onThreadDock={onThreadDock}
+              />
+            ) : null}
           </Box>
 
           <Box
@@ -7352,10 +7497,12 @@ export function Workspace({
               flexDirection: "column",
             }}
           >
-            <MediaVault
-              subscribe={subscribe}
-              onOpenChat={() => onTab("chat")}
-            />
+            {mountedTabs.has("media") ? (
+              <MediaVault
+                subscribe={subscribe}
+                onOpenChat={() => onTab("chat")}
+              />
+            ) : null}
           </Box>
 
           <Drawer

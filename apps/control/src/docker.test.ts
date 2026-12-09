@@ -136,7 +136,7 @@ describe("opencodePatchProgram", () => {
   })
 })
 
-import { runningVerdict } from "./docker"
+import { phaseDuringStart, runningVerdict } from "./docker"
 
 describe("docker inspect running verdict (#101)", () => {
   test("definite answers only for true/false and missing containers", () => {
@@ -160,5 +160,12 @@ describe("docker inspect running verdict (#101)", () => {
     ).toBeNull()
     expect(runningVerdict({ code: 1, stdout: "", stderr: "" })).toBeNull()
     expect(runningVerdict({ code: 0, stdout: "", stderr: "" })).toBeNull()
+  })
+})
+
+describe("desktop phase while a start job runs", () => {
+  test("an ensure on a live desktop is not a start", () => {
+    expect(phaseDuringStart(true)).toBe("running")
+    expect(phaseDuringStart(false)).toBe("starting")
   })
 })

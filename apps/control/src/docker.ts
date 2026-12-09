@@ -50,6 +50,17 @@ import {
 import { ensureVikingUser, vikingUserKey } from "./viking-user"
 
 const starting = new Map<string, Promise<void>>()
+// A start job that found the desktop's container already up: an ensure on
+// a running desktop, not a boot. The desktop is up the whole time, so its
+// phase stays "running" — reading these as "starting" made the dashboard
+// drop to the starting state and re-run every desktop load on first visit.
+const startingWarm = new Set<string>()
+const seenRunning = new Map<string, { at: number; value: boolean }>()
+const SEEN_RUNNING_TTL_MS = 2_000
+const upRetried = new Map<string, number>()
+// Deferred re-syncs that failed while the desktop was up get their retry
+// from routed requests, but not from every one of them: once a minute.
+export const DESKTOP_UP_RETRY_MS = 60_000
 const startErrors = new Map<string, string>()
 
 export function startError(userId: string) {
@@ -290,9 +301,21 @@ export async function isRunning(name: string) {
     )
       .then((result) => runningVerdict(result))
       .catch(() => null)
-    if (verdict !== null) return verdict
+    if (verdict !== null) {
+      seenRunning.set(name, { at: Date.now(), value: verdict })
+      return verdict
+    }
   }
   return false
+}
+
+function forgetRunning(container: string) {
+  seenRunning.delete(container)
+}
+
+/** The phase a desktop reports while a start job is in flight. */
+export function phaseDuringStart(warm: boolean): "starting" | "running" {
+  return warm ? "running" : "starting"
 }
 
 export async function containerIp(name: string, network: string) {
@@ -516,9 +539,27 @@ export async function startDesktop(
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
+  if (await desktopAlreadyUp(userId)) {
+    // A desktop that is up is not failing to start: an earlier error is
+    // obsolete. The IDE's file watcher is otherwise started by the
+    // ladder's last step; a desktop that outlived a control-plane restart
+    // still needs it.
+    startErrors.delete(userId)
+    startFileWatch(userId)
+    desktopUpRetry(userId)
+    return
+  }
   startErrors.delete(userId)
-  const job = withLifecycle(userId, () =>
-    startDesktopInner(
+  const container = names(userId).opencode
+  const seen = seenRunning.get(container)
+  // Seen running a moment ago: an ensure on a live desktop. The optimistic
+  // flag closes the gap until the job's own inspect answers.
+  if (seen?.value && Date.now() - seen.at < SEEN_RUNNING_TTL_MS)
+    startingWarm.add(userId)
+  const job = withLifecycle(userId, async () => {
+    if (await isRunning(container)) startingWarm.add(userId)
+    else startingWarm.delete(userId)
+    await startDesktopInner(
       userId,
       desktop,
       viking,
@@ -527,8 +568,8 @@ export async function startDesktop(
       video,
       model3d,
       chatKeys,
-    ),
-  )
+    )
+  })
     .catch((error: unknown) => {
       startErrors.set(
         userId,
@@ -536,9 +577,62 @@ export async function startDesktop(
       )
       throw error
     })
-    .finally(() => starting.delete(userId))
+    .finally(() => {
+      starting.delete(userId)
+      startingWarm.delete(userId)
+    })
   starting.set(userId, job)
   return job
+}
+
+export const SIDECAR_CHECK_MS = 15_000
+const sidecarsChecked = new Map<string, number>()
+
+async function alive(name: string): Promise<boolean> {
+  try {
+    return Boolean(await isRunning(name))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The desktop is up with both sidecars and nothing is starting it: a
+ * request routed to it needs no start ladder (a dozen docker round trips,
+ * three health waits and the boot re-syncs). A start in flight is never
+ * "already up" — its container exists before its daemon answers.
+ */
+export async function desktopAlreadyUp(userId: string): Promise<boolean> {
+  if (starting.has(userId)) return false
+  const n = names(userId)
+  const seen = seenRunning.get(n.opencode)
+  const up =
+    seen && Date.now() - seen.at < SEEN_RUNNING_TTL_MS
+      ? seen.value
+      : await alive(n.opencode)
+  if (!up) return false
+  // A sidecar that died is healed by the ladder; it is looked at now and
+  // then, not on every request.
+  const now = Date.now()
+  if (now - (sidecarsChecked.get(userId) ?? 0) < SIDECAR_CHECK_MS) return true
+  sidecarsChecked.set(userId, now)
+  const healthy = await Promise.all([alive(n.viking), alive(n.computer)])
+  return healthy.every(Boolean)
+}
+
+/** `onDesktopUp` re-syncs for a desktop that stayed up (see DESKTOP_UP_RETRY_MS). */
+export function desktopUpRetry(userId: string) {
+  if (!desktopUpHook) return
+  const now = Date.now()
+  if (now - (upRetried.get(userId) ?? 0) < DESKTOP_UP_RETRY_MS) return
+  upRetried.set(userId, now)
+  desktopUpHook(userId).catch((error: unknown) => {
+    console.error(
+      `desktop-up re-sync failed for ${names(userId).key}: ${
+        error instanceof Error ? error.message : error
+      }`,
+    )
+  })
 }
 
 /**
@@ -556,12 +650,15 @@ async function waitReadyWithHeal(
   headers: HeadersInit | undefined,
   ms: number,
   runArgs: string[],
+  onHeal?: () => void,
 ): Promise<{ ip: string; healed: boolean }> {
   try {
     const ip = await waitHttp(name, network, port, path, headers, ms)
     return { ip, healed: false }
   } catch (error) {
     if (await isRunning(name)) throw error
+    // A recreation is a boot: whoever tracks "already up" must forget it.
+    onHeal?.()
     await removeAndRunDetached(name, runArgs)
     const ip = await waitHttp(name, network, port, path, headers, ms)
     return { ip, healed: true }
@@ -758,6 +855,7 @@ async function startDesktopInner(
   ]
   if (!(await isRunning(n.opencode))) {
     createdOpencode = true
+    startingWarm.delete(userId)
     await captureAptSnapshot(n.opencode, n.home)
     await removeAndRunDetached(n.opencode, opencodeArgs)
   }
@@ -770,6 +868,7 @@ async function startDesktopInner(
     { authorization: auth },
     300000,
     opencodeArgs,
+    () => startingWarm.delete(userId),
   )
   if (opencodeReady.healed) createdOpencode = true
   // OpenCode may have refreshed its Codex OAuth tokens while booting —
@@ -919,9 +1018,12 @@ async function stopDesktopInner(userId: string) {
   markSlept(userId)
   stopFileWatch(userId)
   const n = names(userId)
+  startingWarm.delete(userId)
+  forgetRunning(n.opencode)
   await sh(["docker", "stop", "-t", "5", n.computer], undefined, 90_000)
   await sh(["docker", "stop", "-t", "10", n.opencode], undefined, 90_000)
   await sh(["docker", "stop", "-t", "15", n.viking], undefined, 90_000)
+  forgetRunning(n.opencode)
 }
 
 // Applies an admin-set RAM change to the opencode container without a
@@ -1079,7 +1181,7 @@ async function destroyDesktopInner(userId: string) {
 
 export async function desktopPhase(userId: string) {
   const n = names(userId)
-  if (starting.has(userId)) return "starting" as const
+  if (starting.has(userId)) return phaseDuringStart(startingWarm.has(userId))
   if (await isRunning(n.opencode)) return "running" as const
   return "sleeping" as const
 }

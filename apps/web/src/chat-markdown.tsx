@@ -6,6 +6,7 @@ import { chatImageUrl, chatLinkUrl } from "./chat-view"
 import { MarkdownCodeBlock } from "./code-copy"
 import { remarkAgentFiles } from "./file-refs"
 import {
+  DeferredMedia,
   MediaDownloadButton,
   MediaFullscreenButton,
   MediaImage,
@@ -64,21 +65,25 @@ const markdownComponents: Components = {
     const fileName = nonMediaFileName(src)
     if (fileName) return <ChatLink href={src}>{alt || fileName}</ChatLink>
     if (/\.(mp4|webm)$/i.test(src)) {
+      // The span wrapper is inline-safe: react-markdown renders img inside
+      // <p> when the image shares a paragraph with text, and a div there
+      // trips React's <p> > <div> nesting warning (standalone media is
+      // already unwrapped by the remark plugin).
       return (
-        // Inline-safe wrapper: react-markdown renders img inside <p> when the
-        // image shares a paragraph with text, and a div there trips React's
-        // <p> > <div> nesting warning (standalone media is already unwrapped
-        // by the remark plugin).
-        <span className="ob-media-wrap">
+        <DeferredMedia src={src}>
           {/* biome-ignore lint/a11y/useMediaCaption: generated clips ship without captions */}
           <video src={src} controls preload="metadata" />
           <MediaDownloadButton src={src} />
           <MediaFullscreenButton src={src} alt={alt ?? ""} />
-        </span>
+        </DeferredMedia>
       )
     }
     if (src.startsWith("/api/workspace/model3d") || /\.glb$/i.test(src)) {
-      return <Model3dView src={src} alt={alt ?? ""} />
+      return (
+        <DeferredMedia src={src} className="ob-media-3d">
+          <Model3dView src={src} alt={alt ?? ""} />
+        </DeferredMedia>
+      )
     }
     return <MediaImage src={src} alt={alt ?? ""} />
   },

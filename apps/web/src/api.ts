@@ -53,7 +53,48 @@ export class ApiHttpError extends Error {
   }
 }
 
+// Identical GETs issued in the same task share one request: mount
+// effects, the shell and a view often ask for the same list in the same
+// tick (personas, models, projects…). A read asked for later is always a
+// new round trip — a refetch after a write, a retry, a page coming back
+// to the foreground must not be answered by a request that started
+// before whatever made it necessary.
+let turn = 0
+let turnOpen = false
+function currentTurn(): number {
+  if (!turnOpen) {
+    turnOpen = true
+    setTimeout(() => {
+      turnOpen = false
+      turn += 1
+    }, 0)
+  }
+  return turn
+}
+
+const inflightGets = new Map<
+  string,
+  { turn: number; promise: Promise<unknown> }
+>()
+
+function singleFlight<T>(path: string, start: () => Promise<T>): Promise<T> {
+  const at = currentTurn()
+  const running = inflightGets.get(path)
+  if (running && running.turn === at) return running.promise as Promise<T>
+  const promise = start().finally(() => {
+    if (inflightGets.get(path)?.promise === promise) inflightGets.delete(path)
+  })
+  inflightGets.set(path, { turn: at, promise })
+  return promise
+}
+
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const method = (init?.method ?? "GET").toUpperCase()
+  const run = () => request<T>(path, init)
+  return method === "GET" && !init?.signal ? singleFlight(path, run) : run()
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(path, {
     ...init,
     headers: {
@@ -83,6 +124,20 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     )
   }
   return body
+}
+
+/**
+ * Single-flight GET for callers that read the status themselves: it
+ * rejects with `HTTP <status>` on a non-OK answer instead of parsing an
+ * error body (a failed poll means "unavailable right now", never an empty
+ * list).
+ */
+export function getJson<T>(path: string): Promise<T> {
+  return singleFlight(path, async () => {
+    const response = await fetch(path)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return (await response.json()) as T
+  })
 }
 
 export function isTeamLockedError(caught: unknown): boolean {
