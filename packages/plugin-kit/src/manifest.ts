@@ -490,6 +490,12 @@ export const REVIEW_MANIFEST_CHARS = 150000
 // Paths longer than this cannot be matched by the review tar parser's 100-char
 // name field (no long-name extension support).
 export const REVIEW_TAR_PATH_MAX = 99
+// The control plane bundles `dashboard.pages.ui` into one self-contained HTML
+// file at install (MAX_UI_BUNDLE_BYTES in apps/control/src/plugin-artifact.ts)
+// and refuses a bundle past this size. It is a separate budget from the review
+// windows above: the bundle is built from the sources, the windows apply to
+// the sources themselves.
+export const UI_BUNDLE_MAX_BYTES = 8 * 1024 * 1024
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)

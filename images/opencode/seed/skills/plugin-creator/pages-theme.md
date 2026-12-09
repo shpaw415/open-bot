@@ -15,6 +15,7 @@ Read this before writing any `dashboard` section. If the user only needs to *see
 - Listen on `OPEN_BOT_PAGE_PORT`, bind all interfaces — **never set `hostname`** in `Bun.serve`. A loopback pin leaves the process alive while every control-plane health probe fails and the dashboard reports it dead.
 - Implement `GET /healthz` (any response counts as healthy) and require `x-open-bot-page-token` on everything else — the scaffold's `authorized()` is the sanctioned pattern (open only when the env token is unset or `dev-preview`; never accept a fixed literal as a credential while a real token is set). Owner-only routes additionally require `x-open-bot-owner-token` (`ownerAuthorized()`): only dashboard requests carry it — the public `/hooks` surface never does, though it does get the page token. With `dashboard.pages.public`, list the public paths in `dashboard.pages.publicRoutes` (exact paths or trailing-`/*` prefixes) so the proxy refuses everything else publicly.
 - Serve the UI through the scaffold's branch: frozen installs read `OPEN_BOT_PAGE_UI` (the control plane bundles `index.html` + `app.ts` + `styles.css` into one file at install, 8 MB cap); local checkouts import `./index.html` live. The branch must be decided before `Bun.serve` — the HTML import only works as a static `routes` value.
+- **Size budget, checked before any build:** every declared `files[]` source is security-reviewed up to 1,000,000 chars per file and 2,000,000 chars in total (CONFIG.md excepted) — the publish is rejected past either — and the built bundle must stay under 8 MB (8,388,608 bytes) at install. `ob-plugin validate` prints the measured budget first and ends with one outcome line — `valid` / `valid with warnings` / `rejected for publish: <reason>` / `unverified: <reason>` (the control plane did not answer); `ob-plugin doctor` prints the same budget and ends `ready:` / `not ready:`. A renderer or font set that cannot fit inline is a second `files[]` payload served from a route and imported lazily: `payloads.md`.
 - The server starts lazily on first request and stops after ~5 quiet minutes: keep startup fast, hold no essential in-memory state. Persist under `/home/agent/.open-bot/pages-data/<pluginId>/`.
 - Settings/vault arrive in `~/.config/open-bot/plugin-<id>.json` — read it fresh; persist changes via `ob-plugin vault`, never by editing the file.
 
@@ -62,7 +63,7 @@ body {
 }
 ```
 
-`system-ui` only (no webfonts — they bloat the 8 MB bundle and break offline), muted text via `--muted`, one accent per view, controls `border: 1px solid var(--border)` on `var(--surface)`. Verify **both** schemes before shipping: `ob-chrome` click-testing under each `prefers-color-scheme` (see `testing.md`).
+`system-ui` only (no webfonts — they bloat the bundle, which must stay under the 8 MB cap and the 1,000,000-char per-file review window, and they break offline), muted text via `--muted`, one accent per view, controls `border: 1px solid var(--border)` on `var(--surface)`. Verify **both** schemes before shipping: `ob-chrome` click-testing under each `prefers-color-scheme` (see `testing.md`).
 
 ## Frame rules (the sandbox decides these, not you)
 

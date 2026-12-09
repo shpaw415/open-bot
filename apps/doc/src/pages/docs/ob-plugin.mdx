@@ -12,7 +12,7 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 ```sh
 # Authoring
 ob-plugin new NAME                    # scaffold in ~/plugins-create/NAME (manifest, README, CONFIG.md template)
-ob-plugin validate DIR                # manifest schema check
+ob-plugin validate DIR [--json]       # manifest + payload size budget; one outcome line
 ob-plugin doctor DIR                  # pre-publish check: manifest + repo + tag (+ CONFIG.md advisory)
 ob-plugin publish DIR [--dev] [--no-commit]
 
