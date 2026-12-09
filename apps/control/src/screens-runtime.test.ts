@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import type { Db } from "@open-bot/db"
+import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
 import {
   ensureThreadScreen,
@@ -22,6 +23,14 @@ function fixture() {
   let alive: { sessionId: string; display: number; held?: boolean }[] = []
   const calls: string[] = []
   const receipts: ScreenProvisionState[] = []
+  const notices: string[] = []
+  const lost: {
+    id: string
+    name: string
+    session: string
+    lastPhase: string | null
+    relaunch: string
+  }[] = []
   const db = {
     threadScreen: (_: string, id: string) => rows.get(id) ?? null,
     threadScreens: () => [...rows.values()],
@@ -31,6 +40,10 @@ function fixture() {
       lastActiveAt: number
     }) => rows.set(row.sessionId, row),
     clearThreadScreen: (_: string, id: string) => rows.delete(id),
+    enqueueThreadMessage: (row: { text: string }) => {
+      notices.push(row.text)
+      return row
+    },
   } as unknown as Db
   const runtime: ScreenRuntime = {
     async run(_user, _role, script, args) {
@@ -56,6 +69,10 @@ function fixture() {
     persist: async (_, state) => {
       receipts.push(state)
     },
+    lost: async (_user, sessionId) =>
+      lost
+        .filter((job) => job.session === sessionId)
+        .map(({ session: _s, ...job }) => job),
     stop: async (_user, _sessionId, _purge, _note) => {
       calls.push("stop (fake)")
     },
@@ -66,6 +83,8 @@ function fixture() {
     rows,
     calls,
     receipts,
+    notices,
+    lost,
     runtime,
     setAlive: (value: typeof alive) => {
       alive = value
@@ -284,4 +303,250 @@ test("releasing a screen persists its receipt", async () => {
     state: "unallocated",
     code: "screen_released",
   })
+})
+
+test("a healthy screen stays ready while it is re-ensured (#288)", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_keep", f.runtime)
+  expect(screenProvisionState(f.user, "ses_keep").state).toBe("ready")
+  const before = f.receipts.length
+  f.runtime.ready = async () => {
+    // Mid-check, a reader must still see the working screen as ready.
+    expect(screenProvisionState(f.user, "ses_keep").state).toBe("ready")
+  }
+  await ensureThreadScreen(f.db, f.user, "ses_keep", f.runtime)
+  expect(f.receipts.slice(before).map((row) => row.state)).toEqual([
+    "ready",
+    "ready",
+  ])
+  // A healthy re-ensure is not a replacement.
+  expect(f.notices).toHaveLength(0)
+})
+
+test("replacing a lost screen enqueues one notice with the cause and the jobs that died with it (#288)", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_gone", f.runtime)
+  expect(f.notices).toHaveLength(0)
+  // The desktop restarts under the session: its screen is gone from the
+  // listing (row and ready receipt remain), and a background job died.
+  f.setAlive([])
+  f.lost.push({
+    id: "p-abcdef01",
+    name: "c12-qualification-04",
+    session: "ses_gone",
+    lastPhase: "phase-2",
+    relaunch: "ob-process relaunch p-abcdef01",
+  })
+  await ensureThreadScreen(f.db, f.user, "ses_gone", f.runtime)
+  expect(f.notices).toHaveLength(1)
+  const notice = f.notices[0]
+  expect(notice).toContain("[screen]")
+  expect(notice).toContain("restarted or the screen crashed")
+  expect(notice).toContain("about:blank")
+  expect(notice).toContain("c12-qualification-04 (p-abcdef01)")
+  expect(notice).toContain("last phase: phase-2")
+  expect(notice).toContain("`ob-process relaunch p-abcdef01`")
+  // Jobs of other sessions never leak into this thread's notice (the job
+  // was there before the replacement, or the assertion proves nothing).
+  const other = fixture()
+  await ensureThreadScreen(other.db, other.user, "ses_gone", other.runtime)
+  other.setAlive([])
+  other.lost.push(
+    {
+      id: "p-abcdef02",
+      name: "mine",
+      session: "ses_gone",
+      lastPhase: null,
+      relaunch: "x",
+    },
+    {
+      id: "p-other001",
+      name: "theirs",
+      session: "ses_other",
+      lastPhase: null,
+      relaunch: "x",
+    },
+  )
+  await ensureThreadScreen(other.db, other.user, "ses_gone", other.runtime)
+  expect(other.notices).toHaveLength(1)
+  expect(other.notices[0]).toContain("mine (p-abcdef02)")
+  expect(other.notices[0]).not.toContain("theirs")
+})
+
+test("a replacement that fails after the browser started is still noticed, once (#288)", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_late", f.runtime)
+  f.setAlive([])
+  // screen-up succeeds, then readiness times out: the browser is up, the
+  // ensure fails, and the next ensure finds the screen "already there".
+  f.runtime.ready = async () => {
+    throw new HttpError(504, "browser not ready", "screen_failed")
+  }
+  await expect(
+    ensureThreadScreen(f.db, f.user, "ses_late", f.runtime),
+  ).rejects.toThrow()
+  expect(f.notices).toHaveLength(0)
+  f.runtime.ready = async () => {}
+  await ensureThreadScreen(f.db, f.user, "ses_late", f.runtime)
+  expect(f.notices).toHaveLength(1)
+  expect(f.notices[0]).toContain("restarted or the screen crashed")
+  // delivered once: a healthy re-ensure never repeats it
+  await ensureThreadScreen(f.db, f.user, "ses_late", f.runtime)
+  expect(f.notices).toHaveLength(1)
+})
+
+test("a screen that read ready while dead reads allocating while it is replaced", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_dead", f.runtime)
+  expect(screenProvisionState(f.user, "ses_dead").state).toBe("ready")
+  f.setAlive([])
+  const seen: string[] = []
+  f.runtime.ready = async () => {
+    seen.push(screenProvisionState(f.user, "ses_dead").state)
+  }
+  await ensureThreadScreen(f.db, f.user, "ses_dead", f.runtime)
+  expect(seen).toEqual(["allocating"])
+  expect(screenProvisionState(f.user, "ses_dead").state).toBe("ready")
+})
+
+test("jobs are attached to a restart only, and the notice wakes the queue through the hub", async () => {
+  // Eviction and release stop the screen's processes, not the user's jobs:
+  // an old restart tombstone must not read as "died with it".
+  const f = fullDesktop()
+  await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
+  f.lost.push({
+    id: "p-oldjob01",
+    name: "old-restart-job",
+    session: "ses_idle0",
+    lastPhase: "x",
+    relaunch: "x",
+  })
+  await ensureThreadScreen(f.db, f.user, "ses_idle0", f.runtime)
+  expect(f.notices.at(-1)).toContain("evicted to free capacity")
+  expect(f.notices.at(-1)).not.toContain("old-restart-job")
+
+  // With a hub, the queue is told at once (no waiting for the drain).
+  const g = fixture()
+  const emitted: { type: string }[] = []
+  const hub = {
+    emit: (_user: string, event: { type: string }) => {
+      emitted.push(event)
+    },
+  } as unknown as EventHub
+  await ensureThreadScreen(g.db, g.user, "ses_hub", g.runtime, hub)
+  g.setAlive([])
+  await ensureThreadScreen(g.db, g.user, "ses_hub", g.runtime, hub)
+  expect(g.notices).toHaveLength(1)
+  expect(emitted.map((event) => event.type)).toContain("queue.changed")
+})
+
+test("an evicted screen names its cause in the notice", async () => {
+  const f = fullDesktop()
+  await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
+  // ses_idle0 was the LRU victim of that allocation (real eviction path).
+  await ensureThreadScreen(f.db, f.user, "ses_idle0", f.runtime)
+  expect(f.notices.at(-1)).toContain("evicted to free capacity")
+})
+
+test("a released screen names its cause, and the notice never fails the ensure", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_rel", f.runtime)
+  await releaseThreadScreen(f.db, f.user, "ses_rel", f.runtime)
+  // The real release tears the screen down (the fixture's stop is a stub).
+  f.setAlive([])
+  // A release stops the screen's processes, not the user's jobs: the
+  // lookup is not even called (a tombstone must not read as "died with it").
+  let lookups = 0
+  f.runtime.lost = async () => {
+    lookups += 1
+    throw new Error("desktop cannot answer")
+  }
+  const view = await ensureThreadScreen(f.db, f.user, "ses_rel", f.runtime)
+  expect(view.display).toBeGreaterThanOrEqual(2)
+  expect("replaced" in view).toBe(false)
+  expect(f.notices.at(-1)).toContain("released")
+  expect(lookups).toBe(0)
+})
+
+test("a desktop that cannot say which jobs died is said so, and the notice still goes", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_busydesk", f.runtime)
+  f.setAlive([])
+  // The lookup runs on a restart — and throws, or answers "nothing known".
+  f.runtime.lost = async () => {
+    throw new Error("desktop cannot answer")
+  }
+  const view = await ensureThreadScreen(f.db, f.user, "ses_busydesk", f.runtime)
+  expect(view.display).toBeGreaterThanOrEqual(2)
+  expect(f.notices).toHaveLength(1)
+  expect(f.notices[0]).toContain("restarted or the screen crashed")
+  expect(f.notices[0]).toContain("could not be read")
+  expect(f.notices[0]).toContain("ob-process lost --session ses_busydesk")
+  // No job is claimed either way: the count line is absent.
+  expect(f.notices[0]).not.toContain("background job(s)")
+  // And the same for a lookup that answers null.
+  f.setAlive([])
+  f.runtime.lost = async () => null
+  await ensureThreadScreen(f.db, f.user, "ses_busydesk", f.runtime)
+  expect(f.notices).toHaveLength(2)
+  expect(f.notices[1]).toContain("could not be read")
+})
+
+test("the notice is owed through a capacity refusal, to the allocation that finally replaces (#288)", async () => {
+  const f = fullDesktop()
+  await ensureThreadScreen(f.db, f.user, "ses_new", f.runtime)
+  // ses_idle0 was the LRU victim of that allocation (real eviction path):
+  // its row is gone and its receipt says why.
+  expect(screenProvisionState(f.user, "ses_idle0")).toMatchObject({
+    state: "unallocated",
+    code: "screen_evicted",
+  })
+  // It comes back while the desktop is full and everything on it is busy:
+  // refused for capacity, which overwrites the receipt's code — the
+  // evidence the next attempt would have read.
+  const alive = (
+    await f.runtime.run(f.user, "opencode", "/opt/open-bot/screen-list.sh", [])
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" ")[0])
+  f.runtime.busy = async () => alive
+  await expect(
+    ensureThreadScreen(f.db, f.user, "ses_idle0", f.runtime),
+  ).rejects.toMatchObject({ status: 429, code: "screen_capacity" })
+  expect(screenProvisionState(f.user, "ses_idle0")).toMatchObject({
+    state: "capacity",
+    code: "screen_capacity",
+  })
+  expect(f.notices).toHaveLength(0)
+  // Capacity frees up: the allocation replaces the lost screen, and the
+  // notice owed since the eviction is delivered — once.
+  f.runtime.busy = async () => []
+  await ensureThreadScreen(f.db, f.user, "ses_idle0", f.runtime)
+  expect(f.notices).toHaveLength(1)
+  expect(f.notices[0]).toContain("evicted to free capacity")
+  await ensureThreadScreen(f.db, f.user, "ses_idle0", f.runtime)
+  expect(f.notices).toHaveLength(1)
+})
+
+test("a tombstone is named with the restart that killed it, not with the next one", async () => {
+  const f = fixture()
+  await ensureThreadScreen(f.db, f.user, "ses_twice", f.runtime)
+  f.setAlive([])
+  f.lost.push({
+    id: "p-abcdef03",
+    name: "job-of-restart-one",
+    session: "ses_twice",
+    lastPhase: null,
+    relaunch: "x",
+  })
+  await ensureThreadScreen(f.db, f.user, "ses_twice", f.runtime)
+  expect(f.notices.at(-1)).toContain("job-of-restart-one")
+  // The desktop restarts again; the first restart's tombstone is still
+  // on disk and must not read as a job this restart killed.
+  f.setAlive([])
+  await ensureThreadScreen(f.db, f.user, "ses_twice", f.runtime)
+  expect(f.notices).toHaveLength(2)
+  expect(f.notices[1]).toContain("restarted or the screen crashed")
+  expect(f.notices[1]).not.toContain("job-of-restart-one")
 })

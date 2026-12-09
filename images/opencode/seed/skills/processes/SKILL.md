@@ -18,6 +18,8 @@ ob-process log p-1a2b3c4d --tail 100
 ob-process wait p-1a2b3c4d --timeout 120
 ob-process stop p-1a2b3c4d --grace 10
 ob-process history --name webapp --json
+ob-process lost --session SESSION --json
+ob-process relaunch p-1a2b3c4d
 ob-process kill p-1a2b3c4d
 ```
 
@@ -28,13 +30,16 @@ ob-process kill p-1a2b3c4d
   `cmd &` or `nohup`. A job started outside ob-process is invisible to the
   user and to every other thread on this desktop.
 - `--name` is a short slug (letters, digits, dot, dash, underscore; defaults
-  to the command name). `--session SESSION` (the screen id in your system
-  line) is the job's owner: pass it on every job you start. It shows on the
-  dashboard, and it is what lets a coordinator find the job —
-  `ob-thread council status` and `ob-thread wait` name the registered jobs
-  a stalled or step-cut member still owns by that attribution. A job
-  started without it belongs to nobody in particular: it can be counted,
-  never collected.
+  to the command name). `--session SESSION` (the session id in your system
+  line) files the job under this thread — pass it on every job you start.
+  It shows on the dashboard, and it is what lets a coordinator find the
+  job: `ob-thread council status` and `ob-thread wait` name the registered
+  jobs a stalled or step-cut member still owns by that attribution, and
+  after a desktop restart the thread's notice names the jobs of THIS thread
+  that died, each with the command that resumes it, while `ob-process lost
+  --session SESSION` lists them. A job started without it belongs to no
+  thread: it can be counted, never collected — `ob-process lost` lists it,
+  no notice does.
 - The command's output is captured to a log. Read it with
   `ob-process log ID --tail N` while the job runs and after it dies — the
   log survives the process.
@@ -51,6 +56,25 @@ ob-process kill p-1a2b3c4d
   only if something is still alive, and report which outcome landed
   (`{stopped, escalated, exitCode, signal}`). Prefer it over `kill` when
   the job owns files or sockets that need an orderly close.
+- A desktop restart kills every job. Afterwards `ob-process lost
+  [--session SESSION] [--json]` lists the jobs that died with it and that
+  nobody has relaunched — each with its last known log phase and no exit
+  status — and `ob-process relaunch ID` re-runs one as a NEW job from its
+  exact stored command, in its original directory, recording `relaunchOf`.
+  `relaunch` also re-runs a job that finished, was stopped or was killed
+  (exit 0 when it did); a job already relaunched is refused with
+  `already_relaunched` unless you pass `--force`. Its refusals are typed:
+  `still_registered` (still running — stop it first), `already_relaunched`
+  (unless `--force`), `not_found` (never started here, or its record is a
+  week old), `no_launch_record` (started before this image kept one),
+  `cwd_missing`, `start_failed`.
+  `wait` on a job the restart killed answers `state: "lost"`, never
+  `exitCode: 0`. A receipt file a killed phase wrote just before the
+  restart may be empty or partial: verify the phase's real output (hashes,
+  sizes), not only that a receipt exists. `log` strips NUL bytes from
+  binary output and says so on stderr. Jobs started before this image
+  leave no tombstone: after an update, a job that vanished reads as an
+  ordinary exit.
 - `kill` stops the whole process group (TERM first, KILL after 5 s). Only
   ids from `ob-process list` are accepted — never guess or kill pids you did
   not start.

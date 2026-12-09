@@ -1129,7 +1129,13 @@ export async function fireCronJob(
         rootSessionId,
         personaRuleset,
       )
-      const screen = await ensureThreadScreen(db, job.userId, rootSessionId)
+      const screen = await ensureThreadScreen(
+        db,
+        job.userId,
+        rootSessionId,
+        undefined,
+        hub,
+      )
       const runBody = cronRunBody({
         name: job.name,
         message: job.message,

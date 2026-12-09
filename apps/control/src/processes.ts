@@ -1,5 +1,7 @@
 import { opencodeExec } from "./docker"
 import { HttpError } from "./http-error"
+import { stripAnsi } from "./login-urls"
+import { redactSecrets } from "./watchdog-rules"
 
 export const PROCESS_ID_PATTERN = /^p-[0-9a-f]{8}$/
 const MAX_PROCESSES = 100
@@ -145,4 +147,94 @@ export async function killDesktopProcess(
     throw new HttpError(400, "bad process id", "bad_process_id")
   }
   await runObProcess(userId, ["kill", id])
+}
+
+export type LostProcess = {
+  id: string
+  name: string
+  lastPhase: string | null
+  relaunch: string
+}
+
+// The `lost` lookup runs inside the screen route's per-user lock, at the
+// very moment a desktop is saturated by its relaunch (#279): the caller
+// waits no longer than this, and the exec client is killed soon after so
+// none is left hanging behind the wait.
+export const LOST_PROCESSES_BUDGET_MS = 4_000
+export const LOST_PHASE_MAX = 160
+// What a tombstone may carry into a prompt: an id is an ob-process id and
+// nothing wider, a name one short printable line.
+export const LOST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+export const LOST_NAME_MAX = 64
+
+/**
+ * A job's last log line as a notice may quote it: ANSI stripped, secrets
+ * redacted (a build can echo a token), whitespace folded, capped — and
+ * capped only after redaction, so a token is never cut into a prefix no
+ * rule would recognise first.
+ */
+export function noticePhase(text: unknown): string | null {
+  if (typeof text !== "string") return null
+  const clean = redactSecrets(stripAnsi(text)).replace(/\s+/g, " ").trim()
+  return clean ? clean.slice(0, LOST_PHASE_MAX) : null
+}
+
+/**
+ * Jobs a desktop restart killed for one session (#291): ob-process
+ * tombstones. Best-effort by design, because this only feeds an
+ * informational notice: a desktop that cannot answer within the budget, an
+ * image without `lost`, an answer that cannot be read — each is `null`,
+ * "nothing known". That is not "nothing died": the caller says so and
+ * names the command that answers.
+ */
+export async function lostDesktopProcesses(
+  userId: string,
+  sessionId: string,
+  budgetMs: number = LOST_PROCESSES_BUDGET_MS,
+): Promise<LostProcess[] | null> {
+  let text: string
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    text = await Promise.race([
+      runObProcess(
+        userId,
+        ["lost", "--session", sessionId, "--json"],
+        budgetMs + 1_500,
+      ),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error("lost lookup timed out")),
+          budgetMs,
+        )
+      }),
+    ])
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+  try {
+    const rows = JSON.parse(text)
+    if (!Array.isArray(rows)) return null
+    const out: LostProcess[] = []
+    for (const row of rows) {
+      if (!row || typeof row !== "object") continue
+      const record = row as Record<string, unknown>
+      if (typeof record.id !== "string" || !LOST_ID_PATTERN.test(record.id))
+        continue
+      const name =
+        typeof record.name === "string"
+          ? record.name.replace(/[^\x20-\x7e]/g, "").slice(0, LOST_NAME_MAX)
+          : ""
+      out.push({
+        id: record.id,
+        name: name || "?",
+        lastPhase: noticePhase(record.lastPhase),
+        relaunch: `ob-process relaunch ${record.id}`,
+      })
+    }
+    return out
+  } catch {
+    return null
+  }
 }
