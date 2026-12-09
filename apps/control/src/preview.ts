@@ -22,12 +22,19 @@ export const PREVIEW_WAKE_COOLDOWN_MS = 60_000
 // window; a preview that stays down under a running desktop is the agent's
 // to restart, and must not be re-run on every frame request.
 export const PREVIEW_REVIVE_COOLDOWN_MS = 60_000
+// A relaunch that served gives the window back — but not at once, so a
+// server that answers one request and dies is not relaunched per request.
+export const PREVIEW_REVIVE_REGAP_MS = 10_000
 const WAKE_RETRY_SECONDS = 10
 const UPSTREAM_ALIVE_TIMEOUT_MS = 1_500
 // The restart exec is bounded like the request that waits on it.
 const PREVIEW_RESTART_TIMEOUT_MS = 60_000
 
 const PORT_CACHE_MS = 5_000
+// A missing registration is remembered too, briefly: an open page keeps
+// asking while its desktop sleeps, and each ask must not be an exec. Every
+// path that may wake or wait re-reads the registry uncached.
+const PORT_CACHE_NULL_MS = 2_000
 
 export const PREVIEW_REPLY =
   "To show a page, a site design, or a small web app, load the preview skill and run ob-preview with this thread's screen id. Use that dev server so edits hot-reload. End the reply with ![short title](open-bot://preview). The chat embeds the page. Do not paste the HTML as the only deliverable."
@@ -56,7 +63,7 @@ export type UpgradeServer = {
 }
 
 const grants = new Map<string, Grant>()
-const portCache = new Map<string, { port: number; at: number }>()
+const portCache = new Map<string, { port: number | null; at: number }>()
 // One in-flight restart per session: a page load fires many frame requests
 // at once, and two concurrent `ob-preview up` runs race on one registry.
 const restarts = new Map<string, Promise<number | null>>()
@@ -68,11 +75,31 @@ const lastWake = new Map<
   { at: number; outcome: WakeOutcome; error?: unknown }
 >()
 const wakeJobs = new Map<string, Promise<WakeResult>>()
-const lastRevive = new Map<string, number>()
-// A "sleeping" observation is kept a few seconds: an open page keeps
-// asking while its desktop sleeps, and each ask must not be a docker call.
+const reviveWindows = new Map<string, { at: number; served: boolean }>()
+// An answer that is not "up" is kept a few seconds, as it was given: an
+// open page keeps asking while its desktop sleeps or boots, and each ask
+// must not be a docker call.
 const AWAKE_MEMO_MS = 5_000
-const awakeMemo = new Map<string, { at: number }>()
+const awakeMemo = new Map<string, { at: number; phase: DesktopPhase }>()
+
+// Whether the session may rerun its registration: never inside the window
+// of a relaunch that did not serve, and not right behind one that did.
+function reviveAllowed(key: string) {
+  const window = reviveWindows.get(key)
+  if (!window) return true
+  return (
+    Date.now() - window.at >=
+    (window.served ? PREVIEW_REVIVE_REGAP_MS : PREVIEW_REVIVE_COOLDOWN_MS)
+  )
+}
+
+// The relaunch did what it is for — the port answered — so the session's
+// window is its own again a moment later: a desktop that sleeps once more
+// under the page gets a relaunch for that sleep, not a refusal left over.
+function reviveServed(key: string) {
+  const window = reviveWindows.get(key)
+  if (window) reviveWindows.set(key, { at: window.at, served: true })
+}
 
 export function previewRegistryPath(sessionId: string) {
   return `/home/agent/.open-bot/preview/${sessionId}`
@@ -158,7 +185,18 @@ export function parsePreviewFramePath(
   } catch {
     return null
   }
-  if (rest.includes("..") || !rest.startsWith("/")) return null
+  // Judged again once decoded: `%5C` is a backslash, and `%2F%2Fhost` a
+  // protocol-relative URL — which, resolved against the desktop's address,
+  // would have left the registered desktop for any host the control plane
+  // reaches.
+  if (
+    !rest.startsWith("/") ||
+    rest.startsWith("//") ||
+    rest.includes("\\") ||
+    rest.includes("\0") ||
+    rest.includes("..")
+  )
+    return null
   return { token: match[1], rest }
 }
 
@@ -308,7 +346,7 @@ export function clearPreviewTokens() {
   restarts.clear()
   lastWake.clear()
   wakeJobs.clear()
-  lastRevive.clear()
+  reviveWindows.clear()
   awakeMemo.clear()
 }
 
@@ -364,9 +402,8 @@ async function restartPreviewAfterWakeInner(userId: string, sessionId: string) {
   // after the wake needs must still be its own.
   if (!registry) return null
   const key = `${userId}\0${sessionId}`
-  if (Date.now() - (lastRevive.get(key) ?? 0) < PREVIEW_REVIVE_COOLDOWN_MS)
-    return null
-  lastRevive.set(key, Date.now())
+  if (!reviveAllowed(key)) return null
+  reviveWindows.set(key, { at: Date.now(), served: false })
   const target =
     registry.kind === "entry" && registry.entry
       ? ["--entry", registry.entry]
@@ -414,12 +451,12 @@ async function cachedPreviewPort(userId: string, sessionId: string) {
   const key = `${userId}\0${sessionId}`
   const hit = portCache.get(key)
   const now = Date.now()
-  if (hit && now - hit.at < PORT_CACHE_MS) return hit.port
+  if (
+    hit &&
+    now - hit.at < (hit.port === null ? PORT_CACHE_NULL_MS : PORT_CACHE_MS)
+  )
+    return hit.port
   const port = await readPreviewPort(userId, sessionId)
-  if (port === null) {
-    portCache.delete(key)
-    return null
-  }
   portCache.set(key, { port, at: now })
   return port
 }
@@ -582,10 +619,13 @@ async function fetchUpstream(
 export type PreviewProxyOptions = {
   // Makes sure the caller's desktop is running — wakes a sleeping one
   // through the shared idempotent path, for a navigation of the embed that
-  // has the person behind it (isEmbedNavigation + userActivated). The
-  // server wiring provides it; tests inject a fake. Without it a sleeping
-  // desktop answers 404 as before.
+  // has the person behind it (a click: isEmbedNavigation + userActivated).
+  // The server wiring provides it; tests inject a fake. Without it a
+  // sleeping desktop answers 404 as before.
   wake?: (userId: string) => Promise<unknown>
+  // The desktop's start already in flight, if any: what a load with nobody
+  // behind it may wait on — and only wait on.
+  inflight?: (userId: string) => Promise<unknown> | null | undefined
   // The desktop's state, as `desktopPhase` reports it. A desktop that is
   // up owes nobody a wake — and a wake touches its idle clock; one that is
   // starting is only ever waited on. Unknown reads as sleeping.
@@ -596,25 +636,25 @@ export type PreviewProxyOptions = {
 
 type DesktopPhase = "running" | "starting" | "sleeping"
 
-// The embed's own document navigation. The line is the browser's Fetch
-// Metadata, recorded from Chrome 154 against a sandboxed iframe like the
-// dashboard's: every navigation of the frame — its first load, a reload,
-// a click or a script inside it, a meta refresh — carries `sec-fetch-mode:
-// navigate` + `sec-fetch-dest: iframe`; the page's script and fetches are
-// cross-site with another mode (`no-cors`/`cors`, `script`/`empty`); a
-// websocket upgrade carries no Fetch Metadata at all.
+// A load of the embed: the frame's own document, any way it is loaded.
+// The line is the browser's Fetch Metadata, recorded from Chrome 154
+// against a sandboxed iframe like the dashboard's: every navigation of the
+// frame — its first load, a reload, a click or a script inside it, a form
+// or a meta refresh — carries `sec-fetch-mode: navigate` + `sec-fetch-dest:
+// iframe`; the page's script and fetches are cross-site with another mode
+// (`no-cors`/`cors`, `script`/`empty`); a websocket upgrade carries no
+// Fetch Metadata at all.
 export function isEmbedNavigation(req: Request): boolean {
   return (
-    req.method === "GET" &&
     req.headers.get("sec-fetch-mode") === "navigate" &&
     req.headers.get("sec-fetch-dest") === "iframe"
   )
 }
 
 // ...and whether the person is behind it: Chrome adds `sec-fetch-user: ?1`
-// to a navigation only on user activation (a click in the preview, the
-// browser's own reload of the frame) — never to the frame's first load, a
-// parent-driven reload, a script navigation or a meta refresh.
+// to a navigation only on user activation (a click on a link in the
+// preview, Enter on a focused one, a form submit) — never to the frame's
+// first load, a parent-driven reload, a script navigation or a meta refresh.
 export function userActivated(req: Request): boolean {
   return req.headers.get("sec-fetch-user") === "?1"
 }
@@ -709,7 +749,9 @@ function asleepAnswer(req: Request, navigation: boolean, href: string) {
   )
 }
 
-function wakingAnswer(req: Request) {
+// The desktop is coming up — on its own or on somebody's wake — and nothing
+// is asked of the requester but to ask again.
+function startingAnswer(req: Request) {
   return frameAnswer(
     req,
     503,
@@ -724,22 +766,26 @@ function wakingAnswer(req: Request) {
       detail: "The preview loads by itself as soon as it is up.",
       reloadAfter: WAKE_RETRY_SECONDS,
     },
-    { "retry-after": String(WAKE_RETRY_SECONDS) },
+    {
+      "retry-after": String(WAKE_RETRY_SECONDS),
+      "x-open-bot-preview-state": "starting",
+    },
   )
 }
 
-// The desktop's state per the wiring's probe, with a "sleeping" answer kept
-// a few seconds: an open page keeps asking while its desktop sleeps, and
-// each ask must not be a docker call. Only "not up" is remembered — a
-// desktop may sleep at any moment, and a stale "up" would answer 404 where
-// the next load should wake it.
+// The desktop's state per the wiring's probe, with an answer that is not
+// "up" kept a few seconds: an open page keeps asking while its desktop
+// sleeps or boots, and each ask must not be a docker call. Only "not up" is
+// remembered — a desktop may sleep at any moment, and a stale "up" would
+// answer 404 where the next load should wake it.
 async function desktopPhaseOf(
   options: PreviewProxyOptions,
   userId: string,
 ): Promise<DesktopPhase> {
   if (!options.phase) return "sleeping"
   const sleeping = awakeMemo.get(userId)
-  if (sleeping && Date.now() - sleeping.at < AWAKE_MEMO_MS) return "sleeping"
+  if (sleeping && Date.now() - sleeping.at < AWAKE_MEMO_MS)
+    return sleeping.phase
   let phase: DesktopPhase = "sleeping"
   try {
     phase = await options.phase(userId)
@@ -747,7 +793,7 @@ async function desktopPhaseOf(
     phase = "sleeping"
   }
   if (phase === "running") awakeMemo.delete(userId)
-  else awakeMemo.set(userId, { at: Date.now() })
+  else awakeMemo.set(userId, { at: Date.now(), phase })
   return phase
 }
 
@@ -805,6 +851,15 @@ async function wakeBounded(
   return job
 }
 
+// Why a wake failed, in a sentence the requester may read: the control
+// plane's own refusals (capacity, images) are named; anything else —
+// docker's text names the user's container — is not quoted.
+function wakeFailure(error: unknown) {
+  return error instanceof HttpError
+    ? error.message.slice(0, 200)
+    : "The desktop did not come up"
+}
+
 // Reruns the session's registration when its port answers nothing: at most
 // once per window per session, shared with concurrent requests through
 // `restartPreviewAfterWake`'s own single flight. `known` is the port the
@@ -826,17 +881,9 @@ async function revivePreview(
   if (inflight) return inflight
   // The fast refusal for a session that already spent its window; the
   // rerun itself records the window only when it really runs.
-  if (Date.now() - (lastRevive.get(key) ?? 0) < PREVIEW_REVIVE_COOLDOWN_MS)
-    return null
+  if (!reviveAllowed(key)) return null
   portCache.delete(key)
   return restartPreviewAfterWake(userId, sessionId)
-}
-
-// The relaunch did what it is for — the port answered — so the session's
-// window is its own again: a desktop that sleeps once more under the page
-// gets a relaunch for that sleep, not a refusal left over from the last.
-function reviveServed(userId: string, sessionId: string) {
-  lastRevive.delete(`${userId}\0${sessionId}`)
 }
 
 // Whether anything answers on the preview origin at all (any status).
@@ -873,6 +920,14 @@ export async function proxyPreview(
       req,
       new Response("preview expired", { status: 401 }),
     )
+  // The path is judged decoded at the parse; the origin is checked again
+  // where it is used, for the socket as for the request.
+  if (
+    new URL(parsed.rest, "http://frame.invalid").origin !==
+    "http://frame.invalid"
+  )
+    return previewFrameCors(req, new Response("not found", { status: 404 }))
+  const framePath = `${url.pathname}${url.search}`
   // A missing port is also what a sleeping desktop answers (its exec
   // cannot run). The embed stays open while the person reads a static page,
   // so the desktop sleeps under it: the embed's own load with the person
@@ -883,50 +938,58 @@ export async function proxyPreview(
   )
   const wake = options.wake
   if (port === null && wake) {
-    const navigation = isEmbedNavigation(req)
-    const phase = await desktopPhaseOf(options, grant.userId)
-    // A desktop that is up owes nobody a wake. One that sleeps owes it to
-    // the embed's own navigation with the person behind it — a click in
-    // the preview, the browser's reload of the frame — and to nothing
-    // else: the page's own script navigations and reloads, and every
-    // request of a tab nobody is looking at, can bring back no desktop,
-    // least of all one stopped on purpose. A desktop that is starting is
-    // only ever waited on.
-    const mayWake =
-      navigation &&
-      phase !== "running" &&
-      (phase === "starting" || userActivated(req))
-    if (phase !== "running" && !mayWake)
-      return asleepAnswer(req, navigation, `${url.pathname}${url.search}`)
-    if (mayWake) {
-      // The request outlives the listener idle timeout through the boot.
-      server.timeout?.(req, 0)
-      const outcome = await wakeBounded(options, wake, grant.userId)
-      if (!outcome.ok) {
-        if ("timedOut" in outcome) return wakingAnswer(req)
-        const reason = (
-          outcome.error instanceof Error
-            ? outcome.error.message
-            : String(outcome.error)
-        ).slice(0, 200)
-        return frameAnswer(
-          req,
-          503,
-          {
-            error: "the desktop could not be woken for this preview",
-            code: "preview_wake_failed",
-            reason,
-            retryable: false,
-          },
-          { title: "The desktop could not be started", detail: reason },
-        )
+    const load = isEmbedNavigation(req)
+    const start = load && req.method === "GET" && userActivated(req)
+    // The person's own load is worth one uncached read: a registration that
+    // just came back must not wait out the brief memory of its absence.
+    const fresh = start
+      ? await readPreviewPort(grant.userId, grant.sessionId).catch(() => null)
+      : null
+    if (fresh !== null) port = fresh
+    else {
+      const phase = await desktopPhaseOf(options, grant.userId)
+      // The person's own load — a click in the preview, Enter on its link —
+      // is the one request that may start a desktop. Anything else of the
+      // frame may only wait on a start that is already in flight: the
+      // page's own script navigations and reloads, and every request of a
+      // tab nobody is looking at, can bring back no desktop, least of all
+      // one stopped on purpose.
+      if (phase !== "running" && start && phase !== "starting") {
+        // The request outlives the listener idle timeout through the boot.
+        server.timeout?.(req, 0)
+        const outcome = await wakeBounded(options, wake, grant.userId)
+        if (!outcome.ok) {
+          if ("timedOut" in outcome) return startingAnswer(req)
+          const reason = wakeFailure(outcome.error)
+          return frameAnswer(
+            req,
+            503,
+            {
+              error: "the desktop could not be woken for this preview",
+              code: "preview_wake_failed",
+              reason,
+              retryable: false,
+            },
+            { title: "The desktop could not be started", detail: reason },
+          )
+        }
+      } else if (phase !== "running") {
+        const join = load && req.method === "GET" && phase === "starting"
+        const inflight = join ? options.inflight?.(grant.userId) : null
+        if (!inflight) {
+          if (phase === "starting") return startingAnswer(req)
+          return asleepAnswer(req, load, framePath)
+        }
+        // Waiting on somebody else's start, never calling the wake.
+        server.timeout?.(req, 0)
+        await within(inflight, options.wakeWaitMs ?? PREVIEW_WAKE_WAIT_MS)
       }
+      // Read again whatever happened above: a sibling navigation may have
+      // brought the desktop back between the first read and here.
+      port = await readPreviewPort(grant.userId, grant.sessionId).catch(
+        () => null,
+      )
     }
-    // Read again whatever happened above: a sibling navigation may have
-    // brought the desktop back between the first read and here.
-    port = await readPreviewPort(grant.userId, grant.sessionId).catch(
-      () => null,
-    )
   }
   if (port === null)
     return previewFrameCors(
@@ -939,6 +1002,7 @@ export async function proxyPreview(
   requestHeaders.delete("cookie")
   requestHeaders.delete("authorization")
   const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
+  const key = `${grant.userId}\0${grant.sessionId}`
   const address = async (target: number): Promise<Addressed> => {
     const value = await endpoint(grant.userId, "opencode", target).catch(
       (error: unknown) => error as never,
@@ -959,8 +1023,7 @@ export async function proxyPreview(
       port = revived
       resolved = await address(port)
       if (!resolved.ok) return resolved.response
-      if (await upstreamAlive(resolved.base))
-        reviveServed(grant.userId, grant.sessionId)
+      if (await upstreamAlive(resolved.base)) reviveServed(key)
     }
   }
   if (upgrade) {
@@ -1001,8 +1064,7 @@ export async function proxyPreview(
       const next = await address(port)
       if (!next.ok) return next.response
       attempt = await send(next.base)
-      if (attempt.response !== undefined)
-        reviveServed(grant.userId, grant.sessionId)
+      if (attempt.response !== undefined) reviveServed(key)
     }
   }
   if (attempt.response === undefined)

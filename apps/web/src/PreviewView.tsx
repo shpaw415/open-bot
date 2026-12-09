@@ -13,12 +13,28 @@ import Stack from "./stack"
 // that may not wake a desktop; a HEAD has no body to read (preview.ts).
 export const PREVIEW_STATE_HEADER = "x-open-bot-preview-state"
 export const PREVIEW_KEEP_ALIVE_MS = 60_000
-export type PreviewPower = "awake" | "asleep" | "waking"
+export type PreviewPower = "awake" | "asleep" | "waking" | "expired"
 
-// The frame token slides only while something touches it, and only the
-// embed's own navigation may wake a sleeping desktop (#182). While this tab
-// is visible a HEAD a minute keeps the token alive and learns that the
-// desktop went to sleep under the open preview; a hidden tab asks for
+// What one keep-alive answer says about the preview. A wake on its way is
+// kept — the new frame ends it, no answer does — and a token the control
+// plane no longer knows is one the pane has to load again.
+export function previewPowerAfter(
+  res: Response,
+  before: PreviewPower,
+): PreviewPower {
+  const waking = before === "waking"
+  if (res.status === 401) return waking ? "waking" : "expired"
+  const state = res.headers.get(PREVIEW_STATE_HEADER)
+  if (state === "asleep") return waking ? "waking" : "asleep"
+  if (state === "starting") return "waking"
+  return "awake"
+}
+
+// The frame token slides only while something touches it, and nothing the
+// page asks for may wake a sleeping desktop — only a click in the preview
+// may (#182). While this tab is visible a HEAD a minute keeps the token
+// alive and learns that the desktop went to sleep under the open preview,
+// or that the token expired while the tab was hidden; a hidden tab asks for
 // nothing, so a preview left open in a background tab never keeps a desktop
 // up or brings back one that was stopped on purpose. `wake` is the person's
 // click: the owner answers it with a fresh mint, and the dashboard's mint is
@@ -39,15 +55,12 @@ export function usePreviewPower(src: string) {
       try {
         const res = await fetch(src, { method: "HEAD" })
         if (!current) return
-        const asleep = res.headers.get(PREVIEW_STATE_HEADER) === "asleep"
         setState((before) => ({
           src,
-          power: !asleep
-            ? "awake"
-            : // A wake is on its way: it stays "waking" until the new frame.
-              before.src === src && before.power === "waking"
-              ? "waking"
-              : "asleep",
+          power: previewPowerAfter(
+            res,
+            before.src === src ? before.power : "awake",
+          ),
         }))
       } catch {
         // Unreachable says nothing; the next probe does.
@@ -84,11 +97,15 @@ function PowerNote({
         sx={light ? { color: "#fcd34d" } : undefined}
         role="status"
       >
-        {power === "asleep" ? "Desktop asleep" : "Waking the desktop…"}
+        {power === "asleep"
+          ? "Desktop asleep"
+          : power === "expired"
+            ? "Preview expired"
+            : "Waking the desktop…"}
       </Typography>
-      {power === "asleep" ? (
+      {power === "asleep" || power === "expired" ? (
         <Button size="small" variant="text" onClick={onWake}>
-          Wake
+          {power === "expired" ? "Reload" : "Wake"}
         </Button>
       ) : null}
     </>

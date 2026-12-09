@@ -443,9 +443,12 @@ try {
   )
   check(upstreamHits.length > before, "the page came through the proxy")
 
-  // Asleep again, under the loaded page: its link is a click too.
+  // Asleep again, under the loaded page: its link is a click too. This
+  // run compresses two sleeps into seconds; a relaunch that served keeps
+  // its window ten seconds (so a server dying after one answer is not
+  // relaunched per request), hence the longer wait than the first time.
   await sleepDesktop()
-  await sleep(6200)
+  await sleep(10_700)
   const asleepPolls = desktop.starts.length
   await cdp.clickLink()
   await sleep(3500)
@@ -455,6 +458,7 @@ try {
       desktop.starts.length === 3 &&
       second.title === "Preview app",
     "a click on the loaded page wakes it again; its polling alone did not",
+    `starts before the click: ${asleepPolls}, after: ${desktop.starts.length}, relaunches: ${desktop.ups}; frame: ${JSON.stringify(second)}`,
   )
   const live = await pageFetch(frameUrl, "", {
     method: "HEAD",

@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -37,6 +38,7 @@ type Fixture = {
   regdir: string
   serverPort: number
   pid: number
+  server?: ReturnType<typeof Bun.serve>
 }
 
 const servers: ReturnType<typeof Bun.serve>[] = []
@@ -76,7 +78,7 @@ exit 6
 
 // The registry's port must sit in the range the control plane proxies
 // (4700-4719): ob-preview reads anything else as no port. The fixture
-// takes the first free one; every test cleans up before the next.
+// takes the first free one, and `cleanup` gives it back.
 async function listenInRange(fetch: (req: Request) => Response) {
   for (let port = 4700; port <= 4719; port += 1) {
     try {
@@ -101,8 +103,9 @@ async function fixture(options: {
   const regdir = join(home, "reg")
   mkdirSync(regdir)
   let serverPort: number
+  let server: ReturnType<typeof Bun.serve> | undefined
   if (options.listen) {
-    const server = await listenInRange(
+    server = await listenInRange(
       options.fetch ?? (() => new Response("<h1>ok</h1>")),
     )
     servers.push(server)
@@ -123,7 +126,7 @@ async function fixture(options: {
     children.push(child)
     pid = child.pid
   }
-  return { home, regdir, serverPort, pid } satisfies Fixture
+  return { home, regdir, serverPort, pid, server } satisfies Fixture
 }
 
 // The five-line registry ob-preview up writes, pointed at the fixture's
@@ -181,6 +184,10 @@ async function run(
 }
 
 function cleanup(f: Fixture) {
+  // The port goes back to the range with the test: the next fixture can
+  // take it. (`servers` is only the safety net for a test that never got
+  // here.)
+  void f.server?.stop(true)
   rmSync(f.home, { recursive: true, force: true })
 }
 
@@ -715,6 +722,193 @@ test("a registry port outside the proxied range reads as no port", async () => {
         root: "/home/agent/workspace/site",
       })
     }
+  } finally {
+    cleanup(f)
+  }
+})
+
+// --- Review round 2: what the relay may call verified, and what a registry may say ---
+
+test("relay says when it is the relay that relaunched a preview that was down", async () => {
+  const f = await fixture({ listen: false, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: "<html>ok</html>",
+    })
+    expect(result.code).toBe(0)
+    const receipt = JSON.parse(result.stdout.trim())
+    expect(receipt).toMatchObject({
+      ok: true,
+      local: { up: true, http: { status: null } },
+      relay: { status: 200, revived: true },
+    })
+    expect(result.stderr).toContain("the relay's own request relaunched it")
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a control-plane answer is never verified, whatever it equals", async () => {
+  // The local server answers 503 at `/`, and so would a control plane that
+  // is merely saying the desktop is starting: equal, and not the preview.
+  const unavailable = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("unavailable", { status: 503 }),
+  })
+  try {
+    registry(unavailable)
+    const waking = await run(unavailable, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "the desktop is still starting",
+        code: "preview_waking",
+        retryable: true,
+      }),
+    })
+    expect(waking.code).toBe(3)
+    expect(JSON.parse(waking.stdout.trim()).relay).toMatchObject({
+      status: 503,
+      error: "preview_waking",
+    })
+  } finally {
+    cleanup(unavailable)
+  }
+  const broken = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("bad gateway", { status: 502 }),
+  })
+  try {
+    registry(broken)
+    const result = await run(broken, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "preview upstream unreachable",
+        code: "preview_upstream_unreachable",
+        hop: "upstream_connect",
+      }),
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      status: 502,
+      error: "preview_upstream_unreachable",
+      hop: "upstream_connect",
+    })
+  } finally {
+    cleanup(broken)
+  }
+})
+
+test("--path takes a route: no traversal segment, no space, dots allowed", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const route = await run(
+      f,
+      ["relay", "--session", "ses_1", "--path", "/v1.2/status..json"],
+      { FAKE_MINT_BODY: MINT_BODY },
+    )
+    expect(route.code).toBe(0)
+    expect(JSON.parse(route.stdout.trim())).toMatchObject({
+      ok: true,
+      local: { path: "/v1.2/status..json" },
+    })
+    for (const path of ["a/../b", "..", "a b", "a?b#c", "a\tb", "/\\host"]) {
+      const refused = await run(f, [
+        "relay",
+        "--session",
+        "ses_1",
+        "--path",
+        path,
+      ])
+      expect(refused.code, JSON.stringify(path)).toBe(2)
+      expect(refused.calls, JSON.stringify(path)).toEqual([])
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a registered number that is no port, or no pid, reads as none", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  try {
+    // Digit strings the shell could not compare, a port outside the range,
+    // and pids that are no process to signal.
+    for (const [port, pid, field] of [
+      ["99999999999999999999999", "4242", "port"],
+      ["65536", "4242", "port"],
+      ["004700", "4242", "port"],
+      ["4700", "0", "pid"],
+      ["4700", "1", "pid"],
+      ["4700", "init", "pid"],
+      ["4700", "99999999999999999999", "pid"],
+    ] as const) {
+      writeFileSync(
+        join(f.regdir, "ses_1"),
+        `${[port, "/home/agent/workspace/site", pid, "dir", ""].join("\n")}\n`,
+      )
+      const result = await run(f, ["status", "--session", "ses_1", "--json"])
+      expect(result.code, `${port}/${pid}`).toBe(0)
+      // No "Illegal number" from the shell either.
+      expect(result.stderr, `${port}/${pid}`).toBe("")
+      const status = JSON.parse(result.stdout.trim())
+      if (field === "port") expect(status.port, `${port}`).toBeNull()
+      else {
+        expect(status.pid, `${pid}`).toBeNull()
+        expect(status.up, `${pid}`).toBe(false)
+      }
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("down forgets a registration without signalling a process that is not a preview", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    // The fixture's "server" is a plain `sleep`: after a desktop restart
+    // the registered number would be somebody else's process just the same.
+    registry(f)
+    const reused = await run(f, ["down", "--session", "ses_1"])
+    expect(reused.code).toBe(0)
+    expect(reused.stdout.trim()).toBe("preview down")
+    expect(existsSync(join(f.regdir, "ses_1"))).toBe(false)
+    // Not signalled: the process the number belongs to is still there.
+    expect(process.kill(f.pid, 0)).toBe(true)
+
+    // A pid of 0 would have signalled the caller's own process group.
+    writeFileSync(
+      join(f.regdir, "ses_2"),
+      `${["4700", "/home/agent/workspace/site", "0", "dir", ""].join("\n")}\n`,
+    )
+    const zero = await run(f, ["down", "--session", "ses_2"])
+    expect(zero.code).toBe(0)
+    expect(zero.stdout.trim()).toBe("preview down")
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a transport failure that will not heal is final, not waitable", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    // curl 3: the URL itself is malformed — asking again changes nothing.
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_EXIT: "3",
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({
+      code: "transport_unavailable",
+      curlExit: 3,
+      retryable: false,
+    })
+    expect(result.stdout).not.toContain("curl:")
   } finally {
     cleanup(f)
   }

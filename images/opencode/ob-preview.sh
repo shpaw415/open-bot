@@ -193,7 +193,8 @@ transport_error() {
     '{code:"transport_unavailable", step:$step, curlExit:$rc, retryable:$retryable,
       error:("the control plane did not answer the " + $step + " request (curl " + ($rc|tostring) + ") — relay result NOT confirmed; rerun ob-preview relay"),
       local:$local}'
-  exit 3
+  if [ "$retryable" = true ]; then exit 3; fi
+  exit 1
 }
 
 # Reads the first 64 KB of a response body as JSON and prints one field:
@@ -259,8 +260,13 @@ port_free() {
   ' "$1"
 }
 
+# A pid is a number above 1 and nothing else: `kill 0` signals the caller's
+# own process group, and an empty or textual value is no pid at all.
 alive() {
-  [ -n "${1:-}" ] && kill -0 "$1" 2>/dev/null
+  case "${1:-}" in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+  [ "$1" -gt 1 ] 2>/dev/null && kill -0 "$1" 2>/dev/null
 }
 
 stop_pid() {
@@ -278,6 +284,19 @@ stop_pid() {
   fi
 }
 
+# Whether a pid is really one of this script's preview servers. After a
+# desktop restart pids start over: a registered number can be anyone's
+# process by then, and it is never signalled.
+is_preview_pid() {
+  [ -n "${1:-}" ] && alive "$1" &&
+    tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$SPAWN"
+}
+
+# Stops the registered pid when it is a preview's, and only then.
+stop_registered() {
+  if is_preview_pid "$reg_pid"; then stop_pid "$reg_pid"; fi
+}
+
 # The registry is a plain file in the home volume. Its port is only
 # trusted as a port: a value that is not a number inside the range the
 # control plane proxies (4700-4719) reads as no port — never probed, never
@@ -291,11 +310,19 @@ read_reg() {
   reg_pid=$(sed -n '3p' "$file" 2>/dev/null || true)
   reg_kind=$(sed -n '4p' "$file" 2>/dev/null || true)
   reg_entry=$(sed -n '5p' "$file" 2>/dev/null || true)
+  # One to five digits — no digit string can overflow the shell's integers
+  # — and inside the range; a pid is a number above 1.
   case "$reg_port" in
-    '' | *[!0-9]*) reg_port="" ;;
+    '' | *[!0-9]* | ??????*) reg_port="" ;;
   esac
   if [ -n "$reg_port" ] && { [ "$reg_port" -lt "$PORT_MIN" ] || [ "$reg_port" -gt "$PORT_MAX" ]; }; then
     reg_port=""
+  fi
+  case "$reg_pid" in
+    '' | *[!0-9]* | ??????????*) reg_pid="" ;;
+  esac
+  if [ -n "$reg_pid" ]; then
+    [ "$reg_pid" -gt 1 ] 2>/dev/null || reg_pid=""
   fi
 }
 
@@ -404,7 +431,7 @@ evict_oldest() {
   done
   [ -n "$oldest" ] || return 1
   read_reg "$oldest"
-  stop_pid "$reg_pid"
+  stop_registered
   rm -f "$oldest"
   printf '%s' "$reg_port"
 }
@@ -460,7 +487,7 @@ case "$cmd" in
   down)
     if [ -f "$reg" ]; then
       read_reg "$reg"
-      stop_pid "$reg_pid"
+      stop_registered
       rm -f "$reg"
     fi
     deregister_process "$session"
@@ -479,7 +506,7 @@ case "$cmd" in
     else
       dir=$reg_root
     fi
-    stop_pid "$reg_pid"
+    stop_registered
     rm -f "$reg"
     deregister_process "$session"
     ;;
@@ -514,8 +541,14 @@ case "$cmd" in
     # failure, 3 when the control plane did not answer (waitable).
     [ -z "$entry" ] && [ -z "$dir" ] || usage
     relay_path=${path#/}
+    # A route, not a URL: no traversal segment, no query or fragment, no
+    # backslash, nothing but printable ASCII without spaces (curl refuses
+    # the rest, in its own words).
+    case "/$relay_path/" in
+      */../*) usage ;;
+    esac
     case "$relay_path" in
-      *..* | *'?'* | *'#'*) usage ;;
+      *'?'* | *'#'* | *'\'* | *[![:graph:]]*) usage ;;
     esac
     read_status
     if [ -n "$relay_path" ] && [ -n "$st_port_probed" ]; then
@@ -592,23 +625,32 @@ case "$cmd" in
     if [ "$call_rc" -ne 0 ]; then transport_error frame "$call_rc"; fi
     ok=false
     reachable=false
+    revived=false
     error_name=""
+    # The control plane's own structured answer on the frame route — a
+    # status it produces is never the preview's, whatever it equals. Any
+    # other pair of equal statuses verifies: a 404 is the server's answer.
+    frame_code=$(body_field "$call_body" '.code // empty')
     case "$call_code" in
       2[0-9][0-9] | 3[0-9][0-9]) reachable=true ;;
     esac
-    if [ "$st_up" = true ] && [ -n "$st_http_status" ] && [ "$st_http_status" != 0 ]; then
-      # Both sides answered: they have to agree, whatever the status is.
-      if [ "$call_code" = "$st_http_status" ]; then ok=true; fi
-    else
-      # Nothing local to compare against (down, unreachable, no probe):
-      # the relay only has to answer, with a success or a redirect.
-      case "$call_code" in
-        2[0-9][0-9] | 3[0-9][0-9]) ok=true ;;
-      esac
+    if [ -z "$frame_code" ]; then
+      if [ "$st_up" = true ] && [ -n "$st_http_status" ] && [ "$st_http_status" != 0 ]; then
+        # Both sides answered: they have to agree, whatever the status is.
+        if [ "$call_code" = "$st_http_status" ]; then ok=true; fi
+      else
+        # Nothing local to compare against (down, unreachable, no probe):
+        # the relay has to answer with a success — and it is then the
+        # relay's own request that relaunched the preview, which is said.
+        case "$call_code" in
+          2[0-9][0-9]) ok=true; revived=true ;;
+        esac
+      fi
     fi
     if [ "$ok" = true ]; then
       relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
-        '{status:$status, ms:$ms}')
+        --argjson revived "$revived" \
+        '{status:$status, ms:$ms} + (if $revived then {revived:true} else {} end)')
     else
       error_name=$(relay_error_name "$call_code" "$call_body")
       relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
@@ -628,6 +670,9 @@ case "$cmd" in
       --argjson local "$local_json" --argjson relay "$relay" --argjson expires "$expires" \
       '{ok:$ok, session:$session, local:$local, relay:$relay, frame:{expiresAt:$expires}}'
     if [ "$ok" = true ]; then
+      if [ "$revived" = true ]; then
+        echo "ob-preview: the preview was not answering here — the relay's own request relaunched it (local.http was down at probe time)" >&2
+      fi
       exit 0
     fi
     case "$error_name" in
@@ -698,12 +743,16 @@ if [ -f "$reg" ]; then
   read_reg "$reg"
   # Same folder is not the same preview (#249): switching --entry inside one
   # directory must restart with the new entry, not report the old one as a
-  # no-op. kind+entry both have to match the running registration.
-  if alive "$reg_pid" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ]; then
+  # no-op. kind+entry both have to match the running registration — and
+  # the port has to answer: a live pid is not a live preview. After a
+  # desktop restart the registered number may be anyone's process, and a
+  # server of ours can hang; either way the preview is not being served.
+  if alive "$reg_pid" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ] &&
+    [ "$(http_probe "$reg_port" | awk '{print $1}')" != 0 ]; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
-  stop_pid "$reg_pid"
+  stop_registered
   prefer=$reg_port
 else
   prefer=""

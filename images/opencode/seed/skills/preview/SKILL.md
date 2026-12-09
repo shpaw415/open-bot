@@ -79,9 +79,11 @@ Two different questions, two commands:
   browser gets: it mints a frame through the control plane with your agent
   token (allowed only for your own session), fetches that route once, and
   prints `{ok, local, relay:{status, ms, error?}}`. It is verified when
-  both sides answer the same status, whatever that status is. Exit 0
-  verified, 1 a definite verdict, 3 waitable (the control plane did not
-  answer, or is still waking a desktop).
+  both sides answer the same status and the answer is the preview's own —
+  or when only the relay answers 2xx: it then relaunched the preview
+  itself (`revived:true`). Exit 0 verified, 1 a definite verdict, 3
+  waitable (the control plane did not answer in a way that may heal, or is
+  still waking a desktop).
 
 Read the pair:
 
@@ -89,7 +91,9 @@ Read the pair:
   could not reach the preview server. `hop: upstream_connect` on a port
   that answers nothing is a server that stopped with the desktop's sleep:
   `ob-preview restart --session SESSION`. `hop: endpoint` is the desktop's
-  own address — the control plane's problem, not the preview's.
+  own address — for the five seconds the proxy still remembers a
+  registration after the desktop slept, a stopped desktop answers this
+  hop too, so reload once before blaming the control plane.
 - relay `503 preview_desktop_asleep` — the control plane reports the
   desktop asleep: a mismatch while you are running in it. Rerun once, then
   check the control plane. Nothing the relay sends ever wakes a desktop:

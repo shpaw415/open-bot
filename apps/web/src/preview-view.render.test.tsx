@@ -4,6 +4,7 @@ import {
   PREVIEW_KEEP_ALIVE_MS,
   PreviewOverlay,
   PreviewPane,
+  type PreviewPower,
 } from "./PreviewView"
 
 /**
@@ -15,7 +16,7 @@ import {
 
 const noop = () => {}
 
-function pane(power: "awake" | "asleep" | "waking") {
+function pane(power: PreviewPower) {
   return renderToStaticMarkup(
     <PreviewPane
       src="/api/preview/frame/t/"
@@ -54,6 +55,14 @@ describe("PreviewPane — desktop power note", () => {
     expect(html).not.toContain(">Wake<")
   })
 
+  test("an expired token asks for a reload, not a wake", () => {
+    const html = pane("expired")
+    expect(html).toContain("Preview expired")
+    expect(html).toContain(">Reload<")
+    expect(html).not.toContain(">Wake<")
+    expect(html).not.toContain("Desktop asleep")
+  })
+
   test("defaults to awake", () => {
     const html = renderToStaticMarkup(
       <PreviewPane
@@ -70,7 +79,7 @@ describe("PreviewPane — desktop power note", () => {
 })
 
 describe("PreviewOverlay — desktop power note", () => {
-  const overlay = (power: "awake" | "asleep" | "waking") =>
+  const overlay = (power: PreviewPower) =>
     renderToStaticMarkup(
       <PreviewOverlay
         src="/api/preview/frame/t/"

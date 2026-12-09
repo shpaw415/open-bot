@@ -37,6 +37,7 @@ mock.module("./docker", () => ({
 
 const {
   PREVIEW_TTL_MS,
+  PREVIEW_REVIVE_REGAP_MS,
   PREVIEW_UPSTREAM_TIMEOUT_MS,
   PREVIEW_WAKE_COOLDOWN_MS,
   agentPreviewDaemon,
@@ -58,6 +59,7 @@ const {
   userActivated,
 } = await import("./preview")
 const { createServer } = await import("./server")
+const { HttpError } = await import("./http-error")
 const { hashPassword } = await import("./passwords")
 
 afterEach(() => {
@@ -222,6 +224,54 @@ describe("preview frame path", () => {
       parsePreviewFramePath(`/api/preview/frame/${token}/../etc`),
     ).toBeNull()
     expect(parsePreviewFramePath("/api/preview/frame/short/")).toBeNull()
+  })
+
+  test("a frame path that would leave the preview origin is no path", async () => {
+    const token = "a".repeat(43)
+    // A protocol-relative URL, spelled or encoded, and an encoded backslash.
+    for (const rest of [
+      "//127.0.0.1:9/admin/secret",
+      "/%2F%2F127.0.0.1:9/admin/secret",
+      "/%2f%2f127.0.0.1:9/admin/secret",
+      "/%5C%5C127.0.0.1:9/admin/secret",
+      "/a/..%5Cb",
+    ])
+      expect(
+        parsePreviewFramePath(`/api/preview/frame/${token}${rest}`),
+        rest,
+      ).toBeNull()
+    // And where the path is used: no address is ever resolved for it, so
+    // no request leaves the registered desktop.
+    const upstream = previewUpstream()
+    const asked: number[] = []
+    fakes.opencodeExec = () => ({ code: 0, stdout: REGISTRY_ENTRY, stderr: "" })
+    fakes.endpoint = (_userId: string, _role: string, port: number) => {
+      asked.push(port)
+      return upstream.base
+    }
+    const { token: live } = mintedRequest()
+    for (const rest of [
+      "//127.0.0.1:9/admin/secret",
+      "/%2F%2F127.0.0.1:9/admin/secret",
+      "/%5C%5C127.0.0.1:9/admin/secret",
+    ]) {
+      for (const headers of [{}, { upgrade: "websocket" }] as Record<
+        string,
+        string
+      >[]) {
+        const req = frameRequest(`/api/preview/frame/${live}${rest}`, headers)
+        const res = await proxyPreview(req, new URL(req.url), fakeServer())
+        expect(res?.status, rest).toBe(404)
+      }
+    }
+    expect(asked).toEqual([])
+    // An encoded path that stays on the frame's own origin is a page of
+    // the preview, as before.
+    const ok = frameRequest(`/api/preview/frame/${live}/app/a%2Fb`)
+    expect(
+      (await proxyPreview(ok, new URL(ok.url), fakeServer()))?.status,
+    ).toBe(404)
+    expect(asked).toEqual([4703])
   })
 })
 
@@ -529,11 +579,13 @@ describe("preview wake", () => {
     // A websocket upgrade carries no Fetch Metadata at all; nor does curl.
     expect(send({ upgrade: "websocket" })).toEqual([false, false])
     expect(send({})).toEqual([false, false])
-    // A top-level navigation and a form POST never wake either.
+    // A top-level navigation is not a load of the frame.
     expect(
       send({ "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }),
     ).toEqual([false, false])
-    expect(send(EMBED_CLICK, "POST")).toEqual([false, true])
+    // A form the person submits is a load with them behind it; the proxy
+    // still starts a desktop on a GET only.
+    expect(send(EMBED_CLICK, "POST")).toEqual([true, true])
   })
 
   test("a frame navigation wakes a sleeping desktop, restarts its preview, and proxies", async () => {
@@ -563,7 +615,7 @@ describe("preview wake", () => {
   test("only the embed's navigation wakes; the rest answers asleep", async () => {
     const upstream = previewUpstream()
     await endpoints(upstream)
-    const { state, wake, phase, ups } = sleepingDesktop({})
+    const { execCalls, state, wake, phase, ups } = sleepingDesktop({})
     const cases: [string, RequestInit][] = [
       ["keep-alive HEAD", { method: "HEAD" }],
       [
@@ -615,6 +667,9 @@ describe("preview wake", () => {
     expect(state.wakes).toBe(0)
     expect(ups()).toEqual([])
     expect(timeouts).toEqual([])
+    // And one registry read for the six of them: an open page asking a
+    // sleeping desktop costs neither an exec nor a docker call a request.
+    expect(execCalls.filter((args) => args[0] === "cat")).toHaveLength(1)
     // A click in the preview is the one that boots it.
     const { req, url } = embed()
     const res = await proxyPreview(req, url, fakeServer(), { wake, phase })
@@ -637,16 +692,54 @@ describe("preview wake", () => {
       code: "preview_desktop_asleep",
     })
     expect(idle.state.wakes).toBe(0)
-    // A desktop that is booting: the same navigation waits on that boot.
+    // A desktop that is booting: the same navigation waits on that boot
+    // and never calls the wake — it joins the start already in flight.
     // (Another user: the "sleeping" seen above is remembered a moment.)
     const booting = sleepingDesktop({})
+    const boot = (async () => {
+      await Bun.sleep(30)
+      booting.state.asleep = false
+    })()
     const load = scriptLoad("booting")
     const res = await proxyPreview(load.req, load.url, fakeServer(), {
       wake: booting.wake,
+      inflight: () => boot,
       phase: async () => "starting",
     })
     expect(res?.status).toBe(200)
-    expect(booting.state.wakes).toBe(1)
+    expect(booting.state.wakes).toBe(0)
+
+    // A boot that is already over (nothing to join): told to come back,
+    // never "asleep" and never a wake of its own.
+    booting.state.asleep = true
+    const ended = scriptLoad("joiner")
+    const stale = await proxyPreview(ended.req, ended.url, fakeServer(), {
+      wake: booting.wake,
+      inflight: () => null,
+      phase: async () => "starting",
+    })
+    expect(stale?.status).toBe(503)
+    expect(await bodyJson(stale)).toMatchObject({ code: "preview_waking" })
+    expect(stale?.headers.get("x-open-bot-preview-state")).toBe("starting")
+    expect(booting.state.wakes).toBe(0)
+  })
+
+  test("a starting desktop is reported as starting, asleep never", async () => {
+    const { state, wake } = sleepingDesktop({})
+    // Asked twice: the second answer is remembered, and still "starting".
+    const ask = () => {
+      const load = scriptLoad("starter")
+      return proxyPreview(load.req, load.url, fakeServer(), {
+        wake,
+        inflight: () => null,
+        phase: async () => "starting",
+      })
+    }
+    const first = await ask()
+    expect(await bodyJson(first)).toMatchObject({ code: "preview_waking" })
+    const second = await ask()
+    expect(await bodyJson(second)).toMatchObject({ code: "preview_waking" })
+    expect(state.wakes).toBe(0)
   })
 
   test("a navigation gets a page a person can read; scripts and curl get JSON", async () => {
@@ -703,7 +796,7 @@ describe("preview wake", () => {
       fakeServer(),
       {
         wake: async () => {
-          throw new Error("<no screen capacity>")
+          throw new HttpError(429, "<no screen capacity>", "capacity")
         },
         phase: async () => "sleeping",
       },
@@ -714,6 +807,27 @@ describe("preview wake", () => {
     expect(failedHtml).toContain("&lt;no screen capacity&gt;")
     expect(failedHtml).not.toContain("<no screen")
     expect(failedHtml).not.toContain("http-equiv")
+
+    // Anything else that stops a start is the control plane's own text —
+    // docker's names the user's container — and is not quoted.
+    const crashedFor = page("crashed", EMBED_CLICK)
+    const crashed = await proxyPreview(
+      crashedFor.req,
+      crashedFor.url,
+      fakeServer(),
+      {
+        wake: async () => {
+          throw new Error(
+            "No such container: ob-oc-7f3a-user-key: startup failed",
+          )
+        },
+        phase: async () => "sleeping",
+      },
+    )
+    const crashedHtml = await crashed?.text()
+    expect(crashedHtml).toContain("The desktop could not be started")
+    expect(crashedHtml).toContain("The desktop did not come up")
+    expect(crashedHtml).not.toContain("ob-oc-")
 
     // The unreachable-preview answer is a page too, and still names no
     // container.
@@ -793,7 +907,7 @@ describe("preview wake", () => {
     const { req, url } = embed()
     const res = await proxyPreview(req, url, fakeServer(), {
       wake: async () => {
-        throw new Error("no screen capacity")
+        throw new HttpError(429, "no screen capacity", "capacity")
       },
       phase: async () => "sleeping",
     })
@@ -805,6 +919,36 @@ describe("preview wake", () => {
       retryable: false,
     })
     expect(state.restarts).toBe(0)
+
+    // Only the control plane's structured refusals are quoted: any other
+    // error — docker's text names the user's container — is a fixed sentence.
+    const { req: other, url: otherUrl } = mintedRequest("other", "ses_1", {
+      ...EMBED_CLICK,
+      ...BROWSER_ACCEPT,
+    })
+    const raw = await proxyPreview(other, otherUrl, fakeServer(), {
+      wake: async () => {
+        throw new Error("No such container: ob-oc-7f3a-user-key")
+      },
+      phase: async () => "sleeping",
+    })
+    expect(raw?.headers.get("content-type")).toContain("text/html")
+    const rawHtml = await raw?.text()
+    expect(rawHtml).toContain("The desktop did not come up")
+    expect(rawHtml).not.toContain("ob-oc-")
+    const plain = mintedRequest("plain", "ses_1", EMBED_CLICK)
+    const json = await proxyPreview(plain.req, plain.url, fakeServer(), {
+      wake: async () => {
+        throw new Error("No such container: ob-oc-7f3a-user-key")
+      },
+      phase: async () => "sleeping",
+    })
+    expect(await bodyJson(json)).toEqual({
+      error: "the desktop could not be woken for this preview",
+      code: "preview_wake_failed",
+      reason: "The desktop did not come up",
+      retryable: false,
+    })
   })
 
   test("a failed wake is not retried inside the cooldown", async () => {
@@ -812,7 +956,7 @@ describe("preview wake", () => {
     let wakes = 0
     const refuse = async () => {
       wakes += 1
-      throw new Error("no screen capacity")
+      throw new HttpError(429, "no screen capacity", "capacity")
     }
     const load = () =>
       proxyPreview(embed().req, embed().url, fakeServer(), {
@@ -956,11 +1100,19 @@ describe("preview wake", () => {
       (await proxyPreview(first.req, first.url, fakeServer()))?.status,
     ).toBe(200)
     expect(ups()).toHaveLength(1)
-    // The desktop sleeps once more with the registry left behind.
+    // The port dies again at once — a server that answers one request and
+    // dies is not relaunched per request.
     state.port = DEAD
-    const second = mintedRequest()
-    const res = await proxyPreview(second.req, second.url, fakeServer())
-    expect(res?.status).toBe(200)
+    const again = () => {
+      const next = mintedRequest()
+      return proxyPreview(next.req, next.url, fakeServer())
+    }
+    expect((await again())?.status).toBe(502)
+    expect(ups()).toHaveLength(1)
+    // A desktop that sleeps once more with the registry left behind, a
+    // moment later: that sleep gets its own relaunch.
+    setSystemTime(Date.now() + PREVIEW_REVIVE_REGAP_MS + 1)
+    expect((await again())?.status).toBe(200)
     expect(ups()).toHaveLength(2)
   })
 

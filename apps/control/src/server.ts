@@ -1162,6 +1162,7 @@ export function createServer(
         if (url.pathname.startsWith("/api/preview/frame/"))
           return await proxyPreview(req, url, server, {
             wake: (userId) => wakeDesktopForPage(db, userId),
+            inflight: (userId) => currentStart(userId),
             phase: (userId) => desktopPhase(userId),
           })
         if (url.pathname.startsWith("/hooks/")) {

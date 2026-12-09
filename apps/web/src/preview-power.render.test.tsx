@@ -10,6 +10,7 @@ import { createRoot, type Root } from "react-dom/client"
 import {
   PREVIEW_KEEP_ALIVE_MS,
   PREVIEW_STATE_HEADER,
+  previewPowerAfter,
   usePreviewPower,
 } from "./PreviewView"
 
@@ -152,6 +153,58 @@ describe("usePreviewPower", () => {
     await render("/api/preview/frame/b/")
     expect(power()).toBe("awake")
     expect(heads.at(-1)).toBe("HEAD /api/preview/frame/b/")
+  })
+
+  test("a token that expired while the tab was hidden asks for a reload", async () => {
+    await render("/api/preview/frame/a/")
+    answers = [new Response("preview expired", { status: 401 })]
+    await fire()
+    expect(power()).toBe("expired")
+    // The reload is the same click: a fresh mint, "waking" until it lands.
+    await act(async () => {
+      host.querySelector("button")?.click()
+    })
+    expect(power()).toBe("waking")
+    answers = [new Response("preview expired", { status: 401 })]
+    await fire()
+    expect(power()).toBe("waking")
+    await render("/api/preview/frame/b/")
+    expect(power()).toBe("awake")
+  })
+
+  test("a starting desktop reads as waking, and nothing is offered to click", async () => {
+    await render("/api/preview/frame/a/")
+    answers = [
+      new Response(null, {
+        status: 503,
+        headers: { [PREVIEW_STATE_HEADER]: "starting" },
+      }),
+    ]
+    await fire()
+    expect(power()).toBe("waking")
+    answers = [new Response(null, { status: 503 })]
+    await fire()
+    expect(power()).toBe("awake")
+  })
+
+  test("one answer, read on its own", () => {
+    const state = (value: string, status = 503) =>
+      new Response(null, { status, headers: { [PREVIEW_STATE_HEADER]: value } })
+    expect(
+      previewPowerAfter(new Response(null, { status: 200 }), "asleep"),
+    ).toBe("awake")
+    expect(previewPowerAfter(state("asleep"), "awake")).toBe("asleep")
+    expect(previewPowerAfter(state("asleep"), "waking")).toBe("waking")
+    expect(previewPowerAfter(state("starting"), "asleep")).toBe("waking")
+    expect(
+      previewPowerAfter(new Response(null, { status: 401 }), "awake"),
+    ).toBe("expired")
+    expect(
+      previewPowerAfter(new Response(null, { status: 401 }), "waking"),
+    ).toBe("waking")
+    expect(
+      previewPowerAfter(new Response(null, { status: 502 }), "expired"),
+    ).toBe("awake")
   })
 
   test("a hidden tab sends nothing, and one probe when it comes back", async () => {
