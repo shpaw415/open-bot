@@ -354,7 +354,9 @@ describe("page-server adoption", () => {
         `printf '%s\\n' "$(cat '${PAGES}/stock-pro.${suffix}' 2>/dev/null || true)"`,
       )
     }
-    expect(script).toContain("/proc/$pid/cmdline")
+    expect(script).toContain(
+      `tr '\\0' '\\n' 2>/dev/null < /proc/$pid/environ | grep -Fxq "OPEN_BOT_PAGE_OWNER_TOKEN=$owner"`,
+    )
     expect(script.trimEnd().endsWith("echo alive || echo dead")).toBe(true)
   })
 
@@ -397,21 +399,28 @@ describe("page-server adoption", () => {
 
 describe("page-server stop and port scripts", () => {
   test.skipIf(process.platform !== "linux")(
-    "the stop script signals the pidfile pid only while it is the recorded command",
+    "the stop script signals the pidfile pid only while it carries the server's mark",
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "ob-page-stop-"))
       const base = join(dir, "stock-pro")
-      try {
-        const child = Bun.spawn(["sleep", "9871"], {
+      const owner = "f".repeat(64)
+      // The control plane's spawn env: the owner token is the server's mark.
+      const spawn = () =>
+        Bun.spawn(["sleep", "9871"], {
           stdout: "ignore",
           stderr: "ignore",
+          env: { ...process.env, OPEN_BOT_PAGE_OWNER_TOKEN: owner },
         })
-        while (!readFileSync(`/proc/${child.pid}/cmdline`).length)
-          await sleep(20)
+      const cmdline = (pid: number) => readFileSync(`/proc/${pid}/cmdline`)
+      try {
+        let child = spawn()
+        while (!cmdline(child.pid as number).length) await sleep(20)
         // A pid file that outlived its server (a desktop restart keeps the
         // home volume and starts pids over): the number now belongs to a
-        // process that is not the server, and it must survive the stop.
+        // process that is not the server, and it must survive the stop —
+        // whatever the token file beside it says.
         writeFileSync(`${base}.pid`, String(child.pid))
+        writeFileSync(`${base}.owner-token`, "e".repeat(64))
         writeFileSync(
           `${base}.cmd`,
           "bun run /usr/local/bin/ob-plugin-stock-pro-server.ts",
@@ -427,18 +436,21 @@ describe("page-server stop and port scripts", () => {
         // A stranger is not waited on for the 3 s a stopping server is.
         expect(Date.now() - began).toBeLessThan(1_500)
         expect(alive(child.pid as number)).toBe(true)
-        // ...and the same pid is the server once the command line says so
-        // (the stop removed the files, so the record is written again).
+        // The same process, now named by a token it does carry: the stop
+        // removes it — and that is the stop, not the token file being read.
+        child.kill()
+        await child.exited
+        child = spawn()
+        while (!cmdline(child.pid as number).length) await sleep(20)
+        // The stop removed the files; the record is written again.
         writeFileSync(`${base}.pid`, String(child.pid))
-        writeFileSync(`${base}.cmd`, "sleep 9871")
+        writeFileSync(`${base}.owner-token`, owner)
         writeFileSync(`${base}.port`, "4740")
         Bun.spawnSync(["sh", "-c", killPageServerScript(base, true)])
         const gone = await Promise.race([
           child.exited.then(() => true),
           sleep(2_000).then(() => false),
-        ]).then(async (value) => {
-          return value
-        })
+        ])
         expect(gone).toBe(true)
         expect(alive(child.pid as number)).toBe(false)
       } finally {
@@ -513,7 +525,11 @@ describe("page-server files on a real process", () => {
           {
             stdout: "ignore",
             stderr: "ignore",
-            env: { ...process.env, OPEN_BOT_PAGE_PORT: String(port) },
+            env: {
+              ...process.env,
+              OPEN_BOT_PAGE_PORT: String(port),
+              OPEN_BOT_PAGE_OWNER_TOKEN: owner,
+            },
           },
         )
         let up = false

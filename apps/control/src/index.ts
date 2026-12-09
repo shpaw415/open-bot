@@ -136,17 +136,6 @@ onDesktopUp(async (userId) => {
     )
   })
   await flushPendingPluginConfigs(db, userId)
-  // Always-on page servers come up with the desktop, once the boot re-apply
-  // has put their payload files back and the config files are current. The
-  // supervisor's tick is the backstop for a start this could not make.
-  await pluginSetupDone(userId)
-  await startAlwaysOnPages(db, userId, hub).catch((error: unknown) => {
-    console.error(
-      `always-on page servers failed for ${userId}: ${
-        error instanceof Error ? error.message : error
-      }`,
-    )
-  })
   // Skill saves parked pending while OpenViking was quota-blocked sync
   // upstream first (#135), then the mirror resync sees the full set.
   await flushPendingVikingSkills(db, userId).catch((error: unknown) => {
@@ -187,6 +176,18 @@ onDesktopUp(async (userId) => {
       }`,
     )
   }
+  // Last, because it waits: always-on page servers come up with the
+  // desktop once the boot re-apply has put their payload files back and the
+  // config files above are current. Nothing else in this hook waits on it,
+  // and the supervisor's tick is the backstop for a start it could not make.
+  await pluginSetupDone(userId)
+  await startAlwaysOnPages(db, userId, hub).catch((error: unknown) => {
+    console.error(
+      `always-on page servers failed for ${userId}: ${
+        error instanceof Error ? error.message : error
+      }`,
+    )
+  })
 })
 // Background pumps for already-running desktops so plugin hooks, media
 // capture, and other event observers work with no dashboard attached.

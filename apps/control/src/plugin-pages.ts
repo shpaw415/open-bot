@@ -507,16 +507,28 @@ function withPageLock<T>(key: string, task: () => Promise<T>): Promise<T> {
 
 export type PagePidState = "alive" | "dead" | "unknown"
 
+// The identity test, as one shell line over the shell variables `pid` and
+// `owner`: it succeeds while that process carries the mark — the owner token
+// the control plane spawned the server with, read from the token file beside
+// its pid. A pid file outlives its process (the desktop's restart keeps the
+// home volume and starts pids over), and the number can be anyone's by the
+// time it is read; the token is a secret nothing outside this plugin's own
+// processes holds (a server's children inherit it, so the mark names the
+// plugin's processes on this desktop, never one pid's number). It rides the
+// process environment, which is not affected by how the server presents its
+// own argv — the rule the previews already stop by. The mark or nothing.
+function pageMarkCheck() {
+  return `tr '\\0' '\\n' 2>/dev/null < /proc/$pid/environ | grep -Fxq "OPEN_BOT_PAGE_OWNER_TOKEN=$owner"`
+}
+
 // In-container: is the pid the spawn wrapper recorded still the server it
-// recorded? The command line is the proof. A pid file outlives its process —
-// the desktop's restart keeps the home volume and starts pids over — so a
-// bare number can be anyone's by the time it is read.
+// recorded? Prints alive, dead, or unknown (no pid recorded yet).
 export function pagePidScript(pidFile: string) {
   return [
     `pid=$(cat '${pidFile}.pid' 2>/dev/null || true)`,
-    `cmd=$(cat '${pidFile}.cmd' 2>/dev/null || true)`,
+    `owner=$(cat '${pidFile}.owner-token' 2>/dev/null || true)`,
     `[ -n "$pid" ] || { echo unknown; exit 0; }`,
-    `[ "$(tr '\\0' ' ' 2>/dev/null < /proc/$pid/cmdline)" = "$cmd " ] && echo alive || echo dead`,
+    `[ -n "$owner" ] && ${pageMarkCheck()} && echo alive || echo dead`,
   ].join("; ")
 }
 
@@ -538,9 +550,9 @@ export function pageFilesScript(pidFile: string) {
   ].join("; ")
 }
 
-// The spawn wrapper writes its own pid and only then execs bun, so for an
-// instant the recorded pid is the shell. One "dead" reading is therefore not
-// an exit: the verdict needs the reading to hold this long.
+// One "dead" reading is cheap to doubt, and the wait it saves is worth less
+// than a server stopped by mistake: the verdict needs the reading to hold
+// this long.
 const PAGE_EXIT_CONFIRM_MS = 500
 
 async function pagePidState(
@@ -550,11 +562,11 @@ async function pagePidState(
   const now = Date.now()
   if (attempt.liveness && now - attempt.liveness.at < PAGE_PID_CACHE_MS)
     return attempt.liveness.state
-  const out = await opencodeExecUser(names(userId).opencode, [
-    "sh",
-    "-c",
-    pagePidScript(attempt.pidFile),
-  ]).catch(() => ({ code: 1, stdout: "", stderr: "" }))
+  const out = await opencodeExecUser(
+    names(userId).opencode,
+    ["sh", "-c", pagePidScript(attempt.pidFile)],
+    PAGE_LIVENESS_EXEC_MS,
+  ).catch(() => ({ code: 1, stdout: "", stderr: "" }))
   const word = out.code === 0 ? out.stdout.trim() : ""
   const state: PagePidState =
     word === "alive" || word === "dead" ? word : "unknown"
@@ -735,7 +747,7 @@ async function launchPageServerLocked(
     "sh",
     "-c",
     pageFilesScript(pidFile),
-  ])
+  ]).catch(() => ({ code: 1, stdout: "", stderr: "" }))
   const [
     pidOut = "",
     cmdOut = "",
@@ -798,7 +810,7 @@ async function launchPageServerLocked(
       "test",
       "-f",
       checkoutEntry,
-    ])
+    ]).catch(() => ({ code: 1, stdout: "", stderr: "" }))
     if (exists.code !== 0) checkoutEntry = null
   }
 
@@ -807,7 +819,7 @@ async function launchPageServerLocked(
     "-p",
     "--",
     "/home/agent/.open-bot/pages",
-  ])
+  ]).catch(() => ({ code: 1, stdout: "", stderr: "" }))
   if (made.code !== 0) {
     throw new HttpError(
       502,
@@ -1041,17 +1053,33 @@ export async function launchPluginPageServer(
   return "pidFile" in target ? "starting" : "running"
 }
 
-function opencodeExecUser(container: string, args: string[]) {
-  return sh([
-    "docker",
-    "exec",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    container,
-    ...args,
-  ])
+// Every exec of the page lifecycle is bounded: these run while a request
+// waits and — for the stop and the file read — under the page lock, and a
+// `docker exec` that hangs on a saturated desktop (the moment a cold start
+// usually happens in) must not hang the request or the lock with it. `sh`
+// throws at the deadline; each caller says what that means for it.
+const PAGE_EXEC_MS = 15_000
+const PAGE_LIVENESS_EXEC_MS = 5_000
+
+function opencodeExecUser(
+  container: string,
+  args: string[],
+  timeoutMs = PAGE_EXEC_MS,
+) {
+  return sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      container,
+      ...args,
+    ],
+    undefined,
+    timeoutMs,
+  )
 }
 
 // TERM the page server, wait up to 3 s, then KILL — an old server still
@@ -1060,10 +1088,9 @@ function opencodeExecUser(container: string, args: string[]) {
 // command line recorded at spawn (an orphan whose pidfile was overwritten by
 // a failed duplicate spawn is invisible to the pid alone). agent-user only:
 // pgrep/pkill match the server's own processes, never another user's. The
-// pidfile pid is signalled only while it is the recorded command: a pid
-// file outlives its process (the desktop's restart keeps the home volume
-// and starts pids over), and the number can be anyone's by the time it is
-// read.
+// pidfile pid is signalled only while it carries the server's mark (the
+// owner token in its environment, see pageMarkCheck): a pid file outlives
+// its process, and the number can be anyone's by the time it is read.
 export function killPageServerScript(pidFile: string, keepToken: boolean) {
   const files = keepToken
     ? `'${pidFile}.pid' '${pidFile}.port' '${pidFile}.cmd'`
@@ -1071,8 +1098,9 @@ export function killPageServerScript(pidFile: string, keepToken: boolean) {
   return [
     `pid=$(cat '${pidFile}.pid' 2>/dev/null || true)`,
     `cmd=$(cat '${pidFile}.cmd' 2>/dev/null || true)`,
+    `owner=$(cat '${pidFile}.owner-token' 2>/dev/null || true)`,
     "own=0",
-    `[ -n "$pid" ] && [ -n "$cmd" ] && [ "$(tr '\\0' ' ' 2>/dev/null < /proc/$pid/cmdline)" = "$cmd " ] && own=1`,
+    `[ -n "$pid" ] && [ -n "$owner" ] && ${pageMarkCheck()} && own=1`,
     `[ "$own" = 1 ] && kill "$pid" 2>/dev/null || true`,
     `[ -n "$cmd" ] && pkill -TERM -x -f "$cmd" 2>/dev/null || true`,
     "i=0",
@@ -1150,11 +1178,22 @@ function ensureIdleSweeper() {
 // One tick of the page-server sweep: ends the starts that can no longer
 // succeed (and finishes the ones nobody waited for), stops the lazy servers
 // that overstayed their idle window, and keeps the always-on ones up.
+let pageSweepRunning = false
+
 export async function sweepPageServers(hub?: PageHub) {
-  const announce = hub ?? pageHub ?? undefined
-  await sweepPendingPageAttempts(announce)
-  await sweepIdlePluginPageServers(announce)
-  await pageSupervisor?.()
+  // One sweep at a time: a tick that waits on several slow starts can
+  // outlast the interval, and a second one alongside it would only repeat
+  // its waits (the lock keeps it from repeating its spawns).
+  if (pageSweepRunning) return
+  pageSweepRunning = true
+  try {
+    const announce = hub ?? pageHub ?? undefined
+    await sweepPendingPageAttempts(announce)
+    await sweepIdlePluginPageServers(announce)
+    await pageSupervisor?.()
+  } finally {
+    pageSweepRunning = false
+  }
 }
 
 // A start nobody waits on any more still finishes by itself: one that became
@@ -1480,6 +1519,7 @@ export function clearPluginPageState() {
     idleSweeper = null
   }
   pageSupervisor = null
+  pageSweepRunning = false
   states.clear()
   attempts.clear()
   failures.clear()
