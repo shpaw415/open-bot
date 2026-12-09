@@ -26,5 +26,10 @@ describe("pageStateLabel — the state chip of a public endpoint's server", () =
     expect(pageStateLabel({ running: false, alwaysOn: true }, "running")).toBe(
       "always on · down",
     )
+    // A sleeping desktop is where an always-on server is expected to be
+    // off: not a fault with the server.
+    expect(pageStateLabel({ running: false, alwaysOn: true }, "sleeping")).toBe(
+      "always on · asleep",
+    )
   })
 })

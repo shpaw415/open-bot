@@ -25,7 +25,7 @@ import {
   syncPluginTools,
   writeVikingSkillFile,
 } from "./docker"
-import { HttpError } from "./http-error"
+import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
 import {
@@ -49,6 +49,7 @@ import {
 import { pluginOwnership } from "./plugin-ownership"
 import {
   launchPluginPageServer,
+  PAGE_INSTALL_WAIT_MAX_MS,
   type PluginPageStartStatus,
   pluginPageRuntime,
   removePluginPageLog,
@@ -860,10 +861,17 @@ export async function applyPluginInstall(
     if (row?.enabled) {
       page = { attempted: true, running: false, port: null }
       try {
-        page.port = await restartPluginPageServer(user.id, row)
+        page.port = await restartPluginPageServer(user.id, row, undefined, {
+          waitMs: PAGE_INSTALL_WAIT_MAX_MS,
+        })
         page.running = true
       } catch (error) {
-        page.error = error instanceof Error ? error.message : String(error)
+        page.error =
+          error instanceof RetryableError
+            ? `page server is still starting — ob-plugin page ${manifest.id} says when it is up`
+            : error instanceof Error
+              ? error.message
+              : String(error)
       }
     }
   }

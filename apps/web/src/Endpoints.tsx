@@ -32,7 +32,10 @@ export function pageStateLabel(
   if (!page) return desktop
   if (page.running) return page.alwaysOn ? "always on" : "running"
   if (page.starting) return "starting"
-  return page.alwaysOn ? "always on · down" : "idle"
+  if (!page.alwaysOn) return "idle"
+  // Asleep is the expected state of an always-on server on a sleeping
+  // desktop, not a fault with the server.
+  return desktop === "running" ? "always on · down" : "always on · asleep"
 }
 
 type WebhookState = { enabled: boolean; secured: boolean; path: string }

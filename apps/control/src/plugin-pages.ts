@@ -8,7 +8,7 @@ import {
   pageLifecycle,
 } from "@open-bot/plugin-kit"
 import { wakeDesktop } from "./desktop-wake"
-import { desktopPhase, endpoint } from "./docker"
+import { desktopPhase, endpoint, pluginSetupInFlight } from "./docker"
 import { names, pagesOrigin, webDist } from "./env"
 import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { instanceLanguage } from "./language"
@@ -48,6 +48,12 @@ export const PAGE_START_RETRY_SECONDS = 2
 // for the whole cold start so its receipt is a verdict — bounded, since the
 // CLI that calls it has its own deadline.
 const PAGE_RESTART_WAIT_MAX_MS = 120_000
+// An install or upgrade waits less: its caller may be a client without the
+// recoverable install receipt, and the edge in front of the control plane
+// cuts a request near 100 s. Past this the install is answered with the
+// server still starting — it comes up by itself, and the first request
+// shares that start.
+export const PAGE_INSTALL_WAIT_MAX_MS = 60_000
 // Consecutive failed starts back off — 5 s, 10 s, 20 s … — so a server that
 // cannot boot is retried, never hammered by every request. An explicit
 // restart is a person's or an agent's call and skips the wait.
@@ -303,14 +309,35 @@ type PageAttempt = {
   deadAt: number | null
   // Finalized: promoted to a running state, failed, or stopped.
   done: boolean
+  // The server's address on the docker network, resolved once per start:
+  // it does not change while the start is in flight (it dies with the
+  // desktop), and resolving it is a docker inspect.
+  base: string | null
+  // The reading every waiter shares for one poll interval (see readAttempt).
+  reading: { at: number; promise: Promise<PageReading> } | null
 }
 
-// Consecutive starts that failed, and when the next one may be tried.
-type PageFailures = { count: number; nextAt: number; message: string }
+// One look at a start: what /healthz answered and whether the spawned
+// process is still there.
+type PageReading = { verdict: PageProbe; liveness: PagePidState }
+
+// Consecutive starts that failed, when the last one did, and when the next
+// one may be tried.
+type PageFailures = {
+  count: number
+  nextAt: number
+  message: string
+  at: number
+}
 
 const states = new Map<string, PageState>()
 const attempts = new Map<string, PageAttempt>()
 const failures = new Map<string, PageFailures>()
+// The plugins whose last stop did not run (the kill exec failed or timed
+// out). Their old server may well be alive with its files intact — exactly
+// what a launch adopts — so the next launch must not adopt: it kills first
+// and fails if it cannot.
+const noAdopt = new Set<string>()
 const lastActivity = new Map<string, number>()
 const healthCache = new Map<string, { probe: PageProbe; at: number }>()
 
@@ -371,7 +398,12 @@ export function liveRecordedPortsScript(dir: string) {
     `for f in ${dir}/*.port`,
     `do [ -f "$f" ] || continue`,
     `pid=$(cat "\${f%.port}.pid" 2>/dev/null || true)`,
-    `[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && cat "$f"`,
+    `owner=$(cat "\${f%.port}.owner-token" 2>/dev/null || true)`,
+    // The mark, not `kill -0`: a pid file outlives its process, and after a
+    // desktop restart the number can be any agent process — counting it
+    // moved a server off its deterministic port for as long as that process
+    // lived.
+    `[ -n "$pid" ] && [ -n "$owner" ] && ${pageMarkCheck()} && cat "$f"`,
     "done; true",
   ].join("; ")
 }
@@ -423,7 +455,7 @@ async function probe(
   userId: string,
   pluginId: string,
   port: number,
-  opts: { fresh?: boolean } = {},
+  opts: { fresh?: boolean; start?: PageAttempt } = {},
 ): Promise<PageProbe> {
   const key = stateKey(userId, pluginId)
   const hit = healthCache.get(key)
@@ -434,7 +466,12 @@ async function probe(
   if (!opts.fresh && hit && now - hit.at < PAGE_HEALTH_TTL_MS) return hit.probe
   let verdict: PageProbe = "down"
   try {
-    const base = await endpoint(userId, "opencode", port)
+    // A start in flight resolves its server's address once: the wait loop
+    // polls four times a second, and each resolution is a docker inspect.
+    const start = opts.start
+    if (start) start.base ??= await endpoint(userId, "opencode", port)
+    const base = start ? start.base : await endpoint(userId, "opencode", port)
+    if (!base) throw new Error("no address")
     const res = await fetch(`${base}/healthz`, {
       signal: AbortSignal.timeout(1_500),
     })
@@ -554,14 +591,21 @@ export function pageFilesScript(pidFile: string) {
 // than a server stopped by mistake: the verdict needs the reading to hold
 // this long.
 const PAGE_EXIT_CONFIRM_MS = 500
+// A "dead" reading is shared for less than that window — half of it — so
+// the second reading that confirms an exit is always a new exec. Sharing it
+// for the whole liveness interval let one reading answer twice.
+const PAGE_DEAD_CACHE_MS = Math.floor(PAGE_EXIT_CONFIRM_MS / 2)
 
 async function pagePidState(
   userId: string,
   attempt: PageAttempt,
 ): Promise<PagePidState> {
   const now = Date.now()
-  if (attempt.liveness && now - attempt.liveness.at < PAGE_PID_CACHE_MS)
-    return attempt.liveness.state
+  if (attempt.liveness) {
+    const ttl =
+      attempt.liveness.state === "dead" ? PAGE_DEAD_CACHE_MS : PAGE_PID_CACHE_MS
+    if (now - attempt.liveness.at < ttl) return attempt.liveness.state
+  }
   const out = await opencodeExecUser(
     names(userId).opencode,
     ["sh", "-c", pagePidScript(attempt.pidFile)],
@@ -587,10 +631,12 @@ function recordPageFailure(
   previous = failures.get(key)?.count ?? 0,
 ) {
   const count = previous + 1
+  const at = Date.now()
   failures.set(key, {
     count,
-    nextAt: Date.now() + pageBackoffMs(count),
+    nextAt: at + pageBackoffMs(count),
     message: message.slice(0, 200),
+    at,
   })
 }
 
@@ -625,14 +671,18 @@ function startFailure(
 }
 
 // A start succeeded: it becomes the running state. Shared — the first caller
-// to see the ready answer does it for every other one.
+// to see the ready answer does it for every other one. Null when the start
+// was finalized by someone else first (a stop landed between the reading
+// and this call): a reading taken before the stop must not resurrect the
+// server's state after it.
 function promotePageAttempt(
   userId: string,
   pluginId: string,
   attempt: PageAttempt,
   hub: PageHub | undefined,
-): number {
+): number | null {
   const key = stateKey(userId, pluginId)
+  if (attempt.done) return null
   attempt.done = true
   if (attempts.get(key) === attempt) attempts.delete(key)
   const state: PageState = {
@@ -651,6 +701,35 @@ function promotePageAttempt(
     emitChanged(hub, userId)
   }
   return state.port
+}
+
+// What a waiter of a start that ended under it gets: the port of the
+// running server that replaced it, or the refusal to answer with. A start
+// that failed has a reason of its own — the same one the waiter that ended
+// it got — and is not dressed up as a restart to wait for.
+type StartEnded =
+  | { port: number; error?: undefined }
+  | { error: HttpError | RetryableError; port?: undefined }
+
+async function startEndedAnswer(
+  userId: string,
+  pluginId: string,
+  attempt: PageAttempt,
+  otherwise: string,
+): Promise<StartEnded> {
+  const key = stateKey(userId, pluginId)
+  const state = states.get(key)
+  if (state && (await healthy(userId, pluginId, state.port))) {
+    touchPluginPageActivity(userId, pluginId)
+    return { port: state.port }
+  }
+  const failure = failures.get(key)
+  // Recorded after this start began, and not cleared since (an explicit
+  // stop clears the history).
+  if (failure && failure.at >= attempt.startedAt) {
+    return { error: new HttpError(502, failure.message, "plugin_page") }
+  }
+  return { error: pageStarting(otherwise) }
 }
 
 // Ends a start that cannot succeed: stops what it spawned and records why,
@@ -674,6 +753,34 @@ async function failPageAttemptLocked(
   recordPageFailure(key, message, previous)
 }
 
+// One reading of a start, shared by every waiter for one poll interval:
+// however many requests wait on a cold start, it is one /healthz round trip
+// per interval and — through the liveness cache — at most one docker exec a
+// second, per starting server. Each waiter polling on its own was one
+// health probe and one exec per waiter per interval, on the saturated
+// desktop a cold start usually happens on.
+async function readAttempt(
+  userId: string,
+  pluginId: string,
+  attempt: PageAttempt,
+): Promise<PageReading> {
+  const now = Date.now()
+  if (attempt.reading && now - attempt.reading.at < PAGE_START_POLL_MS)
+    return attempt.reading.promise
+  const entry = {
+    at: now,
+    promise: (async (): Promise<PageReading> => ({
+      verdict: await probe(userId, pluginId, attempt.port, {
+        fresh: true,
+        start: attempt,
+      }),
+      liveness: await pagePidState(userId, attempt),
+    }))(),
+  }
+  attempt.reading = entry
+  return entry.promise
+}
+
 // Starts the server unless a start is already under way, and returns what
 // the caller should wait for: the running state, or the start in progress.
 // Only under the page lock, and it never waits for /healthz itself.
@@ -681,7 +788,16 @@ async function launchPageServerLocked(
   userId: string,
   row: InstalledPlugin,
   hub: PageHub | undefined,
-  opts: { force?: boolean },
+  opts: {
+    force?: boolean
+    // The caller is the desktop's own start (it fires once the container is
+    // up, while the start job that owns it is still running and the phase
+    // still reads "starting").
+    desktopUp?: boolean
+    // Mint new tokens whatever the previous run left on disk: a rotation
+    // whose stop did not run left the old token files in place.
+    freshTokens?: boolean
+  },
 ): Promise<PageState | PageAttempt> {
   const manifest = row.manifest as PluginManifest
   const entry = manifest.dashboard?.pages?.entry
@@ -707,9 +823,16 @@ async function launchPageServerLocked(
   // A just-waking desktop can report "sleeping" mid-restart (docker ps races
   // the container's boot); give it one short grace pass before failing the
   // install/enable that triggered this.
-  if ((await desktopPhase(userId)) !== "running") {
+  // The desktop's own start knows the container is up whatever the phase
+  // says: the start job it runs inside keeps the phase on "starting" until
+  // it returns, which is after this hook.
+  const runnable = async () => {
+    const phase = await desktopPhase(userId)
+    return phase === "running" || (opts.desktopUp && phase === "starting")
+  }
+  if (!(await runnable())) {
     await new Promise((resolve) => setTimeout(resolve, 3_000))
-    if ((await desktopPhase(userId)) !== "running") {
+    if (!(await runnable())) {
       throw new HttpError(
         502,
         lifecycle.alwaysOn
@@ -756,15 +879,21 @@ async function launchPageServerLocked(
     portOut = "",
     pidWord = "",
   ] = prior.stdout.split("\n").map((line) => line.trim())
-  const token = /^[0-9a-f]{64}$/.test(priorToken) ? priorToken : randomToken()
+  const reusable = !opts.freshTokens
+  const token =
+    reusable && /^[0-9a-f]{64}$/.test(priorToken) ? priorToken : randomToken()
   // The owner token must differ from the page token or it proves nothing.
   let ownerToken =
-    /^[0-9a-f]{64}$/.test(priorOwner) && priorOwner !== token
+    reusable && /^[0-9a-f]{64}$/.test(priorOwner) && priorOwner !== token
       ? priorOwner
       : randomToken()
   while (ownerToken === token) ownerToken = randomToken()
   const priorPort = Number(portOut)
   const adoptable =
+    // The last stop did not run: these files may be a live server's, and
+    // adopting it would undo that stop (a restart that restarts nothing, a
+    // rotation that revokes nothing). It is killed below instead.
+    !noAdopt.has(key) &&
     pidWord === "alive" &&
     /^[1-9]\d{0,9}$/.test(pidOut) &&
     cmdOut !== "" &&
@@ -788,6 +917,8 @@ async function launchPageServerLocked(
         liveness: { state: "alive", at: now },
         deadAt: null,
         done: false,
+        base: null,
+        reading: null,
       }
       if (verdict === "up") {
         promotePageAttempt(userId, pluginId, adopted, hub)
@@ -845,45 +976,60 @@ async function launchPageServerLocked(
       "plugin_page",
     )
   }
+  // A stop that ran clears the doubt the last one left.
+  noAdopt.delete(key)
   // Detached spawn; the wrapper records the bun pid (exec replaces the shell)
   // so stop is a plain kill. stdout+stderr land next to the pid file: a server
   // that dies on boot (bad entry, EADDRINUSE) leaves a readable reason.
   // Settings + vault reach the server through the plugin config file
   // (~/.config/open-bot/plugin-<id>.json), same as tools.
   const startedAt = Date.now()
-  const spawned = await sh(
-    [
-      "docker",
-      "exec",
-      "-d",
-      "-u",
-      "agent",
-      "-e",
-      "HOME=/home/agent",
-      "-e",
-      `OPEN_BOT_PAGE_PORT=${port}`,
-      "-e",
-      `OPEN_BOT_PAGE_TOKEN=${token}`,
-      "-e",
-      `OPEN_BOT_PAGE_OWNER_TOKEN=${ownerToken}`,
-      "-e",
-      `OPEN_BOT_PLUGIN_ID=${pluginId}`,
-      ...pageUiEnv(pluginId, manifest, checkoutEntry),
-      n.opencode,
-      "sh",
-      "-c",
-      pageServerCommand({
-        pidFile,
-        token,
-        ownerToken,
-        port,
-        bin,
-        checkoutEntry,
-      }),
-    ],
-    undefined,
-    30_000,
-  )
+  let spawned: Awaited<ReturnType<typeof sh>>
+  try {
+    spawned = await sh(
+      [
+        "docker",
+        "exec",
+        "-d",
+        "-u",
+        "agent",
+        "-e",
+        "HOME=/home/agent",
+        "-e",
+        `OPEN_BOT_PAGE_PORT=${port}`,
+        "-e",
+        `OPEN_BOT_PAGE_TOKEN=${token}`,
+        "-e",
+        `OPEN_BOT_PAGE_OWNER_TOKEN=${ownerToken}`,
+        "-e",
+        `OPEN_BOT_PLUGIN_ID=${pluginId}`,
+        ...pageUiEnv(pluginId, manifest, checkoutEntry),
+        n.opencode,
+        "sh",
+        "-c",
+        pageServerCommand({
+          pidFile,
+          token,
+          ownerToken,
+          port,
+          bin,
+          checkoutEntry,
+        }),
+      ],
+      undefined,
+      30_000,
+    )
+  } catch (error) {
+    // The spawn exec itself hit its deadline. Whether the server started is
+    // not known, so the start counts as failed — with the backoff that
+    // keeps a hung desktop from being asked again at request rate — and
+    // the next attempt's kill clears whatever it left.
+    const message = `could not start the page server: the desktop did not answer the spawn within 30s (${
+      error instanceof Error ? error.message : "timed out"
+    })`
+    recordPageFailure(key, message)
+    throw new HttpError(502, message, "plugin_page")
+  }
   if (spawned.code !== 0) {
     throw new HttpError(
       502,
@@ -903,6 +1049,8 @@ async function launchPageServerLocked(
     liveness: null,
     deadAt: null,
     done: false,
+    base: null,
+    reading: null,
   }
   attempts.set(key, attempt)
   return attempt
@@ -922,26 +1070,38 @@ async function waitPageReady(
   const key = stateKey(userId, pluginId)
   const giveUpAt = Date.now() + waitMs
   for (;;) {
-    if (attempts.get(key) !== attempt) {
+    if (attempts.get(key) !== attempt || attempt.done) {
       // Promoted, failed, or stopped by someone else while this caller
       // waited.
-      const state = states.get(key)
-      if (state && (await healthy(userId, pluginId, state.port))) {
-        touchPluginPageActivity(userId, pluginId)
-        return state.port
-      }
-      throw pageStarting("page server is restarting")
+      const answer = await startEndedAnswer(
+        userId,
+        pluginId,
+        attempt,
+        "page server is restarting",
+      )
+      if (answer.port !== undefined) return answer.port
+      throw answer.error
     }
-    const verdict = await probe(userId, pluginId, attempt.port, {
-      fresh: true,
-    })
-    const liveness = await pagePidState(userId, attempt)
+    const { verdict, liveness } = await readAttempt(userId, pluginId, attempt)
     const now = Date.now()
     // Health alone can lie when a crashed spawn left a foreign server
     // holding the port — only accept the answer while the spawned process
     // is ours.
-    if (verdict === "up" && liveness === "alive")
-      return promotePageAttempt(userId, pluginId, attempt, hub)
+    if (verdict === "up" && liveness === "alive") {
+      const port = promotePageAttempt(userId, pluginId, attempt, hub)
+      // The start was finalized under the reading (a stop, most likely):
+      // this caller's answer comes from what ended it, not from a state it
+      // would resurrect.
+      if (port !== null) return port
+      const answer = await startEndedAnswer(
+        userId,
+        pluginId,
+        attempt,
+        "page server is restarting",
+      )
+      if (answer.port !== undefined) return answer.port
+      throw answer.error
+    }
     // A server that exited during startup is not worth anyone's patience:
     // the wait ends at the second "dead" reading, not at the budget. Only
     // while nothing answers on the port — a server that answers has not
@@ -1000,6 +1160,10 @@ export type EnsurePageOptions = {
   // An explicit call (restart, install, token rotation) is a person's or an
   // agent's decision: it skips the backoff that follows failed starts.
   force?: boolean
+  // The caller is the desktop's own start (see launchPageServerLocked).
+  desktopUp?: boolean
+  // Mint new tokens whatever the previous run left on disk.
+  freshTokens?: boolean
 }
 
 // Starts (or confirms) the plugin's page server and returns its port. One
@@ -1022,7 +1186,7 @@ export async function ensurePluginPageServer(
     return state.port
   }
   const target = await withPageLock(key, () =>
-    launchPageServerLocked(userId, row, hub, { force: options.force }),
+    launchPageServerLocked(userId, row, hub, options),
   )
   if ("pidFile" in target)
     return waitPageReady(
@@ -1045,10 +1209,11 @@ export async function launchPluginPageServer(
   userId: string,
   row: InstalledPlugin,
   hub?: PageHub,
+  options: Pick<EnsurePageOptions, "desktopUp"> = {},
 ): Promise<"running" | "starting"> {
   const key = stateKey(userId, row.pluginId)
   const target = await withPageLock(key, () =>
-    launchPageServerLocked(userId, row, hub, {}),
+    launchPageServerLocked(userId, row, hub, options),
   )
   return "pidFile" in target ? "starting" : "running"
 }
@@ -1118,20 +1283,23 @@ export async function stopPluginPageServer(
   pluginId: string,
   hub?: PageHub,
   keepToken = false,
-) {
-  await withPageLock(stateKey(userId, pluginId), () =>
+): Promise<boolean> {
+  return withPageLock(stateKey(userId, pluginId), () =>
     stopPageServerLocked(userId, pluginId, hub, keepToken),
   )
 }
 
 // The stop itself, under the page lock: a launch in flight finishes first,
-// so the kill lands on its server instead of racing it.
+// so the kill lands on its server instead of racing it. Whether the kill ran
+// to its end is the answer: a stop whose exec failed or hit its deadline
+// leaves the server's state as it was, and the next launch must not adopt
+// what it finds (see noAdopt).
 async function stopPageServerLocked(
   userId: string,
   pluginId: string,
   hub: PageHub | undefined,
   keepToken: boolean,
-) {
+): Promise<boolean> {
   const key = stateKey(userId, pluginId)
   // A start in progress ends here too: its waiters find it gone and stop
   // waiting instead of waiting out a server that was just killed.
@@ -1145,12 +1313,16 @@ async function stopPageServerLocked(
   failures.delete(key)
   lastActivity.delete(key)
   const n = names(userId)
-  await opencodeExecUser(n.opencode, [
+  const killed = await opencodeExecUser(n.opencode, [
     "sh",
     "-c",
     killPageServerScript(pluginPagePath(pluginId), keepToken),
-  ]).catch(() => {})
+  ]).catch(() => null)
+  const ran = killed?.code === 0
+  if (ran) noAdopt.delete(key)
+  else noAdopt.add(key)
   if (hub) emitChanged(hub, userId)
+  return ran
 }
 
 // Removes the page server's log file (uninstall cleanup only — the log is
@@ -1204,10 +1376,10 @@ async function sweepPendingPageAttempts(hub: PageHub | undefined) {
   for (const [key, attempt] of [...attempts]) {
     if (attempt.done || attempts.get(key) !== attempt) continue
     const [userId, pluginId] = key.split("\0")
-    const ready =
-      (await probe(userId, pluginId, attempt.port, { fresh: true })) === "up" &&
-      (await pagePidState(userId, attempt)) === "alive"
-    if (ready) {
+    // The same reading the waiters take, so a tick costs nothing extra
+    // while someone waits on the start.
+    const { verdict, liveness } = await readAttempt(userId, pluginId, attempt)
+    if (verdict === "up" && liveness === "alive") {
       promotePageAttempt(userId, pluginId, attempt, hub)
       continue
     }
@@ -1267,7 +1439,15 @@ export function startPluginPageSupervisor(db: Db, hub: PageHub) {
 // Every always-on server of every running desktop is up, or is being
 // started. A sleeping desktop is skipped — one phase probe per desktop per
 // tick, and none at all while its servers answer.
+// Desktops a tick found running, and when. A desktop that is up keeps the
+// cheap order — its servers are probed first and nothing else is asked
+// while they answer — and one that went to sleep is asked for its phase
+// first: probing the stale state's address is a docker inspect for a server
+// that no longer runs.
+const awakeSince = new Map<string, number>()
+
 async function reconcileAlwaysOnPages(db: Db, hub: PageHub) {
+  const now = Date.now()
   const phases = new Map<string, Promise<boolean>>()
   const running = (userId: string) => {
     let phase = phases.get(userId)
@@ -1281,11 +1461,24 @@ async function reconcileAlwaysOnPages(db: Db, hub: PageHub) {
   }
   for (const row of db.activeDesktops(0)) {
     const userId = row.userId
+    // The boot re-apply puts the always-on servers' own payload files back.
+    // A start that lands inside it can run before they are there, fail, and
+    // put the plugin in a backoff the desktop-up hook then has to wait out;
+    // the hook starts these servers itself once the re-apply is done.
+    if (pluginSetupInFlight(userId)) continue
     for (const plugin of alwaysOnRows(db, userId)) {
       const pluginId = plugin.pluginId
       const state = states.get(stateKey(userId, pluginId))
+      const wasAwake =
+        now - (awakeSince.get(userId) ?? 0) < 2 * PAGE_IDLE_SWEEP_MS
+      if (state && wasAwake && (await healthy(userId, pluginId, state.port)))
+        continue
+      if (!(await running(userId))) {
+        awakeSince.delete(userId)
+        continue
+      }
+      awakeSince.set(userId, now)
       if (state && (await healthy(userId, pluginId, state.port))) continue
-      if (!(await running(userId))) continue
       await ensurePluginPageServer(userId, plugin, hub, {
         waitMs: 2_000,
       }).catch(() => {})
@@ -1307,7 +1500,10 @@ export async function startAlwaysOnPages(
     const state = states.get(stateKey(userId, pluginId))
     if (state && (await healthy(userId, pluginId, state.port))) continue
     try {
-      await launchPluginPageServer(userId, row, hub)
+      // This runs inside the desktop's start: its container is up while
+      // the phase still reads "starting" (the start job is this hook's
+      // caller and has not returned yet).
+      await launchPluginPageServer(userId, row, hub, { desktopUp: true })
     } catch (error) {
       console.error(
         `plugin ${pluginId} always-on page start deferred: ${
@@ -1440,12 +1636,18 @@ export async function rotatePluginPageOwnerToken(
   row: InstalledPlugin,
   hub?: PageHub,
 ) {
-  await stopPluginPageServer(userId, row.pluginId, hub, false)
+  const pluginId = row.pluginId
+  // When the stop did not run, the old token files are still on disk and
+  // the old server may be alive holding them: the next start mints new
+  // tokens instead of reusing what was to be revoked, and kills before it
+  // spawns instead of adopting the server that holds the old ones.
+  const stopped = await stopPluginPageServer(userId, pluginId, hub, false)
   await ensurePluginPageServer(userId, row, hub, {
     force: true,
     waitMs: PAGE_RESTART_WAIT_MAX_MS,
+    freshTokens: !stopped,
   })
-  return pluginPageOwnerToken(userId, row.pluginId)
+  return pluginPageOwnerToken(userId, pluginId)
 }
 
 // Restart = stop + start. Used when settings change so the server observes
@@ -1525,6 +1727,8 @@ export function clearPluginPageState() {
   failures.clear()
   healthCache.clear()
   lastActivity.clear()
+  noAdopt.clear()
+  awakeSince.clear()
   pageLocks.clear()
   pageFrameGrants.clear()
 }

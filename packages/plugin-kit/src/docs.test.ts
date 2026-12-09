@@ -319,7 +319,10 @@ describe("docs drift", () => {
       "utf8",
     )
     for (const doc of [pluginSkill, toolsCron]) {
-      cites(doc, "2 minutes")
+      // The scheduler stops waiting; it does not stop the script (the
+      // timeout kills the exec client only — docker.ts `proc.kill()`).
+      cites(doc, "waits 2 minutes")
+      expect(doc.includes("killed after 2 minutes")).toBe(false)
       cites(doc, "12,000")
       cites(doc, "60–31,536,000")
       cites(doc, "fed to bash on stdin")
@@ -346,6 +349,14 @@ describe("docs drift", () => {
     cites(pluginSkill, "the plugin's own `bun test`")
     cites(pluginSkill, "possible personal information")
     cites(pluginSkill, "dashboard UI build against the 8 MB cap")
+    // A missing HTML file fails the gate; it is not one of the warnings.
+    cites(
+      pluginSkill,
+      "fails the gate (`not ready`) when an HTML file is missing from `files[]`",
+    )
+    expect(pluginSkill.includes("HTML files missing from `files[]`")).toBe(
+      false,
+    )
   })
 
   test("a plain publish registers; only --dev does the git work", () => {

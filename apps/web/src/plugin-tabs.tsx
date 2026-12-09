@@ -120,6 +120,28 @@ export function retryableDelay(caught: unknown): number | null {
   return Math.max(1_000, asked * 1_000)
 }
 
+// What a failed poll does next. `again`: when to ask again on the control
+// plane's word (null: the regular poll goes on). `silent`: the answer is a
+// start in progress — nothing to show yet, the next answer is worth waiting
+// for. A backoff is not silent: the server failed to start and the next
+// attempt waits, so the reason is on screen with Retry (it used to read as
+// "ask again, show nothing", and a tab whose server could not boot showed
+// its skeleton forever); its one retry still asks when the control plane
+// said, and the regular poll clears the message once the server is up.
+export function pollFailure(caught: unknown): {
+  again: number | null
+  silent: boolean
+} {
+  const again = retryableDelay(caught)
+  return {
+    again,
+    silent:
+      again !== null &&
+      caught instanceof ApiHttpError &&
+      caught.body.code === "plugin_page_starting",
+  }
+}
+
 function usePageData(tab: PluginTab): PageDataState {
   const [data, setData] = useState<Record<string, unknown>>({})
   const [loading, setLoading] = useState(Boolean(tab.dataUrl))
@@ -149,14 +171,17 @@ function usePageData(tab: PluginTab): PageDataState {
         })
         .catch((caught) => {
           if (!alive) return
-          const again = retryableDelay(caught)
+          const { again, silent } = pollFailure(caught)
           if (again !== null) {
-            // Asked again soon: no error to show, and the first load keeps
-            // its skeleton until the server answers for real.
-            waiting = true
             clearTimeout(retry)
             retry = setTimeout(tick, again)
-            return
+            if (silent) {
+              // A start in progress, asked again soon: no error to show, and
+              // the first load keeps its skeleton until the server answers
+              // for real.
+              waiting = true
+              return
+            }
           }
           // First load blocks; later failures keep the last good cards and
           // surface the message next to them (hasData branch in PageTab).
@@ -1147,7 +1172,7 @@ function AppTab({ tab }: { tab: PluginTab }) {
             position: "absolute",
             inset: 0,
             zIndex: 5,
-            bgcolor: "rgb(var(--bg-surface, 255, 255, 255))",
+            bgcolor: "rgb(var(--bg-surface, 24, 27, 34))",
           }}
         >
           <AppTabSkeleton />

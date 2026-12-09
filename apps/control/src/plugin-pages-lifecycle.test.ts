@@ -34,6 +34,7 @@ import {
   proxyPluginPage,
   proxyPluginPageFrame,
   restartPluginPageServer,
+  rotatePluginPageOwnerToken,
   schedulePluginPageRestart,
   startAlwaysOnPages,
   startPluginPageSupervisor,
@@ -55,9 +56,15 @@ const quietResponder = (args: string[]): ShResult => {
   if (command.includes("curl ")) return { code: 7, stdout: "", stderr: "" }
   return { code: 0, stdout: "", stderr: "" }
 }
-let shResponder: (args: string[]) => ShResult = quietResponder
+let shResponder: (args: string[]) => ShResult | Promise<ShResult> =
+  quietResponder
 let phase = "running"
 let wakeDesktopCalls = 0
+// How many times a start's wait resolved its server's address (a docker
+// inspect on a real desktop) and whether the plugin boot re-apply is
+// running for every desktop.
+let endpointCalls = 0
+let setupInFlight = false
 let healthAnswer: () => Response | Promise<Response> = () => new Response("ok")
 const pageAnswer: () => Response | Promise<Response> = () =>
   new Response("<!doctype html><html><body>S</body></html>", {
@@ -73,7 +80,11 @@ mock.module("./shell", () => ({
 mock.module("./docker", () => ({
   ...dockerModule,
   desktopPhase: async () => phase,
-  endpoint: async () => "http://opencode:4740",
+  endpoint: async () => {
+    endpointCalls += 1
+    return "http://opencode:4740"
+  },
+  pluginSetupInFlight: () => setupInFlight,
 }))
 mock.module("./desktop-wake", () => ({
   wakeDesktop: async () => {
@@ -141,6 +152,8 @@ function reset() {
   shResponder = quietResponder
   phase = "running"
   wakeDesktopCalls = 0
+  endpointCalls = 0
+  setupInFlight = false
   healthAnswer = () => new Response("ok")
 }
 
@@ -460,31 +473,62 @@ describe("page-server stop and port scripts", () => {
   )
 
   test.skipIf(process.platform !== "linux")(
-    "only a recorded port with a live pid is taken",
+    "a recorded port is taken only by a live process that carries its server's mark",
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "ob-page-ports-"))
-      try {
-        // Nothing recorded: the glob stays literal and nothing is claimed.
-        const empty = Bun.spawnSync(["sh", "-c", liveRecordedPortsScript(dir)])
-        expect(empty.exitCode).toBe(0)
-        expect(empty.stdout.toString().trim()).toBe("")
-        const child = Bun.spawn(["sleep", "9872"], {
+      const owner = "a".repeat(64)
+      // The control plane's spawn env: the owner token is the server's mark.
+      const spawn = (marked: boolean) =>
+        Bun.spawn(["sleep", "9872"], {
           stdout: "ignore",
           stderr: "ignore",
+          env: marked
+            ? { ...process.env, OPEN_BOT_PAGE_OWNER_TOKEN: owner }
+            : process.env,
         })
-        while (!readFileSync(`/proc/${child.pid}/cmdline`).length)
-          await sleep(20)
+      const ready = async (pid: number) => {
+        while (!readFileSync(`/proc/${pid}/cmdline`).length) await sleep(20)
+      }
+      const taken = () => {
+        const out = Bun.spawnSync(["sh", "-c", liveRecordedPortsScript(dir)])
+        return out.exitCode === 0 ? out.stdout.toString().trim() : "exit!"
+      }
+      const children: ReturnType<typeof spawn>[] = []
+      try {
+        // Nothing recorded: the glob stays literal and nothing is claimed.
+        expect(taken()).toBe("")
+        const marked = spawn(true)
+        children.push(marked)
+        await ready(marked.pid as number)
         writeFileSync(join(dir, "live.port"), "4741")
-        writeFileSync(join(dir, "live.pid"), String(child.pid))
+        writeFileSync(join(dir, "live.pid"), String(marked.pid))
+        writeFileSync(join(dir, "live.owner-token"), owner)
+        // A recording whose server is gone is not a claim.
         writeFileSync(join(dir, "gone.port"), "4742")
         writeFileSync(join(dir, "gone.pid"), "99999999")
+        writeFileSync(join(dir, "gone.owner-token"), owner)
         writeFileSync(join(dir, "loose.port"), "4743")
-        const live = Bun.spawnSync(["sh", "-c", liveRecordedPortsScript(dir)])
-        expect(live.exitCode).toBe(0)
-        expect(live.stdout.toString().trim()).toBe("4741")
-        child.kill()
-        await child.exited
+        // A desktop restart keeps the pid files and starts the numbers
+        // over: a live process that does not carry the mark is not the
+        // server, however alive it is — counting it moved the real server
+        // off its deterministic port.
+        const stranger = spawn(false)
+        children.push(stranger)
+        await ready(stranger.pid as number)
+        writeFileSync(join(dir, "reused.port"), "4744")
+        writeFileSync(join(dir, "reused.pid"), String(stranger.pid))
+        writeFileSync(join(dir, "reused.owner-token"), owner)
+        // The mark is read from the process, never inferred: no token file,
+        // no claim.
+        const unrecorded = spawn(true)
+        children.push(unrecorded)
+        await ready(unrecorded.pid as number)
+        writeFileSync(join(dir, "unrecorded.port"), "4745")
+        writeFileSync(join(dir, "unrecorded.pid"), String(unrecorded.pid))
+        expect(taken()).toBe("4741")
       } finally {
+        for (const child of children) child.kill()
+        await Promise.all(children.map((child) => child.exited))
         rmSync(dir, { recursive: true, force: true })
       }
     },
@@ -559,6 +603,9 @@ describe("page-server files on a real process", () => {
         ])
         expect(gone).toBe(true)
       } finally {
+        // Also on a failed assertion: a server left running would hold its
+        // port and answer for the next run's.
+        Bun.spawnSync(["sh", "-c", killPageServerScript(base, true)])
         rmSync(dir, { recursive: true, force: true })
       }
     },
@@ -907,5 +954,267 @@ describe("always-on page servers", () => {
     expect(asleep.note).toContain(
       "starts by itself when the desktop is next up",
     )
+  })
+})
+
+// Each test here is a finding of the independent review of the first
+// version, reproduced by its failure before the fix.
+describe("page-server review findings", () => {
+  const hub = { emit() {} } as never
+
+  test("one wrong dead reading does not end a start the next reading finds alive", async () => {
+    reset()
+    let readings = 0
+    // Nothing answers for longer than the exit verdict's confirm window:
+    // whether the start survives it is decided by the liveness readings
+    // alone.
+    const readyAt = Date.now() + 1_200
+    healthAnswer = () =>
+      Date.now() >= readyAt
+        ? new Response("ok")
+        : Promise.reject(new Error("connection refused"))
+    shResponder = (args) => {
+      const command = String(args.at(-1))
+      // Only the liveness read counts (the kill script starts like it).
+      if (
+        command.startsWith("pid=$(cat ") &&
+        !command.includes("pkill -TERM")
+      ) {
+        readings += 1
+        // A reading that lands between `echo $$ > pid` and the owner-token
+        // write, or a shell fork that failed under memory pressure.
+        return {
+          code: 0,
+          stdout: readings === 1 ? "dead\n" : "alive\n",
+          stderr: "",
+        }
+      }
+      return quietResponder(args)
+    }
+    const port = await ensurePluginPageServer("u1", row(), undefined, {
+      waitMs: 5_000,
+    })
+    expect(port).toBe(basePluginPagePort("stock-pro"))
+    // The verdict needed a second reading, and the second was a new exec:
+    // a cached "dead" used to answer for both, 500 ms apart, and ended the
+    // start at its first poll.
+    expect(readings).toBeGreaterThanOrEqual(2)
+    expect(pageStateFor("u1", "stock-pro")).not.toBeNull()
+  })
+
+  test("a reading taken before a stop cannot resurrect the stopped server", async () => {
+    reset()
+    let release = () => {}
+    const gate = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    shResponder = (args) => {
+      const command = String(args.at(-1))
+      // Only the liveness read waits (the kill script starts like it).
+      if (command.startsWith("pid=$(cat ") && !command.includes("pkill -TERM"))
+        return gate.then(() => ({ code: 0, stdout: "alive\n", stderr: "" }))
+      return quietResponder(args)
+    }
+    healthAnswer = () => gate.then(() => new Response("ok"))
+    const waiting = refused(
+      ensurePluginPageServer("u1", row(), hub, { waitMs: 10_000 }),
+    )
+    // The reading is in flight when the stop lands and finishes first.
+    await sleep(150)
+    await stopPluginPageServer("u1", "stock-pro", hub)
+    release()
+    const outcome = await waiting
+    expect(outcome).toMatchObject({
+      status: 503,
+      code: "plugin_page_starting",
+    })
+    expect(pageStateFor("u1", "stock-pro")).toBeNull()
+  })
+
+  test("a stop whose kill did not run is not undone by the next launch", async () => {
+    const priorToken = "c".repeat(64)
+    const priorOwner = "d".repeat(64)
+    let kills = 0
+    // The previous run's files describe a live server with the old tokens;
+    // the first kill exec fails and leaves exactly that in place.
+    const stage = () => {
+      kills = 0
+      shResponder = (args) => {
+        const command = String(args.at(-1))
+        if (command.includes("pkill -TERM -x -f")) {
+          kills += 1
+          return kills === 1
+            ? { code: 1, stdout: "", stderr: "" }
+            : quietResponder(args)
+        }
+        if (command.startsWith("printf '%s"))
+          return {
+            code: 0,
+            stdout: [
+              "4242",
+              "bun run /usr/local/bin/ob-plugin-stock-pro-server.ts",
+              priorToken,
+              priorOwner,
+              String(basePluginPagePort("stock-pro")),
+              "alive",
+              "",
+            ].join("\n"),
+            stderr: "",
+          }
+        return quietResponder(args)
+      }
+    }
+
+    // A rotation: the old owner token must be gone, so the new server is
+    // spawned with new tokens instead of the old process being adopted.
+    reset()
+    stage()
+    const rotated = await rotatePluginPageOwnerToken("u1", row(), hub)
+    expect(rotated).not.toBeNull()
+    expect(rotated?.ownerToken).not.toBe(priorOwner)
+    expect(spawns()).toBe(1)
+    expect(kills).toBe(2)
+    const spawn = shCalls.find((args) => args.includes("-d")) ?? []
+    expect(spawn.join(" ")).not.toContain(`OPEN_BOT_PAGE_TOKEN=${priorToken}`)
+
+    // A restart: same stop, same server still there — a new one is spawned.
+    reset()
+    stage()
+    const port = await restartPluginPageServer("u1", row(), hub)
+    expect(port).toBe(basePluginPagePort("stock-pro"))
+    expect(spawns()).toBe(1)
+    expect(kills).toBe(2)
+  })
+
+  test("waiters on one cold start share one reading per poll interval", async () => {
+    reset()
+    const readyAt = Date.now() + 1_500
+    healthAnswer = () =>
+      Date.now() >= readyAt
+        ? new Response("ok")
+        : Promise.reject(new Error("connection refused"))
+    const ports = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        ensurePluginPageServer("u1", row(), hub, { waitMs: 10_000 }),
+      ),
+    )
+    expect(new Set(ports).size).toBe(1)
+    expect(spawns()).toBe(1)
+    // About four probes a second and one liveness exec a second for the
+    // start, not five of each: each waiter polling alone was 25+ probes
+    // and 10+ execs on the desktop that is busy booting the server.
+    expect(endpointCalls).toBeLessThan(14)
+    const livenessExecs = shCalls.filter((args) =>
+      String(args.at(-1)).startsWith("pid=$(cat "),
+    ).length
+    expect(livenessExecs).toBeLessThan(6)
+  })
+
+  test("a spawn exec that hits its deadline is a refusal with a backoff", async () => {
+    reset()
+    shResponder = (args) => {
+      if (args.includes("-d")) throw new Error("command timed out")
+      return quietResponder(args)
+    }
+    const failed = await refused(
+      ensurePluginPageServer("u1", row(), hub, { waitMs: 5_000 }),
+    )
+    expect(failed).toBeInstanceOf(HttpError)
+    expect(failed).not.toBeInstanceOf(RetryableError)
+    expect(failed).toMatchObject({ status: 502, code: "plugin_page" })
+    expect(failed?.message).toContain("did not answer the spawn")
+    // The next request waits out the backoff instead of asking a hung
+    // desktop again.
+    const next = await refused(
+      ensurePluginPageServer("u1", row(), hub, { waitMs: 5_000 }),
+    )
+    expect(next).toMatchObject({ code: "plugin_page_backoff" })
+    expect(spawns()).toBe(1)
+  })
+
+  test("a second waiter of a start that failed gets the failure, not a restart", async () => {
+    reset()
+    healthAnswer = () => Promise.reject(new Error("connection refused"))
+    const slow = row({ startTimeoutSeconds: 1 })
+    const outcomes = await Promise.all([
+      refused(ensurePluginPageServer("u1", slow, hub, { waitMs: 10_000 })),
+      refused(ensurePluginPageServer("u1", slow, hub, { waitMs: 10_000 })),
+    ])
+    for (const outcome of outcomes) {
+      expect(outcome).toBeInstanceOf(HttpError)
+      expect(outcome).not.toBeInstanceOf(RetryableError)
+      expect(outcome?.message).toContain("did not come up within 1s")
+    }
+    expect(spawns()).toBe(1)
+  })
+
+  test("the desktop's own start launches always-on servers while its start job still owns it", async () => {
+    reset()
+    healthAnswer = () => Promise.reject(new Error("connection refused"))
+    phase = "starting"
+    const db = {
+      installedPlugins: () => [
+        row({ alwaysOn: true }, "portal-pro"),
+        row({}, "lazy-pro"),
+      ],
+    } as never
+    // The hook runs inside the start job: the phase reads "starting" until
+    // the job returns, which is after the hook. The launch used to wait out
+    // a grace period and refuse with "desktop is asleep".
+    const began = Date.now()
+    await startAlwaysOnPages(db, "u1", hub)
+    expect(Date.now() - began).toBeLessThan(1_500)
+    expect(spawns()).toBe(1)
+
+    // Only the desktop's own start is trusted that way: a request on a
+    // desktop whose start is in flight still gets the grace, then a refusal.
+    const request = await refused(
+      ensurePluginPageServer("u1", row({}, "lazy-pro"), hub, { waitMs: 100 }),
+    )
+    expect(request).toMatchObject({ code: "plugin_page_desktop" })
+    expect(spawns()).toBe(1)
+  })
+
+  test("the supervisor leaves a desktop's always-on servers to its boot re-apply", async () => {
+    reset()
+    healthAnswer = () => Promise.reject(new Error("connection refused"))
+    const db = {
+      activeDesktops: () => [{ userId: "u1" }],
+      installedPlugins: () => [row({ alwaysOn: true }, "portal-pro")],
+    } as never
+    startPluginPageSupervisor(db, hub)
+    // The payload files are still being put back: a start now could run
+    // before they are there and fail into a backoff.
+    setupInFlight = true
+    await sweepPageServers(hub)
+    expect(spawns()).toBe(0)
+    setupInFlight = false
+    await sweepPageServers(hub)
+    expect(spawns()).toBe(1)
+  })
+
+  test("a sleeping desktop costs its supervisor ticks one phase probe each, and no health probe", async () => {
+    reset()
+    await ensurePluginPageServer("u1", row({ alwaysOn: true }, "portal-pro"))
+    const db = {
+      activeDesktops: () => [{ userId: "u1" }],
+      installedPlugins: () => [row({ alwaysOn: true }, "portal-pro")],
+    } as never
+    // Asleep: nothing answers on the desktop any more.
+    healthAnswer = () => Promise.reject(new Error("connection refused"))
+    phase = "sleeping"
+    const before = endpointCalls
+    startPluginPageSupervisor(db, hub)
+    for (let tick = 0; tick < 3; tick++) {
+      // Each tick a full interval after the last, past the health cache.
+      setSystemTime(Date.now() + 31_000)
+      await sweepPageServers(hub)
+      // Probing the stale state's address is a docker inspect for a server
+      // that no longer runs: the phase is asked first, and once a desktop
+      // said "asleep" its servers are not probed again.
+      expect(endpointCalls).toBe(before)
+      expect(spawns()).toBe(1)
+    }
+    expect(wakeDesktopCalls).toBe(0)
   })
 })
