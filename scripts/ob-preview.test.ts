@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   chmodSync,
   existsSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -928,6 +930,10 @@ test("down stops that session's own server — and nothing else", async () => {
     const reused = await run(f, ["down", "--session", "ses_1"])
     expect(reused.code).toBe(0)
     expect(reused.stdout.trim()).toBe("preview down")
+    // Said on stderr: the row is gone, and that process is not ours.
+    expect(reused.stderr).toContain(
+      `registered pid ${f.pid} is alive but carries no mark of ses_1`,
+    )
     expect(existsSync(join(f.regdir, "ses_1"))).toBe(false)
     // Not signalled: the process the number belongs to is still there.
     expect(stopped(f.pid)).toBe(false)
@@ -937,7 +943,10 @@ test("down stops that session's own server — and nothing else", async () => {
     // does not have, so every restart leaked a server and a port).
     const own = marked({ OB_PREVIEW_SESSION: "ses_own" })
     registerPid(f, "ses_own", own)
-    expect((await run(f, ["down", "--session", "ses_own"])).code).toBe(0)
+    const ownDown = await run(f, ["down", "--session", "ses_own"])
+    expect(ownDown.code).toBe(0)
+    // Its own server: nothing to report.
+    expect(ownDown.stderr).toBe("")
     expect(stopped(own)).toBe(true)
     expect(existsSync(join(f.regdir, "ses_own"))).toBe(false)
 
@@ -947,6 +956,7 @@ test("down stops that session's own server — and nothing else", async () => {
     registerPid(f, "ses_theirs", theirs)
     expect((await run(f, ["down", "--session", "ses_theirs"])).code).toBe(0)
     expect(stopped(theirs)).toBe(false)
+    expect(markOf(theirs)).toBe("ses_other")
     expect(existsSync(join(f.regdir, "ses_theirs"))).toBe(false)
 
     // A process without the mark is never signalled, whatever its command
@@ -1020,7 +1030,6 @@ async function detachedServer(session: string, childFile: string) {
 
 test("down takes the whole tree of the server it started, and only that tree", async () => {
   const f = await fixture({ listen: false, alive: false })
-  let theirs: { pid: number; grandChild: number } | undefined
   try {
     const tree = await detachedServer("ses_tree", join(f.home, "tree.pid"))
     expect(Number.isInteger(tree.grandChild)).toBe(true)
@@ -1034,17 +1043,13 @@ test("down takes the whole tree of the server it started, and only that tree", a
 
     // Another session's tree, named by a registry row of its own: neither
     // the server nor its child is signalled.
-    theirs = await detachedServer("ses_other", join(f.home, "other.pid"))
+    const theirs = await detachedServer("ses_other", join(f.home, "other.pid"))
     registerPid(f, "ses_theirs", theirs.pid)
     expect((await run(f, ["down", "--session", "ses_theirs"])).code).toBe(0)
     expect(stopped(theirs.pid)).toBe(false)
     expect(stopped(theirs.grandChild)).toBe(false)
   } finally {
-    try {
-      if (theirs) process.kill(-theirs.pid, "SIGKILL")
-    } catch {
-      // already gone
-    }
+    takeMarked(["ses_tree", "ses_other"])
     cleanup(f)
   }
 }, 30_000)
@@ -1138,11 +1143,12 @@ test("a transport failure that will not heal is final, not waitable", async () =
 })
 
 // A preview server for the fixture: `bun --hot` runs it like the real one,
-// on the port and host `up` hands over its environment.
+// on the port `up` hands over its environment. Loopback only — the
+// script's `port_free` still reads the port as taken.
 const FAKE_SERVER = `
 const port = Number(process.env.PORT)
 Bun.serve({
-  hostname: process.env.HOST ?? "0.0.0.0",
+  hostname: "127.0.0.1",
   port,
   fetch() {
     return new Response(
@@ -1151,6 +1157,12 @@ Bun.serve({
     )
   },
 })
+`
+
+// The same, deaf to SIGTERM: only the escalation stops it.
+const FAKE_SERVER_TERM_TRAP = `
+process.on("SIGTERM", () => {})
+${FAKE_SERVER}
 `
 
 // `up` needs what only the desktop image has: the spawn script at its
@@ -1167,10 +1179,12 @@ async function runningScript(f: Fixture) {
   mkdirSync(root, { recursive: true })
   const entry = join(root, "server.ts")
   writeFileSync(entry, FAKE_SERVER)
-  const second = join(workspace, "site-2")
-  mkdirSync(second, { recursive: true })
-  const entry2 = join(second, "server.ts")
+  const entry2 = join(root, "server-2.ts")
   writeFileSync(entry2, FAKE_SERVER)
+  const entry3 = join(root, "server-3.ts")
+  writeFileSync(entry3, FAKE_SERVER)
+  const trapEntry = join(root, "server-trap.ts")
+  writeFileSync(trapEntry, FAKE_SERVER_TERM_TRAP)
   const spawn = join(
     import.meta.dir,
     "..",
@@ -1192,12 +1206,25 @@ async function runningScript(f: Fixture) {
   }
   const copy = join(f.home, "ob-preview.sh")
   writeFileSync(copy, text)
-  return { copy, root, entry, entry2, workspace }
+  return { copy, root, entry, entry2, entry3, trapEntry, workspace }
 }
 
 function registration(f: Fixture, session: string) {
   const lines = readFileSync(join(f.regdir, session), "utf8").trim().split("\n")
-  return { port: Number(lines[0]), root: lines[1], pid: Number(lines[2]) }
+  return {
+    port: Number(lines[0]),
+    root: lines[1],
+    pid: Number(lines[2]),
+    kind: lines[3],
+    entry: lines[4],
+  }
+}
+
+// The row `ob-process` holds for a preview: its deterministic id
+// (`process_row_id` in the script), under the fixture's HOME.
+function processRow(f: Fixture, session: string) {
+  const id = createHash("sha256").update(`preview:${session}`).digest("hex")
+  return join(f.home, ".open-bot", "processes", `p-${id.slice(0, 8)}.json`)
 }
 
 // The session a server's mark names — what `up` launched it for.
@@ -1213,23 +1240,46 @@ function markOf(pid: number) {
   }
 }
 
-// The servers a test started and could leave behind: taken with their
-// whole group (the spawn starts each one detached).
-function takeTrees(pids: number[]) {
-  for (const pid of pids) {
+// Every process carrying a test session's mark — the server the spawn
+// started and whatever it started — is the test's to take back, whatever
+// the assertions found: read from /proc, never from a list a failed
+// assertion could have left short.
+function takeMarked(sessions: string[]) {
+  for (const name of readdirSync("/proc")) {
+    if (!/^[0-9]+$/.test(name)) continue
     try {
-      process.kill(-pid, "SIGKILL")
+      const mark = readFileSync(`/proc/${name}/environ`, "utf8")
+        .split("\0")
+        .find((value) => value.startsWith("OB_PREVIEW_SESSION="))
+      if (mark && sessions.includes(mark.slice("OB_PREVIEW_SESSION=".length)))
+        process.kill(Number(name), "SIGKILL")
     } catch {
-      // already gone
+      // gone, or not ours to read
     }
   }
 }
 
-test("up starts this session's marked server, is a no-op the second time, and restart replaces it", async () => {
-  const f = await fixture({ listen: true, alive: true })
-  const started: number[] = []
+// The first port of the range nothing holds, held for the test.
+function holdLowest() {
+  for (let port = 4700; port <= 4719; port += 1) {
+    try {
+      return Bun.listen({ hostname: "0.0.0.0", port, socket: { data() {} } })
+    } catch {
+      // someone's already: the next one is the lowest free
+    }
+  }
+  throw new Error("no free preview port in 4700-4719")
+}
+
+test("up starts this session's marked server, is a no-op the second time, and a restart or another entry replaces it", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  const held: ReturnType<typeof Bun.listen>[] = []
   try {
-    const { copy, entry, root } = await runningScript(f)
+    const { copy, entry, entry2, root } = await runningScript(f)
+    // The lowest port of the range is taken, so the preview takes the
+    // next one: a replace that prefers its own port is then told from one
+    // that would take the first free.
+    held.push(holdLowest())
     const first = await run(
       f,
       ["up", "--session", "ses_e2e", "--entry", entry],
@@ -1239,13 +1289,17 @@ test("up starts this session's marked server, is a no-op the second time, and re
     expect(first.stderr).toBe("")
     expect(first.stdout.trim()).toBe("![preview](open-bot://preview)")
     const one = registration(f, "ses_e2e")
-    started.push(one.pid)
     expect(one.port).toBeGreaterThanOrEqual(4700)
     expect(one.port).toBeLessThanOrEqual(4719)
+    expect(one.port).toBeGreaterThan(held[0].port ?? 0)
     expect(one.root).toBe(root)
+    expect(one.kind).toBe("entry")
+    expect(one.entry).toBe(entry)
     expect(markOf(one.pid)).toBe("ses_e2e")
     const page = await fetch(`http://127.0.0.1:${one.port}/`)
     expect(await page.text()).toContain("preview ses_e2e")
+    // Known to `ob-process` under its row.
+    expect(existsSync(processRow(f, "ses_e2e"))).toBe(true)
 
     // The second `up` is a no-op: the same server stays.
     const again = await run(
@@ -1258,8 +1312,27 @@ test("up starts this session's marked server, is a no-op the second time, and re
     expect(registration(f, "ses_e2e").pid).toBe(one.pid)
     expect(markOf(one.pid)).toBe("ses_e2e")
 
-    // `restart` replaces it — it used to leave the old server on its port
-    // and move to another: the old one is gone, the new one holds the port.
+    // The lowest port of the range is free again.
+    for (const server of held.splice(0)) void server.stop(true)
+    // Another entry in the same folder is another preview (#249):
+    // replaced — it used to leave the old server on its port and move to
+    // another — and the new one prefers the port it had, though a lower
+    // one is free.
+    const other = await run(
+      f,
+      ["up", "--session", "ses_e2e", "--entry", entry2],
+      {},
+      copy,
+    )
+    expect(other.stderr).toBe("")
+    const two = registration(f, "ses_e2e")
+    expect(two.pid).not.toBe(one.pid)
+    expect(stopped(one.pid)).toBe(true)
+    expect(two.port).toBe(one.port)
+    expect(two.entry).toBe(entry2)
+    expect(markOf(two.pid)).toBe("ses_e2e")
+
+    // `restart` keeps the port it had, the same way.
     const restarted = await run(
       f,
       ["restart", "--session", "ses_e2e"],
@@ -1268,25 +1341,84 @@ test("up starts this session's marked server, is a no-op the second time, and re
     )
     expect(restarted.stderr).toBe("")
     expect(restarted.code).toBe(0)
-    const two = registration(f, "ses_e2e")
-    started.push(two.pid)
-    expect(two.pid).not.toBe(one.pid)
-    expect(stopped(one.pid)).toBe(true)
-    expect(two.port).toBe(one.port)
-    expect(markOf(two.pid)).toBe("ses_e2e")
-    const again2 = await fetch(`http://127.0.0.1:${two.port}/`)
+    const three = registration(f, "ses_e2e")
+    expect(three.pid).not.toBe(two.pid)
+    expect(stopped(two.pid)).toBe(true)
+    expect(three.port).toBe(two.port)
+    expect(three.entry).toBe(entry2)
+    expect(markOf(three.pid)).toBe("ses_e2e")
+    const again2 = await fetch(`http://127.0.0.1:${three.port}/`)
     expect(await again2.text()).toContain("preview ses_e2e")
 
     // `down` takes it and forgets it.
-    expect(
-      (await run(f, ["down", "--session", "ses_e2e"], {}, copy)).code,
-    ).toBe(0)
-    expect(stopped(two.pid)).toBe(true)
+    const down = await run(f, ["down", "--session", "ses_e2e"], {}, copy)
+    expect(down.code).toBe(0)
+    expect(down.stderr).toBe("")
+    expect(stopped(three.pid)).toBe(true)
     expect(existsSync(join(f.regdir, "ses_e2e"))).toBe(false)
+    expect(existsSync(processRow(f, "ses_e2e"))).toBe(false)
+  } finally {
+    for (const server of held) void server.stop(true)
+    takeMarked(["ses_e2e"])
+    cleanup(f)
+  }
+}, 60_000)
 
-    // A registration whose number now belongs to somebody else — the pid
-    // alive, the port answering, the same entry — is not trusted as
-    // "already up": it is replaced, and that process is left alone.
+test("a server that ignores SIGTERM is stopped by the escalation", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  try {
+    const { copy, trapEntry } = await runningScript(f)
+    const up = await run(
+      f,
+      ["up", "--session", "ses_trap", "--entry", trapEntry],
+      {},
+      copy,
+    )
+    expect(up.stderr).toBe("")
+    const server = registration(f, "ses_trap")
+    expect(markOf(server.pid)).toBe("ses_trap")
+    const startedAt = Date.now()
+    const down = await run(f, ["down", "--session", "ses_trap"], {}, copy)
+    expect(down.code).toBe(0)
+    expect(down.stderr).toBe("")
+    // It waited the full grace, then escalated.
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_500)
+    expect(stopped(server.pid)).toBe(true)
+  } finally {
+    takeMarked(["ses_trap"])
+    cleanup(f)
+  }
+}, 60_000)
+
+test("down takes what the server left behind, once the server itself is gone", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  try {
+    const tree = await detachedServer("ses_orphan", join(f.home, "orphan.pid"))
+    // The server is killed outright; its child — marked like it — stays.
+    process.kill(tree.pid, "SIGKILL")
+    for (let i = 0; i < 100 && !stopped(tree.pid); i += 1) await Bun.sleep(20)
+    expect(stopped(tree.pid)).toBe(true)
+    expect(stopped(tree.grandChild)).toBe(false)
+    expect(markOf(tree.grandChild)).toBe("ses_orphan")
+    registerPid(f, "ses_orphan", tree.pid)
+    const down = await run(f, ["down", "--session", "ses_orphan"])
+    expect(down.code).toBe(0)
+    // The registered pid is gone: there is nothing to report as left.
+    expect(down.stderr).toBe("")
+    expect(stopped(tree.grandChild)).toBe(true)
+  } finally {
+    takeMarked(["ses_orphan"])
+    cleanup(f)
+  }
+}, 30_000)
+
+test("a registration whose pid is somebody else's is replaced, said on stderr, and that process is left alone", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    const { copy, entry, root } = await runningScript(f)
+    // A live pid, a port that answers, the same entry — after a desktop
+    // restart the registered number can be anybody's. Not trusted as
+    // "already up".
     writeFileSync(
       join(f.regdir, "ses_reused"),
       `${[String(f.serverPort), root, String(f.pid), "entry", entry].join("\n")}\n`,
@@ -1297,40 +1429,56 @@ test("up starts this session's marked server, is a no-op the second time, and re
       {},
       copy,
     )
-    expect(replaced.stderr).toBe("")
     expect(replaced.code).toBe(0)
+    expect(replaced.stderr).toContain(
+      `registered pid ${f.pid} is alive but carries no mark of ses_reused`,
+    )
     const three = registration(f, "ses_reused")
-    started.push(three.pid)
     expect(three.pid).not.toBe(f.pid)
     expect(three.port).not.toBe(f.serverPort)
     expect(markOf(three.pid)).toBe("ses_reused")
     expect(stopped(f.pid)).toBe(false)
     expect((await fetch(`http://127.0.0.1:${f.serverPort}/`)).status).toBe(200)
   } finally {
-    takeTrees(started)
+    takeMarked(["ses_reused"])
     cleanup(f)
   }
 }, 60_000)
 
-test("up with no free port evicts the oldest registration — stopping that session's server", async () => {
+test("up with no free port evicts the oldest registration — and only that session's server", async () => {
   const f = await fixture({ listen: false, alive: false })
   const held: ReturnType<typeof Bun.listen>[] = []
-  const started: number[] = []
+  const sessions = ["ses_old", "ses_mid", "ses_new"]
   try {
-    const { copy, entry, entry2 } = await runningScript(f)
-    const older = await run(
-      f,
-      ["up", "--session", "ses_old", "--entry", entry],
-      {},
-      copy,
-    )
-    expect(older.stderr).toBe("")
+    const { copy, entry, entry2, entry3 } = await runningScript(f)
+    // Two live previews; the older row is dated back, behind decoys the
+    // eviction must not count.
+    for (const [session, file] of [
+      ["ses_old", entry],
+      ["ses_mid", entry2],
+    ] as const) {
+      const up = await run(
+        f,
+        ["up", "--session", session, "--entry", file],
+        {},
+        copy,
+      )
+      expect(up.stderr).toBe("")
+    }
     const old = registration(f, "ses_old")
-    started.push(old.pid)
-    expect(markOf(old.pid)).toBe("ses_old")
+    const mid = registration(f, "ses_mid")
+    expect(mid.port).not.toBe(old.port)
+    const hour = 3_600_000
+    const back = new Date(Date.now() - hour)
+    utimesSync(join(f.regdir, "ses_old"), back, back)
+    for (const decoy of ["zz_decoy.log", "zz_decoy.tmp"]) {
+      writeFileSync(join(f.regdir, decoy), "")
+      const older = new Date(Date.now() - 2 * hour)
+      utimesSync(join(f.regdir, decoy), older, older)
+    }
     // Every other port of the range is taken.
     for (let port = 4700; port <= 4719; port += 1) {
-      if (port === old.port) continue
+      if (port === old.port || port === mid.port) continue
       try {
         held.push(
           Bun.listen({ hostname: "0.0.0.0", port, socket: { data() {} } }),
@@ -1341,25 +1489,32 @@ test("up with no free port evicts the oldest registration — stopping that sess
     }
     const next = await run(
       f,
-      ["up", "--session", "ses_new", "--entry", entry2],
+      ["up", "--session", "ses_new", "--entry", entry3],
       {},
       copy,
     )
     expect(next.stderr).toBe("")
     expect(next.code).toBe(0)
-    // The oldest registration lost its place — its server stopped, its row
-    // gone (the evicted session is the file's own, never the caller's) —
-    // and the new preview took its port.
+    // The oldest registration lost its place — its server stopped, its
+    // row gone (the evicted session is the file's own, never the
+    // caller's)…
     expect(existsSync(join(f.regdir, "ses_old"))).toBe(false)
     expect(stopped(old.pid)).toBe(true)
+    // …the other kept hers, and the decoys are still there.
+    expect(stopped(mid.pid)).toBe(false)
+    expect(registration(f, "ses_mid").pid).toBe(mid.pid)
+    expect(existsSync(join(f.regdir, "zz_decoy.log"))).toBe(true)
+    expect(existsSync(join(f.regdir, "zz_decoy.tmp"))).toBe(true)
+    expect(existsSync(processRow(f, "ses_old"))).toBe(false)
+    expect(existsSync(processRow(f, "ses_mid"))).toBe(true)
+    // The new preview took the freed port.
     const fresh = registration(f, "ses_new")
-    started.push(fresh.pid)
     expect(fresh.port).toBe(old.port)
     expect(stopped(fresh.pid)).toBe(false)
     expect(markOf(fresh.pid)).toBe("ses_new")
   } finally {
     for (const server of held) void server.stop(true)
-    takeTrees(started)
+    takeMarked(sessions)
     cleanup(f)
   }
 }, 90_000)
