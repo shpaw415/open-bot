@@ -18,7 +18,7 @@ The scaffold writes `open-bot.plugin.json` for you; edit it in place. Unknown fi
 - **`permissions`**: request the minimum. `vaultCreate` for slugs the plugin owns (fill with `ob-plugin vault <id> SLUG=value`), `vaultRead` for the user's existing keys (only the user fills those). `notifications: true` only if something must reach the dashboard unprompted. Every permission shows in the install consent — each extra one costs trust and review scrutiny.
 - **`personas[]`**: `{name, instruction, skills?, mcp?}`. Scope the persona to what it should use (`skills`/`mcp` allowlists) — a scoped persona is cheaper per thread than an unrestricted one. Keep the instruction one or two sentences; the persona's *procedure* belongs in a skill.
 - **`textbox` / `opencode.agents` / `agentTools`**: reach for these only when the ask names them. New agent names cannot reuse built-ins. `agentsMd` is standing prompt text paid by every thread — see `shape.md`.
-- **`dashboard`**: see `pages-theme.md`. If there is no dashboard, the whole section stays out.
+- **`dashboard`**: see `pages-theme.md`. If there is no dashboard, the whole section stays out. Two knobs live on `dashboard.pages`: `alwaysOn: true` keeps the server running whenever the desktop is up (a slow boot, or a public endpoint that must answer at once) and `startTimeoutSeconds` (default 30) is how long a boot may take. Without them the server is lazy — the first request starts it and five idle minutes stop it.
 
 ## CONFIG.md
 

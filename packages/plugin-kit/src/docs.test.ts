@@ -200,6 +200,18 @@ describe("docs drift", () => {
     )
     expect(mdx).toContain("plugin_page_starting")
     expect(mdx).toContain("plugin_page_backoff")
+    // The two creator cards that decide the shape and fill the manifest
+    // name the always-on option, so an author meets it before the page.
+    for (const doc of [
+      "plugin-creator/shape.md",
+      "plugin-creator/manifest.md",
+    ]) {
+      const text = readFileSync(seedSkill(doc), "utf8")
+      expect(text, doc).toContain("alwaysOn")
+      expect(text, doc).toMatch(
+        /never wakes a sleeping desktop|five idle minutes/,
+      )
+    }
     for (const doc of ["plugin/SKILL.md", "plugin-creator/pages-theme.md"]) {
       const text = readFileSync(seedSkill(doc), "utf8")
       expect(text, doc).toContain("alwaysOn")
