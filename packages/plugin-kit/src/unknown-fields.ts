@@ -16,8 +16,13 @@ type SchemaNode = {
 const schema = schemaDocument as unknown as SchemaNode
 
 export type UnknownField = {
-  // Where the key sits, in the validator's path notation: `tools`,
-  // `cron[1].everySecond`, `dashboard.pages.alwayson`.
+  // The key as the author wrote it.
+  key: string
+  // The key as an issue may print it: the bare name, or a JSON-quoted string
+  // when the name itself would not read as one (a dot, brackets, a newline).
+  label: string
+  // Where it sits, in the validator's path notation: `tools`,
+  // `cron[1].everySecond`, `dashboard.pages["a key with a dot"]`.
   path: string
   // The keys that are valid there.
   known: string[]
@@ -30,6 +35,11 @@ function resolve(node: SchemaNode): SchemaNode {
   }
   return current
 }
+
+// A plain segment is a bare name; anything else is quoted like a JSON string.
+const PLAIN_KEY = /^[A-Za-z_$][A-Za-z0-9_$]*$/
+export const fieldLabel = (key: string) =>
+  PLAIN_KEY.test(key) ? key : JSON.stringify(key)
 
 function walk(
   node: SchemaNode,
@@ -49,12 +59,21 @@ function walk(
   if (!value || typeof value !== "object") return
   const properties = current.properties ?? {}
   for (const [key, child] of Object.entries(value)) {
-    const childPath = path ? `${path}.${key}` : key
-    const property = properties[key]
+    // hasOwn: a key named like an Object.prototype member (`constructor`,
+    // `toString`) is not a property of the schema.
+    const property = Object.hasOwn(properties, key)
+      ? properties[key]
+      : undefined
+    const childPath = path ? `${path}.${fieldLabel(key)}` : fieldLabel(key)
     if (property) {
       walk(property, child, childPath, out)
     } else if (current.additionalProperties === false) {
-      out.push({ path: childPath, known: Object.keys(properties) })
+      out.push({
+        key,
+        label: fieldLabel(key),
+        path: childPath,
+        known: Object.keys(properties),
+      })
     } else if (typeof current.additionalProperties === "object") {
       walk(current.additionalProperties, child, childPath, out)
     }
@@ -81,14 +100,18 @@ function editDistance(a: string, b: string): number {
 // a near miss. A short name has to match almost exactly — "id" is not a
 // near miss for every three-letter field.
 export function nearestKey(key: string, known: string[]): string | null {
-  const lower = key.toLowerCase()
-  const sameName = known.find((candidate) => candidate.toLowerCase() === lower)
-  if (sameName) return sameName
   let best: string | null = null
   let bestDistance = key.length >= 5 ? 2 : 1
   for (const candidate of known) {
-    const distance = editDistance(lower, candidate.toLowerCase())
-    if (distance <= bestDistance) {
+    // One edit changes the length by one: a name further than that from the
+    // key cannot come close, whatever its letters (this also keeps a very
+    // long stray key from paying a quadratic compare against every field).
+    if (Math.abs(candidate.length - key.length) > bestDistance) continue
+    const distance = editDistance(key.toLowerCase(), candidate.toLowerCase())
+    if (
+      distance < bestDistance ||
+      (best === null && distance === bestDistance)
+    ) {
       bestDistance = distance
       best = candidate
     }

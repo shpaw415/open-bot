@@ -26,7 +26,7 @@ Key fields:
 | `pricing` | `{model: "one-time", amount: <USD cents>}` ($0.99–$500) makes it a premium listing — see [Marketplace](/docs/marketplace#paid-plugins). |
 | `version` | Semver `X.Y.Z[-prerelease]` or dev tag (`beta-1`). |
 
-Unknown fields are rejected wherever the schema closes an object: a misspelled section (`tool`, `cron[].everySecond`) fails `ob-plugin validate`, publish, and local install with the nearest known name (`did you mean "tools"?`) instead of validating cleanly and shipping without that feature. Only the maps an author names stay free (`opencode.mcp`, `opencode.agents`, `opencode.agentTools`). A polled page tab (`kind: "page"` with a `dataUrl`) must declare `dashboard.pages.entry` — the dashboard polls that page server.
+Unknown fields are rejected wherever the schema closes an object: a misspelled section (`tool`, `cron[].everySecond`) fails `ob-plugin validate`, publish, and local install instead of validating cleanly and shipping without that feature, with the exact entry (`cron[0].everySecond`) and the nearest known name when one is close enough (`did you mean "tools"?`). Only the maps an author names stay free (`opencode.mcp`, `opencode.agents`, `opencode.agentTools`). `ob-plugin publish` validates the manifest before it commits or moves a tag. A polled page tab (`kind: "page"` with a `dataUrl`) must declare `dashboard.pages.entry` — the dashboard polls that page server. `files[].exec` omitted means executable; set `false` for a plain data file.
 
 ## Config guide (CONFIG.md)
 

@@ -8,8 +8,7 @@
     "noEmit": true,
     "types": ["bun"],
     "jsx": "react-jsx",
-    "verbatimModuleSyntax": true,
-    "resolveJsonModule": true
+    "verbatimModuleSyntax": true
   },
   "exclude": ["node_modules", "dist", "apps/web"]
 }

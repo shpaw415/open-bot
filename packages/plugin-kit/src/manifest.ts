@@ -801,15 +801,14 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   // First, so a misspelled section is the first thing the author reads —
   // its own sections below would only report what the typo left empty.
   for (const unknown of unknownManifestFields(input)) {
-    const meant = nearestKey(
-      unknown.path.split(/[.[]/).pop() ?? "",
-      unknown.known,
-    )
+    const meant = nearestKey(unknown.key, unknown.known)
     issues.push({
       path: unknown.path,
-      message: meant
-        ? `unknown field — the manifest has no field here; did you mean "${meant}"?`
-        : "unknown field — the manifest has no field with this name; check the spelling against the schema",
+      message: `unknown field "${unknown.label}" — the manifest has no field with this name here; ${
+        meant
+          ? `did you mean "${meant}"?`
+          : "check the spelling against the schema"
+      }`,
     })
   }
 

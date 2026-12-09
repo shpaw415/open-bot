@@ -764,7 +764,7 @@ Manifest quick reference:
 - tools[]: {name, content, exec} — files installed into /usr/local/bin
 - files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed next to tools; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build
 - dashboard.pages: {entry, ui, public?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret)
-- dashboard.hooks[]: {event: session.idle|thread.created, message} — up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
+- hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
 - Write plugin code in TypeScript, not JavaScript: tool scripts (with a "#!/usr/bin/env bun" shebang), files[] payloads, and dashboard page servers are all .ts files — Bun runs .ts natively, no build step
 - configs[]: {key, label, def, type?: string|bool|number|enum, options?: [...], secret?: true} — settings shown on the Plugins page; typed settings are validated and render matching inputs (max 64)
@@ -1140,6 +1140,22 @@ EOF
         echo "ob-plugin: HEAD ($head_sha) is not tag v$version ($tag_sha) — move the tag onto HEAD (git tag -f v$version && git push -f origin v$version) or the reviewed tarball will not match the checkout" >&2
         exit 1
       fi
+    fi
+    # (4) The manifest must pass the control plane's validation before
+    # anything below commits, moves a tag, or touches a release: the publish
+    # request validates it too, but that comes after the git work, and a
+    # refusal there leaves a tag pointing at a commit that was never
+    # published.
+    preflight_body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
+    if preflight_out=$(request POST /api/plugins/validate "$preflight_body" 30 2>/dev/null); then
+      if printf '%s' "$preflight_out" | jq -e 'type == "object" and .ok == false' >/dev/null 2>&1; then
+        echo "ob-plugin: the manifest failed validation — nothing was committed, tagged, or published:" >&2
+        printf '%s' "$preflight_out" | jq -r '.issues[]? | "  - \(.path // "manifest"): \(.message)"' >&2
+        echo "  fix these, run ob-plugin validate DIR for the whole gate, then publish again" >&2
+        exit 1
+      fi
+    else
+      echo "ob-plugin: the control plane did not answer the manifest pre-check; the publish request validates it itself" >&2
     fi
     if [ "$dev" -eq 1 ]; then
       if [ "$stable" -eq 1 ]; then

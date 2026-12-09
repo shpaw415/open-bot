@@ -128,6 +128,22 @@ describe("plugins router", () => {
     expect(badRes?.status).toBe(400)
     const body = (await badRes?.json()) as { issues: unknown[] }
     expect(body.issues.length).toBeGreaterThan(0)
+
+    // A field the schema does not define is refused by this route too, with
+    // the entry it sits in and the nearest known name.
+    const stray = route("/api/plugins/validate", "POST", {
+      manifest: { ...manifest, tool: [] },
+    })
+    const strayRes = await handlePlugins(stray.req, stray.url, db, user(), hub)
+    expect(strayRes?.status).toBe(400)
+    const strayBody = (await strayRes?.json()) as {
+      issues: { path: string; message: string }[]
+    }
+    expect(strayBody.issues[0]).toEqual({
+      path: "tool",
+      message:
+        'unknown field "tool" — the manifest has no field with this name here; did you mean "tools"?',
+    })
   })
 
   test("defaults to manual policy and gates changes to admins", async () => {
