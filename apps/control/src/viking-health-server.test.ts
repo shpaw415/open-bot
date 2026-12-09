@@ -4,20 +4,28 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type User } from "@open-bot/db"
 
-// ./docker is mocked with delegating fakes: each override is consulted
-// first and an unarmed one falls through to the real function, so the
-// process-wide mock other test files see after this one changes nothing.
+// ./docker is mocked for THIS file's users only: the mock is the module
+// every later import in the run sees, so another user gets what a host
+// without its container answers — never a "running" desktop that sends
+// somebody else's test into a real path, and never a real docker call.
 const dockerModule = await import("./docker")
-type FakeName = "desktopPhase" | "endpoint" | "startDesktop"
-const fakes: { [K in FakeName]?: (...args: any[]) => unknown } = {}
-const delegate = (name: FakeName) =>
-  (async (...args: unknown[]) =>
-    (fakes[name] ?? dockerModule[name])(...args)) as never
+const mine = new Set<string>()
+const noContainer = (userId: string) =>
+  new Error(
+    `No such container: ob-oc-${userId.replace(/[^a-zA-Z0-9]/g, "").slice(0, 32)}`,
+  )
 mock.module("./docker", () => ({
   ...dockerModule,
-  desktopPhase: delegate("desktopPhase"),
-  endpoint: delegate("endpoint"),
-  startDesktop: delegate("startDesktop"),
+  desktopPhase: async (userId: string) =>
+    mine.has(userId) ? (phases.get(userId) ?? "running") : "sleeping",
+  endpoint: async (userId: string, ..._args: unknown[]) => {
+    if (!mine.has(userId)) throw noContainer(userId)
+    endpoints.push(userId)
+    return vikingBase
+  },
+  startDesktop: async (userId: string) => {
+    if (mine.has(userId)) started.push(userId)
+  },
 }))
 
 const { vikingHealthSummary } = await import("./viking-health")
@@ -41,6 +49,7 @@ function user(email: string, options: { mustChangePassword?: boolean } = {}) {
     marketplaceApiKey: null,
   }
   db.createUser(row)
+  mine.add(row.id)
   db.ensureDesktop({
     userId: row.id,
     llmToken: `token-${email}`,
@@ -106,14 +115,6 @@ const vikingBase = `http://127.0.0.1:${viking.port}`
 const phases = new Map<string, string>()
 const started: string[] = []
 const endpoints: string[] = []
-fakes.desktopPhase = (userId: string) => phases.get(userId) ?? "running"
-fakes.startDesktop = (userId: string) => {
-  started.push(userId)
-}
-fakes.endpoint = (userId: string) => {
-  endpoints.push(userId)
-  return vikingBase
-}
 
 const server = createServer(
   db,
