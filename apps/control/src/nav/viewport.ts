@@ -254,6 +254,106 @@ export function userAgentOverride(spec: ViewportSpec) {
   return { userAgent: spec.userAgent }
 }
 
+// ---- Emulation drift and the restore handshake (#303 / #209) ----
+//
+// A clipped `Page.captureScreenshot` issued from a SECOND CDP session (the
+// capture tool's own socket — never the recorder's) wedges Chromium's
+// emulation on the target: the emulated viewport grows a 15 px classic
+// scrollbar (clientWidth 320 -> 305), the layout shrinks with it, and the
+// device scale factor resets to 1. Reproduced with the real Chrome 154 on a
+// development host (`bun scripts/verify-viewport-wedge.ts`: the #303 report
+// names the scrollbar, the probe also measured the dpr 2 -> 1 reset); it has
+// not yet been exercised on a desktop. The state outlives the capturing
+// socket, and the recorder's own poll never notices: its applied signature
+// still equals the desired one, and re-asserting the same override is a
+// no-op. Only a clear-then-reapply on the socket that HOLDS the override
+// heals it — hence the handshake below, which rides the recorder's existing
+// nonce/request-file pattern. The page facts themselves are measured and
+// shaped by the capture tool (images/opencode/xshot.ts), the only caller.
+
+// ---- Restore handshake (capture tool -> recorder) ----
+//
+// Same shape as the recorder's body-request channel: the capture tool writes
+// a request carrying a nonce, the recorder — on the socket that holds the
+// override — clears and re-applies the desired spec and writes a nonce-keyed
+// result. The capture tool waits for that result before closing its socket,
+// so the override is never left owned by a socket about to disappear.
+
+export const VIEWPORT_RESTORE_FILE = "viewport-restore.json"
+export const VIEWPORT_RESTORE_TIMEOUT_MS = 4_000
+// A request older than this belongs to a capture that already gave up (it
+// deletes its request on the way out): applying it would clear and re-apply
+// the emulation for nothing, possibly in the middle of a later capture.
+export const VIEWPORT_RESTORE_MAX_AGE_MS = 60_000
+
+export type ViewportRestoreRequest = {
+  nonce: string
+  /** When the capture wrote it (ms); absent on an older capture tool. */
+  at?: number
+  /** The page target the capture shot — null when the capture had no id. */
+  targetId?: string | null
+}
+
+export type ViewportRestoreResult = {
+  nonce: string
+  ok: boolean
+  // The signature the recorder re-applied, "off" when no spec is desired.
+  signature: string
+  reason?: string
+}
+
+export function viewportRestoreResultFile(nonce: string): string {
+  return `viewport-restored-${nonce}.json`
+}
+
+export function shapeRestoreRequest(
+  raw: unknown,
+): ViewportRestoreRequest | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const row = raw as Record<string, unknown>
+  const nonce = row.nonce
+  if (typeof nonce !== "string" || !/^[A-Za-z0-9_-]{8,64}$/.test(nonce))
+    return null
+  const at =
+    typeof row.at === "number" && Number.isFinite(row.at) ? row.at : undefined
+  const targetId =
+    typeof row.targetId === "string" && row.targetId
+      ? row.targetId.slice(0, 200)
+      : undefined
+  return {
+    nonce,
+    ...(at !== undefined ? { at } : {}),
+    ...(targetId ? { targetId } : {}),
+  }
+}
+
+// A request is stale once a capture that wrote it has certainly stopped
+// waiting: the recorder drops it instead of healing on its behalf.
+export function restoreRequestStale(
+  request: ViewportRestoreRequest,
+  now: number,
+): boolean {
+  return (
+    request.at !== undefined && now - request.at > VIEWPORT_RESTORE_MAX_AGE_MS
+  )
+}
+
+export function shapeRestoreResult(
+  raw: unknown,
+  nonce: string,
+): ViewportRestoreResult | null {
+  if (!raw || typeof raw !== "object") return null
+  const row = raw as Record<string, unknown>
+  if (row.nonce !== nonce || typeof row.ok !== "boolean") return null
+  return {
+    nonce,
+    ok: row.ok,
+    signature: typeof row.signature === "string" ? row.signature : "",
+    reason:
+      typeof row.reason === "string" ? row.reason.slice(0, 200) : undefined,
+  }
+}
+
 // ---- CLI request parsing ----
 
 export type ViewportRequest =

@@ -169,3 +169,54 @@ describe("ob-vnc input honesty (#230/#244/#247/#253)", () => {
     expect(tail).toContain('"clicked":true')
   })
 })
+
+// Source-level invariants the behavioural suite cannot observe, because they
+// are about what must NEVER be written down. Exit codes, dispatch sequences
+// and receipt shapes are exercised for real in ob-vnc.behavior.test.ts.
+describe("ob-vnc receipt honesty (#207/#228/#229/#240/#244)", () => {
+  test("no receipt line ever carries the typed or pasted text", () => {
+    const receiptLines = script
+      .split("\n")
+      .filter((line) => /printf '\{/.test(line))
+    expect(receiptLines.length).toBeGreaterThan(5)
+    for (const line of receiptLines) {
+      // neither inside the format string nor as one of its arguments
+      expect(line).not.toMatch(/\$text\b/)
+    }
+  })
+
+  test("receipt fields that are caller- or page-chosen go through jstr", () => {
+    // selector, path, window title, key token: each is escaped, never
+    // spliced raw between quotes
+    expect(script).toContain('"expect":%s,"activeElement":%s')
+    expect(script).toContain('"path":%s')
+    expect(script).toContain('"windows":[%s]')
+    expect(script).not.toContain('"expect":"%s"')
+    expect(script).not.toContain('"path":"%s"')
+    expect(script).not.toContain('"activeElement":"%s"')
+  })
+
+  test("no process-wide kill of another screen's clipboard server", () => {
+    const invoked = script
+      .split("\n")
+      .filter((line) => /^\s*pkill\b/.test(line))
+    expect(invoked).toEqual([])
+    expect(script).toContain("kill_display_xclip")
+  })
+
+  test("the file chooser is matched by its exact title, never a prefix", () => {
+    const fileDialog = script.slice(
+      script.indexOf('"file-dialog"'),
+      script.indexOf('"windows"'),
+    )
+    // Chromium's own chooser titles
+    expect(fileDialog).toContain(
+      '"Save File" | "Open File" | "Open Files" | "Select Folder" | "Select Folder to Upload"',
+    )
+    expect(fileDialog).not.toContain('"Save As"')
+    expect(fileDialog).not.toMatch(
+      /"Open"\* |"Save"\* |"Export"\* |"Upload"\* /,
+    )
+    expect(fileDialog).not.toContain("xprop")
+  })
+})

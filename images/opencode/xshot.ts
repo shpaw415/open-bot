@@ -1,3 +1,6 @@
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+
 const SCALE_MAX = 3
 const WIDTH_MAX = 3840
 const HEIGHT_MAX = 2400
@@ -87,6 +90,34 @@ type Socket = {
   close(): void
 }
 
+// Session's devtools dir (~/.open-bot/devtools/<session>): where the
+// recorder keeps its viewport files. Supplied by ob-vnc.sh, which knows the
+// session; absent when xshot is driven directly (then no restore handshake).
+const devtoolsDir = process.argv[5] || ""
+
+export function homeDir(): string {
+  return process.env.HOME || "/home/agent"
+}
+
+// The shared viewport helpers live in nav/ (copied to /opt/open-bot/nav in
+// the image; apps/control/src/nav in the repo). Resolve whichever layout this
+// file sits in. Both candidate paths are tried; neither is a guess about
+// which tree is "right".
+const NAV_CANDIDATES = [
+  join(import.meta.dir, "nav"),
+  join(import.meta.dir, "../../apps/control/src/nav"),
+]
+
+type NavModule = typeof import("../../apps/control/src/nav/viewport-restore")
+
+async function loadNav(): Promise<NavModule | null> {
+  for (const base of NAV_CANDIDATES) {
+    const path = join(base, "viewport-restore.ts")
+    if (existsSync(path)) return (await import(path)) as NavModule
+  }
+  return null
+}
+
 function openSocket(url: string) {
   const ws = new WebSocket(url)
   const pending = new Map<
@@ -148,15 +179,43 @@ function openSocket(url: string) {
   })
 }
 
-async function pageSocket(port: number) {
+type Target = {
+  id?: string
+  url?: string
+  webSocketDebuggerUrl?: string
+}
+
+// The page the screen's recorder binds to — the same rule as
+// `pickPageTarget` in nav/cdp.ts (the recorded active tab while it lives,
+// else the first tab that is not about:blank) — because the capture and the
+// restore handshake have to agree on which tab holds the emulation.
+export function pickCaptureTarget<T extends Target>(
+  targets: T[],
+  activeId: string,
+): T | null {
+  if (activeId) {
+    const active = targets.find((item) => item.id === activeId)
+    if (active) return active
+  }
+  const live = targets.find(
+    (item) => Boolean(item.url) && !item.url?.startsWith("about:"),
+  )
+  return live ?? targets[0] ?? null
+}
+
+async function pageSocket(port: number, activeId: string) {
   const list = (await fetch(`http://127.0.0.1:${port}/json/list`).then(
     (response) => response.json(),
-  )) as { type?: string; webSocketDebuggerUrl?: string }[]
-  const page = list.find(
-    (item) => item.type === "page" && item.webSocketDebuggerUrl,
+  )) as (Target & { type?: string })[]
+  const page = pickCaptureTarget(
+    list.filter((item) => item.type === "page" && item.webSocketDebuggerUrl),
+    activeId,
   )
   if (!page?.webSocketDebuggerUrl) throw new Error("no page on this screen")
-  return openSocket(page.webSocketDebuggerUrl)
+  return {
+    socket: await openSocket(page.webSocketDebuggerUrl),
+    targetId: page.id ?? null,
+  }
 }
 
 export type VisualViewport = {
@@ -261,6 +320,127 @@ export function clipShifted(a: ScaledClip, b: ScaledClip): boolean {
   )
 }
 
+// ---- Screenshot-time facts on the receipt (#303 / #209) ----
+//
+// Reviewers measured the DOM before and after a scaled capture and found a
+// different layout (clientWidth 320 -> 305: a 15 px classic scrollbar) with
+// no word from the capture. The receipt now states what the clip framed and
+// what the viewport measured, so a PNG's width is never something to infer a
+// scrollbar from.
+
+export type ViewportFacts = {
+  innerWidth: number
+  innerHeight: number
+  clientWidth: number
+  visualWidth: number
+  visualHeight: number
+  scale: number
+  dpr: number
+}
+
+// Pure: shape the page probe's row. Unreadable numbers become 0, and the
+// scrollbar width is derived (innerWidth - clientWidth), never probed
+// separately, so it cannot disagree with the two widths beside it.
+export function shapeFacts(raw: unknown): ViewportFacts {
+  const row = (raw ?? {}) as Record<string, unknown>
+  const n = (value: unknown) =>
+    typeof value === "number" && Number.isFinite(value) ? value : 0
+  const scale = n(row.scale) || 1
+  return {
+    innerWidth: Math.round(n(row.innerWidth)),
+    innerHeight: Math.round(n(row.innerHeight)),
+    clientWidth: Math.round(n(row.clientWidth)),
+    visualWidth: Math.round(n(row.visualWidth) * scale),
+    visualHeight: Math.round(n(row.visualHeight) * scale),
+    scale,
+    dpr: n(row.dpr),
+  }
+}
+
+export const FACTS_EXPRESSION =
+  "({innerWidth,innerHeight,clientWidth:document.documentElement.clientWidth,visualWidth:visualViewport.width,visualHeight:visualViewport.height,scale:visualViewport.scale,dpr:window.devicePixelRatio||1})"
+
+// The layout moved if a scrollbar appeared or disappeared, the layout width
+// changed, or the pixel ratio moved — the exact facts the receipt prints.
+export function factsDrifted(
+  before: ViewportFacts,
+  after: ViewportFacts,
+): boolean {
+  return (
+    before.innerWidth - before.clientWidth !==
+      after.innerWidth - after.clientWidth ||
+    before.clientWidth !== after.clientWidth ||
+    Math.abs(before.dpr - after.dpr) > 0.01
+  )
+}
+
+export function scrollbarWidth(facts: ViewportFacts): number {
+  return Math.max(0, facts.innerWidth - facts.clientWidth)
+}
+
+export type RestoreOutcome =
+  | { state: "not-needed" }
+  | { state: "restored"; signature: string }
+  | { state: "unverified"; reason: string }
+
+// Pure: the receipt's viewport/scrollbar/restore objects plus the stderr
+// notes. The printed `viewport` is the AFTER-restore measurement (the state
+// the page is left in), null when the page could not be measured. A
+// scrollbar the capture did not cause is in the facts line, not a note.
+export function captureReceipt(input: {
+  clip: ScaledClip | null
+  before: ViewportFacts | null
+  // The viewport as the capture left it, before any restore; null when it
+  // could not be measured or no clipped capture ran.
+  wedged: ViewportFacts | null
+  after: ViewportFacts | null
+  restore: RestoreOutcome
+}): { line: string; notes: string[] } {
+  const view = input.after
+  const viewport = view
+    ? {
+        innerWidth: view.innerWidth,
+        innerHeight: view.innerHeight,
+        visualWidth: view.visualWidth,
+        visualHeight: view.visualHeight,
+        scale: view.scale,
+        clientWidth: view.clientWidth,
+        dpr: view.dpr,
+      }
+    : null
+  const scrollbar = view ? { width: scrollbarWidth(view) } : null
+  const clip = input.clip
+    ? {
+        x: input.clip.x,
+        y: input.clip.y,
+        width: input.clip.width,
+        height: input.clip.height,
+        scale: input.clip.scale,
+      }
+    : null
+  const line = `facts ${JSON.stringify({ clip, viewport, scrollbar, restore: input.restore })}`
+  const notes: string[] = []
+  const measured = Boolean(input.before && input.wedged)
+  if (input.restore.state === "restored" && view && input.wedged)
+    notes.push(
+      `note: the capture disturbed the emulated viewport (clientWidth ${input.wedged.clientWidth} px, scrollbar ${scrollbarWidth(input.wedged)} px, dpr ${input.wedged.dpr}) and the recorder re-applied it (${input.restore.signature}) — the page measures clientWidth ${view.clientWidth}, dpr ${view.dpr}, as before the capture`,
+    )
+  if (input.restore.state === "unverified") {
+    const change =
+      measured && input.before && input.wedged
+        ? `the capture changed the emulated viewport (clientWidth ${input.before.clientWidth} -> ${input.wedged.clientWidth}, dpr ${input.before.dpr} -> ${input.wedged.dpr}) and it `
+        : "the emulated viewport may have been disturbed and "
+    notes.push(
+      `warning: ${change}was not confirmed restored: ${input.restore.reason}. The page layout may be wrong for the emulated device — re-run \`ob-chrome viewport\` (same arguments) to re-apply it before measuring`,
+    )
+  }
+  if (!view)
+    notes.push(
+      "warning: the viewport could not be measured at capture time (the page was blocked or navigating) — the facts line carries no viewport, so do not infer one from the PNG's width",
+    )
+  return { line, notes }
+}
+
 function ratioText(value: number): string {
   return String(Math.round(value * 100) / 100)
 }
@@ -302,17 +482,56 @@ async function pageAnimating(socket: Socket): Promise<boolean> {
   return typeof elapsed === "number" && elapsed > 0 && elapsed < 2_000
 }
 
+// A page blocked by a native dialog or a long script holds an evaluate for
+// the whole call timeout: the facts probes give up long before that, so
+// they cannot multiply a blocked capture's worst case, and read as
+// unreadable rather than as a 0 px viewport.
+const FACTS_TIMEOUT_MS = 1_500
+const hashOf = (bytes: Buffer) =>
+  new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+
 async function main() {
   const port = Number(process.argv[2])
   const file = process.argv[3]
   const spec = shotSize(process.argv[4] ?? "")
   if (!file || !Number.isInteger(port))
-    throw new Error("usage: xshot.ts PORT FILE RESOLUTION")
-  const socket = await pageSocket(port)
-  const statePath = `/home/agent/.open-bot/capture-${port}.json`
+    throw new Error("usage: xshot.ts PORT FILE RESOLUTION [DEVTOOLS_DIR]")
+  // The session's recorded active tab, when there is one: the tab the
+  // recorder binds to.
+  const session = devtoolsDir
+    ? (devtoolsDir.split("/").filter(Boolean).pop() ?? "")
+    : ""
+  let activeId = ""
+  if (session) {
+    try {
+      activeId = readFileSync(
+        join(homeDir(), ".open-bot", "cdp", `${session}.tab`),
+        "utf8",
+      ).trim()
+    } catch {
+      activeId = ""
+    }
+  }
+  const { socket, targetId } = await pageSocket(port, activeId)
+  const statePath = join(homeDir(), ".open-bot", `capture-${port}.json`)
+  const specActive = () =>
+    devtoolsDir ? existsSync(join(devtoolsDir, "viewport.json")) : false
+  const readFacts = async (): Promise<ViewportFacts | null> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const raw = await Promise.race([
+      evaluateValue(socket, FACTS_EXPRESSION).catch(() => null),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), FACTS_TIMEOUT_MS)
+      }),
+    ]).finally(() => clearTimeout(timer))
+    const facts = shapeFacts(raw)
+    return facts.innerWidth > 0 && facts.innerHeight > 0 ? facts : null
+  }
+  const drifted = (a: ViewportFacts | null, b: ViewportFacts | null) =>
+    Boolean(a && b && factsDrifted(a, b))
   let previousHash = ""
   try {
-    const previous = JSON.parse(await Bun.file(statePath).text()) as {
+    const previous = JSON.parse(readFileSync(statePath, "utf8")) as {
       hash?: unknown
     }
     if (typeof previous.hash === "string") previousHash = previous.hash
@@ -350,6 +569,100 @@ async function main() {
   // rendering — every later capture then showed old pixels.
   const resized = spec.width !== null && spec.height !== null
   let overrideLive = false
+  // Never swallow a failed clear: a leftover override freezes the viewport
+  // size and can strand the compositor on a stale surface.
+  const clearOverride = async (): Promise<boolean> => {
+    const cleared = await socket
+      .call("Emulation.clearDeviceMetricsOverride")
+      .then(() => true)
+      .catch(() =>
+        socket
+          .call("Emulation.clearDeviceMetricsOverride")
+          .then(() => true)
+          .catch(() => false),
+      )
+    if (!cleared) {
+      console.error(
+        "warning: could not clear the capture viewport override — the page viewport may stay resized; reload the tab (ob-chrome reload) if the layout looks wrong",
+      )
+      return false
+    }
+    await socket.call("Page.bringToFront").catch(() => undefined)
+    return true
+  }
+  // Asks the recorder to put the emulated viewport back and proves it on
+  // the page. The recorder's word is not the proof: it answers ok even when
+  // the re-apply did not take, and it heals the tab it is bound to, which
+  // need not be the captured one — so `restored` needs the page to measure
+  // as it did before the capture.
+  const restoreViewport = async (
+    reference: ViewportFacts | null,
+  ): Promise<{
+    restore: RestoreOutcome
+    after: ViewportFacts | null
+  }> => {
+    if (!specActive())
+      return { restore: { state: "not-needed" }, after: await readFacts() }
+    const nav = await loadNav()
+    if (!nav || !devtoolsDir) {
+      return {
+        restore: {
+          state: "unverified",
+          reason: "viewport helpers unavailable",
+        },
+        after: await readFacts(),
+      }
+    }
+    const result = await nav.requestViewportRestore(devtoolsDir, {
+      targetId,
+    })
+    const after = await readFacts()
+    if (!result)
+      return {
+        restore: {
+          state: "unverified",
+          reason: "no recorder answered within the restore budget",
+        },
+        after,
+      }
+    if (!result.ok)
+      return {
+        restore: {
+          state: "unverified",
+          reason: result.reason || "the recorder refused",
+        },
+        after,
+      }
+    if (result.signature === "off")
+      return {
+        restore: {
+          state: "unverified",
+          reason: "the recorder re-applied nothing for the emulated viewport",
+        },
+        after,
+      }
+    if (!reference || !after)
+      return {
+        restore: {
+          state: "unverified",
+          reason:
+            "the viewport could not be measured, so the restore cannot be confirmed",
+        },
+        after,
+      }
+    if (factsDrifted(reference, after))
+      return {
+        restore: {
+          state: "unverified",
+          reason: `the page still measures clientWidth ${after.clientWidth} px, scrollbar ${scrollbarWidth(after)} px, dpr ${after.dpr} after the recorder's re-apply (before the capture: ${reference.clientWidth} px, ${scrollbarWidth(reference)} px, ${reference.dpr})`,
+        },
+        after,
+      }
+    return {
+      restore: { state: "restored", signature: result.signature },
+      after,
+    }
+  }
   try {
     await socket.call("Page.enable")
     const metrics = await socket.call("Page.getLayoutMetrics")
@@ -359,6 +672,9 @@ async function main() {
       throw new Error(`capture scale must be 1..${SCALE_MAX} (got ${scale})`)
     const cssWidth = spec.width ?? current.width
     const cssHeight = spec.height ?? current.height
+    // The page's own viewport before any override: what an explicit-size
+    // capture must give back.
+    const factsRest = await readFacts()
     if (resized) {
       await socket.call("Emulation.setDeviceMetricsOverride", {
         width: cssWidth,
@@ -387,35 +703,62 @@ async function main() {
       if (!shot.data) throw new Error("empty screenshot")
       return Buffer.from(shot.data, "base64")
     }
+    // Every drift the capture causes is judged against this pre-shot
+    // measurement, never against a read taken after a frame.
+    const factsBefore = await readFacts()
     let bytes = await takeShot()
-    let hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+    let hash = hashOf(bytes)
     let recovered = false
     let reanchored = false
-    // The first capture can flip Chromium's reported DIP space under
-    // zoom+emulation (#126): if the clip computed from fresh metrics
-    // moved, the shot just taken framed the old space — retake once.
     if (!resized) {
       const fresh = scaledClip(
         await socket.call("Page.getLayoutMetrics").catch(() => metrics),
         scale,
       )
-      const used = shotParams.clip as ScaledClip
-      if (clipShifted(used, fresh)) {
+      const shifted = clipShifted(shotParams.clip as ScaledClip, fresh)
+      // A clipped capture wedges the emulation (#303): the fresh clip is
+      // then narrower by the scrollbar it inserted, and the first frame is
+      // the correctly framed one — a retake would replace it with the
+      // shrunken layout.
+      const wedgedFirst = drifted(factsBefore, await readFacts())
+      if (shifted && !wedgedFirst) {
+        // The first capture can flip Chromium's reported DIP space under
+        // zoom+emulation (#126): the clip computed from fresh metrics
+        // moved, so the shot just taken framed the old space — retake once.
         shotParams.clip = fresh
         bytes = await takeShot()
-        hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
+        hash = hashOf(bytes)
         reanchored = true
+      } else if (shifted) {
+        // Both at once — browser zoom other than 1 under emulation: the
+        // first frame framed the DIP space as it was before the capture
+        // moved it. Put the viewport back and frame the healed page; a
+        // restore that cannot be confirmed keeps the first frame, with a
+        // warning, rather than a blind retake.
+        const healed = await restoreViewport(factsBefore)
+        const again =
+          healed.restore.state === "restored"
+            ? await socket.call("Page.getLayoutMetrics").catch(() => null)
+            : null
+        if (again) {
+          shotParams.clip = scaledClip(again, scale)
+          bytes = await takeShot()
+          hash = hashOf(bytes)
+          reanchored = true
+        } else {
+          console.error(
+            "warning: the capture both moved the viewport space and disturbed the emulated layout, and the layout could not be put back before a retake — this frame may be misframed; re-run `ob-chrome viewport` (same arguments), then capture again",
+          )
+        }
       }
     }
     // A byte-identical frame while the page animates is the frozen scaled
-    // surface (#67): settle two animation frames and retake ONCE instead
-    // of handing back pixels already known to be stale.
+    // surface (#67): settle two animation frames and retake ONCE instead of
+    // handing back pixels already known to be stale.
     if (shouldReshoot(previousHash, hash, await pageAnimating(socket))) {
       await evaluateValue(socket, FRAME_SETTLE_EXPRESSION).catch(() => null)
       const retry = await takeShot()
-      const retryHash = new Bun.CryptoHasher("sha256")
-        .update(retry)
-        .digest("hex")
+      const retryHash = hashOf(retry)
       if (retryHash !== hash) {
         bytes = retry
         hash = retryHash
@@ -423,6 +766,44 @@ async function main() {
       }
     }
     await Bun.write(file, bytes)
+    // Restore LAST (#303/#209). A clipped capture from this fresh socket
+    // wedges the recorder's emulation, an explicit-size capture's clear
+    // drops it, and both outlive this socket — so no shot may follow the
+    // final restore. The recorder, on the socket that owns the override,
+    // clears and re-applies the desired spec; an override set here would
+    // die with this socket and take the recorder's along.
+    let restore: RestoreOutcome = { state: "not-needed" }
+    let factsWedged: ViewportFacts | null = null
+    let factsAfter = await readFacts()
+    if (resized) {
+      if (await clearOverride()) overrideLive = false
+      const healed = await restoreViewport(factsRest)
+      restore = healed.restore
+      factsAfter = healed.after
+    } else {
+      // Judged on the page as every shot left it — a wedge that appeared
+      // during a retake counts too.
+      factsWedged = await readFacts()
+      const unreadable = (!factsBefore || !factsWedged) && specActive()
+      if (drifted(factsBefore, factsWedged) || unreadable) {
+        const healed = await restoreViewport(factsBefore)
+        restore = healed.restore
+        factsAfter = healed.after
+      }
+    }
+    // Screenshot-time facts (#303/#209) on the receipt: the clip that
+    // framed the shot and the viewport as the page measures it, so a PNG's
+    // width is never something to infer a scrollbar from. `viewport` is the
+    // state the page is LEFT in; `before` is what the first frame saw.
+    const receipt = captureReceipt({
+      clip: resized ? null : (shotParams.clip as ScaledClip),
+      before: factsBefore,
+      wedged: factsWedged,
+      after: factsAfter,
+      restore,
+    })
+    console.log(receipt.line)
+    for (const note of receipt.notes) console.error(note)
     const png = pngSize(bytes) ?? {
       width: cssWidth * scale,
       height: cssHeight * scale,
@@ -477,24 +858,9 @@ async function main() {
         )
     }
   } finally {
-    if (overrideLive) {
-      // Never swallow a failed clear: a leftover override freezes the
-      // viewport size and can strand the compositor on a stale surface.
-      const cleared = await socket
-        .call("Emulation.clearDeviceMetricsOverride")
-        .then(() => true)
-        .catch(() =>
-          socket
-            .call("Emulation.clearDeviceMetricsOverride")
-            .then(() => true)
-            .catch(() => false),
-        )
-      if (!cleared)
-        console.error(
-          "warning: could not clear the capture viewport override — the page viewport may stay resized; reload the tab (ob-chrome reload) if the layout looks wrong",
-        )
-      else await socket.call("Page.bringToFront").catch(() => undefined)
-    }
+    // Only the error path still holds the override: the normal path
+    // cleared it in the main flow, where the restore handshake follows it.
+    if (overrideLive) await clearOverride()
     socket.close()
   }
 }
