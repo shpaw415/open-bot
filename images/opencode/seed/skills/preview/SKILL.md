@@ -68,6 +68,55 @@ Smoke test before shipping: exercise the app on the direct port first
 whatever works there works verbatim through the embed unless it touches
 storage, media devices, or relative-path rewriting of HTML bodies.
 
+## "It shows 502" — local health is not the user's answer
+
+Two different questions, two commands:
+
+- `ob-preview status --session SESSION [--json]` is **local** server health:
+  the process and its HTTP route here (`http.status` is the probe result,
+  `null` when nothing answered).
+- `ob-preview relay --session SESSION [--path /route]` is what the user's
+  browser gets: it mints a frame through the control plane with your agent
+  token (allowed only for your own session), fetches that route once, and
+  prints `{ok, local, relay:{status, ms, error?}}`. It is verified when
+  both sides answer the same status and the answer is the preview's own —
+  an answer of the control plane's is known by its header
+  `x-open-bot-frame: error`, whatever its status or body — or when only
+  the relay answers 2xx: it then relaunched the preview itself
+  (`revived:true`). Exit 0 verified, 1 a definite verdict, 3
+  waitable (the control plane did not answer in a way that may heal, or is
+  still waking a desktop).
+
+Read the pair:
+
+- local `up` + relay `502 preview_upstream_unreachable` — the control plane
+  could not reach the preview server. `hop: upstream_connect` on a port
+  that answers nothing is a server that stopped with the desktop's sleep:
+  `ob-preview restart --session SESSION`. `hop: endpoint` is the desktop's
+  own address — for the five seconds the proxy still remembers a
+  registration after the desktop slept, a stopped desktop answers this
+  hop too, so reload once before blaming the control plane.
+- relay `503 preview_desktop_asleep` — the control plane reports the
+  desktop asleep: a mismatch while you are running in it. Rerun once, then
+  check the control plane. Nothing the relay sends ever wakes a desktop:
+  only a click in the user's preview, or its **Wake** button, does.
+- relay `401 preview_expired` — the frame token is gone (control-plane
+  restart, or idle past its ten-minute life): mint a new embed.
+- relay `404 preview_not_running` — the preview is not registered: `up` it.
+- `control_plane_older` — this image is newer than the control plane: the
+  user deploys it first, then relays again.
+
+A relay status that differs from the local one is a divergence between the
+two paths: report both statuses. The edge/tunnel in front of the control
+plane is outside this check. Never report "status says up" as proof the
+user can see the page.
+
+A preview whose desktop went to sleep is normal, not a bug: the desktop
+idles under an open preview, and almost nothing may wake it — not the open
+page's own requests, not a tab in the background. A click inside the
+preview wakes it, and so does **Wake** on the preview bar (the page then
+says "Desktop asleep"); a user who says the page is dead presses that.
+
 ## Reply
 
 End the final message with the embed line the command prints:
@@ -76,4 +125,4 @@ End the final message with the embed line the command prints:
 ![short title](open-bot://preview)
 ```
 
-A subpath is `![pricing](open-bot://preview/pricing)`. Do not print the port. Do not stop the server while the user is still looking. `ob-preview down --session SESSION` only when they are done or you are replacing the directory.
+A subpath is `![pricing](open-bot://preview/pricing)`. Do not print the port. Do not stop the server while the user is still looking. `ob-preview down --session SESSION` only when they are done or you are replacing the directory (it stops that session's own server and nothing else).

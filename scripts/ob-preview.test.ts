@@ -1,0 +1,1075 @@
+import { afterAll, expect, test } from "bun:test"
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+// `ob-preview status` is the LOCAL server's health and `ob-preview relay`
+// is what the dashboard's embed gets back (#182). The control plane is a
+// fake curl that answers scripted receipts, so these pin the CLI's own
+// facts: the loopback HTTP probe, the two bounded calls, the labelled
+// JSON, and typed errors instead of raw curl lines.
+const script = join(
+  import.meta.dir,
+  "..",
+  "images",
+  "opencode",
+  "ob-preview.sh",
+)
+
+// Every structured answer the control plane produces on the frame route
+// carries this header; a previewed app's answer never does.
+const CONTROL = "x-open-bot-frame: error"
+const MINT_BODY = JSON.stringify({
+  frameUrl:
+    "/api/preview/frame/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/",
+  expiresAt: 1_700_000_000_000,
+})
+const FRAME_URL =
+  "http://open-bot:8787/api/preview/frame/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/"
+
+type Fixture = {
+  home: string
+  regdir: string
+  serverPort: number
+  pid: number
+  server?: ReturnType<typeof Bun.serve>
+}
+
+const servers: ReturnType<typeof Bun.serve>[] = []
+const children: ReturnType<typeof Bun.spawn>[] = []
+
+// One fake curl: it logs every argument of every call, then answers the
+// mint (POST /api/preview/frame) and the frame GET from FAKE_MINT_* /
+// FAKE_FRAME_* variables, honoring --output and --write-out like curl.
+const FAKE_CURL = `#!/bin/sh
+printf '%s\\n' --- "$@" >> "$CURL_LOG"
+out=""
+hdrs=""
+method=""
+prev=""
+for arg in "$@"; do
+  if [ "$prev" = "--output" ]; then out=$arg; fi
+  if [ "$prev" = "--dump-header" ]; then hdrs=$arg; fi
+  if [ "$prev" = "--request" ]; then method=$arg; fi
+  prev=$arg
+  url=$arg
+done
+answer() {
+  # the status line and whatever headers the case declares
+  printf 'HTTP/1.1 %s X\\r\\n%b\\r\\n\\r\\n' "$1" "\${2:-}" > "$hdrs"
+}
+case "$url" in
+  */api/preview/frame*)
+    if [ "$method" = "POST" ]; then
+      [ "\${FAKE_MINT_EXIT:-0}" -eq 0 ] || exit "\${FAKE_MINT_EXIT:-0}"
+      printf '%s' "$FAKE_MINT_BODY" > "$out"
+      answer "\${FAKE_MINT_STATUS:-200}" "\${FAKE_MINT_HEADERS:-}"
+      printf '%s %s' "\${FAKE_MINT_STATUS:-200}" "\${FAKE_MINT_TIME:-0.0412}"
+      exit 0
+    fi
+    [ "\${FAKE_FRAME_EXIT:-0}" -eq 0 ] || exit "\${FAKE_FRAME_EXIT:-0}"
+    printf '%s' "$FAKE_FRAME_BODY" > "$out"
+    answer "\${FAKE_FRAME_STATUS:-200}" "\${FAKE_FRAME_HEADERS:-}"
+    printf '%s %s' "\${FAKE_FRAME_STATUS:-200}" "\${FAKE_FRAME_TIME:-0.0123}"
+    exit 0
+    ;;
+esac
+echo "curl: (6) Could not resolve host" >&2
+exit 6
+`
+
+// The registry's port must sit in the range the control plane proxies
+// (4700-4719): ob-preview reads anything else as no port. The fixture
+// takes the first free one, and `cleanup` gives it back.
+async function listenInRange(fetch: (req: Request) => Response) {
+  for (let port = 4700; port <= 4719; port += 1) {
+    try {
+      return Bun.serve({ hostname: "127.0.0.1", port, fetch })
+    } catch {
+      // Taken by an earlier fixture that is still closing: the next one.
+    }
+  }
+  throw new Error("no free preview port in 4700-4719")
+}
+
+async function fixture(options: {
+  listen: boolean
+  alive: boolean
+  fetch?: (req: Request) => Response
+}) {
+  const home = mkdtempSync(join(tmpdir(), "ob-preview-"))
+  const bin = join(home, "bin")
+  mkdirSync(bin)
+  writeFileSync(join(bin, "curl"), FAKE_CURL)
+  chmodSync(join(bin, "curl"), 0o755)
+  const regdir = join(home, "reg")
+  mkdirSync(regdir)
+  let serverPort: number
+  let server: ReturnType<typeof Bun.serve> | undefined
+  if (options.listen) {
+    server = await listenInRange(
+      options.fetch ?? (() => new Response("<h1>ok</h1>")),
+    )
+    servers.push(server)
+    serverPort = server.port ?? 0
+  } else {
+    // A port that was bound a moment ago and is closed again: nothing
+    // answers it, so the probe reports a refused connection.
+    const probe = await listenInRange(() => new Response("x"))
+    serverPort = probe.port ?? 0
+    await probe.stop(true)
+  }
+  let pid = 999_999_999
+  if (options.alive) {
+    const child = Bun.spawn(["sleep", "60"], {
+      stdout: "ignore",
+      stderr: "ignore",
+    })
+    children.push(child)
+    pid = child.pid
+  }
+  return { home, regdir, serverPort, pid, server } satisfies Fixture
+}
+
+// The five-line registry ob-preview up writes, pointed at the fixture's
+// port and pid (inside the 4700-4719 range the CLI trusts).
+function registry(f: Fixture, entry = "") {
+  const root = "/home/agent/workspace/site"
+  writeFileSync(
+    join(f.regdir, "ses_1"),
+    `${[
+      String(f.serverPort),
+      root,
+      String(f.pid),
+      entry ? "entry" : "dir",
+      entry,
+    ].join("\n")}\n`,
+  )
+}
+
+async function run(
+  f: Fixture,
+  args: string[],
+  extra: Record<string, string> = {},
+) {
+  const log = join(f.home, "curl.log")
+  writeFileSync(log, "")
+  const proc = Bun.spawn(["sh", script, ...args], {
+    cwd: f.home,
+    env: {
+      ...process.env,
+      HOME: f.home,
+      PATH: `${join(f.home, "bin")}:${process.env.PATH ?? ""}`,
+      OB_PREVIEW_REGDIR: f.regdir,
+      OPEN_BOT_LLM_TOKEN: "test-token",
+      CURL_LOG: log,
+      ...extra,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  const calls: string[][] = []
+  let current: string[] | null = null
+  for (const line of readFileSync(log, "utf8").split("\n")) {
+    if (line === "---") {
+      if (current) calls.push(current)
+      current = []
+    } else if (current && line !== "") current.push(line)
+  }
+  if (current) calls.push(current)
+  return { code, stdout, stderr, calls }
+}
+
+function cleanup(f: Fixture) {
+  // The port goes back to the range with the test: the next fixture can
+  // take it. (`servers` is only the safety net for a test that never got
+  // here.)
+  void f.server?.stop(true)
+  rmSync(f.home, { recursive: true, force: true })
+}
+
+test("status --json reports the local process and its loopback HTTP probe", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["status", "--session", "ses_1", "--json"])
+    expect(result.code).toBe(0)
+    const lines = result.stdout.trim().split("\n")
+    expect(lines.length).toBe(1)
+    const status = JSON.parse(lines[0])
+    expect(status).toMatchObject({
+      scope: "local",
+      up: true,
+      port: f.serverPort,
+      pid: f.pid,
+      root: "/home/agent/workspace/site",
+      entry: null,
+      http: { status: 200 },
+    })
+    expect(status.http.ms).toBeNumber()
+    expect(result.stderr).toBe("")
+    expect(result.calls).toEqual([])
+
+    // The plain spelling keeps its line and names the probe as local.
+    const plain = await run(f, ["status", "--session", "ses_1"])
+    expect(plain.code).toBe(0)
+    expect(plain.stdout.trim()).toBe(
+      `up ${f.serverPort} /home/agent/workspace/site http=200 (local)`,
+    )
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("status separates a dead process, a refused port, and no preview", async () => {
+  const dead = await fixture({ listen: false, alive: false })
+  try {
+    registry(dead)
+    const result = await run(dead, ["status", "--session", "ses_1", "--json"])
+    expect(result.code).toBe(0)
+    const status = JSON.parse(result.stdout.trim())
+    expect(status).toMatchObject({
+      scope: "local",
+      up: false,
+      port: dead.serverPort,
+      http: { status: null, error: "connection_refused" },
+    })
+    expect(status.http.ms).toBeNumber()
+    const plain = await run(dead, ["status", "--session", "ses_1"])
+    expect(plain.stdout.trim()).toBe("down")
+
+    // No registry at all: nothing to probe.
+    const none = await run(dead, ["status", "--session", "ses_other", "--json"])
+    expect(none.code).toBe(0)
+    expect(JSON.parse(none.stdout.trim())).toEqual({
+      scope: "local",
+      up: false,
+      port: null,
+      pid: null,
+      root: null,
+      entry: null,
+      http: null,
+    })
+  } finally {
+    cleanup(dead)
+  }
+})
+
+test("status --json names an entry preview's entry", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f, "/home/agent/workspace/site/server.ts")
+    const result = await run(f, ["status", "--session", "ses_1", "--json"])
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({
+      up: true,
+      entry: "/home/agent/workspace/site/server.ts",
+    })
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("relay mints a frame with the token, fetches it without, and labels both hops", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: "<html>ok</html>",
+    })
+    expect(result.code).toBe(0)
+    expect(result.stderr).toBe("")
+    const lines = result.stdout.trim().split("\n")
+    expect(lines.length).toBe(1)
+    const receipt = JSON.parse(lines[0])
+    expect(receipt).toMatchObject({
+      ok: true,
+      session: "ses_1",
+      local: { up: true, port: f.serverPort, http: { status: 200 } },
+      relay: { status: 200, ms: 12 },
+      frame: { expiresAt: 1_700_000_000_000 },
+    })
+    // The capability token is fetched, never printed.
+    expect(result.stdout).not.toContain("AAAAAAAA")
+    expect(result.calls.length).toBe(2)
+
+    const [mint, frame] = result.calls
+    const mintText = mint.join(" ")
+    expect(mintText).toContain("--request POST")
+    expect(mintText).toContain("Authorization: Bearer test-token")
+    expect(mintText).toContain("http://open-bot:8787/api/preview/frame")
+    expect(mintText).toContain("--connect-timeout 5")
+    expect(mintText).toContain("--max-time 45")
+    expect(mintText).toContain("--data-binary @")
+    const frameText = frame.join(" ")
+    expect(frameText).toContain("--request GET")
+    expect(frameText).not.toContain("Authorization")
+    expect(frameText).toContain(FRAME_URL)
+    expect(frameText).toContain("--max-time 60")
+    // The token rides the frame URL only — never a header or a second
+    // argument.
+    expect(frame.filter((arg) => arg.includes("AAAAAAAA"))).toEqual([FRAME_URL])
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("relay reports the control plane's structured 502 with its port and hop", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "preview upstream unreachable",
+        code: "preview_upstream_unreachable",
+        port: 4703,
+        hop: "upstream_connect",
+      }),
+    })
+    expect(result.code).toBe(1)
+    const receipt = JSON.parse(result.stdout.trim())
+    expect(receipt.ok).toBe(false)
+    expect(receipt.local.up).toBe(true)
+    expect(receipt.relay).toEqual({
+      status: 502,
+      ms: 12,
+      error: "preview_upstream_unreachable",
+      code: "preview_upstream_unreachable",
+      detail: "preview upstream unreachable",
+      port: 4703,
+      hop: "upstream_connect",
+    })
+    expect(result.stderr).toContain("ob-preview restart --session ses_1")
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("relay maps the expiry and not-running answers and stops at a refused mint", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const expired = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "401",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: "preview expired",
+    })
+    expect(expired.code).toBe(1)
+    expect(JSON.parse(expired.stdout.trim()).relay).toEqual({
+      status: 401,
+      ms: 12,
+      error: "preview_expired",
+      detail: "preview expired",
+    })
+    expect(expired.stderr).toContain("open-bot://preview")
+
+    const running = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "404",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: "preview is not running",
+    })
+    expect(running.code).toBe(1)
+    expect(JSON.parse(running.stdout.trim()).relay).toEqual({
+      status: 404,
+      ms: 12,
+      error: "preview_not_running",
+      detail: "preview is not running",
+    })
+
+    // A non-JSON body (an edge error page) never becomes a raw line.
+    const edge = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_BODY: "<html><h1>502 Bad Gateway</h1></html>",
+    })
+    expect(edge.code).toBe(1)
+    expect(edge.stdout).not.toContain("Bad Gateway")
+    expect(JSON.parse(edge.stdout.trim()).relay).toEqual({
+      status: 502,
+      ms: 12,
+      error: "http_502",
+    })
+
+    // An older control plane knows no LLM-token mint and answers the
+    // cookie-only 401: named as the skew it is, with its fix, never retried.
+    const unauthorized = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_STATUS: "401",
+      FAKE_MINT_BODY: JSON.stringify({
+        error: "unauthorized",
+        reason: "no_cookie",
+      }),
+    })
+    expect(unauthorized.code).toBe(1)
+    expect(JSON.parse(unauthorized.stdout.trim()).relay).toMatchObject({
+      status: 401,
+      error: "control_plane_older",
+      detail: "unauthorized",
+    })
+    expect(unauthorized.stderr).toContain("bun run update")
+    expect(unauthorized.calls.length).toBe(1)
+
+    const refused = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_STATUS: "404",
+      FAKE_MINT_BODY: JSON.stringify({ error: "preview is not running" }),
+    })
+    expect(refused.code).toBe(1)
+    const refusedReceipt = JSON.parse(refused.stdout.trim())
+    expect(refusedReceipt).toMatchObject({
+      ok: false,
+      local: { up: true },
+      relay: { status: 404, error: "preview_not_running" },
+      frame: { expiresAt: null },
+    })
+    // A refused mint is never followed by a frame fetch.
+    expect(refused.calls.length).toBe(1)
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("relay answers a typed envelope and exit 3 when the control plane does not answer", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const mintLost = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_EXIT: "28",
+    })
+    expect(mintLost.code).toBe(3)
+    const lost = JSON.parse(mintLost.stdout.trim())
+    expect(lost).toMatchObject({
+      code: "transport_unavailable",
+      step: "mint",
+      curlExit: 28,
+      retryable: true,
+      local: { up: true, port: f.serverPort },
+    })
+    expect(mintLost.stdout).not.toContain("curl:")
+
+    const frameLost = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_EXIT: "52",
+    })
+    expect(frameLost.code).toBe(3)
+    expect(JSON.parse(frameLost.stdout.trim())).toMatchObject({
+      code: "transport_unavailable",
+      step: "frame",
+      curlExit: 52,
+      retryable: true,
+    })
+    expect(frameLost.stdout).not.toContain("curl:")
+    // The per-run scratch dir is removed; only the registry remains.
+    expect(readdirSync(f.regdir)).toEqual(["ses_1"])
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("relay refuses without the desktop token and reports a mint without a frame URL", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const noToken = await run(f, ["relay", "--session", "ses_1"], {
+      OPEN_BOT_LLM_TOKEN: "",
+    })
+    expect(noToken.code).toBe(1)
+    expect(JSON.parse(noToken.stdout.trim())).toMatchObject({
+      code: "token_missing",
+      local: { up: true },
+    })
+    expect(noToken.calls).toEqual([])
+
+    const badReceipt = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: JSON.stringify({ frameUrl: "https://evil.example/x" }),
+    })
+    expect(badReceipt.code).toBe(1)
+    expect(JSON.parse(badReceipt.stdout.trim())).toMatchObject({
+      code: "bad_mint_receipt",
+    })
+    // A foreign URL from the mint receipt is never fetched.
+    expect(badReceipt.calls.length).toBe(1)
+
+    // --json belongs to status and relay; another verb is a usage error.
+    const misuse = await run(f, ["down", "--session", "ses_1", "--json"])
+    expect(misuse.code).toBe(2)
+  } finally {
+    cleanup(f)
+  }
+})
+
+// --- What the relay calls verified (#182) ---------------------------------
+
+// Both sides answer 404 at `/`: the server's own answer, not the relay's.
+test("relay is verified on any status both sides agree on", async () => {
+  const f = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("missing", { status: 404 }),
+  })
+  try {
+    registry(f)
+    const agreed = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "404",
+      FAKE_FRAME_BODY: "missing",
+    })
+    expect(agreed.code).toBe(0)
+    const receipt = JSON.parse(agreed.stdout.trim())
+    expect(receipt).toMatchObject({
+      ok: true,
+      local: { up: true, http: { status: 404 } },
+      relay: { status: 404 },
+    })
+    expect(agreed.stderr).toBe("")
+
+    // A relay that answers where this desktop gets a 404 is a divergence,
+    // not a success — even when its own status looks fine.
+    const diverged = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "200",
+      FAKE_FRAME_BODY: "<html>ok</html>",
+    })
+    expect(diverged.code).toBe(1)
+    expect(JSON.parse(diverged.stdout.trim()).relay).toEqual({
+      status: 200,
+      ms: 12,
+      error: "http_200",
+      reachable: true,
+    })
+    expect(diverged.stderr).toContain(
+      "answered 200 where this desktop answers 404",
+    )
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a relay that answers nothing is not a success", async () => {
+  const f = await fixture({ listen: false, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "preview upstream unreachable",
+        code: "preview_upstream_unreachable",
+        port: f.serverPort,
+        hop: "upstream_connect",
+      }),
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      status: 502,
+      error: "preview_upstream_unreachable",
+      hop: "upstream_connect",
+    })
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a 3xx is reachable: verified when both sides agree, a divergence otherwise", async () => {
+  const redirect = () =>
+    new Response(null, { status: 302, headers: { location: "/app" } })
+  const f = await fixture({ listen: true, alive: true, fetch: redirect })
+  try {
+    registry(f)
+    const agreed = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "302",
+    })
+    expect(agreed.code).toBe(0)
+    expect(JSON.parse(agreed.stdout.trim())).toMatchObject({
+      ok: true,
+      local: { http: { status: 302 } },
+      relay: { status: 302 },
+    })
+  } finally {
+    cleanup(f)
+  }
+  const plain = await fixture({ listen: true, alive: true })
+  try {
+    registry(plain)
+    const moved = await run(plain, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "302",
+    })
+    expect(moved.code).toBe(1)
+    expect(JSON.parse(moved.stdout.trim()).relay).toEqual({
+      status: 302,
+      ms: 12,
+      error: "http_302",
+      reachable: true,
+    })
+  } finally {
+    cleanup(plain)
+  }
+})
+
+test("--path compares the same route on both sides", async () => {
+  const f = await fixture({
+    listen: true,
+    alive: true,
+    fetch: (req) =>
+      new URL(req.url).pathname === "/api/health"
+        ? new Response("unavailable", { status: 503 })
+        : new Response("<h1>ok</h1>"),
+  })
+  try {
+    registry(f)
+    const result = await run(
+      f,
+      ["relay", "--session", "ses_1", "--path", "api/health"],
+      {
+        FAKE_MINT_BODY: MINT_BODY,
+        FAKE_FRAME_STATUS: "503",
+        FAKE_FRAME_BODY: "unavailable",
+      },
+    )
+    expect(result.code).toBe(0)
+    const receipt = JSON.parse(result.stdout.trim())
+    expect(receipt).toMatchObject({
+      ok: true,
+      local: { up: true, path: "/api/health", http: { status: 503 } },
+      relay: { status: 503 },
+    })
+    // The relay fetched that route behind the capability URL.
+    expect(
+      result.calls[1].some((arg) => arg === `${FRAME_URL}api/health`),
+    ).toBe(true)
+
+    // Without --path the root is compared and reported without a path.
+    const root = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: "<h1>ok</h1>",
+    })
+    expect(root.code).toBe(0)
+    expect(JSON.parse(root.stdout.trim()).local).not.toHaveProperty("path")
+
+    // A traversal is not a route.
+    expect(
+      (await run(f, ["relay", "--session", "ses_1", "--path", "../etc"])).code,
+    ).toBe(2)
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("the control plane's asleep and waking answers are named", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const asleep = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error:
+          "the desktop is asleep; loading the preview in the dashboard wakes it",
+        code: "preview_desktop_asleep",
+        retryable: false,
+      }),
+    })
+    expect(asleep.code).toBe(1)
+    expect(JSON.parse(asleep.stdout.trim()).relay).toMatchObject({
+      status: 503,
+      error: "preview_desktop_asleep",
+    })
+    expect(asleep.stderr).toContain("control-plane/desktop mismatch")
+
+    // Still waking is the one waitable verdict.
+    const waking = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "the desktop is still starting",
+        code: "preview_waking",
+        retryable: true,
+        retryAfterSeconds: 10,
+      }),
+    })
+    expect(waking.code).toBe(3)
+    expect(JSON.parse(waking.stdout.trim()).relay).toMatchObject({
+      status: 503,
+      error: "preview_waking",
+    })
+    expect(waking.stderr).toContain("rerun ob-preview relay in ~10 s")
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a registry port outside the proxied range reads as no port", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    // A number the control plane never proxies, and text that would sit
+    // in front of the loopback probe if it were trusted as a port.
+    for (const port of ["4800", "1/`);process.exit(7);//", "4700x"]) {
+      writeFileSync(
+        join(f.regdir, "ses_1"),
+        `${[port, "/home/agent/workspace/site", String(f.pid), "dir", ""].join("\n")}\n`,
+      )
+      const result = await run(f, ["status", "--session", "ses_1", "--json"])
+      expect(result.code, port).toBe(0)
+      expect(JSON.parse(result.stdout.trim()), port).toMatchObject({
+        up: true,
+        port: null,
+        http: null,
+        root: "/home/agent/workspace/site",
+      })
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+// --- Review round 2: what the relay may call verified, and what a registry may say ---
+
+test("relay says when it is the relay that relaunched a preview that was down", async () => {
+  const f = await fixture({ listen: false, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: "<html>ok</html>",
+    })
+    expect(result.code).toBe(0)
+    const receipt = JSON.parse(result.stdout.trim())
+    expect(receipt).toMatchObject({
+      ok: true,
+      local: { up: true, http: { status: null } },
+      relay: { status: 200, revived: true },
+    })
+    expect(result.stderr).toContain("the relay's own request relaunched it")
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a control-plane answer is never verified, whatever it equals", async () => {
+  // The local server answers 503 at `/`, and so would a control plane that
+  // is merely saying the desktop is starting: equal, and not the preview.
+  const unavailable = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("unavailable", { status: 503 }),
+  })
+  try {
+    registry(unavailable)
+    const waking = await run(unavailable, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "the desktop is still starting",
+        code: "preview_waking",
+        retryable: true,
+      }),
+    })
+    expect(waking.code).toBe(3)
+    expect(JSON.parse(waking.stdout.trim()).relay).toMatchObject({
+      status: 503,
+      error: "preview_waking",
+    })
+  } finally {
+    cleanup(unavailable)
+  }
+  const broken = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("bad gateway", { status: 502 }),
+  })
+  try {
+    registry(broken)
+    const result = await run(broken, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "preview upstream unreachable",
+        code: "preview_upstream_unreachable",
+        hop: "upstream_connect",
+      }),
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      status: 502,
+      error: "preview_upstream_unreachable",
+      hop: "upstream_connect",
+    })
+  } finally {
+    cleanup(broken)
+  }
+})
+
+test("--path takes a route: no traversal segment, no space, dots allowed", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const route = await run(
+      f,
+      ["relay", "--session", "ses_1", "--path", "/v1.2/status..json"],
+      { FAKE_MINT_BODY: MINT_BODY },
+    )
+    expect(route.code).toBe(0)
+    expect(JSON.parse(route.stdout.trim())).toMatchObject({
+      ok: true,
+      local: { path: "/v1.2/status..json" },
+    })
+    for (const path of ["a/../b", "..", "a b", "a?b#c", "a\tb", "/\\host"]) {
+      const refused = await run(f, [
+        "relay",
+        "--session",
+        "ses_1",
+        "--path",
+        path,
+      ])
+      expect(refused.code, JSON.stringify(path)).toBe(2)
+      expect(refused.calls, JSON.stringify(path)).toEqual([])
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a registered number that is no port, or no pid, reads as none", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  try {
+    // Digit strings the shell could not compare, a port outside the range,
+    // and pids that are no process to signal.
+    for (const [port, pid, field] of [
+      ["99999999999999999999999", "4242", "port"],
+      ["65536", "4242", "port"],
+      ["004700", "4242", "port"],
+      ["4700", "0", "pid"],
+      ["4700", "1", "pid"],
+      ["4700", "init", "pid"],
+      ["4700", "99999999999999999999", "pid"],
+    ] as const) {
+      writeFileSync(
+        join(f.regdir, "ses_1"),
+        `${[port, "/home/agent/workspace/site", pid, "dir", ""].join("\n")}\n`,
+      )
+      const result = await run(f, ["status", "--session", "ses_1", "--json"])
+      expect(result.code, `${port}/${pid}`).toBe(0)
+      // No "Illegal number" from the shell either.
+      expect(result.stderr, `${port}/${pid}`).toBe("")
+      const status = JSON.parse(result.stdout.trim())
+      if (field === "port") expect(status.port, `${port}`).toBeNull()
+      else {
+        expect(status.pid, `${pid}`).toBeNull()
+        expect(status.up, `${pid}`).toBe(false)
+      }
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+// A process standing in for a preview server, with the mark `up` gives the
+// real one (the registered pid is the server the spawn starts: its command
+// line is the dev tool's own, so the mark is in its environment).
+function marked(env: Record<string, string>, argv0?: string) {
+  const child = Bun.spawn(
+    argv0 ? ["bash", "-c", `exec -a '${argv0}' sleep 60`] : ["sleep", "60"],
+    { stdout: "ignore", stderr: "ignore", env: { ...process.env, ...env } },
+  )
+  children.push(child)
+  return child.pid
+}
+
+// Stopped, as far as the parent can tell: gone, or a corpse awaiting reap.
+function stopped(pid: number) {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    return /\) Z /.test(stat)
+  } catch {
+    return true
+  }
+}
+
+function registerPid(f: Fixture, session: string, pid: number) {
+  writeFileSync(
+    join(f.regdir, session),
+    `${["4700", "/home/agent/workspace/site", String(pid), "dir", ""].join("\n")}\n`,
+  )
+}
+
+test("down stops that session's own server — and nothing else", async () => {
+  const f = await fixture({ listen: false, alive: true })
+  try {
+    // The fixture's "server" is a plain `sleep`: after a desktop restart the
+    // registered number would be somebody else's process just the same.
+    registry(f)
+    const reused = await run(f, ["down", "--session", "ses_1"])
+    expect(reused.code).toBe(0)
+    expect(reused.stdout.trim()).toBe("preview down")
+    expect(existsSync(join(f.regdir, "ses_1"))).toBe(false)
+    // Not signalled: the process the number belongs to is still there.
+    expect(stopped(f.pid)).toBe(false)
+
+    // A server marked for this session is stopped (it used to be left
+    // running: the mark was looked for on a command line the server
+    // does not have, so every restart leaked a server and a port).
+    const own = marked({ OB_PREVIEW_SESSION: "ses_own" })
+    registerPid(f, "ses_own", own)
+    expect((await run(f, ["down", "--session", "ses_own"])).code).toBe(0)
+    expect(stopped(own)).toBe(true)
+    expect(existsSync(join(f.regdir, "ses_own"))).toBe(false)
+
+    // A server marked for another session is never signalled, whatever
+    // registry names its number.
+    const theirs = marked({ OB_PREVIEW_SESSION: "ses_other" })
+    registerPid(f, "ses_theirs", theirs)
+    expect((await run(f, ["down", "--session", "ses_theirs"])).code).toBe(0)
+    expect(stopped(theirs)).toBe(false)
+    expect(existsSync(join(f.regdir, "ses_theirs"))).toBe(false)
+
+    // A server started before the mark existed is known by the one
+    // command line that is ours alone.
+    const legacy = marked({}, "/opt/open-bot/preview-server.ts")
+    registerPid(f, "ses_legacy", legacy)
+    expect((await run(f, ["down", "--session", "ses_legacy"])).code).toBe(0)
+    expect(stopped(legacy)).toBe(true)
+
+    // A pid of 0 would have signalled the caller's own process group.
+    registerPid(f, "ses_zero", 0)
+    const zero = await run(f, ["down", "--session", "ses_zero"])
+    expect(zero.code).toBe(0)
+    expect(zero.stdout.trim()).toBe("preview down")
+  } finally {
+    cleanup(f)
+  }
+}, 30_000)
+
+test("a flag with no value is a usage error on every verb", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  try {
+    for (const args of [
+      ["status", "--session"],
+      ["relay", "--session"],
+      ["down", "--session"],
+      ["relay", "--session", "ses_1", "--path"],
+    ]) {
+      const result = await run(f, args)
+      expect(result.code, args.join(" ")).toBe(2)
+      expect(result.calls, args.join(" ")).toEqual([])
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("what the relay verifies is told by the control plane's stamp, not by a body", async () => {
+  // A JSON route of the previewed app answers its own `code` on both
+  // sides: verified — it used to read as a divergence.
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const app = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: '{"code":0}',
+    })
+    expect(app.code).toBe(0)
+    expect(JSON.parse(app.stdout.trim())).toMatchObject({
+      ok: true,
+      relay: { status: 200 },
+    })
+  } finally {
+    cleanup(f)
+  }
+  // The control plane's plain "not running" next to a local 404: equal
+  // statuses, and not the server's answer — it used to verify.
+  const missing = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("missing", { status: 404 }),
+  })
+  try {
+    registry(missing)
+    const result = await run(missing, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "404",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: "preview is not running",
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      status: 404,
+      error: "preview_not_running",
+    })
+  } finally {
+    cleanup(missing)
+  }
+  // Its "still starting" beside a local 503: waitable, never verified.
+  const unavailable = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("unavailable", { status: 503 }),
+  })
+  try {
+    registry(unavailable)
+    const result = await run(unavailable, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "the desktop is still starting",
+        code: "preview_waking",
+        retryable: true,
+      }),
+    })
+    expect(result.code).toBe(3)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      error: "preview_waking",
+    })
+  } finally {
+    cleanup(unavailable)
+  }
+})
+
+test("a transport failure that will not heal is final, not waitable", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    // curl 3: the URL itself is malformed — asking again changes nothing.
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_EXIT: "3",
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim())).toMatchObject({
+      code: "transport_unavailable",
+      curlExit: 3,
+      retryable: false,
+    })
+    expect(result.stdout).not.toContain("curl:")
+  } finally {
+    cleanup(f)
+  }
+})
+
+afterAll(() => {
+  for (const server of servers) void server.stop(true)
+  for (const child of children) child.kill()
+})

@@ -150,6 +150,7 @@ import {
   sanitizeTabContextId,
   schedulePluginPageRestart,
   uiBuildId,
+  wakeDesktopForPage,
   withFrameQuery,
 } from "./plugin-pages"
 import { handlePluginWebhook } from "./plugin-webhooks"
@@ -159,7 +160,7 @@ import {
   resyncPluginsForLanguage,
   resyncPluginsForVaultSlug,
 } from "./plugins-apply"
-import { mintPreviewToken, proxyPreview, readPreviewPort } from "./preview"
+import { agentPreviewDaemon, mintPreviewFrame, proxyPreview } from "./preview"
 import {
   desktopProcesses,
   killDesktopProcess,
@@ -1233,8 +1234,22 @@ export function createServer(
         ) {
           return await termUpgrade(req, url, db, server)
         }
+        // Pre-auth by design (the frame token is the capability). Only a
+        // navigation of the embed with the person behind it wakes a
+        // sleeping desktop (#182): the embed stays open while the person
+        // reads, the desktop sleeps under it, and the next load would find
+        // nothing to exec into. Same wake the app tab and the webhooks
+        // use; that one request holds open through the boot. Everything
+        // else the open page asks for — keep-alive, scripts, fetches,
+        // sockets, its own script reloads — answers "asleep", so a tab
+        // nobody is looking at never keeps a desktop up or brings back one
+        // that was stopped on purpose.
         if (url.pathname.startsWith("/api/preview/frame/"))
-          return await proxyPreview(req, url, server)
+          return await proxyPreview(req, url, server, {
+            wake: (userId) => wakeDesktopForPage(db, userId),
+            inflight: (userId) => currentStart(userId),
+            phase: (userId) => desktopPhase(userId),
+          })
         if (url.pathname.startsWith("/hooks/")) {
           // Public plugin endpoint: delivery may block on a cold desktop
           // wake; no idle timeout, the handler enforces its own upstream
@@ -1636,6 +1651,22 @@ async function api(
       })
     }
     return json({ error: "kind must be image, video, or model3d" }, 400)
+  }
+  // The desktop agent mints a frame for a preview on its own desktop
+  // (`ob-preview relay`, #182): the dashboard's route under the LLM token.
+  // The same user rule — everything resolves on the token's own desktop,
+  // and a sandbox thread never gets a frame — lives in mintPreviewFrame.
+  if (url.pathname === "/api/preview/frame" && req.method === "POST") {
+    const agent = userFromLlmToken(req, db)
+    if (agent) {
+      if (passwordChangeBlocked(agent, url.pathname))
+        return json({ error: "password change required" }, 403)
+      holdOpen?.()
+      const body = await readJson(req)
+      return mintPreviewFrame(db, agent, String(body.sessionId ?? ""), () =>
+        agentPreviewDaemon(db, agent),
+      )
+    }
   }
   const isBackupPath =
     url.pathname.startsWith("/api/backup") ||
@@ -2059,16 +2090,15 @@ async function api(
   if (url.pathname === "/api/preview/frame" && req.method === "POST") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
-    const root = await resolveRootSession(
-      base,
-      basic(desktop.opencodePassword),
+    return mintPreviewFrame(
+      db,
+      user,
       String(body.sessionId ?? ""),
+      async () => ({
+        base: await endpoint(user.id, "opencode", 4096),
+        headers: basic(desktop.opencodePassword),
+      }),
     )
-    const port = await readPreviewPort(user.id, root)
-    if (port === null) return json({ error: "preview is not running" }, 404)
-    const minted = mintPreviewToken(user.id, root)
-    return json({ frameUrl: minted.frameUrl, expiresAt: minted.expiresAt })
   }
   if (url.pathname === "/api/pages/frame" && req.method === "POST") {
     const body = await readJson(req)

@@ -202,6 +202,7 @@ import {
   PreviewEmbed,
   PreviewOverlay,
   PreviewPane,
+  usePreviewPower,
 } from "./PreviewView"
 import { type PluginCardSpec, PluginCards, usePlugins } from "./plugin-ui"
 import { ProjectRefsContext } from "./project-refs"
@@ -3112,6 +3113,9 @@ export function Workspace({
     null,
   )
   const [previewError, setPreviewError] = useState("")
+  // Bumped by the pane's "Wake": the mint effect runs again, and the
+  // dashboard's mint is what brings a sleeping desktop up.
+  const [previewRemint, setPreviewRemint] = useState(0)
   const previewRowRef = useRef<HTMLDivElement>(null)
   const previewPaneRef = useRef<HTMLDivElement>(null)
   /** Which side pane opened last — Escape dismisses in Back's order. */
@@ -4885,6 +4889,7 @@ export function Workspace({
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [previewMode, councilMode, fileMode, screenMode])
+  // biome-ignore lint/correctness/useExhaustiveDependencies: previewRemint is the pane's wake trigger
   useEffect(() => {
     if (!running || !sessionId || lastPreview < 0) {
       setPreviewFrame(null)
@@ -4923,14 +4928,17 @@ export function Workspace({
       cancelled = true
       if (timer) clearTimeout(timer)
     }
-  }, [running, sessionId, lastPreview, tab])
-  useEffect(() => {
-    if (!previewSrc) return
-    const timer = setInterval(() => {
-      void fetch(previewSrc, { method: "HEAD" }).catch(() => {})
-    }, 60_000)
-    return () => clearInterval(timer)
-  }, [previewSrc])
+  }, [running, sessionId, lastPreview, tab, previewRemint])
+  // Only the embed's own navigation may wake a sleeping desktop (#182): the
+  // token's keep-alive HEADs run while this tab is visible, a hidden tab
+  // asks for nothing, and "Desktop asleep" offers the click that loads the
+  // preview again through a fresh mint.
+  const { power: previewPower, wake: markPreviewWaking } =
+    usePreviewPower(previewSrc)
+  const wakePreview = useCallback(() => {
+    markPreviewWaking()
+    setPreviewRemint((count) => count + 1)
+  }, [markPreviewWaking])
 
   // Council viewer: fetch membership for the open council and keep the rail
   // fresh as members appear or the council is closed by the agent.
@@ -7108,6 +7116,8 @@ export function Workspace({
                   onClose={closePreview}
                   onFullscreen={openPreviewFullscreen}
                   onDrag={onPreviewDrag}
+                  power={previewPower}
+                  onWake={wakePreview}
                 />
               ) : null}
               {councilMode === "pane" && councilData ? (
@@ -7202,7 +7212,12 @@ export function Workspace({
             </Box>
           </Box>
           {previewMode === "overlay" && previewSrc ? (
-            <PreviewOverlay src={previewSrc} onClose={closePreview} />
+            <PreviewOverlay
+              src={previewSrc}
+              onClose={closePreview}
+              power={previewPower}
+              onWake={wakePreview}
+            />
           ) : null}
           {screenMode === "overlay" ? (
             <ScreenOverlay

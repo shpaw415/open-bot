@@ -1,7 +1,116 @@
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
-import type { PointerEvent, Ref } from "react"
+import {
+  type PointerEvent,
+  type Ref,
+  useCallback,
+  useEffect,
+  useState,
+} from "react"
 import Stack from "./stack"
+
+// The control plane states "asleep" in this header on the frame requests
+// that may not wake a desktop; a HEAD has no body to read (preview.ts).
+export const PREVIEW_STATE_HEADER = "x-open-bot-preview-state"
+export const PREVIEW_KEEP_ALIVE_MS = 60_000
+export type PreviewPower = "awake" | "asleep" | "waking" | "expired"
+
+// What one keep-alive answer says about the preview. A wake on its way is
+// kept — the new frame ends it, no answer does — and a token the control
+// plane no longer knows is one the pane has to load again.
+export function previewPowerAfter(
+  res: Response,
+  before: PreviewPower,
+): PreviewPower {
+  const waking = before === "waking"
+  if (res.status === 401) return waking ? "waking" : "expired"
+  const state = res.headers.get(PREVIEW_STATE_HEADER)
+  if (state === "asleep") return waking ? "waking" : "asleep"
+  if (state === "starting") return "waking"
+  return "awake"
+}
+
+// The frame token slides only while something touches it, and nothing the
+// page asks for may wake a sleeping desktop — only a click in the preview
+// may (#182). While this tab is visible a HEAD a minute keeps the token
+// alive and learns that the desktop went to sleep under the open preview,
+// or that the token expired while the tab was hidden; a hidden tab asks for
+// nothing, so a preview left open in a background tab never keeps a desktop
+// up or brings back one that was stopped on purpose. `wake` is the person's
+// click: the owner answers it with a fresh mint, and the dashboard's mint is
+// what brings the desktop up.
+export function usePreviewPower(src: string) {
+  // Keyed by the frame URL: a new one is a fresh mint, and that mint runs
+  // on a desktop that is up.
+  const [state, setState] = useState<{ src: string; power: PreviewPower }>({
+    src,
+    power: "awake",
+  })
+  const power: PreviewPower = state.src === src ? state.power : "awake"
+  useEffect(() => {
+    if (!src) return
+    let current = true
+    const probe = async () => {
+      if (document.visibilityState !== "visible") return
+      try {
+        const res = await fetch(src, { method: "HEAD" })
+        if (!current) return
+        setState((before) => ({
+          src,
+          power: previewPowerAfter(
+            res,
+            before.src === src ? before.power : "awake",
+          ),
+        }))
+      } catch {
+        // Unreachable says nothing; the next probe does.
+      }
+    }
+    void probe()
+    const timer = setInterval(() => void probe(), PREVIEW_KEEP_ALIVE_MS)
+    document.addEventListener("visibilitychange", probe)
+    return () => {
+      current = false
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", probe)
+    }
+  }, [src])
+  const wake = useCallback(() => setState({ src, power: "waking" }), [src])
+  return { power, wake }
+}
+
+function PowerNote({
+  power,
+  onWake,
+  light,
+}: {
+  power: PreviewPower
+  onWake?: () => void
+  light: boolean
+}) {
+  if (power === "awake") return null
+  return (
+    <>
+      <Typography
+        variant="caption"
+        className="ob-preview-state"
+        sx={light ? { color: "#fcd34d" } : undefined}
+        role="status"
+      >
+        {power === "asleep"
+          ? "Desktop asleep"
+          : power === "expired"
+            ? "Preview expired"
+            : "Waking the desktop…"}
+      </Typography>
+      {power === "asleep" || power === "expired" ? (
+        <Button size="small" variant="text" onClick={onWake}>
+          {power === "expired" ? "Reload" : "Wake"}
+        </Button>
+      ) : null}
+    </>
+  )
+}
 
 export function PreviewFrame({ src, title }: { src: string; title: string }) {
   return (
@@ -40,6 +149,8 @@ export function PreviewPane({
   onClose,
   onFullscreen,
   onDrag,
+  power = "awake",
+  onWake,
 }: {
   src: string
   width: number
@@ -47,6 +158,8 @@ export function PreviewPane({
   onClose: () => void
   onFullscreen: () => void
   onDrag: (event: PointerEvent<HTMLDivElement>) => void
+  power?: PreviewPower
+  onWake?: () => void
 }) {
   return (
     <>
@@ -61,6 +174,7 @@ export function PreviewPane({
           <Typography variant="caption" sx={{ flex: 1 }}>
             Preview
           </Typography>
+          <PowerNote power={power} onWake={onWake} light={false} />
           <Button size="small" variant="text" onClick={onFullscreen}>
             Full screen
           </Button>
@@ -77,9 +191,13 @@ export function PreviewPane({
 export function PreviewOverlay({
   src,
   onClose,
+  power = "awake",
+  onWake,
 }: {
   src: string
   onClose: () => void
+  power?: PreviewPower
+  onWake?: () => void
 }) {
   return (
     <div className="ob-preview-overlay">
@@ -87,6 +205,7 @@ export function PreviewOverlay({
         <Typography variant="caption" sx={{ flex: 1, color: "#fff" }}>
           Preview
         </Typography>
+        <PowerNote power={power} onWake={onWake} light />
         <Button size="small" variant="contained" onClick={onClose}>
           Close
         </Button>
