@@ -359,7 +359,14 @@ async function restartPreviewAfterWakeInner(userId: string, sessionId: string) {
   const registry = await readPreviewRegistry(userId, sessionId).catch(
     () => null,
   )
+  // No registry, nothing to rerun — and no window spent: on a sleeping
+  // desktop the file cannot even be read, and the relaunch the first load
+  // after the wake needs must still be its own.
   if (!registry) return null
+  const key = `${userId}\0${sessionId}`
+  if (Date.now() - (lastRevive.get(key) ?? 0) < PREVIEW_REVIVE_COOLDOWN_MS)
+    return null
+  lastRevive.set(key, Date.now())
   const target =
     registry.kind === "entry" && registry.entry
       ? ["--entry", registry.entry]
@@ -620,7 +627,12 @@ function frameAnswer(
   req: Request,
   status: number,
   json: Record<string, unknown>,
-  notice: { title: string; detail?: string; reloadAfter?: number },
+  notice: {
+    title: string
+    detail?: string
+    reloadAfter?: number
+    link?: { href: string; label: string }
+  },
   headers: Record<string, string> = {},
 ) {
   const wantsHtml = (req.headers.get("accept") ?? "").includes("text/html")
@@ -644,10 +656,15 @@ function frameAnswer(
   const detail = notice.detail
     ? `<p style="margin:0;color:#555">${escapeHtml(notice.detail)}</p>`
     : ""
+  // A link is a navigation with the person behind it: on a sleeping
+  // desktop it is the wake itself (the sandbox forbids no navigation).
+  const link = notice.link
+    ? `<p style="margin:12px 0 0"><a href="${escapeHtml(notice.link.href)}" style="color:#0b57d0">${escapeHtml(notice.link.label)}</a></p>`
+    : ""
   return previewFrameCors(
     req,
     new Response(
-      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${reload}<title>${escapeHtml(notice.title)}</title><body style="font:15px/1.5 system-ui,sans-serif;color:#222;padding:24px"><h1 style="font-size:16px;margin:0 0 8px">${escapeHtml(notice.title)}</h1>${detail}</body>`,
+      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${reload}<title>${escapeHtml(notice.title)}</title><body style="font:15px/1.5 system-ui,sans-serif;color:#222;padding:24px"><h1 style="font-size:16px;margin:0 0 8px">${escapeHtml(notice.title)}</h1>${detail}${link}</body>`,
       {
         status,
         headers: {
@@ -668,7 +685,7 @@ const ASLEEP_ERROR =
 // while the desktop sleeps. A click in the preview or the pane's Wake
 // button is what wakes it — the embed's own activated load, or the fresh
 // mint that opens it.
-function asleepAnswer(req: Request, navigation: boolean) {
+function asleepAnswer(req: Request, navigation: boolean, href: string) {
   // The header says it for the dashboard's keep-alive HEAD, which has no
   // body to read.
   return frameAnswer(
@@ -682,8 +699,11 @@ function asleepAnswer(req: Request, navigation: boolean) {
     {
       title: "Desktop asleep",
       detail: navigation
-        ? "This preview's desktop is asleep. Press Wake on the preview bar, or click a link in the page."
+        ? "This preview's desktop is asleep. Wake it, or click a link in the page."
         : undefined,
+      // The frame's own address, loaded by a click: the inline embed in a
+      // chat has no preview bar, so the page offers the wake itself.
+      link: navigation ? { href, label: "Wake the desktop" } : undefined,
     },
     { "x-open-bot-preview-state": "asleep" },
   )
@@ -789,7 +809,8 @@ async function wakeBounded(
 // once per window per session, shared with concurrent requests through
 // `restartPreviewAfterWake`'s own single flight. `known` is the port the
 // caller just tried; a registration that moved meanwhile is returned
-// without a rerun.
+// without a rerun, and a session whose registry cannot be read spends no
+// window at all.
 async function revivePreview(
   userId: string,
   sessionId: string,
@@ -803,11 +824,19 @@ async function revivePreview(
   // the port it took.
   const inflight = restarts.get(key)
   if (inflight) return inflight
+  // The fast refusal for a session that already spent its window; the
+  // rerun itself records the window only when it really runs.
   if (Date.now() - (lastRevive.get(key) ?? 0) < PREVIEW_REVIVE_COOLDOWN_MS)
     return null
-  lastRevive.set(key, Date.now())
   portCache.delete(key)
   return restartPreviewAfterWake(userId, sessionId)
+}
+
+// The relaunch did what it is for — the port answered — so the session's
+// window is its own again: a desktop that sleeps once more under the page
+// gets a relaunch for that sleep, not a refusal left over from the last.
+function reviveServed(userId: string, sessionId: string) {
+  lastRevive.delete(`${userId}\0${sessionId}`)
 }
 
 // Whether anything answers on the preview origin at all (any status).
@@ -867,7 +896,8 @@ export async function proxyPreview(
       navigation &&
       phase !== "running" &&
       (phase === "starting" || userActivated(req))
-    if (phase !== "running" && !mayWake) return asleepAnswer(req, navigation)
+    if (phase !== "running" && !mayWake)
+      return asleepAnswer(req, navigation, `${url.pathname}${url.search}`)
     if (mayWake) {
       // The request outlives the listener idle timeout through the boot.
       server.timeout?.(req, 0)
@@ -929,6 +959,8 @@ export async function proxyPreview(
       port = revived
       resolved = await address(port)
       if (!resolved.ok) return resolved.response
+      if (await upstreamAlive(resolved.base))
+        reviveServed(grant.userId, grant.sessionId)
     }
   }
   if (upgrade) {
@@ -969,6 +1001,8 @@ export async function proxyPreview(
       const next = await address(port)
       if (!next.ok) return next.response
       attempt = await send(next.base)
+      if (attempt.response !== undefined)
+        reviveServed(grant.userId, grant.sessionId)
     }
   }
   if (attempt.response === undefined)

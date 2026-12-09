@@ -665,7 +665,10 @@ describe("preview wake", () => {
     expect(res?.headers.get("content-type")).toContain("text/html")
     const html = await res?.text()
     expect(html).toContain("Desktop asleep")
-    expect(html).toContain("Press Wake")
+    // The page offers the wake itself: a link to the frame's own address,
+    // which a click loads with the person behind it.
+    expect(html).toContain('href="/api/preview/frame/')
+    expect(html).toContain(">Wake the desktop</a>")
     // No loop on a sleeping desktop: nothing tells the page to reload.
     expect(html).not.toContain("http-equiv")
     expect(state.wakes).toBe(0)
@@ -910,6 +913,55 @@ describe("preview wake", () => {
     state.asleep = false
     for (let i = 0; i < 2; i += 1) expect((await load())?.status).toBe(502)
     expect(ups().length).toBe(1)
+  })
+
+  test("a refused port while the desktop still sleeps spends no relaunch", async () => {
+    const upstream = previewUpstream()
+    await endpoints(upstream)
+    const { state, ups } = sleepingDesktop({})
+    // The proxy still remembers the registered port for five seconds
+    // after the desktop slept: the page's first requests then reach a
+    // dead port with nothing to rerun, since the registry cannot be read.
+    state.asleep = false
+    const exec = fakes.opencodeExec as (...args: unknown[]) => unknown
+    let awakeReads = 1
+    fakes.opencodeExec = (userId: string, args: string[]) => {
+      if (args[0] === "cat" && awakeReads > 0) {
+        awakeReads -= 1
+        return exec(userId, args)
+      }
+      return { code: 1, stdout: "", stderr: "is not running" }
+    }
+    const { req, url } = mintedRequest()
+    const res = await proxyPreview(req, url, fakeServer())
+    expect(res?.status).toBe(502)
+    expect(await bodyJson(res)).toMatchObject({ hop: "upstream_connect" })
+    expect(ups()).toEqual([])
+    // The desktop is back: the first load's relaunch is still its own.
+    fakes.opencodeExec = exec
+    const next = mintedRequest()
+    const reloaded = await proxyPreview(next.req, next.url, fakeServer())
+    expect(reloaded?.status).toBe(200)
+    expect(ups()).toHaveLength(1)
+    expect(state.wakes).toBe(0)
+  })
+
+  test("a relaunch that served clears the window: the next sleep gets its own", async () => {
+    const upstream = previewUpstream()
+    await endpoints(upstream)
+    const { state, ups } = sleepingDesktop({})
+    state.asleep = false
+    const first = mintedRequest()
+    expect(
+      (await proxyPreview(first.req, first.url, fakeServer()))?.status,
+    ).toBe(200)
+    expect(ups()).toHaveLength(1)
+    // The desktop sleeps once more with the registry left behind.
+    state.port = DEAD
+    const second = mintedRequest()
+    const res = await proxyPreview(second.req, second.url, fakeServer())
+    expect(res?.status).toBe(200)
+    expect(ups()).toHaveLength(2)
   })
 
   test("a preview lost with the desktop's sleep is relaunched without any wake", async () => {

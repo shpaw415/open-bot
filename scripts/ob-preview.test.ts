@@ -704,9 +704,7 @@ test("a registry port outside the proxied range reads as no port", async () => {
     for (const port of ["4800", "1/`);process.exit(7);//", "4700x"]) {
       writeFileSync(
         join(f.regdir, "ses_1"),
-        [port, "/home/agent/workspace/site", String(f.pid), "dir", ""].join(
-          "\n",
-        ) + "\n",
+        `${[port, "/home/agent/workspace/site", String(f.pid), "dir", ""].join("\n")}\n`,
       )
       const result = await run(f, ["status", "--session", "ses_1", "--json"])
       expect(result.code, port).toBe(0)
