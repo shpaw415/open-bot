@@ -160,9 +160,11 @@ control_call() {
   call_ms=0
   call_body="$relay_tmp/body"
   : >"$call_body"
+  : >"$relay_tmp/headers"
   set -- --silent --show-error --connect-timeout 5 --max-time "$call_max" \
     --request "$call_method" --header "content-type: application/json" \
-    --output "$call_body" --write-out '%{http_code} %{time_total}'
+    --output "$call_body" --dump-header "$relay_tmp/headers" \
+    --write-out '%{http_code} %{time_total}'
   if [ "$call_auth" = 1 ]; then
     set -- "$@" --header "Authorization: Bearer $TOKEN"
   fi
@@ -284,17 +286,31 @@ stop_pid() {
   fi
 }
 
-# Whether a pid is really one of this script's preview servers. After a
-# desktop restart pids start over: a registered number can be anyone's
-# process by then, and it is never signalled.
+# Whether a pid is really one of this script's preview servers — and, when
+# a session is given, that session's. `up` registers the server process the
+# spawn starts (its command line is the dev tool's own: `bun --hot …`), so
+# the mark is in its environment: `OB_PREVIEW_SESSION`, set at launch the
+# way the screens set `OB_SCREEN_SESSION`. A server started before the mark
+# existed is recognised by the one command line that is ours alone, the
+# static server's. After a desktop restart pids start over: a registered
+# number can be anyone's process by then, and it is never signalled.
 is_preview_pid() {
-  [ -n "${1:-}" ] && alive "$1" &&
-    tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null | grep -q "$SPAWN"
+  pid=${1:-}
+  session=${2:-}
+  alive "$pid" || return 1
+  mark=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null |
+    grep '^OB_PREVIEW_SESSION=' | head -n 1)
+  if [ -n "$mark" ]; then
+    [ -z "$session" ] || [ "$mark" = "OB_PREVIEW_SESSION=$session" ]
+    return $?
+  fi
+  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null |
+    grep -q "/opt/open-bot/preview-server.ts"
 }
 
-# Stops the registered pid when it is a preview's, and only then.
+# Stops the registered pid when it is that session's preview, and only then.
 stop_registered() {
-  if is_preview_pid "$reg_pid"; then stop_pid "$reg_pid"; fi
+  if is_preview_pid "$reg_pid" "${1:-}"; then stop_pid "$reg_pid"; fi
 }
 
 # The registry is a plain file in the home volume. Its port is only
@@ -431,7 +447,7 @@ evict_oldest() {
   done
   [ -n "$oldest" ] || return 1
   read_reg "$oldest"
-  stop_registered
+  stop_registered "$(basename "$oldest")"
   rm -f "$oldest"
   printf '%s' "$reg_port"
 }
@@ -448,11 +464,13 @@ json=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --session)
-      session=${2:-}
+      [ "$#" -ge 2 ] || usage
+      session=$2
       shift 2
       ;;
     --entry)
-      entry=${2:-}
+      [ "$#" -ge 2 ] || usage
+      entry=$2
       shift 2
       ;;
     --json)
@@ -460,7 +478,8 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --path)
-      path=${2:-}
+      [ "$#" -ge 2 ] || usage
+      path=$2
       shift 2
       ;;
     --)
@@ -487,7 +506,7 @@ case "$cmd" in
   down)
     if [ -f "$reg" ]; then
       read_reg "$reg"
-      stop_registered
+      stop_registered "$session"
       rm -f "$reg"
     fi
     deregister_process "$session"
@@ -506,7 +525,7 @@ case "$cmd" in
     else
       dir=$reg_root
     fi
-    stop_registered
+    stop_registered "$session"
     rm -f "$reg"
     deregister_process "$session"
     ;;
@@ -627,14 +646,16 @@ case "$cmd" in
     reachable=false
     revived=false
     error_name=""
-    # The control plane's own structured answer on the frame route — a
-    # status it produces is never the preview's, whatever it equals. Any
-    # other pair of equal statuses verifies: a 404 is the server's answer.
-    frame_code=$(body_field "$call_body" '.code // empty')
+    # The control plane's own answer on the frame route — every structured
+    # one it produces carries `x-open-bot-frame` — is never the preview's,
+    # whatever its status or body: a status it produces says nothing about
+    # the server, and a previewed app's JSON `code` or plain 404 says
+    # nothing about the control plane. Any other pair of equal statuses
+    # verifies: a 404 is the server's answer.
     case "$call_code" in
       2[0-9][0-9] | 3[0-9][0-9]) reachable=true ;;
     esac
-    if [ -z "$frame_code" ]; then
+    if ! grep -qi '^x-open-bot-frame:' "$relay_tmp/headers" 2>/dev/null; then
       if [ "$st_up" = true ] && [ -n "$st_http_status" ] && [ "$st_http_status" != 0 ]; then
         # Both sides answered: they have to agree, whatever the status is.
         if [ "$call_code" = "$st_http_status" ]; then ok=true; fi
@@ -747,12 +768,12 @@ if [ -f "$reg" ]; then
   # the port has to answer: a live pid is not a live preview. After a
   # desktop restart the registered number may be anyone's process, and a
   # server of ours can hang; either way the preview is not being served.
-  if alive "$reg_pid" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ] &&
+  if is_preview_pid "$reg_pid" "$session" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ] &&
     [ "$(http_probe "$reg_port" | awk '{print $1}')" != 0 ]; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
-  stop_registered
+  stop_registered "$session"
   prefer=$reg_port
 else
   prefer=""
@@ -773,9 +794,11 @@ fi
 
 : >"$log"
 if [ "$kind" = "entry" ]; then
-  pid=$(HOST=0.0.0.0 PORT="$port" bun "$SPAWN" "$log" "$entry" "$root")
+  pid=$(OB_PREVIEW_SESSION="$session" HOST=0.0.0.0 PORT="$port" \
+    bun "$SPAWN" "$log" "$entry" "$root")
 else
-  pid=$(HOST=0.0.0.0 PORT="$port" PREVIEW_DIR="$root" bun "$SPAWN" "$log" "" "$root")
+  pid=$(OB_PREVIEW_SESSION="$session" HOST=0.0.0.0 PORT="$port" PREVIEW_DIR="$root" \
+    bun "$SPAWN" "$log" "" "$root")
 fi
 
 if ! wait_ready "$port" "$pid"; then

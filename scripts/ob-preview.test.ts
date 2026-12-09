@@ -25,6 +25,9 @@ const script = join(
   "ob-preview.sh",
 )
 
+// Every structured answer the control plane produces on the frame route
+// carries this header; a previewed app's answer never does.
+const CONTROL = "x-open-bot-frame: error"
 const MINT_BODY = JSON.stringify({
   frameUrl:
     "/api/preview/frame/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/",
@@ -50,24 +53,32 @@ const children: ReturnType<typeof Bun.spawn>[] = []
 const FAKE_CURL = `#!/bin/sh
 printf '%s\\n' --- "$@" >> "$CURL_LOG"
 out=""
+hdrs=""
 method=""
 prev=""
 for arg in "$@"; do
   if [ "$prev" = "--output" ]; then out=$arg; fi
+  if [ "$prev" = "--dump-header" ]; then hdrs=$arg; fi
   if [ "$prev" = "--request" ]; then method=$arg; fi
   prev=$arg
   url=$arg
 done
+answer() {
+  # the status line and whatever headers the case declares
+  printf 'HTTP/1.1 %s X\\r\\n%b\\r\\n\\r\\n' "$1" "\${2:-}" > "$hdrs"
+}
 case "$url" in
   */api/preview/frame*)
     if [ "$method" = "POST" ]; then
       [ "\${FAKE_MINT_EXIT:-0}" -eq 0 ] || exit "\${FAKE_MINT_EXIT:-0}"
       printf '%s' "$FAKE_MINT_BODY" > "$out"
+      answer "\${FAKE_MINT_STATUS:-200}" "\${FAKE_MINT_HEADERS:-}"
       printf '%s %s' "\${FAKE_MINT_STATUS:-200}" "\${FAKE_MINT_TIME:-0.0412}"
       exit 0
     fi
     [ "\${FAKE_FRAME_EXIT:-0}" -eq 0 ] || exit "\${FAKE_FRAME_EXIT:-0}"
     printf '%s' "$FAKE_FRAME_BODY" > "$out"
+    answer "\${FAKE_FRAME_STATUS:-200}" "\${FAKE_FRAME_HEADERS:-}"
     printf '%s %s' "\${FAKE_FRAME_STATUS:-200}" "\${FAKE_FRAME_TIME:-0.0123}"
     exit 0
     ;;
@@ -324,6 +335,7 @@ test("relay reports the control plane's structured 502 with its port and hop", a
     const result = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: JSON.stringify({
         error: "preview upstream unreachable",
         code: "preview_upstream_unreachable",
@@ -357,6 +369,7 @@ test("relay maps the expiry and not-running answers and stops at a refused mint"
     const expired = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "401",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: "preview expired",
     })
     expect(expired.code).toBe(1)
@@ -371,6 +384,7 @@ test("relay maps the expiry and not-running answers and stops at a refused mint"
     const running = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "404",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: "preview is not running",
     })
     expect(running.code).toBe(1)
@@ -555,6 +569,7 @@ test("a relay that answers nothing is not a success", async () => {
     const result = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: JSON.stringify({
         error: "preview upstream unreachable",
         code: "preview_upstream_unreachable",
@@ -667,6 +682,7 @@ test("the control plane's asleep and waking answers are named", async () => {
     const asleep = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: JSON.stringify({
         error:
           "the desktop is asleep; loading the preview in the dashboard wakes it",
@@ -685,6 +701,7 @@ test("the control plane's asleep and waking answers are named", async () => {
     const waking = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: JSON.stringify({
         error: "the desktop is still starting",
         code: "preview_waking",
@@ -763,6 +780,7 @@ test("a control-plane answer is never verified, whatever it equals", async () =>
     const waking = await run(unavailable, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: JSON.stringify({
         error: "the desktop is still starting",
         code: "preview_waking",
@@ -787,6 +805,7 @@ test("a control-plane answer is never verified, whatever it equals", async () =>
     const result = await run(broken, ["relay", "--session", "ses_1"], {
       FAKE_MINT_BODY: MINT_BODY,
       FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_HEADERS: CONTROL,
       FAKE_FRAME_BODY: JSON.stringify({
         error: "preview upstream unreachable",
         code: "preview_upstream_unreachable",
@@ -868,29 +887,165 @@ test("a registered number that is no port, or no pid, reads as none", async () =
   }
 })
 
-test("down forgets a registration without signalling a process that is not a preview", async () => {
-  const f = await fixture({ listen: true, alive: true })
+// A process standing in for a preview server, with the mark `up` gives the
+// real one (the registered pid is the server the spawn starts: its command
+// line is the dev tool's own, so the mark is in its environment).
+function marked(env: Record<string, string>, argv0?: string) {
+  const child = Bun.spawn(
+    argv0 ? ["bash", "-c", `exec -a '${argv0}' sleep 60`] : ["sleep", "60"],
+    { stdout: "ignore", stderr: "ignore", env: { ...process.env, ...env } },
+  )
+  children.push(child)
+  return child.pid
+}
+
+// Stopped, as far as the parent can tell: gone, or a corpse awaiting reap.
+function stopped(pid: number) {
   try {
-    // The fixture's "server" is a plain `sleep`: after a desktop restart
-    // the registered number would be somebody else's process just the same.
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
+    return /\) Z /.test(stat)
+  } catch {
+    return true
+  }
+}
+
+function registerPid(f: Fixture, session: string, pid: number) {
+  writeFileSync(
+    join(f.regdir, session),
+    `${["4700", "/home/agent/workspace/site", String(pid), "dir", ""].join("\n")}\n`,
+  )
+}
+
+test("down stops that session's own server — and nothing else", async () => {
+  const f = await fixture({ listen: false, alive: true })
+  try {
+    // The fixture's "server" is a plain `sleep`: after a desktop restart the
+    // registered number would be somebody else's process just the same.
     registry(f)
     const reused = await run(f, ["down", "--session", "ses_1"])
     expect(reused.code).toBe(0)
     expect(reused.stdout.trim()).toBe("preview down")
     expect(existsSync(join(f.regdir, "ses_1"))).toBe(false)
     // Not signalled: the process the number belongs to is still there.
-    expect(process.kill(f.pid, 0)).toBe(true)
+    expect(stopped(f.pid)).toBe(false)
+
+    // A server marked for this session is stopped (it used to be left
+    // running: the mark was looked for on a command line the server
+    // does not have, so every restart leaked a server and a port).
+    const own = marked({ OB_PREVIEW_SESSION: "ses_own" })
+    registerPid(f, "ses_own", own)
+    expect((await run(f, ["down", "--session", "ses_own"])).code).toBe(0)
+    expect(stopped(own)).toBe(true)
+    expect(existsSync(join(f.regdir, "ses_own"))).toBe(false)
+
+    // A server marked for another session is never signalled, whatever
+    // registry names its number.
+    const theirs = marked({ OB_PREVIEW_SESSION: "ses_other" })
+    registerPid(f, "ses_theirs", theirs)
+    expect((await run(f, ["down", "--session", "ses_theirs"])).code).toBe(0)
+    expect(stopped(theirs)).toBe(false)
+    expect(existsSync(join(f.regdir, "ses_theirs"))).toBe(false)
+
+    // A server started before the mark existed is known by the one
+    // command line that is ours alone.
+    const legacy = marked({}, "/opt/open-bot/preview-server.ts")
+    registerPid(f, "ses_legacy", legacy)
+    expect((await run(f, ["down", "--session", "ses_legacy"])).code).toBe(0)
+    expect(stopped(legacy)).toBe(true)
 
     // A pid of 0 would have signalled the caller's own process group.
-    writeFileSync(
-      join(f.regdir, "ses_2"),
-      `${["4700", "/home/agent/workspace/site", "0", "dir", ""].join("\n")}\n`,
-    )
-    const zero = await run(f, ["down", "--session", "ses_2"])
+    registerPid(f, "ses_zero", 0)
+    const zero = await run(f, ["down", "--session", "ses_zero"])
     expect(zero.code).toBe(0)
     expect(zero.stdout.trim()).toBe("preview down")
   } finally {
     cleanup(f)
+  }
+}, 30_000)
+
+test("a flag with no value is a usage error on every verb", async () => {
+  const f = await fixture({ listen: false, alive: false })
+  try {
+    for (const args of [
+      ["status", "--session"],
+      ["relay", "--session"],
+      ["down", "--session"],
+      ["relay", "--session", "ses_1", "--path"],
+    ]) {
+      const result = await run(f, args)
+      expect(result.code, args.join(" ")).toBe(2)
+      expect(result.calls, args.join(" ")).toEqual([])
+    }
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("what the relay verifies is told by the control plane's stamp, not by a body", async () => {
+  // A JSON route of the previewed app answers its own `code` on both
+  // sides: verified — it used to read as a divergence.
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const app = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: '{"code":0}',
+    })
+    expect(app.code).toBe(0)
+    expect(JSON.parse(app.stdout.trim())).toMatchObject({
+      ok: true,
+      relay: { status: 200 },
+    })
+  } finally {
+    cleanup(f)
+  }
+  // The control plane's plain "not running" next to a local 404: equal
+  // statuses, and not the server's answer — it used to verify.
+  const missing = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("missing", { status: 404 }),
+  })
+  try {
+    registry(missing)
+    const result = await run(missing, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "404",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: "preview is not running",
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      status: 404,
+      error: "preview_not_running",
+    })
+  } finally {
+    cleanup(missing)
+  }
+  // Its "still starting" beside a local 503: waitable, never verified.
+  const unavailable = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("unavailable", { status: 503 }),
+  })
+  try {
+    registry(unavailable)
+    const result = await run(unavailable, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_HEADERS: CONTROL,
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "the desktop is still starting",
+        code: "preview_waking",
+        retryable: true,
+      }),
+    })
+    expect(result.code).toBe(3)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      error: "preview_waking",
+    })
+  } finally {
+    cleanup(unavailable)
   }
 })
 
