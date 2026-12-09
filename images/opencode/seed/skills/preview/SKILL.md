@@ -80,8 +80,10 @@ Two different questions, two commands:
   token (allowed only for your own session), fetches that route once, and
   prints `{ok, local, relay:{status, ms, error?}}`. It is verified when
   both sides answer the same status and the answer is the preview's own —
-  or when only the relay answers 2xx: it then relaunched the preview
-  itself (`revived:true`). Exit 0 verified, 1 a definite verdict, 3
+  an answer of the control plane's is known by its header
+  `x-open-bot-frame: error`, whatever its status or body — or when only
+  the relay answers 2xx: it then relaunched the preview itself
+  (`revived:true`). Exit 0 verified, 1 a definite verdict, 3
   waitable (the control plane did not answer in a way that may heal, or is
   still waking a desktop).
 
@@ -123,4 +125,4 @@ End the final message with the embed line the command prints:
 ![short title](open-bot://preview)
 ```
 
-A subpath is `![pricing](open-bot://preview/pricing)`. Do not print the port. Do not stop the server while the user is still looking. `ob-preview down --session SESSION` only when they are done or you are replacing the directory.
+A subpath is `![pricing](open-bot://preview/pricing)`. Do not print the port. Do not stop the server while the user is still looking. `ob-preview down --session SESSION` only when they are done or you are replacing the directory (it stops that session's own server and nothing else).

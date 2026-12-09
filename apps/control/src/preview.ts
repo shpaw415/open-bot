@@ -22,8 +22,9 @@ export const PREVIEW_WAKE_COOLDOWN_MS = 60_000
 // window; a preview that stays down under a running desktop is the agent's
 // to restart, and must not be re-run on every frame request.
 export const PREVIEW_REVIVE_COOLDOWN_MS = 60_000
-// A relaunch that served gives the window back — but not at once, so a
-// server that answers one request and dies is not relaunched per request.
+// A relaunch that served gives the window back ten seconds after it served —
+// not at once, so a server that answers one request and dies is not
+// relaunched per request.
 export const PREVIEW_REVIVE_REGAP_MS = 10_000
 const WAKE_RETRY_SECONDS = 10
 const UPSTREAM_ALIVE_TIMEOUT_MS = 1_500
@@ -97,8 +98,10 @@ function reviveAllowed(key: string) {
 // window is its own again a moment later: a desktop that sleeps once more
 // under the page gets a relaunch for that sleep, not a refusal left over.
 function reviveServed(key: string) {
-  const window = reviveWindows.get(key)
-  if (window) reviveWindows.set(key, { at: window.at, served: true })
+  if (!reviveWindows.has(key)) return
+  // Counted from the moment it served, not from its launch: a slow entry
+  // must not give the window back the moment it first answers.
+  reviveWindows.set(key, { at: Date.now(), served: true })
 }
 
 export function previewRegistryPath(sessionId: string) {
@@ -185,19 +188,35 @@ export function parsePreviewFramePath(
   } catch {
     return null
   }
-  // Judged again once decoded: `%5C` is a backslash, and `%2F%2Fhost` a
-  // protocol-relative URL — which, resolved against the desktop's address,
+  // Judged again once decoded: `%5C` is a backslash, `%2F%2Fhost` a
+  // protocol-relative URL, and a TAB, CR or LF is dropped by every URL
+  // parser — `/%09/host` resolves exactly like `//host` — which, resolved against the desktop's address,
   // would have left the registered desktop for any host the control plane
   // reaches.
   if (
     !rest.startsWith("/") ||
     rest.startsWith("//") ||
     rest.includes("\\") ||
-    rest.includes("\0") ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point
+    /[\u0000-\u001f\u007f]/.test(rest) ||
     rest.includes("..")
   )
     return null
   return { token: match[1], rest }
+}
+
+// Where the path is used it is judged once more, for the request as for the
+// socket: whatever the parse let through, the resolved path has to stay on
+// the frame's own origin.
+export function framePathLeavesOrigin(rest: string, search: string): boolean {
+  try {
+    return (
+      new URL(`${rest}${search}`, "http://frame.invalid").origin !==
+      "http://frame.invalid"
+    )
+  } catch {
+    return true
+  }
 }
 
 export function previewFrameUrl(token: string) {
@@ -514,6 +533,25 @@ async function rewriteBody(
 // Reflect is safe: the preview token gates the path, and no other /api/*
 // response carries CORS headers, so a page that knows the token gains nothing
 // by also sending cookies.
+// Every answer the control plane itself produces on the frame route carries
+// this: `ob-preview relay` reads it to tell that answer from the preview's,
+// whatever the status or the body (a previewed app can answer a JSON `code`
+// or a plain 404 of its own).
+export const FRAME_ANSWER_HEADER = "x-open-bot-frame"
+
+function ownAnswer(req: Request, response: Response) {
+  const headers = new Headers(response.headers)
+  headers.set(FRAME_ANSWER_HEADER, "error")
+  return previewFrameCors(
+    req,
+    new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    }),
+  )
+}
+
 export function previewFrameCors(req: Request, response: Response) {
   const headers = new Headers(response.headers)
   headers.set(
@@ -677,7 +715,7 @@ function frameAnswer(
 ) {
   const wantsHtml = (req.headers.get("accept") ?? "").includes("text/html")
   if (!wantsHtml)
-    return previewFrameCors(req, Response.json(json, { status, headers }))
+    return ownAnswer(req, Response.json(json, { status, headers }))
   const escapeHtml = (text: string) =>
     text.replace(
       /[&<>"']/g,
@@ -701,7 +739,7 @@ function frameAnswer(
   const link = notice.link
     ? `<p style="margin:12px 0 0"><a href="${escapeHtml(notice.link.href)}" style="color:#0b57d0">${escapeHtml(notice.link.label)}</a></p>`
     : ""
-  return previewFrameCors(
+  return ownAnswer(
     req,
     new Response(
       `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${reload}<title>${escapeHtml(notice.title)}</title><body style="font:15px/1.5 system-ui,sans-serif;color:#222;padding:24px"><h1 style="font-size:16px;margin:0 0 8px">${escapeHtml(notice.title)}</h1>${detail}${link}</body>`,
@@ -751,6 +789,21 @@ function asleepAnswer(req: Request, navigation: boolean, href: string) {
 
 // The desktop is coming up — on its own or on somebody's wake — and nothing
 // is asked of the requester but to ask again.
+function wakeFailedAnswer(req: Request, error: unknown) {
+  const reason = wakeFailure(error)
+  return frameAnswer(
+    req,
+    503,
+    {
+      error: "the desktop could not be woken for this preview",
+      code: "preview_wake_failed",
+      reason,
+      retryable: false,
+    },
+    { title: "The desktop could not be started", detail: reason },
+  )
+}
+
 function startingAnswer(req: Request) {
   return frameAnswer(
     req,
@@ -909,24 +962,17 @@ export async function proxyPreview(
   options: PreviewProxyOptions = {},
 ): Promise<Response | undefined> {
   const parsed = parsePreviewFramePath(url.pathname)
-  if (!parsed)
-    return previewFrameCors(req, new Response("not found", { status: 404 }))
+  if (!parsed) return ownAnswer(req, new Response("not found", { status: 404 }))
   if (req.method === "OPTIONS") {
     return previewFrameCors(req, new Response(null, { status: 204 }))
   }
   const grant = touchPreviewToken(parsed.token)
   if (!grant)
-    return previewFrameCors(
-      req,
-      new Response("preview expired", { status: 401 }),
-    )
+    return ownAnswer(req, new Response("preview expired", { status: 401 }))
   // The path is judged decoded at the parse; the origin is checked again
   // where it is used, for the socket as for the request.
-  if (
-    new URL(parsed.rest, "http://frame.invalid").origin !==
-    "http://frame.invalid"
-  )
-    return previewFrameCors(req, new Response("not found", { status: 404 }))
+  if (framePathLeavesOrigin(parsed.rest, url.search))
+    return ownAnswer(req, new Response("not found", { status: 404 }))
   const framePath = `${url.pathname}${url.search}`
   // A missing port is also what a sleeping desktop answers (its exec
   // cannot run). The embed stays open while the person reads a static page,
@@ -942,6 +988,7 @@ export async function proxyPreview(
     const start = load && req.method === "GET" && userActivated(req)
     // The person's own load is worth one uncached read: a registration that
     // just came back must not wait out the brief memory of its absence.
+    let joined: Within<unknown> | null = null
     const fresh = start
       ? await readPreviewPort(grant.userId, grant.sessionId).catch(() => null)
       : null
@@ -960,18 +1007,7 @@ export async function proxyPreview(
         const outcome = await wakeBounded(options, wake, grant.userId)
         if (!outcome.ok) {
           if ("timedOut" in outcome) return startingAnswer(req)
-          const reason = wakeFailure(outcome.error)
-          return frameAnswer(
-            req,
-            503,
-            {
-              error: "the desktop could not be woken for this preview",
-              code: "preview_wake_failed",
-              reason,
-              retryable: false,
-            },
-            { title: "The desktop could not be started", detail: reason },
-          )
+          return wakeFailedAnswer(req, outcome.error)
         }
       } else if (phase !== "running") {
         const join = load && req.method === "GET" && phase === "starting"
@@ -982,7 +1018,10 @@ export async function proxyPreview(
         }
         // Waiting on somebody else's start, never calling the wake.
         server.timeout?.(req, 0)
-        await within(inflight, options.wakeWaitMs ?? PREVIEW_WAKE_WAIT_MS)
+        joined = await within(
+          inflight,
+          options.wakeWaitMs ?? PREVIEW_WAKE_WAIT_MS,
+        )
       }
       // Read again whatever happened above: a sibling navigation may have
       // brought the desktop back between the first read and here.
@@ -990,9 +1029,16 @@ export async function proxyPreview(
         () => null,
       )
     }
+    // The start this load waited on is over, and there is no preview: said
+    // as what it was — still starting (ask again), or a start that failed —
+    // never a bare "not running", least of all to a person.
+    if (port === null && joined) {
+      if ("timedOut" in joined) return startingAnswer(req)
+      if (!joined.ok) return wakeFailedAnswer(req, joined.error)
+    }
   }
   if (port === null)
-    return previewFrameCors(
+    return ownAnswer(
       req,
       new Response("preview is not running", { status: 404 }),
     )
@@ -1038,7 +1084,7 @@ export async function proxyPreview(
     })
     return ok
       ? undefined
-      : previewFrameCors(req, new Response("upgrade failed", { status: 400 }))
+      : ownAnswer(req, new Response("upgrade failed", { status: 400 }))
   }
   const timeoutMs = options.upstreamTimeoutMs ?? PREVIEW_UPSTREAM_TIMEOUT_MS
   const send = (target: string) =>
