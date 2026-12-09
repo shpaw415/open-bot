@@ -522,8 +522,8 @@ if (mode === "--serve") {
         blocked.body.navigation.dispatch === "not_sent",
         "blocked eval is not dispatched",
       )
-      // #282: the CLI answers on its own raw socket; the recorder (the
-      // session that owns the enabled Page observation) reports the close.
+      // #282: the CLI hands the answer to the recorder (the session that
+      // owns the enabled Page observation) and confirms through its record.
       const stay = await cli("chrome", "dialog", "stay")
       check(
         stay.code === 0 &&
