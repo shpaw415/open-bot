@@ -62,10 +62,12 @@ validate_id() {
 # on which verb ran first. Prints nothing.
 sweep_registry() {
   REG="$REG" python3 - <<'PY'
-import glob, json, os, time
+import glob, json, os, re, time
 
 reg = os.environ["REG"]
 RETENTION_S = 7 * 86400
+# A test seam only: the sweep's "now", in seconds.
+NOW = int(os.environ.get("OB_PROCESS_NOW") or time.time())
 LAUNCH_KEYS = ("session", "cmd", "argv", "cwd", "log")
 
 
@@ -95,9 +97,25 @@ def current_boot():
         return None
 
 
+# Terminal colour and cursor sequences (CSI, and the two-character ESC
+# ones): dropped while the ESC is still there to mark them, or a job's
+# "[32;1mBUILDING[0m" would reach the prompt with its brackets.
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
+
+
+def as_int(value):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
 def last_phase(log_path):
     # The job's last known phase: its last non-empty log line, printable.
     # Only the file's last 64 KiB is read: job logs reach hundreds of MB.
+    # Up to 2000 characters travel: the control plane redacts secrets
+    # before it caps the line, so a token is never cut into an unrecognisable
+    # prefix first.
     try:
         with open(log_path, "rb") as fh:
             fh.seek(0, os.SEEK_END)
@@ -107,9 +125,11 @@ def last_phase(log_path):
     except Exception:
         return None
     for line in reversed(lines):
-        text = "".join(ch for ch in line if ch == "\t" or ch >= " ").strip()
+        text = "".join(
+            ch for ch in ANSI.sub("", line) if ch == "\t" or ch >= " "
+        ).strip()
         if text:
-            return text[:160]
+            return text[:2000]
     return None
 
 
@@ -132,10 +152,16 @@ def alive(row):
 boot_now = current_boot()
 fin = os.path.join(reg, "finished")
 os.makedirs(fin, exist_ok=True)
-now = int(time.time())
+now = NOW
 for path in glob.glob(os.path.join(fin, "*.json")):
-    finished_at = int((read_json(path) or {}).get("finishedAt") or 0)
-    if finished_at and now - finished_at > RETENTION_S:
+    marker = read_json(path)
+    if not isinstance(marker, dict):
+        continue
+    # A job the sweep found dead keeps its marker a week from that sweep:
+    # an estimated exit time is the log's last write, which for a quiet job
+    # can be older than the week itself.
+    kept_from = as_int(marker.get("sweptAt")) or as_int(marker.get("finishedAt"))
+    if kept_from and now - kept_from > RETENTION_S:
         try:
             os.unlink(path)
         except OSError:
@@ -149,6 +175,16 @@ for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
             pass
         continue
     if alive(row):
+        # Alive again under an id that has a finished marker: the marker is
+        # a previous incarnation's. `ob-preview up` re-registers under its
+        # deterministic id after a restart, and the marker the last sweep
+        # left would answer `wait` and `stop` for a job that is running.
+        stale = os.path.join(fin, f"{row['id']}.json")
+        if os.path.exists(stale):
+            try:
+                os.unlink(stale)
+            except OSError:
+                pass
         continue
     marker_path = os.path.join(fin, f"{row['id']}.json")
     marker = read_json(marker_path)
@@ -165,6 +201,7 @@ for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
             "signal": "",
             "finishedAt": finished_at,
             "estimated": True,
+            "sweptAt": now,
             **launch_fields(row),
         }
         boot = str(row.get("boot") or "")
@@ -418,8 +455,10 @@ for path in sorted(glob.glob(os.path.join(reg, "*.json"))):
         continue
     first = sample(pid, want)
     if first is None:
-        # Dead: left out of the listing. `sweep_registry`, run before this
-        # and before every other read, retires the row with its marker.
+        # Dead: left out of the listing; the captured log survives so the
+        # reason a job died stays readable with `ob-process log`.
+        # `sweep_registry`, run before this and before every other read,
+        # retires the row with its marker.
         continue
     live.append((row, first))
 
@@ -529,8 +568,12 @@ partial = start > 0
 lines = chunk.split(b"\n")
 if lines and lines[-1] == b"":
     lines.pop()
-if partial and lines:
+if partial and len(lines) > 1:
     lines = lines[1:]
+elif partial:
+    # One line fills the whole window (a job that never prints a newline):
+    # its readable end, not a megabyte on one line — and not nothing.
+    lines = [lines[0][-65536:]]
 if len(lines) > want:
     lines = lines[-want:]
     partial = False
@@ -1310,7 +1353,6 @@ out = [
         "cwd": row.get("cwd", ""),
         "finishedAt": row.get("finishedAt"),
         "lastPhase": row.get("lastPhase"),
-        "relaunchOf": row.get("relaunchOf"),
         "relaunch": f"ob-process relaunch {row.get('id')}",
     }
     for row in rows

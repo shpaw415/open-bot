@@ -10,7 +10,7 @@ uptime — and stop them.
 ## Commands
 
 ```sh
-ob-process start --name webapp -- npm run dev
+ob-process start --name webapp --session SESSION -- npm run dev
 ob-process start --name watch --session SESSION -- make watch
 ob-process list
 ob-process list --json
@@ -30,8 +30,12 @@ ob-process kill p-1a2b3c4d
   `cmd &` or `nohup`. A job started outside ob-process is invisible to the
   user and to every other thread on this desktop.
 - `--name` is a short slug (letters, digits, dot, dash, underscore; defaults
-  to the command name). `--session` (the screen id in your system line) is
-  optional attribution shown on the dashboard.
+  to the command name). `--session` (the session id in your system line)
+  files the job under this thread: after a desktop restart the thread's
+  notice then names the jobs of THIS thread that died, each with the
+  command that resumes it, and `ob-process lost --session SESSION` lists
+  them. A job started without it belongs to no thread — `ob-process lost`
+  lists it, no notice does — so pass it for anything you will want back.
 - The command's output is captured to a log. Read it with
   `ob-process log ID --tail N` while the job runs and after it dies — the
   log survives the process.
@@ -56,8 +60,10 @@ ob-process kill p-1a2b3c4d
   `relaunch` also re-runs a job that finished, was stopped or was killed
   (exit 0 when it did); a job already relaunched is refused with
   `already_relaunched` unless you pass `--force`. Its refusals are typed:
-  `still_registered` (still running — stop it first), `no_launch_record`
-  (started before this image kept one), `cwd_missing`, `start_failed`.
+  `still_registered` (still running — stop it first), `already_relaunched`
+  (unless `--force`), `not_found` (never started here, or its record is a
+  week old), `no_launch_record` (started before this image kept one),
+  `cwd_missing`, `start_failed`.
   `wait` on a job the restart killed answers `state: "lost"`, never
   `exitCode: 0`. A receipt file a killed phase wrote just before the
   restart may be empty or partial: verify the phase's real output (hashes,

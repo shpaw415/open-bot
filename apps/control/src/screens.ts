@@ -7,13 +7,20 @@ import { lostDesktopProcesses } from "./processes"
 import { parseSessionStatusMap } from "./session-state"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 
-// A replacement whose allocation failed after the browser had started
-// (a readiness timeout): the next ensure finds the screen alive and would
-// take the "already there" path, so the notice is owed until delivered.
+// A replacement the thread has not been told about yet: owed from the loss
+// itself, delivered by whichever allocation finally replaces the screen.
+// In between the allocation can be refused (capacity) or fail after the
+// browser had started (a readiness timeout) — the next ensure then finds
+// the screen "already there", or without the receipt that proved the loss.
 const pendingReplacement = new Map<
   string,
-  NonNullable<EnsuredScreen["replaced"]>
+  { replaced: NonNullable<EnsuredScreen["replaced"]>; since: number }
 >()
+// Tombstones already named in a thread's notice: a later restart's notice
+// lists only what that restart killed. In memory — a control-plane restart
+// may repeat an announcement once.
+const announcedLost = new Map<string, number>()
+const ANNOUNCED_KEEP_MS = 7 * 24 * 3_600_000
 
 export const DISPLAY_MIN = 2
 export const DISPLAY_MAX = 9
@@ -477,7 +484,7 @@ async function ensureInner(
         ...view(sessionId, current.display),
         held: true,
         system: `${vncSystemLine(sessionId, rfbPortFor(current.display))} ${holdSystemLine()}`,
-        ...(owed ? { replaced: owed } : {}),
+        ...(owed ? { replaced: owed.replaced } : {}),
       }
     }
     throw new HttpError(
@@ -509,7 +516,7 @@ async function ensureInner(
     // "already there" pass is where its notice is finally delivered.
     if (owed) pendingReplacement.delete(key)
     return owed
-      ? { ...view(sessionId, current.display), replaced: owed }
+      ? { ...view(sessionId, current.display), replaced: owed.replaced }
       : view(sessionId, current.display)
   }
 
@@ -527,7 +534,17 @@ async function ensureInner(
             prior?.state === "held" ||
             prior?.code === "screen_lost"
           ? "desktop_restart"
-          : (owed ?? undefined)
+          : (owed?.replaced ?? undefined)
+  if (replacing) {
+    // Owed from the loss itself, not from the allocation: a capacity
+    // refusal below overwrites the receipt's code, which is the evidence
+    // the next attempt would have read — and the row can be gone by then.
+    // The notice is owed until an allocation delivers it.
+    pendingReplacement.set(key, { replaced: replacing, since: Date.now() })
+    for (const [other, entry] of pendingReplacement)
+      if (Date.now() - entry.since > ANNOUNCED_KEEP_MS)
+        pendingReplacement.delete(other)
+  }
 
   const stored = db.threadScreens(userId)
   // CLI tools drive screens without bumping lastActiveAt in the DB; the
@@ -620,11 +637,9 @@ async function ensureInner(
   }
   const port = rfbPortFor(display)
   if (replacing) {
-    // Owed from the first attempt on: a failure below (a readiness timeout
-    // after the browser started) must not cost the thread its notice. And
-    // a screen that read `ready` while dead reads `allocating` while it is
-    // being replaced, not `ready`.
-    pendingReplacement.set(key, replacing)
+    // A failure below (a readiness timeout after the browser started) must
+    // not cost the thread its notice. And a screen that read `ready` while
+    // dead reads `allocating` while it is being replaced, not `ready`.
     await hooks.onReplacing?.()
   }
   await runtime.run(userId, "opencode", "/opt/open-bot/screen-up.sh", [
@@ -669,15 +684,24 @@ async function notifyScreenReplaced(
   // not cost the thread its notice. Jobs are attached to a restart only:
   // eviction and release stop the screen's processes, not the user's jobs,
   // and old restart tombstones must not read as "died with it".
-  let lost: Awaited<ReturnType<typeof lostDesktopProcesses>> = []
+  let lost: Exclude<Awaited<ReturnType<typeof lostDesktopProcesses>>, null> = []
+  // Null is "the desktop could not say", which is not "nothing died".
+  let unknown = false
   if (replaced === "desktop_restart") {
     try {
-      lost = runtime.lost
+      const read = runtime.lost
         ? await runtime.lost(userId, sessionId)
         : await lostDesktopProcesses(userId, sessionId)
+      unknown = read === null
+      lost = read ?? []
     } catch {
-      lost = []
+      unknown = true
     }
+    // Only what this restart killed: a tombstone an earlier restart's
+    // notice already named is not "died with it" again.
+    lost = lost.filter((job) => !announcedLost.has(job.id))
+    for (const [id, at] of announcedLost)
+      if (Date.now() - at > ANNOUNCED_KEEP_MS) announcedLost.delete(id)
   }
   try {
     const cause =
@@ -689,7 +713,12 @@ async function notifyScreenReplaced(
     const lines = [
       `[screen] This thread's screen was re-provisioned: ${cause} The browser is new (about:blank, new tab id, session cookies gone) — navigate back with ob-chrome; the persistent profile is kept. Screen id: ${sessionId}.`,
     ]
-    if (lost.length > 0) {
+    if (unknown) {
+      lines.push(
+        "Which background jobs died with it could not be read (the desktop was too busy to answer):",
+        `- run \`ob-process lost --session ${sessionId}\` for the tombstones, and \`ob-process relaunch ID\` to resume one`,
+      )
+    } else if (lost.length > 0) {
       lines.push(
         `${lost.length} background job(s) died with it (no exit status — a receipt written just before the kill may be incomplete):`,
       )
@@ -703,6 +732,9 @@ async function notifyScreenReplaced(
       subject: sessionId,
       emittedAt: Date.now(),
     })
+    // Announced once enqueued, not before: a failed enqueue must not
+    // swallow the announcement.
+    for (const job of lost) announcedLost.set(job.id, Date.now())
   } catch (caught) {
     console.error("screen replacement notice not enqueued", caught)
   }

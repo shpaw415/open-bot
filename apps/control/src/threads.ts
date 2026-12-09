@@ -570,11 +570,16 @@ export async function handleThreads(
           // until a screen frees or the deadline passes — one call instead
           // of hammering manual --ensure. A refusal at the deadline is the
           // state answer below (429/503…), never an unhandled 500.
-          await ensureThreadScreenWait(db, agent.id, root, waitSeconds).catch(
-            (error: unknown) => {
-              if (!(error instanceof HttpError)) throw error
-            },
-          )
+          await ensureThreadScreenWait(
+            db,
+            agent.id,
+            root,
+            waitSeconds,
+            undefined,
+            hub,
+          ).catch((error: unknown) => {
+            if (!(error instanceof HttpError)) throw error
+          })
         } else {
           await Promise.race([
             ensureThreadScreen(db, agent.id, root, undefined, hub).catch(

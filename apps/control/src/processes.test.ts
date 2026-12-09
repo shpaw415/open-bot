@@ -162,7 +162,7 @@ describe("lostDesktopProcesses (#291)", () => {
     }
   })
 
-  test("a last phase is text a notice may quote: no ANSI, no secret, capped", () => {
+  test("a last phase is text a notice may quote: no ANSI, no secret, capped after redaction", () => {
     expect(noticePhase("\u001b[1;32mphase-3\u001b[0m  done\n")).toBe(
       "phase-3 done",
     )
@@ -170,30 +170,68 @@ describe("lostDesktopProcesses (#291)", () => {
       noticePhase("token Bearer sk-abcdefghijklmnopqrstuvwx used"),
     ).not.toContain("sk-abcdefghijklmnopqrstuvwx")
     expect(noticePhase("x".repeat(400))?.length).toBe(160)
+    // Redacted before it is capped: a secret that starts inside the cap is
+    // not left as a prefix no rule would recognise.
+    const long = noticePhase(
+      `${"x".repeat(150)} Bearer sk-abcdefghijklmnopqrstuvwx`,
+    )
+    expect(long).not.toContain("sk-abcdefghijklmnopqrstuvwx")
+    expect(long).not.toMatch(/sk-[a-z]{0,20}$/)
+    expect(long?.startsWith("x".repeat(150))).toBe(true)
     expect(noticePhase(7)).toBeNull()
     expect(noticePhase("   ")).toBeNull()
   })
 
-  test("junk rows and a desktop that cannot answer are nothing known", async () => {
+  test("junk rows are skipped, and an id or name is only what a prompt may carry", async () => {
     const spy = spyOn(docker, "opencodeExec")
     try {
       spy.mockImplementation(async () =>
-        execResult('[null, {"id": 5}, {"id": "p-okokokok"}]'),
+        execResult(
+          JSON.stringify([
+            null,
+            { id: 5 },
+            {
+              id: "p-okokokok",
+              name: "run\u0007\nwith controls",
+              lastPhase: 7,
+            },
+            // Not an ob-process id: never built into a command.
+            { id: "p-x; rm -rf /", name: "nope" },
+            { id: `p-${"a".repeat(80)}` },
+            { id: "p-longname", name: `n${"m".repeat(100)}` },
+          ]),
+        ),
       )
       expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([
         {
           id: "p-okokokok",
-          name: "?",
+          name: "runwith controls",
           lastPhase: null,
           relaunch: "ob-process relaunch p-okokokok",
         },
+        {
+          id: "p-longname",
+          name: `n${"m".repeat(63)}`,
+          lastPhase: null,
+          relaunch: "ob-process relaunch p-longname",
+        },
       ])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test('a desktop that cannot say is null — not "nothing died"', async () => {
+    const spy = spyOn(docker, "opencodeExec")
+    try {
       spy.mockImplementation(async () => execResult("not json"))
-      expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([])
+      expect(await lostDesktopProcesses("u1", "ses_1")).toBeNull()
+      spy.mockImplementation(async () => execResult("{}"))
+      expect(await lostDesktopProcesses("u1", "ses_1")).toBeNull()
       spy.mockImplementation(async () => {
         throw new Error("desktop does not have ob-process")
       })
-      expect(await lostDesktopProcesses("u1", "ses_1")).toEqual([])
+      expect(await lostDesktopProcesses("u1", "ses_1")).toBeNull()
     } finally {
       spy.mockRestore()
     }
@@ -207,7 +245,7 @@ describe("lostDesktopProcesses (#291)", () => {
     )
     try {
       const started = Date.now()
-      expect(await lostDesktopProcesses("u1", "ses_1", 80)).toEqual([])
+      expect(await lostDesktopProcesses("u1", "ses_1", 80)).toBeNull()
       expect(Date.now() - started).toBeLessThan(2_000)
       // and the exec client itself is killed soon after the wait (the
       // budget plus a margin, so a late answer is still read)

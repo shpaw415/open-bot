@@ -23,9 +23,13 @@ const script = join(
   "ob-process.sh",
 )
 
-async function run(home: string, args: string[]) {
+async function run(
+  home: string,
+  args: string[],
+  extra: Record<string, string> = {},
+) {
   const proc = Bun.spawn(["sh", script, ...args], {
-    env: { ...process.env, HOME: home },
+    env: { ...process.env, HOME: home, ...extra },
     stdout: "pipe",
     stderr: "pipe",
   })
@@ -508,6 +512,24 @@ test("lost honours --limit, and log reads only the end of a large log", async ()
     expect(lines).toHaveLength(2)
     expect(lines[1]).toBe("last")
     expect(lines[0].startsWith("2999 ")).toBe(true)
+    // The bound is the read, not the line count: `--tail` caps at 500
+    // lines, so with 10 KB lines only the ~100 that fit in the window are
+    // answered — never the whole 3 MB file — and the answer says so. (An
+    // unbounded `tail -n 500` prints all 300.)
+    const wide = join(dir, ".open-bot", "processes", "logs", "p-00000002.log")
+    const big = `${"y".repeat(10_240)}\n`
+    writeFileSync(
+      wide,
+      `${Array.from({ length: 300 }, () => big).join("")}the end\n`,
+    )
+    expect(statSync(wide).size).toBeGreaterThan(3_000_000)
+    const window = await run(dir, ["log", "p-00000002", "--tail", "500"])
+    expect(window.code).toBe(0)
+    const windowed = window.stdout.trimEnd().split("\n")
+    expect(windowed.length).toBeGreaterThan(90)
+    expect(windowed.length).toBeLessThan(120)
+    expect(windowed.at(-1)).toBe("the end")
+    expect(window.stderr).toContain("fit in a 1 MiB read")
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -581,3 +603,174 @@ test("a job that exits on its own in the same boot keeps its real exit status", 
     rmSync(dir, { recursive: true, force: true })
   }
 }, 30000)
+
+// A registry row for a job that is long dead: the sweep finds it on the
+// next verb and tombstones it (a boot other than the current one).
+function deadRow(
+  dir: string,
+  id: string,
+  log: string | Buffer,
+  extra: Record<string, unknown> = {},
+) {
+  const logPath = join(dir, ".open-bot", "processes", "logs", `${id}.log`)
+  mkdirSync(join(dir, ".open-bot", "processes", "logs"), { recursive: true })
+  writeFileSync(logPath, log)
+  writeFileSync(
+    rowPath(dir, id),
+    JSON.stringify({
+      id,
+      name: "quiet",
+      session: "ses_1",
+      pid: 999_999_999,
+      pgid: 999_999_999,
+      startTime: "1",
+      cmd: "sleep 60",
+      argv: ["sh", "-c", "sleep 60"],
+      cwd: dir,
+      log: logPath,
+      startedAt: Date.now(),
+      boot: "1",
+      ...extra,
+    }),
+  )
+  return logPath
+}
+
+test("a tombstone keeps its week from the sweep that found it, not from the log's last write", async () => {
+  const dir = home()
+  const id = "p-0a0b0c01"
+  try {
+    // A quiet job: its last output is ten days old when the desktop
+    // restarts under it. The estimated exit time is that write; the marker
+    // must not be a week old the moment it is written.
+    const logPath = deadRow(dir, id, "phase-old\n")
+    const tenDaysAgo = new Date(Date.now() - 10 * 86400_000)
+    utimesSync(logPath, tenDaysAgo, tenDaysAgo)
+    expect(
+      JSON.parse((await run(dir, ["lost", "--json"])).stdout),
+    ).toHaveLength(1)
+    const marker = JSON.parse(readFileSyncSafe(finishedPath(dir, id))) as {
+      sweptAt: number
+      finishedAt: number
+    }
+    expect(marker.sweptAt).toBeGreaterThan(Math.floor(Date.now() / 1000) - 5)
+    expect(marker.finishedAt).toBeLessThan(
+      Math.floor(Date.now() / 1000) - 9 * 86400,
+    )
+    // And it can still be relaunched — it used to answer "not found …
+    // older than a week" the moment after `lost` had listed it.
+    const relaunched = await run(dir, ["relaunch", id])
+    expect(relaunched.code).toBe(0)
+    expect(
+      (await run(dir, ["stop", JSON.parse(relaunched.stdout).id])).code,
+    ).toBe(0)
+    // A week after the sweep that found it, the marker goes.
+    const later = String(Math.floor(Date.now() / 1000) + 8 * 86400)
+    await run(dir, ["list", "--json"], { OB_PROCESS_NOW: later })
+    expect(existsSync(finishedPath(dir, id))).toBe(false)
+    expect(JSON.parse((await run(dir, ["lost", "--json"])).stdout)).toEqual([])
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("a marker no verb can read is left alone, and takes no verb down", async () => {
+  const dir = home()
+  try {
+    mkdirSync(join(dir, ".open-bot", "processes", "finished"), {
+      recursive: true,
+    })
+    for (const body of [
+      "{not json",
+      '{"id":"p-0000000a","finishedAt":"soon"}',
+    ]) {
+      writeFileSync(finishedPath(dir, "p-0000000a"), body)
+      const listed = await run(dir, ["list", "--json"])
+      expect(listed.code, body).toBe(0)
+      expect(JSON.parse(listed.stdout)).toEqual([])
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("the tombstone's phase is the last line of the log's last 64 KiB, without terminal colour", async () => {
+  const dir = home()
+  try {
+    // The last line before 70 KB of blank lines is outside the window.
+    deadRow(dir, "p-0a0b0c02", `PHASE-OLD\n${"\n".repeat(70_000)}`)
+    // Inside the window, and dressed in colour the prompt must not see.
+    deadRow(
+      dir,
+      "p-0a0b0c03",
+      `PHASE-NEW\n${"\n".repeat(1_000)}\x1b[32;1mBUILDING\x1b[0m stage\n`,
+    )
+    const lost = JSON.parse((await run(dir, ["lost", "--json"])).stdout) as {
+      id: string
+      lastPhase: string | null
+      relaunchOf?: string | null
+    }[]
+    const byId = Object.fromEntries(lost.map((row) => [row.id, row]))
+    expect(byId["p-0a0b0c02"].lastPhase).toBeNull()
+    expect(byId["p-0a0b0c03"].lastPhase).toBe("BUILDING stage")
+    // A tombstone was never a relaunch: the field is not there to be null.
+    expect(byId["p-0a0b0c03"]).not.toHaveProperty("relaunchOf")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("a finished marker left under an id that is running again is retired", async () => {
+  const dir = home()
+  try {
+    // `ob-preview up` re-registers under its deterministic id after a
+    // restart; the marker the last sweep left for the old process would
+    // answer `wait` and `stop` for the new one.
+    const id = await start(dir, "live", "sleep 30")
+    mkdirSync(join(dir, ".open-bot", "processes", "finished"), {
+      recursive: true,
+    })
+    writeFileSync(
+      finishedPath(dir, id),
+      JSON.stringify({
+        id,
+        name: "live",
+        exitCode: null,
+        finishedAt: Math.floor(Date.now() / 1000) - 60,
+        estimated: true,
+        killedBy: "desktop_restart",
+      }),
+    )
+    const waited = JSON.parse(
+      (await run(dir, ["wait", id, "--timeout", "1"])).stdout,
+    )
+    expect(waited).toMatchObject({ running: true, state: "running" })
+    expect(JSON.parse((await run(dir, ["lost", "--json"])).stdout)).toEqual([])
+    expect(existsSync(finishedPath(dir, id))).toBe(false)
+    expect((await run(dir, ["stop", id])).code).toBe(0)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}, 30_000)
+
+test("log answers a log whose end holds no newline, with its readable end", async () => {
+  const dir = home()
+  try {
+    const id = "p-abcdef02"
+    mkdirSync(join(dir, ".open-bot", "processes", "logs"), { recursive: true })
+    writeFileSync(
+      join(dir, ".open-bot", "processes", "logs", `${id}.log`),
+      Buffer.concat([
+        Buffer.alloc(1024 * 1024 + 4096, 0x61),
+        Buffer.from("THE-END"),
+      ]),
+    )
+    const result = await run(dir, ["log", id, "--tail", "5"])
+    expect(result.code).toBe(0)
+    expect(result.stdout.endsWith("THE-END\n")).toBe(true)
+    expect(result.stdout.length).toBeLessThanOrEqual(65_536 + 8)
+    expect(result.stderr).toContain("fit in a 1 MiB read")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

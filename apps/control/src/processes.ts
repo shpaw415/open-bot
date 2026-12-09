@@ -141,10 +141,16 @@ export type LostProcess = {
 // none is left hanging behind the wait.
 export const LOST_PROCESSES_BUDGET_MS = 4_000
 export const LOST_PHASE_MAX = 160
+// What a tombstone may carry into a prompt: an id is an ob-process id and
+// nothing wider, a name one short printable line.
+export const LOST_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
+export const LOST_NAME_MAX = 64
 
 /**
  * A job's last log line as a notice may quote it: ANSI stripped, secrets
- * redacted (a build can echo a token), whitespace folded, capped.
+ * redacted (a build can echo a token), whitespace folded, capped — and
+ * capped only after redaction, so a token is never cut into a prefix no
+ * rule would recognise first.
  */
 export function noticePhase(text: unknown): string | null {
   if (typeof text !== "string") return null
@@ -154,15 +160,17 @@ export function noticePhase(text: unknown): string | null {
 
 /**
  * Jobs a desktop restart killed for one session (#291): ob-process
- * tombstones. Best-effort by design — an image without `lost`, or a
- * desktop that cannot answer within the budget, is "nothing known", never
- * an error for the caller, because this only feeds an informational notice.
+ * tombstones. Best-effort by design, because this only feeds an
+ * informational notice: a desktop that cannot answer within the budget, an
+ * image without `lost`, an answer that cannot be read — each is `null`,
+ * "nothing known". That is not "nothing died": the caller says so and
+ * names the command that answers.
  */
 export async function lostDesktopProcesses(
   userId: string,
   sessionId: string,
   budgetMs: number = LOST_PROCESSES_BUDGET_MS,
-): Promise<LostProcess[]> {
+): Promise<LostProcess[] | null> {
   let text: string
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
@@ -180,30 +188,32 @@ export async function lostDesktopProcesses(
       }),
     ])
   } catch {
-    return []
+    return null
   } finally {
     clearTimeout(timer)
   }
   try {
     const rows = JSON.parse(text)
-    if (!Array.isArray(rows)) return []
+    if (!Array.isArray(rows)) return null
     const out: LostProcess[] = []
     for (const row of rows) {
       if (!row || typeof row !== "object") continue
-      const id = (row as Record<string, unknown>).id
-      if (typeof id !== "string" || !id) continue
+      const record = row as Record<string, unknown>
+      if (typeof record.id !== "string" || !LOST_ID_PATTERN.test(record.id))
+        continue
+      const name =
+        typeof record.name === "string"
+          ? record.name.replace(/[^\x20-\x7e]/g, "").slice(0, LOST_NAME_MAX)
+          : ""
       out.push({
-        id,
-        name:
-          typeof (row as Record<string, unknown>).name === "string"
-            ? String((row as Record<string, unknown>).name)
-            : "?",
-        lastPhase: noticePhase((row as Record<string, unknown>).lastPhase),
-        relaunch: `ob-process relaunch ${id}`,
+        id: record.id,
+        name: name || "?",
+        lastPhase: noticePhase(record.lastPhase),
+        relaunch: `ob-process relaunch ${record.id}`,
       })
     }
     return out
   } catch {
-    return []
+    return null
   }
 }
