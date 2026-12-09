@@ -244,14 +244,20 @@ review_retry_note() {
 }
 
 # Surface a failed page-server start from the install/update response. The
-# lifecycle is lazy — a fresh install reports attempted:false until the first
-# dashboard/webhook request boots the server, which is not a failure.
+# default lifecycle is lazy — a fresh install reports attempted:false until
+# the first dashboard/webhook request boots the server, which is not a
+# failure. An always-on server is started by the install itself, so an
+# attempted start that is not running is reported with its reason.
 page_warn() {
   if printf '%s' "$1" | jq -e '.plugin.page and .plugin.page.attempted and (.plugin.page.running | not)' >/dev/null 2>&1; then
     reason=$(printf '%s' "$1" | jq -r '.plugin.page.error // "did not come up in time"')
     id=$(printf '%s' "$1" | jq -r '.plugin.pluginId')
     echo "ob-plugin: warning: page server is not running ($reason)" >&2
-    echo "  see ~/.open-bot/pages/$id.log on this desktop, or ob-plugin restart $id to retry" >&2
+    if printf '%s' "$1" | jq -e '(.plugin.manifest | fromjson? | .dashboard.pages.alwaysOn) == true' >/dev/null 2>&1; then
+      echo "  always-on: it is started by itself whenever the desktop is up — ob-plugin page $id says whether it is up or starting" >&2
+    else
+      echo "  see ~/.open-bot/pages/$id.log on this desktop, or ob-plugin restart $id to retry" >&2
+    fi
   elif printf '%s' "$1" | jq -e '.plugin.page and (.plugin.page.attempted | not) and ((.plugin.manifest | fromjson? | .dashboard.pages) != null)' >/dev/null 2>&1; then
     id=$(printf '%s' "$1" | jq -r '.plugin.pluginId')
     echo "ob-plugin: page server is lazy — it starts on the first dashboard/webhook request (ob-plugin restart $id to boot now)" >&2
@@ -617,6 +623,10 @@ const server = Bun.serve({
   routes,
   fetch(req) {
     const url = new URL(req.url)
+    // /healthz is the control plane's readiness probe. Answer 503 from it
+    // while the server is still loading: the control plane then keeps
+    // waiting (up to dashboard.pages.startTimeoutSeconds) and answers
+    // requests "starting" instead of forwarding them to a half-ready server.
     if (url.pathname === "/healthz") return new Response("ok")
     if (!authorized(req)) return new Response("unauthorized", { status: 401 })
     if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
@@ -763,7 +773,7 @@ Manifest quick reference:
 - cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars)
 - tools[]: {name, content, exec} — files installed into /usr/local/bin
 - files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed next to tools; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build
-- dashboard.pages: {entry, ui, public?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret)
+- dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
 - dashboard.hooks[]: {event: session.idle|thread.created, message} — up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
 - Write plugin code in TypeScript, not JavaScript: tool scripts (with a "#!/usr/bin/env bun" shebang), files[] payloads, and dashboard page servers are all .ts files — Bun runs .ts natively, no build step
@@ -1656,7 +1666,7 @@ EOF
     [ $# -eq 1 ] || { usage; exit 2; }
     out=$(request GET "/api/plugins/installed/$(urlencode "$1")/page")
     fail_on_error "$out"
-    printf '%s' "$out" | jq '{pluginId, enabled, running, port, pid, desktop, note}'
+    printf '%s' "$out" | jq '{pluginId, enabled, running, starting, alwaysOn, port, pid, desktop, note}'
     if printf '%s' "$out" | jq -e '.running == true' >/dev/null 2>&1; then
       printf '%s' "$out" | jq -r '"loopback: http://127.0.0.1:\(.port)/  (click-test: ob-chrome navigate http://127.0.0.1:\(.port)/ — log: ~/.open-bot/pages/\(.pluginId).log)"' >&2
     else
@@ -1664,7 +1674,13 @@ EOF
       if [ -n "$note" ]; then
         echo "ob-plugin: $note" >&2
       fi
-      echo "ob-plugin: page server is not running (try ob-plugin restart $1; log: ~/.open-bot/pages/$1.log)" >&2
+      # An always-on server, or one still starting, is not the agent's to
+      # relaunch: it comes up by itself.
+      if printf '%s' "$out" | jq -e '.starting == true or .alwaysOn == true' >/dev/null 2>&1; then
+        :
+      else
+        echo "ob-plugin: page server is not running (try ob-plugin restart $1; log: ~/.open-bot/pages/$1.log)" >&2
+      fi
     fi
     ;;
   restart)

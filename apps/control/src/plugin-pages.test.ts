@@ -40,11 +40,13 @@ import * as shellModule from "./shell"
 
 const shCalls: string[][] = []
 type ShResult = { code: number; stdout: string; stderr: string }
-let shResponder: (args: string[]) => ShResult = () => ({
-  code: 0,
-  stdout: "",
-  stderr: "",
-})
+// A real desktop answers the liveness script (pagePidScript) with a word of
+// its own; every other exec answers nothing unless a test says otherwise.
+const quietResponder: (args: string[]) => ShResult = (args) =>
+  String(args.at(-1)).startsWith("pid=$(cat ")
+    ? { code: 0, stdout: "alive\n", stderr: "" }
+    : { code: 0, stdout: "", stderr: "" }
+let shResponder: (args: string[]) => ShResult = quietResponder
 let phase = "running"
 let wakeDesktopCalls = 0
 mock.module("./shell", () => ({
@@ -397,7 +399,7 @@ describe("plugin pages", () => {
       expect(probe?.at(-1)).toContain("127.0.0.1:4740/healthz")
     } finally {
       globalThis.fetch = originalFetch
-      shResponder = () => ({ code: 0, stdout: "", stderr: "" })
+      shResponder = quietResponder
       clearPluginPageState()
     }
   })
@@ -424,7 +426,7 @@ describe("plugin pages", () => {
       expect(runtime.note).toBeUndefined()
     } finally {
       globalThis.fetch = originalFetch
-      shResponder = () => ({ code: 0, stdout: "", stderr: "" })
+      shResponder = quietResponder
       clearPluginPageState()
     }
   })

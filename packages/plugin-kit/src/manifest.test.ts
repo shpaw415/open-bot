@@ -4,6 +4,10 @@ import {
   isPaidManifest,
   isPublicRoutePattern,
   manifestIssuesText,
+  PAGE_START_TIMEOUT_DEFAULT_SECONDS,
+  PAGE_START_TIMEOUT_MAX_SECONDS,
+  PAGE_START_TIMEOUT_MIN_SECONDS,
+  pageLifecycle,
   parsePluginManifest,
   pluginPermissionSummary,
   publicRouteAllowed,
@@ -295,6 +299,78 @@ describe("plugin manifest", () => {
     if (!bad.ok) {
       expect(manifestIssuesText(bad.issues)).toContain("dashboard.pages.public")
     }
+  })
+
+  test("page server alwaysOn and startTimeoutSeconds validate and resolve", () => {
+    const withPages = (pages: Record<string, unknown>) =>
+      validatePluginManifest({
+        ...valid,
+        files: [{ name: "server.js", source: "server.js" }],
+        dashboard: { pages: { entry: "server.js", ...pages }, tabs: [] },
+      })
+    const good = withPages({ alwaysOn: true, startTimeoutSeconds: 120 })
+    expect(good.ok).toBe(true)
+    if (good.ok) {
+      expect(pageLifecycle(good.manifest.dashboard?.pages)).toEqual({
+        alwaysOn: true,
+        startTimeoutMs: 120_000,
+      })
+      expect(pluginPermissionSummary(good.manifest).join("\n")).toContain(
+        "Keeps its page server running whenever the desktop is up",
+      )
+    }
+    // Default: lazy with the platform's cold-start budget, and a lazy server
+    // never carries the always-on consent line.
+    const lazy = withPages({})
+    expect(lazy.ok).toBe(true)
+    if (lazy.ok) {
+      expect(pageLifecycle(lazy.manifest.dashboard?.pages)).toEqual({
+        alwaysOn: false,
+        startTimeoutMs: PAGE_START_TIMEOUT_DEFAULT_SECONDS * 1000,
+      })
+      expect(
+        pluginPermissionSummary(lazy.manifest).some((line) =>
+          line.includes("always"),
+        ),
+      ).toBe(false)
+    }
+    for (const pages of [
+      { alwaysOn: "yes" },
+      { startTimeoutSeconds: "30" },
+      { startTimeoutSeconds: 2.5 },
+      { startTimeoutSeconds: 0 },
+      { startTimeoutSeconds: PAGE_START_TIMEOUT_MAX_SECONDS + 1 },
+    ]) {
+      const bad = withPages(pages)
+      expect(bad.ok).toBe(false)
+      if (!bad.ok) {
+        expect(manifestIssuesText(bad.issues)).toContain("dashboard.pages.")
+      }
+    }
+    // A stored manifest is read without the validator: out-of-range and junk
+    // values fall back to the defaults instead of becoming a hazard.
+    expect(pageLifecycle(undefined)).toEqual({
+      alwaysOn: false,
+      startTimeoutMs: PAGE_START_TIMEOUT_DEFAULT_SECONDS * 1000,
+    })
+    expect(
+      pageLifecycle({
+        alwaysOn: true,
+        startTimeoutSeconds: Number.POSITIVE_INFINITY,
+      }),
+    ).toEqual({
+      alwaysOn: true,
+      startTimeoutMs: PAGE_START_TIMEOUT_DEFAULT_SECONDS * 1000,
+    })
+    expect(
+      pageLifecycle({
+        alwaysOn: true,
+        startTimeoutSeconds: PAGE_START_TIMEOUT_MAX_SECONDS * 10,
+      }).startTimeoutMs,
+    ).toBe(PAGE_START_TIMEOUT_MAX_SECONDS * 1000)
+    expect(
+      pageLifecycle({ alwaysOn: true, startTimeoutSeconds: 0 }).startTimeoutMs,
+    ).toBe(PAGE_START_TIMEOUT_MIN_SECONDS * 1000)
   })
 
   test("publicRoutes narrows the public endpoint to an allowlist", () => {

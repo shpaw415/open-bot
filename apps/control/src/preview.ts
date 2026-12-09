@@ -708,25 +708,23 @@ export function userActivated(req: Request): boolean {
   return req.headers.get("sec-fetch-user") === "?1"
 }
 
-// A frame answer a person can read: a navigation gets a small HTML notice
-// that reloads itself when told to, everything else — the page's scripts
-// and fetches, curl — the JSON the agent's `ob-preview relay` reads. Both
-// carry the same headers.
-function frameAnswer(
-  req: Request,
-  status: number,
-  json: Record<string, unknown>,
-  notice: {
-    title: string
-    detail?: string
-    reloadAfter?: number
-    link?: { href: string; label: string }
-  },
-  headers: Record<string, string> = {},
-) {
-  const wantsHtml = (req.headers.get("accept") ?? "").includes("text/html")
-  if (!wantsHtml)
-    return ownAnswer(req, Response.json(json, { status, headers }))
+export type FrameNotice = {
+  title: string
+  detail?: string
+  reloadAfter?: number
+  link?: { href: string; label: string }
+}
+
+// The small standalone document behind a control-plane notice in a frame:
+// title, a line of detail, an optional link, and — when the answer is one the
+// page may repeat by itself — a meta refresh that reloads the frame. It is
+// the only thing a notice page may do: under `default-src 'none'` it loads
+// nothing and runs no script. The inline colors are the light ones; a dark
+// system gets a dark page through the sheet, which is why it overrides.
+const FRAME_NOTICE_DARK =
+  "@media (prefers-color-scheme:dark){body{background:#1b1d22;color:#e3e3e3 !important}p{color:#a8adb5 !important}a{color:#8ab4f8 !important}}"
+
+export function frameNoticeHtml(notice: FrameNotice): string {
   const escapeHtml = (text: string) =>
     text.replace(
       /[&<>"']/g,
@@ -745,25 +743,37 @@ function frameAnswer(
   const detail = notice.detail
     ? `<p style="margin:0;color:#555">${escapeHtml(notice.detail)}</p>`
     : ""
-  // A link is a navigation with the person behind it: on a sleeping
-  // desktop it is the wake itself (the sandbox forbids no navigation).
   const link = notice.link
     ? `<p style="margin:12px 0 0"><a href="${escapeHtml(notice.link.href)}" style="color:#0b57d0">${escapeHtml(notice.link.label)}</a></p>`
     : ""
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${reload}<title>${escapeHtml(notice.title)}</title><style>${FRAME_NOTICE_DARK}</style><body style="font:15px/1.5 system-ui,sans-serif;color:#222;padding:24px"><h1 style="font-size:16px;margin:0 0 8px">${escapeHtml(notice.title)}</h1>${detail}${link}</body>`
+}
+
+// A frame answer a person can read: a navigation gets a small HTML notice
+// that reloads itself when told to, everything else — the page's scripts
+// and fetches, curl — the JSON the agent's `ob-preview relay` reads. Both
+// carry the same headers.
+function frameAnswer(
+  req: Request,
+  status: number,
+  json: Record<string, unknown>,
+  notice: FrameNotice,
+  headers: Record<string, string> = {},
+) {
+  const wantsHtml = (req.headers.get("accept") ?? "").includes("text/html")
+  if (!wantsHtml)
+    return ownAnswer(req, Response.json(json, { status, headers }))
   return ownAnswer(
     req,
-    new Response(
-      `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${reload}<title>${escapeHtml(notice.title)}</title><body style="font:15px/1.5 system-ui,sans-serif;color:#222;padding:24px"><h1 style="font-size:16px;margin:0 0 8px">${escapeHtml(notice.title)}</h1>${detail}${link}</body>`,
-      {
-        status,
-        headers: {
-          ...headers,
-          "content-type": "text/html; charset=utf-8",
-          "content-security-policy":
-            "default-src 'none'; style-src 'unsafe-inline'",
-        },
+    new Response(frameNoticeHtml(notice), {
+      status,
+      headers: {
+        ...headers,
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy":
+          "default-src 'none'; style-src 'unsafe-inline'",
       },
-    ),
+    }),
   )
 }
 

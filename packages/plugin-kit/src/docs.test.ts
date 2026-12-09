@@ -7,11 +7,16 @@
 //     the tab kinds, the typed configs, and the cron run modes the
 //     validator actually enforces.
 //  3. The docs site teaches the lazy page-server lifecycle and the real
-//     port range (4740-4759), never the pre-lazy wording.
+//     port range (4740-4759), never the pre-lazy wording — and, with the
+//     skills and the CLI, the always-on lifecycle and the cold-start budget
+//     the validator enforces.
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  PAGE_START_TIMEOUT_DEFAULT_SECONDS,
+  PAGE_START_TIMEOUT_MAX_SECONDS,
+  PAGE_START_TIMEOUT_MIN_SECONDS,
   REVIEW_MANIFEST_CHARS,
   REVIEW_PAYLOAD_FILE_CHARS,
   REVIEW_PAYLOAD_TOTAL_CHARS,
@@ -176,5 +181,33 @@ describe("docs drift", () => {
     expect(mdx).not.toContain("4740-4719")
     expect(mdx).toContain("Fully lazy")
     expect(mdx).not.toContain("run by the control plane at install")
+  })
+
+  // The page-server lifecycle knobs are only useful when an author can find
+  // them: every surface that documents the manifest states both, with the
+  // budget's window from the constants.
+  test("every authoring surface teaches alwaysOn and the cold-start budget", () => {
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+    expect(cli).toContain("alwaysOn?, startTimeoutSeconds?")
+    const mdx = readFileSync(
+      join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+      "utf8",
+    ).replace(/\u2013/g, "-")
+    expect(mdx).toContain("`dashboard.pages.alwaysOn`")
+    expect(mdx).toContain("`dashboard.pages.startTimeoutSeconds`")
+    expect(mdx).toContain(
+      `Default ${PAGE_START_TIMEOUT_DEFAULT_SECONDS}, ${PAGE_START_TIMEOUT_MIN_SECONDS}-${PAGE_START_TIMEOUT_MAX_SECONDS}`,
+    )
+    expect(mdx).toContain("plugin_page_starting")
+    expect(mdx).toContain("plugin_page_backoff")
+    for (const doc of ["plugin/SKILL.md", "plugin-creator/pages-theme.md"]) {
+      const text = readFileSync(seedSkill(doc), "utf8")
+      expect(text, doc).toContain("alwaysOn")
+      expect(text, doc).toContain("startTimeoutSeconds")
+      // The readiness contract: a 503 from /healthz keeps the start waiting.
+      expect(text, doc).toMatch(/healthz[^\n]*503/)
+      // And the boundary of "always on": never a wake, never a keep-awake.
+      expect(text, doc).toMatch(/never wakes a sleeping desktop/)
+    }
   })
 })

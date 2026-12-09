@@ -396,6 +396,16 @@
               "pattern": "^[^/][^\\\\]*\\.html$",
               "maxLength": 200,
               "description": "Frontend entry (a declared files[] source path ending in .html, e.g. server/index.html). The control plane bundles it with `bun build --compile --target=browser` into one self-contained HTML at install and serves it to the page server via OPEN_BOT_PAGE_UI; local installs import the HTML live instead."
+            },
+            "alwaysOn": {
+              "type": "boolean",
+              "description": "Keep the page server running for as long as the desktop is up: started at desktop start, install and enable, restarted when it dies, never stopped for idleness. Default is lazy (first request starts it, five idle minutes stop it). Use it for a server with a slow cold start or a public endpoint that must answer at once. It never wakes a sleeping desktop and never keeps one awake."
+            },
+            "startTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600,
+              "description": "How many seconds the control plane waits for a cold start — the first /healthz answer that is not a 503 — before it reports the start as failed. Default 30. A server still starting inside this budget is answered \"starting\" (503, retryable), never failed. Answer 503 from /healthz until your server can serve and the control plane waits for that instead of the listening port."
             }
           }
         },

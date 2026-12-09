@@ -308,6 +308,50 @@ export type PluginDashboardPages = {
   // skip the build — the checkout server imports the HTML live (Bun HTML
   // imports) under bun --hot.
   ui?: string
+  // Always-on lifecycle. Default (absent/false) is lazy: the server starts on
+  // the first request and stops after five idle minutes, so every visit after
+  // a quiet spell pays its cold start. alwaysOn keeps it running for as long
+  // as the desktop is up — started at desktop start, install and enable,
+  // restarted when it dies, never stopped for idleness. For a server with a
+  // slow cold start or a public endpoint that must answer at once. It never
+  // wakes a sleeping desktop and never keeps one awake.
+  alwaysOn?: boolean
+  // How many seconds the control plane waits for a cold start — the first
+  // /healthz answer that is not a 503 — before it reports the start as
+  // failed. Default 30, 1-600. A server still starting is answered "starting"
+  // (retryable), never failed, inside this budget.
+  startTimeoutSeconds?: number
+}
+
+// Cold-start budget of a page server, in seconds.
+export const PAGE_START_TIMEOUT_DEFAULT_SECONDS = 30
+export const PAGE_START_TIMEOUT_MIN_SECONDS = 1
+export const PAGE_START_TIMEOUT_MAX_SECONDS = 600
+
+export type PageLifecycle = {
+  alwaysOn: boolean
+  startTimeoutMs: number
+}
+
+// The lifecycle a declared page server runs under. Anything absent or out of
+// range falls back to the default, so a stored manifest is never a hazard.
+export function pageLifecycle(
+  pages:
+    | Pick<PluginDashboardPages, "alwaysOn" | "startTimeoutSeconds">
+    | undefined,
+): PageLifecycle {
+  const seconds = pages?.startTimeoutSeconds
+  const bounded =
+    typeof seconds === "number" && Number.isFinite(seconds)
+      ? Math.min(
+          PAGE_START_TIMEOUT_MAX_SECONDS,
+          Math.max(PAGE_START_TIMEOUT_MIN_SECONDS, seconds),
+        )
+      : PAGE_START_TIMEOUT_DEFAULT_SECONDS
+  return {
+    alwaysOn: pages?.alwaysOn === true,
+    startTimeoutMs: Math.round(bounded * 1000),
+  }
 }
 
 export const PUBLIC_ROUTES_MAX = 16
@@ -563,6 +607,10 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   if (manifest.dashboard?.pages)
     summary.push(
       "Serves a live dashboard page (API + UI) from the desktop to the dashboard",
+    )
+  if (pageLifecycle(manifest.dashboard?.pages).alwaysOn)
+    summary.push(
+      "Keeps its page server running whenever the desktop is up (started at desktop start, restarted if it dies, never stopped for idleness)",
     )
   if (manifest.dashboard?.pages?.public) {
     const routes = manifest.dashboard.pages.publicRoutes
@@ -1341,6 +1389,28 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
             issues.push({
               path: "dashboard.pages.public",
               message: "dashboard.pages.public must be a boolean",
+            })
+          }
+          if (
+            pages.alwaysOn !== undefined &&
+            typeof pages.alwaysOn !== "boolean"
+          ) {
+            issues.push({
+              path: "dashboard.pages.alwaysOn",
+              message: "dashboard.pages.alwaysOn must be a boolean",
+            })
+          }
+          const startTimeout = pages.startTimeoutSeconds
+          if (
+            startTimeout !== undefined &&
+            (typeof startTimeout !== "number" ||
+              !Number.isInteger(startTimeout) ||
+              startTimeout < PAGE_START_TIMEOUT_MIN_SECONDS ||
+              startTimeout > PAGE_START_TIMEOUT_MAX_SECONDS)
+          ) {
+            issues.push({
+              path: "dashboard.pages.startTimeoutSeconds",
+              message: `dashboard.pages.startTimeoutSeconds must be an integer between ${PAGE_START_TIMEOUT_MIN_SECONDS} and ${PAGE_START_TIMEOUT_MAX_SECONDS}`,
             })
           }
           const publicRoutes = pages.publicRoutes
