@@ -1567,9 +1567,10 @@ async function cli(args: string[], env: Record<string, string>) {
   return { exitCode, stdout, stderr }
 }
 
-// The end-to-end cases spawn the real CLI, whose clock is the real one: a
-// fixed "later" expires the moment wall-clock time passes it, so the session
-// is minted one hour ahead of now instead.
+// The end-to-end case spawns the real CLI, whose clock is the real one: a
+// fixed "later" expires the moment wall-clock time passes it, so its session
+// is minted one hour ahead of now instead. The in-process cases keep their
+// fixed times through the injected clock.
 const anHourAhead = () => new Date(Date.now() + 3_600_000).toISOString()
 
 describe("ob-pages-logs end to end", () => {
@@ -1708,7 +1709,7 @@ describe("ob-pages-logs stays under the desktop watchdog", () => {
   test("outputs that carry credential-shaped build log lines trip no watchdog rule", async () => {
     const { home, writeOAuth, cleanup } = withHome()
     try {
-      writeOAuth(TOKEN, anHourAhead())
+      writeOAuth()
       const env = { CLOUDFLARE_ACCOUNT_ID: ACCOUNT }
       const outputs = [
         await run(["build", "my-site", DEPLOYMENT, "--json"], {
