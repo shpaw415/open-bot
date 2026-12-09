@@ -69,10 +69,11 @@ marketplace is the one you'd use for your own private tooling.
   "category": "productivity",
   "skills": [{ "name": "search", "description": "…", "body": "…" }],
   "tools": [{ "name": "web_search", "content": "…" }],
+  "files": [{ "name": "server.ts", "source": "server/server.ts" }],
   "configs": [{ "key": "engine", "label": "Search engine", "def": "brave", "type": "enum", "options": ["brave", "tavily"] }],
   "permissions": { "vaultCreate": ["brave"] },
   "cron": [{ "name": "morning-digest", "cronExpr": "0 9 * * *", "run": "prompt", "message": "…" }],
-  "dashboard": { "tabs": [{ "id": "stats", "title": "Search stats", "kind": "page", "dataUrl": "/stats.json", "pollSeconds": 60, "cards": [{ "kind": "stat", "label": "Searches today", "value": "$.count" }] }] },
+  "dashboard": { "pages": { "entry": "server.ts" }, "tabs": [{ "id": "stats", "title": "Search stats", "kind": "page", "dataUrl": "/stats.json", "pollSeconds": 60, "cards": [{ "kind": "stat", "label": "Searches today", "value": "$.count" }] }] },
   "opencode": { "agentsMd": "Always answer in the user's language." }
 }
 ```
@@ -91,8 +92,9 @@ marketplace is the one you'd use for your own private tooling.
 
 **Modularity with guardrails:**
 
-- Every marketplace publish runs an **automated security review** (manifest,
-  payload files, and config guide) before the version is approved for install.
+- Every marketplace publish runs an **automated security review** and a
+  **privacy review** (manifest, payload files, and config guide) before the
+  version is approved for install.
 - Installs are consented and logged; **uninstall reverses everything** through
   the recorded install log. Disable goes deep — pauses cron, unloads skills,
   drops vault config — and enable restores from the manifest snapshot.

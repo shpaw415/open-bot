@@ -34,7 +34,7 @@ ob-plugin publish ~/plugins-create/NAME
 ob-plugin install NAME
 ```
 
-The `repo` manifest field must match the GitHub repo, and a release tagged `v<version>` must exist — publish reads the manifest from that tag. `ob-plugin publish` queues the marketplace security review and waits up to 8 minutes for `pass` / `concern` / `error`. Reviews are sometimes flaky (slow, unparsable verdicts): republishing re-reviews; space the retries out instead of hammering. Address a `concern` on the merits (token handling, public-endpoint validation, privacy) before republishing.
+The `repo` manifest field must match the GitHub repo, and a release tagged `v<version>` must exist — publish reads the manifest from that tag. `ob-plugin publish` queues the marketplace review — two passes, security and privacy — and waits up to 8 minutes for `pass` / `concern` / `error`. A transient failure (model error, empty or verdict-less reply) is retried by the marketplace on its own: the CLI says `retrying` and `ob-plugin review NAME --version X` polls it — wait, do not republish. Only a final failure after those retries needs a republish; space those out instead of hammering. Address a `concern` on the merits (token handling, public-endpoint validation, privacy) before republishing.
 
 ## Every change after that
 

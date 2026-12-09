@@ -1,7 +1,10 @@
 # Stock Dashboard (example plugin)
 
-Reference implementation of a **plugin dashboard page**: the workspace drawer's
-Dashboards view lists this plugin's tabs and the user interacts with live data.
+Reference implementation of a **plugin dashboard page**: the dashboard's Apps
+view (`/apps`) lists this plugin's tabs and the user interacts with live data.
+It models the rules the `plugin` skill holds a page server to — the page token
+on every route beyond `/healthz`, no `hostname` in `Bun.serve`, the UI as real
+files, and state that may be lost on restart.
 
 - `dashboard.pages.entry` → `server/server.ts`, a Bun HTTP server written in
   TypeScript (Bun runs `.ts` natively — no build step) that the control
@@ -23,5 +26,6 @@ ob-plugin validate examples/stock-dashboard
 ob-plugin install --path examples/stock-dashboard
 ```
 
-Then open the workspace drawer → Dashboards. Add/remove items in the Stock tab
-and watch the Summary tab update on its poll.
+Then open Apps → Stock Dashboard. Add/remove items in the Stock tab and watch
+the Summary tab update on its poll. The server starts on that first visit and
+stops again after five idle minutes.

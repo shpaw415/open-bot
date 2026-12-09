@@ -31,7 +31,7 @@ Card paths are relative to this file: `~/.config/opencode/skills/plugin-creator/
 ## Token rules (always apply)
 
 - **Read narrowly.** For an unsure manifest field, extract just that field from the schema:
-  `jq '.properties.dashboard' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json` — never print the whole 26 KB file. The scaffold README's quick reference covers most fields; check it before the schema.
+  `jq '.properties.dashboard' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json` — never print the whole file. The scaffold README's quick reference covers most fields; check it before the schema.
 - **Write once.** Never re-read a file you just wrote or edited to "check" it. Batch independent file writes in one block. Fix validate errors in one pass by reading the full error list, not one error per run.
 - **Do deterministic work in code, not prompts.** Whatever a script can compute, the script computes — the agent never re-derives it at runtime (see runtime token rules in `shape.md`).
 - **Keep the repo small.** One file per concern; split only past ~300 lines. Every line ships in the review payload.
