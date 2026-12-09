@@ -125,4 +125,4 @@ End the final message with the embed line the command prints:
 ![short title](open-bot://preview)
 ```
 
-A subpath is `![pricing](open-bot://preview/pricing)`. Do not print the port. Do not stop the server while the user is still looking. `ob-preview down --session SESSION` only when they are done or you are replacing the directory (it stops that session's own server and nothing else).
+A subpath is `![pricing](open-bot://preview/pricing)`. Do not print the port. Do not stop the server while the user is still looking. `ob-preview down --session SESSION` only when they are done or you are replacing the directory (it stops that session's own server, children included, and nothing else).

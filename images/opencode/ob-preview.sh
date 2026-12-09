@@ -263,26 +263,50 @@ port_free() {
 }
 
 # A pid is a number above 1 and nothing else: `kill 0` signals the caller's
-# own process group, and an empty or textual value is no pid at all.
+# own process group, and an empty or textual value is no pid at all. A
+# corpse awaiting its reap is not alive either — `kill -0` still finds it,
+# and its environment is already empty.
 alive() {
   case "${1:-}" in
     '' | *[!0-9]*) return 1 ;;
   esac
-  [ "$1" -gt 1 ] 2>/dev/null && kill -0 "$1" 2>/dev/null
+  [ "$1" -gt 1 ] 2>/dev/null && kill -0 "$1" 2>/dev/null || return 1
+  state=$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $1}')
+  [ -n "$state" ] && [ "$state" != "Z" ] && [ "$state" != "X" ]
+}
+
+# Whether a pid leads a process group of its own. The spawn starts a
+# preview server detached, so its group holds the server and nothing but
+# what the server started; a pid that leads no group (a job of somebody
+# else's shell) is never taken with its neighbours.
+leads_own_group() {
+  [ -n "${1:-}" ] &&
+    [ "$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{print $3}')" = "$1" ]
+}
+
+# One signal to the server and, when it leads its own group, to every
+# process it started — a dev tool's children outlive their parent
+# otherwise. `kill -s SIG -- -PID` is the one spelling dash accepts for a
+# process group.
+signal_tree() {
+  if leads_own_group "$1"; then
+    kill -s "$2" -- "-$1" 2>/dev/null
+  else
+    kill -s "$2" "$1" 2>/dev/null
+  fi
 }
 
 stop_pid() {
   pid=$1
+  alive "$pid" || return 0
+  signal_tree "$pid" TERM || true
+  i=0
+  while [ "$i" -lt 20 ] && alive "$pid"; do
+    i=$((i + 1))
+    sleep 0.1
+  done
   if alive "$pid"; then
-    kill "$pid" 2>/dev/null || true
-    i=0
-    while [ "$i" -lt 20 ] && alive "$pid"; do
-      i=$((i + 1))
-      sleep 0.1
-    done
-    if alive "$pid"; then
-      kill -9 "$pid" 2>/dev/null || true
-    fi
+    signal_tree "$pid" KILL || true
   fi
 }
 
@@ -290,27 +314,50 @@ stop_pid() {
 # a session is given, that session's. `up` registers the server process the
 # spawn starts (its command line is the dev tool's own: `bun --hot …`), so
 # the mark is in its environment: `OB_PREVIEW_SESSION`, set at launch the
-# way the screens set `OB_SCREEN_SESSION`. A server started before the mark
-# existed is recognised by the one command line that is ours alone, the
-# static server's. After a desktop restart pids start over: a registered
-# number can be anyone's process by then, and it is never signalled.
+# way the screens set `OB_SCREEN_SESSION`. A process without the mark is
+# not ours, whatever its command line says: no command line is ours alone,
+# and after a desktop restart pids start over — a registered number can be
+# anyone's process by then, and it is never signalled. (A server from
+# before the mark existed outlives no desktop restart, so none meets this
+# test.)
 is_preview_pid() {
   pid=${1:-}
   session=${2:-}
   alive "$pid" || return 1
-  mark=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null |
+  # stderr first: a redirection that fails must not print either.
+  mark=$(tr '\0' '\n' 2>/dev/null <"/proc/$pid/environ" |
     grep '^OB_PREVIEW_SESSION=' | head -n 1)
-  if [ -n "$mark" ]; then
-    [ -z "$session" ] || [ "$mark" = "OB_PREVIEW_SESSION=$session" ]
-    return $?
-  fi
-  tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null |
-    grep -q "/opt/open-bot/preview-server.ts"
+  [ -n "$mark" ] || return 1
+  [ -z "$session" ] || [ "$mark" = "OB_PREVIEW_SESSION=$session" ]
 }
 
-# Stops the registered pid when it is that session's preview, and only then.
-stop_registered() {
-  if is_preview_pid "$reg_pid" "${1:-}"; then stop_pid "$reg_pid"; fi
+# Every pid carrying the session's mark, with one read of /proc: the
+# server `up` started and whatever it started (a child inherits its
+# environment). The mark is written into a process's environment at its
+# launch and cannot be put on one later, so a hit is that process — never
+# a number a desktop restart handed to somebody else.
+marked_pids() {
+  grep -a -z -l -x "OB_PREVIEW_SESSION=$1" /proc/[0-9]*/environ 2>/dev/null |
+    sed 's|^/proc/||; s|/environ$||' || true
+}
+
+# Stops and forgets one registration. The session is the registry file's
+# own name — wherever this is called from (`down`, `restart`, an `up` that
+# replaces a server, the eviction of the oldest), it is never a second
+# argument to get wrong. What the server started is taken with it, even
+# once the server itself is gone — so the stop is the sweep below, and the
+# registered pid is only read, to say when it is somebody else's.
+forget_registration() {
+  read_reg "$1"
+  owner=$(basename "$1")
+  if alive "$reg_pid" && ! is_preview_pid "$reg_pid" "$owner"; then
+    # Said, not hidden: the row is gone, so `status` will not list that
+    # process again, and its port stays taken for as long as it runs.
+    echo "ob-preview: registered pid $reg_pid is alive but carries no mark of $owner — left running" >&2
+  fi
+  for pid in $(marked_pids "$owner"); do stop_pid "$pid"; done
+  deregister_process "$owner"
+  rm -f "$1"
 }
 
 # The registry is a plain file in the home volume. Its port is only
@@ -446,9 +493,7 @@ evict_oldest() {
     fi
   done
   [ -n "$oldest" ] || return 1
-  read_reg "$oldest"
-  stop_registered "$(basename "$oldest")"
-  rm -f "$oldest"
+  forget_registration "$oldest"
   printf '%s' "$reg_port"
 }
 
@@ -463,24 +508,21 @@ path=""
 json=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session)
-      [ "$#" -ge 2 ] || usage
-      session=$2
-      shift 2
-      ;;
-    --entry)
-      [ "$#" -ge 2 ] || usage
-      entry=$2
+    --session | --entry | --path)
+      # A value is the next word: present, not empty, not another flag —
+      # `--session --json` names no session.
+      [ "$#" -ge 2 ] && [ -n "$2" ] &&
+        case "$2" in -*) false ;; *) true ;; esac || usage
+      case "$1" in
+        --session) session=$2 ;;
+        --entry) entry=$2 ;;
+        --path) path=$2 ;;
+      esac
       shift 2
       ;;
     --json)
       json=1
       shift
-      ;;
-    --path)
-      [ "$#" -ge 2 ] || usage
-      path=$2
-      shift 2
       ;;
     --)
       shift
@@ -505,11 +547,10 @@ mkdir -p "$REGDIR"
 case "$cmd" in
   down)
     if [ -f "$reg" ]; then
-      read_reg "$reg"
-      stop_registered "$session"
-      rm -f "$reg"
+      forget_registration "$reg"
+    else
+      deregister_process "$session"
     fi
-    deregister_process "$session"
     echo "preview down"
     exit 0
     ;;
@@ -525,9 +566,10 @@ case "$cmd" in
     else
       dir=$reg_root
     fi
-    stop_registered "$session"
-    rm -f "$reg"
-    deregister_process "$session"
+    # The port it had is the port it keeps: the dashboard remembers a
+    # registration's port a moment, and a page left open keeps asking.
+    prefer=$reg_port
+    forget_registration "$reg"
     ;;
   status)
     # LOCAL health only (#182): the registered process plus one HTTP probe
@@ -773,10 +815,10 @@ if [ -f "$reg" ]; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
-  stop_registered "$session"
+  forget_registration "$reg"
   prefer=$reg_port
 else
-  prefer=""
+  prefer=${prefer:-}
 fi
 
 if ! port=$(pick_port "$prefer"); then
