@@ -30,12 +30,16 @@ ob-process kill p-1a2b3c4d
   `cmd &` or `nohup`. A job started outside ob-process is invisible to the
   user and to every other thread on this desktop.
 - `--name` is a short slug (letters, digits, dot, dash, underscore; defaults
-  to the command name). `--session` (the session id in your system line)
-  files the job under this thread: after a desktop restart the thread's
-  notice then names the jobs of THIS thread that died, each with the
-  command that resumes it, and `ob-process lost --session SESSION` lists
-  them. A job started without it belongs to no thread — `ob-process lost`
-  lists it, no notice does — so pass it for anything you will want back.
+  to the command name). `--session SESSION` (the session id in your system
+  line) files the job under this thread — pass it on every job you start.
+  It shows on the dashboard, and it is what lets a coordinator find the
+  job: `ob-thread council status` and `ob-thread wait` name the registered
+  jobs a stalled or step-cut member still owns by that attribution, and
+  after a desktop restart the thread's notice names the jobs of THIS thread
+  that died, each with the command that resumes it, while `ob-process lost
+  --session SESSION` lists them. A job started without it belongs to no
+  thread: it can be counted, never collected — `ob-process lost` lists it,
+  no notice does.
 - The command's output is captured to a log. Read it with
   `ob-process log ID --tail N` while the job runs and after it dies — the
   log survives the process.

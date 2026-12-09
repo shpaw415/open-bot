@@ -3,6 +3,9 @@ import { type Db, openDatabase, type User } from "@open-bot/db"
 
 let phase = "running"
 let failDeletes = false
+// What `ob-process list --json` answers; null = the desktop cannot be asked.
+let processList: string | null = null
+let execArgs: string[][] = []
 let death: {
   running: boolean
   oomKilled: boolean
@@ -18,7 +21,10 @@ mock.module("./docker", () => ({
   desktopPhase: async () => phase,
   endpoint: async () => "http://opencode:4096",
   isRunning: () => false,
-  opencodeExec: () => {
+  opencodeExec: (_user: string, args: string[]) => {
+    execArgs.push(args)
+    if (processList !== null && args[0] === "/usr/local/bin/ob-process")
+      return Promise.resolve({ code: 0, stdout: processList, stderr: "" })
     throw new Error("not mocked")
   },
   opencodeScript: () => {
@@ -169,6 +175,8 @@ function installFetch(list?: unknown[]) {
 
 beforeEach(() => {
   failDeletes = false
+  processList = null
+  execArgs = []
   calls = []
   sessionList = [
     { id: "s1", title: "worker:Research" },
@@ -946,6 +954,7 @@ describe("GET /api/councils/:name/status", () => {
           persona: "",
           model: "",
           effort: "",
+          stepCap: 512,
         },
         {
           sessionId: "s2",
@@ -962,6 +971,7 @@ describe("GET /api/councils/:name/status", () => {
           persona: "",
           model: "",
           effort: "",
+          stepCap: 512,
         },
       ],
     })
@@ -1122,6 +1132,7 @@ describe("GET /api/councils/:name/status", () => {
           persona: "",
           model: "",
           effort: "",
+          stepCap: 512,
         },
       ],
     })
@@ -1161,9 +1172,210 @@ describe("GET /api/councils/:name/status", () => {
           persona: "",
           model: "",
           effort: "",
+          stepCap: 512,
         },
       ],
     })
+  })
+
+  // A turn as opencode 1.19.6 records it: one assistant message per step,
+  // each parented to the user prompt (shape captured from a live server).
+  function turn(agent: string, steps: number) {
+    const user = "msg_user"
+    const started = Date.now() - 60_000
+    return [
+      {
+        info: {
+          id: user,
+          role: "user",
+          time: { created: started },
+          summary: { diffs: [] },
+          agent,
+        },
+        parts: [{ type: "text", text: "go" }],
+      },
+      ...Array.from({ length: steps }, (_, index) => {
+        const last = index === steps - 1
+        const reason = last ? "stop" : "tool-calls"
+        return {
+          info: {
+            id: `msg_a${index}`,
+            role: "assistant",
+            parentID: user,
+            mode: agent,
+            agent,
+            time: {
+              created: started + 100 + index,
+              completed: started + 101 + index,
+            },
+            finish: reason,
+          },
+          parts: [{ type: "step-start" }, { type: "step-finish", reason }],
+        }
+      }),
+    ]
+  }
+
+  function councilOf(...sessionIds: string[]) {
+    const store = makeDb()
+    const council = findOrCreateCouncil(store.db, "user-1", "auth-review")
+    store.members.push(
+      ...sessionIds.map((sessionId, index) => ({
+        councilId: council.id,
+        userId: "user-1",
+        sessionId,
+        role: "",
+        createdAt: index + 1,
+      })),
+    )
+    return store
+  }
+
+  test("each member carries the step cap it runs under (#168)", async () => {
+    installStatusFetch({
+      status: { s1: { type: "idle" }, s2: { type: "idle" } },
+      messages: {
+        s1: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+        s2: [{ info: { role: "assistant", finish: "stop" }, parts: [] }],
+      },
+    })
+    const store = councilOf("s1", "s2")
+    const db = Object.assign(store.db, {
+      desktop: (id: string) =>
+        id === "user-1" ? { opencodePassword: "pw", agentStepCap: 1024 } : null,
+      threadModels: () => [
+        {
+          userId: "user-1",
+          sessionId: "s1",
+          providerId: null,
+          modelId: null,
+          effort: null,
+          agent: "build-unlimited",
+        },
+      ],
+    }) as Db
+    const body = (await (await statusRequest("auth-review", db)).json()) as {
+      members: { sessionId: string; stepCap: number | "unlimited" }[]
+    }
+    // bound to the no-cap agent, and the user's own cap (not always 512)
+    expect(
+      body.members.map((member) => [member.sessionId, member.stepCap]),
+    ).toEqual([
+      ["s1", "unlimited"],
+      ["s2", 1024],
+    ])
+  })
+
+  test("a member cut at the step cap is named, with the jobs it still owns (#168)", async () => {
+    installStatusFetch({
+      status: {},
+      messages: { s1: turn("build", 3), s2: turn("build", 1) },
+    })
+    const store = councilOf("s1", "s2")
+    Object.assign(store.db, {
+      desktop: (id: string) =>
+        id === "user-1" ? { opencodePassword: "pw", agentStepCap: 3 } : null,
+    })
+    processList = JSON.stringify([
+      { id: "p-0a000000", name: "integration-tests", session: "s1", pid: 4242 },
+      {
+        id: "p-0b000000",
+        name: "someone-elses",
+        session: "elsewhere",
+        pid: 4243,
+      },
+    ])
+    const body = (await (
+      await statusRequest("auth-review", store.db)
+    ).json()) as {
+      members: Record<string, unknown>[]
+    }
+    // The cut reads as a clean finish (stalled stays false) and is reported
+    // beside the verdict, with the owned jobs filtered to that member.
+    expect(body.members[0]).toMatchObject({
+      sessionId: "s1",
+      status: "idle",
+      stalled: false,
+      endState: "done",
+      stepCap: 3,
+      stepCapReached: true,
+      steps: 3,
+      processes: [
+        { id: "p-0a000000", name: "integration-tests", state: "running" },
+      ],
+    })
+    expect(body.members[1]).toMatchObject({ sessionId: "s2", status: "idle" })
+    expect(body.members[1]).not.toHaveProperty("stepCapReached")
+    expect(body.members[1]).not.toHaveProperty("processes")
+    // one desktop read served the whole council
+    expect(
+      execArgs.filter((args) => args[0] === "/usr/local/bin/ob-process"),
+    ).toHaveLength(1)
+  })
+
+  test("jobs started without --session are counted on the cut member only (#168)", async () => {
+    installStatusFetch({
+      status: {},
+      messages: { s1: turn("build", 3), s2: turn("build", 1) },
+    })
+    const store = councilOf("s1", "s2")
+    Object.assign(store.db, {
+      desktop: (id: string) =>
+        id === "user-1" ? { opencodePassword: "pw", agentStepCap: 3 } : null,
+    })
+    processList = JSON.stringify([
+      { id: "p-0c000000", name: "orphan-a", session: "unknown", pid: 7 },
+      { id: "p-0d000000", name: "orphan-b", session: "unknown", pid: 8 },
+    ])
+    const body = (await (
+      await statusRequest("auth-review", store.db)
+    ).json()) as {
+      members: Record<string, unknown>[]
+    }
+    expect(body.members[0]).toMatchObject({
+      stepCapReached: true,
+      processes: [],
+    })
+    expect(body.members[0].unattributedProcesses).toBe(2)
+    // an ordinary member gets neither the list nor the count
+    expect(body.members[1]).not.toHaveProperty("processes")
+    expect(body.members[1]).not.toHaveProperty("unattributedProcesses")
+  })
+
+  test("owned jobs are left off when the desktop cannot answer", async () => {
+    installStatusFetch({
+      status: {},
+      messages: {
+        s1: [
+          {
+            info: {
+              role: "assistant",
+              error: { name: "APIError", data: { message: "boom" } },
+              time: {
+                created: Date.now() - 5_000,
+                completed: Date.now() - 4_000,
+              },
+            },
+            parts: [],
+          },
+        ],
+      },
+    })
+    const store = councilOf("s1")
+    const body = (await (
+      await statusRequest("auth-review", store.db)
+    ).json()) as {
+      members: Record<string, unknown>[]
+    }
+    expect(body.members[0]).toMatchObject({
+      sessionId: "s1",
+      status: "idle",
+      stalled: true,
+      endState: "error",
+    })
+    // absent is "unknown", never "none running"
+    expect(body.members[0]).not.toHaveProperty("processes")
+    expect(body.members[0]).not.toHaveProperty("stepCapReached")
   })
 
   test("a flaky session/status fetch is retried once (#139)", async () => {

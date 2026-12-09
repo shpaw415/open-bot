@@ -1,0 +1,1 @@
+ALTER TABLE `thread_models` ADD `agent` text;

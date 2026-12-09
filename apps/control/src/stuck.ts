@@ -1,6 +1,6 @@
 import type { Db } from "@open-bot/db"
 import { desktopPhase, endpoint } from "./docker"
-import { applyThinkingEffort } from "./effort"
+import { applyThinkingEffort, threadNudgeAgent } from "./effort"
 import type { EventHub } from "./events"
 
 export const STUCK_TOOL_MS = 1_200_000
@@ -164,12 +164,14 @@ async function sweepUser(
       type: "session.stuck",
       properties: { sessionID: sessionId, message: STUCK_MESSAGE },
     })
-    // a dead-silent turn is worse than a late one: ask the agent to wrap up
+    // a dead-silent turn is worse than a late one: ask the agent to wrap up.
+    // The nudge runs on the thread's own agent: a hard-coded `build` would
+    // put an unlimited member's wrap-up on the capped one (#168).
     const nudgeKey = key
     if (now - (nudged.get(nudgeKey) ?? 0) >= NUDGE_MS) {
       nudged.set(nudgeKey, now)
       const nudgeBody: Record<string, unknown> = {
-        agent: "build",
+        agent: threadNudgeAgent(db, userId, sessionId),
         parts: [{ type: "text", text: WRAP_UP_PROMPT }],
       }
       await applyThinkingEffort(db, userId, nudgeBody)

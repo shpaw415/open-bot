@@ -6,7 +6,7 @@ import type {
   WatchdogSeverity,
 } from "@open-bot/db"
 import { endpoint } from "./docker"
-import { applyThinkingEffort } from "./effort"
+import { applyThinkingEffort, DEFAULT_STEPS_AGENT } from "./effort"
 import type { EventHub } from "./events"
 import { sha256 } from "./passwords"
 import { providerBaseUrl, watchdogProviderById } from "./watchdog-catalog"
@@ -375,8 +375,12 @@ export async function stopSession(
     signal: AbortSignal.timeout(15_000),
   }).catch(() => null)
   if (!aborted?.ok) return false
+  // A security stop's wrap-up always runs on the capped agent (#168): an
+  // unlimited member must not get an uncapped turn out of being stopped.
+  // The thread's own binding lives in the control plane and is re-applied
+  // on its next ordinary prompt, so this does not change it.
   const wrapUp: Record<string, unknown> = {
-    agent: "build",
+    agent: DEFAULT_STEPS_AGENT,
     parts: [
       {
         type: "text",

@@ -1,11 +1,11 @@
-import type { Db, User } from "@open-bot/db"
+import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
 import {
   type CouncilView,
   findOrCreateCouncil,
   sanitizeCouncilName,
   sanitizeRole,
 } from "./councils"
-import { createSession, splitModelRef, UNLIMITED_STEPS_AGENT } from "./cron"
+import { createSession, splitModelRef } from "./cron"
 import {
   delegationCreatorOf,
   lastTurnEnd,
@@ -20,9 +20,17 @@ import { resolveDesktopDaemon } from "./desktop-daemon"
 import {
   applyModelChoice,
   resolveThreadModel,
+  stepLimitReached,
+  stepsAgent,
+  storedThreadAgent,
   type ThreadModelChoice,
   type ThreadModelRow,
+  type ThreadStepsChoice,
   threadModelChoice,
+  threadStepCap,
+  threadStepsView,
+  turnAgent,
+  UNLIMITED_STEPS_AGENT,
   validateModelChoice,
 } from "./effort"
 import type { EventHub } from "./events"
@@ -39,6 +47,7 @@ import {
   personaScope,
   resolvePersona,
 } from "./personas"
+import { type DesktopProcess, desktopProcessesOrUnknown } from "./processes"
 import {
   destroySandboxBySession,
   launchSandbox,
@@ -322,11 +331,14 @@ export function parseThreadModelChoice(
  * A hot model update for a live thread (`ob-thread model`, or the flags on
  * `ob-thread post`). Each half is tri-state: absent = keep the stored pick,
  * null (or an empty string) = clear it back to the desktop default, a value
- * = set it. Shape errors are 400s here, like parseThreadModelChoice.
+ * = set it. The steps half follows the same rule (#168): `unlimited` binds
+ * the no-cap agent, `default` (or null) the capped one. Shape errors are
+ * 400s here, like parseThreadModelChoice.
  */
 export type ThreadModelUpdate = {
   model?: { providerID: string; modelID: string } | null
   effort?: string | null
+  steps?: ThreadStepsChoice
 }
 
 export function parseThreadModelUpdate(
@@ -359,6 +371,19 @@ export function parseThreadModelUpdate(
       update.effort = parsed.choice?.effort ?? null
     }
   }
+  if ("steps" in body) {
+    const raw = body.steps
+    const text = typeof raw === "string" ? raw.trim().toLowerCase() : ""
+    // Only a string can say "default": a number or a boolean is a bad
+    // value, not a silent clear.
+    if (
+      raw === null ||
+      (typeof raw === "string" && (text === "" || text === "default"))
+    )
+      update.steps = "default"
+    else if (text === "unlimited") update.steps = "unlimited"
+    else return { error: 'steps must be "unlimited" or "default"' }
+  }
   return { update }
 }
 
@@ -368,7 +393,7 @@ export function mergeThreadModelUpdate(
   update: ThreadModelUpdate,
 ): ThreadModelChoice {
   const current = threadModelChoice(stored)
-  return {
+  const merged: ThreadModelChoice = {
     providerID:
       update.model !== undefined
         ? (update.model?.providerID ?? null)
@@ -380,6 +405,10 @@ export function mergeThreadModelUpdate(
     effort:
       update.effort !== undefined ? update.effort : (current?.effort ?? null),
   }
+  const agent =
+    update.steps === undefined ? current?.agent : stepsAgent(update.steps)
+  if (agent) merged.agent = agent
+  return merged
 }
 
 function persistThreadModel(
@@ -388,7 +417,8 @@ function persistThreadModel(
   sessionId: string,
   choice: ThreadModelChoice,
 ) {
-  if (!choice.providerID && !choice.modelID && !choice.effort) {
+  const agent = choice.agent ?? null
+  if (!choice.providerID && !choice.modelID && !choice.effort && !agent) {
     db.clearThreadModel(userId, sessionId)
     return
   }
@@ -398,6 +428,7 @@ function persistThreadModel(
     providerId: choice.providerID,
     modelId: choice.modelID,
     effort: choice.effort,
+    agent,
   })
 }
 
@@ -406,7 +437,9 @@ function persistThreadModel(
  * model does not offer is refused (same 400 as start, naming the levels);
  * an effort merely carried over from the stored pick that the new model
  * does not offer is dropped and reported — the dashboard picker's rule, so
- * switching models never strands the caller on a stale variant.
+ * switching models never strands the caller on a stale variant. A steps-only
+ * update re-validates nothing: the model halves are exactly what every
+ * prompt already carried.
  */
 async function resolveModelUpdate(
   db: Db,
@@ -418,6 +451,8 @@ async function resolveModelUpdate(
   | { error: string }
 > {
   const merged = mergeThreadModelUpdate(stored, update)
+  if (update.model === undefined && update.effort === undefined)
+    return { choice: merged, effortDropped: null }
   const error = await validateModelChoice(db, userId, merged)
   if (!error) return { choice: merged, effortDropped: null }
   const effortExplicit = update.effort !== undefined && update.effort !== null
@@ -433,10 +468,13 @@ async function resolveModelUpdate(
  * One thread's model view for the agent routes: the effective pick (stored
  * halves over the desktop default) plus the explicit per-thread halves, so
  * the caller can tell what is pinned to this thread from what is inherited.
+ * `stepCap` is the cap its prompts run under; `thread.steps` the pinned
+ * binding behind it (#168).
  */
 function threadModelView(db: Db, userId: string, sessionId: string) {
   const desktop = db.desktop(userId)
-  const resolved = resolveThreadModel(db.threadModel(userId, sessionId), {
+  const stored = threadModelRow(db, userId, sessionId)
+  const resolved = resolveThreadModel(stored, {
     providerID: desktop?.selectedProvider ?? null,
     modelID: desktop?.selectedModel ?? null,
     thinkingEffort: desktop?.thinkingEffort ?? null,
@@ -448,13 +486,105 @@ function threadModelView(db: Db, userId: string, sessionId: string) {
         ? `${resolved.providerID}/${resolved.modelID}`
         : null,
     effort: resolved.thinkingEffort,
+    // A sandbox profile sets its own step limit: the user's cap would be
+    // a lie about a sandbox thread, so it is simply not reported.
+    ...(db.sandboxBySession?.(sessionId)
+      ? {}
+      : { stepCap: threadStepCap(stored, desktop?.agentStepCap) }),
     thread: {
       model:
         resolved.thread?.providerID && resolved.thread.modelID
           ? `${resolved.thread.providerID}/${resolved.thread.modelID}`
           : null,
       effort: resolved.thread?.effort ?? null,
+      steps: threadStepsView(stored),
     },
+  }
+}
+
+/** A thread's stored pick, or null — on a stub db that has no lookup too. */
+function threadModelRow(
+  db: Db,
+  userId: string,
+  sessionId: string,
+): ThreadModelRow | null {
+  return typeof db.threadModel === "function"
+    ? db.threadModel(userId, sessionId)
+    : null
+}
+
+/** The user's effective step cap: their configured value, else 512. */
+function userStepCap(db: Db, userId: string): number {
+  return db.desktop(userId)?.agentStepCap ?? DEFAULT_AGENT_STEP_CAP
+}
+
+/** What every desktop-branch status receipt carries about the step cap. */
+function statusStepCap(
+  db: Db,
+  userId: string,
+  sessionId: string,
+): { stepCap: number | "unlimited" } {
+  return {
+    stepCap: threadStepCap(
+      threadModelRow(db, userId, sessionId),
+      userStepCap(db, userId),
+    ),
+  }
+}
+
+export type OwnedProcessView = { id: string; name: string; state: string }
+
+export type OwnedProcessReport = {
+  /** Live jobs registered under exactly this session. */
+  owned: OwnedProcessView[]
+  /**
+   * Live jobs started without `--session` (`ob-process` records them under
+   * "unknown"): they belong to nobody in particular, so they are counted,
+   * never listed as this member's and never folded into "none".
+   */
+  unattributed: number
+}
+
+// A desktop saturated by a cold Chromium start can hold a `docker exec` for
+// tens of seconds (#279): the receipt must not wait on it.
+export const OWNED_PROCESSES_BUDGET_MS = 4_000
+// The exec client itself is killed past this, so a saturated desktop does
+// not accumulate one hanging `docker exec` per status call behind the race.
+export const OWNED_PROCESSES_EXEC_MS = OWNED_PROCESSES_BUDGET_MS + 1_500
+
+/**
+ * The live ob-process jobs a member still owns (#168): the issue's stalled
+ * worker had a registered test job whose receipt nobody collected. Every
+ * listed row is live (`ob-process list` prunes the dead), so the state is
+ * "running". Best effort — null when the desktop did not answer in budget,
+ * does not have ob-process yet, or answered something that is not its
+ * listing; the caller omits the field then, which is not the same as
+ * "none running".
+ */
+export async function ownedProcessReport(
+  userId: string,
+  sessionId: string,
+  listing?: Promise<DesktopProcess[] | null> | null,
+): Promise<OwnedProcessReport | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const listed = await Promise.race([
+      listing ?? desktopProcessesOrUnknown(userId, OWNED_PROCESSES_EXEC_MS),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), OWNED_PROCESSES_BUDGET_MS)
+      }),
+    ])
+    if (!listed) return null
+    return {
+      owned: listed
+        .filter((row) => row.session === sessionId)
+        .map((row) => ({ id: row.id, name: row.name, state: "running" })),
+      unattributed: listed.filter((row) => row.session === "unknown").length,
+    }
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -1172,7 +1302,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
   // long council members and background jobs that would outlive the step cap.
   if (body.steps !== undefined && body.steps !== "unlimited")
     return json({ error: 'steps must be "unlimited" or omitted' }, 400)
-  const unlimitedSteps = body.steps === "unlimited"
+  const threadAgent = body.steps === "unlimited" ? UNLIMITED_STEPS_AGENT : null
   // Per-thread model/effort pick — one per council member, so a council can
   // mix a cheap researcher with a deep-reasoning reviewer.
   const parsedChoice = parseThreadModelChoice(body)
@@ -1222,7 +1352,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
         { error: "sandbox threads do not take delegation wakes (from)" },
         400,
       )
-    if (unlimitedSteps)
+    if (threadAgent)
       return json(
         { error: "the sandbox profile sets the step limit, not steps" },
         400,
@@ -1309,7 +1439,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
       effectiveTitle,
       undefined,
       ruleset,
-      unlimitedSteps ? UNLIMITED_STEPS_AGENT : null,
+      threadAgent,
     )
   } catch (error) {
     return json(
@@ -1337,13 +1467,17 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
     })
   }
   if (persona) db.setThreadPersona(agent.id, sessionId, persona.persona.id)
-  if (effectiveChoice)
+  // The binding is stored here, not only on the opencode session: prompts
+  // pick their agent off the request body, so the control plane is the one
+  // place that can keep re-applying it (#168).
+  if (effectiveChoice || threadAgent)
     db.setThreadModel({
       userId: agent.id,
       sessionId,
-      providerId: effectiveChoice.providerID,
-      modelId: effectiveChoice.modelID,
-      effort: effectiveChoice.effort,
+      providerId: effectiveChoice?.providerID ?? null,
+      modelId: effectiveChoice?.modelID ?? null,
+      effort: effectiveChoice?.effort ?? null,
+      ...(threadAgent ? { agent: threadAgent } : {}),
     })
   if (delegation.creator) {
     recordDelegation(
@@ -1359,6 +1493,10 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
     const promptBody: Record<string, unknown> = {
       parts: [{ type: "text", text: message }],
     }
+    // The session-level agent is not what a prompt runs on (see
+    // UNLIMITED_STEPS_AGENT): the first prompt carries the binding itself,
+    // or an unlimited start was capped from its very first turn.
+    if (threadAgent) promptBody.agent = threadAgent
     const line = await threadPromptSystem(
       db,
       agent.id,
@@ -1427,6 +1565,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
   if (effectiveChoice?.providerID && effectiveChoice.modelID)
     result.model = `${effectiveChoice.providerID}/${effectiveChoice.modelID}`
   if (effectiveChoice?.effort) result.effort = effectiveChoice.effort
+  if (threadAgent) result.steps = "unlimited"
   if (modelInherited) result.modelInherited = true
   if (watchesDelegation)
     result.wake = {
@@ -1711,6 +1850,9 @@ export function lastActivityAt(messages: unknown): number | null {
 // sleep loop; the same manageable scope as stop/post applies. A dead desktop
 // answers a definite `desktop_down` state (with OOM info) instead of a
 // neutral error, so a silently OOM-killed council is visible in wait output.
+// Every desktop receipt carries `stepCap` (#168): the cap the thread's
+// prompts run under, which the start flag alone never proved — the binding
+// now lives in the control plane.
 async function threadStatus(id: string, db: Db, agent: User) {
   const sandboxRow = db.sandboxBySession?.(id) ?? null
   if (sandboxRow) {
@@ -1736,6 +1878,9 @@ async function threadStatus(id: string, db: Db, agent: User) {
     const state = typeof entry.type === "string" ? entry.type : "idle"
     return json({ id, running: state !== "idle", state })
   }
+  // The sandbox profile sets its own step limit; only desktop threads run
+  // under the user's cap.
+  const stepCap = statusStepCap(db, agent.id, id)
   const resolved = await resolveDesktopDaemon(db, agent)
   if (!resolved.ready) {
     if (resolved.desktop)
@@ -1744,6 +1889,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
         running: false,
         state: "desktop_down",
         desktop: resolved.desktop,
+        ...stepCap,
       })
     return json({ error: resolved.error }, resolved.status)
   }
@@ -1768,6 +1914,7 @@ async function threadStatus(id: string, db: Db, agent: User) {
       statusError: statusMap
         ? "message list unavailable"
         : "session/status unavailable and no completed newest turn could be verified",
+      ...stepCap,
     })
   if (!statusMap?.[id]) {
     // Absence from the status map is ambiguous: a just-created session has
@@ -1780,11 +1927,12 @@ async function threadStatus(id: string, db: Db, agent: User) {
     if (list?.status === 404) return json({ error: "session not found" }, 404)
     const derived = observed.state
     if (derived === "starting")
-      return json({ id, running: true, state: "starting" })
+      return json({ id, running: true, state: "starting", ...stepCap })
     const body: Record<string, unknown> = {
       id,
       running: false,
       state: derived,
+      ...stepCap,
     }
     const creator = delegationCreatorOf(db, agent.id, id)
     if (creator) body.creatorSessionId = creator
@@ -1812,10 +1960,35 @@ async function threadStatus(id: string, db: Db, agent: User) {
       if (stop.stopKind) body.stopKind = stop.stopKind
       body.resetAt = providerResetAt(end.detail)
     }
+    // A capped turn ends on opencode's forced text-only step and reads as a
+    // clean `done`; the one measurable trace is the turn's step count
+    // reaching the cap (stepLimitReached). Reported beside the verdict,
+    // never folded into it.
+    const limit = stepLimitReached({
+      messages,
+      ranAgent: turnAgent(messages),
+      storedAgent: storedThreadAgent(threadModelRow(db, agent.id, id)),
+      cap: userStepCap(db, agent.id),
+    })
+    if (limit) {
+      body.stepCapReached = true
+      body.steps = limit.steps
+    }
+    // A stalled or step-cut member may still own registered jobs whose
+    // receipts nobody will collect (#168): name them when the desktop
+    // answers, and say nothing when it does not.
+    if (body.state === "stalled" || limit) {
+      const report = await ownedProcessReport(agent.id, id)
+      if (report) {
+        body.processes = report.owned
+        if (report.unattributed > 0)
+          body.unattributedProcesses = report.unattributed
+      }
+    }
     return json(body)
   }
   const state = observed.state
-  return json({ id, running: state !== "idle", state })
+  return json({ id, running: state !== "idle", state, ...stepCap })
 }
 
 async function stopThread(id: string, db: Db, agent: User) {
@@ -1849,12 +2022,16 @@ async function postThread(
       { error: `message is limited to ${MESSAGE_LIMIT} characters` },
       400,
     )
-  // Optional hot model switch riding this turn: the new pick stamps this
-  // prompt and persists for later turns. Absent halves keep the stored pick.
+  // Optional hot switch riding this turn: the new model/effort pick and the
+  // step-cap binding (`--steps`) stamp this prompt and persist for later
+  // turns. Absent halves keep the stored values.
   const parsedUpdate = parseThreadModelUpdate(body)
   if ("error" in parsedUpdate) return json({ error: parsedUpdate.error }, 400)
   const update = parsedUpdate.update
-  const hasUpdate = update.model !== undefined || update.effort !== undefined
+  const hasUpdate =
+    update.model !== undefined ||
+    update.effort !== undefined ||
+    update.steps !== undefined
   // Deferred relaunch (#285): `at` sends nothing now. Checked first since
   // it is a pure read of the request — a bad time is refused before any
   // desktop round trip.
@@ -1865,7 +2042,7 @@ async function postThread(
     return json(
       {
         error:
-          "a deferred post cannot switch model or effort — run `ob-thread model ID --model …` first; that pick applies to the deferred prompt",
+          "a deferred post cannot switch model, effort, or steps — run `ob-thread model ID --model …` / `--steps …` first; that pick applies to the deferred prompt",
         code: "at_model_switch",
       },
       400,
@@ -1885,10 +2062,11 @@ async function postThread(
   const { base, headers } = resolved
   if (resolved.sandboxId) {
     // Sandbox follow-ups stay on the broker model and the sandbox agent;
-    // no persona/screen system line (those are desktop concepts).
+    // no persona/screen system line (those are desktop concepts). The
+    // profile sets the step limit, so --steps is refused like the model.
     if (hasUpdate)
       return json(
-        { error: "sandbox threads cannot switch model or effort" },
+        { error: "sandbox threads cannot switch model, effort, or steps" },
         400,
       )
     const allowed = await manageableThread(id, base, headers, db, agent)
@@ -1965,6 +2143,8 @@ async function postThread(
   // Posts carry the same persona + screen system line as the first prompt:
   // a member created without --message is briefed through here, and every
   // member needs its screen/session id on each turn to drive the browser.
+  // `choice` carries the stored agent, so every post re-applies the binding
+  // (#168) — opencode would otherwise run the turn on its default agent.
   const promptBody = await threadPostBody(
     db,
     agent.id,
@@ -1992,6 +2172,12 @@ async function postThread(
       result.model = `${choice.providerID}/${choice.modelID}`
     if (choice.effort) result.effort = choice.effort
     if (effortDropped) result.effortDropped = effortDropped
+    // The cap this turn ran under: "unlimited", or the user's number.
+    if (update.steps !== undefined)
+      result.steps = threadStepCap(
+        threadModelRow(db, agent.id, id),
+        userStepCap(db, agent.id),
+      )
   }
   return json(result)
 }
@@ -2070,7 +2256,8 @@ async function getThreadModel(id: string, db: Db, agent: User) {
 // Hot-switches a managed thread's model pick without posting
 // (`ob-thread model ID --model …`). The model is stamped per prompt, so the
 // change takes effect on the thread's next turn — a turn already running
-// keeps its model, and nothing restarts or is recreated.
+// keeps its model, and nothing restarts or is recreated. The step-cap
+// binding switches the same way (`--steps unlimited|default`, #168).
 async function setThreadModelRoute(
   req: Request,
   id: string,
@@ -2078,13 +2265,20 @@ async function setThreadModelRoute(
   agent: User,
 ) {
   if (db.sandboxBySession?.(id))
-    return json({ error: "sandbox threads cannot switch model or effort" }, 400)
+    return json(
+      { error: "sandbox threads cannot switch model, effort, or steps" },
+      400,
+    )
   const body = (await req.json().catch(() => ({}))) as Record<string, unknown>
   const parsed = parseThreadModelUpdate(body)
   if ("error" in parsed) return json({ error: parsed.error }, 400)
   const update = parsed.update
-  if (update.model === undefined && update.effort === undefined)
-    return json({ error: "model or effort is required" }, 400)
+  if (
+    update.model === undefined &&
+    update.effort === undefined &&
+    update.steps === undefined
+  )
+    return json({ error: "model, effort, or steps is required" }, 400)
   const resolved = await opencodeBase(db, agent)
   if ("error" in resolved) return resolved.error
   const { base, headers } = resolved
@@ -2093,7 +2287,7 @@ async function setThreadModelRoute(
   const next = await resolveModelUpdate(
     db,
     agent.id,
-    db.threadModel(agent.id, id),
+    threadModelRow(db, agent.id, id),
     update,
   )
   if ("error" in next) return json({ error: next.error }, 400)

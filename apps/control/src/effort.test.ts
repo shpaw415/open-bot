@@ -10,8 +10,13 @@ const {
   applyThinkingEffort,
   applyThreadModelChoice,
   clearModelVariants,
+  isCompactionUserMessage,
   resolveThreadModel,
+  stepLimitReached,
   supportsEffort,
+  threadNudgeAgent,
+  turnAgent,
+  turnSteps,
   validateModelChoice,
 } = await import("./effort")
 
@@ -414,5 +419,237 @@ describe("applyThreadModelChoice", () => {
       body,
     )
     expect(body.variant).toBe("high")
+  })
+})
+
+// #168: the step count of a turn, across opencode's own mid-turn compaction
+// messages (shapes read off the 1.19.6 source, session/compaction.ts).
+describe("turnSteps / stepLimitReached (#168)", () => {
+  const user = (text = "run the migration") => ({
+    info: { id: "u", role: "user", time: { created: 1 } },
+    parts: [{ type: "text", text }],
+  })
+  const step = (n: number, agent = "build") => ({
+    info: {
+      id: `a${n}`,
+      role: "assistant",
+      agent,
+      time: { created: n, completed: n + 1 },
+    },
+    parts: [{ type: "tool", callID: `c${n}` }],
+  })
+  const steps = (from: number, count: number, agent = "build") =>
+    Array.from({ length: count }, (_, i) => step(from + i, agent))
+  const compactionRequest = (auto = true) => ({
+    info: { id: `cr${auto}`, role: "user", time: { created: 1 } },
+    parts: [{ type: "compaction", auto }],
+  })
+  const summary = {
+    info: {
+      id: "s",
+      role: "assistant",
+      summary: true,
+      mode: "compaction",
+      agent: "compaction",
+      time: { created: 1 },
+    },
+    parts: [],
+  }
+  const continueMessage = {
+    info: { id: "cc", role: "user", time: { created: 1 } },
+    parts: [
+      {
+        type: "text",
+        synthetic: true,
+        metadata: { compaction_continue: true },
+        text: "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.",
+      },
+    ],
+  }
+  // A turn that auto-compacted once: `before` steps, compaction, `after`.
+  const compactedTurn = (before: number, after: number) => [
+    user(),
+    ...steps(1, before),
+    compactionRequest(),
+    summary,
+    continueMessage,
+    ...steps(1000, after),
+  ]
+  const cut = (messages: unknown, cap = 512) =>
+    stepLimitReached({
+      messages,
+      ranAgent: turnAgent(messages),
+      storedAgent: null,
+      cap,
+    })
+
+  test("a mid-turn compaction is a step: a cut turn reads its cap exactly", () => {
+    // Measured on opencode 1.19.6 with a stub provider: with a cap of 6 and
+    // one mid-turn compaction the forced text-only reply comes at FIVE main
+    // assistant messages — the compaction spent the sixth and left a summary
+    // where a main message would be. Counted with its summary the turn
+    // reads six; without it a cut turn read five and passed for a clean one,
+    // so the cap verdict, the STEP CAP line and the wait warning stayed
+    // silent on real turns, which nearly all compact.
+    for (const cap of [6, 9]) {
+      const once = compactedTurn(cap - 2, 1)
+      expect(turnSteps(once), `cap ${cap}`).toBe(cap)
+      expect(cut(once, cap), `cap ${cap}`).toEqual({ steps: cap, cap })
+      // One step fewer before the compaction: a turn that stopped short.
+      expect(cut(compactedTurn(cap - 3, 1), cap), `cap ${cap}`).toBeNull()
+    }
+    // With no compaction at all the cap is read exactly, as before.
+    const plain = [user(), ...steps(1, 6)]
+    expect(turnSteps(plain)).toBe(6)
+    expect(cut(plain, 6)).toEqual({ steps: 6, cap: 6 })
+    // The counter is not reset by the compaction: it keeps adding, and a
+    // turn in flight right after one is no verdict yet either way.
+    expect(turnSteps(compactedTurn(400, 112))).toBe(513)
+    expect(cut(compactedTurn(400, 111))).toEqual({ steps: 512, cap: 512 })
+    expect(cut(compactedTurn(400, 110))).toBeNull()
+  })
+
+  test("only opencode's compaction messages fail to start a turn", () => {
+    const messages = compactedTurn(3, 2)
+    expect(isCompactionUserMessage(messages, 0)).toBe(false)
+    expect(isCompactionUserMessage(messages, 4)).toBe(true)
+    expect(isCompactionUserMessage(messages, 6)).toBe(true)
+    // anything that is not a message with parts
+    expect(isCompactionUserMessage([null, 7, "x"], 0)).toBe(false)
+    expect(isCompactionUserMessage([null, 7, "x"], 1)).toBe(false)
+    expect(isCompactionUserMessage([null, 7, "x"], 2)).toBe(false)
+  })
+
+  test("after a manual /compact the person's next prompt starts a new turn", () => {
+    // A user message that merely follows a summary is a real prompt: counting
+    // across it would read an ordinary short turn as a cut.
+    const messages = [
+      user("first task"),
+      ...steps(1, 3),
+      compactionRequest(false),
+      summary,
+      user("now the next task"),
+      ...steps(4, 2),
+    ]
+    expect(turnSteps(messages)).toBe(2)
+    expect(cut(messages)).toBeNull()
+    expect(
+      stepLimitReached({
+        messages,
+        ranAgent: "build",
+        storedAgent: null,
+        cap: 2,
+      }),
+    ).toEqual({
+      steps: 2,
+      cap: 2,
+    })
+  })
+
+  test("in flight right after a compaction is not a finished turn", () => {
+    // The turn ends on opencode's "Continue…": nothing has been answered yet,
+    // so no verdict — even when the partial count already passes a lowered cap.
+    expect(cut(compactedTurn(400, 0), 256)).toBeNull()
+    // and a turn whose last step is still open
+    const open = [
+      user(),
+      {
+        info: {
+          id: "a",
+          role: "assistant",
+          agent: "build",
+          time: { created: 1 },
+        },
+        parts: [],
+      },
+    ]
+    expect(cut(open, 1)).toBeNull()
+  })
+
+  test("the agent that ran the turn beats the stored binding", () => {
+    const messages = [user(), ...steps(1, 3, "build-unlimited")]
+    expect(turnAgent(messages)).toBe("build-unlimited")
+    expect(
+      stepLimitReached({
+        messages,
+        ranAgent: turnAgent(messages),
+        storedAgent: "build",
+        cap: 1,
+      }),
+    ).toBeNull()
+    // an unknown agent never counts as ours
+    const plugin = [user(), ...steps(1, 3, "plugin-agent")]
+    expect(
+      stepLimitReached({
+        messages: plugin,
+        ranAgent: "plugin-agent",
+        storedAgent: null,
+        cap: 1,
+      }),
+    ).toBeNull()
+    // nothing recorded on the messages: the stored binding decides
+    const bare = [
+      user(),
+      {
+        info: {
+          id: "a",
+          role: "assistant",
+          time: { created: 1, completed: 2 },
+        },
+        parts: [],
+      },
+    ]
+    expect(
+      stepLimitReached({
+        messages: bare,
+        ranAgent: null,
+        storedAgent: "build-unlimited",
+        cap: 1,
+      }),
+    ).toBeNull()
+    expect(
+      stepLimitReached({
+        messages: bare,
+        ranAgent: null,
+        storedAgent: null,
+        cap: 1,
+      }),
+    ).toEqual({ steps: 1, cap: 1 })
+  })
+
+  test("an unreadable list, no turn, or a bad cap is never a cut", () => {
+    expect(turnSteps(null)).toBeNull()
+    expect(turnSteps("nope")).toBeNull()
+    expect(turnSteps([step(1), step(2)])).toBeNull()
+    expect(cut(null)).toBeNull()
+    expect(cut(compactedTurn(400, 112), 0)).toBeNull()
+    expect(cut(compactedTurn(400, 112), 1.5)).toBeNull()
+  })
+})
+
+describe("threadNudgeAgent (#168)", () => {
+  const db = (agent: string | null) =>
+    ({
+      threadModel: () =>
+        agent === null
+          ? null
+          : {
+              sessionId: "s",
+              providerId: null,
+              modelId: null,
+              effort: null,
+              agent,
+            },
+    }) as unknown as Db
+
+  test("a bound thread is nudged on its own agent, anything else on the capped default", () => {
+    expect(threadNudgeAgent(db("build-unlimited"), "u", "s")).toBe(
+      "build-unlimited",
+    )
+    expect(threadNudgeAgent(db("build"), "u", "s")).toBe("build")
+    expect(threadNudgeAgent(db(null), "u", "s")).toBe("build")
+    // a value opencode would refuse is never sent upstream
+    expect(threadNudgeAgent(db("plugin-agent"), "u", "s")).toBe("build")
+    expect(threadNudgeAgent({} as Db, "u", "s")).toBe("build")
   })
 })
