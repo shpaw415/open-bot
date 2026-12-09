@@ -1567,6 +1567,12 @@ async function cli(args: string[], env: Record<string, string>) {
   return { exitCode, stdout, stderr }
 }
 
+// The end-to-end case spawns the real CLI, whose clock is the real one: a
+// fixed "later" expires the moment wall-clock time passes it, so its session
+// is minted one hour ahead of now instead. The in-process cases keep their
+// fixed times through the injected clock.
+const anHourAhead = () => new Date(Date.now() + 3_600_000).toISOString()
+
 describe("ob-pages-logs end to end", () => {
   test("the real CLI sends GET with the session header and prints no token", async () => {
     const { home, writeOAuth, cleanup } = withHome()
@@ -1608,7 +1614,7 @@ describe("ob-pages-logs end to end", () => {
       },
     })
     try {
-      writeOAuth()
+      writeOAuth(TOKEN, anHourAhead())
       const env = {
         HOME: home,
         PATH: "/usr/bin:/bin",
