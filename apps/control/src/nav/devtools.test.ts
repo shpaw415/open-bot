@@ -4,10 +4,12 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   consoleText,
+  type DocumentMarker,
   documentMarkerFromEvent,
   eventOrigin,
   mergeNetworkEvent,
   type NetMap,
+  nextDocumentMarker,
   readAppliedSignature,
   readConsole,
   readConsoleWindow,
@@ -439,14 +441,13 @@ test("document markers follow cross-document main-frame navigations only", () =>
     source: "navigation",
   })
   expect(JSON.stringify(marker)).not.toContain("SYNTHETIC")
-  // Same-document route changes keep the document and its scope.
+  // Same-document route changes keep the document and its scope. Chrome
+  // reports them as `Page.navigatedWithinDocument`, never as a frameNavigated
+  // with that type.
   expect(
     documentMarkerFromEvent("target", {
-      method: "Page.frameNavigated",
-      params: {
-        frame: { ...frame, loaderId: "L1" },
-        type: "navigatedWithinDocument",
-      },
+      method: "Page.navigatedWithinDocument",
+      params: { frame, type: "navigatedWithinDocument" },
     }),
   ).toBeNull()
   // Sub-frames never move the main document's start.
@@ -586,4 +587,57 @@ test("applied signature defaults to off without a recorder report", () => {
     }),
   )
   expect(readAppliedSignature(dir)).toBe(viewportSignature(spec))
+})
+
+test("a back-forward-cache restore keeps the document's start, a new document replaces it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ob-devtools-test-"))
+  try {
+    const first: DocumentMarker = {
+      version: 1,
+      targetId: "target",
+      frameId: "main",
+      loaderId: "L1",
+      url: "https://a.test/page",
+      startedAt: 100,
+      source: "navigation",
+    }
+    writeDocumentMarker(dir, first)
+    // The restore replays the navigation of a document that never went away:
+    // same loader, a later "now" — the original start must survive.
+    const restore = documentMarkerFromEvent(
+      "target",
+      {
+        method: "Page.frameNavigated",
+        params: {
+          frame: { id: "main", loaderId: "L1", url: "https://a.test/page" },
+          type: "BackForwardCacheRestore",
+        },
+      },
+      9_000,
+    ) as DocumentMarker
+    expect(restore?.startedAt).toBe(9_000)
+    expect(nextDocumentMarker(dir, restore as DocumentMarker)).toEqual(first)
+    // A real navigation (new loader) and another tab each replace the stamp.
+    const next = documentMarkerFromEvent(
+      "target",
+      {
+        method: "Page.frameNavigated",
+        params: {
+          frame: { id: "main", loaderId: "L2", url: "https://a.test/next" },
+        },
+      },
+      9_500,
+    ) as DocumentMarker
+    expect(nextDocumentMarker(dir, next as DocumentMarker)).toEqual(next)
+    const elsewhere = { ...restore, targetId: "other" }
+    expect(nextDocumentMarker(dir, elsewhere)).toEqual(elsewhere)
+    // An unreadable loader is never taken as "the same document".
+    const blind = { ...restore, loaderId: "" }
+    expect(nextDocumentMarker(dir, blind)).toEqual(blind)
+    // Nothing on disk yet: the marker stands.
+    rmSync(dir, { recursive: true, force: true })
+    expect(nextDocumentMarker(dir, restore as DocumentMarker)).toEqual(restore)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

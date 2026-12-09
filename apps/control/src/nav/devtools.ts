@@ -668,9 +668,13 @@ export function readConsole(
 // session, so `ob-chrome dialog` hands it the answer through a one-shot
 // request file. The request names the exact dialog (record sequence) and
 // expires, so a late or stale request can never answer a different dialog.
+// The sequence restarts at 0 whenever the recorder starts or re-attaches, so
+// the request also names the record's generation: a restarted recorder
+// tracking a new first dialog on the same tab must not receive an old answer.
 
 export type DialogAnswerRequest = PageBinding & {
   nonce: string
+  observerId: string
   sequence: number
   accept: boolean
   promptText?: string
@@ -699,7 +703,8 @@ export function writeDialogAnswer(dir: string, request: DialogAnswerRequest) {
   // Renamed into place: the recorder's poll must never read half a request.
   const file = dialogAnswerFile(dir)
   const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, JSON.stringify(request))
+  // A prompt answer is typed text: same permissions as the dialog record.
+  writeFileSync(temp, JSON.stringify(request), { mode: 0o600 })
   renameSync(temp, file)
 }
 
@@ -711,6 +716,8 @@ export function readDialogAnswer(dir: string): DialogAnswerRequest | null {
     if (
       typeof raw.nonce !== "string" ||
       !raw.nonce ||
+      typeof raw.observerId !== "string" ||
+      !raw.observerId ||
       typeof raw.targetId !== "string" ||
       typeof raw.browserEpoch !== "string" ||
       !Number.isSafeInteger(raw.sequence) ||
@@ -721,6 +728,7 @@ export function readDialogAnswer(dir: string): DialogAnswerRequest | null {
       return null
     return {
       nonce: raw.nonce,
+      observerId: String(raw.observerId),
       targetId: raw.targetId,
       browserEpoch: raw.browserEpoch,
       sequence: Number(raw.sequence),
@@ -748,7 +756,7 @@ export function writeDialogAnswerResult(
   mkdirSync(dir, { recursive: true })
   const file = dialogAnswerResultFile(dir)
   const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, JSON.stringify(result))
+  writeFileSync(temp, JSON.stringify(result), { mode: 0o600 })
   renameSync(temp, file)
 }
 
@@ -796,6 +804,8 @@ export async function serveDialogAnswer(
     dialog.state !== "open" ||
     dialog.targetId !== request.targetId ||
     dialog.browserEpoch !== request.browserEpoch ||
+    // Another recorder generation: its sequence numbers mean other dialogs.
+    dialog.observerId !== request.observerId ||
     dialog.sequence !== request.sequence ||
     now > request.expiresAt
   )
@@ -886,6 +896,23 @@ export function documentMarkerFromEvent(
     startedAt: now,
     source: "navigation",
   }
+}
+
+// A back-forward-cache restore replays `Page.frameNavigated` for a document
+// that never went away: same loaderId and same `performance.timeOrigin`
+// (measured on Chrome 158). The document did not start over, so its earlier
+// entries stay in the console scope — the stamp on disk is kept.
+export function nextDocumentMarker(
+  dir: string,
+  marker: DocumentMarker,
+): DocumentMarker {
+  if (!marker.loaderId) return marker
+  const current = readDocumentMarker(dir)
+  return current &&
+    current.targetId === marker.targetId &&
+    current.loaderId === marker.loaderId
+    ? current
+    : marker
 }
 
 export function writeDocumentMarker(dir: string, marker: DocumentMarker) {
@@ -1136,7 +1163,7 @@ export async function record(session: string): Promise<void> {
       const marker = documentMarkerFromEvent(markerTarget, raw, Date.now())
       if (marker) {
         try {
-          writeDocumentMarker(dir, marker)
+          writeDocumentMarker(dir, nextDocumentMarker(dir, marker))
         } catch {}
       }
     }

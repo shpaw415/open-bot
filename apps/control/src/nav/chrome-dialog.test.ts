@@ -347,6 +347,7 @@ test("leave on beforeunload reports the released navigation as a changed documen
     {
       targetId: "T1",
       browserEpoch: EPOCH,
+      observerId: "fake-recorder",
       nonce: expect.any(String),
       sequence: 1,
       accept: true,
@@ -460,10 +461,69 @@ test("a recorder that never takes the answer leaves an unknown outcome and a wit
     navigation: { dispatch: "unknown", outcome: "unknown" },
   })
   expect(String(result.receipt.detail)).toContain("did not take the answer")
+  expect(String(result.receipt.note)).toContain("was withdrawn")
+  expect(String(result.receipt.note)).not.toContain("handed over")
   // The request is withdrawn so a late recorder pass cannot answer a later
   // dialog with it.
   expect(existsSync(join(fake.dir, "dialog-answer.json"))).toBe(false)
   expect(fake.calls).toEqual([])
+}, 15_000)
+
+test("an answer is handed to the recorder once, even when the verb runs again", async () => {
+  // `withHeal` re-runs the verb on an unreachable screen: the second run
+  // must not hand the same dialog a second answer.
+  const previous = process.env.HOME
+  const home = mkdtempSync(join(tmpdir(), "ob-chrome-dialog-"))
+  process.env.HOME = home
+  navigated = false
+  record(home, "open", "confirm")
+  const fake = await fakeCdp(
+    join(home, ".open-bot/devtools", SESSION),
+    "keep-open",
+  )
+  try {
+    const attempt = { handed: false }
+    const first = await dialogCmd(
+      Number(fake.port),
+      SESSION,
+      {
+        action: "leave",
+      },
+      attempt,
+    )
+    expect(first.exitCode).toBe(2)
+    expect(first.receipt).toMatchObject({
+      code: "dialog_still_open",
+      navigation: { dispatch: "acknowledged" },
+    })
+    const again = await dialogCmd(
+      Number(fake.port),
+      SESSION,
+      {
+        action: "leave",
+      },
+      attempt,
+    )
+    expect(again.exitCode).toBe(2)
+    expect(again.receipt).toMatchObject({
+      code: "already_answered",
+      navigation: { dispatch: "unknown" },
+    })
+    expect(fake.answers).toHaveLength(1)
+    // The guard is one invocation's: a fresh invocation is judged afresh.
+    const fresh = await dialogCmd(Number(fake.port), SESSION, {
+      action: "leave",
+    })
+    expect(fresh.receipt).toMatchObject({
+      code: "dialog_still_open",
+      navigation: { dispatch: "acknowledged" },
+    })
+    expect(fake.answers).toHaveLength(2)
+  } finally {
+    await fake.stop()
+    process.env.HOME = previous
+    rmSync(home, { recursive: true, force: true })
+  }
 }, 15_000)
 
 test("a browser rejection is a definite not-applied answer, not an unknown", async () => {
@@ -520,6 +580,7 @@ test("the recorder answers only the exact dialog the request names", async () =>
   ): DialogAnswerRequest => ({
     targetId: "T1",
     browserEpoch: EPOCH,
+    observerId: "r",
     nonce: "n",
     sequence: 4,
     accept: true,
@@ -542,11 +603,13 @@ test("the recorder answers only the exact dialog the request names", async () =>
     await serveDialogAnswer(socket, dir, open)
     expect(sent).toEqual([])
     // Another dialog (sequence moved), another tab, another browser epoch,
+    // another recorder generation (its sequence numbers name other dialogs),
     // an expired request, or a closed record: refused, nothing sent.
     for (const bad of [
       request({ sequence: 3 }),
       request({ targetId: "T2" }),
       request({ browserEpoch: "other" }),
+      request({ observerId: "restarted-recorder" }),
       request({ expiresAt: Date.now() - 1 }),
     ]) {
       writeDialogAnswer(dir, bad)

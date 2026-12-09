@@ -734,6 +734,7 @@ async function sendDialogAnswer(
   writeDialogAnswer(dir, {
     targetId: record.targetId,
     browserEpoch: record.browserEpoch,
+    observerId: record.observerId,
     nonce,
     sequence: record.sequence,
     accept: params.accept,
@@ -778,10 +779,16 @@ async function waitDialogClosed(
   }
 }
 
+// One CLI invocation's handover state. The verb runs under `withHeal`, which
+// re-runs it when the screen is unreachable: a second handover could land on
+// whatever dialog is open by then, so the re-run is refused instead.
+export type DialogAttempt = { handed: boolean }
+
 export async function dialogCmd(
   port: number,
   session: string | undefined,
   request: DialogRequest,
+  attempt: DialogAttempt = { handed: false },
 ): Promise<{ receipt: DialogReceipt; exitCode: 0 | 1 | 2 }> {
   const startedAt = Date.now()
   const budget = NAVIGATION_BUDGET_MS + DIALOG_ANSWER_TIMEOUT_MS + 2000
@@ -839,8 +846,35 @@ export async function dialogCmd(
       receipt: refusal(info, "open", plan.code, plan.detail),
       exitCode: 1,
     }
+  if (attempt.handed) {
+    // Not a refusal that "sent nothing": the first run did hand the answer
+    // over, and its outcome is whatever the record now says.
+    return {
+      receipt: {
+        ...refusal(
+          info,
+          record.state,
+          "already_answered",
+          "this call already handed its answer to the recorder — it is not sent twice; read the dialog state (ob-page read) or the screen",
+        ),
+        navigation: {
+          outcome: "unknown",
+          dispatch: "unknown",
+          ...binding,
+          elapsedMs: Date.now() - startedAt,
+          code: "already_answered",
+          nextAction: "inspect",
+        },
+      },
+      exitCode: 2,
+    }
+  }
+  attempt.handed = true
+  // An empty loaderId means the attach seed could not read the frame tree:
+  // there is nothing to compare the landing document against.
   const marker = readDocumentMarker(dir)
-  const before = marker?.targetId === target.id ? marker.loaderId : null
+  const before =
+    marker?.targetId === target.id && marker.loaderId ? marker.loaderId : null
   const answered = await sendDialogAnswer(dir, record, plan.params)
   if (answered.dispatch === "not_sent") {
     const after = await waitDialogClosed(dir, binding, 500)
@@ -854,8 +888,14 @@ export async function dialogCmd(
   if (after?.state !== "closed") {
     const state = after?.state ?? "unknown"
     const code = state === "open" ? "dialog_still_open" : "dialog_state_unknown"
-    const note =
-      state === "open"
+    // A recorder that never took the request did not receive the answer: the
+    // request was withdrawn, and the note must not say it was handed over.
+    const withdrawn = String(answered.error ?? "").includes("did not take")
+    const note = withdrawn
+      ? state === "open"
+        ? "the recorder did not take the answer and the request was withdrawn — the dialog is still open; check ob-page read or the screen before trying again"
+        : "the recorder did not take the answer and the request was withdrawn — outcome unverified; check ob-page read or the screen"
+      : state === "open"
         ? "answer handed over, dialog still recorded open — do not resend blindly; check ob-page read or the screen"
         : "answer handed over, outcome unverified — do not resend blindly; check ob-page read or the screen"
     return {
@@ -951,8 +991,7 @@ function withDialog(
   before: string | null,
 ): DialogReceipt {
   const loader = receipt.navigation?.loaderId
-  const documentChanged =
-    before !== null && loader !== undefined ? loader !== before : undefined
+  const documentChanged = before && loader ? loader !== before : undefined
   return {
     ...receipt,
     dialog,
@@ -1161,6 +1200,13 @@ export async function consoleCmd(
   }
 }
 
+// The recorder stamps one document for the whole screen, a poll behind the
+// active tab: straight after `tab switch` it may still hold the previous
+// tab's document, so the read waits briefly for the active tab's own stamp.
+// An active-tab id that no longer names a page (the tab was closed outside
+// the CLI) falls back to the page every other verb picks.
+const DOCUMENT_MARKER_SETTLE_MS = 1_200
+
 async function activeDocumentMarker(
   port: number,
   session: string,
@@ -1170,13 +1216,23 @@ async function activeDocumentMarker(
     if (!activeId) {
       const targets = await listPageTargets(boundCdpPort(session, port))
       activeId = pickPageTarget(targets, "")?.id ?? ""
+    } else {
+      const targets = await listPageTargets(boundCdpPort(session, port))
+      if (!targets.some((target) => target.id === activeId))
+        activeId = pickPageTarget(targets, "")?.id ?? ""
     }
   } catch {
     return null
   }
   if (!activeId) return null
-  const marker = readDocumentMarker(eventsDir(session))
-  return marker?.targetId === activeId ? marker : null
+  const dir = eventsDir(session)
+  const deadline = Date.now() + DOCUMENT_MARKER_SETTLE_MS
+  for (;;) {
+    const marker = readDocumentMarker(dir)
+    if (marker?.targetId === activeId) return marker
+    if (Date.now() >= deadline) return null
+    await Bun.sleep(100)
+  }
 }
 
 const TEXTUAL =
@@ -2024,11 +2080,21 @@ async function main() {
     state = await onScreen(() => switchTab(port, session, arg))
   } else if (verb === "closetab")
     state = await onScreen(() =>
-      closeTab(port, session, arg ?? "", { last: flags.last === true }),
+      closeTab(
+        port,
+        session,
+        // `--last 2` reads the index as the flag's value: same request.
+        typeof flags.last === "string" ? flags.last : (arg ?? ""),
+        { last: flags.last !== undefined },
+      ),
     )
   else if (verb === "dialog") {
     const request = dialogRequest(args, flags)
-    const answered = await onScreen(() => dialogCmd(port, session, request))
+    // One handover per invocation, across `withHeal` re-runs.
+    const attempt = { handed: false }
+    const answered = await onScreen(() =>
+      dialogCmd(port, session, request, attempt),
+    )
     state = answered.receipt
     receiptExit = answered.exitCode
   } else if (verb === "url")
