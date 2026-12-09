@@ -2876,18 +2876,29 @@ export async function writeAgentUpload(
   }
 }
 
-export async function opencodeExec(userId: string, args: string[]) {
+// `timeoutMs` kills the `docker exec` client when it expires: on a desktop
+// saturated by a cold start the exec itself can hang, and a caller that
+// only races the promise would leave one behind per call.
+export async function opencodeExec(
+  userId: string,
+  args: string[],
+  timeoutMs?: number,
+) {
   const n = names(userId)
-  return sh([
-    "docker",
-    "exec",
-    "-u",
-    "agent",
-    "-e",
-    "HOME=/home/agent",
-    n.opencode,
-    ...args,
-  ])
+  return sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      ...args,
+    ],
+    undefined,
+    timeoutMs,
+  )
 }
 
 export async function writeProjectFile(
