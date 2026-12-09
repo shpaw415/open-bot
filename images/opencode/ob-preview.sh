@@ -15,7 +15,7 @@ usage() {
   echo "       ob-preview restart --session SESSION" >&2
   echo "       ob-preview down --session SESSION" >&2
   echo "       ob-preview status --session SESSION [--json]" >&2
-  echo "       ob-preview relay --session SESSION" >&2
+  echo "       ob-preview relay --session SESSION [--path /route]" >&2
   exit 2
 }
 
@@ -35,14 +35,16 @@ allowed_path() {
 # desktop gets straight from the server, never what the dashboard's relay
 # answers (that is `relay`). Prints "<status> <ms>" for any HTTP answer
 # (3xx included, never followed) and "0 <ms> <reason>" when nothing
-# answered. An observation only: it never fails the caller.
+# answered. An observation only: it never fails the caller. The route is
+# $2 ("/" by default) and reaches the script through argv, never its text.
 http_probe() {
   bun -e '
     const port = process.argv[1]
+    const route = process.argv[2] ?? "/"
     const started = performance.now()
     const ms = () => Math.round(performance.now() - started)
     try {
-      const res = await fetch(`http://127.0.0.1:${port}/`, {
+      const res = await fetch(`http://127.0.0.1:${port}${route}`, {
         redirect: "manual",
         signal: AbortSignal.timeout(2000),
       })
@@ -59,7 +61,7 @@ http_probe() {
         console.log(`0 ${ms()} connection_reset`)
       else console.log(`0 ${ms()} unreachable`)
     }
-  ' "$1" 2>/dev/null || printf '0 0 unavailable\n'
+  ' "$1" "${2:-/}" 2>/dev/null || printf '0 0 unavailable\n'
 }
 
 json_int() {
@@ -81,6 +83,18 @@ read_status() {
   st_http_ms=0
   st_http_error=""
   st_port_probed=""
+  st_path=""
+
+# The probe as one word for the plain `status` line.
+http_note() {
+  if [ -z "$st_port_probed" ]; then
+    http_text=""
+  elif [ "$st_http_status" = "0" ]; then
+    http_text="http=unreachable($st_http_error)"
+  else
+    http_text="http=$st_http_status"
+  fi
+}
   if [ -f "$reg" ]; then
     read_reg "$reg"
     st_port=$reg_port
@@ -124,10 +138,11 @@ status_json() {
     --argjson port "$(json_int "$st_port")" \
     --argjson pid "$(json_int "$st_pid")" \
     --arg root "$st_root" --arg kind "$reg_kind" --arg entry "$st_entry" \
-    --argjson http "$http" \
+    --argjson http "$http" --arg path "$st_path" \
     '{up:$up, port:$port, pid:$pid, root:(if $root == "" then null else $root end),
       entry:(if $kind == "entry" and $entry != "" then $entry else null end),
-      http:$http}'
+      http:$http}
+      + (if $path != "" then {path:$path} else {} end)'
 }
 
 # One bounded call to the control plane. Fills call_rc (curl's exit code, 0
@@ -263,6 +278,12 @@ stop_pid() {
   fi
 }
 
+# The registry is a plain file in the home volume. Its port is only
+# trusted as a port: a value that is not a number inside the range the
+# control plane proxies (4700-4719) reads as no port — never probed, never
+# reused as the preferred port of a next `up`, and never a way to put text
+# in front of a probe. The rest of the row (its pid above all) still reads
+# back, so a stale or damaged registration is still stopped.
 read_reg() {
   file=$1
   reg_port=$(sed -n '1p' "$file" 2>/dev/null || true)
@@ -270,6 +291,12 @@ read_reg() {
   reg_pid=$(sed -n '3p' "$file" 2>/dev/null || true)
   reg_kind=$(sed -n '4p' "$file" 2>/dev/null || true)
   reg_entry=$(sed -n '5p' "$file" 2>/dev/null || true)
+  case "$reg_port" in
+    '' | *[!0-9]*) reg_port="" ;;
+  esac
+  if [ -n "$reg_port" ] && { [ "$reg_port" -lt "$PORT_MIN" ] || [ "$reg_port" -gt "$PORT_MAX" ]; }; then
+    reg_port=""
+  fi
 }
 
 write_reg() {
@@ -389,6 +416,7 @@ shift
 session=""
 entry=""
 dir=""
+path=""
 json=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -403,6 +431,10 @@ while [ $# -gt 0 ]; do
     --json)
       json=1
       shift
+      ;;
+    --path)
+      path=${2:-}
+      shift 2
       ;;
     --)
       shift
@@ -465,11 +497,7 @@ case "$cmd" in
       echo "down"
       exit 0
     fi
-    if [ "$st_http_status" = "0" ]; then
-      http_text="http=unreachable($st_http_error)"
-    else
-      http_text="http=$st_http_status"
-    fi
+    http_note
     # Name the served entry, not just the folder (#249): a directory can
     # hold several entries and `up` may have kept an older one alive.
     echo "up $st_port $st_root$([ -n "$st_entry" ] && printf ' entry=%s' "$st_entry") $http_text (local)"
@@ -479,11 +507,28 @@ case "$cmd" in
     # The user-facing truth (#182): mint a fresh frame through the control
     # plane with the desktop token, then fetch that frame once the way the
     # dashboard's embed does. `local` is this desktop's server; `relay` is
-    # what the embed gets back from the control plane. Always one JSON
-    # line: exit 0 when the relay answered 2xx, 1 for a definite failure,
-    # 3 when the control plane did not answer (waitable).
+    # what the embed gets back from the control plane. The relay is
+    # verified when both sides answer the same status for the same path,
+    # whatever that status is — a 404 is the server's own answer, not the
+    # relay's. Always one JSON line: exit 0 when verified, 1 for a definite
+    # failure, 3 when the control plane did not answer (waitable).
     [ -z "$entry" ] && [ -z "$dir" ] || usage
+    relay_path=${path#/}
+    case "$relay_path" in
+      *..* | *'?'* | *'#'*) usage ;;
+    esac
     read_status
+    if [ -n "$relay_path" ] && [ -n "$st_port_probed" ]; then
+      # Like for like: the local view answers the same route.
+      probe=$(http_probe "$st_port" "/$relay_path")
+      st_http_status=$(printf '%s\n' "$probe" | awk '{print $1}')
+      st_http_ms=$(printf '%s\n' "$probe" | awk '{print $2}')
+      st_http_error=$(printf '%s\n' "$probe" | awk '{print $3}')
+      case "$st_http_ms" in
+        '' | *[!0-9]*) st_http_ms=0 ;;
+      esac
+      st_path="/$relay_path"
+    fi
     local_json=$(status_json)
     if [ -z "${OPEN_BOT_LLM_TOKEN:-}" ]; then
       jq -c -n --argjson local "$local_json" \
@@ -498,6 +543,17 @@ case "$cmd" in
     if [ "$call_rc" -ne 0 ]; then transport_error mint "$call_rc"; fi
     if [ "$call_code" != 200 ]; then
       error_name=$(relay_error_name "$call_code" "$call_body")
+      # The agent's mint route is as old as the relay itself: a control
+      # plane that answers 401 — or a 404 that is not the plain "not
+      # running" refusal — does not have it, and is older than this image.
+      case "$call_code" in
+        401) error_name=control_plane_older ;;
+        404)
+          if [ -z "$(body_field "$call_body" '.error // empty')" ]; then
+            error_name=control_plane_older
+          fi
+          ;;
+      esac
       relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
         --arg error "$error_name" --arg code "$(body_field "$call_body" '.code // empty')" \
         --arg detail "$(body_detail "$call_body")" \
@@ -511,6 +567,8 @@ case "$cmd" in
       case "$error_name" in
         preview_not_running)
           echo "ob-preview: no preview is registered for this session — start one with ob-preview up, then send the embed line again" >&2 ;;
+        control_plane_older)
+          echo "ob-preview: the control plane has no agent mint route — it is older than this image. Deploy the control plane first (bun run update), then the desktops (bun run images && bun run update); the relay stays unverified until then" >&2 ;;
         *)
           echo "ob-preview: the control plane refused to mint a preview frame — relay NOT verified" >&2 ;;
       esac
@@ -530,12 +588,24 @@ case "$cmd" in
       '' | *[!0-9]*) expires=null ;;
     esac
     # The frame URL is a capability: it is fetched, never printed.
-    control_call GET "$frame_url" "" 60 0
+    control_call GET "$frame_url$relay_path" "" 60 0
     if [ "$call_rc" -ne 0 ]; then transport_error frame "$call_rc"; fi
     ok=false
+    reachable=false
+    error_name=""
     case "$call_code" in
-      2[0-9][0-9]) ok=true ;;
+      2[0-9][0-9] | 3[0-9][0-9]) reachable=true ;;
     esac
+    if [ "$st_up" = true ] && [ -n "$st_http_status" ] && [ "$st_http_status" != 0 ]; then
+      # Both sides answered: they have to agree, whatever the status is.
+      if [ "$call_code" = "$st_http_status" ]; then ok=true; fi
+    else
+      # Nothing local to compare against (down, unreachable, no probe):
+      # the relay only has to answer, with a success or a redirect.
+      case "$call_code" in
+        2[0-9][0-9] | 3[0-9][0-9]) ok=true ;;
+      esac
+    fi
     if [ "$ok" = true ]; then
       relay=$(jq -c -n --argjson status "$call_code" --argjson ms "$call_ms" \
         '{status:$status, ms:$ms}')
@@ -546,11 +616,13 @@ case "$cmd" in
         --arg detail "$(body_detail "$call_body")" \
         --arg port "$(body_field "$call_body" '.port // null')" \
         --arg hop "$(body_field "$call_body" '.hop // empty')" \
+        --argjson reachable "$reachable" \
         '{status:$status, ms:$ms, error:$error}
           + (if $code != "" then {code:$code} else {} end)
           + (if $detail != "" then {detail:$detail} else {} end)
           + (if $port == "" or $port == "null" then {} else {port:($port | tonumber)} end)
-          + (if $hop != "" then {hop:$hop} else {} end)')
+          + (if $hop != "" then {hop:$hop} else {} end)
+          + (if $reachable then {reachable:true} else {} end)')
     fi
     jq -c -n --argjson ok "$ok" --arg session "$session" \
       --argjson local "$local_json" --argjson relay "$relay" --argjson expires "$expires" \
@@ -565,13 +637,25 @@ case "$cmd" in
         echo "ob-preview: the control plane finds no preview for this session — run ob-preview up --session $session DIR (or --entry FILE), then send the embed line again" >&2 ;;
       preview_wake_failed)
         echo "ob-preview: the desktop could not be woken for the relay — retry once with ob-preview relay; a definite refusal (capacity, images) needs the user" >&2 ;;
+      preview_desktop_asleep)
+        echo "ob-preview: the control plane reports this desktop asleep although the command runs in it — a control-plane/desktop mismatch, not a preview problem. Rerun ob-preview relay once, then check the control plane" >&2 ;;
       preview_upstream_unreachable)
         echo "ob-preview: the control plane cannot reach the preview server — run ob-preview restart --session $session, then ob-preview relay again" >&2 ;;
       *)
-        echo "ob-preview: the relay answered $call_code — local health and relay answer differ; check the control plane, then ob-preview relay again" >&2 ;;
+        if [ "$reachable" = true ] && [ -n "$st_http_status" ] && [ "$st_http_status" != 0 ]; then
+          echo "ob-preview: the relay answered $call_code where this desktop answers $st_http_status$st_path — the two paths diverge; check the control plane, then ob-preview relay again" >&2
+        else
+          echo "ob-preview: the relay answered $call_code — local health and relay answer differ; check the control plane, then ob-preview relay again" >&2
+        fi
+        ;;
     esac
     if [ "$st_up" != true ]; then
       echo "ob-preview: the local preview server is not running either (local.up=false) — ob-preview up --session $session DIR (or --entry FILE) first" >&2
+    fi
+    # Only the "still waking" answer is waitable; every other verdict is final.
+    if [ "$error_name" = preview_waking ]; then
+      echo "ob-preview: the control plane is still waking a desktop — rerun ob-preview relay in ~10 s" >&2
+      exit 3
     fi
     exit 1
     ;;
@@ -615,7 +699,7 @@ if [ -f "$reg" ]; then
   # Same folder is not the same preview (#249): switching --entry inside one
   # directory must restart with the new entry, not report the old one as a
   # no-op. kind+entry both have to match the running registration.
-  if alive "$reg_pid" && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ]; then
+  if alive "$reg_pid" && [ -n "$reg_port" ] && [ "$reg_root" = "$root" ] && [ "$reg_kind" = "$kind" ] && [ "$reg_entry" = "$entry" ]; then
     echo "![preview](open-bot://preview)"
     exit 0
   fi
@@ -630,7 +714,7 @@ if ! port=$(pick_port "$prefer"); then
     echo "no preview port free" >&2
     exit 1
   }
-  if port_free "$freed"; then
+  if [ -n "$freed" ] && port_free "$freed"; then
     port=$freed
   elif ! port=$(pick_port ""); then
     echo "no preview port free" >&2

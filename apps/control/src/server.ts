@@ -1149,14 +1149,20 @@ export function createServer(
         ) {
           return await termUpgrade(req, url, db, server)
         }
-        // Pre-auth by design (the frame token is the capability) and it
-        // never woke a sleeping desktop (#182): the embed stays open while
-        // the person reads, the desktop sleeps under it, and the next
-        // request found nothing to exec into. Same wake the app tab and
-        // the webhooks use; the request holds open through the boot.
+        // Pre-auth by design (the frame token is the capability). Only a
+        // navigation of the embed with the person behind it wakes a
+        // sleeping desktop (#182): the embed stays open while the person
+        // reads, the desktop sleeps under it, and the next load would find
+        // nothing to exec into. Same wake the app tab and the webhooks
+        // use; that one request holds open through the boot. Everything
+        // else the open page asks for — keep-alive, scripts, fetches,
+        // sockets, its own script reloads — answers "asleep", so a tab
+        // nobody is looking at never keeps a desktop up or brings back one
+        // that was stopped on purpose.
         if (url.pathname.startsWith("/api/preview/frame/"))
           return await proxyPreview(req, url, server, {
             wake: (userId) => wakeDesktopForPage(db, userId),
+            phase: (userId) => desktopPhase(userId),
           })
         if (url.pathname.startsWith("/hooks/")) {
           // Public plugin endpoint: delivery may block on a cold desktop

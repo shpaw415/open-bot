@@ -1119,6 +1119,12 @@ body,
   min-height: 32px;
 }
 
+/* The preview bar's "Desktop asleep / Waking" note (#182). */
+.ob-preview-state {
+  color: var(--ob-warning);
+  white-space: nowrap;
+}
+
 .ob-preview-overlay {
   position: fixed;
   inset: 0;

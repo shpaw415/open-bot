@@ -74,7 +74,25 @@ echo "curl: (6) Could not resolve host" >&2
 exit 6
 `
 
-async function fixture(options: { listen: boolean; alive: boolean }) {
+// The registry's port must sit in the range the control plane proxies
+// (4700-4719): ob-preview reads anything else as no port. The fixture
+// takes the first free one; every test cleans up before the next.
+async function listenInRange(fetch: (req: Request) => Response) {
+  for (let port = 4700; port <= 4719; port += 1) {
+    try {
+      return Bun.serve({ hostname: "127.0.0.1", port, fetch })
+    } catch {
+      // Taken by an earlier fixture that is still closing: the next one.
+    }
+  }
+  throw new Error("no free preview port in 4700-4719")
+}
+
+async function fixture(options: {
+  listen: boolean
+  alive: boolean
+  fetch?: (req: Request) => Response
+}) {
   const home = mkdtempSync(join(tmpdir(), "ob-preview-"))
   const bin = join(home, "bin")
   mkdirSync(bin)
@@ -84,21 +102,15 @@ async function fixture(options: { listen: boolean; alive: boolean }) {
   mkdirSync(regdir)
   let serverPort: number
   if (options.listen) {
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("<h1>ok</h1>"),
-    })
+    const server = await listenInRange(
+      options.fetch ?? (() => new Response("<h1>ok</h1>")),
+    )
     servers.push(server)
     serverPort = server.port ?? 0
   } else {
     // A port that was bound a moment ago and is closed again: nothing
     // answers it, so the probe reports a refused connection.
-    const probe = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      fetch: () => new Response("x"),
-    })
+    const probe = await listenInRange(() => new Response("x"))
     serverPort = probe.port ?? 0
     await probe.stop(true)
   }
@@ -115,8 +127,7 @@ async function fixture(options: { listen: boolean; alive: boolean }) {
 }
 
 // The five-line registry ob-preview up writes, pointed at the fixture's
-// port and pid (the control plane's 4700-4719 range is a proxy rule, not
-// something the CLI re-validates on status).
+// port and pid (inside the 4700-4719 range the CLI trusts).
 function registry(f: Fixture, entry = "") {
   const root = "/home/agent/workspace/site"
   writeFileSync(
@@ -378,7 +389,7 @@ test("relay maps the expiry and not-running answers and stops at a refused mint"
     })
 
     // An older control plane knows no LLM-token mint and answers the
-    // cookie-only 401: named, and never retried.
+    // cookie-only 401: named as the skew it is, with its fix, never retried.
     const unauthorized = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_STATUS: "401",
       FAKE_MINT_BODY: JSON.stringify({
@@ -389,8 +400,11 @@ test("relay maps the expiry and not-running answers and stops at a refused mint"
     expect(unauthorized.code).toBe(1)
     expect(JSON.parse(unauthorized.stdout.trim()).relay).toMatchObject({
       status: 401,
-      error: "unauthorized",
+      error: "control_plane_older",
+      detail: "unauthorized",
     })
+    expect(unauthorized.stderr).toContain("bun run update")
+    expect(unauthorized.calls.length).toBe(1)
 
     const refused = await run(f, ["relay", "--session", "ses_1"], {
       FAKE_MINT_STATUS: "404",
@@ -475,6 +489,234 @@ test("relay refuses without the desktop token and reports a mint without a frame
     // --json belongs to status and relay; another verb is a usage error.
     const misuse = await run(f, ["down", "--session", "ses_1", "--json"])
     expect(misuse.code).toBe(2)
+  } finally {
+    cleanup(f)
+  }
+})
+
+// --- What the relay calls verified (#182) ---------------------------------
+
+// Both sides answer 404 at `/`: the server's own answer, not the relay's.
+test("relay is verified on any status both sides agree on", async () => {
+  const f = await fixture({
+    listen: true,
+    alive: true,
+    fetch: () => new Response("missing", { status: 404 }),
+  })
+  try {
+    registry(f)
+    const agreed = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "404",
+      FAKE_FRAME_BODY: "missing",
+    })
+    expect(agreed.code).toBe(0)
+    const receipt = JSON.parse(agreed.stdout.trim())
+    expect(receipt).toMatchObject({
+      ok: true,
+      local: { up: true, http: { status: 404 } },
+      relay: { status: 404 },
+    })
+    expect(agreed.stderr).toBe("")
+
+    // A relay that answers where this desktop gets a 404 is a divergence,
+    // not a success — even when its own status looks fine.
+    const diverged = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "200",
+      FAKE_FRAME_BODY: "<html>ok</html>",
+    })
+    expect(diverged.code).toBe(1)
+    expect(JSON.parse(diverged.stdout.trim()).relay).toEqual({
+      status: 200,
+      ms: 12,
+      error: "http_200",
+      reachable: true,
+    })
+    expect(diverged.stderr).toContain(
+      "answered 200 where this desktop answers 404",
+    )
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a relay that answers nothing is not a success", async () => {
+  const f = await fixture({ listen: false, alive: true })
+  try {
+    registry(f)
+    const result = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "502",
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "preview upstream unreachable",
+        code: "preview_upstream_unreachable",
+        port: f.serverPort,
+        hop: "upstream_connect",
+      }),
+    })
+    expect(result.code).toBe(1)
+    expect(JSON.parse(result.stdout.trim()).relay).toMatchObject({
+      status: 502,
+      error: "preview_upstream_unreachable",
+      hop: "upstream_connect",
+    })
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a 3xx is reachable: verified when both sides agree, a divergence otherwise", async () => {
+  const redirect = () =>
+    new Response(null, { status: 302, headers: { location: "/app" } })
+  const f = await fixture({ listen: true, alive: true, fetch: redirect })
+  try {
+    registry(f)
+    const agreed = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "302",
+    })
+    expect(agreed.code).toBe(0)
+    expect(JSON.parse(agreed.stdout.trim())).toMatchObject({
+      ok: true,
+      local: { http: { status: 302 } },
+      relay: { status: 302 },
+    })
+  } finally {
+    cleanup(f)
+  }
+  const plain = await fixture({ listen: true, alive: true })
+  try {
+    registry(plain)
+    const moved = await run(plain, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "302",
+    })
+    expect(moved.code).toBe(1)
+    expect(JSON.parse(moved.stdout.trim()).relay).toEqual({
+      status: 302,
+      ms: 12,
+      error: "http_302",
+      reachable: true,
+    })
+  } finally {
+    cleanup(plain)
+  }
+})
+
+test("--path compares the same route on both sides", async () => {
+  const f = await fixture({
+    listen: true,
+    alive: true,
+    fetch: (req) =>
+      new URL(req.url).pathname === "/api/health"
+        ? new Response("unavailable", { status: 503 })
+        : new Response("<h1>ok</h1>"),
+  })
+  try {
+    registry(f)
+    const result = await run(
+      f,
+      ["relay", "--session", "ses_1", "--path", "api/health"],
+      {
+        FAKE_MINT_BODY: MINT_BODY,
+        FAKE_FRAME_STATUS: "503",
+        FAKE_FRAME_BODY: "unavailable",
+      },
+    )
+    expect(result.code).toBe(0)
+    const receipt = JSON.parse(result.stdout.trim())
+    expect(receipt).toMatchObject({
+      ok: true,
+      local: { up: true, path: "/api/health", http: { status: 503 } },
+      relay: { status: 503 },
+    })
+    // The relay fetched that route behind the capability URL.
+    expect(
+      result.calls[1].some((arg) => arg === `${FRAME_URL}api/health`),
+    ).toBe(true)
+
+    // Without --path the root is compared and reported without a path.
+    const root = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_BODY: "<h1>ok</h1>",
+    })
+    expect(root.code).toBe(0)
+    expect(JSON.parse(root.stdout.trim()).local).not.toHaveProperty("path")
+
+    // A traversal is not a route.
+    expect(
+      (await run(f, ["relay", "--session", "ses_1", "--path", "../etc"])).code,
+    ).toBe(2)
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("the control plane's asleep and waking answers are named", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    registry(f)
+    const asleep = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_BODY: JSON.stringify({
+        error:
+          "the desktop is asleep; loading the preview in the dashboard wakes it",
+        code: "preview_desktop_asleep",
+        retryable: false,
+      }),
+    })
+    expect(asleep.code).toBe(1)
+    expect(JSON.parse(asleep.stdout.trim()).relay).toMatchObject({
+      status: 503,
+      error: "preview_desktop_asleep",
+    })
+    expect(asleep.stderr).toContain("control-plane/desktop mismatch")
+
+    // Still waking is the one waitable verdict.
+    const waking = await run(f, ["relay", "--session", "ses_1"], {
+      FAKE_MINT_BODY: MINT_BODY,
+      FAKE_FRAME_STATUS: "503",
+      FAKE_FRAME_BODY: JSON.stringify({
+        error: "the desktop is still starting",
+        code: "preview_waking",
+        retryable: true,
+        retryAfterSeconds: 10,
+      }),
+    })
+    expect(waking.code).toBe(3)
+    expect(JSON.parse(waking.stdout.trim()).relay).toMatchObject({
+      status: 503,
+      error: "preview_waking",
+    })
+    expect(waking.stderr).toContain("rerun ob-preview relay in ~10 s")
+  } finally {
+    cleanup(f)
+  }
+})
+
+test("a registry port outside the proxied range reads as no port", async () => {
+  const f = await fixture({ listen: true, alive: true })
+  try {
+    // A number the control plane never proxies, and text that would sit
+    // in front of the loopback probe if it were trusted as a port.
+    for (const port of ["4800", "1/`);process.exit(7);//", "4700x"]) {
+      writeFileSync(
+        join(f.regdir, "ses_1"),
+        [port, "/home/agent/workspace/site", String(f.pid), "dir", ""].join(
+          "\n",
+        ) + "\n",
+      )
+      const result = await run(f, ["status", "--session", "ses_1", "--json"])
+      expect(result.code, port).toBe(0)
+      expect(JSON.parse(result.stdout.trim()), port).toMatchObject({
+        up: true,
+        port: null,
+        http: null,
+        root: "/home/agent/workspace/site",
+      })
+    }
   } finally {
     cleanup(f)
   }
