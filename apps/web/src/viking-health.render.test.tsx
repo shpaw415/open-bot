@@ -178,6 +178,54 @@ describe("VikingHealth", () => {
     expect(text).toContain("Healthy")
     expect(text).toContain("A  B")
     expect(container.querySelectorAll("table").length).toBe(0)
+    // no search verdict and no backend names from a plane that has neither
+    expect(text).not.toContain("Semantic search")
+    expect(text).not.toContain("find/search need")
+    act(() => root.unmount())
+    restore()
+  })
+
+  test("a failing search verdict outranks green components and names the backends (#273)", async () => {
+    const { container, root, restore } = await renderHealth({
+      ...healthyBody(),
+      semantic: {
+        state: "upstream_credential",
+        ms: 4312,
+        status: 401,
+        detail:
+          "the embedding/VLM provider rejected OpenViking's credential (HTTP 401)",
+      },
+      embeddingProvider: "cloudflare-workers-ai",
+      embeddingModel: "@cf/qwen/qwen3-embedding-0.6b",
+      vlmSource: "opencode",
+      vlmProvider: "zai-coding-plan",
+      vlmBackend: "glm",
+      vlmModel: "glm-5.3",
+    })
+    const text = container.textContent ?? ""
+    // every observer component is healthy; the headline is still the search
+    expect(text).toContain("Search failing")
+    expect(text).toContain("Upstream credential")
+    expect(text).toContain("rejected OpenViking's credential (HTTP 401)")
+    expect(text).toContain("4312 ms")
+    // which credential a search needs, by name — never a key or a base URL
+    expect(text).toContain("Embedding: cloudflare-workers-ai")
+    expect(text).toContain("@cf/qwen/qwen3-embedding-0.6b")
+    expect(text).toContain("VLM: glm (OpenCode zai-coding-plan)")
+    expect(text).toContain("ob-skill get/save need neither")
+    act(() => root.unmount())
+    restore()
+  })
+
+  test("a working search keeps the observer headline and says so", async () => {
+    const { container, root, restore } = await renderHealth({
+      ...healthyBody(),
+      semantic: { state: "ok", ms: 18, status: 200, detail: "" },
+    })
+    const text = container.textContent ?? ""
+    expect(text).toContain("Healthy")
+    expect(text).toContain("Working")
+    expect(text).toContain("The search tools can answer.")
     act(() => root.unmount())
     restore()
   })

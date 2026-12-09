@@ -10,9 +10,33 @@
 // tables are parsed here into columns/rows so the dashboard renders real
 // tables and charts; the raw status text always rides along, unclipped, as
 // the fallback view.
+//
+// A second probe answers what the observer cannot. The components can all
+// report healthy while a search still fails, because the path
+// openviking_find / openviking_search take ends at the embedding provider
+// whose credential OpenViking holds upstream (#273). So once the server is
+// known reachable, one real semantic search (POST /api/v1/search/find,
+// limit 1, the desktop's scoped user key) is classified from its answer.
+// Skill get/save through ob-skill never touch that provider, which is why
+// the CLI can work while the search tools fail.
+
+import { vikingUserKey } from "./viking-user"
+import { redactSecrets } from "./watchdog-rules"
 
 const OBSERVER_TIMEOUT_MS = 8_000
 const HEALTH_TIMEOUT_MS = 4_000
+// The opencode MCP client gives a tool call 15 s and reports -32001 past
+// that; the probe keeps its own margin below it.
+const SEMANTIC_TIMEOUT_MS = 10_000
+// The same budget, overridable for a test or a diagnosis and clamped to
+// stay under the tool call's own limit.
+export function semanticTimeoutMs() {
+  const raw = Number(process.env.OPEN_BOT_VIKING_PROBE_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw >= 200
+    ? Math.min(Math.floor(raw), 12_000)
+    : SEMANTIC_TIMEOUT_MS
+}
+const SEMANTIC_QUERY = "health probe"
 // Generous payload guard only — never a visible truncation. Observer tables
 // are a few hundred bytes; 8 KB per component leaves room for a chatty
 // models/lock detail without shipping megabytes on a broken instance.
@@ -46,7 +70,62 @@ export type VikingHealth = {
   errors: string[]
   components: VikingComponentHealth[]
   checkedAt: number
+  /**
+   * Result of the one-result semantic search, once the server answered at
+   * all. Null when OpenViking was never reached (nothing to classify) and
+   * absent from an older control plane's body.
+   */
+  semantic?: VikingSemanticProbe | null
+  /**
+   * Non-secret names of the backends the saved models run on (never a key,
+   * never a base URL), so the reader knows which credential a search needs.
+   * Absent when no models are saved or the control plane is older.
+   */
+  embeddingProvider?: string
+  embeddingModel?: string
+  vlmSource?: string
+  vlmProvider?: string
+  vlmBackend?: string
+  vlmModel?: string
 }
+
+export type VikingSemanticState =
+  /** A real semantic search answered. */
+  | "ok"
+  /** OpenViking itself refused the desktop's scoped key. */
+  | "auth"
+  /** OpenViking accepted the key; the embedding/VLM provider rejected OpenViking's credential. */
+  | "upstream_credential"
+  /** Another provider failure: quota, rate limit, timeout, unavailable, unknown model. */
+  | "upstream"
+  /** No answer inside the probe budget — what the search tool reports as -32001. */
+  | "slow"
+  /** This OpenViking build has no search/find endpoint (or changed its shape). */
+  | "unsupported"
+  /** The search endpoint could not be reached at the connection level. */
+  | "unavailable"
+  | "error"
+
+export type VikingSemanticProbe = {
+  state: VikingSemanticState
+  /** Wall time of the search call, ms. */
+  ms: number
+  /** HTTP status OpenViking answered, null when it never answered. */
+  status: number | null
+  /**
+   * Fixed words for every state except a provider failure, which appends the
+   * provider's own message — secret-scrubbed and clipped.
+   */
+  detail: string
+}
+
+/** What the search call produced, before classification. */
+export type VikingSemanticOutcome =
+  | { kind: "response"; status: number; body: unknown }
+  | { kind: "timeout" }
+  | { kind: "network"; message: string }
+
+export type VikingSemanticVerdict = Omit<VikingSemanticProbe, "ms">
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -57,10 +136,17 @@ function clip(value: string, max: number) {
   return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max)}…`
 }
 
+// The observer's own words travel into a prompt on the agent route: every
+// string kept from it is clipped and secret-scrubbed, errors and status
+// tables alike (a provider failure can echo a credential).
+function safeText(value: string, max: number) {
+  return redactSecrets(clip(value, max))
+}
+
 function errorText(value: unknown): string {
-  if (typeof value === "string") return clip(value, MAX_ERROR_TEXT)
+  if (typeof value === "string") return safeText(value, MAX_ERROR_TEXT)
   if (isRecord(value) && typeof value.message === "string")
-    return clip(value.message, MAX_ERROR_TEXT)
+    return safeText(value.message, MAX_ERROR_TEXT)
   return ""
 }
 
@@ -177,7 +263,9 @@ function componentFromEntry(
 ): VikingComponentHealth | null {
   if (!isRecord(value)) return null
   const status =
-    typeof value.status === "string" ? clip(value.status, MAX_STATUS_TEXT) : ""
+    typeof value.status === "string"
+      ? safeText(value.status, MAX_STATUS_TEXT)
+      : ""
   const table = parseStatusTable(status)
   return {
     name: typeof value.name === "string" && value.name ? value.name : name,
@@ -220,17 +308,164 @@ export function parseVikingObserver(
 
 type FetchLike = typeof fetch
 
-function failureDetail(error: unknown) {
-  return error instanceof Error ? clip(error.message, MAX_ERROR_TEXT) : ""
+export function failureDetail(error: unknown) {
+  return error instanceof Error ? safeText(error.message, MAX_ERROR_TEXT) : ""
+}
+
+function isTimeout(error: unknown) {
+  // AbortSignal.timeout rejects with a TimeoutError; an AbortError here can
+  // only come from that same signal.
+  const name = isRecord(error) ? error.name : undefined
+  return (
+    name === "TimeoutError" ||
+    name === "AbortError" ||
+    (error instanceof Error && /\btimed out\b/i.test(error.message))
+  )
+}
+
+// How the deployed OpenViking build (v0.4.23, server/error_mapping.py)
+// reports a model-provider failure: the same error envelope it uses for its
+// own auth failures, labelled "Upstream model …" and carrying the provider's
+// status under details.upstream_status_code. Measured in a throwaway
+// container of that image: a rejected key and a dead provider credential are
+// BOTH HTTP 401, so the status alone cannot tell them apart — only the body.
+function upstreamFailure(
+  body: unknown,
+): { status: number | null; message: string } | null {
+  if (!isRecord(body) || !isRecord(body.error)) return null
+  const message =
+    typeof body.error.message === "string" ? body.error.message : ""
+  const details = isRecord(body.error.details) ? body.error.details : null
+  const raw = details?.upstream_status_code
+  const status =
+    typeof raw === "number" && Number.isFinite(raw) && raw >= 100 && raw <= 599
+      ? raw
+      : null
+  if (status === null && !/^upstream model\b/i.test(message.trim())) return null
+  // The provider's own words when the server kept them; never the rest of
+  // `details` (it can name an API base).
+  const own =
+    details && typeof details.upstream_message === "string"
+      ? details.upstream_message
+      : message
+  return { status, message: redactSecrets(clip(own, MAX_ERROR_TEXT)) }
+}
+
+/**
+ * Turns one search answer into a verdict. Pure: the request itself lives in
+ * `semanticOutcome`, so every branch is reachable from a test double.
+ */
+export function classifySemanticProbe(
+  outcome: VikingSemanticOutcome,
+  timeoutMs: number = SEMANTIC_TIMEOUT_MS,
+): VikingSemanticVerdict {
+  if (outcome.kind === "timeout")
+    return {
+      state: "slow",
+      status: null,
+      detail: `no answer within ${timeoutMs / 1000} s — the search tools report this as -32001`,
+    }
+  if (outcome.kind === "network")
+    return {
+      state: "unavailable",
+      status: null,
+      detail:
+        clip(outcome.message, MAX_ERROR_TEXT) ||
+        "the search endpoint could not be reached",
+    }
+  const { status, body } = outcome
+  if (status >= 200 && status < 300 && isRecord(body) && body.status === "ok")
+    return { state: "ok", status, detail: "" }
+  const upstream = upstreamFailure(body)
+  if (upstream) {
+    const http = upstream.status === null ? "" : ` (HTTP ${upstream.status})`
+    const own = upstream.message ? `: ${upstream.message}` : ""
+    return status === 401 || status === 403
+      ? {
+          state: "upstream_credential",
+          status,
+          detail: `the embedding/VLM provider rejected OpenViking's credential${http}${own}`,
+        }
+      : {
+          state: "upstream",
+          status,
+          detail: `the embedding/VLM provider failed${http}${own}`,
+        }
+  }
+  if (status === 401 || status === 403)
+    return {
+      state: "auth",
+      status,
+      detail:
+        "OpenViking refused this desktop's key — restart the desktop so its memory user is provisioned again",
+    }
+  if (status === 404 || status === 405)
+    return {
+      state: "unsupported",
+      status,
+      detail: "this OpenViking build has no search/find endpoint",
+    }
+  return { state: "error", status, detail: `search answered HTTP ${status}` }
+}
+
+type ProbeOptions = {
+  /** The plugin's desktop peer id, sent as X-OpenViking-Actor-Peer like the MCP client does. */
+  peerId?: string
+}
+
+async function semanticOutcome(
+  base: string,
+  rootKey: string,
+  fetchImpl: FetchLike,
+  peerId: string | undefined,
+  timeoutMs: number,
+): Promise<VikingSemanticOutcome> {
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    // The scoped user key, exactly what the opencode MCP client and ob-skill
+    // present — never the root key (the server refuses it on data routes).
+    authorization: `Bearer ${vikingUserKey(rootKey)}`,
+  }
+  if (peerId) headers["x-openviking-actor-peer"] = peerId
+  try {
+    const res = await fetchImpl(`${base}/api/v1/search/find`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ query: SEMANTIC_QUERY, limit: 1 }),
+      signal: AbortSignal.timeout(timeoutMs),
+    })
+    const body: unknown = await res.json().catch(() => null)
+    return { kind: "response", status: res.status, body }
+  } catch (error) {
+    if (isTimeout(error)) return { kind: "timeout" }
+    return { kind: "network", message: failureDetail(error) }
+  }
+}
+
+async function probeSemantic(
+  base: string,
+  rootKey: string,
+  fetchImpl: FetchLike,
+  peerId: string | undefined,
+): Promise<VikingSemanticProbe> {
+  const started = Date.now()
+  const timeoutMs = semanticTimeoutMs()
+  const verdict = classifySemanticProbe(
+    await semanticOutcome(base, rootKey, fetchImpl, peerId, timeoutMs),
+    timeoutMs,
+  )
+  return { ...verdict, ms: Date.now() - started }
 }
 
 export async function probeVikingHealth(
   baseUrl: string,
   rootKey: string,
   fetchImpl: FetchLike = fetch,
+  options: ProbeOptions = {},
 ): Promise<VikingHealth> {
   const base = baseUrl.replace(/\/$/, "")
   const checkedAt = Date.now()
+  const semantic = () => probeSemantic(base, rootKey, fetchImpl, options.peerId)
   try {
     const res = await fetchImpl(`${base}/api/v1/observer/system`, {
       headers: { "x-api-key": rootKey },
@@ -245,18 +480,20 @@ export async function probeVikingHealth(
         errors: report.errors,
         components: report.components,
         checkedAt,
+        semantic: await semantic(),
       }
     }
     // Observer unavailable (older image, auth change, degraded server) — a
     // plain liveness ping still separates "up" from "down".
     const detail = `observer unavailable (${res.status})`
-    return await pingFallback(base, detail, checkedAt, fetchImpl)
+    return await pingFallback(base, detail, checkedAt, fetchImpl, semantic)
   } catch (error) {
     return await pingFallback(
       base,
       failureDetail(error) || "observer request failed",
       checkedAt,
       fetchImpl,
+      semantic,
     )
   }
 }
@@ -266,6 +503,7 @@ async function pingFallback(
   detail: string,
   checkedAt: number,
   fetchImpl: FetchLike,
+  semantic: () => Promise<VikingSemanticProbe>,
 ): Promise<VikingHealth> {
   try {
     const res = await fetchImpl(`${base}/health`, {
@@ -278,6 +516,8 @@ async function pingFallback(
         errors: [],
         components: [],
         checkedAt,
+        // The server is up: the search probe is the one real check left.
+        semantic: await semantic(),
       }
     }
     return {
@@ -286,6 +526,7 @@ async function pingFallback(
       errors: [],
       components: [],
       checkedAt,
+      semantic: null,
     }
   } catch (error) {
     const ping = failureDetail(error)
@@ -295,6 +536,48 @@ async function pingFallback(
       errors: [],
       components: [],
       checkedAt,
+      semantic: null,
     }
+  }
+}
+
+/**
+ * What the agent's prompt needs from a health answer: the verdicts, the
+ * backend names, the errors and one line per component — never the
+ * components' tables, which are the dashboard's to draw. Everything kept
+ * is already clipped and scrubbed.
+ */
+export function vikingHealthSummary(health: VikingHealth) {
+  const semantic = health.semantic
+  const backends = health.embeddingProvider
+    ? {
+        embeddingProvider: health.embeddingProvider,
+        embeddingModel: health.embeddingModel,
+        vlmSource: health.vlmSource,
+        vlmProvider: health.vlmProvider,
+        vlmBackend: health.vlmBackend,
+        vlmModel: health.vlmModel,
+      }
+    : {}
+  return {
+    status: health.status,
+    detail: health.detail,
+    errors: health.errors.slice(0, 5),
+    components: health.components
+      .slice(0, 12)
+      .map(
+        (component) =>
+          `${component.name}: ${component.hasErrors ? "errors" : component.healthy ? "ok" : "unhealthy"}`,
+      ),
+    semantic: semantic
+      ? {
+          state: semantic.state,
+          ms: semantic.ms,
+          status: semantic.status,
+          detail: semantic.detail,
+        }
+      : null,
+    checkedAt: health.checkedAt,
+    ...backends,
   }
 }

@@ -5,6 +5,7 @@ import {
   codexBootstrapFromOpencodeAuth,
   resolveVikingVlm,
   supportedVlmProviderIds,
+  vikingBackendNames,
 } from "./viking-models"
 
 const base: VikingProvider = {
@@ -334,5 +335,67 @@ describe("resolveVikingEmbedding", () => {
         "cannot use the Voyage AI embedding endpoint",
       ),
     })
+  })
+})
+
+describe("vikingBackendNames (#273)", () => {
+  test("no saved models give no names", () => {
+    expect(vikingBackendNames(null)).toBeNull()
+  })
+
+  test("a custom-source set names the embedder and the endpoint it doubles as", () => {
+    expect(vikingBackendNames(base)).toEqual({
+      embeddingProvider: "custom-openai-compatible",
+      embeddingModel: "embed",
+      vlmSource: "custom",
+      vlmProvider: "custom-openai-compatible",
+      vlmBackend: "openai",
+      vlmModel: "custom-vlm",
+    })
+  })
+
+  test("an OpenCode-sourced VLM names the OpenCode provider and its backend", () => {
+    const names = vikingBackendNames({
+      ...base,
+      embedProvider: "cloudflare-workers-ai",
+      embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+      vlmSource: "opencode",
+      vlmProvider: "zai-coding-plan",
+      vlmModel: "glm-5.3",
+    })
+    expect(names).toEqual({
+      embeddingProvider: "cloudflare-workers-ai",
+      embeddingModel: "@cf/qwen/qwen3-embedding-0.6b",
+      vlmSource: "opencode",
+      vlmProvider: "zai-coding-plan",
+      vlmBackend: "glm",
+      vlmModel: "glm-5.3",
+    })
+  })
+
+  test("a configuration OpenViking cannot run is marked unresolved", () => {
+    // A native embedder serves embeddings only: it cannot be the VLM.
+    expect(
+      vikingBackendNames({ ...base, embedProvider: "voyage" })?.vlmBackend,
+    ).toBe("unresolved")
+    expect(
+      vikingBackendNames({
+        ...base,
+        vlmSource: "opencode",
+        vlmProvider: "not-a-provider",
+      })?.vlmBackend,
+    ).toBe("unresolved")
+  })
+
+  test("never a key, an account id or a base URL", () => {
+    const names = vikingBackendNames({
+      ...base,
+      baseURL: "https://user:pass secret-gateway.example/v1?token=abc",
+      apiKey: "sk-secret-key-material",
+      embedAccountId: "acct-123",
+    })
+    expect(names && Object.values(names).join(" ")).not.toMatch(
+      /sk-secret|secret-gateway|acct-123|user:pass|token=abc/,
+    )
   })
 })

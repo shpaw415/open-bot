@@ -178,12 +178,46 @@ export function cellTone(cell: string): "success" | "error" | null {
   return null
 }
 
+// What the control plane's one-result semantic search concluded (#273).
+// Mirrors VikingSemanticState in apps/control/src/viking-health.ts.
+export type VikingSemanticState =
+  | "ok"
+  | "auth"
+  | "upstream_credential"
+  | "upstream"
+  | "slow"
+  | "unsupported"
+  | "unavailable"
+  | "error"
+
+export type VikingSemanticProbe = {
+  state: VikingSemanticState
+  /** Wall time of the search call, ms. */
+  ms: number
+  /** HTTP status OpenViking answered, null when it never answered. */
+  status: number | null
+  detail: string
+}
+
 export type VikingHealthBody = {
   status: "healthy" | "unhealthy" | "up" | "down" | "asleep" | "starting"
   detail: string
   errors: string[]
   components: VikingComponentHealth[]
   checkedAt: number
+  /**
+   * Null when OpenViking was never reached, or the control plane is older
+   * than this bundle and never ran the search probe.
+   */
+  semantic: VikingSemanticProbe | null
+  // Non-secret names of the configured backends ("" when none or unknown):
+  // which upstream credential a search needs. Never a key or a base URL.
+  embeddingProvider: string
+  embeddingModel: string
+  vlmSource: string
+  vlmProvider: string
+  vlmBackend: string
+  vlmModel: string
 }
 
 const HEALTH_STATUSES = new Set([
@@ -195,8 +229,63 @@ const HEALTH_STATUSES = new Set([
   "starting",
 ])
 
+const SEMANTIC_STATES = new Set<VikingSemanticState>([
+  "ok",
+  "auth",
+  "upstream_credential",
+  "upstream",
+  "slow",
+  "unsupported",
+  "unavailable",
+  "error",
+])
+
 function str(value: unknown): string {
   return typeof value === "string" ? value : ""
+}
+
+function finite(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null
+}
+
+function normalizeSemantic(value: unknown): VikingSemanticProbe | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  const state = str(raw.state)
+  return {
+    // A state this bundle does not know is still a failure to show, never
+    // one to hide behind a missing row.
+    state: SEMANTIC_STATES.has(state as VikingSemanticState)
+      ? (state as VikingSemanticState)
+      : "error",
+    ms: finite(raw.ms) ?? 0,
+    status: finite(raw.status),
+    detail: str(raw.detail),
+  }
+}
+
+/** The search states that mean the search tools fail outright. */
+const SEARCH_FAILING = new Set<VikingSemanticState>([
+  "auth",
+  "upstream_credential",
+  "upstream",
+  "unavailable",
+  "error",
+])
+
+/**
+ * How the search probe changes the headline. OpenViking's own components can
+ * all be healthy while a search fails, so a green "Healthy" over a failing
+ * search would repeat the confusion #273 reports. `"degraded"` is the probe
+ * giving up at its 10 s budget while the MCP client only errors at 15 s;
+ * `"unsupported"` (no search endpoint to probe) changes nothing.
+ */
+export function searchHeadline(
+  semantic: VikingSemanticProbe | null,
+): "failing" | "degraded" | null {
+  if (!semantic) return null
+  if (SEARCH_FAILING.has(semantic.state)) return "failing"
+  return semantic.state === "slow" ? "degraded" : null
 }
 
 // Normalizes whatever /api/viking/health returned into the shape the UI
@@ -251,5 +340,12 @@ export function normalizeVikingHealthBody(
     errors,
     components,
     checkedAt,
+    semantic: normalizeSemantic(raw.semantic),
+    embeddingProvider: str(raw.embeddingProvider),
+    embeddingModel: str(raw.embeddingModel),
+    vlmSource: str(raw.vlmSource),
+    vlmProvider: str(raw.vlmProvider),
+    vlmBackend: str(raw.vlmBackend),
+    vlmModel: str(raw.vlmModel),
   }
 }
