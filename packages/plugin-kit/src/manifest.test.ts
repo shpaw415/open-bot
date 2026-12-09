@@ -4,14 +4,16 @@ import {
   isPaidManifest,
   isPublicRoutePattern,
   manifestIssuesText,
+  nearestKey,
   parsePluginManifest,
   pluginPermissionSummary,
   publicRouteAllowed,
   renderTemplate,
   resolveCardData,
+  unknownManifestFields,
   validateConfigValue,
   validatePluginManifest,
-} from "./manifest"
+} from "./index"
 
 const valid = {
   id: "weather-pro",
@@ -1241,5 +1243,158 @@ describe("persona mcp scopes", () => {
       if (!result.ok)
         expect(manifestIssuesText(result.issues)).toContain("persona.mcp")
     }
+  })
+})
+
+describe("unknown fields", () => {
+  const issues = (input: unknown) => {
+    const result = validatePluginManifest(input)
+    return result.ok ? [] : result.issues
+  }
+  const message = (input: unknown) => manifestIssuesText(issues(input))
+
+  test("a misspelled section is rejected and leads the issue list", () => {
+    const found = issues({ ...valid, tool: [] })
+    expect(found[0]?.path).toBe("tool")
+    expect(found[0]?.message).toContain('did you mean "tools"?')
+    // The typo left `tools` unset: nothing else may report on that.
+    expect(found.some((issue) => issue.path.startsWith("tools"))).toBe(false)
+    expect(message({ ...valid, hook: [] })).toContain('did you mean "hooks"?')
+  })
+
+  test("a nested typo names the entry it sits in", () => {
+    const found = issues({
+      ...valid,
+      cron: [{ ...valid.cron[0], everySecond: 86400 }],
+    })
+    expect(
+      found.some(
+        (issue) =>
+          issue.path === "cron[0].everySecond" &&
+          issue.message.includes('did you mean "everySeconds"?'),
+      ),
+    ).toBe(true)
+    expect(
+      issues({
+        ...valid,
+        dashboard: {
+          tabs: [{ id: "t", title: "T", kind: "page", pollSecond: 15 }],
+        },
+      }).some(
+        (issue) =>
+          issue.path === "dashboard.tabs[0].pollSecond" &&
+          issue.message.includes('did you mean "pollSeconds"?'),
+      ),
+    ).toBe(true)
+  })
+
+  test("a key in another case points at the real one", () => {
+    const found = issues({
+      ...valid,
+      personas: [{ name: "Meteorologist", Instruktion: "Talk weather." }],
+    })
+    expect(found[0]?.path).toBe("personas[0].Instruktion")
+    expect(found[0]?.message).toContain('did you mean "instruction"?')
+  })
+
+  test("a card is checked behind its schema reference", () => {
+    const card = { kind: "stat", label: "City", value: "$.city", colour: "red" }
+    for (const input of [
+      {
+        ...valid,
+        dashboard: {
+          tabs: [{ id: "t", title: "T", kind: "page", cards: [card] }],
+        },
+      },
+      {
+        ...valid,
+        textbox: {
+          ...valid.textbox,
+          renderers: [{ type: "c", title: "C", spec: [card] }],
+        },
+      },
+    ]) {
+      const found = issues(input)
+      expect(found.some((issue) => issue.path.endsWith(".colour"))).toBe(true)
+      expect(
+        found.some((issue) => issue.message.includes("unknown field")),
+      ).toBe(true)
+    }
+  })
+
+  test("a name nothing resembles gets no guess", () => {
+    expect(message({ ...valid, license: "MIT" })).toBe(
+      "license: unknown field — the manifest has no field with this name; check the spelling against the schema",
+    )
+  })
+
+  test("what the schema leaves free stays free", () => {
+    // The schema reference itself, the maps an author names, and a static
+    // page tab (no server to poll) are all valid.
+    expect(
+      unknownManifestFields({
+        ...valid,
+        $schema: "./schema/open-bot.plugin.schema.json",
+        opencode: {
+          mcp: { anything: { command: ["bun", "x.ts"] } },
+          agents: { "my-worker": { description: "d", prompt: "p" } },
+          agentTools: { build: { bash: false } },
+        },
+      }),
+    ).toEqual([])
+    expect(validatePluginManifest({ ...valid, license: "MIT" }).ok).toBe(false)
+    expect(validatePluginManifest(valid).ok).toBe(true)
+  })
+
+  test("nearestKey keeps short names strict", () => {
+    const known = ["name", "instruction", "skills"]
+    expect(nearestKey("instruktion", known)).toBe("instruction")
+    expect(nearestKey("skill", known)).toBe("skills")
+    expect(nearestKey("id", ["tools", "hooks", "cron"])).toBeNull()
+    expect(nearestKey("licence", known)).toBeNull()
+  })
+})
+
+describe("a polled page tab needs the page server", () => {
+  const issues = (dashboard: Record<string, unknown>) => {
+    const result = validatePluginManifest({ ...valid, dashboard })
+    return result.ok ? [] : result.issues
+  }
+
+  test("dataUrl without dashboard.pages is rejected and named", () => {
+    const found = issues({
+      tabs: [
+        {
+          id: "stats",
+          title: "Stats",
+          kind: "page",
+          dataUrl: "/stats.json",
+          cards: [{ kind: "stat", label: "Searches", value: "$.count" }],
+        },
+      ],
+    })
+    expect(
+      found.some(
+        (issue) =>
+          issue.path === "dashboard.tabs[0].dataUrl" &&
+          issue.message ===
+            "page tab dataUrl needs dashboard.pages.entry declared",
+      ),
+    ).toBe(true)
+  })
+
+  test("static cards and an app tab without dataUrl need no server", () => {
+    expect(
+      issues({
+        tabs: [
+          {
+            id: "notes",
+            title: "Notes",
+            kind: "page",
+            cards: [{ kind: "markdown", text: "hi" }],
+          },
+        ],
+      }),
+    ).toEqual([])
   })
 })

@@ -21,6 +21,7 @@ import {
   TAB_ICON_MAX_LENGTH,
   TOOL_GLOB_PATTERN,
 } from "./manifest"
+import { unknownManifestFields } from "./unknown-fields"
 
 type Schema = Record<string, any>
 
@@ -171,6 +172,74 @@ describe("plugin schema", () => {
   test("rejects unknown top-level keys", () => {
     expect(schema.additionalProperties).toBe(false)
     expect(top.$schema).toBeDefined()
+  })
+
+  test("every object the schema closes is enforced by the validator", () => {
+    // A value shaped like the schema, with one stray key in every object of
+    // it. The validator must report exactly as many stray keys as the schema
+    // closes objects (per place an object sits), so a section added to the
+    // schema later is enforced without a list to keep in step.
+    const defs = (schema.$defs ?? {}) as Schema
+    type Node = {
+      $ref?: string
+      properties?: Schema
+      items?: Node
+      additionalProperties?: unknown
+    }
+    const deref = (node: Node): Node =>
+      node.$ref ? (defs[node.$ref.replace("#/$defs/", "")] as Node) : node
+    const placeholder = (node: Node): unknown => {
+      const current = deref(node)
+      if (current.properties) {
+        return Object.fromEntries(
+          Object.entries(current.properties).map(([key, child]) => [
+            key,
+            placeholder(child as Node),
+          ]),
+        )
+      }
+      return current.items ? [placeholder(current.items)] : null
+    }
+    const closed = (node: Node): number => {
+      const current = deref(node)
+      const inside = current.properties
+        ? Object.values(current.properties)
+        : current.items
+          ? [current.items]
+          : []
+      return (
+        (current.additionalProperties === false ? 1 : 0) +
+        inside
+          .map((child) => closed(child as Node))
+          .reduce((sum, count) => sum + count, 0)
+      )
+    }
+    const manifest = placeholder(schema as Node)
+    let objects = 0
+    const stray = (value: unknown) => {
+      if (Array.isArray(value)) {
+        for (const item of value) stray(item)
+      } else if (value && typeof value === "object") {
+        objects++
+        for (const child of Object.values(value)) stray(child)
+        ;(value as Record<string, unknown>).zzUnknown = 1
+      }
+    }
+    stray(manifest)
+
+    const reported = unknownManifestFields(manifest).filter(
+      (field) =>
+        /[.[\]]zzUnknown$/.test(field.path) === true ||
+        field.path === "zzUnknown",
+    )
+    expect(objects).toBeGreaterThanOrEqual(23)
+    expect(closed(schema as Node)).toBe(objects)
+    expect(reported.length).toBe(objects)
+    // The top level and the deepest closed card are both among them.
+    expect(reported.map((field) => field.path)).toContain("zzUnknown")
+    expect(reported.map((field) => field.path)).toContain(
+      "textbox.renderers[0].spec[0].zzUnknown",
+    )
   })
 
   test("files[] docs tell the review-caps and exec truth", () => {

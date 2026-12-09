@@ -26,6 +26,8 @@ Key fields:
 | `pricing` | `{model: "one-time", amount: <USD cents>}` ($0.99–$500) makes it a premium listing — see [Marketplace](/docs/marketplace#paid-plugins). |
 | `version` | Semver `X.Y.Z[-prerelease]` or dev tag (`beta-1`). |
 
+Unknown fields are rejected wherever the schema closes an object: a misspelled section (`tool`, `cron[].everySecond`) fails `ob-plugin validate`, publish, and local install with the nearest known name (`did you mean "tools"?`) instead of validating cleanly and shipping without that feature. Only the maps an author names stay free (`opencode.mcp`, `opencode.agents`, `opencode.agentTools`). A polled page tab (`kind: "page"` with a `dataUrl`) must declare `dashboard.pages.entry` — the dashboard polls that page server.
+
 ## Config guide (CONFIG.md)
 
 Every plugin project ships a repo-root `CONFIG.md` — the configuration guide the **installing** agent reads when it configures the plugin with the user. `ob-plugin new` scaffolds a template; fill it in whenever the manifest declares `configs[]` or vault slugs (`ob-plugin doctor` warns when it is missing or still the placeholder).
