@@ -118,6 +118,16 @@ export async function desktopProcesses(
   )
 }
 
+export async function killDesktopProcess(
+  userId: string,
+  id: string,
+): Promise<void> {
+  if (!PROCESS_ID_PATTERN.test(id)) {
+    throw new HttpError(400, "bad process id", "bad_process_id")
+  }
+  await runObProcess(userId, ["kill", id])
+}
+
 export type LostProcess = {
   id: string
   name: string
@@ -196,14 +206,4 @@ export async function lostDesktopProcesses(
   } catch {
     return []
   }
-}
-
-export async function killDesktopProcess(
-  userId: string,
-  id: string,
-): Promise<void> {
-  if (!PROCESS_ID_PATTERN.test(id)) {
-    throw new HttpError(400, "bad process id", "bad_process_id")
-  }
-  await runObProcess(userId, ["kill", id])
 }
