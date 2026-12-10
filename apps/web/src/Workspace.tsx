@@ -216,6 +216,8 @@ import {
   PreviewPane,
   usePreviewPower,
 } from "./PreviewView"
+import { PluginActionRow, pluginActionsOf } from "./plugin-actions"
+import { pluginTabs } from "./plugin-tabs"
 import { type PluginCardSpec, PluginCards, usePlugins } from "./plugin-ui"
 import { ProjectRefsContext } from "./project-refs"
 import ReferenceOverlay from "./ReferenceOverlay"
@@ -255,6 +257,7 @@ import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
 import { STATES, THREAD, THREADS_UI } from "./texts"
 import { expandFolder, parseCollapsedFolders } from "./thread-folders"
+import { publishThreadInfos } from "./thread-info"
 import { dropQueueItem, isQueueItemGone } from "./thread-queue"
 import {
   QueueDock,
@@ -2811,6 +2814,7 @@ export function Workspace({
   onTab,
   onMeRefreshed,
   blankChatRef,
+  onOpenPluginPanel,
 }: {
   me: Me
   /** Active workspace view, owned by the shell's route. */
@@ -2819,6 +2823,9 @@ export function Workspace({
   onTab: (next: WorkspaceTab) => void
   /** Push a refreshed profile up so Config and the shell stay in sync. */
   onMeRefreshed?: (me: Me) => void
+  /** A plugin's chat action opened its page: the shell puts it in the split
+   * beside this chat (`width` is the share it asked for, if any). */
+  onOpenPluginPanel?: (url: string, width: number | null) => void
   /**
    * Shell-owned "open a blank conversation" intent (R02). True from the
    * moment a "Nouvelle conversation" CTA is used until the user explicitly
@@ -3386,6 +3393,27 @@ export function Workspace({
       .catch(() => setReportList([]))
   }, [])
   const { plugins: installedPlugins } = usePlugins()
+  // Plugins' chat actions (dashboard.actions): each opens a page of its own
+  // in the split beside the conversation.
+  const pluginActions = useMemo(
+    () => pluginActionsOf(installedPlugins, pluginTabs(installedPlugins)),
+    [installedPlugins],
+  )
+  // What a plugin page opened beside this chat is told about the open
+  // conversation: its title, persona and whether a turn runs.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: threadTitle and personaName read the state listed here; binding them would republish every render
+  useEffect(() => {
+    publishThreadInfos(
+      sessions.map((item) => ({
+        id: item.id,
+        title: threadTitle(item),
+        persona: threadPersona[item.id]
+          ? personaName(threadPersona[item.id])
+          : null,
+        busy: councilRunning(sessionStatus[item.id]),
+      })),
+    )
+  }, [sessions, threadPersona, sessionStatus, personas])
   const pluginRenderers = useMemo(() => {
     const map = new Map<string, PluginRenderer>()
     for (const plugin of installedPlugins) {
@@ -6526,6 +6554,13 @@ export function Workspace({
               <CircularProgress size={1.2} />
             ) : null}
           </Stack>
+          {tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
+            <PluginActionRow
+              actions={pluginActions}
+              threadId={sessionId}
+              onOpen={onOpenPluginPanel}
+            />
+          ) : null}
 
           {/* Chat */}
           <Box

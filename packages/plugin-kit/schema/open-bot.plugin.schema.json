@@ -489,6 +489,125 @@
               }
             }
           }
+        },
+        "actions": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "Action buttons added to the chat. Each opens one of the plugin's app pages in the dashboard's split screen, beside the open conversation. Needs dashboard.pages and a declared app tab.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "label", "tab"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
+              },
+              "label": { "type": "string", "minLength": 1, "maxLength": 48 },
+              "icon": {
+                "type": "string",
+                "maxLength": 32,
+                "description": "Button icon: a single emoji or a material icon name (e.g. \"chart\"). Omit for a text-only button."
+              },
+              "tab": {
+                "type": "string",
+                "description": "The id of this plugin's app tab whose page the split pane renders."
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/(?:[^/].*)?$",
+                "maxLength": 200,
+                "description": "Plugin-server-relative path to render instead of the tab's own path — several actions can open different pages of one tab. The /api/pages prefix the dashboard adds is stripped before your server sees the request — never include it here."
+              },
+              "context": {
+                "type": "array",
+                "items": { "enum": ["thread"] },
+                "description": "What the page is told about: \"thread\" = the conversation open when the button is used (its id, title and persona, through window.openbot.context and the x-open-bot-thread* request headers). The button then needs a conversation open."
+              },
+              "width": {
+                "type": "number",
+                "minimum": 0.25,
+                "maximum": 0.75,
+                "description": "Share of the window the pane asks for when it opens. The person can still drag the divider."
+              }
+            }
+          }
+        },
+        "database": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["tables"],
+          "description": "A synced SQLite database for the plugin's own data: the control plane keeps the server copy, every dashboard frame mirrors it in the browser's SQLite, and the page server reads and writes it too. Tables are declared here; writes are INSERT/UPDATE/DELETE transactions on the server copy and every mirror replays the rows they produce. Needs dashboard.pages.",
+          "properties": {
+            "tables": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["name", "columns"],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                  },
+                  "columns": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 64,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "type"],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                        },
+                        "type": {
+                          "enum": ["text", "integer", "real", "blob", "numeric"]
+                        },
+                        "primaryKey": {
+                          "type": "boolean",
+                          "description": "Primary-key column (at least one per table; text or integer). Mirrors address rows by their key."
+                        },
+                        "notNull": { "type": "boolean" },
+                        "unique": { "type": "boolean" },
+                        "default": {
+                          "type": ["string", "number", "boolean", "null"],
+                          "maxLength": 1024,
+                          "description": "A constant default — never an expression."
+                        }
+                      }
+                    }
+                  },
+                  "indexes": {
+                    "type": "array",
+                    "maxItems": 16,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["name", "columns"],
+                      "properties": {
+                        "name": {
+                          "type": "string",
+                          "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                        },
+                        "columns": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 8,
+                          "items": { "type": "string" }
+                        },
+                        "unique": { "type": "boolean" }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },

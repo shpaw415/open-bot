@@ -1,0 +1,449 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+if (!GlobalRegistrator.isRegistered)
+  GlobalRegistrator.register({ url: "http://localhost/" })
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+
+import { describe, expect, test } from "bun:test"
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { type PaneNav, PaneNavContext } from "./back-nav"
+import { PluginAppsView, type PluginTab } from "./plugin-tabs"
+import { publishThreadInfos } from "./thread-info"
+
+// The host side of `window.openbot` (control's plugin-frame-bridge.ts): a
+// plugin page opened beside a chat by an action button is told its
+// conversation, reaches its synced database and steers its pane — and only
+// that page's own frame may ask.
+
+const tab: PluginTab = {
+  key: "notes:board",
+  pluginId: "notes",
+  pluginName: "Notes",
+  tabId: "board",
+  title: "Board",
+  kind: "app",
+  path: "/",
+  hasDatabase: true,
+}
+// The pane's URL as the action button wrote it: the action's page, the
+// action, and the conversation the pane follows.
+const PANE_SEARCH = "?obpath=%2Fboard&obaction=open-board&obthread=ses_a"
+
+type FrameMessage = Record<string, unknown>
+
+class FakeSocket {
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  closed = false
+  open() {
+    this.onopen?.()
+  }
+  close() {
+    this.closed = true
+    this.onclose?.()
+  }
+}
+
+function mount() {
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  const realWorker = globalThis.Worker
+  const requests: { url: string; body: unknown }[] = []
+  const pulls: string[] = []
+  const workerCalls: string[] = []
+  const posted: FrameMessage[] = []
+  const navigated: Record<string, string | null | undefined>[] = []
+  let closed = 0
+  let width = 0
+  const frameWindow = {
+    postMessage(message: FrameMessage) {
+      posted.push(message)
+    },
+  }
+  let socket: FakeSocket | null = null
+  ;(globalThis as any).WebSocket = function Socket(_url: string) {
+    socket = new FakeSocket()
+    setTimeout(() => socket?.open(), 0)
+    return socket
+  }
+  ;(globalThis as any).Worker = class {
+    onmessage: ((event: { data: unknown }) => void) | null = null
+    onerror: (() => void) | null = null
+    postMessage(input: { id: number; method: string; args: unknown[] }) {
+      workerCalls.push(input.method)
+      queueMicrotask(() => {
+        const value =
+          input.method === "open"
+            ? 0
+            : input.method === "query"
+              ? [{ id: "a", body: "one" }]
+              : input.method === "apply"
+                ? 5
+                : true
+        this.onmessage?.({ data: { id: input.id, value } })
+      })
+    }
+    terminate() {}
+  }
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost")
+    requests.push({ url: url.pathname + url.search, body: init?.body })
+    if (url.pathname === "/api/pages/frame") {
+      return Response.json({
+        frameUrl: "/api/pages/_frame/tok/",
+        isolated: false,
+      })
+    }
+    if (url.pathname === "/api/plugins/db/notes/state") {
+      return Response.json({
+        schema: {
+          tables: [
+            {
+              name: "notes",
+              sql: 'CREATE TABLE IF NOT EXISTS "notes" ("id" TEXT PRIMARY KEY NOT NULL, "body" TEXT)',
+              columns: [
+                { name: "id", def: '"id" TEXT NOT NULL' },
+                { name: "body", def: '"body" TEXT' },
+              ],
+              key: ["id"],
+            },
+          ],
+          indexes: [],
+        },
+        cursor: 5,
+        floor: 0,
+      })
+    }
+    if (url.pathname === "/api/plugins/db/notes/pull") {
+      pulls.push(url.search)
+      return Response.json({
+        entries: [
+          {
+            seq: 5,
+            opId: "op-5",
+            actor: "server",
+            changes: [
+              { o: "u", t: "notes", k: ["a"], r: { id: "a", body: "one" } },
+            ],
+          },
+        ],
+        cursor: 5,
+        more: false,
+      })
+    }
+    return Response.json({ error: "not found" }, { status: 404 })
+  }) as typeof fetch
+
+  const container = document.createElement("div")
+  const root: Root = createRoot(container)
+  let mounted: HTMLIFrameElement | null = null
+  const paneNav: PaneNav = {
+    pathname: "/notes:board",
+    search: PANE_SEARCH,
+    pushSearch: (patch) => {
+      navigated.push(patch)
+      return true
+    },
+    backOr: () => {},
+    active: true,
+  }
+  return {
+    requests,
+    pulls,
+    workerCalls,
+    posted,
+    navigated,
+    get closed() {
+      return closed
+    },
+    get width() {
+      return width
+    },
+    frameWindow,
+    async open() {
+      await act(async () => {
+        root.render(
+          <PaneNavContext.Provider value={paneNav}>
+            <PluginAppsView
+              tabs={[tab]}
+              status={{
+                status: "ready",
+                error: "",
+                refreshing: false,
+                refresh: async () => {},
+              }}
+              selectedKey="notes:board"
+              onOpen={() => {}}
+              onClose={() => {}}
+              onAddPlugin={() => {}}
+              onManagePlugins={() => {}}
+              meId="user-a"
+              onCloseSplit={() => {
+                closed++
+              }}
+              onPaneWidth={(share) => {
+                width = share
+              }}
+            />
+          </PaneNavContext.Provider>,
+        )
+        await new Promise((resolve) => setTimeout(resolve, 80))
+      })
+      const iframe = container.querySelector("iframe")
+      if (!iframe) throw new Error("app frame did not render")
+      Object.defineProperty(iframe, "contentWindow", {
+        value: frameWindow,
+        configurable: true,
+      })
+      mounted = iframe
+      return iframe.getAttribute("src") ?? ""
+    },
+    iframe: () => {
+      if (!mounted) throw new Error("not mounted")
+      return mounted
+    },
+    async send(data: FrameMessage, from: unknown = frameWindow) {
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            data: { source: "open-bot-frame", ...data },
+            source: from as never,
+          }),
+        )
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    },
+    async event(type: string, properties: unknown) {
+      const current = socket
+      if (!current?.onmessage) throw new Error("the event stream is not open")
+      await act(async () => {
+        current.onmessage?.({ data: JSON.stringify({ type, properties }) })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+      })
+    },
+    close() {
+      act(() => root.unmount())
+      container.remove()
+      globalThis.fetch = realFetch
+      globalThis.WebSocket = realSocket
+      globalThis.Worker = realWorker
+    },
+  }
+}
+
+const repliesTo = (posted: FrameMessage[], id: unknown) =>
+  posted.filter(
+    (message) => message.id === id && message.source === "open-bot-shell",
+  )
+
+describe("a plugin page opened beside a chat (the frame host)", () => {
+  test("is opened on the action's page, told its conversation, and reaches its database", async () => {
+    publishThreadInfos([
+      {
+        id: "ses_a",
+        title: "Notes de réunion",
+        persona: "Reviewer",
+        busy: false,
+      },
+    ])
+    const view = mount()
+    try {
+      const src = await view.open()
+      // The action's path, not the tab's.
+      expect(view.requests[0]?.url).toBe("/api/pages/frame")
+      expect(JSON.parse(String(view.requests[0]?.body)).path).toBe("/board")
+      // The launch rides the frame URL for the page server's first answer.
+      const url = new URL(src, "http://localhost")
+      expect(url.pathname).toBe("/api/pages/_frame/tok/")
+      expect(url.searchParams.get("obplugin")).toBe("notes")
+      expect(url.searchParams.get("obaction")).toBe("open-board")
+      expect(url.searchParams.get("obthread")).toBe("ses_a")
+      expect(url.searchParams.get("obtitle")).toBe("Notes de réunion")
+      expect(url.searchParams.get("obpersona")).toBe("Reviewer")
+      // The mirror opened, took the server's schema and replayed the log.
+      expect(view.workerCalls.slice(0, 3)).toEqual(["open", "schema", "apply"])
+      expect(view.pulls).toEqual(["?since=0"])
+      // The page's bridge announces itself; the shell hands it the
+      // conversation (and again on the frame's load event).
+      const expectedContext = {
+        source: "open-bot-shell",
+        type: "ob-context",
+        context: {
+          plugin: { id: "notes" },
+          action: { id: "open-board" },
+          thread: {
+            id: "ses_a",
+            title: "Notes de réunion",
+            persona: "Reviewer",
+          },
+        },
+      }
+      expect(view.posted).not.toContainEqual(expectedContext)
+      await view.send({ type: "ob-ready" })
+      expect(view.posted).toContainEqual(expectedContext)
+      const iframe = view.iframe()
+      await act(async () => {
+        iframe.dispatchEvent(new Event("load"))
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      })
+      expect(view.posted.filter((m) => m.type === "ob-context")).toHaveLength(2)
+
+      await view.send({ type: "db-status", id: "q1" })
+      expect(view.posted).toContainEqual({
+        source: "open-bot-shell",
+        id: "q1",
+        ok: true,
+        value: { status: "ready" },
+      })
+      await view.send({
+        type: "db-query",
+        id: "q2",
+        sql: "SELECT * FROM notes",
+        params: [],
+      })
+      expect(view.posted).toContainEqual({
+        source: "open-bot-shell",
+        id: "q2",
+        ok: true,
+        value: [{ id: "a", body: "one" }],
+      })
+      // A write the screen refuses never leaves the frame host.
+      await view.send({
+        type: "db-query",
+        id: "q3",
+        sql: "DELETE FROM notes",
+        params: [],
+      })
+      expect(view.posted).toContainEqual({
+        source: "open-bot-shell",
+        id: "q3",
+        ok: false,
+        error: {
+          code: "plugin_db_sql",
+          message: expect.stringContaining("a read starts with"),
+        },
+      })
+      // The page may ask for a sync itself: the log is pulled again and a
+      // replayed entry is announced to it.
+      await view.send({ type: "db-sync", id: "s1" })
+      expect(view.posted).toContainEqual({
+        source: "open-bot-shell",
+        id: "s1",
+        ok: true,
+        value: 1,
+      })
+      expect(view.posted).toContainEqual({
+        source: "open-bot-shell",
+        type: "db-changed",
+        seq: 5,
+      })
+    } finally {
+      view.close()
+    }
+  })
+
+  test("only the page's own frame may ask", async () => {
+    publishThreadInfos([])
+    const view = mount()
+    try {
+      await view.open()
+      const before = view.posted.length
+      // Another frame on the page (a preview, an embedded card) posing with
+      // the bridge's source tag gets nothing: not a read, not a pane move.
+      const stranger = { postMessage() {} }
+      await view.send({ type: "db-status", id: "x1" }, stranger)
+      await view.send({ type: "pane-close", id: "x2" }, stranger)
+      await view.send(
+        { type: "pane-navigate", id: "x3", path: "/elsewhere" },
+        stranger,
+      )
+      await view.send(
+        { type: "db-query", id: "x4", sql: "SELECT 1", params: [] },
+        stranger,
+      )
+      expect(repliesTo(view.posted, "x1")).toHaveLength(0)
+      expect(repliesTo(view.posted, "x4")).toHaveLength(0)
+      expect(view.closed).toBe(0)
+      expect(view.navigated).toEqual([])
+      expect(view.posted.length).toBe(before)
+    } finally {
+      view.close()
+    }
+  })
+
+  test("steers its pane: another page, a share of the window, or closed", async () => {
+    publishThreadInfos([])
+    const view = mount()
+    try {
+      await view.open()
+      await view.send({
+        type: "pane-navigate",
+        id: "p1",
+        path: "/board?item=3",
+      })
+      // The pane's own URL changes, in place.
+      expect(view.navigated).toEqual([{ obpath: "/board?item=3" }])
+      expect(view.posted).toContainEqual({
+        source: "open-bot-shell",
+        id: "p1",
+        ok: true,
+        value: true,
+      })
+      // Not a path of this plugin: refused, nothing moves.
+      await view.send({
+        type: "pane-navigate",
+        id: "p2",
+        path: "//evil.example/",
+      })
+      await view.send({ type: "pane-navigate", id: "p3", path: "/../secrets" })
+      expect(view.navigated).toHaveLength(1)
+      expect(repliesTo(view.posted, "p2")[0]).toMatchObject({
+        ok: false,
+        error: { code: "pane_refused" },
+      })
+      expect(repliesTo(view.posted, "p3")[0]).toMatchObject({ ok: false })
+      await view.send({ type: "pane-width", id: "w1", width: 0.4 })
+      expect(view.width).toBe(0.4)
+      await view.send({ type: "pane-width", id: "w2", width: 0.9 })
+      expect(view.width).toBe(0.4)
+      await view.send({ type: "pane-close", id: "c1" })
+      expect(view.closed).toBe(1)
+    } finally {
+      view.close()
+    }
+  })
+
+  test("follows the conversation: a change from the chat reaches the page", async () => {
+    const view = mount()
+    try {
+      await view.open()
+      publishThreadInfos([
+        { id: "ses_a", title: "Renamed", persona: null, busy: true },
+      ])
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      })
+      expect(view.posted.at(-1)).toEqual({
+        source: "open-bot-shell",
+        type: "ob-context",
+        context: {
+          plugin: { id: "notes" },
+          action: { id: "open-board" },
+          thread: { id: "ses_a", title: "Renamed", persona: null },
+        },
+      })
+      // The control plane says the database changed: the mirror pulls.
+      const before = view.pulls.length
+      await view.event("plugin-db.changed", { pluginId: "notes", seq: 6 })
+      expect(view.pulls.length).toBe(before + 1)
+      // Another plugin's database is not this one's.
+      await view.event("plugin-db.changed", { pluginId: "other", seq: 7 })
+      expect(view.pulls.length).toBe(before + 1)
+    } finally {
+      view.close()
+    }
+  })
+})

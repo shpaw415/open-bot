@@ -18,6 +18,20 @@ files, and state that may be lost on restart.
   `/api/pages/stock-dashboard/`; uses fetch + Server-Sent Events.
 - `summary` tab (`kind: "page"` + `dataUrl` + `pollSeconds`) — declarative
   cards fed by `GET /api/summary` JSON, no plugin HTML involved.
+- `dashboard.actions[]` — a **Notes** button in the chat. It opens the same
+  bundle on `/notes` in the split screen beside the conversation
+  (`tab: "stock"`, `path: "/notes"`), asks for `context: ["thread"]` — the
+  button waits until a conversation is open, and the pane follows it — and
+  for 40 % of the window. `app.ts` reads `window.openbot.context` (the
+  conversation's id and title) and re-renders on `openbot.onContext`.
+- `dashboard.database` — the plugin's synced SQLite: one `notes` table keyed
+  by `id` with an index on `thread_id`. The page reads and writes it through
+  `window.openbot.db` (`all`, `run`, `onChange`) — reads come from the
+  browser's copy, a write goes to the server and resolves once that copy
+  holds it. The page server reads the same data through the control plane
+  (`db()` in `server.ts` → `POST $OPEN_BOT_CONTROL_URL/api/plugins/db/query`
+  with the page token) on `GET /api/notes`, taking the conversation from the
+  `x-open-bot-thread` header the dashboard puts on a frame's requests.
 
 ## Try it
 
@@ -29,3 +43,9 @@ ob-plugin install --path examples/stock-dashboard
 Then open Apps → Stock Dashboard. Add/remove items in the Stock tab and watch
 the Summary tab update on its poll. The server starts on that first visit and
 stops again after five idle minutes.
+
+Open a conversation: a **Notes** button sits under the chat's title bar. It
+opens the notes page beside the conversation — add a note, switch threads in
+the chat (the page follows), open the same thread in another tab (the note is
+already there: every copy holds the server's rows). The notes live in the
+plugin's database until the plugin is uninstalled.

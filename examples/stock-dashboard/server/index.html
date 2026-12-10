@@ -7,29 +7,43 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
-    <h1 id="title">Stock</h1>
-    <form id="add">
-      <input name="name" id="name-input" placeholder="Item name" required />
-      <input
-        name="qty"
-        type="number"
-        min="0"
-        id="qty-input"
-        placeholder="Qty"
-        required
-      />
-      <button id="add-button">Add</button>
-    </form>
-    <table>
-      <thead>
-        <tr>
-          <th id="th-item">Item</th>
-          <th id="th-qty">Qty</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
+    <!-- One bundle, two pages: app.ts shows the section the path calls for
+         ("" the stock list, "/notes" the notes a chat action opens). -->
+    <section id="stock" hidden>
+      <h1 id="title">Stock</h1>
+      <form id="add">
+        <input name="name" id="name-input" placeholder="Item name" required />
+        <input
+          name="qty"
+          type="number"
+          min="0"
+          id="qty-input"
+          placeholder="Qty"
+          required
+        />
+        <button id="add-button">Add</button>
+      </form>
+      <table>
+        <thead>
+          <tr>
+            <th id="th-item">Item</th>
+            <th id="th-qty">Qty</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </section>
+    <section id="notes" hidden>
+      <h1 id="notes-title">Notes</h1>
+      <p id="thread-name" class="muted"></p>
+      <p id="notes-status" class="muted" role="status"></p>
+      <form id="note-add">
+        <input name="body" id="note-input" placeholder="Note" required />
+        <button id="note-button">Add</button>
+      </form>
+      <ul id="note-list"></ul>
+    </section>
     <script type="module" src="./app.ts"></script>
   </body>
 </html>

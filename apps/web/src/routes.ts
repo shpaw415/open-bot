@@ -333,6 +333,14 @@ export const PARAM_JOB = "job"
 export const PARAM_ADMIN_TAB = "tab"
 /** Global split screen: the second pane's full URL (see split.ts). */
 export const PARAM_SPLIT = "split"
+/**
+ * A plugin page opened in a split pane by a chat action button
+ * (plugin-panel.ts): the path it renders, the conversation it follows
+ * (present and empty = none open) and the action that opened it.
+ */
+export const PARAM_PLUGIN_PATH = "obpath"
+export const PARAM_PLUGIN_THREAD = "obthread"
+export const PARAM_PLUGIN_ACTION = "obaction"
 
 /** Conversations URL naming one open thread: /chat?thread=<id>. */
 export function chatThreadPath(sessionId: string): string {

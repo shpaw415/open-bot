@@ -21,6 +21,9 @@ const child = Bun.spawn(["bun", join(import.meta.dir, "server.ts")], {
     OPEN_BOT_PAGE_TOKEN: token,
     // The checkout branch of the "/" route: the HTML import, not a bundle.
     OPEN_BOT_PAGE_UI: "",
+    // No control plane here: the plugin database is reachable only from a
+    // running desktop, so the server-side read must refuse, not hang.
+    OPEN_BOT_CONTROL_URL: "http://127.0.0.1:9",
   },
   stdout: "ignore",
   stderr: "pipe",
@@ -87,6 +90,23 @@ test("healthz is open and every other route needs the exact page token", async (
 
   // Still closed after the guarded calls.
   expect(await status("GET", "/api/items")).toBe(401)
+})
+
+test("the notes page and its server-side database read", async () => {
+  // The page a chat action opens: the same bundle, on /notes. The static
+  // page shells ("/" and "/notes") are served before fetch(); every data
+  // route behind them needs the token.
+  expect(await status("GET", "/notes")).toBe(200)
+
+  // The page server reads the plugin's database through the control plane;
+  // which conversation is the page's statement (the frame bridge's header).
+  expect(await status("GET", "/api/notes", withToken)).toBe(400)
+  expect(
+    await status("GET", "/api/notes", {
+      ...withToken,
+      "x-open-bot-thread": "ses_1",
+    }),
+  ).toBe(502)
 })
 
 afterAll(async () => {

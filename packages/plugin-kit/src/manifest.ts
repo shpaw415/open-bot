@@ -1,3 +1,10 @@
+import {
+  PLUGIN_ACTION_CONTEXTS,
+  PLUGIN_DB_TABLES_MAX,
+  type PluginDatabase,
+  type PluginDbContext,
+  validatePluginDatabase,
+} from "./database"
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
 
 export const MANIFEST_FILE = "open-bot.plugin.json"
@@ -437,6 +444,35 @@ export type PluginMentionSection = {
   path?: string
 }
 
+// An action button a plugin adds to the chat: it opens one of its app
+// pages in the dashboard's split screen, beside the conversation, and the
+// page learns what it was opened for. The pane's URL carries the launch
+// (path, bound conversation), so reload and Back/Forward restore the same
+// panel; while it stays open the panel follows the conversation open in
+// the other pane.
+export type PluginAction = {
+  id: string
+  // Button text (plain, no markup).
+  label: string
+  // Button icon: a single emoji or a material icon name.
+  icon?: string
+  // The id of this plugin's `app` tab whose page the pane renders.
+  tab: string
+  // Plugin-server-relative path to render instead of the tab's own path —
+  // several actions can open different pages of one tab.
+  path?: string
+  // What the page is told about: "thread" = the conversation open when the
+  // button is used (its id, title, persona — see the frame bridge). Such a
+  // button needs a conversation open; without one it waits, disabled.
+  context?: PluginDbContext[]
+  // Share of the window the pane asks for when it opens (0.25-0.75). The
+  // person can still drag the divider.
+  width?: number
+}
+
+export const PLUGIN_ACTION_WIDTH_MIN = 0.25
+export const PLUGIN_ACTION_WIDTH_MAX = 0.75
+
 export type PluginTextbox = {
   renderers?: {
     type: string
@@ -497,6 +533,8 @@ export type PluginManifest = {
     pages?: PluginDashboardPages
     tabs?: PluginTab[]
     mentions?: PluginMentionSection[]
+    actions?: PluginAction[]
+    database?: PluginDatabase
   }
   textbox?: PluginTextbox
   opencode?: {
@@ -630,6 +668,21 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     summary.push(`Installs OpenCode plugin packages: ${ocPlugins.join(", ")}`)
   if (manifest.dashboard?.mentions?.length)
     summary.push("Adds dynamic @mention entries to the chat composer")
+  if (manifest.dashboard?.actions?.length) {
+    summary.push(
+      `Adds ${manifest.dashboard.actions.length} action button${
+        manifest.dashboard.actions.length === 1 ? "" : "s"
+      } to the chat that open its pages in the split screen`,
+    )
+    if (manifest.dashboard.actions.some((action) => action.context?.length))
+      summary.push(
+        "Reads the open conversation's id, title and persona when a panel is opened from it",
+      )
+  }
+  if (manifest.dashboard?.database)
+    summary.push(
+      "Keeps a synced SQLite database for its own data (a server copy in the control plane, a copy in the browser)",
+    )
   if (manifest.textbox) summary.push("Extends the chat composer")
   const agents = Object.keys(manifest.opencode?.agents ?? {})
   if (agents.length > 0)
@@ -1713,6 +1766,160 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
           }
         }
       }
+
+      // Action buttons: each opens one of the plugin's own app pages in a
+      // split pane, so they need the page server and a tab that has one.
+      const actions = dashboard.actions ?? []
+      if (!Array.isArray(actions) || actions.length > 8) {
+        issues.push({
+          path: "dashboard.actions",
+          message: "actions must be a list (max 8)",
+        })
+      } else if (
+        actions.length > 0 &&
+        !(isRecord(pages) && typeof pages.entry === "string")
+      ) {
+        issues.push({
+          path: "dashboard.actions",
+          message: "actions need dashboard.pages.entry declared",
+        })
+      } else {
+        // Judged against a readable tabs list — a malformed one already
+        // has its own issue above.
+        const appTabs = new Set<string>()
+        if (Array.isArray(tabs)) {
+          for (const tab of tabs) {
+            const tabId = isRecord(tab) ? str(tab.id) : ""
+            if (tabId && str(tab?.kind) === "app") appTabs.add(tabId)
+          }
+        }
+        const seenActions = new Set<string>()
+        for (const [index, action] of actions.entries()) {
+          const path = `dashboard.actions[${index}]`
+          const actionId = str(action?.id)
+          if (!actionId || !SLUG_PATTERN.test(actionId)) {
+            issues.push({ path, message: "action.id must be a slug" })
+          } else if (seenActions.has(actionId)) {
+            issues.push({ path, message: "action.id must be unique" })
+          } else {
+            seenActions.add(actionId)
+          }
+          const label = str(action?.label)
+          if (!label || !label.trim() || label.length > 48) {
+            issues.push({
+              path: `${path}.label`,
+              message: "action.label is required (max 48)",
+            })
+          } else if (
+            hasControlChar(label) ||
+            label.includes("<") ||
+            label.includes(">")
+          ) {
+            issues.push({
+              path: `${path}.label`,
+              message: "action.label must be plain text (no markup)",
+            })
+          }
+          const icon = action?.icon
+          if (
+            icon !== undefined &&
+            (typeof icon !== "string" ||
+              !icon.trim() ||
+              icon.length > TAB_ICON_MAX_LENGTH ||
+              hasControlChar(icon) ||
+              icon.includes("<") ||
+              icon.includes(">") ||
+              icon.includes("://"))
+          ) {
+            issues.push({
+              path: `${path}.icon`,
+              message: `action.icon must be an emoji or an icon name (no URLs or markup, max ${TAB_ICON_MAX_LENGTH})`,
+            })
+          }
+          const target = str(action?.tab)
+          if (!target) {
+            issues.push({
+              path: `${path}.tab`,
+              message: "action.tab is the id of this plugin's app tab",
+            })
+          } else if (Array.isArray(tabs) && !appTabs.has(target)) {
+            issues.push({
+              path: `${path}.tab`,
+              message: `action.tab must name one of this plugin's app tabs: ${target}`,
+            })
+          }
+          const actionPath = action?.path
+          if (
+            actionPath !== undefined &&
+            (typeof actionPath !== "string" || !pluginPathOk(actionPath))
+          ) {
+            issues.push({
+              path: `${path}.path`,
+              message:
+                "action.path must be a plugin-server-relative path starting with /",
+            })
+          }
+          const context = action?.context
+          if (context !== undefined && !Array.isArray(context)) {
+            issues.push({
+              path: `${path}.context`,
+              message: "action.context must be a list",
+            })
+          } else if (Array.isArray(context)) {
+            const seenContext = new Set<string>()
+            for (const [which, item] of context.entries()) {
+              if (
+                typeof item !== "string" ||
+                !(PLUGIN_ACTION_CONTEXTS as readonly string[]).includes(item)
+              ) {
+                issues.push({
+                  path: `${path}.context[${which}]`,
+                  message: `action.context entries are one of ${PLUGIN_ACTION_CONTEXTS.join(", ")}`,
+                })
+              } else if (seenContext.has(item)) {
+                issues.push({
+                  path: `${path}.context[${which}]`,
+                  message: `duplicate context: ${item}`,
+                })
+              } else {
+                seenContext.add(item)
+              }
+            }
+          }
+          const width = action?.width
+          if (
+            width !== undefined &&
+            (typeof width !== "number" ||
+              !Number.isFinite(width) ||
+              width < PLUGIN_ACTION_WIDTH_MIN ||
+              width > PLUGIN_ACTION_WIDTH_MAX)
+          ) {
+            issues.push({
+              path: `${path}.width`,
+              message: `action.width is the pane's share of the window, between ${PLUGIN_ACTION_WIDTH_MIN} and ${PLUGIN_ACTION_WIDTH_MAX}`,
+            })
+          }
+        }
+      }
+
+      // The synced database: declared tables only, served by the page
+      // server (the frame bridge and the server-side API both need it).
+      const database = dashboard.database
+      if (database !== undefined) {
+        validatePluginDatabase(database, "dashboard.database", issues)
+        if (
+          !(isRecord(pages) && typeof pages.entry === "string") &&
+          isRecord(database) &&
+          Array.isArray(database.tables) &&
+          database.tables.length > 0 &&
+          database.tables.length <= PLUGIN_DB_TABLES_MAX
+        ) {
+          issues.push({
+            path: "dashboard.database",
+            message: "dashboard.database needs dashboard.pages.entry declared",
+          })
+        }
+      }
     }
   }
 
@@ -1897,6 +2104,10 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
             : undefined,
           tabs: (input.dashboard.tabs ?? []) as PluginTab[],
           mentions: (input.dashboard.mentions ?? []) as PluginMentionSection[],
+          actions: (input.dashboard.actions ?? []) as PluginAction[],
+          database: isRecord(input.dashboard.database)
+            ? (input.dashboard.database as PluginDatabase)
+            : undefined,
         }
       : undefined,
     textbox: (input.textbox ?? undefined) as PluginTextbox | undefined,

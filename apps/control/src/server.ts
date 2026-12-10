@@ -140,6 +140,12 @@ import {
 import { effectiveProto, insecureRedirect } from "./origin-guard"
 import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
+import {
+  handlePluginDb,
+  handlePluginDbPage,
+  isPluginDbPagePath,
+  isPluginDbPath,
+} from "./plugin-db"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
   handlePluginPagesStatus,
@@ -1620,6 +1626,12 @@ async function api(
       stopped: result.stopped,
     })
   }
+  // A plugin's page server asking the control plane for its own database
+  // (dashboard.database): authenticated by the page token the control plane
+  // injects into what it proxies to that server — it names the user's
+  // plugin. Neither a session nor the agent token reaches these routes.
+  if (isPluginDbPagePath(url.pathname))
+    return handlePluginDbPage(req, url, db, hub)
   if (url.pathname === "/api/agent-config" && req.method === "PUT") {
     const agent = userFromLlmToken(req, db)
     if (!agent) return json({ error: "unauthorized" }, 401)
@@ -1977,6 +1989,13 @@ async function api(
   }
   if (isDelegations) {
     const handled = handleDelegations(req, url, db, user)
+    if (handled) return handled
+    return json({ error: "not found" }, 404)
+  }
+  // The dashboard's routes for a plugin database (a frame's mirror pulls
+  // and pushes here), before the rest of the plugin routes.
+  if (isPluginDbPath(url.pathname)) {
+    const handled = await handlePluginDb(req, url, db, user, hub)
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }

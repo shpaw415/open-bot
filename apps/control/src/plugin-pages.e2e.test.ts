@@ -55,6 +55,12 @@ Bun.serve({
     if (url.pathname === "/healthz") return new Response("ok")
     if (url.pathname === "/api/ping")
       return Response.json({ pong: true, token: Boolean(req.headers.get("x-open-bot-page-token")) })
+    if (url.pathname === "/api/echo")
+      return Response.json({
+        thread: req.headers.get("x-open-bot-thread"),
+        title: req.headers.get("x-open-bot-thread-title"),
+        persona: req.headers.get("x-open-bot-thread-persona"),
+      })
     if (url.pathname === "/")
       return new Response(
         "<!doctype html><html><body><h1 id=app>REAL PAGE</h1><script type=\\"module\\" src=\\"./app.js\\"></script></body></html>",
@@ -319,6 +325,94 @@ describe("page server end to end, with a real process", () => {
     expect(await again?.json()).toMatchObject({
       code: "plugin_page_backoff",
       retryable: true,
+    })
+    expect(spawns).toBe(1)
+  })
+
+  test("the framed page gets window.openbot; its requests carry the conversation the frame names", async () => {
+    const minted = mintPageFrameToken("u1", "e2e-pro")
+    const document = `http://x${minted.frameUrl}?obthread=ses_1`
+    const loaded = await proxyPluginPageFrame(
+      navigation(document),
+      new URL(document),
+      db,
+      hub,
+      server,
+    )
+    const body = (await loaded?.text()) ?? ""
+    // The bridge follows the storage shim and precedes the page's script;
+    // this plugin declares no database, so there is none to reach.
+    expect(body).toContain('window.__openBotBoot={"db":false}')
+    const shimAt = body.indexOf('"open-bot-frame"')
+    const bootAt = body.indexOf("window.__openBotBoot")
+    const bridgeAt = body.indexOf('Object.defineProperty(window, "openbot"')
+    expect(shimAt).toBeGreaterThan(0)
+    expect(bootAt).toBeGreaterThan(shimAt)
+    expect(bridgeAt).toBeGreaterThan(bootAt)
+    expect(bridgeAt).toBeLessThan(body.indexOf("REAL PAGE"))
+    // With a database declared, the bridge offers it.
+    const withDatabase = {
+      installedPlugin: () =>
+        ({
+          pluginId: "e2e-pro",
+          enabled: true,
+          manifest: {
+            name: "E2E Pro",
+            dashboard: {
+              pages: { entry: "server.ts" },
+              database: { tables: [{ name: "notes", columns: [] }] },
+            },
+          },
+        }) as unknown as InstalledPlugin,
+      getSetting: () => null,
+    } as never
+    const again = await proxyPluginPageFrame(
+      navigation(document),
+      new URL(document),
+      withDatabase,
+      hub,
+      server,
+    )
+    expect(await again?.text()).toContain('window.__openBotBoot={"db":true}')
+
+    // What the frame says it is for reaches its own page server — shaped.
+    const echo = (headers: Record<string, string>) => {
+      const api = `http://x/api/pages/_frame/${minted.token}/api/echo`
+      return proxyPluginPageFrame(
+        new Request(api, { headers: { origin: "null", ...headers } }),
+        new URL(api),
+        db,
+        hub,
+        server,
+      ).then((response) => response?.json())
+    }
+    expect(
+      await echo({
+        "x-open-bot-thread": "ses_1",
+        "x-open-bot-thread-title": "Notes%20de%20r%C3%A9union",
+        "x-open-bot-thread-persona": "Assistant",
+      }),
+    ).toEqual({
+      thread: "ses_1",
+      title: "Notes%20de%20r%C3%A9union",
+      persona: "Assistant",
+    })
+    // Not a thread id, not an id at all: nothing is said.
+    expect(await echo({ "x-open-bot-thread": "two words" })).toEqual({
+      thread: null,
+      title: null,
+      persona: null,
+    })
+    expect(await echo({})).toEqual({
+      thread: null,
+      title: null,
+      persona: null,
+    })
+    // A title with no thread is not a conversation.
+    expect(await echo({ "x-open-bot-thread-title": "alone" })).toEqual({
+      thread: null,
+      title: null,
+      persona: null,
     })
     expect(spawns).toBe(1)
   })
