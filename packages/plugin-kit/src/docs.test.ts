@@ -7,11 +7,22 @@
 //     the tab kinds, the typed configs, and the cron run modes the
 //     validator actually enforces.
 //  3. The docs site teaches the lazy page-server lifecycle and the real
-//     port range (4740-4759), never the pre-lazy wording.
+//     port range (4740-4759), never the pre-lazy wording — and, with the
+//     skills and the CLI, the always-on lifecycle and the cold-start budget
+//     the validator enforces.
+//  4. (2026-12-09 truth pass) The facts the plugin skills and docs state
+//     about the product's own behaviour are read back from the code that
+//     implements them: the install policy, the guard cron's lifetime, where
+//     a dashboard lives, what a cron script may assume, the MCP PATH, what
+//     doctor runs, what a plain publish does, and the reference plugin's
+//     guard. Each of these was wrong in prose while the code had moved.
 import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  PAGE_START_TIMEOUT_DEFAULT_SECONDS,
+  PAGE_START_TIMEOUT_MAX_SECONDS,
+  PAGE_START_TIMEOUT_MIN_SECONDS,
   REVIEW_MANIFEST_CHARS,
   REVIEW_PAYLOAD_FILE_CHARS,
   REVIEW_PAYLOAD_TOTAL_CHARS,
@@ -176,5 +187,232 @@ describe("docs drift", () => {
     expect(mdx).not.toContain("4740-4719")
     expect(mdx).toContain("Fully lazy")
     expect(mdx).not.toContain("run by the control plane at install")
+  })
+
+  // The page-server lifecycle knobs are only useful when an author can find
+  // them: every surface that documents the manifest states both, with the
+  // budget's window from the constants.
+  test("every authoring surface teaches alwaysOn and the cold-start budget", () => {
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+    expect(cli).toContain("alwaysOn?, startTimeoutSeconds?")
+    const mdx = readFileSync(
+      join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+      "utf8",
+    ).replace(/\u2013/g, "-")
+    expect(mdx).toContain("`dashboard.pages.alwaysOn`")
+    expect(mdx).toContain("`dashboard.pages.startTimeoutSeconds`")
+    expect(mdx).toContain(
+      `Default ${PAGE_START_TIMEOUT_DEFAULT_SECONDS}, ${PAGE_START_TIMEOUT_MIN_SECONDS}-${PAGE_START_TIMEOUT_MAX_SECONDS}`,
+    )
+    expect(mdx).toContain("plugin_page_starting")
+    expect(mdx).toContain("plugin_page_backoff")
+    // The two creator cards that decide the shape and fill the manifest
+    // name the always-on option, so an author meets it before the page.
+    for (const doc of [
+      "plugin-creator/shape.md",
+      "plugin-creator/manifest.md",
+    ]) {
+      const text = readFileSync(seedSkill(doc), "utf8")
+      expect(text, doc).toContain("alwaysOn")
+      expect(text, doc).toMatch(
+        /never wakes a sleeping desktop|five idle minutes/,
+      )
+    }
+    for (const doc of ["plugin/SKILL.md", "plugin-creator/pages-theme.md"]) {
+      const text = readFileSync(seedSkill(doc), "utf8")
+      expect(text, doc).toContain("alwaysOn")
+      expect(text, doc).toContain("startTimeoutSeconds")
+      // The readiness contract: a 503 from /healthz keeps the start waiting.
+      expect(text, doc).toMatch(/healthz[^\n]*503/)
+      // And the boundary of "always on": never a wake, never a keep-awake.
+      expect(text, doc).toMatch(/never wakes a sleeping desktop/)
+    }
+  })
+
+  // ---- The truth pass: prose facts pinned to the code that implements them.
+  // `cites` prints the missing sentence, never the whole skill.
+  const cites = (text: string, needle: string) =>
+    expect(text.includes(needle), needle).toBe(true)
+  const control = (file: string) =>
+    readFileSync(join(repoRoot, "apps/control/src", file), "utf8")
+  const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+  const cliSource = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+  const obPluginMdx = readFileSync(
+    join(repoRoot, "apps/doc/src/pages/docs/ob-plugin.mdx"),
+    "utf8",
+  )
+
+  test("the install policy is described the way the CLI behaves", () => {
+    // The CLI stops a non-interactive install on the permission list and
+    // asks for --yes; the server accepts that confirmation under "manual".
+    cites(
+      cliSource,
+      "install needs confirmation but stdin is not a terminal — re-run with --yes",
+    )
+    cites(control("plugins.ts"), 'currentPolicy === "manual" && !confirm')
+    cites(pluginSkill, "re-run with `--yes` once they agree")
+    // The two sentences that were wrong: a dialog the agent never shows,
+    // and a flag said to work only under another policy.
+    expect(pluginSkill.includes("shows the user a consent dialog")).toBe(false)
+    expect(pluginSkill.includes("skips only when the policy allows it")).toBe(
+      false,
+    )
+  })
+
+  test("the guard cron is not said to survive an uninstall", () => {
+    // applyPluginUninstall sweeps every `plugin:<id>:*` job — the guard's.
+    cites(
+      control("plugins-apply.ts"),
+      // (assembled, so the pinned `${` is not read as a template placeholder)
+      "job.name.startsWith(`plugin:" + "$" + "{row.pluginId}" + ":`)",
+    )
+    cites(
+      pluginSkill,
+      "Uninstalling the plugin deletes it with every other `plugin:NAME:*` job",
+    )
+    expect(pluginSkill.includes("survives uninstalling the plugin")).toBe(false)
+    cites(obPluginMdx, "also sweeps leftover plugin:<id>:* cron jobs")
+  })
+
+  test("a plugin dashboard lives in Apps, not in a drawer's Dashboards list", () => {
+    cites(
+      readFileSync(join(repoRoot, "apps/web/src/routes.ts"), "utf8"),
+      'segments[0] === "apps" || segments[0] === "dashboards"',
+    )
+    cites(pluginSkill, "the dashboard's Apps view (`/apps`")
+    for (const doc of [
+      pluginSkill,
+      readFileSync(seedSkill("plugin-creator/pages-theme.md"), "utf8"),
+      readFileSync(
+        join(repoRoot, "examples/stock-dashboard/README.md"),
+        "utf8",
+      ),
+    ]) {
+      for (const stale of [
+        "workspace drawer",
+        "Dashboards list",
+        "Dashboards view",
+      ]) {
+        expect(doc.includes(stale), `${stale}`).toBe(false)
+      }
+    }
+  })
+
+  test("what a cron script may assume is the scheduler's own constants", () => {
+    const cron = control("cron.ts")
+    const number = (source: string, name: string) =>
+      Number(
+        new RegExp(`${name} = ([\\d_]+)`).exec(source)?.[1].replace(/_/g, ""),
+      )
+    expect(number(cron, "SCRIPT_TIMEOUT_MS")).toBe(120_000)
+    expect(number(cron, "SCRIPT_OUTPUT_LIMIT")).toBe(12_000)
+    // The scheduler feeds the script to bash on stdin, in the workspace.
+    cites(control("docker.ts"), '"/home/agent/workspace"')
+    cites(control("docker.ts"), '"bash",')
+    // `auto` strips the marker lines and hands the agent the rest.
+    cites(cron, "!line.trimStart().startsWith(CRON_AGENT_MARKER)")
+    cites(cron, "The script finished with no output.")
+    const validator = readFileSync(join(import.meta.dir, "manifest.ts"), "utf8")
+    cites(validator, "cron.everySeconds must be 60-31536000")
+    const toolsCron = readFileSync(
+      seedSkill("plugin-creator/tools-cron.md"),
+      "utf8",
+    )
+    for (const doc of [pluginSkill, toolsCron]) {
+      // The scheduler stops waiting; it does not stop the script (the
+      // timeout kills the exec client only — docker.ts `proc.kill()`).
+      cites(doc, "waits 2 minutes")
+      expect(doc.includes("killed after 2 minutes")).toBe(false)
+      cites(doc, "12,000")
+      cites(doc, "60–31,536,000")
+      cites(doc, "fed to bash on stdin")
+    }
+    cites(toolsCron, "posts on every fire")
+  })
+
+  test("the MCP PATH the skill quotes is the one the installer applies", () => {
+    const path = /MCP_AGENT_PATH =\s*\n?\s*"([^"]+)"/.exec(
+      control("mcp.ts"),
+    )?.[1]
+    expect(path).toBeTruthy()
+    cites(pluginSkill, `(\`${path}\`)`)
+  })
+
+  test("doctor is described by what it runs", () => {
+    const doctor = cliSource.slice(
+      cliSource.indexOf("\n  doctor)"),
+      cliSource.indexOf("\n  search)"),
+    )
+    cites(doctor, '(cd "$dir" && bun test)')
+    cites(doctor, "possible personal information in plugin files")
+    cites(doctor, "bun build --compile --target=browser")
+    cites(pluginSkill, "the plugin's own `bun test`")
+    cites(pluginSkill, "possible personal information")
+    cites(pluginSkill, "dashboard UI build against the 8 MB cap")
+    // A missing HTML file fails the gate; it is not one of the warnings.
+    cites(
+      pluginSkill,
+      "fails the gate (`not ready`) when an HTML file is missing from `files[]`",
+    )
+    expect(pluginSkill.includes("HTML files missing from `files[]`")).toBe(
+      false,
+    )
+  })
+
+  test("a plain publish registers; only --dev does the git work", () => {
+    cites(obPluginMdx, "only `--dev` does the commit")
+    expect(
+      obPluginMdx.includes("`ob-plugin publish DIR` — commits, pushes, tags"),
+    ).toBe(false)
+    cites(
+      pluginSkill,
+      "Publishing requires the manifest to be on GitHub at the matching release tag",
+    )
+  })
+
+  test("the review is two passes and retries its own transient failures", () => {
+    cites(
+      readFileSync(
+        join(repoRoot, "apps/marketplace/src/lib/security.ts"),
+        "utf8",
+      ),
+      '["security", "privacy"]',
+    )
+    cites(pluginSkill, "Two passes run, security and privacy")
+    cites(pluginSkill, "the CLI says `retrying`")
+    cites(
+      readFileSync(seedSkill("plugin-creator/publish.md"), "utf8"),
+      "retried by the marketplace on its own",
+    )
+  })
+
+  test("the webhook secret is taught header-first", () => {
+    cites(pluginSkill, "`X-Open-Bot-Webhook-Secret` header")
+    cites(pluginSkill, "`?secret=` still works but is deprecated")
+  })
+
+  test("the reference plugin and the skill's example model the page-token guard", () => {
+    const example = readFileSync(
+      join(repoRoot, "examples/stock-dashboard/server/server.ts"),
+      "utf8",
+    )
+    cites(example, 'req.headers.get("x-open-bot-page-token") === expectedToken')
+    for (const doc of [example, pluginSkill]) {
+      cites(
+        doc,
+        'if (!authorized(req)) return new Response("unauthorized", { status: 401 })',
+      )
+    }
+  })
+
+  test("the stress test runs on a dev tag, never by cutting stable releases", () => {
+    const stress = readFileSync(seedSkill("stress-test/SKILL.md"), "utf8")
+    cites(stress, "ob-plugin publish ~/plugins-create/NAME --dev")
+    expect(stress.includes("gh release create v1.0.1")).toBe(false)
+    // The README's example polls a page server: it has to declare one.
+    cites(
+      readFileSync(join(repoRoot, "README.md"), "utf8"),
+      '"dashboard": { "pages": { "entry": "server.ts" }',
+    )
   })
 })

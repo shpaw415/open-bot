@@ -1,6 +1,7 @@
 // Stock Dashboard example page server.
 //
-// Run by the control plane with Bun after install/boot:
+// Run by the control plane with Bun — lazily: the first dashboard request,
+// webhook hit or @mention lookup starts it, and five idle minutes stop it:
 //   OPEN_BOT_PAGE_PORT  port to listen on
 //   OPEN_BOT_PAGE_TOKEN shared secret (arrives as x-open-bot-page-token)
 //   OPEN_BOT_PLUGIN_ID  this plugin's id
@@ -19,6 +20,18 @@
 type StockItem = { id: number; name: string; qty: number }
 
 const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740)
+
+// The page token proves a request came through a control-plane proxy (the
+// dashboard proxy and /hooks inject it); the user's session never reaches this
+// server. It is required on everything beyond /healthz — the pattern every
+// plugin page server is held to. Open only when no token is configured (a plain
+// `bun server/server.ts`) or under ob-preview's fixed dev token; never accept
+// a fixed literal as a credential while a real token is set.
+const expectedToken = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
+const authorized = (req: Request) =>
+  expectedToken === "" ||
+  expectedToken === "dev-preview" ||
+  req.headers.get("x-open-bot-page-token") === expectedToken
 
 // In-memory stock. Restart the page server (settings change, upgrade) resets
 // it; keep durable state under /home/agent/.open-bot/pages-data/ instead.
@@ -66,6 +79,7 @@ const server = Bun.serve({
     const url = new URL(req.url)
 
     if (url.pathname === "/healthz") return new Response("ok")
+    if (!authorized(req)) return new Response("unauthorized", { status: 401 })
 
     if (url.pathname === "/mentions") {
       // The control plane injects the dashboard's language (Config page →

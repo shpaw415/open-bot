@@ -12,22 +12,44 @@ import { type InstalledPluginInfo, usePlugins } from "./plugin-ui"
 import Stack from "./stack"
 
 type PagesStatus = {
-  pages: { pluginId: string; running: boolean }[]
+  pages: {
+    pluginId: string
+    running: boolean
+    // Additive: absent from an older control plane.
+    alwaysOn?: boolean
+    starting?: boolean
+  }[]
   desktop: "starting" | "running" | "sleeping"
   pagesOrigin: boolean
+}
+
+// The state chip of a public endpoint's page server. An always-on server is
+// "starting" while it boots and never "idle": staying up is what it is for.
+export function pageStateLabel(
+  page: { running: boolean; alwaysOn?: boolean; starting?: boolean } | null,
+  desktop: string,
+) {
+  if (!page) return desktop
+  if (page.running) return page.alwaysOn ? "always on" : "running"
+  if (page.starting) return "starting"
+  if (!page.alwaysOn) return "idle"
+  // Asleep is the expected state of an always-on server on a sleeping
+  // desktop, not a fault with the server.
+  return desktop === "running" ? "always on · down" : "always on · asleep"
 }
 
 type WebhookState = { enabled: boolean; secured: boolean; path: string }
 
 function EndpointCard({
   plugin,
-  running,
+  server,
   desktop,
 }: {
   plugin: InstalledPluginInfo
-  running: boolean | null
+  server: PagesStatus["pages"][number] | null
   desktop: string
 }) {
+  const running = server?.running ?? null
   const [state, setState] = useState<WebhookState | null>(null)
   const [secret, setSecret] = useState("")
   const [busy, setBusy] = useState(false)
@@ -104,7 +126,7 @@ function EndpointCard({
               color={state.secured ? "success" : undefined}
             />
             <Chip
-              label={running === null ? desktop : running ? "running" : "idle"}
+              label={pageStateLabel(server, desktop)}
               size="small"
               color={running ? "primary" : undefined}
             />
@@ -275,9 +297,9 @@ export function Endpoints() {
         <EndpointCard
           key={plugin.pluginId}
           plugin={plugin}
-          running={
-            status?.pages.find((page) => page.pluginId === plugin.pluginId)
-              ?.running ?? null
+          server={
+            status?.pages.find((page) => page.pluginId === plugin.pluginId) ??
+            null
           }
           desktop={status?.desktop ?? "unknown"}
         />

@@ -69,10 +69,11 @@ marketplace is the one you'd use for your own private tooling.
   "category": "productivity",
   "skills": [{ "name": "search", "description": "…", "body": "…" }],
   "tools": [{ "name": "web_search", "content": "…" }],
+  "files": [{ "name": "server.ts", "source": "server/server.ts" }],
   "configs": [{ "key": "engine", "label": "Search engine", "def": "brave", "type": "enum", "options": ["brave", "tavily"] }],
   "permissions": { "vaultCreate": ["brave"] },
   "cron": [{ "name": "morning-digest", "cronExpr": "0 9 * * *", "run": "prompt", "message": "…" }],
-  "dashboard": { "tabs": [{ "id": "stats", "title": "Search stats", "kind": "page", "dataUrl": "/stats.json", "pollSeconds": 60, "cards": [{ "kind": "stat", "label": "Searches today", "value": "$.count" }] }] },
+  "dashboard": { "pages": { "entry": "server.ts" }, "tabs": [{ "id": "stats", "title": "Search stats", "kind": "page", "dataUrl": "/stats.json", "pollSeconds": 60, "cards": [{ "kind": "stat", "label": "Searches today", "value": "$.count" }] }] },
   "opencode": { "agentsMd": "Always answer in the user's language." }
 }
 ```
@@ -84,15 +85,16 @@ marketplace is the one you'd use for your own private tooling.
 | 🧩 `skills[]` · `personas[]` | New behaviors and personalities, loaded into the agent and its OpenViking memory. |
 | 🛠️ `tools[]` · `files[]` · `setup.commands` | Desktop CLIs and payload scripts, installed to `/usr/local/bin` — optionally via root setup. |
 | ⏰ `cron[]` | Scheduled prompts or scripts that run as hidden sessions and post results back. |
-| 📊 `dashboard.tabs[]` · `dashboard.pages` | A live app or polled cards inside the dashboard — plus an optional public webhook endpoint with optional secret. |
+| 📊 `dashboard.tabs[]` · `dashboard.pages` | A live app or polled cards inside the dashboard — plus an optional public webhook endpoint with optional secret. The page server is lazy by default, or `alwaysOn` for slow cold starts and endpoints that must answer at once. |
 | 🤖 `opencode.*` | Register new agent workers, patch tool access on existing ones, inject standing instructions. |
 | 🔑 `configs[]` + vault permissions | Typed settings and secret keys, filled from the dashboard and re-synced on rotation. |
 | 🪝 `hooks[]` · notifications | React to `session.idle` / `thread.created`, or push toasts to the dashboard. |
 
 **Modularity with guardrails:**
 
-- Every marketplace publish runs an **automated security review** (manifest,
-  payload files, and config guide) before the version is approved for install.
+- Every marketplace publish runs an **automated security review** and a
+  **privacy review** (manifest, payload files, and config guide) before the
+  version is approved for install.
 - Installs are consented and logged; **uninstall reverses everything** through
   the recorded install log. Disable goes deep — pauses cron, unloads skills,
   drops vault config — and enable restores from the manifest snapshot.

@@ -1449,9 +1449,11 @@ export function handlePlugins(
     if (!(row.manifest as PluginManifest).dashboard?.pages) {
       return json({ error: "this plugin has no page server" }, 400)
     }
-    return pluginPageRuntime(user.id, pluginId).then((runtime) =>
-      json({ pluginId, enabled: row.enabled, ...runtime }),
-    )
+    return pluginPageRuntime(
+      user.id,
+      pluginId,
+      (row.manifest as PluginManifest).dashboard?.pages,
+    ).then((runtime) => json({ pluginId, enabled: row.enabled, ...runtime }))
   }
 
   // Restart = stop + start; the agent's edit loop for page servers (marketplace

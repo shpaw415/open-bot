@@ -5,7 +5,7 @@ import type {
   PluginAppliedLog,
   User,
 } from "@open-bot/db"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import { type PluginManifest, pageLifecycle } from "@open-bot/plugin-kit"
 import { cleanupGuardSharedThread, GUARD_JOB_RE, nextRunMs } from "./cron"
 import {
   desktopPhase,
@@ -25,7 +25,7 @@ import {
   syncPluginTools,
   writeVikingSkillFile,
 } from "./docker"
-import { HttpError } from "./http-error"
+import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
 import {
@@ -48,6 +48,8 @@ import {
 } from "./plugin-local"
 import { pluginOwnership } from "./plugin-ownership"
 import {
+  launchPluginPageServer,
+  PAGE_INSTALL_WAIT_MAX_MS,
   type PluginPageStartStatus,
   pluginPageRuntime,
   removePluginPageLog,
@@ -354,7 +356,11 @@ export async function applyPluginInstall(
   // upgrade silently left the tab dead until a manual restart.
   progress?.("stopping_previous_page_server")
   const wasPageRunning = manifest.dashboard?.pages
-    ? await pluginPageRuntime(user.id, manifest.id).catch(() => null)
+    ? await pluginPageRuntime(
+        user.id,
+        manifest.id,
+        manifest.dashboard.pages,
+      ).catch(() => null)
     : null
   await stopPluginPageServer(user.id, manifest.id, undefined, true).catch(
     () => {},
@@ -838,22 +844,34 @@ export async function applyPluginInstall(
   // dashboard/webhook request does. Only a server that was already running
   // (sampled before the stop above) restarts here so an upgrade picks up its
   // new code; the outcome still rides on the response (port + health) so
-  // upgrade output stays diagnosable.
+  // upgrade output stays diagnosable. An always-on server is started like
+  // any other desktop start: keeping it up is what it is for.
   let page: PluginPageStartStatus = {
     attempted: false,
     running: false,
     port: null,
   }
-  if (manifest.dashboard?.pages && wasPageRunning?.running) {
+  if (
+    manifest.dashboard?.pages &&
+    (wasPageRunning?.running ||
+      pageLifecycle(manifest.dashboard.pages).alwaysOn)
+  ) {
     progress?.("restarting_page_server")
     const row = db.installedPlugin(user.id, manifest.id)
     if (row?.enabled) {
       page = { attempted: true, running: false, port: null }
       try {
-        page.port = await restartPluginPageServer(user.id, row)
+        page.port = await restartPluginPageServer(user.id, row, undefined, {
+          waitMs: PAGE_INSTALL_WAIT_MAX_MS,
+        })
         page.running = true
       } catch (error) {
-        page.error = error instanceof Error ? error.message : String(error)
+        page.error =
+          error instanceof RetryableError
+            ? `page server is still starting — ob-plugin page ${manifest.id} says when it is up`
+            : error instanceof Error
+              ? error.message
+              : String(error)
       }
     }
   }
@@ -1239,7 +1257,22 @@ export async function setPluginEnabled(
       }
     }
     // Lazy lifecycle: enabling never boots the page server — the first
-    // dashboard/webhook request does (the proxy ensures on demand).
+    // dashboard/webhook request does (the proxy ensures on demand). An
+    // always-on server comes up now, on the config just restored.
+    if (pageLifecycle(manifest.dashboard?.pages).alwaysOn) {
+      try {
+        await launchPluginPageServer(
+          user.id,
+          db.installedPlugin(user.id, pluginId) ?? updated ?? row,
+        )
+      } catch (error) {
+        console.error(
+          `plugin ${pluginId} always-on page start deferred: ${
+            error instanceof Error ? error.message : error
+          }`,
+        )
+      }
+    }
   } else {
     await stopPluginPageServer(user.id, pluginId).catch(() => {})
     await syncPluginAuth(user.id, pluginId, null).catch((error) => {
@@ -1581,7 +1614,9 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
     }
     // Lazy lifecycle: boot never pre-starts page servers. Servers idle out
     // after five quiet minutes; the first dashboard/webhook request after a
-    // desktop restart boots them again on demand.
+    // desktop restart boots them again on demand. The always-on ones are
+    // started by the desktop-up hook once this re-apply has put their
+    // payload files back (startAlwaysOnPages in plugin-pages.ts).
     const agentsMd = manifest.opencode?.agentsMd
     if (agentsMd) {
       try {

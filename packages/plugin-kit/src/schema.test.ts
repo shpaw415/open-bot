@@ -7,6 +7,9 @@ import {
   FILE_NAME_PATTERN,
   GITHUB_REPO_PATTERN,
   MCP_NAME_PATTERN,
+  PAGE_START_TIMEOUT_DEFAULT_SECONDS,
+  PAGE_START_TIMEOUT_MAX_SECONDS,
+  PAGE_START_TIMEOUT_MIN_SECONDS,
   PLUGIN_CONFIG_TYPES,
   PLUGIN_HOOK_EVENTS,
   PLUGIN_ID_PATTERN,
@@ -75,6 +78,20 @@ describe("plugin schema", () => {
     )
     expect(top.dashboard.properties.pages.properties.public.type).toBe(
       "boolean",
+    )
+    // The page-server lifecycle knobs mirror the validator: a boolean and the
+    // cold-start budget's integer window.
+    const pages = top.dashboard.properties.pages.properties
+    expect(pages.alwaysOn.type).toBe("boolean")
+    expect(pages.startTimeoutSeconds.type).toBe("integer")
+    expect(pages.startTimeoutSeconds.minimum).toBe(
+      PAGE_START_TIMEOUT_MIN_SECONDS,
+    )
+    expect(pages.startTimeoutSeconds.maximum).toBe(
+      PAGE_START_TIMEOUT_MAX_SECONDS,
+    )
+    expect(pages.startTimeoutSeconds.description).toContain(
+      `Default ${PAGE_START_TIMEOUT_DEFAULT_SECONDS}`,
     )
     expect(
       source(top.textbox.properties.commands.items.properties.command.pattern),

@@ -5,7 +5,7 @@ description: Stress test a plugin you just built before calling it done. Use aft
 
 # Stress test your plugin
 
-Publishing is a maintenance commitment: what you ship must work from the user's seat, not just in your head. This pass runs right after the build flow in the `plugin` skill: the plugin is validated, published, and installed, and you are still in the same thread.
+Publishing is a maintenance commitment: what you ship must work from the user's seat, not just in your head. This pass runs right after the build flow in the `plugin` skill: the plugin is validated, published on a dev tag (`ob-plugin publish DIR --dev`) or installed from the checkout, and you are still in the same thread. It has not had a stable release yet — that comes after this pass.
 
 ## 1. Plan the cases first
 
@@ -43,16 +43,15 @@ Anything broken — an error, a wrong result, confusing output, a step you had t
 
 ## 4. Iterate until satisfactory
 
-For each round, fix the code in `~/plugins-create/<slug>` and ship the new version:
+For each round, fix the code in `~/plugins-create/<slug>` and ship it on the dev tag (the manifest `version` is a tag like `beta-1`; one command commits, force-moves the tag, republishes, and reinstalls the pinned version):
 
 ```sh
 cd ~/plugins-create/NAME
 ob-plugin validate ~/plugins-create/NAME
-git add -A && git commit -m "fix: what broke" && git push
-gh release create v1.0.1 -R OWNER/NAME --notes "Fixes #1"
-ob-plugin publish ~/plugins-create/NAME
-ob-plugin install NAME
+ob-plugin publish ~/plugins-create/NAME --dev
 ```
+
+A local-only plugin (never published) re-reads the checkout instead: `ob-plugin install --path ~/plugins-create/NAME`. The stable release — semver, its own `v<version>` tag, a plain `ob-plugin publish` — is the last step once every case passes.
 
 Then re-run the case that failed **and** the whole plan again (regression). Satisfactory means: every planned case passes end to end from the user's seat and nothing was worked around. Cap at 3 rounds; if cases still fail, stop and tell the user exactly what fails and what you suspect.
 

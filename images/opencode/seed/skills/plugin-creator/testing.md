@@ -8,7 +8,7 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 2. **Run it directly.** Tools: invoke the script with real and edge-case args. Servers: `bun server/server.ts` with a throwaway `OPEN_BOT_PAGE_PORT`, then `curl` `/healthz` and each route. Cron scripts: run the script body once by hand.
 3. **`ob-plugin validate ~/plugins-create/<slug>`** — the last line is the verdict: `valid`, `valid with warnings` (advisory), `rejected for publish: <reason>` (exit 1), or `unverified: <reason>` (exit 1 — the control plane did not answer; retry). The size budget prints first, before any build; fix every rejection in one pass.
 4. **`ob-plugin install --path ~/plugins-create/<slug>`** and test the *installed* payload, never the draft: run the `ob-plugin-<id>-*` binaries, read the installed skill copy (`ob-skill get <name>`) and follow it literally.
-5. **UI only: click-test.** `ob-plugin page <id>` prints the port; `ob-chrome navigate http://127.0.0.1:<port>/` + `ob-page` drives the real page. Local installs run `bun --hot`, so checkout edits apply live. Test **both** `prefers-color-scheme` values. In-thread preview for the user: `ob-preview up --entry ~/plugins-create/<slug>/server/server.ts` + the `![title](open-bot://preview)` marker.
+5. **UI only: click-test.** `ob-plugin page <id>` prints the port (`running: true` once the server is up; `starting: true` means ask again — it comes up by itself); `ob-chrome navigate http://127.0.0.1:<port>/` + `ob-page` drives the real page. Local installs run `bun --hot`, so checkout edits apply live. Test **both** `prefers-color-scheme` values. In-thread preview for the user: `ob-preview up --entry ~/plugins-create/<slug>/server/server.ts` + the `![title](open-bot://preview)` marker.
 6. **Stress-test** with the `stress-test` skill before any publish (and after any behavior change): 3–5 cases from the user's seat — happy path end-to-end, missing/default config, hostile input (empty / very long / unicode / nonsense), dependency-down failure path, and a repeat run that must not corrupt state. File defects with `ob-report`, iterate, cap at 3 rounds. Personas and cron jobs are exercised via one-shot `ob-cron` runs (`--persona`, `ob-cron run`) since the current thread cannot switch.
 
 ## The test convention
@@ -51,7 +51,7 @@ test("server answers healthz and the main route on a throwaway instance", async 
     stderr: "ignore",
   })
   try {
-    // poll /healthz until the server is up (bounded)
+    // poll /healthz until the server is up (bounded; a 503 means still loading)
     let up = false
     for (let i = 0; i < 50 && !up; i++) {
       up = await fetch("http://127.0.0.1:4891/healthz")
