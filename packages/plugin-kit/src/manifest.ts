@@ -1,3 +1,5 @@
+import { nearestKey, unknownManifestFields } from "./unknown-fields"
+
 export const MANIFEST_FILE = "open-bot.plugin.json"
 
 export const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/
@@ -844,6 +846,19 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       issues: [{ path: "", message: "manifest is too large" }],
     }
   }
+  // First, so a misspelled section is the first thing the author reads —
+  // its own sections below would only report what the typo left empty.
+  for (const unknown of unknownManifestFields(input)) {
+    const meant = nearestKey(unknown.key, unknown.known)
+    issues.push({
+      path: unknown.path,
+      message: `unknown field "${unknown.label}" — the manifest has no field with this name here; ${
+        meant
+          ? `did you mean "${meant}"?`
+          : "check the spelling against the schema"
+      }`,
+    })
+  }
 
   const id = str(input.id)
   if (!id || !PLUGIN_ID_PATTERN.test(id)) {
@@ -1584,6 +1599,15 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
                 path: `${path}.dataUrl`,
                 message:
                   "page tab dataUrl must be a plugin-server-relative path starting with /",
+              })
+            }
+            // The dashboard polls the plugin's own page server for dataUrl:
+            // without one the tab can only ever show an error.
+            if (dataUrl !== undefined && !pagesDeclared) {
+              issues.push({
+                path: `${path}.dataUrl`,
+                message:
+                  "page tab dataUrl needs dashboard.pages.entry declared",
               })
             }
             const poll = tab?.pollSeconds

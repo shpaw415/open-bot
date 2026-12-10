@@ -16,6 +16,7 @@ import {
   validateConfigValue,
   validatePluginManifest,
 } from "./manifest"
+import { nearestKey, unknownManifestFields } from "./unknown-fields"
 
 const valid = {
   id: "weather-pro",
@@ -1317,5 +1318,220 @@ describe("persona mcp scopes", () => {
       if (!result.ok)
         expect(manifestIssuesText(result.issues)).toContain("persona.mcp")
     }
+  })
+})
+
+describe("unknown fields", () => {
+  const issues = (input: unknown) => {
+    const result = validatePluginManifest(input)
+    return result.ok ? [] : result.issues
+  }
+  const message = (input: unknown) => manifestIssuesText(issues(input))
+
+  test("a misspelled section is rejected and leads the issue list", () => {
+    const found = issues({ ...valid, tool: [] })
+    expect(found[0]?.path).toBe("tool")
+    expect(found[0]?.message).toBe(
+      'unknown field "tool" — the manifest has no field with this name here; did you mean "tools"?',
+    )
+    // The typo left `tools` unset: nothing else may report on that.
+    expect(found.some((issue) => issue.path.startsWith("tools"))).toBe(false)
+    expect(message({ ...valid, hook: [] })).toContain('did you mean "hooks"?')
+  })
+
+  test("a nested typo names the entry it sits in", () => {
+    const found = issues({
+      ...valid,
+      cron: [{ ...valid.cron[0], everySecond: 86400 }],
+    })
+    expect(
+      found.some(
+        (issue) =>
+          issue.path === "cron[0].everySecond" &&
+          issue.message.includes('did you mean "everySeconds"?'),
+      ),
+    ).toBe(true)
+    expect(
+      issues({
+        ...valid,
+        dashboard: {
+          tabs: [{ id: "t", title: "T", kind: "page", pollSecond: 15 }],
+        },
+      }).some(
+        (issue) =>
+          issue.path === "dashboard.tabs[0].pollSecond" &&
+          issue.message.includes('did you mean "pollSeconds"?'),
+      ),
+    ).toBe(true)
+  })
+
+  test("a key in another case points at the real one", () => {
+    // One letter off…
+    const typo = issues({
+      ...valid,
+      personas: [{ name: "Meteorologist", Instruktion: "Talk weather." }],
+    })
+    expect(typo[0]?.path).toBe("personas[0].Instruktion")
+    expect(typo[0]?.message).toContain('did you mean "instruction"?')
+    // …and the same name, cased differently.
+    const cased = issues({ ...valid, Tools: [] })
+    expect(cased[0]?.message).toBe(
+      'unknown field "Tools" — the manifest has no field with this name here; did you mean "tools"?',
+    )
+  })
+
+  test("a card is checked behind its schema reference", () => {
+    const card = { kind: "stat", label: "City", value: "$.city", colour: "red" }
+    for (const input of [
+      {
+        ...valid,
+        dashboard: {
+          tabs: [{ id: "t", title: "T", kind: "page", cards: [card] }],
+        },
+      },
+      {
+        ...valid,
+        textbox: {
+          ...valid.textbox,
+          renderers: [{ type: "c", title: "C", spec: [card] }],
+        },
+      },
+    ]) {
+      const found = issues(input)
+      expect(found.some((issue) => issue.path.endsWith(".colour"))).toBe(true)
+      expect(
+        found.some((issue) => issue.message.includes("unknown field")),
+      ).toBe(true)
+    }
+  })
+
+  test("a name nothing resembles gets no guess", () => {
+    expect(message({ ...valid, license: "MIT" })).toBe(
+      'license: unknown field "license" — the manifest has no field with this name here; check the spelling against the schema',
+    )
+    // A field that exists, written where it does not belong: the name is
+    // real, so the message cannot say the manifest has no such field.
+    expect(
+      message({
+        ...valid,
+        skills: [{ ...valid.skills[0], instruction: "x" }],
+      }),
+    ).toBe(
+      'skills[0].instruction: unknown field "instruction" — the manifest has no field with this name here; check the spelling against the schema',
+    )
+  })
+
+  test("a key named like an Object.prototype member is still unknown", () => {
+    // `constructor`, `toString`, `__proto__` exist on every object: a plain
+    // property lookup would have read them as fields the schema defines.
+    for (const key of [
+      "constructor",
+      "toString",
+      "valueOf",
+      "hasOwnProperty",
+      "__proto__",
+    ]) {
+      const manifest = JSON.parse(
+        JSON.stringify({ ...valid, [key]: { polluted: true } }),
+      ) as Record<string, unknown>
+      const found = issues(manifest)
+      expect(found.map((issue) => issue.path)).toContain(key)
+      expect(validatePluginManifest(manifest).ok).toBe(false)
+    }
+  })
+
+  test("a key that would not read as one path segment is quoted", () => {
+    const keys = ["a.b", "x[0]", "line\nbreak", '"quoted"']
+    const stray = Object.fromEntries(keys.map((key, index) => [key, index]))
+    const paths = unknownManifestFields({ ...valid, ...stray }).map(
+      (field) => field.path,
+    )
+    // Quoted the way JSON quotes a string, so the path is still one segment.
+    expect(paths).toEqual(keys.map((key) => JSON.stringify(key)))
+    // One issue per line, whatever the author wrote.
+    const lines = message({ ...valid, ...stray })
+      .trim()
+      .split("\n")
+    expect(lines).toHaveLength(4)
+  })
+
+  test("what the schema leaves free stays free", () => {
+    // The schema reference itself, the maps an author names, and a static
+    // page tab (no server to poll) all validate.
+    const free = {
+      ...valid,
+      $schema: "./schema/open-bot.plugin.schema.json",
+      opencode: {
+        mcp: { anything: { command: ["bun", "x.ts"] } },
+        agents: { "my-worker": { description: "d", prompt: "p" } },
+        agentTools: { build: { bash: false } },
+      },
+    }
+    expect(unknownManifestFields(free)).toEqual([])
+    expect(validatePluginManifest(free).ok).toBe(true)
+    expect(validatePluginManifest({ ...valid, license: "MIT" }).ok).toBe(false)
+    expect(validatePluginManifest(valid).ok).toBe(true)
+  })
+
+  test("nearestKey keeps short names strict and long keys cheap", () => {
+    const known = ["name", "instruction", "skills"]
+    expect(nearestKey("instruktion", known)).toBe("instruction")
+    expect(nearestKey("skill", known)).toBe("skills")
+    expect(nearestKey("id", ["tools", "hooks", "cron"])).toBeNull()
+    expect(nearestKey("licence", known)).toBeNull()
+    // A stray key as long as a pasted payload costs no quadratic compare.
+    const started = performance.now()
+    expect(nearestKey("x".repeat(60_000), known)).toBeNull()
+    expect(performance.now() - started).toBeLessThan(50)
+  })
+
+  test("the walker is part of the package's public surface", async () => {
+    const kit = await import("./index")
+    expect(typeof kit.unknownManifestFields).toBe("function")
+    expect(typeof kit.nearestKey).toBe("function")
+  })
+})
+
+describe("a polled page tab needs the page server", () => {
+  const issues = (dashboard: Record<string, unknown>) => {
+    const result = validatePluginManifest({ ...valid, dashboard })
+    return result.ok ? [] : result.issues
+  }
+
+  test("dataUrl without dashboard.pages is rejected and named", () => {
+    const found = issues({
+      tabs: [
+        {
+          id: "stats",
+          title: "Stats",
+          kind: "page",
+          dataUrl: "/stats.json",
+          cards: [{ kind: "stat", label: "Searches", value: "$.count" }],
+        },
+      ],
+    })
+    expect(
+      found.some(
+        (issue) =>
+          issue.path === "dashboard.tabs[0].dataUrl" &&
+          issue.message ===
+            "page tab dataUrl needs dashboard.pages.entry declared",
+      ),
+    ).toBe(true)
+  })
+
+  test("static cards need no server", () => {
+    expect(
+      issues({
+        tabs: [
+          {
+            id: "notes",
+            title: "Notes",
+            kind: "page",
+            cards: [{ kind: "markdown", text: "hi" }],
+          },
+        ],
+      }),
+    ).toEqual([])
   })
 })

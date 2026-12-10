@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "open-bot.plugin.schema.json",
   "title": "open-bot plugin manifest",
-  "description": "Schema for open-bot.plugin.json — the single manifest that declares everything an open-bot plugin installs into a user's desktop agent: skills, personas, cron jobs, desktop tools, payload files, configs, setup commands, dashboard tabs, composer features, vault keys, and OpenCode surfaces (npm plugins, MCP servers, agent workers, tool overrides, standing agent instructions). The authoritative validator is packages/plugin-kit validatePluginManifest; this schema mirrors it for authoring (editors, agents). Field limits and patterns below are enforced at publish and install.",
+  "description": "Schema for open-bot.plugin.json — the single manifest that declares everything an open-bot plugin installs into a user's desktop agent: skills, personas, cron jobs, desktop tools, payload files, configs, setup commands, dashboard tabs, composer features, vault keys, and OpenCode surfaces (npm plugins, MCP servers, agent workers, tool overrides, standing agent instructions). The authoritative validator is packages/plugin-kit validatePluginManifest; this schema mirrors it for authoring (editors, agents). Field limits and patterns below are enforced at publish and install, and a field this schema does not define is rejected wherever additionalProperties is false.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -281,8 +281,8 @@
           },
           "exec": {
             "type": "boolean",
-            "default": false,
-            "description": "Omitted = executable (true): installers treat files without an explicit exec flag as executable code."
+            "default": true,
+            "description": "Omitted = executable (true): installers treat files without an explicit exec flag as executable code. Set false for a plain data file."
           }
         }
       }

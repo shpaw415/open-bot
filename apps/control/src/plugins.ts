@@ -319,8 +319,29 @@ async function marketplace(
     const text = await response.text().catch(() => "")
     let message = text.slice(0, 300)
     try {
-      const parsed = JSON.parse(text) as { error?: string }
+      const parsed = JSON.parse(text) as {
+        error?: string
+        issues?: unknown
+      }
       if (parsed.error) message = parsed.error
+      // A refused publish carries the manifest issues beside the one-line
+      // error ("invalid manifest" alone names nothing the author can fix).
+      if (Array.isArray(parsed.issues) && parsed.issues.length > 0) {
+        const issues = manifestIssuesText(
+          parsed.issues
+            .flatMap((issue) => {
+              const { path, message } = (issue ?? {}) as {
+                path?: unknown
+                message?: unknown
+              }
+              return typeof message === "string"
+                ? [{ path: typeof path === "string" ? path : "", message }]
+                : []
+            })
+            .slice(0, 30),
+        ).slice(0, 4000)
+        if (issues) message = `${message}:\n${issues}`
+      }
     } catch {
       // keep raw text
     }

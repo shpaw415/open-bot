@@ -1153,6 +1153,22 @@ EOF
         exit 1
       fi
     fi
+    # (4) The manifest must pass the control plane's validation before
+    # anything below commits, moves a tag, or touches a release: the publish
+    # request validates it too, but that comes after the git work, and a
+    # refusal there leaves a tag pointing at a commit that was never
+    # published.
+    preflight_body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
+    if preflight_out=$(request POST /api/plugins/validate "$preflight_body" 30 2>/dev/null); then
+      if printf '%s' "$preflight_out" | jq -e 'type == "object" and .ok == false' >/dev/null 2>&1; then
+        echo "ob-plugin: the manifest failed validation — nothing was committed, tagged, or published:" >&2
+        printf '%s' "$preflight_out" | jq -r '.issues[]? | "  - \(.path // "manifest"): \(.message)"' >&2
+        echo "  fix these, run ob-plugin validate DIR for the whole gate, then publish again" >&2
+        exit 1
+      fi
+    else
+      echo "ob-plugin: the control plane did not answer the manifest pre-check; the publish request validates it itself" >&2
+    fi
     if [ "$dev" -eq 1 ]; then
       if [ "$stable" -eq 1 ]; then
         echo "ob-plugin: --dev stages a dev tag (e.g. beta-1); manifest version is $version" >&2
