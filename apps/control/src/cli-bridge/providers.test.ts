@@ -23,6 +23,7 @@ import {
   parseCliStatus,
   parseMuseLine,
   routeCliModel,
+  threadUsage,
 } from "./providers"
 
 test("registry covers the four CLIs with unique bare model ids", () => {
@@ -100,6 +101,30 @@ test("a thread's title comes from the user's first message", () => {
   expect(long).toBe("Investigate why the dashboard shows nothing when…")
   expect(localTitle(ask, "")).toBeNull()
   expect(localTitle(ask, "   \n  ")).toBeNull()
+})
+
+test("the usage charged to a thread is estimated from its text", () => {
+  expect(
+    threadUsage(
+      [
+        { role: "system", content: "s".repeat(400) },
+        { role: "user", content: "u".repeat(41) },
+      ],
+      "r".repeat(9),
+    ),
+  ).toEqual({ promptTokens: 111, completionTokens: 3 })
+  // A thread that grew is charged whole.
+  const one = threadUsage([{ role: "user", content: "u".repeat(400) }], "")
+  const two = threadUsage(
+    [
+      { role: "user", content: "u".repeat(400) },
+      { role: "assistant", content: "a".repeat(400) },
+      { role: "user", content: "u".repeat(400) },
+    ],
+    "",
+  )
+  expect(one.promptTokens).toBe(100)
+  expect(two.promptTokens).toBe(300)
 })
 
 test("the CLIs that publish a catalog discover it", () => {

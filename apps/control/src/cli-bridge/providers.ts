@@ -437,6 +437,31 @@ export function localTitle(system: string, firstMessage: string) {
   return `${cut || clean.slice(0, TITLE_MAX)}…`
 }
 
+// The usage opencode must account for is its own thread's: what it
+// sent and what it keeps. A harness's reported usage also counts the
+// harness's own system prompt, its skills and every tool result it read
+// — none of which opencode holds — so taken as-is it made opencode
+// compact a small thread after an agentic turn and nudge it to continue
+// (measured: one tool call, then a compaction and two more turns).
+// The thread's size is estimated from its text; the harness's own
+// numbers go to the log.
+export const CHARS_PER_TOKEN = 4
+
+export function threadUsage(messages: unknown, reply: string) {
+  let chars = 0
+  for (const message of Array.isArray(messages)
+    ? (messages as ChatMessageLike[])
+    : []) {
+    const role = typeof message.role === "string" ? message.role : ""
+    if (!["system", "user", "assistant", "tool"].includes(role)) continue
+    chars += messageText(message, []).length
+  }
+  return {
+    promptTokens: Math.ceil(chars / CHARS_PER_TOKEN),
+    completionTokens: Math.ceil(reply.length / CHARS_PER_TOKEN),
+  }
+}
+
 export type CliEvent = {
   delta?: string
   // Full assistant text from a non-streamed message event (fallback when

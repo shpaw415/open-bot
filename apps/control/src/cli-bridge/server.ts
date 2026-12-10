@@ -62,6 +62,7 @@ import {
   parseMuseLine,
   routeCliModel,
   TITLE_SYSTEM_PREFIX,
+  threadUsage,
   usageChunk,
 } from "./providers"
 import {
@@ -748,11 +749,16 @@ async function runSession(
     if (
       error instanceof AntigravityAuthError ||
       error instanceof SessionAuthError
-    )
+    ) {
+      // A signed-out harness is worth nothing to the next turn: its
+      // process goes now (Claude Code keeps a session open after its
+      // signed-out reply, until its input closes).
+      void closeConversation(conversation)
       throw new BridgeError(
         401,
         `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
       )
+    }
     // The harness answered with a failure: the headless run would say
     // the same.
     if (error instanceof SessionTurnError)
@@ -775,8 +781,9 @@ async function runSession(
     conversation.busy = false
     conversation.lastUsed = Date.now()
     // A conversation that never opened, or lost its harness, is worth
-    // nothing to the next turn.
-    if (!continued && !conversation.session?.live)
+    // nothing to the next turn and leaves the pool (left behind, it
+    // would count towards the few a desktop keeps).
+    if (!conversation.session?.live)
       conversations.splice(conversations.indexOf(conversation), 1)
   }
 }
@@ -1224,13 +1231,16 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
           },
           conversations,
         )
-        finish(true, undefined, trace)
+        finish(true, undefined, {
+          ...trace,
+          harnessUsage: outcome.usage,
+        })
         return Response.json(
           completionBody(
             id,
             route.model.id,
             outcome.text,
-            outcome.usage,
+            threadUsage(body.messages, outcome.text),
             reasoning || undefined,
           ),
         )
@@ -1319,10 +1329,16 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         if (!sentRole)
           send(completionChunk(id, route.model.id, { role: "assistant" }))
         send(completionChunk(id, route.model.id, {}, "stop"))
-        if (includeUsage && outcome.usage) {
-          send(usageChunk(id, route.model.id, outcome.usage))
+        if (includeUsage) {
+          send(
+            usageChunk(
+              id,
+              route.model.id,
+              threadUsage(body.messages, outcome.text),
+            ),
+          )
         }
-        finish(true, undefined, trace)
+        finish(true, undefined, { ...trace, harnessUsage: outcome.usage })
       } catch (error) {
         finish(
           false,

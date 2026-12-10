@@ -157,6 +157,44 @@ test("a signed-out Claude Code is a 401 on the session path, with no headless ru
   expect(launches("claude")[0]?.argv).toContain("--input-format")
 })
 
+test("a signed-out turn ends its harness process", async () => {
+  const ask = await completions()
+  const out = await ask({ model: "haiku", messages: [user("LOGOUT")] })
+  expect(out.status).toBe(401)
+  // Claude Code keeps its process until its input closes: the bridge
+  // closes it, instead of keeping a session that can answer nothing.
+  const pid = launches("claude").find((row) => row.argv)?.pid as number
+  await Bun.sleep(500)
+  expect(() => process.kill(pid, 0)).toThrow()
+})
+
+test("the usage opencode sees is its thread's, not the harness's", async () => {
+  const ask = await completions()
+  const messages = [
+    { role: "system", content: "s".repeat(400) },
+    user("u".repeat(40)),
+  ]
+  const plain = await ask({ model: "haiku", messages })
+  // The stub's own result says 11 input tokens: the harness's context,
+  // which opencode does not hold.
+  const out = await stream({
+    model: "haiku",
+    messages,
+    stream_options: { include_usage: true },
+  })
+  const usage = frames(out.body).find(
+    (frame) => (frame as { usage?: unknown }).usage,
+  ) as { usage: { prompt_tokens: number; completion_tokens: number } }
+  // (400 + 40) / 4 = 110; the reply "session-1" is 9 characters.
+  // (400 + 40) / 4 = 110 — the bridge's own note to the harness is not
+  // part of the thread — and the reply "session-1" is 9 characters.
+  expect(usage.usage.prompt_tokens).toBe(110)
+  expect(usage.usage.completion_tokens).toBe(3)
+  expect(
+    (plain.body as { usage: { prompt_tokens: number } }).usage.prompt_tokens,
+  ).toBe(110)
+})
+
 test("a failure Claude Code itself reported is not retrun headless", async () => {
   const ask = await completions()
   const out = await ask({ model: "haiku", messages: [user("FAIL")] })
