@@ -56,18 +56,14 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"
 )
 chmodSync(loggedOutStub, 0o755)
 
-// Stub agy: records argv + the stdin prompt, then emits the documented
-// stream-json shape (init, agent_response step deltas, one result).
+// Stub agy (agy-stub.ts): the headless stream-json run, or the Agent
+// Client Protocol when started with `acp`. In headless mode it records
+// argv + the stdin prompt to agyCapture.
 const agyCapture = join(dir, "agy-argv.txt")
 const agyStub = captureStub(
-  "agy-stub",
+  "agy-stub-bin",
   `#!/bin/sh
-printf '%s\\n' "$@" > "${agyCapture}"
-cat >> "${agyCapture}"
-printf '%s\\n' '{"event":"init","init":{"cwd":"/home/agent/workspace","tools":["run_command"],"permission_mode":"always-proceed"}}'
-printf '%s\\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Gem"}}'
-printf '%s\\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"ini says hi","usage":{"input_tokens":12,"output_tokens":3}}}'
-printf '%s\\n' '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"Gemini says hi","usage":{"input_tokens":12,"output_tokens":3,"thinking_tokens":2,"cache_read_tokens":4,"total_tokens":15}}}'
+exec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"
 `,
 )
 chmodSync(agyStub, 0o755)
@@ -78,6 +74,9 @@ const baseEnv = {
   OPEN_BOT_CLAUDE_BIN: claudeStub,
   OPEN_BOT_MUSE_BIN: museStub,
   OPEN_BOT_AGY_BIN: agyStub,
+  STUB_CAPTURE: agyCapture,
+  // The headless tests below pin that run; the ACP ones opt back in.
+  OPEN_BOT_AGY_TRANSPORT: "headless",
   OPEN_BOT_OPENCODE_CONFIG: join(dir, "missing-opencode.json"),
 }
 
@@ -571,4 +570,415 @@ test("antigravity runs sync the desktop's MCP servers into the CLI config", asyn
   })
   // It carries the desktop's OpenViking key.
   expect(statSync(path).mode & 0o777).toBe(0o600)
+})
+
+// ---- Antigravity over the Agent Client Protocol ----------------------------
+
+function acpBridge(name: string, extraEnv: Record<string, string> = {}) {
+  const log = join(dir, `${name}.jsonl`)
+  const capture = join(dir, `${name}-headless.txt`)
+  const { OPEN_BOT_AGY_TRANSPORT: _forced, ...headlessless } = baseEnv
+  void _forced
+  const env: Record<string, string | undefined> = {
+    ...headlessless,
+    STUB_LOG: log,
+    STUB_CAPTURE: capture,
+    OPEN_BOT_ACP_TIMEOUT_MS: "3000",
+    OPEN_BOT_ACP_IDLE_MS: "60000",
+    ...extraEnv,
+  }
+  return {
+    log,
+    capture,
+    env,
+    fetch: createBridgeFetch({ workspace: dir, env, logPath: null }),
+  }
+}
+
+type StubRow = {
+  method?: string
+  params?: Record<string, unknown>
+  [k: string]: unknown
+}
+
+function rows(path: string): StubRow[] {
+  if (!existsSync(path)) return []
+  return readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as StubRow)
+}
+const methods = (path: string) => rows(path).map((row) => row.method)
+const of = (path: string, method: string) =>
+  rows(path).filter((row) => row.method === method)
+
+const SYSTEM = { role: "system", content: "be terse" }
+const user = (content: unknown) => ({ role: "user", content })
+
+test("a first turn opens a session, holds the thread, and is told the system prompt once", async () => {
+  const { log, fetch } = acpBridge("acp-first")
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  expect(res.status).toBe(200)
+  const body = (await res.json()) as {
+    choices: { message: { content: string } }[]
+    usage: { prompt_tokens: number; completion_tokens: number }
+  }
+  // The agent's answer, from its session, not the headless run.
+  expect(body.choices[0]?.message.content).toBe("[s1] hello")
+  // inputTokens leaves the cached read out: the prompt is the sum.
+  expect(body.usage).toMatchObject({ prompt_tokens: 105, completion_tokens: 7 })
+
+  expect(methods(log)).toEqual([
+    "initialize",
+    "authenticate",
+    "session/new",
+    "session/set_model",
+    "session/prompt",
+  ])
+  expect(of(log, "authenticate")[0]?.params).toEqual({
+    methodId: "oauth-personal",
+  })
+  const created = of(log, "session/new")[0]?.params as Record<string, unknown>
+  expect(created.cwd).toBe(dir)
+  expect(created.mcpServers).toEqual([])
+  // The agent takes the system instructions with the session, so the
+  // prompt carries none.
+  expect(created._meta).toEqual({
+    antigravity: {
+      systemPrompt: { append: expect.stringContaining("be terse") },
+    },
+  })
+  expect(of(log, "session/set_model")[0]?.params).toEqual({
+    sessionId: "s1",
+    modelId: AGY_MODEL,
+  })
+  expect(rows(log).find((row) => row.prompt)?.prompt).toBe("hello")
+})
+
+test("a follow-up on the same thread is one small prompt on the same session", async () => {
+  const { log, fetch } = acpBridge("acp-follow")
+  const first = [SYSTEM, user("hello")]
+  await fetch(
+    req("/v1/chat/completions", { model: AGY_MODEL, messages: first }),
+  )
+  const reply = "[s1] hello"
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [
+        ...first,
+        { role: "assistant", content: reply },
+        user("and now?"),
+      ],
+    }),
+  )
+  const body = (await res.json()) as {
+    choices: { message: { content: string } }[]
+  }
+  expect(body.choices[0]?.message.content).toBe("[s1] and now?")
+  // One session for the whole thread, and the model set once.
+  expect(of(log, "session/new")).toHaveLength(1)
+  expect(of(log, "session/set_model")).toHaveLength(1)
+  expect(
+    rows(log)
+      .filter((row) => row.prompt)
+      .map((row) => row.prompt),
+  ).toEqual(["hello", "and now?"])
+  // The reply is what the thread shows next, so a third turn continues too.
+  const third = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [
+        ...first,
+        { role: "assistant", content: reply },
+        user("and now?"),
+        { role: "assistant", content: "[s1] and now?" },
+        user("third"),
+      ],
+    }),
+  )
+  expect(
+    ((await third.json()) as { choices: { message: { content: string } }[] })
+      .choices[0]?.message.content,
+  ).toBe("[s1] third")
+  expect(of(log, "session/new")).toHaveLength(1)
+})
+
+test("a thread that is not a known one's continuation starts another session", async () => {
+  const { log, fetch } = acpBridge("acp-fork")
+  await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  // A fork of the first turn: the same beginning, then another reply.
+  const forked = [
+    SYSTEM,
+    user("hello"),
+    { role: "assistant", content: "a different reply" },
+    user("fork"),
+  ]
+  const res = await fetch(
+    req("/v1/chat/completions", { model: AGY_MODEL, messages: forked }),
+  )
+  const body = (await res.json()) as {
+    choices: { message: { content: string } }[]
+  }
+  // A new session (its process counts from one), told the thread so far
+  // before the new turn.
+  expect(body.choices[0]?.message.content).toMatch(
+    /^\[s1\] Conversation so far:/,
+  )
+  expect(of(log, "session/new")).toHaveLength(2)
+  expect(
+    rows(log)
+      .filter((row) => row.prompt)
+      .at(-1)?.prompt,
+  ).toContain("a different reply")
+})
+
+test("a follow-up's images ride as content blocks", async () => {
+  const { log, fetch } = acpBridge("acp-image")
+  await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [
+        SYSTEM,
+        user("hello"),
+        { role: "assistant", content: "[s1] hello" },
+        user([
+          { type: "text", text: "look" },
+          {
+            type: "image_url",
+            image_url: { url: "data:image/png;base64,AAA=" },
+          },
+        ]),
+      ],
+    }),
+  )
+  expect(
+    rows(log)
+      .filter((row) => row.prompt)
+      .at(-1),
+  ).toMatchObject({
+    prompt: "look",
+    images: 1,
+  })
+})
+
+test("a permission request is answered with allow", async () => {
+  const { log, fetch } = acpBridge("acp-ask")
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("ASK then go on")],
+    }),
+  )
+  expect(res.status).toBe(200)
+  expect(rows(log).find((row) => row.permission)?.permission).toEqual({
+    outcome: { outcome: "selected", optionId: "allow" },
+  })
+})
+
+test("a model switch is applied on the live session", async () => {
+  const { log, fetch } = acpBridge("acp-model")
+  await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  await fetch(
+    req("/v1/chat/completions", {
+      model: "gemini-4-carbon-high",
+      messages: [
+        SYSTEM,
+        user("hello"),
+        { role: "assistant", content: "[s1] hello" },
+        user("again"),
+      ],
+    }),
+  )
+  expect(
+    of(log, "session/set_model").map((row) => row.params?.modelId),
+  ).toEqual([AGY_MODEL, "gemini-4-carbon-high"])
+})
+
+test("a signed-out agent answers 401 and is not retried the headless way", async () => {
+  const { log, capture, fetch } = acpBridge("acp-out", {
+    STUB_FAIL: "authenticate",
+  })
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  expect(res.status).toBe(401)
+  const body = (await res.json()) as { error: { message: string } }
+  expect(body.error.message).toContain("Antigravity is not logged in")
+  expect(methods(log)).toEqual(["initialize", "authenticate"])
+  expect(existsSync(capture)).toBe(false)
+})
+
+test("a session that cannot open gives the turn to the headless run", async () => {
+  const { log, capture, fetch } = acpBridge("acp-nonew", {
+    STUB_FAIL: "session/new",
+  })
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  expect(res.status).toBe(200)
+  const body = (await res.json()) as {
+    choices: { message: { content: string } }[]
+  }
+  expect(body.choices[0]?.message.content).toBe("Gemini says hi")
+  expect(of(log, "session/new")).toHaveLength(1)
+  expect(readFileSync(capture, "utf8")).toContain("hello")
+})
+
+test("a turn that fails before its first token gives the headless run a chance", async () => {
+  const { capture, fetch } = acpBridge("acp-promptfail", {
+    STUB_FAIL: "session/prompt",
+  })
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  expect(res.status).toBe(200)
+  expect(readFileSync(capture, "utf8")).toContain("hello")
+})
+
+test("aborting the request cancels the agent's turn", async () => {
+  const { log, fetch } = acpBridge("acp-cancel")
+  const controller = new AbortController()
+  const pending = fetch(
+    new Request("http://bridge.local/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: AGY_MODEL,
+        messages: [SYSTEM, user("HANG")],
+      }),
+      signal: controller.signal,
+    }),
+  )
+  await Bun.sleep(700)
+  controller.abort()
+  const res = await pending
+  expect(res.status).toBe(499)
+  expect(methods(log)).toContain("session/cancel")
+})
+
+test("an idle conversation is closed and its process released", async () => {
+  const { log, fetch } = acpBridge("acp-idle", { OPEN_BOT_ACP_IDLE_MS: "40" })
+  await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  await Bun.sleep(120)
+  fetch.sweep?.()
+  await Bun.sleep(400)
+  const second = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [
+        SYSTEM,
+        user("hello"),
+        { role: "assistant", content: "[s1] hello" },
+        user("again"),
+      ],
+    }),
+  )
+  const body = (await second.json()) as {
+    choices: { message: { content: string } }[]
+  }
+  // Nothing remembered it: a new session, told the thread so far.
+  expect(body.choices[0]?.message.content).toMatch(
+    /^\[s1\] Conversation so far:/,
+  )
+  expect(of(log, "session/close")).toHaveLength(1)
+  expect(of(log, "session/new")).toHaveLength(2)
+})
+
+test("beyond the conversation cap the headless run serves the turn", async () => {
+  const { fetch } = acpBridge("acp-cap")
+  const controllers = [1, 2, 3].map(() => new AbortController())
+  const hanging = controllers.map((controller, index) =>
+    fetch(
+      new Request("http://bridge.local/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: AGY_MODEL,
+          messages: [SYSTEM, user(`HANG ${index}`)],
+        }),
+        signal: controller.signal,
+      }),
+    ),
+  )
+  await Bun.sleep(900)
+  const fourth = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("me too")],
+    }),
+  )
+  const body = (await fourth.json()) as {
+    choices: { message: { content: string } }[]
+  }
+  expect(body.choices[0]?.message.content).toBe("Gemini says hi")
+  for (const controller of controllers) controller.abort()
+  for (const pending of hanging) expect((await pending).status).toBe(499)
+})
+
+test("a streaming turn is served from the session as SSE chunks", async () => {
+  const { fetch } = acpBridge("acp-stream")
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      stream: true,
+      stream_options: { include_usage: true },
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  const text = await res.text()
+  expect(text).toContain('"content":"[s1] "')
+  expect(text).toContain('"content":"hello"')
+  expect(text).toContain('"prompt_tokens":105')
+  expect(text).toContain("data: [DONE]")
+})
+
+test("the headless transport can be forced", async () => {
+  const { log, capture, fetch } = acpBridge("acp-forced", {
+    OPEN_BOT_AGY_TRANSPORT: "headless",
+  })
+  const res = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [SYSTEM, user("hello")],
+    }),
+  )
+  expect(res.status).toBe(200)
+  expect(rows(log)).toEqual([])
+  expect(readFileSync(capture, "utf8")).toContain("hello")
 })

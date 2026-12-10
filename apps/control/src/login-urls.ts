@@ -1,16 +1,10 @@
 // Login URL extraction for provider sign-in sessions.
 //
-// `opencode auth login` prints authorize URLs into the login PTY. We scan
-// the raw output (ANSI-stripped) so the dashboard can render a click-to-open
+// `opencode auth login` prints authorize URLs into the login PTY. We scan the
+// raw output (ANSI-stripped) so the dashboard can render a click-to-open
 // button, and we validate pasted `localhost` callback URLs so the control
 // plane can relay them to the callback server waiting inside the desktop
 // container (the user's browser can never reach that loopback itself).
-//
-// A full-screen sign-in UI (the Antigravity CLI) hard-wraps its URL across
-// terminal lines, which cuts the plain-text copy. The same screen carries
-// the URL as an OSC 8 hyperlink, and an escape sequence is never wrapped:
-// those are read before the ANSI stripping, and a plain-text URL that a
-// line break cut is dropped when a link holds a longer URL starting with it.
 
 // ANSI escapes are built through RegExp so the control-character regex lint
 // (which bans \x1b-style literals) stays quiet — a PTY stream is full of them.
@@ -18,11 +12,6 @@ const ESC = String.fromCharCode(27)
 const CSI_RE = new RegExp(`${ESC}\\[[0-9;?]*[ -/]*[@-~]`, "g")
 const OSC_RE = new RegExp(
   `${ESC}\\][^\\u0007${ESC}]*(?:\\u0007|${ESC}\\\\)`,
-  "g",
-)
-// OSC 8: `ESC ] 8 ; params ; URI ST`, ST being BEL or ESC \.
-const OSC8_RE = new RegExp(
-  `${ESC}\\]8;[^\\u0007${ESC};]*;(https?:\\/\\/[^\\u0007${ESC}]+)(?:\\u0007|${ESC}\\\\)`,
   "g",
 )
 const CHARSET_RE = new RegExp(`${ESC}[()#].`, "g")
@@ -73,32 +62,25 @@ export type LoginUrlScanner = {
   urls(): string[]
 }
 
-type FoundUrl = { url: string; cut: boolean; link: boolean }
-
 export function createLoginUrlScanner(): LoginUrlScanner {
   const decoder = new TextDecoder()
   const seen = new Set<string>()
-  const found: FoundUrl[] = []
+  const found: string[] = []
   let buffer = ""
-  const add = (url: string, cut: boolean, link: boolean): string[] => {
-    if (url.length <= 8 || url.length > MAX_URL_LEN || seen.has(url)) return []
-    seen.add(url)
-    found.push({ url, cut, link })
-    return [url]
-  }
   const scan = (edgeGuard: boolean, text: string): string[] => {
     buffer = (buffer + text).slice(-BUFFER_CAP)
-    const fresh: string[] = []
-    for (const match of buffer.matchAll(OSC8_RE)) {
-      fresh.push(...add(trimUrl(match[1] ?? ""), false, true))
-    }
     const cleaned = stripAnsi(buffer)
+    const fresh: string[] = []
     for (const match of cleaned.matchAll(URL_RE)) {
       // A match ending exactly at the buffer edge may still be growing —
       // hold it back until more output arrives (or flush()).
-      const end = match.index + match[0].length
-      if (edgeGuard && end >= cleaned.length) continue
-      fresh.push(...add(trimUrl(match[0]), cleaned[end] === "\n", false))
+      if (edgeGuard && match.index + match[0].length >= cleaned.length) continue
+      const url = trimUrl(match[0])
+      if (url.length > 8 && url.length <= MAX_URL_LEN && !seen.has(url)) {
+        seen.add(url)
+        found.push(url)
+        fresh.push(url)
+      }
     }
     return fresh
   }
@@ -111,21 +93,7 @@ export function createLoginUrlScanner(): LoginUrlScanner {
       return scan(false, "")
     },
     urls() {
-      const whole = found.filter(
-        (item) =>
-          !item.cut ||
-          item.link ||
-          // Only a link's verbatim URL proves that plain text cut at a
-          // line break was its wrapped copy; two plain URLs where one is
-          // a prefix of the other are two links.
-          !found.some(
-            (other) =>
-              other.link &&
-              other.url.length > item.url.length &&
-              other.url.startsWith(item.url),
-          ),
-      )
-      return whole.slice(-MAX_URLS).map((item) => item.url)
+      return found.slice(-MAX_URLS)
     },
   }
 }

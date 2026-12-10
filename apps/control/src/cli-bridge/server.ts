@@ -23,7 +23,19 @@ import {
 } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { rememberedCliModels, syncAntigravityMcp } from "./antigravity"
+import {
+  type AcpHooks,
+  AntigravityAuthError,
+  type AntigravitySession,
+  openAntigravitySession,
+  rememberedCliModels,
+  syncAntigravityMcp,
+} from "./antigravity"
+import {
+  continuationOf,
+  replyFingerprint,
+  threadMessages,
+} from "./conversation"
 import {
   bridgeMcpServers,
   CLI_BRIDGE_PORT,
@@ -340,6 +352,270 @@ function prepareAntigravity(
   }
 }
 
+// ---- Antigravity over the Agent Client Protocol ----------------------------
+//
+// One agent process per conversation keeps the agent's own context —
+// the files it read, the commands it ran — so a follow-up turn is one
+// small prompt instead of the flattened thread and a cold start. Which
+// conversation a request belongs to is read off the thread itself
+// (conversation.ts): opencode names no thread on the wire.
+//
+// Nothing here is certain to work on every agent version, so a turn that
+// fails on this path before its first token is served by the headless
+// run below; the trace in the log line says which one answered.
+
+// Each conversation is an agent process (~200 MB resident), and the
+// desktop's memory is capped: a few at a time, dropped when idle.
+const MAX_CONVERSATIONS = 3
+const CONVERSATION_IDLE_MS = 15 * 60_000
+const CANCEL_SETTLE_MS = 5000
+
+type AntigravityConversation = {
+  // Fingerprints of the turns the agent holds, the reply it gave last
+  // included.
+  turns: string[]
+  session: AntigravitySession | null
+  hooks: AcpHooks
+  busy: boolean
+  lastUsed: number
+}
+
+const conversationView = (conversations: AntigravityConversation[]) =>
+  conversations.map((item) => ({
+    turns: item.turns,
+    busy: item.busy,
+    live: item.session?.live === true,
+  }))
+
+async function closeConversation(conversation: AntigravityConversation) {
+  const session = conversation.session
+  conversation.session = null
+  if (session) await session.close().catch(() => null)
+}
+
+function sweepConversations(
+  conversations: AntigravityConversation[],
+  now = Date.now(),
+  idleMs = CONVERSATION_IDLE_MS,
+) {
+  for (const conversation of [...conversations]) {
+    if (conversation.busy || !conversation.session) continue
+    const idle = now - conversation.lastUsed >= idleMs
+    if (conversation.session.live && !idle) continue
+    conversations.splice(conversations.indexOf(conversation), 1)
+    void closeConversation(conversation)
+  }
+}
+
+// ACP content blocks: the message's text and its images as the bytes the
+// agent reads itself (no temporary file to name in the prompt).
+function contentBlocks(content: unknown): Record<string, unknown>[] {
+  const blocks: Record<string, unknown>[] = []
+  if (typeof content === "string") {
+    if (content) blocks.push({ type: "text", text: content })
+    return blocks
+  }
+  if (!Array.isArray(content)) return blocks
+  for (const part of content) {
+    const row = part as {
+      type?: unknown
+      text?: unknown
+      image_url?: { url?: unknown }
+    } | null
+    if (row?.type === "text" && typeof row.text === "string" && row.text) {
+      blocks.push({ type: "text", text: row.text })
+      continue
+    }
+    const url = row?.type === "image_url" ? row.image_url?.url : undefined
+    const match =
+      typeof url === "string" ? /^data:([^;,]+)[^,]*,(.+)$/s.exec(url) : null
+    if (match)
+      blocks.push({ type: "image", data: match[2], mimeType: match[1] })
+  }
+  return blocks
+}
+
+// What a new conversation is told first: the thread so far, with the
+// system instructions in front unless the agent already holds them.
+function catchUpBlocks(
+  flat: ReturnType<typeof flattenMessages>,
+  systemAppended: boolean,
+) {
+  const prompt = systemAppended
+    ? flat.prompt
+    : `System instructions:\n${flat.system}\n\n---\n\n${flat.prompt}`
+  return [
+    ...contentBlocks(prompt),
+    ...flat.images.map((image) => ({
+      type: "image",
+      data: image.dataBase64,
+      mimeType: image.mediaType,
+    })),
+  ]
+}
+
+// Turns the bridge cannot serve over ACP and the headless run takes.
+class AcpUnavailable extends Error {}
+
+async function runAntigravityAcp(
+  route: CliRoute,
+  body: Record<string, unknown>,
+  opts: RunOpts,
+  handlers: RunHandlers,
+  config: unknown,
+  conversations: AntigravityConversation[],
+): Promise<RunOutcome> {
+  const flat = flattenMessages(body.messages)
+  const thread = threadMessages(body.messages)
+  const continued = continuationOf(conversationView(conversations), thread)
+  let conversation: AntigravityConversation
+  let prompt: Record<string, unknown>[] = []
+  if (continued) {
+    conversation = conversations[
+      continued.conversation
+    ] as AntigravityConversation
+    prompt = contentBlocks(
+      (continued.message as { content?: unknown } | null)?.content,
+    )
+    if (opts.trace) opts.trace.acp = "continued"
+  } else {
+    opts.sweep?.()
+    const idle = conversations.filter((item) => !item.busy)
+    while (conversations.length >= MAX_CONVERSATIONS && idle.length > 0) {
+      const oldest = idle.shift() as AntigravityConversation
+      conversations.splice(conversations.indexOf(oldest), 1)
+      void closeConversation(oldest)
+    }
+    if (conversations.length >= MAX_CONVERSATIONS)
+      throw new AcpUnavailable("every agent process is busy")
+    conversation = {
+      turns: [],
+      session: null,
+      hooks: {},
+      busy: true,
+      lastUsed: Date.now(),
+    }
+    conversations.push(conversation)
+    if (opts.trace) opts.trace.acp = "new"
+  }
+  // Whether this turn opens the session the conversation will run on.
+  const fresh = !continued || conversation.session === null
+
+  let streamed = ""
+  let sawDelta = false
+  conversation.hooks.onNotification = (_method: string, params: unknown) => {
+    const update = (params as { update?: Record<string, unknown> } | null)
+      ?.update
+    if (update?.sessionUpdate !== "agent_message_chunk") return
+    const chunk = update.content as { type?: unknown; text?: unknown } | null
+    if (chunk?.type !== "text" || typeof chunk.text !== "string" || !chunk.text)
+      return
+    sawDelta = true
+    streamed += chunk.text
+    handlers.onDelta(chunk.text)
+  }
+  conversation.busy = true
+  let settle: (() => void) | undefined
+  try {
+    if (fresh) {
+      const opened = await openAntigravitySession({
+        env: opts.env,
+        cwd: opts.workspace,
+        config,
+        systemPrompt: flat.system,
+        hooks: conversation.hooks,
+      })
+      conversation.session = opened.session
+      prompt = catchUpBlocks(flat, opened.systemPromptAppended)
+      // The agent now holds the whole thread, the new user turn included.
+      conversation.turns = thread.map((item) => item.turn.fp)
+    }
+    const session = conversation.session as AntigravitySession
+    if (route.model.cliModel) await session.setModel(route.model.cliModel)
+
+    // A prompt ends its turn on session/cancel; an agent that does not
+    // answer it loses its process, and the turn with it.
+    let settled = false
+    const onCancel = () => {
+      session.client.notify("session/cancel", { sessionId: session.sessionId })
+      setTimeout(() => {
+        if (!settled) void closeConversation(conversation)
+      }, CANCEL_SETTLE_MS).unref?.()
+    }
+    handlers.signal.addEventListener("abort", onCancel, { once: true })
+    settle = () => {
+      settled = true
+      handlers.signal.removeEventListener("abort", onCancel)
+    }
+    const result = await session.client
+      .request<{ stopReason?: unknown; usage?: Record<string, unknown> }>(
+        "session/prompt",
+        { sessionId: session.sessionId, prompt },
+      )
+      .finally(() => settle?.())
+    if (handlers.signal.aborted || result?.stopReason === "cancelled")
+      throw new BridgeError(499, "request aborted")
+    if (sawDelta) {
+      // A continued session was told one new turn; a new one the whole
+      // thread, that turn included.
+      const sent = fresh ? undefined : thread.at(-1)?.turn.fp
+      if (sent) conversation.turns.push(sent)
+      conversation.turns.push(
+        replyFingerprint(streamed) ?? `${conversation.turns.length}`,
+      )
+      const usage = result?.usage
+      const count = (key: string) => {
+        const value = usage?.[key]
+        return typeof value === "number" && Number.isFinite(value) ? value : 0
+      }
+      // This agent's inputTokens leaves the cached read out (T3 Code's
+      // reading of the same counters), so the prompt is the sum.
+      return {
+        text: streamed,
+        usage: usage
+          ? {
+              promptTokens: count("inputTokens") + count("cachedReadTokens"),
+              completionTokens: count("outputTokens"),
+            }
+          : undefined,
+      }
+    }
+    // No reply and no error is not an answer only this path could give:
+    // let the headless run try.
+    throw new AcpUnavailable(
+      session.client.stderr().trim() ||
+        `${route.provider.label} ended the turn without a reply`,
+    )
+  } catch (error) {
+    if (error instanceof AntigravityAuthError)
+      throw new BridgeError(
+        401,
+        `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
+      )
+    if (handlers.signal.aborted && !(error instanceof BridgeError))
+      throw new BridgeError(499, "request aborted")
+    // A reply already streaming cannot be taken back: the turn fails.
+    if (sawDelta && !(error instanceof AcpUnavailable))
+      throw error instanceof BridgeError
+        ? error
+        : new BridgeError(502, describe(error))
+    throw error
+  } finally {
+    settle?.()
+    conversation.hooks.onNotification = undefined
+    conversation.busy = false
+    conversation.lastUsed = Date.now()
+    // A conversation that never opened, or lost its agent, is worth
+    // nothing to the next turn.
+    if (!continued && !conversation.session?.live)
+      conversations.splice(conversations.indexOf(conversation), 1)
+  }
+}
+
+function describe(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
 type RunHandlers = {
   onDelta: (text: string) => void
   signal: AbortSignal
@@ -361,6 +637,10 @@ class BridgeError extends Error {
 
 type RunOpts = Required<Pick<BridgeOptions, "workspace">> & {
   env: Record<string, string | undefined>
+  // How the turn was served, for the run's log line.
+  trace?: Record<string, unknown>
+  // The bridge's idle reaper, run before a conversation is opened.
+  sweep?: () => void
 }
 
 async function runCli(
@@ -368,6 +648,7 @@ async function runCli(
   body: Record<string, unknown>,
   opts: RunOpts,
   handlers: RunHandlers,
+  conversations: AntigravityConversation[] = [],
 ): Promise<RunOutcome> {
   const flat = flattenMessages(body.messages)
   const effortRaw =
@@ -400,8 +681,27 @@ async function runCli(
     )
   }
   if (route.provider.id === "antigravity") {
+    if (opts.env.OPEN_BOT_AGY_TRANSPORT !== "headless") {
+      try {
+        const outcome = await runAntigravityAcp(
+          route,
+          body,
+          opts,
+          handlers,
+          config,
+          conversations,
+        )
+        if (opts.trace) opts.trace.transport = "acp"
+        return outcome
+      } catch (error) {
+        // Only a turn that never started streaming may change horses.
+        if (error instanceof BridgeError) throw error
+        if (opts.trace) opts.trace.acpError = describe(error).slice(0, 240)
+      }
+    }
     // The CLI takes no MCP servers per run: the desktop's servers live in
     // its own config file, aligned here so the run sees what opencode sees.
+    if (opts.trace) opts.trace.transport = "headless"
     try {
       syncAntigravityMcp({
         home: opts.env.HOME || homedir(),
@@ -620,6 +920,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       : options.logPath
   const home = env.HOME || homedir()
   const encoder = new TextEncoder()
+  const conversations: AntigravityConversation[] = []
 
   async function chatCompletions(req: Request) {
     const body = (await req.json().catch(() => null)) as Record<
@@ -652,29 +953,40 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       (body.stream_options as { include_usage?: unknown } | undefined)
         ?.include_usage,
     )
-    const finish = (ok: boolean, error?: string) =>
+    const finish = (
+      ok: boolean,
+      error?: string,
+      trace: Record<string, unknown> = {},
+    ) =>
       logLine(logPath, {
         provider: route.provider.id,
         model: route.model.id,
         ms: Date.now() - started,
         ok,
         ...(error ? { error: error.slice(0, 240) } : {}),
+        ...trace,
       })
 
     if (!stream) {
+      const trace: Record<string, unknown> = {}
       try {
         const outcome = await runCli(
           route,
           body,
-          { workspace, env },
+          { workspace, env, trace, sweep: bridgeFetch.sweep },
           { onDelta: () => {}, signal: req.signal },
+          conversations,
         )
-        finish(true)
+        finish(true, undefined, trace)
         return Response.json(
           completionBody(id, route.model.id, outcome.text, outcome.usage),
         )
       } catch (error) {
-        finish(false, error instanceof Error ? error.message : String(error))
+        finish(
+          false,
+          error instanceof Error ? error.message : String(error),
+          trace,
+        )
         return errorResponse(error)
       }
     }
@@ -701,14 +1013,15 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
     void (async () => {
       let sentRole = false
+      const trace: Record<string, unknown> = {}
       try {
         const outcome = await runCli(
           route,
           body,
-          { workspace, env },
+          { workspace, env, trace, sweep: bridgeFetch.sweep },
           {
             signal: req.signal,
-            onDelta: (text) => {
+            onDelta: (text: string) => {
               if (!sentRole) {
                 sentRole = true
                 send(completionChunk(id, route.model.id, { role: "assistant" }))
@@ -716,6 +1029,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
               send(completionChunk(id, route.model.id, { content: text }))
             },
           },
+          conversations,
         )
         if (!sentRole)
           send(completionChunk(id, route.model.id, { role: "assistant" }))
@@ -723,9 +1037,13 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         if (includeUsage && outcome.usage) {
           send(usageChunk(id, route.model.id, outcome.usage))
         }
-        finish(true)
+        finish(true, undefined, trace)
       } catch (error) {
-        finish(false, error instanceof Error ? error.message : String(error))
+        finish(
+          false,
+          error instanceof Error ? error.message : String(error),
+          trace,
+        )
         send({
           error: {
             message:
@@ -750,7 +1068,9 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     })
   }
 
-  return async function bridgeFetch(req: Request): Promise<Response> {
+  const bridgeFetch = async function bridgeFetch(
+    req: Request,
+  ): Promise<Response> {
     const url = new URL(req.url)
     if (url.pathname === "/healthz") return Response.json({ ok: true })
     if (url.pathname === "/v1/models" && req.method === "GET") {
@@ -774,10 +1094,19 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       { status: 404 },
     )
   }
+  // Idle agent processes are reaped between requests too.
+  bridgeFetch.sweep = () =>
+    sweepConversations(
+      conversations,
+      Date.now(),
+      Number(env.OPEN_BOT_ACP_IDLE_MS) || CONVERSATION_IDLE_MS,
+    )
+  return bridgeFetch
 }
 
 export function createBridge(options: BridgeOptions = {}) {
   const bridgeFetch = createBridgeFetch(options)
+  setInterval(() => bridgeFetch.sweep?.(), 60_000).unref?.()
   return Bun.serve({
     port: options.port ?? CLI_BRIDGE_PORT,
     hostname: options.hostname ?? "127.0.0.1",

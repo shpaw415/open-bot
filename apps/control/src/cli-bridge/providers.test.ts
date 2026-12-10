@@ -46,7 +46,7 @@ test("antigravity is the one catalog-discovering provider", () => {
   // `agy models` slugs carry the effort: one model each, no variants.
   expect(agy?.models.every((model) => model.variants.length === 0)).toBe(true)
   expect(agy?.models.every((model) => model.cliModel === model.id)).toBe(true)
-  expect(agy?.loginHint).toContain("Google OAuth")
+  expect(agy?.loginHint).toContain("paste the authorization code")
   expect(isCliProviderId("antigravity")).toBe(true)
   expect(isCliProviderId("gpt")).toBe(false)
 })

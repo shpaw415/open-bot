@@ -159,14 +159,13 @@ export const cliProviders: CliProvider[] = [
       "Google Antigravity CLI with your Google account sign-in (agy login): the Gemini models your Google AI plan includes. Runs its own agent loop in the workspace.",
     bin: "agy",
     binEnv: "OPEN_BOT_AGY_BIN",
-    // Both are the desktop launcher's (images/opencode/agy.sh): the CLI
-    // itself only signs in from its interactive UI and only signs out
-    // through /logout.
+    // Both are the desktop launcher's (images/opencode/agy.sh): the sign-in
+    // is `agy acp --login`, the sign-out the ACP `logout` method.
     loginArgs: ["login"],
     logoutArgs: ["logout"],
     discover: true,
     loginHint:
-      "Pick “Google OAuth”, open the link, sign in with your Google account, then paste the authorization code the page shows into the terminal.",
+      "Open the link the terminal prints, sign in with your Google account, then paste the authorization code the page shows into the terminal.",
     models: ANTIGRAVITY_FALLBACK,
   },
 ]

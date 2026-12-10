@@ -12,9 +12,15 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  AntigravityAuthError,
+  acpMcpServers,
+  antigravityEnv,
   antigravityLoggedIn,
+  antigravityLogout,
+  appendsSystemPrompt,
   discoverAntigravityModels,
   discoverCliModels,
+  openAntigravitySession,
   parseAntigravityModels,
   readAntigravityModelsCache,
   syncAntigravityMcp,
@@ -315,4 +321,251 @@ test("syncAntigravityMcp replaces an unreadable document", () => {
       },
     },
   })
+})
+
+// ---- The live session -----------------------------------------------------
+
+const agentStub = join(import.meta.dir, "agy-stub.ts")
+
+// An executable standing in for `agy`: the protocol stub behind a shell
+// wrapper, as the desktop launcher fronts the real binary.
+let agents = 0
+function agy(extraEnv: Record<string, string> = {}) {
+  agents += 1
+  const log = join(home, `protocol-${agents}.jsonl`)
+  const bin = stub(`agy-${agents}`, `#!/bin/sh\nexec bun '${agentStub}' "$@"\n`)
+  return {
+    bin,
+    log,
+    env: {
+      HOME: home,
+      PATH: process.env.PATH ?? "",
+      OPEN_BOT_AGY_BIN: bin,
+      STUB_LOG: log,
+      OPEN_BOT_ACP_TIMEOUT_MS: "4000",
+      ...extraEnv,
+    },
+  }
+}
+
+type Row = { method?: string; params?: Record<string, unknown> }
+const protocol = (path: string) =>
+  readFileSync(path, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Row)
+
+test("every Antigravity process runs remote, with file token storage", () => {
+  expect(
+    antigravityEnv({
+      PATH: "/bin",
+      HOME: "/home/agent",
+      DISPLAY: ":7",
+      WAYLAND_DISPLAY: "wayland-0",
+      UNDEFINED: undefined,
+    }),
+  ).toEqual({
+    PATH: "/bin",
+    HOME: "/home/agent",
+    AGY_CLI_DISABLE_AUTO_UPDATE: "true",
+    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "true",
+    AGY_ACP_FORCE_FILE_STORAGE: "1",
+    SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0",
+  })
+  // A real remote session is left as it is.
+  expect(
+    antigravityEnv({ SSH_CONNECTION: "10.0.0.2 5 10.0.0.1 22" }).SSH_CONNECTION,
+  ).toBe("10.0.0.2 5 10.0.0.1 22")
+})
+
+test("the desktop's MCP servers take the session/new shapes", () => {
+  expect(
+    acpMcpServers(
+      {
+        mcp: {
+          files: {
+            type: "local",
+            command: ["npx", "-y", "srv"],
+            environment: { A: "1" },
+          },
+          web: {
+            type: "remote",
+            url: "https://x.test/mcp",
+            headers: { H: "v" },
+          },
+        },
+      },
+      { OPENVIKING_URL: "http://viking:1933", OPENVIKING_API_KEY: "ukey" },
+    ),
+  ).toEqual([
+    {
+      name: "files",
+      command: "npx",
+      args: ["-y", "srv"],
+      env: { A: "1" },
+    },
+    {
+      name: "web",
+      type: "http",
+      url: "https://x.test/mcp",
+      headers: [{ name: "H", value: "v" }],
+    },
+    {
+      name: "openviking",
+      type: "http",
+      url: "http://viking:1933/mcp",
+      headers: [{ name: "Authorization", value: "Bearer ukey" }],
+    },
+  ])
+})
+
+test("system instructions ride with the session only where the agent takes them", () => {
+  const append = {
+    _meta: { antigravity: { systemPrompt: { append: true } } },
+  }
+  expect(appendsSystemPrompt(append)).toBe(true)
+  expect(appendsSystemPrompt({})).toBe(false)
+  expect(
+    appendsSystemPrompt({ _meta: { antigravity: { systemPrompt: {} } } }),
+  ).toBe(false)
+  expect(appendsSystemPrompt({ _meta: null })).toBe(false)
+})
+
+test("a session is opened over the protocol: authenticate, then session/new", async () => {
+  const { env, log } = agy()
+  const hooks = { count: 0 } as unknown as Parameters<
+    typeof openAntigravitySession
+  >[0]["hooks"]
+  const { session, systemPromptAppended } = await openAntigravitySession({
+    env,
+    cwd: home,
+    config: { mcp: {} },
+    systemPrompt: "be terse",
+    hooks,
+  })
+  try {
+    expect(session.sessionId).toBe("s1")
+    expect(session.live).toBe(true)
+    expect(systemPromptAppended).toBe(true)
+    expect(protocol(log).map((row) => row.method)).toEqual([
+      "initialize",
+      "authenticate",
+      "session/new",
+    ])
+    expect(protocol(log)[1]?.params).toEqual({ methodId: "oauth-personal" })
+    expect(protocol(log)[2]?.params).toEqual({
+      cwd: home,
+      mcpServers: [],
+      _meta: { antigravity: { systemPrompt: { append: "be terse" } } },
+    })
+    // The agent's notifications reach the session's owner.
+    let seen = 0
+    hooks.onNotification = () => {
+      seen++
+    }
+    await session.client.request("session/prompt", {
+      sessionId: session.sessionId,
+      prompt: [{ type: "text", text: "go" }],
+    })
+    expect(seen).toBe(2)
+  } finally {
+    await session.close()
+  }
+  expect(session.live).toBe(false)
+  // Released politely: the session is closed before the process goes.
+  expect(protocol(log).at(-1)?.method).toBe("session/close")
+})
+
+test("a model is set with session/set_model, or the config option on an older agent", async () => {
+  const modern = agy()
+  const first = await openAntigravitySession({
+    env: modern.env,
+    cwd: home,
+    config: null,
+    systemPrompt: "",
+    hooks: {},
+  })
+  await first.session.setModel("gemini-4-hydrogen-high")
+  // The same model is not set twice.
+  await first.session.setModel("gemini-4-hydrogen-high")
+  expect(
+    protocol(modern.log)
+      .filter((row) => row.method === "session/set_model")
+      .map((row) => row.params?.modelId),
+  ).toEqual(["gemini-4-hydrogen-high"])
+  // No system text: nothing is appended.
+  expect(first.systemPromptAppended).toBe(false)
+  expect(
+    "mcpServers" in (protocol(modern.log)[2]?.params ?? {}) &&
+      protocol(modern.log)[2]?.params?._meta === undefined,
+  ).toBe(true)
+  await first.session.close()
+
+  const older = agy({ STUB_FAIL: "session/set_model" })
+  const second = await openAntigravitySession({
+    env: older.env,
+    cwd: home,
+    config: null,
+    systemPrompt: "",
+    hooks: {},
+  })
+  await second.session.setModel("gemini-4-carbon-high")
+  expect(
+    protocol(older.log)
+      .filter((row) => row.method === "session/set_config_option")
+      .map((row) => row.params),
+  ).toEqual([
+    { sessionId: "s1", optionId: "model", value: "gemini-4-carbon-high" },
+  ])
+  await second.session.close()
+})
+
+test("a signed-out agent fails the session as a sign-in error, not a protocol one", async () => {
+  const { env, log } = agy({ STUB_FAIL: "authenticate" })
+  const error = (await openAntigravitySession({
+    env,
+    cwd: home,
+    config: null,
+    systemPrompt: "",
+    hooks: {},
+  }).catch((e: unknown) => e)) as Error
+  expect(error).toBeInstanceOf(AntigravityAuthError)
+  expect(error.message).toBe("Authentication required")
+  expect(protocol(log).map((row) => row.method)).toEqual([
+    "initialize",
+    "authenticate",
+  ])
+})
+
+test("an agent that dies on its own takes its session with it", async () => {
+  const { env } = agy({ STUB_DIE_ON_NEW: "1" })
+  const { session } = await openAntigravitySession({
+    env,
+    cwd: home,
+    config: null,
+    systemPrompt: "",
+    hooks: {},
+  })
+  await Bun.sleep(300)
+  expect(session.live).toBe(false)
+  // A turn on the dead session fails as closed, not as an empty reply.
+  await expect(
+    session.client.request("session/prompt", {
+      sessionId: session.sessionId,
+      prompt: [],
+    }),
+  ).rejects.toThrow()
+  await session.close()
+})
+
+test("sign-out goes through the agent when it can, and says so when it cannot", async () => {
+  const capable = agy()
+  expect(await antigravityLogout({ env: capable.env, cwd: home })).toBe(true)
+  expect(protocol(capable.log).map((row) => row.method)).toEqual([
+    "initialize",
+    "logout",
+  ])
+  const older = agy({ STUB_NO_LOGOUT: "1" })
+  expect(await antigravityLogout({ env: older.env, cwd: home })).toBe(false)
+  expect(protocol(older.log).map((row) => row.method)).toEqual(["initialize"])
 })
