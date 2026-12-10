@@ -436,10 +436,22 @@ async function openMuseSession(
       const mcpServers: Record<string, unknown> = {}
       for (const [name, server] of Object.entries(servers)) {
         if (dropped.has(name)) continue
+        // A closed union: Muse fails session/start on an entry without
+        // its transport arm ("mcpServers does not match the supported
+        // shape", measured on 1.4.28).
         mcpServers[name] =
           server.kind === "stdio"
-            ? { command: server.command, args: server.args, env: server.env }
-            : { url: server.url, headers: server.headers }
+            ? {
+                transport: "stdio",
+                command: server.command,
+                args: server.args,
+                env: server.env,
+              }
+            : {
+                transport: "streamableHttp",
+                url: server.url,
+                headers: server.headers,
+              }
       }
       session = {
         get live() {
