@@ -56,6 +56,10 @@ RUN curl -fsSL https://bun.sh/install | bash \
 # allowed to fail the image build.
 RUN (npm install -g @anthropic-ai/claude-code && claude --version) \
     || echo "claude-code install failed; cli-bridge will report it missing"
+# Codex (OpenAI), best-effort like Claude Code: the bridge speaks to its
+# app-server and reports it missing when the install failed.
+RUN (npm install -g @openai/codex && codex --version) \
+    || echo "codex install failed; cli-bridge will report it missing"
 # Muse's launcher downloads its binary next to the launcher script, so
 # it cannot live in root-owned /usr/local/bin: build a seed (launcher +
 # pre-downloaded binary) that seed-muse.sh copies into ~/.local/bin at
@@ -173,7 +177,7 @@ RUN LC_ALL=C apt-mark showmanual | LC_ALL=C sort > /opt/open-bot/apt-baseline \
     && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/open-bot-agent \
     && chmod 440 /etc/sudoers.d/open-bot-agent \
     && visudo -cf /etc/sudoers.d/open-bot-agent \
-      && chmod 755 /opt/open-bot/cli-status.sh /opt/open-bot/seed-muse.sh /opt/open-bot/cli-bridge/server.ts /opt/open-bot/cli-bridge/providers.ts /opt/open-bot/cli-bridge/apply-config.ts /opt/open-bot/cli-bridge/antigravity.ts /usr/local/bin/agy \
+      && chmod 755 /opt/open-bot/cli-status.sh /opt/open-bot/seed-muse.sh /opt/open-bot/cli-bridge/server.ts /opt/open-bot/cli-bridge/providers.ts /opt/open-bot/cli-bridge/harness.ts /opt/open-bot/cli-bridge/session.ts /opt/open-bot/cli-bridge/apply-config.ts /opt/open-bot/cli-bridge/antigravity.ts /usr/local/bin/agy \
       && chmod 755 /opt/open-bot/opencode-auth.sh /opt/open-bot/entrypoint.sh /opt/open-bot/apply-model.sh /opt/open-bot/apply-image-auth.sh /opt/open-bot/apply-video-auth.sh /opt/open-bot/apply-model3d-auth.sh /opt/open-bot/apply-system1.sh /opt/open-bot/apply-chat-auth.sh /opt/open-bot/apply-opencode-auth.sh /opt/open-bot/apply-watchdog.sh /opt/open-bot/apply-plugin-auth.sh /opt/open-bot/watchdog-daemon.ts /opt/open-bot/watchdog-rules.ts /opt/open-bot/screen-up.sh /opt/open-bot/screen-down.sh /opt/open-bot/screen-list.sh /opt/open-bot/sync-chromium.sh /opt/open-bot/disk-cleanup.sh /opt/open-bot/heal-stale-tools.ts /opt/open-bot/record-apt.sh /opt/open-bot/restore-apt.sh /usr/local/bin/ob-vnc /usr/local/bin/ob-app /usr/local/bin/ob-process /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-report /usr/local/bin/ob-thread /usr/local/bin/ob-media /usr/local/bin/ob-api-key /usr/local/bin/ob-plugin /usr/local/bin/ob-backup /usr/local/bin/ob-reset /usr/local/bin/ob-preview /usr/local/bin/ob-memory /opt/image-usr-local/bin/ob-vnc /opt/image-usr-local/bin/ob-app /opt/image-usr-local/bin/ob-process /opt/image-usr-local/bin/ob-nav /opt/image-usr-local/bin/ob-system1 /opt/image-usr-local/bin/ob-cron /opt/image-usr-local/bin/ob-persona /opt/image-usr-local/bin/ob-project /opt/image-usr-local/bin/ob-report /opt/image-usr-local/bin/ob-thread /opt/image-usr-local/bin/ob-media /opt/image-usr-local/bin/ob-api-key /opt/image-usr-local/bin/ob-plugin /opt/image-usr-local/bin/ob-page /opt/image-usr-local/bin/ob-backup /opt/image-usr-local/bin/ob-reset /opt/image-usr-local/bin/ob-preview /opt/image-usr-local/bin/ob-memory /opt/image-usr-local/bin/ob-tab-sweep /opt/image-usr-local/bin/ob-pages-logs \
     && touch /opt/open-bot/instance
 

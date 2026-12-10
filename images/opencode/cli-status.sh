@@ -69,6 +69,25 @@ if command -v agy >/dev/null 2>&1 && [ -x "${AGY_REAL_BIN:-/opt/antigravity/agy}
   fi
 fi
 
+# --- Codex -----------------------------------------------------------------
+# `codex login status` is offline: it reads the stored sign-in and exits
+# non-zero without one. The models are the catalog the bridge's
+# `model/list` last remembered for this account (its cache), reported
+# for the Providers page without a network call.
+codex_installed=0
+codex_logged=0
+codex_models=""
+if command -v codex >/dev/null 2>&1; then
+  codex_installed=1
+  if timeout 15 codex login status >/dev/null 2>&1; then
+    codex_logged=1
+  fi
+  codex_cache="$HOME/.open-bot/cli-bridge/codex-models.json"
+  if [ -s "$codex_cache" ]; then
+    codex_models=$(jq -c '[.models[]? | {id: .id, name: (.name // .id)}]' "$codex_cache" 2>/dev/null || true)
+  fi
+fi
+
 jq -n \
   --argjson ci "$(json_bool "$claude_installed")" \
   --argjson cl "$(json_bool "$claude_logged")" \
@@ -78,9 +97,14 @@ jq -n \
   --argjson ai "$(json_bool "$agy_installed")" \
   --argjson al "$(json_bool "$agy_logged")" \
   --arg am "$agy_models" \
+  --argjson xi "$(json_bool "$codex_installed")" \
+  --argjson xl "$(json_bool "$codex_logged")" \
+  --arg xm "$codex_models" \
   '{
     claudeCode: ({installed: $ci, loggedIn: $cl} + (if $ca == "" then {} else {account: $ca} end)),
     museCode: {installed: $mi, loggedIn: $ml},
     antigravity: ({installed: $ai, loggedIn: $al}
-      + (if $am == "" or $am == "[]" then {} else {models: ($am | fromjson)} end))
+      + (if $am == "" or $am == "[]" then {} else {models: ($am | fromjson)} end)),
+    codex: ({installed: $xi, loggedIn: $xl}
+      + (if $xm == "" or $xm == "[]" then {} else {models: ($xm | fromjson)} end))
   }'

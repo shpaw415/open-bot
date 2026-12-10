@@ -23,6 +23,7 @@ import {
   bridgeMcpServers,
   type CliId,
   type CliModel,
+  type CliSession,
   claudeMcpConfig,
   type DiscoveredModels,
   looksLoggedOut,
@@ -32,7 +33,6 @@ import {
 import {
   type OpenedSession,
   SessionAuthError,
-  type SessionBlock,
   type SessionHandle,
   type SessionOpenOptions,
   type SessionTransport,
@@ -41,6 +41,23 @@ import {
   setupTimeout,
   uuidv7,
 } from "./session"
+
+// The server a refused session/start names. `muse exec` says "Required
+// MCP server `X` failed"; MSP's own wording for it is not observed, so
+// a message that names a configured server beside "MCP" counts too.
+function refusedMcpServer(message: string, servers: Record<string, unknown>) {
+  const named = museFailedMcpServer(message)
+  if (named) return named
+  if (!/mcp/i.test(message)) return null
+  return (
+    Object.keys(servers).find((name) =>
+      new RegExp(`mcp server ['\x60"]?${name}\\b`, "i").exec(message),
+    ) ?? null
+  )
+}
+
+const describe = (error: unknown) =>
+  error instanceof Error ? error.message : String(error)
 
 const textOf = (value: unknown) =>
   typeof value === "string" && value ? value : null
@@ -354,7 +371,9 @@ async function openMuseSession(
         session.onDelta?.(text)
       } else if (
         method === "turn/completed" &&
-        (slot.turnId === null || row.turnId === slot.turnId)
+        (slot.turnId === null ||
+          row.turnId === undefined ||
+          row.turnId === slot.turnId)
       ) {
         state.slot = null
         if (row.terminal === "cancelled")
@@ -522,8 +541,10 @@ async function openMuseSession(
         state.sessionId = sessionId
         return { session, systemPromptAppended: Boolean(opts.systemPrompt) }
       } catch (error) {
-        const failed =
-          error instanceof Error ? museFailedMcpServer(error.message) : null
+        const failed = refusedMcpServer(
+          error instanceof Error ? error.message : "",
+          servers,
+        )
         if (!failed || !(failed in servers) || dropped.has(failed))
           throw fail(error)
         dropped.add(failed)
@@ -604,7 +625,11 @@ async function discoverHarness(
   opts: { home: string; env: Record<string, string | undefined>; cwd?: string },
   ask: () => Promise<CliModel[]>,
 ): Promise<CliModel[] | null> {
-  const models = await ask().catch(() => [])
+  const models = await ask().catch((error: unknown) => {
+    if (opts.env.OPEN_BOT_HARNESS_DEBUG)
+      console.error(`[cli-bridge] ${id} catalog: ${describe(error)}`)
+    return []
+  })
   if (models.length === 0) return null
   try {
     rememberModels(opts.home, id, models)
@@ -621,7 +646,11 @@ async function askMuse(opts: {
 }): Promise<CliModel[]> {
   const client = await AcpClient.spawn({
     argv: [opts.env.OPEN_BOT_MUSE_BIN || "muse", "serve", "--no-session-log"],
-    cwd: opts.cwd ?? opts.env.OPEN_BOT_WORKSPACE ?? "/home/agent/workspace",
+    cwd:
+      opts.cwd ??
+      opts.env.OPEN_BOT_WORKSPACE ??
+      opts.env.HOME ??
+      "/home/agent/workspace",
     env: spawnEnv(opts.env),
   })
   try {
@@ -674,7 +703,11 @@ async function askCodex(opts: {
 }): Promise<CliModel[]> {
   const client = await AcpClient.spawn({
     argv: [opts.env.OPEN_BOT_CODEX_BIN || "codex", "app-server"],
-    cwd: opts.cwd ?? opts.env.OPEN_BOT_WORKSPACE ?? "/home/agent/workspace",
+    cwd:
+      opts.cwd ??
+      opts.env.OPEN_BOT_WORKSPACE ??
+      opts.env.HOME ??
+      "/home/agent/workspace",
     env: spawnEnv(opts.env),
   })
   try {
@@ -801,8 +834,8 @@ async function openCodexSession(
         else if (status !== "completed")
           slot.reject(
             new SessionTurnError(
-              slot.error ||
-                textOf(row.turn?.error?.message) ||
+              textOf(row.turn?.error?.message) ||
+                slot.error ||
                 "Codex ended the turn without completing it",
             ),
           )
@@ -957,4 +990,20 @@ export const museTransport: SessionTransport = {
 export const codexTransport: SessionTransport = {
   label: "Codex",
   open: openCodexSession,
+}
+
+// Every session transport by the registry's session kind.
+export const harnessTransports = {
+  claude: claudeTransport,
+  muse: museTransport,
+  codex: codexTransport,
+} as const satisfies Partial<Record<CliSession["kind"], SessionTransport>>
+
+// Opens one transport directly: the contract each one keeps, for tests
+// and probes.
+export async function openTestSession(
+  kind: keyof typeof harnessTransports,
+  opts: SessionOpenOptions,
+): Promise<OpenedSession> {
+  return harnessTransports[kind].open(opts)
 }

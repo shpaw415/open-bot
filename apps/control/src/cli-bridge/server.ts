@@ -36,18 +36,14 @@ import {
   replyFingerprint,
   threadMessages,
 } from "./conversation"
-import {
-  claudeTransport,
-  codexTransport,
-  museTransport,
-  rememberedHarnessModels,
-} from "./harness"
+import { harnessTransports, rememberedHarnessModels } from "./harness"
 import {
   bridgeMcpServers,
   CLI_BRIDGE_PORT,
   type CliEvent,
   type CliId,
   type CliRoute,
+  type CliSession,
   claudeMcpConfig,
   cliModelsFor,
   cliProviders,
@@ -485,12 +481,10 @@ function catchUpBlocks(
   ]
 }
 
-// The transports that are not ACP, by session kind.
-const HARNESS_TRANSPORTS: Record<string, SessionTransport> = {
-  claude: claudeTransport,
-  muse: museTransport,
-  codex: codexTransport,
-}
+// The transports that are not ACP, by session kind (harness.ts).
+const HARNESS_TRANSPORTS: Partial<
+  Record<CliSession["kind"], SessionTransport>
+> = harnessTransports
 
 // Antigravity's ACP session in the runner's contract. The text arrives
 // through the conversation's ACP hooks, which forward to onDelta.
@@ -536,9 +530,8 @@ function sessionKeyFor(
   opts: SessionOpenOptions,
 ) {
   if (provider.session?.kind === "acp") return ""
-  return (
-    HARNESS_TRANSPORTS[provider.session?.kind ?? ""]?.sessionKey?.(opts) ?? ""
-  )
+  const kind = provider.session?.kind
+  return (kind && HARNESS_TRANSPORTS[kind]?.sessionKey?.(opts)) || ""
 }
 
 // Opens the provider's session on its own protocol.
@@ -558,7 +551,8 @@ async function openSession(
     model: opts.model,
     effort: opts.effort,
   }
-  const transport = HARNESS_TRANSPORTS[provider.session?.kind ?? ""]
+  const kind = provider.session?.kind
+  const transport = kind ? HARNESS_TRANSPORTS[kind] : undefined
   if (transport) {
     const opened = await transport.open(base)
     return {

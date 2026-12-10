@@ -360,7 +360,7 @@ export function CliSubscriptions({
         CLI subscriptions
       </Typography>
       <Typography variant="body2" color="textSecondary" sx={{ mb: 1.5 }}>
-        Claude Code, Muse and Antigravity cannot plug into OpenCode as model
+        Claude Code, Muse, Antigravity and Codex cannot plug into OpenCode as model
         APIs — they are standalone agents. Log in with your subscription here
         and the desktop bridges them in as chat providers: the CLI runs its own
         tool loop in the workspace with the same OpenViking MCP tools, the same
