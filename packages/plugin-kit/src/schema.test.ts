@@ -7,6 +7,9 @@ import {
   FILE_NAME_PATTERN,
   GITHUB_REPO_PATTERN,
   MCP_NAME_PATTERN,
+  PAGE_START_TIMEOUT_DEFAULT_SECONDS,
+  PAGE_START_TIMEOUT_MAX_SECONDS,
+  PAGE_START_TIMEOUT_MIN_SECONDS,
   PLUGIN_CONFIG_TYPES,
   PLUGIN_HOOK_EVENTS,
   PLUGIN_ID_PATTERN,
@@ -21,6 +24,7 @@ import {
   TAB_ICON_MAX_LENGTH,
   TOOL_GLOB_PATTERN,
 } from "./manifest"
+import { unknownManifestFields } from "./unknown-fields"
 
 type Schema = Record<string, any>
 
@@ -75,6 +79,20 @@ describe("plugin schema", () => {
     )
     expect(top.dashboard.properties.pages.properties.public.type).toBe(
       "boolean",
+    )
+    // The page-server lifecycle knobs mirror the validator: a boolean and the
+    // cold-start budget's integer window.
+    const pages = top.dashboard.properties.pages.properties
+    expect(pages.alwaysOn.type).toBe("boolean")
+    expect(pages.startTimeoutSeconds.type).toBe("integer")
+    expect(pages.startTimeoutSeconds.minimum).toBe(
+      PAGE_START_TIMEOUT_MIN_SECONDS,
+    )
+    expect(pages.startTimeoutSeconds.maximum).toBe(
+      PAGE_START_TIMEOUT_MAX_SECONDS,
+    )
+    expect(pages.startTimeoutSeconds.description).toContain(
+      `Default ${PAGE_START_TIMEOUT_DEFAULT_SECONDS}`,
     )
     expect(
       source(top.textbox.properties.commands.items.properties.command.pattern),
@@ -173,6 +191,156 @@ describe("plugin schema", () => {
     expect(top.$schema).toBeDefined()
   })
 
+  test("every object the schema closes is enforced by the validator", () => {
+    // A value shaped like the schema, with one stray key in every object of
+    // it. The validator must report exactly as many stray keys as the schema
+    // closes objects (per place an object sits), so a section added to the
+    // schema later is enforced without a list to keep in step.
+    const defs = (schema.$defs ?? {}) as Schema
+    type Node = {
+      $ref?: string
+      properties?: Schema
+      items?: Node
+      additionalProperties?: unknown
+    }
+    const deref = (node: Node): Node =>
+      node.$ref ? (defs[node.$ref.replace("#/$defs/", "")] as Node) : node
+    const placeholder = (node: Node): unknown => {
+      const current = deref(node)
+      if (current.properties) {
+        return Object.fromEntries(
+          Object.entries(current.properties).map(([key, child]) => [
+            key,
+            placeholder(child as Node),
+          ]),
+        )
+      }
+      return current.items ? [placeholder(current.items)] : null
+    }
+    const closed = (node: Node): number => {
+      const current = deref(node)
+      const inside = current.properties
+        ? Object.values(current.properties)
+        : current.items
+          ? [current.items]
+          : []
+      return (
+        (current.additionalProperties === false ? 1 : 0) +
+        inside
+          .map((child) => closed(child as Node))
+          .reduce((sum, count) => sum + count, 0)
+      )
+    }
+    const manifest = placeholder(schema as Node)
+    let objects = 0
+    const stray = (value: unknown) => {
+      if (Array.isArray(value)) {
+        for (const item of value) stray(item)
+      } else if (value && typeof value === "object") {
+        objects++
+        for (const child of Object.values(value)) stray(child)
+        ;(value as Record<string, unknown>).zzUnknown = 1
+      }
+    }
+    stray(manifest)
+
+    // Unfiltered: a key the schema defines that came back as unknown would
+    // be a false positive, so every report must be the stray key itself.
+    const reported = unknownManifestFields(manifest)
+    expect(objects).toBeGreaterThanOrEqual(23)
+    expect(closed(schema as Node)).toBe(objects)
+    expect(reported).toHaveLength(objects)
+    expect(reported.every((field) => field.key === "zzUnknown")).toBe(true)
+    // The top level and the deepest closed card are both among them.
+    const paths = reported.map((field) => field.path)
+    expect(paths).toContain("zzUnknown")
+    expect(paths).toContain("textbox.renderers[0].spec[0].zzUnknown")
+  })
+
+  test("the schema stays inside the keywords the walker reads", () => {
+    // The pin above shares the walker's blind spot by construction: both
+    // read the same subset of JSON Schema. This walks every keyword the
+    // schema could close an object with and asserts that subset is all it
+    // needs — a closure written through allOf/if/then, a `$ref` with
+    // siblings, or `unevaluatedProperties` would pass the pin and be missed
+    // by the validator.
+    const defs = (schema.$defs ?? {}) as Schema
+    const reachable = new Set<Schema>()
+    const closedNodes: Schema[] = []
+    const throughWalker = (node: Schema): void => {
+      if (!node || typeof node !== "object" || reachable.has(node)) return
+      reachable.add(node)
+      if (node.$ref) throughWalker(defs[node.$ref.replace("#/$defs/", "")])
+      for (const child of Object.values(node.properties ?? {}) as Schema[])
+        throughWalker(child)
+      if (node.items) throughWalker(node.items)
+      if (
+        node.additionalProperties &&
+        typeof node.additionalProperties === "object"
+      )
+        throughWalker(node.additionalProperties as Schema)
+    }
+    throughWalker(schema)
+    for (const def of Object.values(defs)) throughWalker(def)
+
+    const visit = (node: Schema, where: string): void => {
+      if (!node || typeof node !== "object") return
+      if (node.$ref) {
+        expect(node.$ref, where).toMatch(/^#\/\$defs\/[\w-]+$/)
+        expect(
+          defs[node.$ref.replace("#/$defs/", "")],
+          `${node.$ref} at ${where}`,
+        ).toBeTruthy()
+        // A validator reads the keywords beside a `$ref`; the walker does not.
+        expect(
+          Object.keys(node).filter((key) => key !== "$ref"),
+          `keywords beside ${node.$ref} at ${where}`,
+        ).toEqual([])
+      }
+      if (node.additionalProperties === false) closedNodes.push(node)
+      for (const [key, child] of Object.entries(node.properties ?? {}) as [
+        string,
+        Schema,
+      ][])
+        visit(child, `${where}.${key}`)
+      if (node.items) visit(node.items, `${where}[]`)
+      if (
+        node.additionalProperties &&
+        typeof node.additionalProperties === "object"
+      )
+        visit(node.additionalProperties as Schema, `${where}{key}`)
+      for (const keyword of ["allOf", "anyOf", "oneOf"])
+        for (const [index, child] of (node[keyword] ?? []).entries())
+          visit(child, `${where}|${keyword}[${index}]`)
+      for (const keyword of ["if", "then", "else", "not"])
+        if (node[keyword]) visit(node[keyword], `${where}|${keyword}`)
+      // Keywords that could close an object or make a key known without
+      // the walker seeing it. (`propertyNames` only constrains the names of
+      // a free map — the validator checks those itself.)
+      for (const keyword of [
+        "unevaluatedProperties",
+        "patternProperties",
+        "prefixItems",
+        "dependentSchemas",
+      ])
+        expect(node[keyword], `${keyword} at ${where}`).toBeUndefined()
+    }
+    visit(schema, "<root>")
+    for (const [name, def] of Object.entries(defs))
+      visit(def, `#/$defs/${name}`)
+
+    expect(closedNodes.length).toBeGreaterThanOrEqual(23)
+    for (const node of closedNodes) {
+      // Reached the way the walker reaches nodes, and closed on a node that
+      // itself names its properties (not through a composed keyword).
+      expect(reachable.has(node)).toBe(true)
+      expect(
+        node.properties,
+        "a closed object with no named properties",
+      ).toBeTruthy()
+    }
+  })
+
   test("files[] docs tell the review-caps and exec truth", () => {
     // The schema is author-facing documentation: the exec flag must not claim
     // a default the installers don't implement, and the source description
@@ -185,8 +353,11 @@ describe("plugin schema", () => {
     expect(sourceDesc).toContain(String(REVIEW_TAR_PATH_MAX))
     expect(sourceDesc).not.toContain("10 MB")
     expect(top.files.items.properties.exec.description).toContain("executable")
-    expect(top.files.items.properties.exec.default).toBe(false)
-    // Tools stay default-executable (they are installed as bin scripts).
+    // Both installers treat an omitted exec as executable
+    // (`exec !== false`, then chmod 755 — plugin-artifact.ts, plugins-apply.ts
+    // and docker.ts's syncPluginFiles): the schema must not claim another
+    // default. It said false here while its own description said true.
+    expect(top.files.items.properties.exec.default).toBe(true)
     expect(top.tools.items.properties.exec.default).toBe(true)
   })
 })

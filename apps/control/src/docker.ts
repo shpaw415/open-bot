@@ -2412,6 +2412,12 @@ export function pluginSetupDone(userId: string): Promise<void> {
   return pluginSetups.get(userId) ?? Promise.resolve()
 }
 
+// Whether the plugin boot re-apply of the user's last desktop (re)create is
+// still running — the moment its payload files are being put back.
+export function pluginSetupInFlight(userId: string): boolean {
+  return pluginSetups.has(userId)
+}
+
 export type PluginInitResult = {
   ran: boolean
   ok: boolean

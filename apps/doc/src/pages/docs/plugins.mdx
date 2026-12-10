@@ -26,6 +26,8 @@ Key fields:
 | `pricing` | `{model: "one-time", amount: <USD cents>}` ($0.99–$500) makes it a premium listing — see [Marketplace](/docs/marketplace#paid-plugins). |
 | `version` | Semver `X.Y.Z[-prerelease]` or dev tag (`beta-1`). |
 
+Unknown fields are rejected wherever the schema closes an object: a misspelled section (`tool`, `cron[].everySecond`) fails `ob-plugin validate`, publish, and local install instead of validating cleanly and shipping without that feature, with the exact entry (`cron[0].everySecond`) and the nearest known name when one is close enough (`did you mean "tools"?`). Only the maps an author names stay free (`opencode.mcp`, `opencode.agents`, `opencode.agentTools`). `ob-plugin publish` validates the manifest before it commits or moves a tag. A polled page tab (`kind: "page"` with a `dataUrl`) must declare `dashboard.pages.entry` — the dashboard polls that page server. `files[].exec` omitted means executable; set `false` for a plain data file.
+
 ## Config guide (CONFIG.md)
 
 Every plugin project ships a repo-root `CONFIG.md` — the configuration guide the **installing** agent reads when it configures the plugin with the user. `ob-plugin new` scaffolds a template; fill it in whenever the manifest declares `configs[]` or vault slugs (`ob-plugin doctor` warns when it is missing or still the placeholder).
@@ -38,13 +40,24 @@ A plugin can ship a live dashboard — the **Apps** tab in the main navigation b
 
 | Field | Purpose |
 | --- | --- |
-| `dashboard.pages.entry` | A `files[]` payload (Bun HTTP server). **Fully lazy**: the control plane starts it on the first dashboard/webhook request, restarts it on upgrade and settings saves, and stops it after a 5-minute idle window (a 30 s sweeper stops overstayers). Env: `OPEN_BOT_PAGE_PORT`, `OPEN_BOT_PAGE_TOKEN`, `OPEN_BOT_PAGE_OWNER_TOKEN`, `OPEN_BOT_PLUGIN_ID`; settings/vault arrive via `~/.config/open-bot/plugin-<id>.json`. `GET /healthz` recommended (any response counts as up; implement it so diagnostics can tell a dead app from a listening port). |
+| `dashboard.pages.entry` | A `files[]` payload (Bun HTTP server). **Fully lazy by default**: the control plane starts it on the first dashboard/webhook request, restarts it on upgrade and settings saves, and stops it after a 5-minute idle window (a 30 s sweeper stops overstayers). A cold start is shared — a request that arrives while the server boots waits for that start — and a server still starting is answered `503 {code: "plugin_page_starting", retryable: true, retryAfter}` (in an app frame: a "Starting…" page that reloads itself), never a failure. Env: `OPEN_BOT_PAGE_PORT`, `OPEN_BOT_PAGE_TOKEN`, `OPEN_BOT_PAGE_OWNER_TOKEN`, `OPEN_BOT_PLUGIN_ID`; settings/vault arrive via `~/.config/open-bot/plugin-<id>.json`. `GET /healthz` recommended (any response counts as up once the server is in service; implement it so diagnostics can tell a dead app from a listening port; answer **503 while still loading** and the control plane keeps waiting instead of forwarding). |
+| `dashboard.pages.alwaysOn` | `true` keeps the page server running for as long as the desktop is up: started at desktop start (after the boot re-sync), at install and at enable, restarted by a 30 s supervisor when it dies, never stopped for idleness; a control-plane restart adopts the running server instead of restarting it. For a slow cold start or a public endpoint that must answer at once — it costs the server's memory while the desktop is awake. It never wakes a sleeping desktop and never keeps one awake. |
+| `dashboard.pages.startTimeoutSeconds` | The cold-start budget: how long the control plane waits for the first `/healthz` answer that is not a 503 before the start is reported as failed. Default 30, 1–600. A start that fails is not retried at request rate — the next attempts back off 5 s, 10 s, 20 s … up to 5 min (`503 plugin_page_backoff`, retryable) — and an explicit restart (`ob-plugin restart`, an install) skips the wait. |
 | `dashboard.pages.public` | Opt in to a public HTTP endpoint: `/hooks/<userId>/<pluginId>/<path>` (the short legacy `/hooks/<pluginId>/` form stays as an alias) behaves like a normal web server in front of the page server — any method, pages/assets/streams, WebSocket upgrades. The user-scoped URL means coexisting installs of one plugin never collide. Requests wake the desktop (25 MB cap); the response returns verbatim. Optional per-install secret makes it require authentication — send it as the `X-Open-Bot-Webhook-Secret` **header** (the `?secret=` query form is deprecated: it leaks into access logs and Referer headers). `?ob_async=1` answers 202 immediately. Manage everything on the Config page's Endpoints tab (URL, copy, test request, running state, secret); the Plugins tab → Settings dialog shows the same per-plugin. Optional `dashboard.pages.publicRoutes` narrows the endpoint to an allowlist (exact paths or trailing-`/*` prefixes, max 16): the proxy answers 404 for any other path before waking the desktop; absent the list, every route is public. Dashboard access is never narrowed, and dashboard requests additionally carry `x-open-bot-owner-token` (env `OPEN_BOT_PAGE_OWNER_TOKEN`) so owner-only routes need no second in-plugin unlock; `/hooks` never carries it and strips client copies. |
 | `dashboard.tabs[].kind: "app"` | The server's UI in a sandboxed iframe, proxied under `/api/pages/<pluginId>/` (app tabs load a capability-token frame `/api/pages/_frame/<token>/…` — same mapping, prefix stripped before forwarding: the server sees the bare path). SSE and WebSockets pass through. Optional `path` (default `/`) is a plugin-server-relative route the tab opens. HTML/CSS responses get the proxy prefix injected (asset links + `<base>`); JavaScript is never rewritten, so page JS must fetch with relative paths only. |
 | `dashboard.tabs[].kind: "page"` + `dataUrl` / `pollSeconds` (5-3600) | The dashboard polls `/api/pages/<pluginId><dataUrl>` — `dataUrl` is plugin-server-relative, the dashboard prepends the proxy prefix — and feeds the JSON to declarative `cards` (`$.path` bindings). No HTML needed for read-only views. |
 | `dashboard.tabs[].kind: "iframe"` + `url` (https) | Embeds an external site directly; the plugin's page server is not involved. |
 
-The proxy strips cookies/auth toward the plugin and injects `x-open-bot-page-token` (both surfaces) plus `x-open-bot-owner-token` (dashboard surfaces only); the user's dashboard session never reaches the page server. Frame tokens slide for 10 minutes per request and the dashboard remints them on a 401. Ports come from a dedicated deterministic range (4740–4759). Upgrades and settings changes restart the server so it observes new config; disable/uninstall stop it. Every lifecycle change to the page-server runtime must update this page in the same PR.
+The proxy strips cookies/auth toward the plugin and injects `x-open-bot-page-token` (both surfaces) plus `x-open-bot-owner-token` (dashboard surfaces only); the user's dashboard session never reaches the page server. Frame tokens slide for 10 minutes per request and the dashboard remints them on a 401. Ports come from a dedicated deterministic range (4740–4759), one per plugin — a port recorded by a server that is gone does not hold it. Upgrades and settings changes restart the server so it observes new config; disable/uninstall stop it. Every lifecycle change to the page-server runtime must update this page in the same PR.
+
+### Cold starts and failures
+
+| What happens | What a request gets |
+| --- | --- |
+| The server is starting (within its budget) | It waits for the start (15 s; an app-frame document 5 s), then `503 plugin_page_starting` + `Retry-After`, retryable. |
+| The start's budget is spent | `502`: `plugin_page` (did not come up within Ns), `plugin_page_warming` (`/healthz` kept answering 503), or `plugin_page_loopback` (bound to a loopback address). The server is stopped. |
+| The server exited during startup | `502 plugin_page` "exited during startup", as soon as that is known — not at the budget. |
+| Right after a failed start | `503 plugin_page_backoff` + `Retry-After`, retryable, and nothing is spawned. |
 
 ## Composer @mentions
 
@@ -57,8 +70,8 @@ App-tab frames run in capability-token sandboxes (opaque origin), so a page's na
 ## Page-server dev loop
 
 ```sh
-ob-plugin page PLUGIN_ID        # {enabled, running, port, pid, desktop, note?}
-ob-plugin restart PLUGIN_ID     # bounce the server (wakes a sleeping desktop)
+ob-plugin page PLUGIN_ID        # {enabled, running, starting, alwaysOn, port, pid, desktop, note?}
+ob-plugin restart PLUGIN_ID     # bounce the server (wakes a sleeping desktop; waits for the whole cold start)
 ```
 
 The spawn writes its port to `~/.open-bot/pages/<pluginId>.port`. Click-testing goes through the managed browser on loopback (`ob-chrome navigate http://127.0.0.1:<port>/`); local installs run the checkout entry with `bun --hot`, so edits apply live. Do not pin the server to `127.0.0.1` in `Bun.serve` — the health probe runs from the control container against the desktop's container IP.

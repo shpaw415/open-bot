@@ -757,7 +757,12 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
 
   if (manifest.dashboard) {
     const parts: string[] = []
-    if (manifest.dashboard.pages) parts.push("live page server")
+    if (manifest.dashboard.pages)
+      parts.push(
+        (manifest.dashboard.pages as { alwaysOn?: boolean }).alwaysOn
+          ? "always-on page server"
+          : "live page server",
+      )
     if (manifest.dashboard.tabs?.length)
       parts.push(`${manifest.dashboard.tabs.length} dashboard tab(s)`)
     if (mentions?.length)

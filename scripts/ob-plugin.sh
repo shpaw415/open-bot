@@ -24,13 +24,15 @@ Usage:
   ob-plugin publish DIR --dev        staging loop for a dev-tag version: commit, push, force-move the
                                       v<tag> tag, clobber the release, publish, then reinstall pinned
                                       (--no-commit skips the git commit step)
-   ob-plugin doctor DIR               pre-publish checks: manifest validity, repo reachability, tag
+   ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
+                                     sources, repo + v<version> tag, UI build (8 MB cap), bun test;
+                                     warns on CONFIG.md placeholder, JavaScript, personal information
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
    ob-plugin guard status ID          show the plugin's maintenance guard cron
   ob-plugin guard off ID             delete the plugin's maintenance guard cron (stop maintaining)
   ob-plugin search [QUERY]           search the marketplace
   ob-plugin info ID                  marketplace details for one plugin
-  ob-plugin install ID [--version X] [--yes]   install a marketplace plugin (--version takes semver or a dev tag like beta-1; --yes skips the consent prompt)
+  ob-plugin install ID [--version X] [--yes]   install a marketplace plugin (--version takes semver or a dev tag like beta-1; under the manual policy --yes is the user's confirmation — show them the permission list first)
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
   ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
   ob-plugin list                     list installed plugins
@@ -39,7 +41,7 @@ Usage:
   ob-plugin remove ID                uninstall a plugin
   ob-plugin enable ID | disable ID   toggle a plugin (disable pauses its cron jobs and unloads its skills)
   ob-plugin setup ID                 re-run a plugin's root setup commands (retry after a failure)
-  ob-plugin page ID                  page-server status: port, health, pid (loopback 4740-4759 in this container)
+  ob-plugin page ID                  page-server status: port, health, pid, starting / alwaysOn (loopback 4740-4759 in this container)
   ob-plugin restart ID               restart a plugin's page server (the edit loop for dashboard pages)
   ob-plugin owner-token ID           owner proof for owner-only page routes: {port, base, ownerToken} — send as x-open-bot-owner-token on loopback calls
   ob-plugin owner-token ID --rotate  revoke the current owner token and mint a fresh one (restarts the page server)
@@ -244,14 +246,20 @@ review_retry_note() {
 }
 
 # Surface a failed page-server start from the install/update response. The
-# lifecycle is lazy — a fresh install reports attempted:false until the first
-# dashboard/webhook request boots the server, which is not a failure.
+# default lifecycle is lazy — a fresh install reports attempted:false until
+# the first dashboard/webhook request boots the server, which is not a
+# failure. An always-on server is started by the install itself, so an
+# attempted start that is not running is reported with its reason.
 page_warn() {
   if printf '%s' "$1" | jq -e '.plugin.page and .plugin.page.attempted and (.plugin.page.running | not)' >/dev/null 2>&1; then
     reason=$(printf '%s' "$1" | jq -r '.plugin.page.error // "did not come up in time"')
     id=$(printf '%s' "$1" | jq -r '.plugin.pluginId')
     echo "ob-plugin: warning: page server is not running ($reason)" >&2
-    echo "  see ~/.open-bot/pages/$id.log on this desktop, or ob-plugin restart $id to retry" >&2
+    if printf '%s' "$1" | jq -e '(.plugin.manifest | fromjson? | .dashboard.pages.alwaysOn) == true' >/dev/null 2>&1; then
+      echo "  always-on: it is started by itself whenever the desktop is up — ob-plugin page $id says whether it is up or starting" >&2
+    else
+      echo "  see ~/.open-bot/pages/$id.log on this desktop, or ob-plugin restart $id to retry" >&2
+    fi
   elif printf '%s' "$1" | jq -e '.plugin.page and (.plugin.page.attempted | not) and ((.plugin.manifest | fromjson? | .dashboard.pages) != null)' >/dev/null 2>&1; then
     id=$(printf '%s' "$1" | jq -r '.plugin.pluginId')
     echo "ob-plugin: page server is lazy — it starts on the first dashboard/webhook request (ob-plugin restart $id to boot now)" >&2
@@ -617,6 +625,10 @@ const server = Bun.serve({
   routes,
   fetch(req) {
     const url = new URL(req.url)
+    // /healthz is the control plane's readiness probe. Answer 503 from it
+    // while the server is still loading: the control plane then keeps
+    // waiting (up to dashboard.pages.startTimeoutSeconds) and answers
+    // requests "starting" instead of forwarding them to a half-ready server.
     if (url.pathname === "/healthz") return new Response("ok")
     if (!authorized(req)) return new Response("unauthorized", { status: 401 })
     if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
@@ -760,11 +772,11 @@ logic and exports.
 Manifest quick reference:
 - skills[]: {name, description, body, group?} — installed into the desktop's OpenViking; group is an optional display label (max 48) the dashboard's skills/MCP directory UI shows the skill under
 - personas[]: {name, instruction, skills?: [...], mcp?: [...]} — personalities the thread picker can choose; skills is an optional allowlist (max 64 skill-name slugs, never globs) limiting which skills load in threads running that persona; mcp is the same model for MCP server names (max 16, letters/digits/dots/hyphens/underscores) limiting which servers' tools load; users extend either per install with skillsExtra/mcpExtra
-- cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars)
-- tools[]: {name, content, exec} — files installed into /usr/local/bin
-- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed next to tools; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build
-- dashboard.pages: {entry, ui, public?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret)
-- dashboard.hooks[]: {event: session.idle|thread.created, message} — up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
+- cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars; everySeconds is 60-31536000; a script is bash in ~/workspace; the scheduler waits 2 minutes then records a timeout without stopping the script (longer work is an ob-process job), output clipped at 12,000 chars; run=script posts to the job thread on every fire, an empty run included — a job that is usually quiet wants run=auto)
+- tools[]: {name, content, exec} — scripts installed as \`ob-plugin-<id>-<name>\` (the name a skill calls)
+- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build
+- dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
+- hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
 - Write plugin code in TypeScript, not JavaScript: tool scripts (with a "#!/usr/bin/env bun" shebang), files[] payloads, and dashboard page servers are all .ts files — Bun runs .ts natively, no build step
 - configs[]: {key, label, def, type?: string|bool|number|enum, options?: [...], secret?: true} — settings shown on the Plugins page; typed settings are validated and render matching inputs (max 64)
@@ -1140,6 +1152,22 @@ EOF
         echo "ob-plugin: HEAD ($head_sha) is not tag v$version ($tag_sha) — move the tag onto HEAD (git tag -f v$version && git push -f origin v$version) or the reviewed tarball will not match the checkout" >&2
         exit 1
       fi
+    fi
+    # (4) The manifest must pass the control plane's validation before
+    # anything below commits, moves a tag, or touches a release: the publish
+    # request validates it too, but that comes after the git work, and a
+    # refusal there leaves a tag pointing at a commit that was never
+    # published.
+    preflight_body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
+    if preflight_out=$(request POST /api/plugins/validate "$preflight_body" 30 2>/dev/null); then
+      if printf '%s' "$preflight_out" | jq -e 'type == "object" and .ok == false' >/dev/null 2>&1; then
+        echo "ob-plugin: the manifest failed validation — nothing was committed, tagged, or published:" >&2
+        printf '%s' "$preflight_out" | jq -r '.issues[]? | "  - \(.path // "manifest"): \(.message)"' >&2
+        echo "  fix these, run ob-plugin validate DIR for the whole gate, then publish again" >&2
+        exit 1
+      fi
+    else
+      echo "ob-plugin: the control plane did not answer the manifest pre-check; the publish request validates it itself" >&2
     fi
     if [ "$dev" -eq 1 ]; then
       if [ "$stable" -eq 1 ]; then
@@ -1656,7 +1684,7 @@ EOF
     [ $# -eq 1 ] || { usage; exit 2; }
     out=$(request GET "/api/plugins/installed/$(urlencode "$1")/page")
     fail_on_error "$out"
-    printf '%s' "$out" | jq '{pluginId, enabled, running, port, pid, desktop, note}'
+    printf '%s' "$out" | jq '{pluginId, enabled, running, starting, alwaysOn, port, pid, desktop, note}'
     if printf '%s' "$out" | jq -e '.running == true' >/dev/null 2>&1; then
       printf '%s' "$out" | jq -r '"loopback: http://127.0.0.1:\(.port)/  (click-test: ob-chrome navigate http://127.0.0.1:\(.port)/ — log: ~/.open-bot/pages/\(.pluginId).log)"' >&2
     else
@@ -1664,7 +1692,13 @@ EOF
       if [ -n "$note" ]; then
         echo "ob-plugin: $note" >&2
       fi
-      echo "ob-plugin: page server is not running (try ob-plugin restart $1; log: ~/.open-bot/pages/$1.log)" >&2
+      # An always-on server, or one still starting, is not the agent's to
+      # relaunch: it comes up by itself.
+      if printf '%s' "$out" | jq -e '.starting == true or .alwaysOn == true' >/dev/null 2>&1; then
+        :
+      else
+        echo "ob-plugin: page server is not running (try ob-plugin restart $1; log: ~/.open-bot/pages/$1.log)" >&2
+      fi
     fi
     ;;
   restart)

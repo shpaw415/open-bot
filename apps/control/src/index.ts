@@ -13,6 +13,7 @@ import {
   isRunning,
   onDesktopReady,
   onDesktopUp,
+  pluginSetupDone,
   reconnectDesktopNetworks,
   runningCount,
   sleptRecently,
@@ -37,6 +38,11 @@ import { startModelCatalogRefresh } from "./model-refresh"
 import { hashPassword, randomToken } from "./passwords"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks } from "./plugin-hooks"
+import {
+  startAlwaysOnPages,
+  startPluginPageSupervisor,
+  sweepPageServers,
+} from "./plugin-pages"
 import { convertGuardCrons } from "./plugins"
 import {
   drainPendingVikingSkills,
@@ -170,10 +176,26 @@ onDesktopUp(async (userId) => {
       }`,
     )
   }
+  // Last, because it waits: always-on page servers come up with the
+  // desktop once the boot re-apply has put their payload files back and the
+  // config files above are current. Nothing else in this hook waits on it,
+  // and the supervisor's tick is the backstop for a start it could not make.
+  await pluginSetupDone(userId)
+  await startAlwaysOnPages(db, userId, hub).catch((error: unknown) => {
+    console.error(
+      `always-on page servers failed for ${userId}: ${
+        error instanceof Error ? error.message : error
+      }`,
+    )
+  })
 })
 // Background pumps for already-running desktops so plugin hooks, media
 // capture, and other event observers work with no dashboard attached.
 for (const row of db.activeDesktops(0)) hub.ensurePump(row.userId)
+// Page-server lifecycle: the lazy idle sweep and the always-on supervisor,
+// which also adopts the servers a control-plane restart left running.
+startPluginPageSupervisor(db, hub)
+void sweepPageServers(hub).catch(() => {})
 setFileWatchSink((userId, files) => {
   hub.emit(userId, { type: "project.files", properties: { files } })
 })

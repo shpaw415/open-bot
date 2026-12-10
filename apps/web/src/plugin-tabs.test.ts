@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test"
+import { ApiHttpError } from "./api"
 import {
   appTabFrameProps,
   appTabSandbox,
   filterTabs,
   frameProbeNeedsRemint,
   pluginTabs,
+  pollFailure,
+  retryableDelay,
 } from "./plugin-tabs"
 import type { InstalledPluginInfo } from "./plugin-ui"
 
@@ -153,5 +156,66 @@ describe("frameProbeNeedsRemint — keep-alive probe verdict", () => {
     // Asleep desktop / down page server: reminting cannot help either.
     expect(frameProbeNeedsRemint(502)).toBe(false)
     expect(frameProbeNeedsRemint(503)).toBe(false)
+  })
+})
+
+describe("retryableDelay — when a failed poll asks again by itself", () => {
+  test("a retryable refusal asks again when the server says", () => {
+    const starting = new ApiHttpError("page server is starting", 503, {
+      code: "plugin_page_starting",
+      retryable: true,
+      retryAfter: 2,
+    })
+    expect(retryableDelay(starting)).toBe(2_000)
+    // No hint in the answer: the page proxy's own retry interval.
+    expect(
+      retryableDelay(
+        new ApiHttpError("page server is starting", 503, { retryable: true }),
+      ),
+    ).toBe(2_000)
+    // Never a hammer, whatever the server said.
+    expect(
+      retryableDelay(
+        new ApiHttpError("starting", 503, { retryable: true, retryAfter: 0.2 }),
+      ),
+    ).toBe(1_000)
+  })
+
+  test("a backoff shows its reason and still asks again when told to", () => {
+    const backoff = new ApiHttpError(
+      "page server did not start (page server exited during startup); trying again in 37s",
+      503,
+      { code: "plugin_page_backoff", retryable: true, retryAfter: 37 },
+    )
+    // Not a start in progress: the reason is on screen, with Retry.
+    expect(pollFailure(backoff)).toEqual({ again: 37_000, silent: false })
+    expect(
+      pollFailure(
+        new ApiHttpError("page server is starting", 503, {
+          code: "plugin_page_starting",
+          retryable: true,
+          retryAfter: 2,
+        }),
+      ),
+    ).toEqual({ again: 2_000, silent: true })
+    expect(
+      pollFailure(
+        new ApiHttpError("page server did not come up", 502, {
+          code: "plugin_page",
+        }),
+      ),
+    ).toEqual({ again: null, silent: false })
+  })
+
+  test("a definite failure keeps the poll — asking again cannot fix it", () => {
+    expect(
+      retryableDelay(
+        new ApiHttpError("page server did not come up", 502, {
+          code: "plugin_page",
+        }),
+      ),
+    ).toBeNull()
+    expect(retryableDelay(new TypeError("Failed to fetch"))).toBeNull()
+    expect(retryableDelay(undefined)).toBeNull()
   })
 })

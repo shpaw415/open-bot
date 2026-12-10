@@ -4,7 +4,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { api } from "./api"
+import { ApiHttpError, api } from "./api"
 import {
   type AppRecent,
   favoriteTabs,
@@ -107,6 +107,41 @@ export type PageDataState = {
   reload: () => void
 }
 
+// How soon a failed poll asks again on its own, or null when the failure
+// is not one a repeat can fix. The control plane answers a page server that
+// is still starting with 503 + retryable + retryAfter: asking again at the
+// poll interval would leave the first cards waiting a whole interval for a
+// server that came up seconds later. A definite failure keeps the poll.
+export function retryableDelay(caught: unknown): number | null {
+  if (!(caught instanceof ApiHttpError) || caught.body.retryable !== true)
+    return null
+  const seconds = Number(caught.body.retryAfter)
+  const asked = Number.isFinite(seconds) && seconds > 0 ? seconds : 2
+  return Math.max(1_000, asked * 1_000)
+}
+
+// What a failed poll does next. `again`: when to ask again on the control
+// plane's word (null: the regular poll goes on). `silent`: the answer is a
+// start in progress — nothing to show yet, the next answer is worth waiting
+// for. A backoff is not silent: the server failed to start and the next
+// attempt waits, so the reason is on screen with Retry (it used to read as
+// "ask again, show nothing", and a tab whose server could not boot showed
+// its skeleton forever); its one retry still asks when the control plane
+// said, and the regular poll clears the message once the server is up.
+export function pollFailure(caught: unknown): {
+  again: number | null
+  silent: boolean
+} {
+  const again = retryableDelay(caught)
+  return {
+    again,
+    silent:
+      again !== null &&
+      caught instanceof ApiHttpError &&
+      caught.body.code === "plugin_page_starting",
+  }
+}
+
 function usePageData(tab: PluginTab): PageDataState {
   const [data, setData] = useState<Record<string, unknown>>({})
   const [loading, setLoading] = useState(Boolean(tab.dataUrl))
@@ -119,9 +154,13 @@ function usePageData(tab: PluginTab): PageDataState {
   useEffect(() => {
     if (!tab.dataUrl) return
     let alive = true
+    // One retry at most is ever pending, however many polls failed while it
+    // waited: the server sets the pace.
+    let retry: ReturnType<typeof setTimeout> | undefined
     const url = `/api/pages/${tab.pluginId}${tab.dataUrl}`
     const tick = () => {
       if (document.visibilityState !== "visible") return
+      let waiting = false
       api<Record<string, unknown>>(url)
         .then((body) => {
           if (!alive) return
@@ -132,6 +171,18 @@ function usePageData(tab: PluginTab): PageDataState {
         })
         .catch((caught) => {
           if (!alive) return
+          const { again, silent } = pollFailure(caught)
+          if (again !== null) {
+            clearTimeout(retry)
+            retry = setTimeout(tick, again)
+            if (silent) {
+              // A start in progress, asked again soon: no error to show, and
+              // the first load keeps its skeleton until the server answers
+              // for real.
+              waiting = true
+              return
+            }
+          }
           // First load blocks; later failures keep the last good cards and
           // surface the message next to them (hasData branch in PageTab).
           setError(
@@ -141,7 +192,7 @@ function usePageData(tab: PluginTab): PageDataState {
           )
         })
         .finally(() => {
-          if (alive) setLoading(false)
+          if (alive && !waiting) setLoading(false)
         })
     }
     tick()
@@ -149,11 +200,13 @@ function usePageData(tab: PluginTab): PageDataState {
       const id = setInterval(tick, pollSeconds * 1000)
       return () => {
         alive = false
+        clearTimeout(retry)
         clearInterval(id)
       }
     }
     return () => {
       alive = false
+      clearTimeout(retry)
     }
   }, [tab.pluginId, tab.dataUrl, pollSeconds, nonce])
   const reload = useMemo(() => () => setNonce((n) => n + 1), [])
@@ -331,6 +384,14 @@ export function frameProbeNeedsRemint(status: number): boolean {
 // instead of going stale (the trap that silently killed the media bridge).
 const UI_BUILD_KEY = "ob.build"
 
+// The frame is blank until its document arrives. A cold start holds that
+// navigation for seconds before the control plane answers — the app itself,
+// or a "Starting…" notice that reloads into it — so the skeleton covers the
+// wait, for at most this long: `load` fires for a page that never finishes
+// loading too (a streaming document), and the cover must not outlive the
+// app it covers.
+const FRAME_SKELETON_MAX_MS = 8_000
+
 function AppTabSkeleton() {
   return (
     <Box
@@ -385,6 +446,16 @@ function AppTab({ tab }: { tab: PluginTab }) {
   const [nonce, setNonce] = useState(0)
   const [mediaBlocked, setMediaBlocked] = useState<string | null>(null)
   const [reloading, setReloading] = useState(false)
+  // Whether the frame's document arrived for the `src` on screen. It says
+  // the document did — never that the app works: readiness is the mint's,
+  // and `load` fires for error documents too.
+  const [frameLoaded, setFrameLoaded] = useState(false)
+  useEffect(() => {
+    if (!src) return
+    setFrameLoaded(false)
+    const cap = setTimeout(() => setFrameLoaded(true), FRAME_SKELETON_MAX_MS)
+    return () => clearTimeout(cap)
+  }, [src])
   const [mediaDenied, setMediaDenied] = useState<{
     req: MediaAsk
     text: string
@@ -1093,7 +1164,20 @@ function AppTab({ tab }: { tab: PluginTab }) {
         {...appTabFrameProps(isolated)}
         referrerPolicy="no-referrer"
         style={{ width: "100%", height: "100%", border: "none" }}
+        onLoad={() => setFrameLoaded(true)}
       />
+      {!frameLoaded ? (
+        <Box
+          sx={{
+            position: "absolute",
+            inset: 0,
+            zIndex: 5,
+            bgcolor: "rgb(var(--bg-surface, 24, 27, 34))",
+          }}
+        >
+          <AppTabSkeleton />
+        </Box>
+      ) : null}
     </Box>
   )
 }

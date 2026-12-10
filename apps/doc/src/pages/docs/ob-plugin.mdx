@@ -13,7 +13,7 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 # Authoring
 ob-plugin new NAME                    # scaffold in ~/plugins-create/NAME (manifest, README, CONFIG.md template)
 ob-plugin validate DIR [--json]       # manifest + payload size budget; one outcome line
-ob-plugin doctor DIR                  # pre-publish check: manifest + repo + tag (+ CONFIG.md advisory)
+ob-plugin doctor DIR                  # pre-publish gate: manifest, payload budget, declared sources, repo + tag, UI build, bun test (+ CONFIG.md, JavaScript and privacy advisories)
 ob-plugin publish DIR [--dev] [--no-commit]
 
 # Discovery
@@ -40,8 +40,8 @@ ob-plugin vault ID SLUG=value [--account A] [--url U]   # fill/clear a vaultCrea
 ob-plugin guard status|off ID         # daily guard cron from publishing
 ob-plugin issue ID TITLE [BODY]       # file a GitHub issue on the plugin repo
 ob-plugin notify ID TITLE [BODY]      # dashboard toast (needs permission)
-ob-plugin page ID                     # page-server state: {enabled, running, port, desktop, note?}
-ob-plugin restart ID                  # bounce the page server (wakes a sleeping desktop)
+ob-plugin page ID                     # page-server state: {enabled, running, starting, alwaysOn, port, desktop, note?}
+ob-plugin restart ID                  # bounce the page server (wakes a sleeping desktop; waits for its cold start)
 ```
 
 When a task needs a capability you lack, `ob-plugin search` first and install a fit — only scaffold with `ob-plugin new` when nothing suitable exists.
@@ -53,7 +53,7 @@ Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the templa
 ## Publishing flow
 
 1. `ob-plugin doctor DIR` — catch manifest/repo/tag problems first.
-2. `ob-plugin publish DIR` — commits, pushes, tags `v<version>`, creates the release, and registers on the marketplace. Publishing auto-enqueues the **security review** and, once approved, moves `latest_version` (see [Marketplace](/docs/marketplace)).
+2. `ob-plugin publish DIR` — registers the manifest on the marketplace; the GitHub repo and the `v<version>` release must already exist (the scaffold README and the `plugin` skill's checklist carry the git commands), and only `--dev` does the commit → push → tag → release itself. Publishing auto-enqueues the **security and privacy review** and, once approved, moves `latest_version` (see [Marketplace](/docs/marketplace)).
 3. A daily guard cron `plugin:<id>:guard` is created for the creator agent; turn it off with `guard off` when maintenance stops.
 
 ## Dev tags

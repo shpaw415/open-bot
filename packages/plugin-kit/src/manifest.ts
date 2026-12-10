@@ -1,3 +1,5 @@
+import { nearestKey, unknownManifestFields } from "./unknown-fields"
+
 export const MANIFEST_FILE = "open-bot.plugin.json"
 
 export const PLUGIN_ID_PATTERN = /^[a-z0-9][a-z0-9-]{1,62}$/
@@ -308,6 +310,50 @@ export type PluginDashboardPages = {
   // skip the build — the checkout server imports the HTML live (Bun HTML
   // imports) under bun --hot.
   ui?: string
+  // Always-on lifecycle. Default (absent/false) is lazy: the server starts on
+  // the first request and stops after five idle minutes, so every visit after
+  // a quiet spell pays its cold start. alwaysOn keeps it running for as long
+  // as the desktop is up — started at desktop start, install and enable,
+  // restarted when it dies, never stopped for idleness. For a server with a
+  // slow cold start or a public endpoint that must answer at once. It never
+  // wakes a sleeping desktop and never keeps one awake.
+  alwaysOn?: boolean
+  // How many seconds the control plane waits for a cold start — the first
+  // /healthz answer that is not a 503 — before it reports the start as
+  // failed. Default 30, 1-600. A server still starting is answered "starting"
+  // (retryable), never failed, inside this budget.
+  startTimeoutSeconds?: number
+}
+
+// Cold-start budget of a page server, in seconds.
+export const PAGE_START_TIMEOUT_DEFAULT_SECONDS = 30
+export const PAGE_START_TIMEOUT_MIN_SECONDS = 1
+export const PAGE_START_TIMEOUT_MAX_SECONDS = 600
+
+export type PageLifecycle = {
+  alwaysOn: boolean
+  startTimeoutMs: number
+}
+
+// The lifecycle a declared page server runs under. Anything absent or out of
+// range falls back to the default, so a stored manifest is never a hazard.
+export function pageLifecycle(
+  pages:
+    | Pick<PluginDashboardPages, "alwaysOn" | "startTimeoutSeconds">
+    | undefined,
+): PageLifecycle {
+  const seconds = pages?.startTimeoutSeconds
+  const bounded =
+    typeof seconds === "number" && Number.isFinite(seconds)
+      ? Math.min(
+          PAGE_START_TIMEOUT_MAX_SECONDS,
+          Math.max(PAGE_START_TIMEOUT_MIN_SECONDS, seconds),
+        )
+      : PAGE_START_TIMEOUT_DEFAULT_SECONDS
+  return {
+    alwaysOn: pages?.alwaysOn === true,
+    startTimeoutMs: Math.round(bounded * 1000),
+  }
 }
 
 export const PUBLIC_ROUTES_MAX = 16
@@ -564,6 +610,10 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     summary.push(
       "Serves a live dashboard page (API + UI) from the desktop to the dashboard",
     )
+  if (pageLifecycle(manifest.dashboard?.pages).alwaysOn)
+    summary.push(
+      "Keeps its page server running whenever the desktop is up (started at desktop start, restarted if it dies, never stopped for idleness)",
+    )
   if (manifest.dashboard?.pages?.public) {
     const routes = manifest.dashboard.pages.publicRoutes
     summary.push(
@@ -795,6 +845,19 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       ok: false,
       issues: [{ path: "", message: "manifest is too large" }],
     }
+  }
+  // First, so a misspelled section is the first thing the author reads —
+  // its own sections below would only report what the typo left empty.
+  for (const unknown of unknownManifestFields(input)) {
+    const meant = nearestKey(unknown.key, unknown.known)
+    issues.push({
+      path: unknown.path,
+      message: `unknown field "${unknown.label}" — the manifest has no field with this name here; ${
+        meant
+          ? `did you mean "${meant}"?`
+          : "check the spelling against the schema"
+      }`,
+    })
   }
 
   const id = str(input.id)
@@ -1343,6 +1406,28 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
               message: "dashboard.pages.public must be a boolean",
             })
           }
+          if (
+            pages.alwaysOn !== undefined &&
+            typeof pages.alwaysOn !== "boolean"
+          ) {
+            issues.push({
+              path: "dashboard.pages.alwaysOn",
+              message: "dashboard.pages.alwaysOn must be a boolean",
+            })
+          }
+          const startTimeout = pages.startTimeoutSeconds
+          if (
+            startTimeout !== undefined &&
+            (typeof startTimeout !== "number" ||
+              !Number.isInteger(startTimeout) ||
+              startTimeout < PAGE_START_TIMEOUT_MIN_SECONDS ||
+              startTimeout > PAGE_START_TIMEOUT_MAX_SECONDS)
+          ) {
+            issues.push({
+              path: "dashboard.pages.startTimeoutSeconds",
+              message: `dashboard.pages.startTimeoutSeconds must be an integer between ${PAGE_START_TIMEOUT_MIN_SECONDS} and ${PAGE_START_TIMEOUT_MAX_SECONDS}`,
+            })
+          }
           const publicRoutes = pages.publicRoutes
           if (publicRoutes !== undefined) {
             if (!Array.isArray(publicRoutes)) {
@@ -1514,6 +1599,15 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
                 path: `${path}.dataUrl`,
                 message:
                   "page tab dataUrl must be a plugin-server-relative path starting with /",
+              })
+            }
+            // The dashboard polls the plugin's own page server for dataUrl:
+            // without one the tab can only ever show an error.
+            if (dataUrl !== undefined && !pagesDeclared) {
+              issues.push({
+                path: `${path}.dataUrl`,
+                message:
+                  "page tab dataUrl needs dashboard.pages.entry declared",
               })
             }
             const poll = tab?.pollSeconds

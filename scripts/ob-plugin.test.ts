@@ -1461,6 +1461,7 @@ function publishCurl(
   home: string,
   polls: string[],
   publishResponse = PUBLISH_QUEUED,
+  validateResponse = "",
 ) {
   const quote = (text: string) => text.replace(/'/g, `'\\''`)
   const bin = join(home, "bin")
@@ -1470,9 +1471,11 @@ function publishCurl(
     `#!/bin/sh
 url=""
 for arg in "$@"; do url="$arg"; done
+echo "$url" >> "$HOME/curl.urls"
 case "$url" in
   *raw.githubusercontent.com*) exit 0 ;;
   */api/plugins/market) printf '%s\\n' '{"plugins":[]}' ;;
+  */api/plugins/validate) printf '%s\\n' '${quote(validateResponse)}' ;;
   */api/plugins/publish) printf '%s\\n' '${quote(publishResponse)}' ;;
   */api/plugins/review*)
     n=$(cat "$HOME/review.polls" 2>/dev/null || echo 0)
@@ -1522,6 +1525,45 @@ async function runPublish(
   )
   return { result, summary }
 }
+
+test("ob-plugin publish refuses a manifest the control plane rejects before touching git", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const bin = publishCurl(
+      home,
+      [],
+      PUBLISH_QUEUED,
+      JSON.stringify({
+        ok: false,
+        issues: [
+          {
+            path: "tool",
+            message:
+              'unknown field "tool" — the manifest has no field with this name here; did you mean "tools"?',
+          },
+        ],
+      }),
+    )
+    const dir = publishFixture(home)
+    const result = await run(home, ["publish", dir, "--yes"], bin)
+    expect(result.code).toBe(1)
+    expect(result.stdout).toBe("")
+    expect(result.stderr).toContain(
+      "nothing was committed, tagged, or published",
+    )
+    expect(result.stderr).toContain(
+      'tool: unknown field "tool" — the manifest has no field with this name here; did you mean "tools"?',
+    )
+    // The pre-check ran and the publish itself was never requested.
+    const urls = readFileSync(join(home, "curl.urls"), "utf8")
+      .trim()
+      .split("\n")
+    expect(urls).toHaveLength(2)
+    expect(urls[1]).toMatch(/\/api\/plugins\/validate$/)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test("ob-plugin publish names a review that failed inline without a queue", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
@@ -1785,6 +1827,107 @@ test("ob-plugin owner-token prints the owner proof and --rotate posts (#119)", a
     const rotateArgs = readFileSync(join(home, "curl.args"), "utf8")
     expect(rotateArgs).toContain("/page/owner-token/rotate")
     expect(rotateArgs).toContain("POST")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin page says when a server is always on or still starting instead of telling the agent to relaunch it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-page-"))
+  try {
+    const starting = fakeCurl(
+      home,
+      JSON.stringify({
+        pluginId: "portal-pro",
+        enabled: true,
+        running: false,
+        starting: true,
+        alwaysOn: true,
+        port: 4742,
+        pid: null,
+        desktop: "running",
+        note: "always-on page server is starting (2s since its spawn) — it answers by itself once it is up",
+      }),
+    )
+    const shown = await run(home, ["page", "portal-pro"], starting)
+    expect(shown.code).toBe(0)
+    expect(JSON.parse(shown.stdout)).toMatchObject({
+      running: false,
+      starting: true,
+      alwaysOn: true,
+      port: 4742,
+    })
+    expect(shown.stderr).toContain("always-on page server is starting")
+    expect(shown.stderr).not.toContain("ob-plugin restart")
+
+    // A lazy server that is not running still hands the agent the relaunch.
+    const idle = fakeCurl(
+      home,
+      JSON.stringify({
+        pluginId: "lazy-pro",
+        enabled: true,
+        running: false,
+        starting: false,
+        alwaysOn: false,
+        port: null,
+        pid: null,
+        desktop: "running",
+      }),
+    )
+    const quiet = await run(home, ["page", "lazy-pro"], idle)
+    expect(quiet.stderr).toContain("ob-plugin restart lazy-pro")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("an install receipt whose always-on server is not up names the reason, not a relaunch", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-always-"))
+  try {
+    const receipt = (alwaysOn: boolean) =>
+      JSON.stringify({
+        plugin: {
+          pluginId: "portal-pro",
+          version: "1.0.0",
+          manifest: JSON.stringify({
+            id: "portal-pro",
+            dashboard: {
+              pages: { entry: "server.ts", alwaysOn },
+            },
+          }),
+          page: {
+            attempted: true,
+            running: false,
+            port: null,
+            error:
+              "desktop is asleep — an always-on page server starts by itself when the desktop is next up",
+          },
+        },
+        operation: { id: "1234567890abcdef", state: "completed" },
+      })
+    const always = fakeCurl(home, receipt(true))
+    const shown = await run(
+      home,
+      ["install-status", "1234567890abcdef"],
+      always,
+    )
+    expect(shown.code).toBe(0)
+    expect(shown.stderr).toContain(
+      "warning: page server is not running (desktop is asleep",
+    )
+    expect(shown.stderr).toContain(
+      "always-on: it is started by itself whenever the desktop is up",
+    )
+    expect(shown.stderr).not.toContain("ob-plugin restart")
+
+    // A lazy server keeps the retry hint.
+    const lazy = fakeCurl(home, receipt(false))
+    const retried = await run(
+      home,
+      ["install-status", "1234567890abcdef"],
+      lazy,
+    )
+    expect(retried.stderr).toContain("ob-plugin restart portal-pro to retry")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

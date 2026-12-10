@@ -128,6 +128,22 @@ describe("plugins router", () => {
     expect(badRes?.status).toBe(400)
     const body = (await badRes?.json()) as { issues: unknown[] }
     expect(body.issues.length).toBeGreaterThan(0)
+
+    // A field the schema does not define is refused by this route too, with
+    // the entry it sits in and the nearest known name.
+    const stray = route("/api/plugins/validate", "POST", {
+      manifest: { ...manifest, tool: [] },
+    })
+    const strayRes = await handlePlugins(stray.req, stray.url, db, user(), hub)
+    expect(strayRes?.status).toBe(400)
+    const strayBody = (await strayRes?.json()) as {
+      issues: { path: string; message: string }[]
+    }
+    expect(strayBody.issues[0]).toEqual({
+      path: "tool",
+      message:
+        'unknown field "tool" — the manifest has no field with this name here; did you mean "tools"?',
+    })
   })
 
   test("defaults to manual policy and gates changes to admins", async () => {
@@ -1152,6 +1168,7 @@ esac`,
     } as unknown as PluginManifest
     const runtime = spyOn(pluginPages, "pluginPageRuntime").mockResolvedValue({
       running: true,
+      starting: false,
       port: 4740,
       pid: 5,
       desktop: "running",
@@ -1176,6 +1193,7 @@ esac`,
       // request does.
       runtime.mockResolvedValue({
         running: false,
+        starting: false,
         port: null,
         pid: null,
         desktop: "running",
@@ -1198,6 +1216,59 @@ esac`,
     } finally {
       runtime.mockRestore()
       restart.mockRestore()
+    }
+  })
+
+  test("install and enable start an always-on page server; a lazy one stays lazy", async () => {
+    const alwaysManifest = {
+      ...manifest,
+      dashboard: { pages: { entry: "server.ts", alwaysOn: true } },
+    } as unknown as PluginManifest
+    // Nothing was running before the install.
+    const runtime = spyOn(pluginPages, "pluginPageRuntime").mockResolvedValue({
+      running: false,
+      starting: false,
+      port: null,
+      pid: null,
+      desktop: "running",
+    })
+    const restart = spyOn(
+      pluginPages,
+      "restartPluginPageServer",
+    ).mockResolvedValue(4741)
+    const launch = spyOn(
+      pluginPages,
+      "launchPluginPageServer",
+    ).mockResolvedValue("starting")
+    try {
+      const row = await applyPluginInstall(db, user(), {
+        id: "weather-pro",
+        version: "1.0.0",
+        status: "approved",
+        manifest: alwaysManifest,
+        readme: null,
+        downloads: 0,
+      })
+      expect(restart).toHaveBeenCalledTimes(1)
+      expect(row.page).toEqual({ attempted: true, running: true, port: 4741 })
+      // The status sampled before the stop was asked about the manifest,
+      // so an always-on server is recognized as one.
+      expect(runtime.mock.calls[0]?.[2]).toMatchObject({ alwaysOn: true })
+
+      const installed = () =>
+        db.installedPlugin("a", "weather-pro") as NonNullable<
+          ReturnType<typeof db.installedPlugin>
+        >
+      await setPluginEnabled(db, user(), installed(), false)
+      expect(launch).not.toHaveBeenCalled()
+      // Enable brings it up, without waiting for the cold start.
+      await setPluginEnabled(db, user(), installed(), true)
+      expect(launch).toHaveBeenCalledTimes(1)
+      expect(launch.mock.calls[0]?.[1]).toMatchObject({ enabled: true })
+    } finally {
+      runtime.mockRestore()
+      restart.mockRestore()
+      launch.mockRestore()
     }
   })
 
@@ -2150,13 +2221,47 @@ describe("page server routes", () => {
     const okRes = await handlePlugins(ok.req, ok.url, db, user(), hub)
     expect(okRes?.status).toBe(200)
     // No desktop runs in tests: reads fail gracefully to a down server.
-    expect(await okRes?.json()).toMatchObject({
+    const okBody = (await okRes?.json()) as Record<string, unknown>
+    expect(okBody).toMatchObject({
       pluginId: "page-pro",
       enabled: true,
       running: false,
+      starting: false,
       port: null,
       pid: null,
     })
+    expect(okBody.alwaysOn).toBe(false)
+
+    // An always-on server says so, and what happens to it while the
+    // desktop is down.
+    db.createInstalledPlugin({
+      id: "row-portal-pro",
+      userId: "a",
+      pluginId: "portal-pro",
+      version: "1.0.0",
+      manifest: JSON.stringify({
+        ...manifest,
+        id: "portal-pro",
+        files: [{ name: "server.ts", source: "server/server.ts" }],
+        dashboard: { pages: { entry: "server.ts", alwaysOn: true } },
+      }),
+      readme: null,
+      enabled: true,
+      applied: "{}",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    const always = route("/api/plugins/installed/portal-pro/page", "GET")
+    const alwaysRes = await handlePlugins(
+      always.req,
+      always.url,
+      db,
+      user(),
+      hub,
+    )
+    const alwaysBody = (await alwaysRes?.json()) as Record<string, unknown>
+    expect(alwaysBody.alwaysOn).toBe(true)
+    expect(String(alwaysBody.note)).toContain("always-on")
 
     // The agent token principal is allowed on this route too.
     const agentRes = await handlePlugins(
