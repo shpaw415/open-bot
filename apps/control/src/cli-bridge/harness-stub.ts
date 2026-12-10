@@ -102,7 +102,7 @@ if (kind === "claude") {
           result: "Not logged in",
           usage: { input_tokens: 0, output_tokens: 0 },
         })
-        process.exit(1)
+        // Like the real CLI: the process stays until its input closes.
       }
       if (prompt.includes("FAIL")) {
         say({

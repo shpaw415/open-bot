@@ -11,7 +11,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { cliProviders } from "./providers"
+import { cliProviders, threadUsage } from "./providers"
 import { createBridgeFetch, syncCliSkills } from "./server"
 
 const dir = mkdtempSync(join(tmpdir(), "ob-cli-bridge-"))
@@ -126,7 +126,10 @@ test("non-stream claude completion joins deltas and maps usage", async () => {
     usage: { prompt_tokens: number; completion_tokens: number }
   }
   expect(body.choices[0]?.message.content).toBe("Hello")
-  expect(body.usage).toMatchObject({ prompt_tokens: 7, completion_tokens: 2 })
+  // opencode is charged its thread's size, never the CLI's own count.
+  expect(body.usage).toMatchObject(
+    namedUsage(threadUsage([{ role: "user", content: "hi" }], "Hello")),
+  )
 })
 
 test("streaming claude completion emits SSE chunks, usage, [DONE]", async () => {
@@ -141,7 +144,9 @@ test("streaming claude completion emits SSE chunks, usage, [DONE]", async () => 
   expect(text).toContain('"content":"Hel"')
   expect(text).toContain('"content":"lo"')
   expect(text).toContain('"finish_reason":"stop"')
-  expect(text).toContain('"prompt_tokens":7')
+  expect(text).toContain(
+    `"prompt_tokens":${threadUsage([{ role: "user", content: "hi" }], "Hello").promptTokens}`,
+  )
   expect(text).toContain("data: [DONE]")
 })
 
@@ -367,7 +372,11 @@ test("antigravity completion joins stream-json deltas and maps usage", async () 
   }
   expect(body.model).toBe(AGY_MODEL)
   expect(body.choices[0]?.message.content).toBe("Gemini says hi")
-  expect(body.usage).toMatchObject({ prompt_tokens: 12, completion_tokens: 3 })
+  expect(body.usage).toMatchObject(
+    namedUsage(
+      threadUsage([{ role: "user", content: "hi" }], "Gemini says hi"),
+    ),
+  )
 })
 
 test("antigravity runs headless on stdin: flags on argv, system-led prompt", async () => {
@@ -414,7 +423,9 @@ test("streaming antigravity completion emits SSE chunks, usage, [DONE]", async (
   expect(text).toContain('"content":"ini says hi"')
   expect(text).not.toContain("Gemini says hi")
   expect(text).toContain('"finish_reason":"stop"')
-  expect(text).toContain('"prompt_tokens":12')
+  expect(text).toContain(
+    `"prompt_tokens":${threadUsage([{ role: "user", content: "hi" }], "Gemini says hi").promptTokens}`,
+  )
   expect(text).toContain("data: [DONE]")
 })
 
@@ -622,6 +633,14 @@ const methods = (path: string) => rows(path).map((row) => row.method)
 const of = (path: string, method: string) =>
   rows(path).filter((row) => row.method === method)
 
+// The estimate in the wire's naming.
+const namedUsage = (usage: {
+  promptTokens: number
+  completionTokens: number
+}) => ({
+  prompt_tokens: usage.promptTokens,
+  completion_tokens: usage.completionTokens,
+})
 const SYSTEM = { role: "system", content: "be terse" }
 const user = (content: unknown) => ({ role: "user", content })
 
@@ -640,8 +659,11 @@ test("a first turn opens a session, holds the thread, and is told the system pro
   }
   // The agent's answer, from its session, not the headless run.
   expect(body.choices[0]?.message.content).toBe("[s1] hello")
-  // inputTokens leaves the cached read out: the prompt is the sum.
-  expect(body.usage).toMatchObject({ prompt_tokens: 105, completion_tokens: 7 })
+  // opencode is charged its thread's size; the agent's own counters
+  // (inputTokens leaving the cached read out) are the log line's.
+  expect(body.usage).toMatchObject(
+    namedUsage(threadUsage([SYSTEM, user("hello")], "[s1] hello")),
+  )
 
   expect(methods(log)).toEqual([
     "initialize",
@@ -974,7 +996,9 @@ test("a streaming turn is served from the session as SSE chunks", async () => {
   const text = await res.text()
   expect(text).toContain('"content":"[s1] "')
   expect(text).toContain('"content":"hello"')
-  expect(text).toContain('"prompt_tokens":105')
+  expect(text).toContain(
+    `"prompt_tokens":${threadUsage([SYSTEM, user("hello")], "[s1] hello").promptTokens}`,
+  )
   expect(text).toContain("data: [DONE]")
 })
 
