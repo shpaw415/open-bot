@@ -773,6 +773,9 @@ async function runSession(
     throw error
   } finally {
     settle?.()
+    // What the harness was told, for the log: the system text after the
+    // skills list opencode shows its own agent was left out.
+    if (opts.trace) opts.trace.systemChars = flat.system.length
     if (opts.trace && activity) opts.trace.tools = activity
     if (conversation.session) {
       conversation.session.onDelta = undefined

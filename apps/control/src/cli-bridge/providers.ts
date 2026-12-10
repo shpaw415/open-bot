@@ -305,8 +305,35 @@ export function opencodeCliProviderConfig(discovered: DiscoveredModels = {}) {
 // carries over (OpenViking arrives as the same MCP server opencode uses,
 // skills are synced into the CLI's own skill roots, ob-* CLIs are on
 // PATH); only opencode-native surfaces stay behind.
+// opencode lists every skill it knows in the system prompt — 716 on a
+// desktop, ~273 000 characters, nine tenths of what a bridged turn is
+// told — for an agent that loads them with its own `skill` tool. A
+// harness needs none of that list: the same skills are mirrored into
+// its own skill roots (CLI_SKILL_ROOTS) and it lists them itself, so
+// the block is left out of what the harness is told. A system prompt
+// without the markers is passed as it is.
+export const SKILLS_BLOCK_START = "<available_skills>"
+export const SKILLS_BLOCK_END = "</available_skills>"
+const SKILLS_LEAD_IN = "Skills provide specialized instructions"
+export const SKILLS_NOTE =
+  "The desktop's skills are not listed here: they are in your own skill catalog — load them with your own skill tool."
+
+export function trimSkillsIndex(system: string): string {
+  const start = system.indexOf(SKILLS_BLOCK_START)
+  const end = system.indexOf(SKILLS_BLOCK_END)
+  // Not a block, or the block is not closed: leave the prompt alone.
+  if (start < 0 || end < start) return system
+  // The sentence opencode puts in front of its list goes with it.
+  const leadIn = system.lastIndexOf(SKILLS_LEAD_IN, start)
+  const from = leadIn >= 0 && start - leadIn <= 400 ? leadIn : start
+  const before = system.slice(0, from).trimEnd()
+  const after = system.slice(end + SKILLS_BLOCK_END.length).trimStart()
+  return [before, SKILLS_NOTE, after].filter(Boolean).join("\n")
+}
+
 export const CLI_ADAPTER_NOTE = [
   "Bridge note: you are answering as the open-bot desktop agent through a CLI bridge.",
+  "The desktop's skills are in your own skill catalog (the same set): load them with your own skill tool.",
   "OpenViking is connected as an MCP server, so the openviking_* tools and the desktop skills work as documented; the ob-* CLIs are on PATH for your shell tool.",
   "opencode-native tools (task subagents) are unavailable — use your own equivalents. Work in the current directory.",
   "The conversation transcript below is the full thread history; reply to the last user message with one final message.",
@@ -396,7 +423,9 @@ export function flattenMessages(messages: unknown): FlattenedRequest {
     if (role === "system") systemParts.push(text)
     else turns.push({ role, text })
   }
-  const system = [...systemParts, CLI_ADAPTER_NOTE].join("\n\n")
+  const system = [...systemParts.map(trimSkillsIndex), CLI_ADAPTER_NOTE].join(
+    "\n\n",
+  )
   if (turns.length <= 1) {
     return { system, prompt: turns[0]?.text ?? "", images }
   }
