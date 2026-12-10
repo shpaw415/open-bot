@@ -1217,7 +1217,10 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     const url = new URL(req.url)
     if (url.pathname === "/healthz") return Response.json({ ok: true })
     if (url.pathname === "/v1/models" && req.method === "GET") {
-      const discovered = rememberedCliModels(home)
+      const discovered = {
+        ...rememberedCliModels(home),
+        ...rememberedHarnessModels(home),
+      }
       return Response.json({
         object: "list",
         data: cliProviders.flatMap((provider) =>

@@ -182,6 +182,22 @@ if (kind === "muse") {
           params.config as { mcpServers?: Record<string, unknown> } | undefined
         )?.mcpServers
         record({ sessionStart: params })
+        // The real host's closed union: every entry names a transport it
+        // knows, and nothing else (measured on Muse 1.4.28).
+        const supported = (entry: unknown) => {
+          const row = entry as Record<string, unknown> | null
+          if (row?.transport === "stdio") return typeof row.command === "string"
+          return (
+            row?.transport === "streamableHttp" && typeof row.url === "string"
+          )
+        }
+        if (servers && !Object.values(servers).every(supported)) {
+          refuse(
+            id,
+            "invalid session/start config: mcpServers does not match the supported shape",
+          )
+          continue
+        }
         if (servers?.dead) {
           refuse(id, "Required MCP server `dead` failed to start")
           continue

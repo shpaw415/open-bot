@@ -198,7 +198,14 @@ test("Muse streams the agent message over MSP and is told the desktop's servers"
   const configSent = start.config as Record<string, unknown>
   // The bridge's own note rides the system instructions.
   expect(String(configSent.developerPrompt)).toContain("be brief")
-  expect(Object.keys(configSent.mcpServers as object)).toEqual(["files"])
+  expect(configSent.mcpServers).toEqual({
+    files: {
+      transport: "stdio",
+      command: "npx",
+      args: ["srv"],
+      env: {},
+    },
+  })
   const turn = launches("muse").find((row) => row.turnStart)?.turnStart
   expect(turn?.reasoningEffort).toBe("high")
 })
