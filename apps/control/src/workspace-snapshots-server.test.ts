@@ -11,8 +11,9 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "ob-snapshots-http-"))
 const db: Db = openDatabase(join(process.env.DATA_DIR, "bot.sqlite"))
 const { createServer } = await import("./server")
 const { hashPassword } = await import("./passwords")
-const { ADOPT_MAX, MEDIA_DIR, loadSharp, snapshotOne, THUMB_NAME } =
-  await import("./workspace-snapshots")
+const { ADOPT_MAX, MEDIA_DIR, snapshotOne, THUMB_NAME } = await import(
+  "./workspace-snapshots"
+)
 
 /**
  * The dashboard's media routes through the real listener: the manifest
@@ -146,23 +147,26 @@ test("the manifest answers for the signed-in user only, and names what may be ad
   ).toBe(ADOPT_MAX)
 })
 
+// A real 64x40 PNG, made by the runtime's own pipeline from a 1x1 pixel:
+// the thumbnail needs a decodable image.
+const PX1 = Uint8Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  ),
+)
+const png = new Uint8Array(
+  await new Bun.Image(PX1).resize(64, 40).png().bytes(),
+)
+
 test("a snapshot is served immutable, its thumbnail as WebP, and never across users", async () => {
-  const sharp = await loadSharp()
-  // A real 64x40 PNG: the thumbnail pipeline needs a decodable image.
-  const png = sharp
-    ? await sharp({
-        create: { width: 64, height: 40, channels: 3, background: "#3a6ea5" },
-      })
-        .png()
-        .toBuffer()
-    : Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])
   const upstream = Bun.serve({
     port: 0,
     fetch: () =>
       Response.json({
         type: "binary",
         encoding: "base64",
-        content: png.toString("base64"),
+        content: Buffer.from(png).toString("base64"),
       }),
   })
   try {
@@ -195,14 +199,9 @@ test("a snapshot is served immutable, its thumbnail as WebP, and never across us
   }
   expect(manifest.media).toHaveLength(1)
   const [row] = manifest.media
-  expect(row).toMatchObject({
-    width: sharp ? 64 : null,
-    height: sharp ? 40 : null,
-  })
+  expect(row).toMatchObject({ width: 64, height: 40 })
   expect(row.thumb).toBe(
-    sharp
-      ? `${row.url.slice(0, row.url.lastIndexOf("/"))}/${THUMB_NAME}`
-      : null,
+    `${row.url.slice(0, row.url.lastIndexOf("/"))}/${THUMB_NAME}`,
   )
 
   const file = await fetch(`${base}${row.url}`, {
@@ -222,7 +221,7 @@ test("a snapshot is served immutable, its thumbnail as WebP, and never across us
       .status,
   ).toBe(404)
 
-  if (sharp && row.thumb) {
+  {
     const thumb = await fetch(`${base}${row.thumb}`, {
       headers: { cookie: ownerCookie },
     })
@@ -232,9 +231,12 @@ test("a snapshot is served immutable, its thumbnail as WebP, and never across us
       "private, max-age=31536000, immutable",
     )
     // Not upscaled past its own size: a small image keeps its pixels.
-    expect(
-      await sharp(new Uint8Array(await thumb.arrayBuffer())).metadata(),
-    ).toMatchObject({ width: 64, height: 40, format: "webp" })
+    const bytes = new Uint8Array(await thumb.arrayBuffer())
+    expect(await new Bun.Image(bytes).metadata()).toEqual({
+      width: 64,
+      height: 40,
+      format: "webp",
+    })
   }
   expect(
     (

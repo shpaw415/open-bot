@@ -11,7 +11,6 @@
   "dependencies": {
     "@open-bot/ai": "workspace:*",
     "@open-bot/db": "workspace:*",
-    "@open-bot/plugin-kit": "workspace:*",
-    "sharp": "^0.35.6"
+    "@open-bot/plugin-kit": "workspace:*"
   }
 }

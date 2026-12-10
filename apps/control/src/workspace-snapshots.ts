@@ -3,7 +3,6 @@ import { join } from "node:path"
 import type { Db, WorkspaceMedia } from "@open-bot/db"
 import { endpoint } from "./docker"
 import { dataDir } from "./env"
-import { imageSize } from "./image-size"
 import { fileCapturedBytes, vaultCaptureFor } from "./media-vault"
 import { decodeWorkspaceImage, workspaceImagePath } from "./workspace-image"
 import {
@@ -226,68 +225,46 @@ function decodeKind(kind: Kind, payload: unknown) {
   return decodeWorkspaceModel3d(payload)
 }
 
-type Sharp = typeof import("sharp").default
-let sharpModule: Sharp | null | undefined
+export type Raster = { bytes: Uint8Array; mime: string }
+
+const THUMBNAIL_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 /**
- * The image library behind thumbnails, or null where its native build
- * does not load: the dashboard then shows snapshots whole, as before.
+ * The runtime's own image pipeline (`Bun.Image`), or null on a runtime
+ * without it: snapshots are then served whole, as before.
  */
-export async function loadSharp(): Promise<Sharp | null> {
-  if (sharpModule === undefined)
-    sharpModule = await import("sharp")
-      .then((module) => module.default)
-      .catch(() => null)
-  return sharpModule
+function imageApi(): typeof Bun.Image | null {
+  return typeof Bun.Image === "function" ? Bun.Image : null
 }
-
-export type Raster = { bytes: Uint8Array; mime: string }
 
 /**
  * A chat-size WebP of an image snapshot and the pixel size the image
  * shows at (EXIF orientation applied). Chat showed full-size files —
  * megabytes each for a few hundred pixels of column. Animated GIFs keep
- * their frames: they are served whole.
+ * their frames: they are served whole. The decode and the encode run off
+ * the JavaScript thread; null when there is nothing to show but the
+ * original.
  */
 export async function thumbnailOf(image: Raster): Promise<{
-  webp: Buffer | null
+  webp: Uint8Array
   width: number
   height: number
 } | null> {
-  if (
-    image.mime !== "image/png" &&
-    image.mime !== "image/jpeg" &&
-    image.mime !== "image/webp"
-  )
-    return null
-  const stored = imageSize(image.bytes)
-  if (!stored) return null
-  const sharp = await loadSharp()
-  if (!sharp) return { webp: null, ...stored }
+  const Image = imageApi()
+  if (!Image || !THUMBNAIL_MIMES.has(image.mime)) return null
   try {
-    const webp = await sharp(image.bytes)
-      .rotate()
-      .resize({ width: THUMB_WIDTH, withoutEnlargement: true })
+    // Bytes, never a path: a path would read any file. The runtime sniffs
+    // the format from them and refuses images past its pixel budget.
+    const sized = await new Image(image.bytes).metadata()
+    if (sized.width <= 0 || sized.height <= 0) return null
+    const webp = await new Image(image.bytes)
+      .resize(Math.min(THUMB_WIDTH, sized.width))
       .webp({ quality: 80 })
-      .toBuffer()
-    const sized = imageSize(new Uint8Array(webp))
-    if (!sized) return { webp: null, ...stored }
-    // A downscaled thumbnail keeps the shown aspect, so the shown size is
-    // the stored one — swapped when the orientation turned the image. One
-    // that was not downscaled is the shown size itself.
-    const aspect = sized.width / sized.height
-    const turned =
-      Math.abs(aspect - stored.height / stored.width) <
-      Math.abs(aspect - stored.width / stored.height)
-    const shown =
-      sized.width >= THUMB_WIDTH
-        ? turned
-          ? { width: stored.height, height: stored.width }
-          : stored
-        : sized
-    return { webp, ...shown }
+      .bytes()
+    return { webp, width: sized.width, height: sized.height }
   } catch {
-    return { webp: null, ...stored }
+    // not decodable: the original is served whole
+    return null
   }
 }
 
