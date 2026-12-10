@@ -92,6 +92,10 @@ type Run = {
   page: any
   origin: number
   lastEnd: number
+  /** Script loads the page session never reported as finished. */
+  unreported: string[]
+  /** True when the deadline, not network quiet, ended the measure. */
+  timedOut: boolean
 }
 
 async function measure(
@@ -120,26 +124,39 @@ async function measure(
   if (options.reload) await browser.send("Page.reload", { ignoreCache: false })
   else await browser.send("Page.navigate", { url: entry })
   let lastChange = performance.now()
+  let lastActivity = 0
   let sawTraffic = false
   let seen = 0
+  let timedOut = true
   while (true) {
     const rest = network.drain()
     const list = network.list()
     const settled = list.filter((req) => req.end || req.failed).length
-    if (rest.length || list.length + settled > seen) {
+    const activity = network.lastActivity()
+    if (
+      rest.length ||
+      list.length + settled > seen ||
+      activity !== lastActivity
+    ) {
       seen = list.length + settled
       lastChange = performance.now()
+      lastActivity = activity
       sawTraffic = true
     }
     await sleep(100)
     const current = network.list()
+    // Quiet is an empty network for `settleMs`: nothing started, finished or
+    // received bytes, and nothing still in flight that is not a script load
+    // gone silent (see networkRecorder.blocking).
     if (
       sawTraffic &&
-      network.inflight.size === 0 &&
+      performance.now() - lastChange >= settleMs &&
       current.some((req) => req.type === "Document") &&
-      performance.now() - lastChange >= settleMs
-    )
+      network.blocking(settleMs).length === 0
+    ) {
+      timedOut = false
       break
+    }
     if (performance.now() - before > timeoutMs) break
   }
   const list = network.list()
@@ -153,6 +170,8 @@ async function measure(
     page: await browser.evaluate(INSPECT),
     origin,
     lastEnd: Math.max(...list.map((req) => req.end || req.start)),
+    unreported: network.unreported().map((req) => req.url),
+    timedOut,
   }
 }
 
@@ -203,6 +222,14 @@ export function printRun(run: Run) {
   console.log(
     `img elements ${imgs.length}: ${imgs.filter((i) => i.inView).length} in viewport · ${imgs.filter((i) => i.complete).length} loaded · sizes ${[...new Set(imgs.filter((i) => i.complete).map((i) => i.natural.join("x")))].slice(0, 4).join(", ") || "—"}`,
   )
+  if (run.timedOut)
+    console.log(
+      `note: the network never went quiet within ${timeoutMs / 1000}s — these are the numbers at the deadline`,
+    )
+  if (run.unreported.length)
+    console.log(
+      `note: ${run.unreported.length} script load(s) the page session never reported as finished (not counted in transfer): ${run.unreported.join(", ")}`,
+    )
   for (const [group, bucket] of [...groups.entries()].sort(
     (a, b) => b[1].bytes - a[1].bytes,
   )) {
