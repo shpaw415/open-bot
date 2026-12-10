@@ -75,7 +75,9 @@ const baseEnv = {
   OPEN_BOT_MUSE_BIN: museStub,
   OPEN_BOT_AGY_BIN: agyStub,
   STUB_CAPTURE: agyCapture,
-  // The headless tests below pin that run; the ACP ones opt back in.
+  // The headless tests below pin the headless run of every CLI; the
+  // session ones opt back in.
+  OPEN_BOT_CLI_TRANSPORT: "headless",
   OPEN_BOT_AGY_TRANSPORT: "headless",
   OPEN_BOT_OPENCODE_CONFIG: join(dir, "missing-opencode.json"),
 }
@@ -110,7 +112,7 @@ test("healthz and models list", async () => {
       provider.models.map((model) => model.id),
     ),
   )
-  expect(models.data.at(-1)?.owned_by).toBe("antigravity")
+  expect(models.data.at(-1)?.owned_by).toBe("codex")
 })
 
 test("non-stream claude completion joins deltas and maps usage", async () => {
@@ -498,6 +500,7 @@ exit 1
 })
 
 test("a model of the discovered catalog routes to antigravity", async () => {
+  // (the account's catalog replaces the fallback; Codex comes after it)
   const cacheHome = mkdtempSync(join(dir, "agy-catalog-"))
   mkdirSync(join(cacheHome, ".open-bot", "cli-bridge"), { recursive: true })
   writeFileSync(
@@ -518,13 +521,16 @@ test("a model of the discovered catalog routes to antigravity", async () => {
     data: { id: string; owned_by: string }[]
   }
   // The account's catalog replaces the fallback, provider order kept.
+  const ids = (items: typeof cliProviders) =>
+    items.flatMap((item) => item.models.map((model) => model.id))
   expect(models.data.map((item) => item.id)).toEqual([
-    ...cliProviders
-      .filter((item) => item.id !== "antigravity")
-      .flatMap((item) => item.models.map((model) => model.id)),
+    ...ids(cliProviders.slice(0, 2)),
     "gemini-9-titan-medium",
+    ...ids(cliProviders.slice(3)),
   ])
-  expect(models.data.at(-1)?.owned_by).toBe("antigravity")
+  expect(
+    models.data.find((item) => item.id === "gemini-9-titan-medium")?.owned_by,
+  ).toBe("antigravity")
   const res = await dynamic(
     req("/v1/chat/completions", {
       model: "gemini-9-titan-medium",
@@ -577,7 +583,11 @@ test("antigravity runs sync the desktop's MCP servers into the CLI config", asyn
 function acpBridge(name: string, extraEnv: Record<string, string> = {}) {
   const log = join(dir, `${name}.jsonl`)
   const capture = join(dir, `${name}-headless.txt`)
-  const { OPEN_BOT_AGY_TRANSPORT: _forced, ...headlessless } = baseEnv
+  const {
+    OPEN_BOT_AGY_TRANSPORT: _forced,
+    OPEN_BOT_CLI_TRANSPORT: _forcedAll,
+    ...headlessless
+  } = baseEnv
   void _forced
   const env: Record<string, string | undefined> = {
     ...headlessless,

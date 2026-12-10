@@ -20,7 +20,21 @@ export const CLI_BRIDGE_URL = `http://127.0.0.1:${CLI_BRIDGE_PORT}/v1`
 // which ignores it (the CLI's own subscription login is the real auth).
 export const CLI_BRIDGE_KEY = "open-bot-cli-bridge"
 
-export type CliId = "claude-code" | "muse-code" | "antigravity"
+export type CliId = "claude-code" | "muse-code" | "antigravity" | "codex"
+
+// How the bridge keeps a conversation with the CLI. Absent: one
+// headless run per turn (the CLI is started over with the flattened
+// thread). Present: one harness process per conversation, spoken to
+// over the CLI's own stateful protocol (session.ts).
+export type CliSession =
+  // The Agent Client Protocol (Antigravity).
+  | { kind: "acp" }
+  // Claude Code's bidirectional stream-json.
+  | { kind: "claude" }
+  // Muse's session host (`muse serve`, MSP).
+  | { kind: "muse" }
+  // Codex's app-server.
+  | { kind: "codex" }
 
 export type CliModel = {
   // Model id inside the opencode provider entry. Bare ids must stay
@@ -52,6 +66,7 @@ export type CliProvider = {
   discover?: boolean
   // How this CLI's sign-in completes, shown on the Providers page.
   loginHint?: string
+  session?: CliSession
 }
 
 // Models a CLI discovered for the signed-in account, by provider id.
@@ -95,6 +110,18 @@ const ANTIGRAVITY_FALLBACK: CliModel[] = [
   agyModel("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
 ]
 
+// Each Codex model carries its reasoning efforts as variants (the
+// catalog reports them per model). Fallback only.
+function codexModel(id: string, name: string): CliModel {
+  return {
+    id,
+    name: `Codex · ${name}`,
+    cliModel: id,
+    ...CLI_MODEL_LIMIT,
+    variants: ["low", "medium", "high", "xhigh"],
+  }
+}
+
 export const cliProviders: CliProvider[] = [
   {
     id: "claude-code",
@@ -105,6 +132,7 @@ export const cliProviders: CliProvider[] = [
     binEnv: "OPEN_BOT_CLAUDE_BIN",
     loginArgs: ["auth", "login"],
     logoutArgs: ["auth", "logout"],
+    session: { kind: "claude" },
     models: [
       {
         id: "opus",
@@ -141,6 +169,7 @@ export const cliProviders: CliProvider[] = [
     binEnv: "OPEN_BOT_MUSE_BIN",
     loginArgs: ["login"],
     logoutArgs: ["logout"],
+    session: { kind: "muse" },
     models: [
       {
         id: "default",
@@ -163,10 +192,31 @@ export const cliProviders: CliProvider[] = [
     // is `agy acp --login`, the sign-out the ACP `logout` method.
     loginArgs: ["login"],
     logoutArgs: ["logout"],
+    session: { kind: "acp" },
     discover: true,
     loginHint:
       "Open the link the terminal prints, sign in with your Google account, then paste the authorization code the page shows into the terminal.",
     models: ANTIGRAVITY_FALLBACK,
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    description:
+      "Codex CLI with your ChatGPT subscription login (codex login). Runs its own agent loop in the workspace.",
+    bin: "codex",
+    binEnv: "OPEN_BOT_CODEX_BIN",
+    loginArgs: ["login"],
+    logoutArgs: ["logout"],
+    session: { kind: "codex" },
+    // `codex app-server` lists the models the account may use
+    // (discovery in harness.ts); `models` is only the fallback.
+    discover: true,
+    loginHint:
+      "The terminal prints a sign-in link and a code: open the link, sign in with your ChatGPT account, and enter the code on the page.",
+    models: [
+      codexModel("gpt-6.2-sol", "GPT-6.2-Sol"),
+      codexModel("gpt-6.2", "GPT-6.2"),
+    ],
   },
 ]
 
@@ -805,6 +855,7 @@ const CLI_STATUS_KEYS: Record<CliId, string> = {
   "claude-code": "claudeCode",
   "muse-code": "museCode",
   antigravity: "antigravity",
+  codex: "codex",
 }
 
 const MAX_DISCOVERED_MODELS = 200
@@ -846,11 +897,12 @@ export function filterCliModels<T extends { providerID: string }>(
 export function parseCliStatus(raw: unknown): CliStatus[] | null {
   const root = asRecord(raw)
   if (!root) return null
-  const rows: Record<CliId, Record<string, unknown> | null> = {
-    "claude-code": asRecord(root[CLI_STATUS_KEYS["claude-code"]]),
-    "muse-code": asRecord(root[CLI_STATUS_KEYS["muse-code"]]),
-    antigravity: asRecord(root[CLI_STATUS_KEYS.antigravity]),
-  }
+  const rows = Object.fromEntries(
+    cliProviders.map((provider) => [
+      provider.id,
+      asRecord(root[CLI_STATUS_KEYS[provider.id]]),
+    ]),
+  ) as Record<CliId, Record<string, unknown> | null>
   if (cliProviders.every((provider) => !rows[provider.id])) return null
   return cliProviders.map((provider) => {
     const row = rows[provider.id]

@@ -37,6 +37,12 @@ import {
   threadMessages,
 } from "./conversation"
 import {
+  claudeTransport,
+  codexTransport,
+  museTransport,
+  rememberedHarnessModels,
+} from "./harness"
+import {
   bridgeMcpServers,
   CLI_BRIDGE_PORT,
   type CliEvent,
@@ -59,6 +65,14 @@ import {
   routeCliModel,
   usageChunk,
 } from "./providers"
+import {
+  SessionAuthError,
+  type SessionBlock,
+  type SessionHandle,
+  type SessionOpenOptions,
+  type SessionTransport,
+  SessionTurnError,
+} from "./session"
 
 type Usage = { promptTokens: number; completionTokens: number }
 
@@ -132,14 +146,19 @@ const CLI_SKILL_ROOTS: Record<CliId, string> = {
   "claude-code": ".claude/skills",
   "muse-code": ".agents/skills",
   antigravity: ".gemini/antigravity-cli/skills",
+  // Codex's own user skills directory.
+  codex: ".agents/skills",
 }
 
-// One line of the CLI's stream → a bridge event.
-const LINE_PARSERS: Record<CliId, (line: string) => CliEvent | null> = {
-  "claude-code": parseClaudeLine,
-  "muse-code": parseMuseLine,
-  antigravity: parseAntigravityLine,
-}
+// One line of the CLI's stream → a bridge event. Only the CLIs with a
+// headless run have one.
+const LINE_PARSERS: Partial<Record<CliId, (line: string) => CliEvent | null>> =
+  {
+    "claude-code": parseClaudeLine,
+    "muse-code": parseMuseLine,
+    antigravity: parseAntigravityLine,
+  }
+const parseNothing = () => null
 
 export function syncCliSkills(opts: {
   home: string
@@ -352,65 +371,76 @@ function prepareAntigravity(
   }
 }
 
-// ---- Antigravity over the Agent Client Protocol ----------------------------
+// ---- One harness process per conversation -------------------------------
 //
-// One agent process per conversation keeps the agent's own context —
-// the files it read, the commands it ran — so a follow-up turn is one
-// small prompt instead of the flattened thread and a cold start. Which
-// conversation a request belongs to is read off the thread itself
-// (conversation.ts): opencode names no thread on the wire.
+// T3 Code's shape for subscription harnesses: Claude Code, Muse, Codex
+// and Antigravity each keep a stateful process per conversation, so the
+// harness keeps its own context — the files it read, the commands it
+// ran — and a follow-up turn is one small prompt instead of the
+// flattened thread and a cold start. Which conversation a request
+// belongs to is read off the thread itself (conversation.ts): opencode
+// names no thread on the wire. Each harness is spoken to over its own
+// protocol (session.ts, harness.ts, antigravity.ts).
 //
-// Nothing here is certain to work on every agent version, so a turn that
-// fails on this path before its first token is served by the headless
-// run below; the trace in the log line says which one answered.
+// Nothing here is certain to work on every harness version, so a turn
+// that fails on this path before its first token is served by the
+// headless run below; the trace in the log line says which one answered.
 
-// Each conversation is an agent process (~200 MB resident), and the
-// desktop's memory is capped: a few at a time, dropped when idle.
+// Each conversation is a harness process (hundreds of MB resident), and
+// the desktop's memory is capped: a few at a time, dropped when idle.
 const MAX_CONVERSATIONS = 3
 const CONVERSATION_IDLE_MS = 15 * 60_000
 const CANCEL_SETTLE_MS = 5000
 
-type AntigravityConversation = {
-  // Fingerprints of the turns the agent holds, the reply it gave last
-  // included.
+type SessionConversation = {
+  // Fingerprints of the turns the harness holds, the reply it gave
+  // last included.
   turns: string[]
-  session: AntigravitySession | null
+  session: SessionHandle | null
+  // What the session fixed at startup (a model or effort that is a
+  // process flag); empty when it can change per turn.
+  key: string
   hooks: AcpHooks
   busy: boolean
   lastUsed: number
 }
 
-const conversationView = (conversations: AntigravityConversation[]) =>
+// Conversations by provider: one pool per harness.
+type ConversationPool = Map<string, SessionConversation[]>
+
+const conversationView = (conversations: SessionConversation[]) =>
   conversations.map((item) => ({
     turns: item.turns,
     busy: item.busy,
     live: item.session?.live === true,
   }))
 
-async function closeConversation(conversation: AntigravityConversation) {
+async function closeConversation(conversation: SessionConversation) {
   const session = conversation.session
   conversation.session = null
   if (session) await session.close().catch(() => null)
 }
 
 function sweepConversations(
-  conversations: AntigravityConversation[],
+  pool: ConversationPool,
   now = Date.now(),
   idleMs = CONVERSATION_IDLE_MS,
 ) {
-  for (const conversation of [...conversations]) {
-    if (conversation.busy || !conversation.session) continue
-    const idle = now - conversation.lastUsed >= idleMs
-    if (conversation.session.live && !idle) continue
-    conversations.splice(conversations.indexOf(conversation), 1)
-    void closeConversation(conversation)
+  for (const conversations of pool.values()) {
+    for (const conversation of [...conversations]) {
+      if (conversation.busy || !conversation.session) continue
+      const idle = now - conversation.lastUsed >= idleMs
+      if (conversation.session.live && !idle) continue
+      conversations.splice(conversations.indexOf(conversation), 1)
+      void closeConversation(conversation)
+    }
   }
 }
 
 // ACP content blocks: the message's text and its images as the bytes the
 // agent reads itself (no temporary file to name in the prompt).
-function contentBlocks(content: unknown): Record<string, unknown>[] {
-  const blocks: Record<string, unknown>[] = []
+function contentBlocks(content: unknown): SessionBlock[] {
+  const blocks: SessionBlock[] = []
   if (typeof content === "string") {
     if (content) blocks.push({ type: "text", text: content })
     return blocks
@@ -436,44 +466,148 @@ function contentBlocks(content: unknown): Record<string, unknown>[] {
 }
 
 // What a new conversation is told first: the thread so far, with the
-// system instructions in front unless the agent already holds them.
+// system instructions in front unless the harness already holds them.
+// The images travel as the bytes the harness reads itself.
 function catchUpBlocks(
   flat: ReturnType<typeof flattenMessages>,
-  systemAppended: boolean,
-) {
-  const prompt = systemAppended
+  systemHeld: boolean,
+): SessionBlock[] {
+  const prompt = systemHeld
     ? flat.prompt
     : `System instructions:\n${flat.system}\n\n---\n\n${flat.prompt}`
   return [
     ...contentBlocks(prompt),
     ...flat.images.map((image) => ({
-      type: "image",
+      type: "image" as const,
       data: image.dataBase64,
       mimeType: image.mediaType,
     })),
   ]
 }
 
-// Turns the bridge cannot serve over ACP and the headless run takes.
+// The transports that are not ACP, by session kind.
+const HARNESS_TRANSPORTS: Record<string, SessionTransport> = {
+  claude: claudeTransport,
+  muse: museTransport,
+  codex: codexTransport,
+}
+
+// Antigravity's ACP session in the runner's contract. The text arrives
+// through the conversation's ACP hooks, which forward to onDelta.
+const acpHandle = (agent: AntigravitySession): SessionHandle => ({
+  get live() {
+    return agent.live
+  },
+  onDelta: undefined,
+  async prompt(blocks) {
+    const result = await agent.client.request<{
+      stopReason?: unknown
+      usage?: Record<string, unknown>
+    }>("session/prompt", { sessionId: agent.sessionId, prompt: blocks })
+    const usage = result?.usage
+    const count = (key: string) => {
+      const value = usage?.[key]
+      return typeof value === "number" && Number.isFinite(value) ? value : 0
+    }
+    return {
+      stopReason:
+        typeof result?.stopReason === "string" ? result.stopReason : undefined,
+      // This agent's inputTokens leaves the cached read out (T3 Code's
+      // reading of the same counters), so the prompt is the sum.
+      usage: usage
+        ? {
+            promptTokens: count("inputTokens") + count("cachedReadTokens"),
+            completionTokens: count("outputTokens"),
+          }
+        : undefined,
+    }
+  },
+  setModel: (model) => agent.setModel(model),
+  cancel: () => {
+    agent.client.notify("session/cancel", { sessionId: agent.sessionId })
+  },
+  close: () => agent.close(),
+})
+
+type SessionAsk = SessionOpenOptions & { hooks: AcpHooks }
+
+function sessionKeyFor(
+  provider: CliRoute["provider"],
+  opts: SessionOpenOptions,
+) {
+  if (provider.session?.kind === "acp") return ""
+  return (
+    HARNESS_TRANSPORTS[provider.session?.kind ?? ""]?.sessionKey?.(opts) ?? ""
+  )
+}
+
+// Opens the provider's session on its own protocol.
+async function openSession(
+  provider: CliRoute["provider"],
+  opts: SessionAsk,
+): Promise<{
+  session: SessionHandle
+  systemPromptAppended: boolean
+  key: string
+}> {
+  const base: SessionOpenOptions = {
+    env: opts.env,
+    cwd: opts.cwd,
+    config: opts.config,
+    systemPrompt: opts.systemPrompt,
+    model: opts.model,
+    effort: opts.effort,
+  }
+  const transport = HARNESS_TRANSPORTS[provider.session?.kind ?? ""]
+  if (transport) {
+    const opened = await transport.open(base)
+    return {
+      ...opened,
+      key: transport.sessionKey?.(base) ?? "",
+    }
+  }
+  const opened = await openAntigravitySession({ ...base, hooks: opts.hooks })
+  return {
+    session: acpHandle(opened.session),
+    systemPromptAppended: opened.systemPromptAppended,
+    key: "",
+  }
+}
+
+// Turns the bridge cannot serve on a session and the headless run takes.
 class AcpUnavailable extends Error {}
 
-async function runAntigravityAcp(
+async function runSession(
   route: CliRoute,
   body: Record<string, unknown>,
   opts: RunOpts,
   handlers: RunHandlers,
   config: unknown,
-  conversations: AntigravityConversation[],
+  pool: ConversationPool,
+  effort: string | undefined,
 ): Promise<RunOutcome> {
+  let conversations = pool.get(route.provider.id)
+  if (!conversations) {
+    conversations = []
+    pool.set(route.provider.id, conversations)
+  }
   const flat = flattenMessages(body.messages)
   const thread = threadMessages(body.messages)
-  const continued = continuationOf(conversationView(conversations), thread)
-  let conversation: AntigravityConversation
-  let prompt: Record<string, unknown>[] = []
+  const ask = {
+    model: route.model.cliModel,
+    effort,
+  }
+  // A session that fixed another model or effort at startup cannot
+  // take this turn: the thread then reads as a new conversation.
+  const key = sessionKeyFor(route.provider, { ...ask } as SessionOpenOptions)
+  const usable = conversations.filter(
+    (item) => !item.session?.live || !item.key || item.key === key,
+  )
+  const continued = continuationOf(conversationView(usable), thread)
+  let conversation: SessionConversation
+  let prompt: SessionBlock[] = []
   if (continued) {
-    conversation = conversations[
-      continued.conversation
-    ] as AntigravityConversation
+    conversation = usable[continued.conversation] as SessionConversation
     prompt = contentBlocks(
       (continued.message as { content?: unknown } | null)?.content,
     )
@@ -482,15 +616,16 @@ async function runAntigravityAcp(
     opts.sweep?.()
     const idle = conversations.filter((item) => !item.busy)
     while (conversations.length >= MAX_CONVERSATIONS && idle.length > 0) {
-      const oldest = idle.shift() as AntigravityConversation
+      const oldest = idle.shift() as SessionConversation
       conversations.splice(conversations.indexOf(oldest), 1)
       void closeConversation(oldest)
     }
     if (conversations.length >= MAX_CONVERSATIONS)
-      throw new AcpUnavailable("every agent process is busy")
+      throw new AcpUnavailable("every harness process is busy")
     conversation = {
       turns: [],
       session: null,
+      key: "",
       hooks: {},
       busy: true,
       lastUsed: Date.now(),
@@ -498,11 +633,8 @@ async function runAntigravityAcp(
     conversations.push(conversation)
     if (opts.trace) opts.trace.acp = "new"
   }
-  // Whether this turn opens the session the conversation will run on.
-  const fresh = !continued || conversation.session === null
-
-  let streamed = ""
-  let sawDelta = false
+  // Antigravity streams through its ACP notifications; the other
+  // harnesses through the session's own onDelta.
   conversation.hooks.onNotification = (_method: string, params: unknown) => {
     const update = (params as { update?: Record<string, unknown> } | null)
       ?.update
@@ -510,34 +642,44 @@ async function runAntigravityAcp(
     const chunk = update.content as { type?: unknown; text?: unknown } | null
     if (chunk?.type !== "text" || typeof chunk.text !== "string" || !chunk.text)
       return
-    sawDelta = true
-    streamed += chunk.text
-    handlers.onDelta(chunk.text)
+    conversation.session?.onDelta?.(chunk.text)
   }
+  // Whether this turn opens the session the conversation will run on.
+  const fresh = !continued || conversation.session === null
+
+  let streamed = ""
+  let sawDelta = false
   conversation.busy = true
   let settle: (() => void) | undefined
   try {
     if (fresh) {
-      const opened = await openAntigravitySession({
+      const opened = await openSession(route.provider, {
         env: opts.env,
         cwd: opts.workspace,
         config,
         systemPrompt: flat.system,
         hooks: conversation.hooks,
+        ...ask,
       })
       conversation.session = opened.session
+      conversation.key = opened.key
       prompt = catchUpBlocks(flat, opened.systemPromptAppended)
-      // The agent now holds the whole thread, the new user turn included.
+      // The harness now holds the whole thread, the new user turn included.
       conversation.turns = thread.map((item) => item.turn.fp)
     }
-    const session = conversation.session as AntigravitySession
-    if (route.model.cliModel) await session.setModel(route.model.cliModel)
+    const session = conversation.session as SessionHandle
+    if (route.model.cliModel) await session.setModel?.(route.model.cliModel)
+    session.onDelta = (text) => {
+      sawDelta = true
+      streamed += text
+      handlers.onDelta(text)
+    }
 
-    // A prompt ends its turn on session/cancel; an agent that does not
-    // answer it loses its process, and the turn with it.
+    // A prompt ends its turn on cancel; a harness that does not answer
+    // it loses its process, and the turn with it.
     let settled = false
     const onCancel = () => {
-      session.client.notify("session/cancel", { sessionId: session.sessionId })
+      session.cancel()
       setTimeout(() => {
         if (!settled) void closeConversation(conversation)
       }, CANCEL_SETTLE_MS).unref?.()
@@ -547,13 +689,8 @@ async function runAntigravityAcp(
       settled = true
       handlers.signal.removeEventListener("abort", onCancel)
     }
-    const result = await session.client
-      .request<{ stopReason?: unknown; usage?: Record<string, unknown> }>(
-        "session/prompt",
-        { sessionId: session.sessionId, prompt },
-      )
-      .finally(() => settle?.())
-    if (handlers.signal.aborted || result?.stopReason === "cancelled")
+    const result = await session.prompt(prompt).finally(() => settle?.())
+    if (handlers.signal.aborted || result.stopReason === "cancelled")
       throw new BridgeError(499, "request aborted")
     if (sawDelta) {
       // A continued session was told one new turn; a new one the whole
@@ -563,35 +700,26 @@ async function runAntigravityAcp(
       conversation.turns.push(
         replyFingerprint(streamed) ?? `${conversation.turns.length}`,
       )
-      const usage = result?.usage
-      const count = (key: string) => {
-        const value = usage?.[key]
-        return typeof value === "number" && Number.isFinite(value) ? value : 0
-      }
-      // This agent's inputTokens leaves the cached read out (T3 Code's
-      // reading of the same counters), so the prompt is the sum.
-      return {
-        text: streamed,
-        usage: usage
-          ? {
-              promptTokens: count("inputTokens") + count("cachedReadTokens"),
-              completionTokens: count("outputTokens"),
-            }
-          : undefined,
-      }
+      return { text: streamed, usage: result.usage }
     }
     // No reply and no error is not an answer only this path could give:
     // let the headless run try.
     throw new AcpUnavailable(
-      session.client.stderr().trim() ||
-        `${route.provider.label} ended the turn without a reply`,
+      `${route.provider.label} ended the turn without a reply`,
     )
   } catch (error) {
-    if (error instanceof AntigravityAuthError)
+    if (
+      error instanceof AntigravityAuthError ||
+      error instanceof SessionAuthError
+    )
       throw new BridgeError(
         401,
         `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
       )
+    // The harness answered with a failure: the headless run would say
+    // the same.
+    if (error instanceof SessionTurnError)
+      throw new BridgeError(502, describe(error))
     if (handlers.signal.aborted && !(error instanceof BridgeError))
       throw new BridgeError(499, "request aborted")
     // A reply already streaming cannot be taken back: the turn fails.
@@ -602,10 +730,10 @@ async function runAntigravityAcp(
     throw error
   } finally {
     settle?.()
-    conversation.hooks.onNotification = undefined
+    if (conversation.session) conversation.session.onDelta = undefined
     conversation.busy = false
     conversation.lastUsed = Date.now()
-    // A conversation that never opened, or lost its agent, is worth
+    // A conversation that never opened, or lost its harness, is worth
     // nothing to the next turn.
     if (!continued && !conversation.session?.live)
       conversations.splice(conversations.indexOf(conversation), 1)
@@ -648,7 +776,7 @@ async function runCli(
   body: Record<string, unknown>,
   opts: RunOpts,
   handlers: RunHandlers,
-  conversations: AntigravityConversation[] = [],
+  pool: ConversationPool = new Map(),
 ): Promise<RunOutcome> {
   const flat = flattenMessages(body.messages)
   const effortRaw =
@@ -671,6 +799,33 @@ async function runCli(
     // discovery degrades to the transcript; never fail the turn
   }
   const bin = binFor(route, opts.env)
+  const session = route.provider.session
+  const headless =
+    opts.env.OPEN_BOT_CLI_TRANSPORT === "headless" ||
+    (route.provider.id === "antigravity" &&
+      opts.env.OPEN_BOT_AGY_TRANSPORT === "headless")
+  if (session && !headless) {
+    try {
+      const outcome = await runSession(
+        route,
+        body,
+        opts,
+        handlers,
+        config,
+        pool,
+        effort,
+      )
+      if (opts.trace) opts.trace.transport = session.kind
+      return outcome
+    } catch (error) {
+      // Only a turn that never started streaming may change horses.
+      if (error instanceof BridgeError) throw error
+      if (session.kind === "codex") throw new BridgeError(502, describe(error))
+      if (opts.trace) opts.trace.acpError = describe(error).slice(0, 240)
+    }
+  }
+  if (route.provider.id === "codex")
+    throw new BridgeError(502, "Codex has no headless run")
   if (route.provider.id === "claude-code") {
     return runOnce(
       prepareClaude(route, flat, effort, opts.env, config),
@@ -681,24 +836,6 @@ async function runCli(
     )
   }
   if (route.provider.id === "antigravity") {
-    if (opts.env.OPEN_BOT_AGY_TRANSPORT !== "headless") {
-      try {
-        const outcome = await runAntigravityAcp(
-          route,
-          body,
-          opts,
-          handlers,
-          config,
-          conversations,
-        )
-        if (opts.trace) opts.trace.transport = "acp"
-        return outcome
-      } catch (error) {
-        // Only a turn that never started streaming may change horses.
-        if (error instanceof BridgeError) throw error
-        if (opts.trace) opts.trace.acpError = describe(error).slice(0, 240)
-      }
-    }
     // The CLI takes no MCP servers per run: the desktop's servers live in
     // its own config file, aligned here so the run sees what opencode sees.
     if (opts.trace) opts.trace.transport = "headless"
@@ -719,6 +856,7 @@ async function runCli(
       handlers,
     )
   }
+  if (opts.trace) opts.trace.transport = "headless"
   // Muse fails the whole run when a configured MCP server cannot
   // start; drop the named server and retry while nothing streamed yet.
   const servers = bridgeMcpServers(config, opts.env)
@@ -788,7 +926,7 @@ async function runOnce(
     }
   }
   handlers.signal.addEventListener("abort", onAbort, { once: true })
-  const parse = LINE_PARSERS[route.provider.id]
+  const parse = LINE_PARSERS[route.provider.id] ?? parseNothing
   let streamed = ""
   let sawDelta = false
   const assistantTexts: string[] = []
@@ -870,6 +1008,14 @@ async function runOnce(
           `${route.provider.label} run failed`,
       )
     }
+    // A run that says it needs a sign-in is a logged-out CLI whatever
+    // its exit code (Claude Code exits 1 on its "Not logged in" reply).
+    if (looksLoggedOut(fallback) && !result?.usage?.completionTokens) {
+      throw new BridgeError(
+        401,
+        `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
+      )
+    }
     if (code !== 0) {
       const detail = (stderrTail.trim() || stdoutTail.trim() || fallback).slice(
         -500,
@@ -920,7 +1066,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       : options.logPath
   const home = env.HOME || homedir()
   const encoder = new TextEncoder()
-  const conversations: AntigravityConversation[] = []
+  const conversations: ConversationPool = new Map()
 
   async function chatCompletions(req: Request) {
     const body = (await req.json().catch(() => null)) as Record<
@@ -934,7 +1080,10 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       )
     }
     const modelId = typeof body.model === "string" ? body.model : ""
-    const route = routeCliModel(modelId, rememberedCliModels(home))
+    const route = routeCliModel(modelId, {
+      ...rememberedCliModels(home),
+      ...rememberedHarnessModels(home),
+    })
     if (!route) {
       return Response.json(
         {

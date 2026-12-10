@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { discoverCliModels } from "./antigravity"
+import { discoverHarnessModels } from "./harness"
 import { mergeCliProviderConfig } from "./providers"
 import { syncCliSkills } from "./server"
 
@@ -20,10 +21,16 @@ try {
   config = {}
 }
 // A CLI that publishes its own catalog (Antigravity: `agy models`, what
-// the signed-in plan can use) gets that list in opencode.json, so the
-// picker offers what the account really has. With no catalog discovered
+// the signed-in plan can use; Muse and Codex: their session protocols)
+// gets that list in opencode.json, so the picker offers what the
+// account really has. With no catalog discovered
 // or remembered, the entry falls back to the registry list.
-const discovered = discoverCliModels({ home, env: process.env })
+const discovered = {
+  ...discoverCliModels({ home, env: process.env }),
+  ...(await discoverHarnessModels({ home, env: process.env }).catch(
+    () => ({}),
+  )),
+}
 const merged = mergeCliProviderConfig(config, discovered)
 writeFileSync(path, `${JSON.stringify(merged)}\n`)
 // Seed every CLI skill root so interactive claude/muse/agy use inside

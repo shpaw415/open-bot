@@ -22,11 +22,19 @@ import {
   routeCliModel,
 } from "./providers"
 
-test("registry covers the three CLIs with unique bare model ids", () => {
+test("registry covers the four CLIs with unique bare model ids", () => {
   expect(cliProviders.map((item) => item.id)).toEqual([
     "claude-code",
     "muse-code",
     "antigravity",
+    "codex",
+  ])
+  // Every CLI keeps a conversation on its own protocol.
+  expect(cliProviders.map((item) => [item.id, item.session?.kind])).toEqual([
+    ["claude-code", "claude"],
+    ["muse-code", "muse"],
+    ["antigravity", "acp"],
+    ["codex", "codex"],
   ])
   const ids = cliProviders.flatMap((item) =>
     item.models.map((model) => model.id),
@@ -34,12 +42,12 @@ test("registry covers the three CLIs with unique bare model ids", () => {
   expect(new Set(ids).size).toBe(ids.length)
 })
 
-test("antigravity is the one catalog-discovering provider", () => {
+test("the CLIs that publish a catalog discover it", () => {
   const agy = cliProviderById("antigravity")
   expect(agy?.discover).toBe(true)
   expect(
     cliProviders.filter((item) => item.discover).map((item) => item.id),
-  ).toEqual(["antigravity"])
+  ).toEqual(["antigravity", "codex"])
   // The desktop launcher's pair, not a CLI subcommand.
   expect(agy?.loginArgs).toEqual(["login"])
   expect(agy?.logoutArgs).toEqual(["logout"])
@@ -557,6 +565,13 @@ test("parseCliStatus maps probe output, tolerates missing rows", () => {
       loggedIn: false,
       account: null,
     },
+    {
+      id: "codex",
+      label: "Codex",
+      installed: false,
+      loggedIn: false,
+      account: null,
+    },
   ])
   expect(parseCliStatus("nope")).toBeNull()
   expect(parseCliStatus({})).toBeNull()
@@ -588,6 +603,7 @@ test("parseCliStatus carries the catalog a CLI published for the account", () =>
     ["claude-code", false, undefined],
     ["muse-code", false, undefined],
     ["antigravity", true, undefined],
+    ["codex", false, undefined],
   ])
   expect(
     parseCliStatus({ antigravity: { models: ["junk"] } })?.[2]?.models,
