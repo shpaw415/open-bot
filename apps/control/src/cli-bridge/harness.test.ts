@@ -7,6 +7,7 @@
 import { beforeEach, expect, test } from "bun:test"
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -365,4 +366,152 @@ test("openTestSession exposes each transport's contract", async () => {
     await opened.session.close()
     expect(opened.session.live).toBe(false)
   }
+})
+
+// A streaming answer, every frame — the comment lines a client ignores
+// included.
+async function stream(
+  body: Record<string, unknown>,
+  extra: Record<string, string> = {},
+) {
+  const bridge = createBridgeFetch({
+    workspace: dir,
+    env: { ...env, ...extra },
+    logPath: null,
+  })
+  const res = await bridge(
+    new Request("http://bridge.local/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ stream: true, ...body }),
+    }),
+  )
+  return { status: res.status, body: await res.text() }
+}
+
+type Frame = { choices?: { delta?: Record<string, unknown> }[] }
+
+const frames = (text: string): Frame[] =>
+  text
+    .split("\n")
+    .filter((line) => line.startsWith("data: {"))
+    .map((line) => JSON.parse(line.slice(6)) as Frame)
+
+const ofDelta = (text: string, key: string) =>
+  frames(text)
+    .map((frame) => frame.choices?.[0]?.delta?.[key])
+    .filter((value): value is string => typeof value === "string")
+    .join("")
+
+test("the harness's tool calls reach the stream as reasoning, not as its reply", async () => {
+  const cases = [
+    ["haiku", '[tool] Bash: {"command":"ls -la"}\n', "session-1"],
+    ["default", "[tool] list files\n", "muse turn-1"],
+    ["gpt-6.2-sol", "[tool] $ ls -la\n", "codex-1"],
+  ] as const
+  for (const [model, activity, reply] of cases) {
+    const out = await stream({ model, messages: [user("hello")] })
+    expect(out.status).toBe(200)
+    // The stream opens at once, so a client waiting for bytes has them.
+    expect(out.body.startsWith(": open\n\n")).toBe(true)
+    expect(ofDelta(out.body, "reasoning_content")).toBe(activity)
+    expect(ofDelta(out.body, "content")).toBe(reply)
+  }
+})
+
+test("a non-streaming answer carries the same activity", async () => {
+  const ask = await completions()
+  const out = await ask({ model: "default", messages: [user("hello")] })
+  expect(
+    (out.body as { choices: { message: { reasoning_content?: string } }[] })
+      .choices[0].message.reasoning_content,
+  ).toBe("[tool] list files\n")
+})
+
+test("a silent turn keeps its stream open", async () => {
+  const controller = new AbortController()
+  const bridge = createBridgeFetch({
+    workspace: dir,
+    env: { ...env, OPEN_BOT_CLI_KEEPALIVE_MS: "150" },
+    logPath: null,
+  })
+  const pending = bridge(
+    new Request("http://bridge.local/v1/chat/completions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "default",
+        stream: true,
+        messages: [user("HANG")],
+      }),
+      signal: controller.signal,
+    }),
+  )
+  setTimeout(() => controller.abort(), 1000)
+  const out = await pending
+  const text = await out.text()
+  expect(text.startsWith(": open\n\n: keep-alive\n\n")).toBe(true)
+  // One every 150 ms in a second: the stream was never silent for long.
+  expect(text.split(": keep-alive").length - 1).toBeGreaterThanOrEqual(4)
+  // A comment is not an event: nothing reached a client before the abort.
+  expect(ofDelta(text, "content")).toBe("")
+})
+
+test("a retry of an aborted turn resumes the session that started it", async () => {
+  const ask = await completions()
+  const controller = new AbortController()
+  const turn = { model: "default", messages: [user("HANG")] }
+  const first = ask(turn, controller.signal)
+  await Bun.sleep(250)
+  controller.abort()
+  expect((await first).status).toBe(499)
+  // opencode retries the request it aborted: the same thread again.
+  const again = await ask(turn)
+  expect(again.status).toBe(200)
+  expect(answer(again)).toBe("muse turn-2")
+  const rows = launches("muse")
+  // One harness process, asked for the turn twice on the same session.
+  expect(rows.filter((row) => row.argv)).toHaveLength(1)
+  const turns = rows.filter((row) => row.turnStart)
+  expect(turns).toHaveLength(2)
+  expect(new Set(turns.map((row) => row.pid)).size).toBe(1)
+})
+
+test("Antigravity's tool calls are reported once, however it updates them", async () => {
+  const agy = join(dir, "agy-stub-bin")
+  writeFileSync(
+    agy,
+    `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`,
+  )
+  chmodSync(agy, 0o755)
+  const out = await stream(
+    { model: "gemini-4-hydrogen-high", messages: [user("hello")] },
+    { OPEN_BOT_AGY_BIN: agy, STUB_TOOLS: "1" },
+  )
+  expect(out.status).toBe(200)
+  expect(ofDelta(out.body, "reasoning_content")).toBe("[tool] list files\n")
+  expect(ofDelta(out.body, "content")).toContain("hello")
+})
+
+test("a thread's title is answered without starting a harness", async () => {
+  const titleRequest = (stream: boolean) => ({
+    model: "haiku",
+    stream,
+    messages: [
+      {
+        role: "system",
+        content:
+          "You are a title generator. You output ONLY a thread title. Nothing else.\n\n<task>…",
+      },
+      { role: "user", content: "Generate a title for this conversation:\n" },
+      { role: "user", content: "## Fix the login bug" },
+    ],
+  })
+  const ask = await completions()
+  const plain = await ask(titleRequest(false))
+  expect(answer(plain)).toBe("Fix the login bug")
+  const out = await stream(titleRequest(true))
+  expect(ofDelta(out.body, "content")).toBe("Fix the login bug")
+  // No harness was started for it: nothing was even recorded.
+  expect(existsSync(capture)).toBe(false)
 })

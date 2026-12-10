@@ -177,7 +177,12 @@ test("a discovery that fails keeps the remembered catalog", () => {
   const withBin = (bin: string) => ({
     home,
     cwd: home,
-    env: { HOME: home, OPEN_BOT_AGY_BIN: bin },
+    env: {
+      HOME: home,
+      OPEN_BOT_AGY_BIN: bin,
+      // No pause between the discovery's two attempts.
+      OPEN_BOT_AGY_DISCOVERY_RETRY_MS: "0",
+    },
   })
   const good = stub(
     "agy-good",

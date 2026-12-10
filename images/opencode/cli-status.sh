@@ -64,6 +64,20 @@ if command -v agy >/dev/null 2>&1 && [ -x "${AGY_REAL_BIN:-/opt/antigravity/agy}
     [ -s "$token" ] && agy_logged=1
   done
   agy_cache="$HOME/.open-bot/cli-bridge/antigravity-models.json"
+  # The plan's catalog was never discovered: the sign-in's own refresh
+  # can run before the CLI can list models (seen on a first sign-in).
+  # Discover it now, once — the merge is idempotent — under a lock so
+  # two probes do not both run it.
+  if [ "$agy_logged" = "1" ] && [ ! -s "$agy_cache" ]; then
+    agy_lock="$HOME/.open-bot/cli-bridge/antigravity-discover.lock"
+    if [ -d "$agy_lock" ] && [ -n "$(find "$agy_lock" -maxdepth 0 -mmin +2 2>/dev/null)" ]; then
+      rm -rf "$agy_lock"
+    fi
+    if mkdir "$agy_lock" 2>/dev/null; then
+      timeout 90 bun /opt/open-bot/cli-bridge/apply-config.ts >/dev/null 2>&1 || true
+      rmdir "$agy_lock" 2>/dev/null || true
+    fi
+  fi
   if [ -s "$agy_cache" ]; then
     agy_models=$(jq -c '[.models[]? | {id: .id, name: (.name // .id)}]' "$agy_cache" 2>/dev/null || true)
   fi

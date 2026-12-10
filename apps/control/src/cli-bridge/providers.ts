@@ -262,6 +262,8 @@ export function cliModelsFor(
 // The opencode.json `.provider` entries for every CLI. No apiKey in
 // options on purpose: connected state comes from the auth.json entry the
 // control plane syncs from the CLI's real login state.
+export const PROVIDER_TIMEOUT_MS = 30 * 60_000
+
 export function opencodeCliProviderConfig(discovered: DiscoveredModels = {}) {
   const out: Record<string, unknown> = {}
   for (const provider of cliProviders) {
@@ -280,7 +282,19 @@ export function opencodeCliProviderConfig(discovered: DiscoveredModels = {}) {
     out[provider.id] = {
       npm: "@ai-sdk/openai-compatible",
       name: `${provider.label} (subscription)`,
-      options: { baseURL: CLI_BRIDGE_URL },
+      options: {
+        baseURL: CLI_BRIDGE_URL,
+        // opencode aborts a provider request that sends no headers, or
+        // no stream chunk, for 5 minutes. An agent that works through
+        // tool calls says nothing for far longer than that (measured: a
+        // turn killed at 300 s and retried from zero), so the window is
+        // widened here and the bridge's keep-alive covers the stream.
+        headerTimeout: PROVIDER_TIMEOUT_MS,
+        chunkTimeout: PROVIDER_TIMEOUT_MS,
+        // The harness's tool calls reach the thread as reasoning
+        // (the CLI runs its own loop; opencode sees one message).
+        includeReasoning: true,
+      },
       models,
     }
   }
@@ -396,6 +410,31 @@ export function flattenMessages(messages: unknown): FlattenedRequest {
     prompt: `Conversation so far:\n\n${transcript}\n\nReply to the last user message above. Continue as the assistant; send one final message only.`,
     images,
   }
+}
+
+// opencode names a new thread with a request of its own to the
+// session's model. On an agent harness that request is a whole session —
+// a second agent process, the subscription's quota, half a minute — for
+// one line, so the title is taken from what the user asked instead.
+// Null when the request is not that one.
+export const TITLE_SYSTEM_PREFIX = "You are a title generator."
+export const TITLE_MAX = 50
+
+export function localTitle(system: string, firstMessage: string) {
+  if (!system.startsWith(TITLE_SYSTEM_PREFIX)) return null
+  const line =
+    firstMessage
+      .split(/\r?\n/)
+      .map((item) => item.trim())
+      .find(Boolean) ?? ""
+  const clean = line
+    .replace(/[#*`>_~|]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+  if (!clean) return null
+  if (clean.length <= TITLE_MAX) return clean
+  const cut = clean.slice(0, TITLE_MAX).replace(/\s+\S*$/, "")
+  return `${cut || clean.slice(0, TITLE_MAX)}…`
 }
 
 export type CliEvent = {
@@ -577,6 +616,8 @@ export function completionBody(
   model: string,
   text: string,
   usage?: { promptTokens: number; completionTokens: number },
+  // What the harness did before it replied, one line per tool call.
+  reasoning?: string,
 ) {
   return {
     id,
@@ -586,7 +627,11 @@ export function completionBody(
     choices: [
       {
         index: 0,
-        message: { role: "assistant", content: text },
+        message: {
+          role: "assistant",
+          content: text,
+          ...(reasoning ? { reasoning_content: reasoning } : {}),
+        },
         finish_reason: "stop",
       },
     ],

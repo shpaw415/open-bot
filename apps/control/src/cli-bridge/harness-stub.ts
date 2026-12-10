@@ -116,6 +116,31 @@ if (kind === "claude") {
         continue
       }
       say({ type: "system", subtype: "status", status: "requesting" })
+      say({
+        type: "assistant",
+        message: {
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_1",
+              name: "Bash",
+              input: { command: "ls -la" },
+            },
+          ],
+        },
+      })
+      say({
+        type: "user",
+        message: {
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_1",
+              content: "file.txt",
+            },
+          ],
+        },
+      })
       delta("ses")
       delta(`sion-${turn}`)
       say({
@@ -143,6 +168,7 @@ const note = (method: string, params: Record<string, unknown>) =>
 if (kind === "muse") {
   record({ argv: process.argv.slice(3) })
   let turn = 0
+  let hung = false
   for await (const chunk of Bun.stdin.stream()) {
     for (const line of new TextDecoder().decode(chunk).split("\n")) {
       if (!line.trim()) continue
@@ -222,7 +248,12 @@ if (kind === "muse") {
           item: { kind: "agentMessage", itemId: `m${turn}` },
           viewCursor: "v2",
         })
-        if (prompt.includes("HANG")) continue
+        // HANG hangs once: a client that retries the same turn finds the
+        // session answering it the second time.
+        if (prompt.includes("HANG") && !hung) {
+          hung = true
+          continue
+        }
         if (prompt.includes("FAIL") || prompt.includes("LOGOUT")) {
           note("turn/completed", {
             sessionId: "ses_muse",
@@ -235,6 +266,17 @@ if (kind === "muse") {
           })
           continue
         }
+        note("item/started", {
+          sessionId: "ses_muse",
+          item: { kind: "toolCall", itemId: "tool1", title: "list files" },
+          viewCursor: "v2b",
+        })
+        note("item/completed", {
+          sessionId: "ses_muse",
+          itemId: "tool1",
+          item: { kind: "toolCall" },
+          viewCursor: "v2c",
+        })
         note("item/delta", {
           sessionId: "ses_muse",
           itemId: `m${turn}`,
@@ -349,6 +391,26 @@ if (kind === "codex") {
           })
           continue
         }
+        note("item/started", {
+          threadId: "th1",
+          turnId,
+          item: {
+            type: "commandExecution",
+            id: "cmd1",
+            command: "ls -la",
+            status: "inProgress",
+          },
+        })
+        note("item/completed", {
+          threadId: "th1",
+          turnId,
+          item: {
+            type: "commandExecution",
+            id: "cmd1",
+            command: "ls -la",
+            status: "completed",
+          },
+        })
         note("item/agentMessage/delta", {
           threadId: "th1",
           turnId,

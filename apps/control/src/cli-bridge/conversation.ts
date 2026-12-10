@@ -108,6 +108,35 @@ export type Continuation = {
   message: unknown
 }
 
+export type Resent = { conversation: number; message: unknown }
+
+// The live, idle conversation that already holds exactly this thread —
+// what a client's retry of a turn it aborted sends (opencode retries a
+// provider request it timed out; the turn is the same one). The harness
+// is asked for that last user turn again on the session that already
+// did part of the work, instead of a new one told the whole thread.
+export function resentOf(
+  conversations: readonly (HeldTurns & { busy: boolean; live: boolean })[],
+  thread: readonly { turn: Turn; message: unknown }[],
+): Resent | null {
+  if (thread.length === 0) return null
+  const last = thread.at(-1) as { turn: Turn; message: unknown }
+  if (last.turn.role !== "user") return null
+  for (const [index, conversation] of conversations.entries()) {
+    if (
+      conversation.busy ||
+      !conversation.live ||
+      conversation.turns.length !== thread.length
+    )
+      continue
+    const same = thread.every(
+      (item, at) => item.turn.fp === conversation.turns[at],
+    )
+    if (same) return { conversation: index, message: last.message }
+  }
+  return null
+}
+
 // Whether the incoming thread continues a known conversation with a
 // single new user turn — the only shape sent as a bare follow-up.
 export function continuationOf(
