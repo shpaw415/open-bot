@@ -129,11 +129,12 @@ rm -f /home/agent/.open-bot/apt-restore.done
 run() {
   su -s /bin/sh agent -c "export HOME=/home/agent; $1"
 }
-# CLI subscription providers: merge the claude-code / muse-code entries
-# into opencode.json (idempotent; registry lives in the bridge module),
-# then supervise the OpenAI-compatible bridge on 127.0.0.1:4760 that
-# those providers point at. Login state is synced into auth.json by the
-# control plane; a logged-out CLI simply stays disconnected.
+# CLI subscription providers: merge the claude-code / muse-code /
+# antigravity entries into opencode.json (idempotent; registry lives in
+# the bridge module), then supervise the OpenAI-compatible bridge on
+# 127.0.0.1:4760 that those providers point at. Login state is synced
+# into auth.json by the control plane; a logged-out CLI simply stays
+# disconnected.
 run "bun /opt/open-bot/cli-bridge/apply-config.ts" || true
 (
   while true; do

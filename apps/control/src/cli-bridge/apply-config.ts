@@ -4,12 +4,14 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { discoverCliModels } from "./antigravity"
 import { mergeCliProviderConfig } from "./providers"
 import { syncCliSkills } from "./server"
 
+const home = process.env.HOME || homedir()
 const path =
   process.env.OPEN_BOT_OPENCODE_CONFIG ??
-  join(homedir(), ".config", "opencode", "opencode.json")
+  join(home, ".config", "opencode", "opencode.json")
 
 let config: unknown = {}
 try {
@@ -17,12 +19,17 @@ try {
 } catch {
   config = {}
 }
-const merged = mergeCliProviderConfig(config)
+// A CLI that publishes its own catalog (Antigravity: `agy models`, what
+// the signed-in plan can use) gets that list in opencode.json, so the
+// picker offers what the account really has. With no catalog discovered
+// or remembered, the entry falls back to the registry list.
+const discovered = discoverCliModels({ home, env: process.env })
+const merged = mergeCliProviderConfig(config, discovered)
 writeFileSync(path, `${JSON.stringify(merged)}\n`)
-// Seed both CLI skill roots so interactive claude/muse use inside the
-// desktop sees the same skills before the first bridged turn.
+// Seed every CLI skill root so interactive claude/muse/agy use inside
+// the desktop sees the same skills before the first bridged turn.
 try {
-  syncCliSkills({ home: process.env.HOME || homedir(), config: merged })
+  syncCliSkills({ home, config: merged })
 } catch {
   // per-run sync retries before every chat request
 }

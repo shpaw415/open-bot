@@ -1,14 +1,16 @@
 // CLI bridge — runs inside the desktop container (bun, entrypoint
 // supervisor loop), serving an OpenAI-compatible API on 127.0.0.1:4760
-// that opencode calls as the claude-code / muse-code custom providers.
-// Each chat request spawns the CLI headless (claude -p stream-json,
-// muse exec --json) in /home/agent/workspace with the flattened thread
-// history and streams its text back as chat completion chunks. Aborting
-// the HTTP request (opencode's stop button) kills the CLI process.
+// that opencode calls as the claude-code / muse-code / antigravity custom
+// providers. Each chat request spawns the CLI headless (claude -p
+// stream-json, muse exec --json, agy --output-format stream-json) in
+// /home/agent/workspace with the flattened thread history and streams its
+// text back as chat completion chunks. Aborting the HTTP request
+// (opencode's stop button) kills the CLI process.
 //
-// The bridge never sees credentials: both CLIs read their own
+// The bridge never sees credentials: every CLI reads its own
 // subscription login under HOME. Runs are logged (no prompt content) to
 // ~/.open-bot/cli-bridge.log.
+
 import {
   appendFileSync,
   cpSync,
@@ -21,6 +23,7 @@ import {
 } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
+import { rememberedCliModels, syncAntigravityMcp } from "./antigravity"
 import {
   bridgeMcpServers,
   CLI_BRIDGE_PORT,
@@ -28,6 +31,7 @@ import {
   type CliId,
   type CliRoute,
   claudeMcpConfig,
+  cliModelsFor,
   cliProviders,
   completionBody,
   completionChunk,
@@ -37,6 +41,7 @@ import {
   museFailedMcpServer,
   museMcpPlan,
   opencodeSkillPaths,
+  parseAntigravityLine,
   parseClaudeLine,
   parseMuseLine,
   routeCliModel,
@@ -114,6 +119,14 @@ function readOpencodeConfig(env: Record<string, string | undefined>): unknown {
 const CLI_SKILL_ROOTS: Record<CliId, string> = {
   "claude-code": ".claude/skills",
   "muse-code": ".agents/skills",
+  antigravity: ".gemini/antigravity-cli/skills",
+}
+
+// One line of the CLI's stream → a bridge event.
+const LINE_PARSERS: Record<CliId, (line: string) => CliEvent | null> = {
+  "claude-code": parseClaudeLine,
+  "muse-code": parseMuseLine,
+  antigravity: parseAntigravityLine,
 }
 
 export function syncCliSkills(opts: {
@@ -273,6 +286,60 @@ function prepareMuse(
   }
 }
 
+// Settings for one run only (`--settings` is never saved): nobody can
+// answer a headless prompt, so artifact reviews never wait, and the
+// agent's file tools reach the whole home the way the ob-* CLIs on PATH
+// already do. The workspace is trusted for the same reason.
+function antigravitySettings(workspace: string) {
+  return JSON.stringify({
+    allowNonWorkspaceAccess: true,
+    artifactReviewPolicy: "always-proceed",
+    trustedWorkspaces: [workspace],
+  })
+}
+
+function prepareAntigravity(
+  route: CliRoute,
+  flat: ReturnType<typeof flattenMessages>,
+  workspace: string,
+): PreparedRun {
+  const temps: string[] = []
+  const args = [
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+    // The transcript is sent as typed: a message that happens to start
+    // with "/" must not run as a command.
+    "--disable-slash-commands",
+  ]
+  if (route.model.cliModel) args.push("--model", route.model.cliModel)
+  args.push("--settings", antigravitySettings(workspace))
+  // The CLI has no system-prompt flag; the system text leads the prompt.
+  let prompt = flat.system
+    ? `System instructions:\n${flat.system}\n\n---\n\n${flat.prompt}`
+    : flat.prompt
+  // Its stdin protocol takes text blocks only, so an image travels as a
+  // file for the CLI's own reading tool.
+  flat.images.forEach((image, index) => {
+    const file = tempFile(
+      `image-${index}`,
+      IMAGE_EXT[image.mediaType] ?? "png",
+      Buffer.from(image.dataBase64, "base64"),
+    )
+    temps.push(file)
+    prompt += `\n\n[attached image ${index + 1}: ${file} — open it with your file reading tool]`
+  })
+  return {
+    args,
+    // The prompt rides stdin: Linux caps a single argv entry at 128 KB,
+    // far below what a long transcript needs.
+    stdin: `${prompt}\n`,
+    cleanup: () => {
+      for (const item of temps) rmSync(item, { force: true })
+    },
+  }
+}
+
 type RunHandlers = {
   onDelta: (text: string) => void
   signal: AbortSignal
@@ -326,6 +393,26 @@ async function runCli(
   if (route.provider.id === "claude-code") {
     return runOnce(
       prepareClaude(route, flat, effort, opts.env, config),
+      bin,
+      route,
+      opts,
+      handlers,
+    )
+  }
+  if (route.provider.id === "antigravity") {
+    // The CLI takes no MCP servers per run: the desktop's servers live in
+    // its own config file, aligned here so the run sees what opencode sees.
+    try {
+      syncAntigravityMcp({
+        home: opts.env.HOME || homedir(),
+        config,
+        env: opts.env,
+      })
+    } catch {
+      // the run goes ahead with whatever servers the file already holds
+    }
+    return runOnce(
+      prepareAntigravity(route, flat, opts.workspace),
       bin,
       route,
       opts,
@@ -401,8 +488,7 @@ async function runOnce(
     }
   }
   handlers.signal.addEventListener("abort", onAbort, { once: true })
-  const parse =
-    route.provider.id === "claude-code" ? parseClaudeLine : parseMuseLine
+  const parse = LINE_PARSERS[route.provider.id]
   let streamed = ""
   let sawDelta = false
   const assistantTexts: string[] = []
@@ -469,9 +555,19 @@ async function runOnce(
       ? streamed
       : assistantTexts.join("") || result?.text || ""
     if (result?.isError) {
+      // A failed run whose own words say it needs a sign-in is a
+      // logged-out CLI (Antigravity reports one as an error result).
+      if (looksLoggedOut(`${result.error ?? ""}\n${stderrTail}`)) {
+        throw new BridgeError(
+          401,
+          `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
+        )
+      }
       throw new BridgeError(
         502,
-        result.text || `${route.provider.label} run failed`,
+        result.error?.trim() ||
+          result.text ||
+          `${route.provider.label} run failed`,
       )
     }
     if (code !== 0) {
@@ -522,6 +618,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     options.logPath === undefined
       ? join(homedir(), ".open-bot", "cli-bridge.log")
       : options.logPath
+  const home = env.HOME || homedir()
   const encoder = new TextEncoder()
 
   async function chatCompletions(req: Request) {
@@ -536,7 +633,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       )
     }
     const modelId = typeof body.model === "string" ? body.model : ""
-    const route = routeCliModel(modelId)
+    const route = routeCliModel(modelId, rememberedCliModels(home))
     if (!route) {
       return Response.json(
         {
@@ -657,10 +754,11 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     const url = new URL(req.url)
     if (url.pathname === "/healthz") return Response.json({ ok: true })
     if (url.pathname === "/v1/models" && req.method === "GET") {
+      const discovered = rememberedCliModels(home)
       return Response.json({
         object: "list",
         data: cliProviders.flatMap((provider) =>
-          provider.models.map((model) => ({
+          cliModelsFor(provider, discovered).map((model) => ({
             id: model.id,
             object: "model",
             owned_by: provider.id,

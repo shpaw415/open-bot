@@ -6,10 +6,12 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { cliProviders } from "./providers"
 import { createBridgeFetch, syncCliSkills } from "./server"
 
 const dir = mkdtempSync(join(tmpdir(), "ob-cli-bridge-"))
@@ -54,11 +56,28 @@ printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"
 )
 chmodSync(loggedOutStub, 0o755)
 
+// Stub agy: records argv + the stdin prompt, then emits the documented
+// stream-json shape (init, agent_response step deltas, one result).
+const agyCapture = join(dir, "agy-argv.txt")
+const agyStub = captureStub(
+  "agy-stub",
+  `#!/bin/sh
+printf '%s\\n' "$@" > "${agyCapture}"
+cat >> "${agyCapture}"
+printf '%s\\n' '{"event":"init","init":{"cwd":"/home/agent/workspace","tools":["run_command"],"permission_mode":"always-proceed"}}'
+printf '%s\\n' '{"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Gem"}}'
+printf '%s\\n' '{"event":"step_update","step_update":{"step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"ini says hi","usage":{"input_tokens":12,"output_tokens":3}}}'
+printf '%s\\n' '{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"Gemini says hi","usage":{"input_tokens":12,"output_tokens":3,"thinking_tokens":2,"cache_read_tokens":4,"total_tokens":15}}}'
+`,
+)
+chmodSync(agyStub, 0o755)
+
 const baseEnv = {
   ...process.env,
   HOME: home,
   OPEN_BOT_CLAUDE_BIN: claudeStub,
   OPEN_BOT_MUSE_BIN: museStub,
+  OPEN_BOT_AGY_BIN: agyStub,
   OPEN_BOT_OPENCODE_CONFIG: join(dir, "missing-opencode.json"),
 }
 
@@ -85,14 +104,14 @@ test("healthz and models list", async () => {
     ok: true,
   })
   const models = (await bridge(req("/v1/models")).then((r) => r.json())) as {
-    data: { id: string }[]
+    data: { id: string; owned_by: string }[]
   }
-  expect(models.data.map((item) => item.id)).toEqual([
-    "opus",
-    "sonnet",
-    "haiku",
-    "default",
-  ])
+  expect(models.data.map((item) => item.id)).toEqual(
+    cliProviders.flatMap((provider) =>
+      provider.models.map((model) => model.id),
+    ),
+  )
+  expect(models.data.at(-1)?.owned_by).toBe("antigravity")
 })
 
 test("non-stream claude completion joins deltas and maps usage", async () => {
@@ -174,6 +193,20 @@ test("syncCliSkills mirrors opencode skills into both CLI roots", () => {
   const synced = syncCliSkills({ home: skillHome, config: {} })
   expect(synced["claude-code"]).toEqual(["demo"])
   expect(synced["muse-code"]).toEqual(["demo"])
+  expect(synced.antigravity).toEqual(["demo"])
+  expect(
+    readFileSync(
+      join(
+        skillHome,
+        ".gemini",
+        "antigravity-cli",
+        "skills",
+        "demo",
+        "SKILL.md",
+      ),
+      "utf8",
+    ),
+  ).toContain("body")
   expect(
     readFileSync(
       join(skillHome, ".agents", "skills", "demo", "SKILL.md"),
@@ -305,4 +338,237 @@ test("missing CLI binary 502s naming the binary", async () => {
   // Bun.spawn of a missing binary reports via a non-zero exit instead of
   // throwing on some platforms; either way the bridge must not 200.
   expect(res.status).toBeGreaterThanOrEqual(500)
+})
+
+const AGY_MODEL = "gemini-4-hydrogen-high"
+
+// The agy stub writes its argv, one per line, then the stdin prompt.
+function agyRun() {
+  const text = readFileSync(agyCapture, "utf8")
+  const at = text.indexOf("System instructions:")
+  const cut = at < 0 ? text.length : at
+  return {
+    argv: text.slice(0, cut).split("\n").filter(Boolean),
+    stdin: text.slice(cut),
+  }
+}
+
+test("antigravity completion joins stream-json deltas and maps usage", async () => {
+  const res = await chat({
+    model: AGY_MODEL,
+    messages: [{ role: "user", content: "hi" }],
+  })
+  expect(res.status).toBe(200)
+  const body = (await res.json()) as {
+    model: string
+    choices: { message: { content: string } }[]
+    usage: { prompt_tokens: number; completion_tokens: number }
+  }
+  expect(body.model).toBe(AGY_MODEL)
+  expect(body.choices[0]?.message.content).toBe("Gemini says hi")
+  expect(body.usage).toMatchObject({ prompt_tokens: 12, completion_tokens: 3 })
+})
+
+test("antigravity runs headless on stdin: flags on argv, system-led prompt", async () => {
+  await chat({
+    model: AGY_MODEL,
+    messages: [
+      { role: "system", content: "be terse" },
+      { role: "user", content: "hi" },
+    ],
+  })
+  const { argv, stdin } = agyRun()
+  expect(argv.slice(0, 6)).toEqual([
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+    "--disable-slash-commands",
+    "--model",
+    AGY_MODEL,
+  ])
+  expect(argv[6]).toBe("--settings")
+  expect(JSON.parse(argv[7] ?? "")).toEqual({
+    allowNonWorkspaceAccess: true,
+    artifactReviewPolicy: "always-proceed",
+    trustedWorkspaces: [dir],
+  })
+  expect(argv).toHaveLength(8)
+  // No -p: a long transcript never meets the size cap of one argv entry.
+  expect(argv).not.toContain("-p")
+  expect(stdin.startsWith("System instructions:\nbe terse\n\n")).toBe(true)
+  expect(stdin).toContain("CLI bridge")
+  expect(stdin.endsWith("\n\n---\n\nhi\n")).toBe(true)
+})
+
+test("streaming antigravity completion emits SSE chunks, usage, [DONE]", async () => {
+  const res = await chat({
+    model: AGY_MODEL,
+    stream: true,
+    stream_options: { include_usage: true },
+    messages: [{ role: "user", content: "hi" }],
+  })
+  expect(res.status).toBe(200)
+  const text = await res.text()
+  expect(text).toContain('"content":"Gem"')
+  expect(text).toContain('"content":"ini says hi"')
+  expect(text).not.toContain("Gemini says hi")
+  expect(text).toContain('"finish_reason":"stop"')
+  expect(text).toContain('"prompt_tokens":12')
+  expect(text).toContain("data: [DONE]")
+})
+
+test("antigravity images travel as files the prompt names", async () => {
+  await chat({
+    model: AGY_MODEL,
+    messages: [
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "look" },
+          {
+            type: "image_url",
+            image_url: { url: "data:image/png;base64,AAA=" },
+          },
+        ],
+      },
+    ],
+  })
+  const { stdin } = agyRun()
+  const match =
+    /\[attached image 1: (\/tmp\/ob-cli-bridge-image-0-[^\s]+\.png)/.exec(stdin)
+  expect(match).not.toBeNull()
+  // The file lived for the run and is gone afterwards.
+  expect(existsSync(match?.[1] ?? "/nonexistent")).toBe(false)
+})
+
+test("logged-out antigravity surfaces 401 with a login hint", async () => {
+  const out = createBridgeFetch({
+    workspace: dir,
+    env: {
+      ...baseEnv,
+      OPEN_BOT_AGY_BIN: captureStub(
+        "agy-out",
+        `#!/bin/sh
+cat >/dev/null
+echo "Error: authentication required. Run 'agy' to log in, then retry." >&2
+printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"authentication failed or timed out","usage":{"input_tokens":0,"output_tokens":0}}}'
+exit 1
+`,
+      ),
+    },
+    logPath: null,
+  })
+  const res = await out(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [{ role: "user", content: "hi" }],
+    }),
+  )
+  expect(res.status).toBe(401)
+  const body = (await res.json()) as { error: { message: string } }
+  expect(body.error.message).toContain("Antigravity is not logged in")
+})
+
+test("a failed antigravity run surfaces the CLI's own error", async () => {
+  const out = createBridgeFetch({
+    workspace: dir,
+    env: {
+      ...baseEnv,
+      OPEN_BOT_AGY_BIN: captureStub(
+        "agy-bad-model",
+        `#!/bin/sh
+cat >/dev/null
+printf '%s\\n' '{"event":"result","result":{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection: nope is not a known model","usage":{"input_tokens":0,"output_tokens":0}}}'
+exit 1
+`,
+      ),
+    },
+    logPath: null,
+  })
+  const res = await out(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [{ role: "user", content: "hi" }],
+    }),
+  )
+  expect(res.status).toBe(502)
+  const body = (await res.json()) as { error: { message: string } }
+  expect(body.error.message).toBe(
+    "invalid model selection: nope is not a known model",
+  )
+})
+
+test("a model of the discovered catalog routes to antigravity", async () => {
+  const cacheHome = mkdtempSync(join(dir, "agy-catalog-"))
+  mkdirSync(join(cacheHome, ".open-bot", "cli-bridge"), { recursive: true })
+  writeFileSync(
+    join(cacheHome, ".open-bot", "cli-bridge", "antigravity-models.json"),
+    JSON.stringify({
+      at: 1,
+      models: [
+        { id: "gemini-9-titan-medium", name: "Gemini 9 Titan (Medium)" },
+      ],
+    }),
+  )
+  const dynamic = createBridgeFetch({
+    workspace: dir,
+    env: { ...baseEnv, HOME: cacheHome },
+    logPath: null,
+  })
+  const models = (await (await dynamic(req("/v1/models"))).json()) as {
+    data: { id: string; owned_by: string }[]
+  }
+  // The account's catalog replaces the fallback, provider order kept.
+  expect(models.data.map((item) => item.id)).toEqual([
+    ...cliProviders
+      .filter((item) => item.id !== "antigravity")
+      .flatMap((item) => item.models.map((model) => model.id)),
+    "gemini-9-titan-medium",
+  ])
+  expect(models.data.at(-1)?.owned_by).toBe("antigravity")
+  const res = await dynamic(
+    req("/v1/chat/completions", {
+      model: "gemini-9-titan-medium",
+      messages: [{ role: "user", content: "hi" }],
+    }),
+  )
+  expect(res.status).toBe(200)
+  expect(agyRun().argv).toContain("gemini-9-titan-medium")
+})
+
+test("antigravity runs sync the desktop's MCP servers into the CLI config", async () => {
+  const mcpHome = mkdtempSync(join(dir, "agy-mcp-"))
+  const configPath = join(dir, "opencode-agy-mcp.json")
+  writeFileSync(
+    configPath,
+    JSON.stringify({
+      mcp: { files: { type: "local", command: ["npx", "srv"] } },
+    }),
+  )
+  const env = {
+    ...baseEnv,
+    HOME: mcpHome,
+    OPEN_BOT_OPENCODE_CONFIG: configPath,
+    OPENVIKING_URL: "http://viking:1933",
+    OPENVIKING_API_KEY: "ukey",
+  }
+  const res = await createBridgeFetch({ workspace: dir, env, logPath: null })(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [{ role: "user", content: "hi" }],
+    }),
+  )
+  expect(res.status).toBe(200)
+  const path = join(mcpHome, ".gemini", "config", "mcp_config.json")
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
+    mcpServers: {
+      files: { command: "npx", args: ["srv"] },
+      openviking: {
+        serverUrl: "http://viking:1933/mcp",
+        headers: { Authorization: "Bearer ukey" },
+      },
+    },
+  })
+  // It carries the desktop's OpenViking key.
+  expect(statSync(path).mode & 0o777).toBe(0o600)
 })

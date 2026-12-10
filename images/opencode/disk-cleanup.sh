@@ -1,15 +1,21 @@
 #!/bin/sh
 # Daily disk housekeeping for the desktop home volume. Deletes stale
-# per-thread chromium profiles and package caches. Never touches chat
+# per-thread chromium profiles and package caches, and the Antigravity
+# CLI's saved conversations past their retention. Never touches chat
 # history (~/.local/share/opencode), the canonical browser profile
 # (~/.config/chromium), or the media vault. Print one JSON summary line;
 # appends it to ~/.open-bot/cleanup.log unless --dry-run.
 # Usage: disk-cleanup.sh [--age-days N] [--dry-run]
+# Env: OB_CHROME_HOME, OB_ROOT_HOME, OB_TMP_DIR, OB_SCREEN_LIST (tests),
+#      OB_AGY_BIN (the Antigravity CLI; default: agy on PATH),
+#      OB_AGY_KEEP (saved-conversation retention, default 30d).
 set -u
 home=${OB_CHROME_HOME:-/home/agent}
 root_home=${OB_ROOT_HOME:-/root}
 tmp_dir=${OB_TMP_DIR:-/tmp}
 screen_list=${OB_SCREEN_LIST:-/opt/open-bot/screen-list.sh}
+agy_bin=${OB_AGY_BIN:-}
+agy_keep=${OB_AGY_KEEP:-30d}
 age_days=3
 dry_run=0
 while [ $# -gt 0 ]; do
@@ -126,6 +132,25 @@ for dir in "$tmp_dir"/open-bot-runtime-*; do
     rm -rf "$dir"
   fi
 done
+
+# Every turn bridged to the Antigravity CLI is a saved conversation on the
+# home volume. The CLI's own cleaner drops the old ones — as the agent
+# user, since a root run would leave root-owned state in its place. The
+# chat history itself is opencode's and is not in there.
+if [ -z "$agy_bin" ] && command -v agy >/dev/null 2>&1; then
+  agy_bin=agy
+fi
+conversations=$home/.gemini/antigravity-cli/conversations
+if [ -n "$agy_bin" ] && [ "$dry_run" != 1 ] && [ -d "$conversations" ]; then
+  before=$(du -sb "$conversations" 2>/dev/null | cut -f1)
+  if [ "$(id -u)" = 0 ]; then
+    su -s /bin/sh agent -c "HOME='$home' timeout 120 '$agy_bin' conversations clean --older-than '$agy_keep' --yes" >/dev/null 2>&1 || true
+  else
+    HOME=$home timeout 120 "$agy_bin" conversations clean --older-than "$agy_keep" --yes >/dev/null 2>&1 || true
+  fi
+  after=$(du -sb "$conversations" 2>/dev/null | cut -f1)
+  freed=$((freed + ${before:-0} - ${after:-0}))
+fi
 
 mkdir -p "$home/.open-bot"
 log=$home/.open-bot/cleanup.log

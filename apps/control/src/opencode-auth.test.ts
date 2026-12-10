@@ -9,6 +9,7 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
+import { CLI_BRIDGE_KEY, cliProviders } from "./cli-bridge/providers"
 import * as shellModule from "./shell"
 
 // Spread the real modules: mock.module leaks into later files of the same
@@ -123,6 +124,22 @@ describe("team opencode auth snapshot storage", () => {
     })
     expect(Object.keys(snapshot.entries)).toEqual(["zai"])
     expect(teamOpencodeAuthPublic(snapshot).providers).toEqual(["zai"])
+  })
+
+  test("the CLI subscription bridge keys are per-desktop, never shared", () => {
+    // Every provider of the registry: a shared dummy key would mark the
+    // other desktops connected with no CLI signed in there.
+    const db = settingsDb()
+    const snapshot = setTeamOpencodeAuth(
+      db,
+      Object.fromEntries(
+        cliProviders.map((provider) => [
+          provider.id,
+          { type: "api", key: CLI_BRIDGE_KEY },
+        ]),
+      ),
+    )
+    expect(snapshot.entries).toEqual({})
   })
 
   test("filters oauth entries out of a legacy stored snapshot on read", () => {

@@ -55,12 +55,21 @@ function appProfile(home: string, name: string, ageMs = Date.now()) {
 }
 
 async function run(root: string, args: string[] = []) {
+  return runWith(root, {}, args)
+}
+
+async function runWith(
+  root: string,
+  extraEnv: Record<string, string>,
+  args: string[] = [],
+) {
   const proc = Bun.spawn(["sh", script, ...args], {
     env: {
       ...process.env,
       OB_CHROME_HOME: join(root, "home"),
       OB_ROOT_HOME: join(root, "roothome"),
       OB_SCREEN_LIST: join(root, "screen-list.sh"),
+      ...extraEnv,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -216,4 +225,39 @@ test("removes runtime dirs for dead displays only", async () => {
   } finally {
     holder.close()
   }
+})
+
+test("the Antigravity CLI's old saved conversations are cleaned, not dry-run", async () => {
+  const { root, home } = fixture()
+  const conversations = join(home, ".gemini/antigravity-cli/conversations")
+  mkdirSync(conversations, { recursive: true })
+  writeFileSync(join(conversations, "old"), "x".repeat(4096))
+  const calls = join(root, "agy-calls")
+  // A stand-in for `agy conversations clean`: records its argv and
+  // removes what it was pointed at.
+  const agy = join(root, "agy")
+  writeFileSync(
+    agy,
+    `#!/bin/sh
+echo "$*" >> "${calls}"
+rm -f "${conversations}/old"
+`,
+  )
+  chmodSync(agy, 0o755)
+  // Without the CLI: the sweep never runs.
+  const absent = await run(root)
+  expect(absent.code).toBe(0)
+  expect(existsSync(calls)).toBe(false)
+  expect(existsSync(join(conversations, "old"))).toBe(true)
+
+  const dry = await runWith(root, { OB_AGY_BIN: agy }, ["--dry-run"])
+  expect(existsSync(calls)).toBe(false)
+  expect(summary(dry.stdout).freedBytes).toBe(0)
+
+  const done = await runWith(root, { OB_AGY_BIN: agy, OB_AGY_KEEP: "2w" })
+  expect(readFileSync(calls, "utf8")).toBe(
+    "conversations clean --older-than 2w --yes\n",
+  )
+  expect(existsSync(join(conversations, "old"))).toBe(false)
+  expect(summary(done.stdout).freedBytes).toBe(4096)
 })

@@ -1990,10 +1990,10 @@ export async function syncChatAuth(
 }
 
 /**
- * Probe the CLI subscription providers (Claude Code, Muse) inside a
- * desktop via cli-status.sh. Returns null when the container is down or
- * the image predates the probe — callers treat that as "unknown", never
- * as logged out.
+ * Probe the CLI subscription providers (Claude Code, Muse, Antigravity)
+ * inside a desktop via cli-status.sh. Returns null when the container is
+ * down or the image predates the probe — callers treat that as "unknown",
+ * never as logged out.
  */
 export async function probeCliProviders(
   userId: string,
@@ -2073,7 +2073,8 @@ export async function syncCliAuth(
 
 /**
  * Interactive subscription login for a CLI provider (`claude auth
- * login`, `muse login`) over the same PTY path as spawnLogin.
+ * login`, `muse login`, `agy login`) over the same PTY path as
+ * spawnLogin.
  */
 export function spawnCliLogin(
   userId: string,

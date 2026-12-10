@@ -64,6 +64,49 @@ describe("login urls", () => {
     expect(scanner.flush()).toEqual([])
   })
 
+  test("OSC 8 hyperlinks yield the whole URL behind a wrapped copy", () => {
+    // The Antigravity sign-in screen: a 700-character OAuth URL that the
+    // UI hard-wraps across terminal lines, then the same URL as an
+    // OSC 8 link (ESC ] 8 ; params ; URI ESC \) — never wrapped.
+    const url = `https://accounts.google.com/o/oauth2/auth?access_type=offline&client_id=${"x".repeat(
+      120,
+    )}&state=abc`
+    const firstLine = url.slice(0, 100)
+    const stream = [
+      " Your browser should open automatically. If not:\r\n\r\n ",
+      `${firstLine}\r\n ${url.slice(100, 180)}\r\n ${url.slice(180)}\r\n\r\n`,
+      " → \x1b]8;id=abc;",
+      url.slice(0, 300),
+    ].join("")
+    const scanner = createLoginUrlScanner()
+    // The link is still arriving: only the cut plain-text copy is known.
+    expect(scanner.push(stream)).toEqual([firstLine])
+    expect(scanner.urls()).toEqual([firstLine])
+    scanner.push(`${url.slice(300)}\x1b\\\x1b]8;;\x1b\\ authenticate\r\n`)
+    expect(scanner.urls()).toEqual([url])
+    // A later chunk does not bring the fragment back.
+    scanner.push("\r\n authorization code...\r\n")
+    expect(scanner.urls()).toEqual([url])
+  })
+
+  test("a cut URL that is nobody's prefix stays", () => {
+    const scanner = createLoginUrlScanner()
+    scanner.push(
+      "open https://a.dev/login\nthen https://a.dev/login/callback\n",
+    )
+    // Two distinct links, the first one ends at a line break: both stay.
+    expect(scanner.urls()).toEqual([
+      "https://a.dev/login",
+      "https://a.dev/login/callback",
+    ])
+    scanner.push("now https://b.dev/x\n")
+    expect(scanner.urls()).toEqual([
+      "https://a.dev/login",
+      "https://a.dev/login/callback",
+      "https://b.dev/x",
+    ])
+  })
+
   test("isLocalUrl flags the redirect targets we should not open", () => {
     expect(isLocalUrl("http://localhost:1455/auth/callback")).toBe(true)
     expect(isLocalUrl("http://127.0.0.1:19876/mcp/oauth/callback")).toBe(true)
