@@ -317,7 +317,14 @@ import {
   workspaceModel3dPath,
   workspaceModel3dResponse,
 } from "./workspace-model3d"
-import { MEDIA_DIR, snapshotUrlFor } from "./workspace-snapshots"
+import {
+  ADOPT_MAX,
+  adoptSessionMedia,
+  adoptTarget,
+  MEDIA_DIR,
+  mediaManifest,
+  THUMB_NAME,
+} from "./workspace-snapshots"
 import { workspaceVideoPath, workspaceVideoResponse } from "./workspace-video"
 
 type ProxySocket = {
@@ -1113,6 +1120,18 @@ async function skillsClient(user: User, db: Db, wake = true) {
   return createVikingSkills(base, vikingUserKey(desktop.vikingKey))
 }
 
+// opencode's address, reused for a moment: one dashboard load routes dozens
+// of requests to the same desktop, and each lookup is a docker round trip.
+const opencodeBases = new Map<string, { at: number; base: string }>()
+const OPENCODE_BASE_TTL_MS = 2_000
+async function opencodeBase(userId: string): Promise<string> {
+  const hit = opencodeBases.get(userId)
+  if (hit && Date.now() - hit.at < OPENCODE_BASE_TTL_MS) return hit.base
+  const base = await endpoint(userId, "opencode", 4096)
+  opencodeBases.set(userId, { at: Date.now(), base })
+  return base
+}
+
 async function ensure(user: User, db: Db) {
   if (user.disabled) {
     throw new HttpError(403, "account disabled", "disabled")
@@ -1130,6 +1149,7 @@ async function ensure(user: User, db: Db) {
     auth.model3d,
     auth.chatKeys,
   )
+  opencodeBases.delete(user.id)
   db.touchDesktop(user.id)
   return desktop
 }
@@ -1928,7 +1948,7 @@ async function api(
       if (phase === "running") {
         const desktopRow = db.desktop(user.id)
         if (desktopRow) {
-          const base = await endpoint(user.id, "opencode", 4096)
+          const base = await opencodeBase(user.id)
           const res = await fetch(new URL("/session", base), {
             headers: basic(desktopRow.opencodePassword),
             signal: AbortSignal.timeout(5000),
@@ -2089,6 +2109,7 @@ async function api(
     const inflight = currentStart(user.id)
     if (inflight) await inflight.catch(() => {})
     await stopDesktop(user.id)
+    opencodeBases.delete(user.id)
     return json({ phase: "sleeping" })
   }
   if (url.pathname === "/api/preview/frame" && req.method === "POST") {
@@ -2099,7 +2120,7 @@ async function api(
       user,
       String(body.sessionId ?? ""),
       async () => ({
-        base: await endpoint(user.id, "opencode", 4096),
+        base: await opencodeBase(user.id),
         headers: basic(desktop.opencodePassword),
       }),
     )
@@ -2141,7 +2162,7 @@ async function api(
   if (url.pathname === "/api/desktop/screen" && req.method === "POST") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const root = await resolveRootSession(
       base,
       basic(desktop.opencodePassword),
@@ -2161,7 +2182,7 @@ async function api(
     }
     const desktop = db.desktop(user.id)
     if (!desktop) return json({ sessionId: "", held: false })
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const root = await resolveRootSession(
       base,
       basic(desktop.opencodePassword),
@@ -2172,7 +2193,7 @@ async function api(
   if (url.pathname === "/api/desktop/screen/hold" && req.method === "POST") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const root = await resolveRootSession(
       base,
       basic(desktop.opencodePassword),
@@ -2189,7 +2210,7 @@ async function api(
   if (url.pathname === "/api/desktop/screen/hold" && req.method === "DELETE") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const root = await resolveRootSession(
       base,
       basic(desktop.opencodePassword),
@@ -2258,7 +2279,7 @@ async function api(
   if (url.pathname === "/api/desktop/apps/launch" && req.method === "POST") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const root = await resolveRootSession(
       base,
       basic(desktop.opencodePassword),
@@ -3142,7 +3163,7 @@ async function api(
       )
       if (!path) return json({ error: "not found" }, 404)
       const desktop = await ensure(user, db)
-      const base = await endpoint(user.id, "opencode", 4096)
+      const base = await opencodeBase(user.id)
       const upstream = await fetch(
         opencodeFileUrl(base, "list", project.path, path),
         { headers: basic(desktop.opencodePassword) },
@@ -3162,7 +3183,7 @@ async function api(
       )
       if (!path) return json({ error: "not found" }, 404)
       const desktop = await ensure(user, db)
-      const base = await endpoint(user.id, "opencode", 4096)
+      const base = await opencodeBase(user.id)
       const upstream = await fetch(
         opencodeFileUrl(base, "content", project.path, path),
         { headers: basic(desktop.opencodePassword) },
@@ -3227,7 +3248,7 @@ async function api(
   }
   if (url.pathname === "/api/providers" && req.method === "GET") {
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const headers = basic(desktop.opencodePassword)
     // A non-OK upstream must surface as an error, never as an empty
     // catalog: an empty list reads as "no provider can be added" and
@@ -3767,7 +3788,7 @@ async function api(
     const path = workspaceImagePath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const upstream = await fetch(
       `${base}/file/content?path=${encodeURIComponent(path)}`,
       { headers: basic(desktop.opencodePassword) },
@@ -3783,7 +3804,7 @@ async function api(
     const path = workspaceVideoPath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const upstream = await fetch(
       `${base}/file/content?path=${encodeURIComponent(path)}`,
       { headers: basic(desktop.opencodePassword) },
@@ -3799,7 +3820,7 @@ async function api(
     const path = workspaceModel3dPath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const upstream = await fetch(
       `${base}/file/content?path=${encodeURIComponent(path)}`,
       { headers: basic(desktop.opencodePassword) },
@@ -3815,7 +3836,7 @@ async function api(
     const path = agentFilePath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     // opencode sandboxes /file/content to its instance directory; the
     // ?directory= re-root (same trick as projects/media vault) lets a file
     // anywhere under /home/agent resolve, not just ~/workspace.
@@ -3839,14 +3860,35 @@ async function api(
   if (url.pathname === "/api/workspace/snapshots" && req.method === "GET") {
     const sessionId = url.searchParams.get("sessionId") ?? ""
     if (!sessionId) return json({ error: "sessionId required" }, 400)
-    const media = db
-      .workspaceMediaForSession(user.id, sessionId)
-      .map((row) => ({
-        messageId: row.messageId,
-        path: row.path,
-        url: snapshotUrlFor(row),
-      }))
-    return json({ media })
+    return json({ media: mediaManifest(db, user.id, sessionId) })
+  }
+  if (url.pathname === "/api/workspace/snapshots" && req.method === "POST") {
+    // The dashboard lists the media its loaded window shows; the ones
+    // without a snapshot are adopted in the background and answer from the
+    // store on the next load. The current manifest comes back at once.
+    let body: unknown = {}
+    try {
+      body = await readJson(req)
+    } catch (error) {
+      // Too large stays the server's own answer; unreadable JSON is a
+      // request that named nothing.
+      if (error instanceof HttpError) throw error
+    }
+    const sessionId = (body as { sessionId?: unknown }).sessionId
+    if (typeof sessionId !== "string" || !sessionId)
+      return json({ error: "sessionId required" }, 400)
+    const listed = (body as { media?: unknown }).media
+    const targets = (Array.isArray(listed) ? listed : [])
+      .slice(0, ADOPT_MAX)
+      .map((row) =>
+        adoptTarget(
+          (row as { messageId?: unknown } | null)?.messageId,
+          (row as { path?: unknown } | null)?.path,
+        ),
+      )
+      .filter((row) => row !== null)
+    const queued = adoptSessionMedia(db, user.id, sessionId, targets)
+    return json({ media: mediaManifest(db, user.id, sessionId), queued })
   }
   const snapshotRef = url.pathname.match(
     /^\/api\/workspace\/snapshot\/([^/]+)(?:\/.*)?$/,
@@ -3855,15 +3897,18 @@ async function api(
     const id = decodeURIComponent(snapshotRef[1] ?? "")
     const row = id ? db.workspaceMedia(id, user.id) : null
     if (!row) return json({ error: "not found" }, 404)
+    const thumbnail = url.pathname.endsWith(`/snapshot/${id}/${THUMB_NAME}`)
     let bytes: Buffer
     try {
-      bytes = readFileSync(join(MEDIA_DIR, id))
+      bytes = readFileSync(
+        thumbnail ? `${join(MEDIA_DIR, id)}.thumb` : join(MEDIA_DIR, id),
+      )
     } catch {
       return json({ error: "not found" }, 404)
     }
     return new Response(bytes as unknown as BodyInit, {
       headers: {
-        "content-type": row.mime,
+        "content-type": thumbnail ? "image/webp" : row.mime,
         "cache-control": "private, max-age=31536000, immutable",
         "x-content-type-options": "nosniff",
       },
@@ -3879,7 +3924,7 @@ async function api(
       if (phase !== "running") return json({ error: "desktop_asleep" }, 503)
       const row = db.desktop(user.id)
       if (!row) throw new Error("desktop record missing")
-      const base = await endpoint(user.id, "opencode", 4096)
+      const base = await opencodeBase(user.id)
       return proxy(req, base, "/api/opencode", basic(row.opencodePassword))
     }
     // Sandbox sessions route to their own container daemon, with no
@@ -3974,7 +4019,7 @@ async function api(
       }
     }
     const desktop = await ensure(user, db)
-    const base = await endpoint(user.id, "opencode", 4096)
+    const base = await opencodeBase(user.id)
     const auth = basic(desktop.opencodePassword)
     const messageSync = url.pathname.match(
       /^\/api\/opencode\/session\/([^/]+)\/message\/sync$/,
@@ -4121,7 +4166,7 @@ const CRON_LOOKAHEAD_MS = 4 * 366 * 24 * 60 * 60 * 1000
 
 async function connectedModels(user: User, db: Db) {
   const desktop = await ensure(user, db)
-  const base = await endpoint(user.id, "opencode", 4096)
+  const base = await opencodeBase(user.id)
   // /provider probes every configured provider's auth; while the daemon is
   // restarting (an in-place relaunch) it can hang past any client deadline
   // and surface as a transport error (#279). Bound it and answer a

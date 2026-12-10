@@ -739,6 +739,9 @@ export const workspaceMedia = sqliteTable(
     path: text("path").notNull(),
     mime: text("mime").notNull(),
     bytes: integer("bytes").notNull(),
+    /** Pixel size read from the image header; null for other media or older rows. */
+    width: integer("width"),
+    height: integer("height"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [

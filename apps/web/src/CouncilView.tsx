@@ -308,11 +308,14 @@ function MemberTranscript({
   sessionId,
   subscribe,
   live,
+  reconnects,
   running,
 }: {
   sessionId: string
   subscribe: (listener: (event: StreamEvent) => void) => () => void
   live: boolean
+  /** Stream reconnects since mount (see useEventStream): each one re-syncs. */
+  reconnects: number
   running: boolean
 }) {
   const conversations = useConversations()
@@ -524,7 +527,7 @@ function MemberTranscript({
 
   // Catch up after either socket/upstream reconnection or a suspended tab.
   useEffect(() => {
-    if (live) void load()
+    if (reconnects) void load()
     const resync = () => {
       if (!document.hidden) void load()
     }
@@ -536,7 +539,7 @@ function MemberTranscript({
       window.removeEventListener("online", resync)
       clearInterval(timer)
     }
-  }, [live, load])
+  }, [live, reconnects, load])
 
   useEffect(() => {
     if (loading) return
@@ -954,6 +957,7 @@ function councilBody(
   onSelect: (sessionId: string) => void,
   subscribe: (listener: (event: StreamEvent) => void) => () => void,
   live: boolean,
+  reconnects: number,
   mobile: boolean,
   // Council group switcher, shown over the member group when the thread
   // runs several councils (null when there is nothing to switch between).
@@ -968,6 +972,7 @@ function councilBody(
       sessionId={member.sessionId}
       subscribe={subscribe}
       live={live}
+      reconnects={reconnects}
       running={councilRunning(statusOf(member.sessionId))}
     />
   ) : (
@@ -1021,6 +1026,7 @@ export function CouncilPane({
   onSelect,
   subscribe,
   live,
+  reconnects = 0,
   mobile,
   councils,
   selectedCouncilName,
@@ -1038,6 +1044,8 @@ export function CouncilPane({
   onSelect: (sessionId: string) => void
   subscribe: (listener: (event: StreamEvent) => void) => () => void
   live: boolean
+  /** Stream reconnects since mount (see useEventStream): each one re-syncs. */
+  reconnects?: number
   mobile: boolean
   councils?: readonly CouncilGroupOption[]
   selectedCouncilName?: string
@@ -1077,6 +1085,7 @@ export function CouncilPane({
           onSelect,
           subscribe,
           live,
+          reconnects,
           mobile,
           onSelectCouncil ? (
             <CouncilGroupSwitcher
@@ -1099,6 +1108,7 @@ export function CouncilOverlay({
   onSelect,
   subscribe,
   live,
+  reconnects = 0,
   mobile,
   councils,
   selectedCouncilName,
@@ -1112,6 +1122,8 @@ export function CouncilOverlay({
   onSelect: (sessionId: string) => void
   subscribe: (listener: (event: StreamEvent) => void) => () => void
   live: boolean
+  /** Stream reconnects since mount (see useEventStream): each one re-syncs. */
+  reconnects?: number
   mobile: boolean
   councils?: readonly CouncilGroupOption[]
   selectedCouncilName?: string
@@ -1149,6 +1161,7 @@ export function CouncilOverlay({
           onSelect,
           subscribe,
           live,
+          reconnects,
           mobile,
           onSelectCouncil ? (
             <CouncilGroupSwitcher

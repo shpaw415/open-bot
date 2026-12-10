@@ -1,4 +1,4 @@
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Db, WorkspaceMedia } from "@open-bot/db"
 import { endpoint } from "./docker"
@@ -29,21 +29,152 @@ export function mediaCapMb(db: Db): number {
   return Math.min(value, MAX_MEDIA_CAP_MB)
 }
 
+/** One thread's snapshots as the dashboard pins them: key fields plus the serving URLs. */
+export function mediaManifest(db: Db, userId: string, sessionId: string) {
+  return db.workspaceMediaForSession(userId, sessionId).map((row) => ({
+    messageId: row.messageId,
+    path: row.path,
+    url: snapshotUrlFor(row),
+    thumb: existsSync(thumbFilePath(row.id)) ? thumbUrlFor(row) : null,
+    width: row.width ?? null,
+    height: row.height ?? null,
+  }))
+}
+
+/** At most this many media per request are queued for adoption. */
+export const ADOPT_MAX = 200
+
+/** A (message id, workspace path) pair the dashboard asked to snapshot, or null. */
+export function adoptTarget(
+  messageId: unknown,
+  path: unknown,
+): { messageId: string; path: string; kind: Kind } | null {
+  if (typeof messageId !== "string" || !messageId || messageId.length > 256)
+    return null
+  if (typeof path !== "string" || path.length > 4096) return null
+  const image = workspaceImagePath(path)
+  if (image) return { messageId, path: image, kind: "image" }
+  const video = workspaceVideoPath(path)
+  if (video) return { messageId, path: video, kind: "video" }
+  const model = workspaceModel3dPath(path)
+  if (model) return { messageId, path: model, kind: "model3d" }
+  return null
+}
+
+/** What a request may queue: nothing while the store is off, else the first ADOPT_MAX. */
+export function adoptable(
+  db: Db,
+  targets: { messageId: string; path: string; kind: Kind }[],
+) {
+  return mediaCapMb(db) <= 0 ? [] : targets.slice(0, ADOPT_MAX)
+}
+
+/** Reads each target once and stores it; one already stored is left alone. */
+export async function adoptTargets(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  base: string,
+  auth: HeadersInit,
+  targets: { messageId: string; path: string; kind: Kind }[],
+) {
+  const existing = new Set(
+    db
+      .workspaceMediaForSession(userId, sessionId)
+      .map((row) => `${row.messageId}\n${row.path}`),
+  )
+  for (const target of targets) {
+    const key = `${target.messageId}\n${target.path}`
+    if (existing.has(key)) continue
+    existing.add(key)
+    await snapshotOne(db, userId, sessionId, base, auth, target).catch(() => {})
+  }
+  pruneWorkspaceMedia(db)
+}
+
+export type AdoptSource = { base: string; auth: HeadersInit }
+
+const adoptQueues = new Map<string, Promise<void>>()
+
+/**
+ * Snapshots media a thread shows that has none yet. Only replies that
+ * just finished are captured at idle, so an older thread's images kept
+ * loading through the live route — a desktop round trip and the whole
+ * file every time, never cached. Each is read once here and served from
+ * the snapshot store after (immutable, browser-cacheable). Serialized per
+ * user like the idle capture, so many threads cannot stampede a desktop.
+ * Returns how many were queued.
+ */
+export function adoptSessionMedia(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  targets: { messageId: string; path: string; kind: Kind }[],
+  source: () => Promise<AdoptSource> = () => desktopSource(db, userId),
+): number {
+  const pending = adoptable(db, targets)
+  if (pending.length === 0) return 0
+  const previous = adoptQueues.get(userId) ?? Promise.resolve()
+  const next = previous
+    .catch(() => {})
+    .then(async () => {
+      try {
+        const { base, auth } = await source()
+        await adoptTargets(db, userId, sessionId, base, auth, pending)
+      } catch {
+        // the desktop stopped or would not answer: the next open asks again
+      }
+    })
+    .finally(() => {
+      if (adoptQueues.get(userId) === next) adoptQueues.delete(userId)
+    })
+  adoptQueues.set(userId, next)
+  return pending.length
+}
+
+/** Resolves when nothing is queued for the user any more. */
+export function adoptionDone(userId: string): Promise<void> {
+  return adoptQueues.get(userId) ?? Promise.resolve()
+}
+
+async function desktopSource(db: Db, userId: string): Promise<AdoptSource> {
+  const desktop = db.desktop(userId)
+  if (!desktop) throw new Error("desktop record missing")
+  return {
+    base: await endpoint(userId, "opencode", 4096),
+    auth: basicAuth(desktop.opencodePassword),
+  }
+}
+
 export function snapshotUrlFor(row: Pick<WorkspaceMedia, "id" | "path">) {
   const name = row.path.slice(row.path.lastIndexOf("/") + 1)
   return `/api/workspace/snapshot/${row.id}/${encodeURIComponent(name)}`
+}
+
+/** Chat-size copy of a snapshot (its own URL, served like the original). */
+export const THUMB_NAME = "thumb.webp"
+/** Thumbnails are at most this wide: the chat column, with room for denser screens. */
+export const THUMB_WIDTH = 1280
+
+export function thumbUrlFor(row: Pick<WorkspaceMedia, "id">) {
+  return `/api/workspace/snapshot/${row.id}/${THUMB_NAME}`
 }
 
 function mediaFilePath(id: string) {
   return join(MEDIA_DIR, id)
 }
 
+function thumbFilePath(id: string) {
+  return `${join(MEDIA_DIR, id)}.thumb`
+}
+
 function removeMediaFile(id: string) {
-  try {
-    unlinkSync(mediaFilePath(id))
-  } catch {
-    // already gone
-  }
+  for (const file of [mediaFilePath(id), thumbFilePath(id)])
+    try {
+      unlinkSync(file)
+    } catch {
+      // already gone
+    }
 }
 
 function basicAuth(password: string) {
@@ -94,6 +225,49 @@ function decodeKind(kind: Kind, payload: unknown) {
   return decodeWorkspaceModel3d(payload)
 }
 
+export type Raster = { bytes: Uint8Array; mime: string }
+
+const THUMBNAIL_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
+
+/**
+ * The runtime's own image pipeline (`Bun.Image`), or null on a runtime
+ * without it: snapshots are then served whole, as before.
+ */
+function imageApi(): typeof Bun.Image | null {
+  return typeof Bun.Image === "function" ? Bun.Image : null
+}
+
+/**
+ * A chat-size WebP of an image snapshot and the pixel size the image
+ * shows at (EXIF orientation applied). Chat showed full-size files —
+ * megabytes each for a few hundred pixels of column. Animated GIFs keep
+ * their frames: they are served whole. The decode and the encode run off
+ * the JavaScript thread; null when there is nothing to show but the
+ * original.
+ */
+export async function thumbnailOf(image: Raster): Promise<{
+  webp: Uint8Array
+  width: number
+  height: number
+} | null> {
+  const Image = imageApi()
+  if (!Image || !THUMBNAIL_MIMES.has(image.mime)) return null
+  try {
+    // Bytes, never a path: a path would read any file. The runtime sniffs
+    // the format from them and refuses images past its pixel budget.
+    const sized = await new Image(image.bytes).metadata()
+    if (sized.width <= 0 || sized.height <= 0) return null
+    const webp = await new Image(image.bytes)
+      .resize(Math.min(THUMB_WIDTH, sized.width))
+      .webp({ quality: 80 })
+      .bytes()
+    return { webp, width: sized.width, height: sized.height }
+  } catch {
+    // not decodable: the original is served whole
+    return null
+  }
+}
+
 export async function snapshotOne(
   db: Db,
   userId: string,
@@ -114,8 +288,11 @@ export async function snapshotOne(
   )
   if (!decoded) return
   const id = crypto.randomUUID()
+  const raster = await thumbnailOf(decoded).catch(() => null)
   mkdirSync(MEDIA_DIR, { recursive: true })
   writeFileSync(mediaFilePath(id), decoded.bytes)
+  if (raster?.webp) writeFileSync(thumbFilePath(id), raster.webp)
+  const pixels = raster
   const created = db.createWorkspaceMedia({
     id,
     userId,
@@ -124,6 +301,8 @@ export async function snapshotOne(
     path: target.path,
     mime: decoded.mime,
     bytes: decoded.bytes.byteLength,
+    width: pixels?.width ?? null,
+    height: pixels?.height ?? null,
     createdAt: Date.now(),
   })
   if (!created) removeMediaFile(id)

@@ -95,6 +95,13 @@ export function usePath(path: string, setPath: (next: string) => void) {
 export type EventStream = {
   /** True only while the socket is open and the desktop's event stream is up. */
   live: boolean
+  /**
+   * Times the stream came back after being live (0 until the first
+   * reconnect). Effects that catch up on a reconnect key on this, not on
+   * `live`: the first connection of a mount must not re-run the load the
+   * mount effects just started.
+   */
+  reconnects: number
   subscribe: (listener: (event: StreamEvent) => void) => () => void
 }
 
@@ -102,6 +109,8 @@ type StreamListener = (event: StreamEvent) => void
 
 type StreamInstance = {
   listeners: Set<StreamListener>
+  /** This consumer's stream was live since it was last enabled. */
+  liveBefore: boolean
   notify: (live: boolean) => void
 }
 
@@ -251,16 +260,24 @@ function streamDetach() {
 
 export function useEventStream(enabled: boolean): EventStream {
   const [live, setLive] = useState(false)
+  const [reconnects, setReconnects] = useState(0)
   const listeners = useRef(new Set<StreamListener>())
   const instance = useRef<StreamInstance | null>(null)
   instance.current ??= {
     listeners: listeners.current,
-    notify: (value) => setLive(value),
+    liveBefore: false,
+    notify: (value) => {
+      setLive(value)
+      if (!value) return
+      if (instance.current?.liveBefore) setReconnects((count) => count + 1)
+      else if (instance.current) instance.current.liveBefore = true
+    },
   }
   const self = instance.current
 
   useEffect(() => {
     if (!enabled) {
+      self.liveBefore = false
       self.notify(false)
       return
     }
@@ -280,7 +297,27 @@ export function useEventStream(enabled: boolean): EventStream {
     }
   }, [])
 
-  return { live, subscribe }
+  return { live, reconnects, subscribe }
+}
+
+/**
+ * Runs `task` once, a moment after `enabled` turns true: for loads the
+ * first screen does not show (a picker's catalog, a reference list), so
+ * they never share the first load's connections with what the reader is
+ * waiting for. The latest `task` runs; re-renders never re-arm the timer.
+ */
+export function useSettledTask(
+  task: () => void,
+  enabled: boolean,
+  delayMs = 1500,
+) {
+  const saved = useRef(task)
+  saved.current = task
+  useEffect(() => {
+    if (!enabled) return
+    const timer = setTimeout(() => saved.current(), delayMs)
+    return () => clearTimeout(timer)
+  }, [enabled, delayMs])
 }
 
 /** Collapse bursts of stream events into a single trailing callback. */

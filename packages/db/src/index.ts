@@ -862,6 +862,9 @@ export type WorkspaceMedia = {
   path: string
   mime: string
   bytes: number
+  /** Pixel size read from the image header; null for other media or older rows. */
+  width: number | null
+  height: number | null
   createdAt: number
 }
 

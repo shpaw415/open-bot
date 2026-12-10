@@ -253,6 +253,13 @@
       "when": 1796741069325,
       "tag": "0035_careless_wraith",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "6",
+      "when": 1796839921754,
+      "tag": "0036_wet_phalanx",
+      "breakpoints": true
     }
   ]
 }

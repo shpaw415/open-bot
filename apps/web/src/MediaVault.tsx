@@ -461,6 +461,8 @@ export function MediaVault({
                           <img
                             src={row.latest.url}
                             alt=""
+                            loading="lazy"
+                            decoding="async"
                             style={{
                               width: "100%",
                               height: "100%",
@@ -589,6 +591,8 @@ export function MediaVault({
                         <img
                           src={item.url}
                           alt=""
+                          loading="lazy"
+                          decoding="async"
                           style={{
                             width: "100%",
                             height: "100%",

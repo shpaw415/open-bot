@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { existsSync, mkdtempSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase, type User } from "@open-bot/db"
@@ -9,16 +9,24 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "ob-snapshots-"))
 const db: Db = openDatabase(join(process.env.DATA_DIR, "bot.sqlite"))
 
 const {
+  ADOPT_MAX,
   DEFAULT_MEDIA_CAP_MB,
   MEDIA_CAP_KEY,
   MAX_MEDIA_CAP_MB,
   MEDIA_DIR,
+  adoptSessionMedia,
+  adoptTarget,
+  adoptTargets,
+  adoptable,
+  adoptionDone,
   collectTargets,
   deleteSessionMedia,
   mediaCapMb,
+  mediaManifest,
   pruneWorkspaceMedia,
   snapshotOne,
   snapshotUrlFor,
+  thumbnailOf,
 } = await import("./workspace-snapshots")
 
 const admin: User = {
@@ -158,6 +166,9 @@ test("snapshotOne stores bytes once and builds a stable URL", async () => {
     )
     expect(db.workspaceMedia(id, "u1")?.id).toBe(id)
     expect(db.workspaceMedia(id, "other")).toBeNull()
+    // Nothing anyone can show came out of a file that is only a header.
+    expect(rows[0]).toMatchObject({ width: null, height: null })
+    expect(mediaManifest(db, "u1", "s1")[0]?.thumb).toBeNull()
   } finally {
     server.stop(true)
   }
@@ -173,6 +184,8 @@ test("pruneWorkspaceMedia deletes oldest rows over the cap", () => {
     messageId: "mo",
     path: "/home/agent/workspace/a.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 600_000,
     createdAt: 1,
   })
@@ -183,6 +196,8 @@ test("pruneWorkspaceMedia deletes oldest rows over the cap", () => {
     messageId: "mm",
     path: "/home/agent/workspace/b.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 600_000,
     createdAt: 2,
   })
@@ -193,6 +208,8 @@ test("pruneWorkspaceMedia deletes oldest rows over the cap", () => {
     messageId: "mn",
     path: "/home/agent/workspace/c.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 600_000,
     createdAt: 3,
   })
@@ -220,6 +237,8 @@ test("deleteSessionMedia removes a thread's snapshots", () => {
     messageId: "m9",
     path: "/home/agent/workspace/d.png",
     mime: "image/png",
+    width: null,
+    height: null,
     bytes: 10,
     createdAt: Date.now(),
   })
@@ -271,4 +290,188 @@ test("admin settings route validates and applies the cap", async () => {
       role: "user",
     })) as Response,
   ).toMatchObject({ status: 403 })
+})
+
+/** A 1x1 pixel: the smallest real PNG. */
+const PX1 = Uint8Array.from(
+  Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+    "base64",
+  ),
+)
+/** A real 64x40 PNG, made by the runtime's own pipeline: a thumbnail needs decodable bytes. */
+const photo = new Uint8Array(
+  await new Bun.Image(PX1).resize(64, 40).png().bytes(),
+)
+
+/** A 32x16 JPEG whose EXIF says "turn me 90°": it is shown 16x32. */
+const turned = Buffer.from(
+  "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAQACADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDla+kKKK5qFD2V9b3PZzXNf7Q5Pc5eW/W+9vJdgooorpPGP//Z",
+  "base64",
+)
+/** A PNG signature and header, and nothing else: not an image anyone can show. */
+const stub = Buffer.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 73, 72, 68, 82,
+  0, 0, 7, 0x80, 0, 0, 4, 0xb0, 8, 2, 0, 0, 0,
+])
+
+const sizeOf = async (bytes: Uint8Array) => {
+  const { width, height, format } = await new Bun.Image(bytes).metadata()
+  return { width, height, format }
+}
+
+function contentServer(payload: Uint8Array, hits: { count: number }) {
+  return Bun.serve({
+    port: 0,
+    fetch() {
+      hits.count += 1
+      return new Response(
+        JSON.stringify({
+          type: "binary",
+          encoding: "base64",
+          content: Buffer.from(payload).toString("base64"),
+        }),
+        { headers: { "content-type": "application/json" } },
+      )
+    },
+  })
+}
+
+test("adoptTarget keeps workspace media only", () => {
+  expect(adoptTarget("m1", "/home/agent/workspace/a.png")).toEqual({
+    messageId: "m1",
+    path: "/home/agent/workspace/a.png",
+    kind: "image",
+  })
+  expect(adoptTarget("m1", "file:///home/agent/workspace/v/a.mp4")?.kind).toBe(
+    "video",
+  )
+  expect(adoptTarget("m1", "/home/agent/workspace/scene.glb")?.kind).toBe(
+    "model3d",
+  )
+  expect(adoptTarget("m1", "/etc/passwd")).toBeNull()
+  expect(adoptTarget("m1", "/home/agent/.ssh/id_rsa")).toBeNull()
+  expect(adoptTarget("", "/home/agent/workspace/a.png")).toBeNull()
+  expect(adoptTarget(null, "/home/agent/workspace/a.png")).toBeNull()
+  expect(adoptTarget("m1", 42)).toBeNull()
+})
+
+test("adoptable queues nothing while the store is off and caps a request", () => {
+  const targets = Array.from({ length: ADOPT_MAX + 5 }, (_, index) => ({
+    messageId: `m${index}`,
+    path: `/home/agent/workspace/${index}.png`,
+    kind: "image" as const,
+  }))
+  expect(adoptable(db, targets)).toHaveLength(ADOPT_MAX)
+  db.setSetting(MEDIA_CAP_KEY, "0")
+  expect(adoptable(db, targets)).toEqual([])
+  expect(adoptSessionMedia(db, "u1", "s-adopt", targets)).toBe(0)
+  db.setSetting(MEDIA_CAP_KEY, "512")
+})
+
+test("a snapshot gets a chat-size thumbnail and the size it shows at", async () => {
+  const made = await thumbnailOf({ bytes: photo, mime: "image/png" })
+  expect(made).not.toBeNull()
+  expect(made && (await sizeOf(made.webp))).toEqual({
+    width: 64,
+    height: 40,
+    format: "webp",
+  })
+  // Never enlarged past its own width, and a turned photo reports the
+  // size it is shown at, not the one it is stored with.
+  expect(made).toMatchObject({ width: 64, height: 40 })
+  const rotated = await thumbnailOf({ bytes: turned, mime: "image/jpeg" })
+  expect(rotated).toMatchObject({ width: 16, height: 32 })
+  expect(rotated && (await sizeOf(rotated.webp))).toMatchObject({
+    width: 16,
+    height: 32,
+    format: "webp",
+  })
+  // What nobody can show stays whole: an undecodable file, and a format
+  // whose animation a still would lose.
+  expect(await thumbnailOf({ bytes: stub, mime: "image/png" })).toBeNull()
+  expect(
+    await thumbnailOf({ bytes: new Uint8Array(64), mime: "image/jpeg" }),
+  ).toBeNull()
+  expect(await thumbnailOf({ bytes: photo, mime: "image/gif" })).toBeNull()
+})
+
+test("adoptTargets reads each target once, with its pixel size and thumbnail in the manifest", async () => {
+  const hits = { count: 0 }
+  const server = contentServer(photo, hits)
+  try {
+    const base = `http://127.0.0.1:${server.port}`
+    const targets = [
+      {
+        messageId: "ma",
+        path: "/home/agent/workspace/old-a.png",
+        kind: "image" as const,
+      },
+      {
+        messageId: "mb",
+        path: "/home/agent/workspace/old-b.png",
+        kind: "image" as const,
+      },
+    ]
+    await adoptTargets(db, "u1", "s-adopt", base, {}, targets)
+    await adoptTargets(db, "u1", "s-adopt", base, {}, targets)
+    expect(hits.count).toBe(2)
+    const manifest = mediaManifest(db, "u1", "s-adopt")
+    expect(manifest.map((row) => row.path.split("/").pop())).toEqual([
+      "old-a.png",
+      "old-b.png",
+    ])
+    expect(manifest[0]).toMatchObject({
+      messageId: "ma",
+      width: 64,
+      height: 40,
+    })
+    expect(manifest[0]?.url).toMatch(
+      /^\/api\/workspace\/snapshot\/[^/]+\/old-a\.png$/,
+    )
+    expect(manifest[0]?.thumb).toMatch(
+      /^\/api\/workspace\/snapshot\/[^/]+\/thumb\.webp$/,
+    )
+    const stored = db.workspaceMediaForSession("u1", "s-adopt")[0]
+    expect(
+      stored &&
+        (await sizeOf(
+          new Uint8Array(readFileSync(`${join(MEDIA_DIR, stored.id)}.thumb`)),
+        )),
+    ).toEqual({ width: 64, height: 40, format: "webp" })
+    expect(mediaManifest(db, "u1", "s-other")).toEqual([])
+    expect(mediaManifest(db, "someone-else", "s-adopt")).toEqual([])
+  } finally {
+    server.stop(true)
+  }
+})
+
+test("adoptSessionMedia queues per user and reads a target once", async () => {
+  const hits = { count: 0 }
+  const server = contentServer(photo, hits)
+  try {
+    const source = async () => ({
+      base: `http://127.0.0.1:${server.port}`,
+      auth: {},
+    })
+    const target = {
+      messageId: "mq",
+      path: "/home/agent/workspace/queued.png",
+      kind: "image" as const,
+    }
+    expect(adoptSessionMedia(db, "u1", "s-queue", [target], source)).toBe(1)
+    expect(adoptSessionMedia(db, "u1", "s-queue", [target], source)).toBe(1)
+    expect(adoptSessionMedia(db, "u1", "s-queue", [], source)).toBe(0)
+    await adoptionDone("u1")
+    expect(hits.count).toBe(1)
+    expect(mediaManifest(db, "u1", "s-queue")).toHaveLength(1)
+    const failing = async () => {
+      throw new Error("desktop stopped")
+    }
+    expect(adoptSessionMedia(db, "u1", "s-queue", [target], failing)).toBe(1)
+    await adoptionDone("u1")
+    expect(mediaManifest(db, "u1", "s-queue")).toHaveLength(1)
+  } finally {
+    server.stop(true)
+  }
 })
