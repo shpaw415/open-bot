@@ -515,3 +515,12 @@ test("a thread's title is answered without starting a harness", async () => {
   // No harness was started for it: nothing was even recorded.
   expect(existsSync(capture)).toBe(false)
 })
+
+test("a signed-out Claude Code streams nothing before the 401", async () => {
+  // Its notice is streamed like a reply, from a synthetic model: it is
+  // not the answer, and must not land in the thread as one.
+  const out = await stream({ model: "haiku", messages: [user("LOGOUT")] })
+  expect(out.status).toBe(200)
+  expect(ofDelta(out.body, "content")).toBe("")
+  expect(out.body).toContain("Claude Code is not logged in.")
+})

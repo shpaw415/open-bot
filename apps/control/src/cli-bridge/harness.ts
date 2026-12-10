@@ -188,7 +188,14 @@ async function openClaudeSession(
     cleanup()
     throw new Error(`${bin} could not be started`)
   }
-  const state = { live: true, turn: null as TurnSlot | null }
+  // Claude Code's own notices (its signed-out reply among them) arrive
+  // as a message from a "<synthetic>" model: streamed like a reply, they
+  // are not one, and the turn's result says what they were.
+  const state = {
+    live: true,
+    turn: null as TurnSlot | null,
+    synthetic: false,
+  }
   let stderrTail = ""
   void new Response(proc.stderr)
     .text()
@@ -206,6 +213,14 @@ async function openClaudeSession(
     }
     // A tool call is reported when the agent makes it, before its
     // result comes back.
+    if (raw?.type === "stream_event") {
+      const inner = raw.event as {
+        type?: unknown
+        message?: { model?: unknown }
+      } | null
+      if (inner?.type === "message_start")
+        state.synthetic = inner.message?.model === "<synthetic>"
+    }
     if (raw?.type === "assistant") {
       const content = (raw.message as { content?: unknown } | null)?.content
       for (const block of Array.isArray(content) ? content : []) {
@@ -227,7 +242,7 @@ async function openClaudeSession(
     // --include-partial-messages; the whole-message event is a fallback.
     if (event?.delta) {
       if (state.turn) state.turn.deltas += event.delta
-      session.onDelta?.(event.delta)
+      if (!state.synthetic) session.onDelta?.(event.delta)
       return
     }
     if (event?.assistantText) {

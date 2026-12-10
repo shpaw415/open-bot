@@ -89,14 +89,12 @@ if (kind === "claude") {
       if (prompt.includes("DIE")) process.exit(7)
       if (prompt.includes("HANG")) continue
       if (prompt.includes("LOGOUT")) {
+        // The real CLI's signed-out reply: a synthetic message, streamed.
         say({
-          type: "assistant",
-          message: {
-            content: [
-              { type: "text", text: "Not logged in · Please run /login" },
-            ],
-          },
+          type: "stream_event",
+          event: { type: "message_start", message: { model: "<synthetic>" } },
         })
+        delta("Not logged in · Please run /login")
         say({
           type: "result",
           subtype: "success",
