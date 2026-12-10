@@ -2,13 +2,16 @@ import { expect, test } from "bun:test"
 import {
   antigravityMcpDocument,
   bridgeMcpServers,
+  CLI_BRIDGE_URL,
   claudeMcpConfig,
   cliModelsFor,
   cliProviderById,
   cliProviders,
+  completionBody,
   filterCliModels,
   flattenMessages,
   isCliProviderId,
+  localTitle,
   looksLoggedOut,
   mergeCliProviderConfig,
   museFailedMcpServer,
@@ -40,6 +43,63 @@ test("registry covers the four CLIs with unique bare model ids", () => {
     item.models.map((model) => model.id),
   )
   expect(new Set(ids).size).toBe(ids.length)
+})
+
+test("the opencode entries outwait a turn that works through tool calls", () => {
+  const config = opencodeCliProviderConfig() as Record<
+    string,
+    { options: Record<string, unknown> }
+  >
+  for (const provider of cliProviders) {
+    const options = config[provider.id]?.options
+    expect(options?.baseURL).toBe(CLI_BRIDGE_URL)
+    // opencode drops a stream silent for 5 minutes by default.
+    expect(options?.headerTimeout).toBeGreaterThan(5 * 60_000)
+    expect(options?.chunkTimeout).toBeGreaterThan(5 * 60_000)
+    // The harness's tool calls reach the thread as reasoning.
+    expect(options?.includeReasoning).toBe(true)
+  }
+})
+
+test("a non-streaming answer carries its activity as reasoning", () => {
+  const body = completionBody(
+    "id",
+    "model",
+    "reply",
+    undefined,
+    "[tool] ls\n",
+  ) as {
+    choices: { message: Record<string, unknown> }[]
+  }
+  expect(body.choices[0].message.reasoning_content).toBe("[tool] ls\n")
+  expect(body.choices[0].message.content).toBe("reply")
+  const plain = completionBody("id", "model", "reply") as {
+    choices: { message: Record<string, unknown> }[]
+  }
+  expect("reasoning_content" in plain.choices[0].message).toBe(false)
+})
+
+test("a thread's title comes from the user's first message", () => {
+  const ask = "You are a title generator. You output ONLY a thread title."
+  // Any other request is left to the harness.
+  expect(localTitle("You are opencode…", "hello")).toBeNull()
+  expect(localTitle(`${ask}\n\n<task>`, "Fix the login bug")).toBe(
+    "Fix the login bug",
+  )
+  // The first line, without markdown, on one line.
+  expect(
+    localTitle(ask, "\n\n## Add **dark mode** to the `settings` page\nmore"),
+  ).toBe("Add dark mode to the settings page")
+  expect(localTitle(ask, "one   two\nthree")).toBe("one two")
+  // Cut at a word, within opencode's limit.
+  const long = localTitle(
+    ask,
+    "Investigate why the dashboard shows nothing when the harness works for a long time",
+  )
+  expect(long?.length).toBeLessThanOrEqual(50)
+  expect(long).toBe("Investigate why the dashboard shows nothing when…")
+  expect(localTitle(ask, "")).toBeNull()
+  expect(localTitle(ask, "   \n  ")).toBeNull()
 })
 
 test("the CLIs that publish a catalog discover it", () => {

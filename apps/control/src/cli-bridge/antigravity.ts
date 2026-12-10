@@ -153,21 +153,39 @@ export function discoverAntigravityModels(opts: {
   timeoutMs?: number
 }): CliModel[] | null {
   if (!antigravityLoggedIn(opts.home)) return null
-  let stdout: Uint8Array
-  try {
-    const proc = Bun.spawnSync([opts.env.OPEN_BOT_AGY_BIN || "agy", "models"], {
-      cwd: opts.cwd ?? opts.env.OPEN_BOT_WORKSPACE ?? "/home/agent/workspace",
-      env: opts.env as Record<string, string>,
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: opts.timeoutMs ?? 20_000,
-    })
-    if (proc.exitCode !== 0) return null
-    stdout = proc.stdout
-  } catch {
-    return null
+  let models: CliModel[] = []
+  // Asked twice: right after a sign-in the CLI can list nothing yet
+  // (seen on a first sign-in, which left no catalog behind).
+  for (let attempt = 0; attempt < 2 && models.length === 0; attempt++) {
+    if (attempt > 0) {
+      const asked = opts.env.OPEN_BOT_AGY_DISCOVERY_RETRY_MS
+      const pause = Number(asked)
+      Bun.sleepSync(
+        asked !== undefined && Number.isFinite(pause) && pause >= 0
+          ? pause
+          : 3_000,
+      )
+    }
+    let stdout: Uint8Array
+    try {
+      const proc = Bun.spawnSync(
+        [opts.env.OPEN_BOT_AGY_BIN || "agy", "models"],
+        {
+          cwd:
+            opts.cwd ?? opts.env.OPEN_BOT_WORKSPACE ?? "/home/agent/workspace",
+          env: opts.env as Record<string, string>,
+          stdout: "pipe",
+          stderr: "pipe",
+          timeout: opts.timeoutMs ?? 20_000,
+        },
+      )
+      if (proc.exitCode !== 0) continue
+      stdout = proc.stdout
+    } catch {
+      continue
+    }
+    models = parseAntigravityModels(new TextDecoder().decode(stdout))
   }
-  const models = parseAntigravityModels(new TextDecoder().decode(stdout))
   if (models.length === 0) return null
   try {
     writePrivate(

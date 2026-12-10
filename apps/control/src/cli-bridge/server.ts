@@ -34,6 +34,7 @@ import {
 import {
   continuationOf,
   replyFingerprint,
+  resentOf,
   threadMessages,
 } from "./conversation"
 import { harnessTransports, rememberedHarnessModels } from "./harness"
@@ -50,6 +51,7 @@ import {
   completionBody,
   completionChunk,
   flattenMessages,
+  localTitle,
   looksLoggedOut,
   type MuseMcpPlan,
   museFailedMcpServer,
@@ -59,6 +61,7 @@ import {
   parseClaudeLine,
   parseMuseLine,
   routeCliModel,
+  TITLE_SYSTEM_PREFIX,
   usageChunk,
 } from "./providers"
 import {
@@ -387,6 +390,8 @@ function prepareAntigravity(
 const MAX_CONVERSATIONS = 3
 const CONVERSATION_IDLE_MS = 15 * 60_000
 const CANCEL_SETTLE_MS = 5000
+// How often a silent stream says it is still there.
+const KEEPALIVE_MS = 15_000
 
 type SessionConversation = {
   // Fingerprints of the turns the harness holds, the reply it gave
@@ -399,6 +404,8 @@ type SessionConversation = {
   hooks: AcpHooks
   busy: boolean
   lastUsed: number
+  // The ACP tool calls already reported on the running turn.
+  seenTools: Set<string>
 }
 
 // Conversations by provider: one pool per harness.
@@ -598,14 +605,18 @@ async function runSession(
     (item) => !item.session?.live || !item.key || item.key === key,
   )
   const continued = continuationOf(conversationView(usable), thread)
+  // The same thread a live session already holds is a client's retry of
+  // a turn it aborted: that session is asked for the turn again.
+  const resent = continued ? null : resentOf(conversationView(usable), thread)
+  const picked = continued ?? resent
   let conversation: SessionConversation
   let prompt: SessionBlock[] = []
-  if (continued) {
-    conversation = usable[continued.conversation] as SessionConversation
+  if (picked) {
+    conversation = usable[picked.conversation] as SessionConversation
     prompt = contentBlocks(
-      (continued.message as { content?: unknown } | null)?.content,
+      (picked.message as { content?: unknown } | null)?.content,
     )
-    if (opts.trace) opts.trace.acp = "continued"
+    if (opts.trace) opts.trace.acp = continued ? "continued" : "resent"
   } else {
     opts.sweep?.()
     const idle = conversations.filter((item) => !item.busy)
@@ -623,6 +634,7 @@ async function runSession(
       hooks: {},
       busy: true,
       lastUsed: Date.now(),
+      seenTools: new Set(),
     }
     conversations.push(conversation)
     if (opts.trace) opts.trace.acp = "new"
@@ -632,17 +644,44 @@ async function runSession(
   conversation.hooks.onNotification = (_method: string, params: unknown) => {
     const update = (params as { update?: Record<string, unknown> } | null)
       ?.update
-    if (update?.sessionUpdate !== "agent_message_chunk") return
+    if (!update) return
+    // A tool call is reported once, when it starts (and again if it
+    // fails): the thread sees the agent working.
+    if (
+      update.sessionUpdate === "tool_call" ||
+      update.sessionUpdate === "tool_call_update"
+    ) {
+      const call = update as {
+        toolCallId?: unknown
+        title?: unknown
+        status?: unknown
+      }
+      const id = typeof call.toolCallId === "string" ? call.toolCallId : ""
+      const title = typeof call.title === "string" ? call.title.trim() : ""
+      if (!title) return
+      if (call.status === "failed") {
+        if (!id || conversation.seenTools.has(id))
+          conversation.session?.onActivity?.(`[tool] failed: ${title}`)
+        return
+      }
+      if (id && conversation.seenTools.has(id)) return
+      if (id) conversation.seenTools.add(id)
+      conversation.session?.onActivity?.(`[tool] ${title}`)
+      return
+    }
+    if (update.sessionUpdate !== "agent_message_chunk") return
     const chunk = update.content as { type?: unknown; text?: unknown } | null
     if (chunk?.type !== "text" || typeof chunk.text !== "string" || !chunk.text)
       return
     conversation.session?.onDelta?.(chunk.text)
   }
+  conversation.seenTools.clear()
   // Whether this turn opens the session the conversation will run on.
-  const fresh = !continued || conversation.session === null
+  const fresh = !picked || conversation.session === null
 
   let streamed = ""
   let sawDelta = false
+  let activity = 0
   conversation.busy = true
   let settle: (() => void) | undefined
   try {
@@ -667,6 +706,10 @@ async function runSession(
       sawDelta = true
       streamed += text
       handlers.onDelta(text)
+    }
+    session.onActivity = (line) => {
+      activity++
+      handlers.onActivity?.(line)
     }
 
     // A prompt ends its turn on cancel; a harness that does not answer
@@ -724,7 +767,11 @@ async function runSession(
     throw error
   } finally {
     settle?.()
-    if (conversation.session) conversation.session.onDelta = undefined
+    if (opts.trace && activity) opts.trace.tools = activity
+    if (conversation.session) {
+      conversation.session.onDelta = undefined
+      conversation.session.onActivity = undefined
+    }
     conversation.busy = false
     conversation.lastUsed = Date.now()
     // A conversation that never opened, or lost its harness, is worth
@@ -738,8 +785,35 @@ function describe(error: unknown) {
   return error instanceof Error ? error.message : String(error)
 }
 
+// The title of the thread a request names, when it is opencode's
+// title request: the user's first message stands in for it.
+function titleFor(body: Record<string, unknown>) {
+  const system = flattenMessages(body.messages).system
+  if (!system.startsWith(TITLE_SYSTEM_PREFIX)) return null
+  const thread = threadMessages(body.messages)
+  for (let at = thread.length - 1; at >= 0; at--) {
+    const item = thread[at]
+    if (item.turn.role !== "user") continue
+    const content = (item.message as { content?: unknown } | null)?.content
+    return localTitle(
+      system,
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content
+              .map((part) => (part as { text?: unknown } | null)?.text)
+              .filter((text): text is string => typeof text === "string")
+              .join(" ")
+          : "",
+    )
+  }
+  return null
+}
+
 type RunHandlers = {
   onDelta: (text: string) => void
+  // One line per tool call the harness makes.
+  onActivity?: (line: string) => void
   signal: AbortSignal
 }
 
@@ -1091,6 +1165,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
     const id = `chatcmpl-${crypto.randomUUID()}`
     const started = Date.now()
+
     const stream = body.stream === true
     const includeUsage = Boolean(
       (body.stream_options as { include_usage?: unknown } | undefined)
@@ -1110,19 +1185,54 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         ...trace,
       })
 
+    // A thread's title: answered here, no harness is started for it.
+    const title = titleFor(body)
+    if (title) {
+      finish(true, undefined, { title: true })
+      if (!stream)
+        return Response.json(completionBody(id, route.model.id, title))
+      const frame = (
+        delta: Record<string, unknown>,
+        stop: string | null = null,
+      ) =>
+        `data: ${JSON.stringify(completionChunk(id, route.model.id, delta, stop))}\n\n`
+      return new Response(
+        `${frame({ role: "assistant" })}${frame({ content: title })}${frame({}, "stop")}data: [DONE]\n\n`,
+        {
+          headers: {
+            "content-type": "text/event-stream",
+            "cache-control": "no-cache",
+          },
+        },
+      )
+    }
+
     if (!stream) {
       const trace: Record<string, unknown> = {}
+      let reasoning = ""
       try {
         const outcome = await runCli(
           route,
           body,
           { workspace, env, trace, sweep: bridgeFetch.sweep },
-          { onDelta: () => {}, signal: req.signal },
+          {
+            onDelta: () => {},
+            onActivity: (line: string) => {
+              reasoning += `${line}\n`
+            },
+            signal: req.signal,
+          },
           conversations,
         )
         finish(true, undefined, trace)
         return Response.json(
-          completionBody(id, route.model.id, outcome.text, outcome.usage),
+          completionBody(
+            id,
+            route.model.id,
+            outcome.text,
+            outcome.usage,
+            reasoning || undefined,
+          ),
         )
       } catch (error) {
         finish(
@@ -1154,6 +1264,25 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         // client gone
       }
     }
+    // opencode drops a provider stream that sends no headers, then no
+    // chunk, for 5 minutes, and an agent working through tool calls is
+    // silent for longer (measured: a turn killed at 300 s and retried
+    // from zero). The first bytes go out with the headers and a
+    // comment follows on a heartbeat: a comment line is not an event,
+    // no client reads one as output.
+    const comment = (text: string) => {
+      try {
+        controller.enqueue(encoder.encode(`: ${text}\n\n`))
+      } catch {
+        // client gone
+      }
+    }
+    comment("open")
+    const heartbeat = setInterval(
+      () => comment("keep-alive"),
+      Number(env.OPEN_BOT_CLI_KEEPALIVE_MS) || KEEPALIVE_MS,
+    )
+    heartbeat.unref?.()
     void (async () => {
       let sentRole = false
       const trace: Record<string, unknown> = {}
@@ -1170,6 +1299,19 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
                 send(completionChunk(id, route.model.id, { role: "assistant" }))
               }
               send(completionChunk(id, route.model.id, { content: text }))
+            },
+            // The harness's tool calls, as reasoning: the CLI runs its
+            // own loop, and opencode would otherwise see a silent turn.
+            onActivity: (line: string) => {
+              if (!sentRole) {
+                sentRole = true
+                send(completionChunk(id, route.model.id, { role: "assistant" }))
+              }
+              send(
+                completionChunk(id, route.model.id, {
+                  reasoning_content: `${line}\n`,
+                }),
+              )
             },
           },
           conversations,
@@ -1195,6 +1337,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
           },
         })
       } finally {
+        clearInterval(heartbeat)
         try {
           controller.enqueue(encoder.encode("data: [DONE]\n\n"))
           controller.close()

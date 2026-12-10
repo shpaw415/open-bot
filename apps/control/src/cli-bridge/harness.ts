@@ -59,6 +59,47 @@ function refusedMcpServer(message: string, servers: Record<string, unknown>) {
 const describe = (error: unknown) =>
   error instanceof Error ? error.message : String(error)
 
+// A tool call's arguments, short enough for one line of the thread.
+function brief(input: unknown) {
+  if (input === undefined || input === null) return ""
+  let text = ""
+  try {
+    text = JSON.stringify(input)
+  } catch {
+    return ""
+  }
+  if (!text || text === "{}") return ""
+  return `: ${text.length > 140 ? `${text.slice(0, 140)}…` : text}`
+}
+
+// What Codex is doing, from the item it started: null for the items
+// that are not tool calls (the messages, the reasoning).
+function codexToolLine(item: Record<string, unknown> | undefined) {
+  if (!item) return null
+  const type = item.type
+  if (type === "commandExecution") {
+    const command = item.command
+    const text = Array.isArray(command)
+      ? command.join(" ")
+      : typeof command === "string"
+        ? command
+        : ""
+    return `[tool] $ ${text.length > 140 ? `${text.slice(0, 140)}…` : text}`.trimEnd()
+  }
+  if (type === "fileChange") return "[tool] file changes"
+  if (type === "webSearch") return "[tool] web search"
+  if (type === "mcpToolCall") {
+    const server = typeof item.server === "string" ? item.server : ""
+    const tool = typeof item.tool === "string" ? item.tool : ""
+    return `[tool] ${server ? `${server} ` : ""}${tool || "MCP call"}`
+  }
+  if (type === "tool" || type === "dynamicToolCall") {
+    const name = item.name ?? item.tool
+    return `[tool] ${typeof name === "string" ? name : "tool call"}`
+  }
+  return null
+}
+
 const textOf = (value: unknown) =>
   typeof value === "string" && value ? value : null
 
@@ -157,10 +198,25 @@ async function openClaudeSession(
     .catch(() => {})
   const handle = (line: string) => {
     // Only JSON lines are events; a banner line is noise.
+    let raw: Record<string, unknown> | null = null
     try {
-      JSON.parse(line)
+      raw = JSON.parse(line) as Record<string, unknown>
     } catch {
       return
+    }
+    // A tool call is reported when the agent makes it, before its
+    // result comes back.
+    if (raw?.type === "assistant") {
+      const content = (raw.message as { content?: unknown } | null)?.content
+      for (const block of Array.isArray(content) ? content : []) {
+        const row = block as {
+          type?: unknown
+          name?: unknown
+          input?: unknown
+        } | null
+        if (row?.type !== "tool_use" || typeof row.name !== "string") continue
+        session.onActivity?.(`[tool] ${row.name}${brief(row.input)}`)
+      }
     }
     // The init line (system/init) is not a start signal: measured on
     // 2.1.287, Claude Code sends it after the first user message, not
@@ -358,6 +414,16 @@ async function openMuseSession(
       if (method === "item/started" && row.item?.kind === "agentMessage") {
         const id = row.item.itemId ?? row.item.id
         if (typeof id === "string") slot.messages.add(id)
+      } else if (method === "item/started" && row.item?.kind === "toolCall") {
+        const item = row.item as {
+          title?: unknown
+          toolName?: unknown
+          name?: unknown
+        }
+        const title = [item.title, item.toolName, item.name].find(
+          (value) => typeof value === "string" && value,
+        )
+        session.onActivity?.(`[tool] ${title ?? "tool call"}`)
       } else if (method === "item/delta") {
         const text =
           typeof row.itemId === "string" &&
@@ -820,6 +886,7 @@ async function openCodexSession(
         turnId?: unknown
         delta?: unknown
         error?: { message?: unknown } | null
+        item?: unknown
         turn?: {
           id?: unknown
           status?: unknown
@@ -829,6 +896,12 @@ async function openCodexSession(
       const slot = state.slot
       if (method === "error" && slot && typeof row.error?.message === "string")
         slot.error = row.error.message
+      if (method === "item/started" && slot) {
+        const line = codexToolLine(
+          row.item as Record<string, unknown> | undefined,
+        )
+        if (line) session.onActivity?.(line)
+      }
       if (!slot) return
       if (
         method === "item/agentMessage/delta" &&

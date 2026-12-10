@@ -183,6 +183,23 @@ for await (const chunk of process.stdin) {
         }
         const answer = `[${sessionId}] ${text}`
         const finish = () => {
+          // A tool call is announced, then updated: reported once. Only
+          // when asked (STUB_TOOLS): older tests count notifications.
+          for (const status of process.env.STUB_TOOLS
+            ? ["pending", "in_progress", "completed"]
+            : []) {
+            notify("session/update", {
+              sessionId,
+              update: {
+                sessionUpdate:
+                  status === "completed" ? "tool_call_update" : "tool_call",
+                toolCallId: "tool-1",
+                title: "list files",
+                kind: "execute",
+                status,
+              },
+            })
+          }
           const at = Math.floor(answer.length / 2)
           for (const piece of [answer.slice(0, at), answer.slice(at)]) {
             notify("session/update", {

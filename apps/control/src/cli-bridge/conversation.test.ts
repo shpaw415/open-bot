@@ -3,6 +3,7 @@ import {
   continuationOf,
   findConversation,
   replyFingerprint,
+  resentOf,
   type Turn,
   threadMessages,
   threadTurns,
@@ -129,4 +130,34 @@ test("only a single new user turn on a live, idle conversation continues it", ()
     { turn: turn("user", "next"), message: user("next") },
   ]
   expect(continuationOf([afterReply], thread)?.message).toEqual(user("next"))
+})
+
+test("a thread a live session already holds is a resent turn", () => {
+  const thread = (texts: string[]) =>
+    texts.map((text, at) => ({
+      turn: turnOf({
+        role: at % 2 === 0 ? "user" : "assistant",
+        content: text,
+      }) as Turn,
+      message: { role: "user", content: text },
+    }))
+  const held = thread(["one", "two", "three"])
+  const turns = held.map((item) => item.turn.fp)
+  // The same thread again: the last user turn is asked for once more.
+  expect(resentOf([{ turns, busy: false, live: true }], held)).toEqual({
+    conversation: 0,
+    message: held.at(-1)?.message,
+  })
+  // A busy session cannot take it, nor a dead one.
+  expect(resentOf([{ turns, busy: true, live: true }], held)).toBeNull()
+  expect(resentOf([{ turns, busy: false, live: false }], held)).toBeNull()
+  // A thread that grew is a continuation, not a resend; one that
+  // differs is another conversation.
+  const grown = [...held, ...thread(["four", "five"])]
+  expect(resentOf([{ turns, busy: false, live: true }], grown)).toBeNull()
+  expect(
+    resentOf([{ turns, busy: false, live: true }], thread(["one", "else"])),
+  ).toBeNull()
+  // An empty thread is nothing to send.
+  expect(resentOf([{ turns, busy: false, live: true }], [])).toBeNull()
 })

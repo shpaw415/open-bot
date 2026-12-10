@@ -31,6 +31,9 @@ export type SessionHandle = {
   live: boolean
   // The turn's text as it streams; set by the runner for one turn.
   onDelta: ((text: string) => void) | undefined
+  // One line per tool call the harness makes, as it makes it: the
+  // harness runs its own loop, and this is the only sign of it.
+  onActivity?: (line: string) => void
   // Runs one turn to its end. The runner already streamed the text
   // through onDelta; the result carries how it ended and what it used.
   prompt(blocks: SessionBlock[]): Promise<SessionTurnResult>
