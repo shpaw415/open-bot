@@ -7,8 +7,16 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import Stack from "@shpaw415/mui-lite/Stack"
 import { act, StrictMode, useEffect } from "react"
+import { flushSync } from "react-dom"
 import { createRoot, type Root } from "react-dom/client"
-import { isNarrowPane, useElementWidth, useEventStream } from "./hooks"
+import { renderToStaticMarkup } from "react-dom/server"
+import {
+  chatColumnWidth,
+  isNarrowPane,
+  PANE_ROW_GAP,
+  useElementWidth,
+  useEventStream,
+} from "./hooks"
 
 /**
  * Pane-width contract behind the split-screen small view: a view hosted
@@ -63,6 +71,34 @@ function StackProbe() {
       <span data-testid="w">{width}</span>
       <span data-testid="narrow">{String(isNarrowPane(width))}</span>
     </Stack>
+  )
+}
+
+/** A pane whose styled width is known before it is ever measured. */
+function SeededProbe({ initial }: { initial: number }) {
+  const [ref, width] = useElementWidth<HTMLDivElement>(initial)
+  return (
+    <div ref={ref}>
+      <span data-testid="w">{width}</span>
+      <span data-testid="narrow">{String(isNarrowPane(width))}</span>
+    </div>
+  )
+}
+
+/** The workspace pane row: the chat, then one box holding side panes. */
+function PaneRowProbe() {
+  const [rowRef, rowWidth] = useElementWidth<HTMLDivElement>()
+  const [sideRef, sideWidth] = useElementWidth<HTMLDivElement>()
+  const chatWidth = chatColumnWidth(rowWidth, sideWidth)
+  return (
+    <div ref={rowRef} data-role="row">
+      <div data-role="chat">chat</div>
+      <div ref={sideRef} data-role="side">
+        council
+      </div>
+      <span data-testid="chat-width">{chatWidth}</span>
+      <span data-testid="chat-narrow">{String(isNarrowPane(chatWidth))}</span>
+    </div>
   )
 }
 
@@ -292,6 +328,141 @@ describe("useElementWidth", () => {
     try {
       expect(probe.text("w")).toBe("500")
       expect(probe.text("narrow")).toBe("true")
+    } finally {
+      await probe.unmount()
+      restore()
+    }
+  })
+
+  test("an initial width stands in for the first, unmeasured render", () => {
+    // Static markup runs no effect: this is the render before any
+    // measurement, the one a styled width has to carry.
+    const html = renderToStaticMarkup(<SeededProbe initial={420} />)
+    expect(html).toContain('data-testid="w">420<')
+    expect(html).toContain('data-testid="narrow">true<')
+  })
+
+  test("the element's real width replaces the initial one once measured", async () => {
+    // Fullscreen drops the styled width; the measurement is what counts.
+    const restore = stubWidths(() => 1600)
+    const probe = await mountProbe(<SeededProbe initial={420} />)
+    try {
+      expect(probe.text("w")).toBe("1600")
+      expect(probe.text("narrow")).toBe("false")
+    } finally {
+      await probe.unmount()
+      restore()
+    }
+  })
+
+  test("the measurement lands before the first paint", () => {
+    // flushSync returns once the commit and whatever it flushed
+    // synchronously are in the DOM — before any passive effect, which
+    // React runs after the paint. So the measurement must not be one:
+    // a page loaded with a narrow pane would flash the wide layout.
+    const restore = stubWidths(() => 500)
+    const actEnvironment = (globalThis as any).IS_REACT_ACT_ENVIRONMENT
+    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = false
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      flushSync(() => root.render(<Probe />))
+      expect(container.querySelector('[data-testid="w"]')?.textContent).toBe(
+        "500",
+      )
+    } finally {
+      flushSync(() => root.unmount())
+      container.remove()
+      ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = actEnvironment
+      restore()
+    }
+  })
+})
+
+describe("chatColumnWidth", () => {
+  test("without a side pane the chat keeps the whole row", () => {
+    expect(chatColumnWidth(1400, 0)).toBe(1400)
+  })
+
+  test("subtracts the side panes and the gap between them and the chat", () => {
+    // One 420px council pane: its 6px handle (2px inside each neighbour)
+    // and the pane gap ride inside the side-panes box.
+    expect(chatColumnWidth(1400, 430)).toBe(1400 - 430 - PANE_ROW_GAP)
+  })
+
+  test("crosses the mobile breakpoint exactly like a pane does", () => {
+    const side = 430
+    expect(isNarrowPane(chatColumnWidth(899 + side + PANE_ROW_GAP, side))).toBe(
+      true,
+    )
+    expect(isNarrowPane(chatColumnWidth(900 + side + PANE_ROW_GAP, side))).toBe(
+      false,
+    )
+  })
+
+  test("never goes negative, and an unmeasured row stays unmeasured", () => {
+    expect(chatColumnWidth(300, 900)).toBe(0)
+    expect(chatColumnWidth(0, 430)).toBe(0)
+    expect(isNarrowPane(chatColumnWidth(0, 0))).toBe(false)
+  })
+})
+
+/** Script clientWidth per data-role; other elements read 0. Restores. */
+function stubRoleWidths(widthOf: (role: string | null) => number): () => void {
+  const proto = window.HTMLElement.prototype
+  const originalDescriptor = Object.getOwnPropertyDescriptor(
+    proto,
+    "clientWidth",
+  )
+  const originalRo = (globalThis as any).ResizeObserver
+  Object.defineProperty(proto, "clientWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return widthOf(this.getAttribute("data-role"))
+    },
+  })
+  ;(globalThis as any).ResizeObserver = FakeResizeObserver
+  return () => {
+    if (originalDescriptor)
+      Object.defineProperty(proto, "clientWidth", originalDescriptor)
+    else delete (proto as any).clientWidth
+    ;(globalThis as any).ResizeObserver = originalRo
+  }
+}
+
+describe("the chat column of the pane row", () => {
+  test("follows what the side panes take while the window stays put", async () => {
+    const row = 2200
+    let side = 0
+    const restore = stubRoleWidths((role) =>
+      role === "row" ? row : role === "side" ? side : 0,
+    )
+    const probe = await mountProbe(<PaneRowProbe />)
+    const dragSidePanesTo = async (width: number) => {
+      side = width
+      await act(async () => {
+        FakeResizeObserver.fire()
+      })
+      await flush()
+    }
+    try {
+      // No side pane: the chat has the row to itself.
+      expect(probe.text("chat-width")).toBe(String(row))
+      expect(probe.text("chat-narrow")).toBe("false")
+
+      // The council pane opens at its default width: still a wide chat.
+      await dragSidePanesTo(430)
+      expect(probe.text("chat-width")).toBe(String(row - 430 - PANE_ROW_GAP))
+      expect(probe.text("chat-narrow")).toBe("false")
+
+      // Dragged large: the chat column is phone-narrow on a wide window.
+      await dragSidePanesTo(1300)
+      expect(probe.text("chat-narrow")).toBe("true")
+
+      // Dragged back: the desktop format returns with the width.
+      await dragSidePanesTo(430)
+      expect(probe.text("chat-narrow")).toBe("false")
     } finally {
       await probe.unmount()
       restore()

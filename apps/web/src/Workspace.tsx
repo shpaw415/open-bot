@@ -126,6 +126,7 @@ import {
 import { FilePreviewOverlay, FilePreviewPane } from "./FileView"
 import { FilePreviewContext, filePathFromSrc } from "./file-view"
 import {
+  chatColumnWidth,
   isNarrowPane,
   useDebounced,
   useElementWidth,
@@ -1016,7 +1017,8 @@ const ThreadsPanel = memo(function ThreadsPanel({
   onRetryLoad: () => void
   /** Phone: the history takes the full width. */
   mobile: boolean
-  /** Mid-width desktop: overlay panel with a capped width. */
+  /** Mid-width desktop, or a chat column squeezed by side panes: overlay
+   *  panel with a capped width. */
   mid?: boolean
   open: boolean
   personaLabel: (id: string) => string
@@ -3150,7 +3152,10 @@ export function Workspace({
   // Bumped by the pane's "Wake": the mint effect runs again, and the
   // dashboard's mint is what brings a sleeping desktop up.
   const [previewRemint, setPreviewRemint] = useState(0)
-  const previewRowRef = useRef<HTMLDivElement>(null)
+  // The pane row and the box holding its side panes are both measured:
+  // their difference is the width the split leaves to the chat.
+  const [previewRowRef, paneRowWidth] = useElementWidth<HTMLDivElement>()
+  const [sidePanesRef, sidePanesWidth] = useElementWidth<HTMLDivElement>()
   const previewPaneRef = useRef<HTMLDivElement>(null)
   /** Which side pane opened last — Escape dismisses in Back's order. */
   const lastPaneRef = useRef<"preview" | "council" | "file" | "screen" | "">("")
@@ -3225,9 +3230,22 @@ export function Workspace({
   const [workspaceRef, workspaceWidth] = useElementWidth<HTMLDivElement>()
   const narrowPane = isNarrowPane(workspaceWidth)
   const mobile = viewportMobile || narrowPane
+  // The chat column is sized by the split, not by the workspace: side
+  // panes (council, preview, file, screen) share its row, so dragging the
+  // council pane large leaves the chat phone-narrow in a wide window.
+  // The chat's own format (chatMobile) follows that width. What places
+  // the panes — pane vs overlay — and the workspace chrome (top bar,
+  // padding) keep following `mobile`: keyed on the chat's width, a pane
+  // squeezing the chat would turn itself into an overlay and free the
+  // space that made it one. The flag is therefore measured from the row
+  // and the side-panes box, never from the chat paper, whose width
+  // depends on it (the history column collapses when it flips).
+  const chatNarrow = isNarrowPane(chatColumnWidth(paneRowWidth, sidePanesWidth))
+  const chatMobile = mobile || chatNarrow
   // Threads history behavior: swap-in overlay on phones AND mid-width
-  // desktops (single permanent history column only ≥1200px).
-  const threadsOverlay = mobile || midWidth
+  // desktops (single permanent history column only ≥1200px) AND wherever
+  // side panes leave the chat too little room for a second column.
+  const threadsOverlay = chatMobile || midWidth
 
   // Preview/council panes are URL screens (?preview=1, ?council=name,
   // ?member=id): opening pushes, Back/Forward and reload restore them,
@@ -6419,6 +6437,13 @@ export function Workspace({
     [actionBusy, sessionId, sessions, threadActions],
   )
   const chatDocked = tab === "projects" && threadDock !== null
+  // What the side-panes box renders, spelled the same way: the box is
+  // shown exactly while it holds a pane.
+  const sidePaneOpen =
+    (previewMode === "pane" && Boolean(previewSrc)) ||
+    councilMode === "pane" ||
+    (fileMode === "pane" && Boolean(fileSrc)) ||
+    screenMode === "pane"
 
   return (
     <ProjectRefsContext.Provider value={projectList}>
@@ -6426,7 +6451,9 @@ export function Workspace({
         <Stack
           ref={workspaceRef}
           className={
-            narrowPane ? "ob-workspace ob-workspace-narrow" : "ob-workspace"
+            narrowPane || chatNarrow
+              ? "ob-workspace ob-workspace-narrow"
+              : "ob-workspace"
           }
           sx={{ height: "100%", minHeight: 0, p: mobile ? 0.5 : 1 }}
           spacing={mobile ? 0.5 : 0.75}
@@ -6599,7 +6626,7 @@ export function Workspace({
                   loadError={threadsError}
                   onRetryLoad={() => void loadThreads()}
                   mobile={mobile}
-                  mid={midWidth && !mobile}
+                  mid={(midWidth || chatNarrow) && !mobile}
                   open={threadsOpen}
                   personaLabel={personaLabel}
                   sandboxBySession={sandboxBySession}
@@ -6638,7 +6665,7 @@ export function Workspace({
                     overflow: chatDocked ? "hidden" : undefined,
                   }}
                 >
-                  {sessionId && !mobile ? (
+                  {sessionId && !chatMobile ? (
                     <Typography
                       variant="caption"
                       color="textSecondary"
@@ -6656,7 +6683,7 @@ export function Workspace({
                       spacing={1}
                       alignItems="center"
                       className="ob-status-row"
-                      sx={{ px: mobile ? 1 : 1.5, py: 0.5 }}
+                      sx={{ px: chatMobile ? 1 : 1.5, py: 0.5 }}
                     >
                       <Typography
                         variant="caption"
@@ -6679,9 +6706,9 @@ export function Workspace({
                     They apply when the first send creates the session. */}
                   {!sessionId && running ? (
                     <Box
-                      className={mobile ? "ob-blank-picks" : undefined}
+                      className={chatMobile ? "ob-blank-picks" : undefined}
                       sx={
-                        mobile
+                        chatMobile
                           ? { mx: "8px", mt: "6px", mb: "2px" }
                           : {
                               px: "12px",
@@ -6702,7 +6729,9 @@ export function Workspace({
                           value={newPersonaId}
                           disabled={actionBusy}
                           sx={
-                            mobile ? { flex: 1, minWidth: 0 } : { width: 190 }
+                            chatMobile
+                              ? { flex: 1, minWidth: 0 }
+                              : { width: 190 }
                           }
                           onSelect={setNewPersonaId}
                         >
@@ -6731,7 +6760,9 @@ export function Workspace({
                           value={newSandboxProfile ? "" : newThreadDir}
                           disabled={actionBusy || Boolean(newSandboxProfile)}
                           sx={
-                            mobile ? { flex: 1, minWidth: 0 } : { width: 190 }
+                            chatMobile
+                              ? { flex: 1, minWidth: 0 }
+                              : { width: 190 }
                           }
                           onSelect={setNewThreadDir}
                         >
@@ -6763,7 +6794,7 @@ export function Workspace({
                           onChange={() =>
                             setNewUnlimitedSteps((value) => !value)
                           }
-                          sx={mobile ? { flexShrink: 0 } : undefined}
+                          sx={chatMobile ? { flexShrink: 0 } : undefined}
                         />
                         <span
                           className="ob-blank-pick-label"
@@ -6785,7 +6816,9 @@ export function Workspace({
                           value={newSandboxProfile}
                           disabled={actionBusy}
                           sx={
-                            mobile ? { flex: 1, minWidth: 0 } : { width: 190 }
+                            chatMobile
+                              ? { flex: 1, minWidth: 0 }
+                              : { width: 190 }
                           }
                           onSelect={setNewSandboxProfile}
                         >
@@ -6809,7 +6842,10 @@ export function Workspace({
                       spacing={1}
                       alignItems="center"
                       className="ob-status-row"
-                      sx={{ px: mobile ? 1 : 1.5, py: mobile ? 0.25 : 0.75 }}
+                      sx={{
+                        px: chatMobile ? 1 : 1.5,
+                        py: chatMobile ? 0.25 : 0.75,
+                      }}
                     >
                       <CircularProgress size={1.2} />
                       <Typography variant="caption" color="textSecondary">
@@ -7176,7 +7212,7 @@ export function Workspace({
                           : "ob-orb-row"
                       }
                       sx={{
-                        px: mobile ? 1 : 2,
+                        px: chatMobile ? 1 : 2,
                         pt: 0.5,
                         flexShrink: 0,
                         alignSelf: "center",
@@ -7189,7 +7225,7 @@ export function Workspace({
                           owns the live announcement. */}
                       <AgentOrb
                         state={orb}
-                        size={orbSizePx(mobile, readingMode)}
+                        size={orbSizePx(chatMobile, readingMode)}
                       />
                       <Typography
                         variant="caption"
@@ -7209,8 +7245,8 @@ export function Workspace({
                     stopping={stopping}
                     stopBusy={stopBusy}
                     canStop={canStop}
-                    mobile={mobile}
-                    compact={mobile || chatDocked}
+                    mobile={chatMobile}
+                    compact={chatMobile || chatDocked}
                     reading={readingMode}
                     activityOrb={orb}
                     activityLabel={activityLabel}
@@ -7246,108 +7282,123 @@ export function Workspace({
                   />
                 </Paper>
               </Dock>
-              {previewMode === "pane" && previewSrc ? (
-                <PreviewPane
-                  src={previewSrc}
-                  width={previewWidth}
-                  paneRef={previewPaneRef}
-                  onClose={closePreview}
-                  onFullscreen={openPreviewFullscreen}
-                  onDrag={onPreviewDrag}
-                  power={previewPower}
-                  onWake={wakePreview}
-                />
-              ) : null}
-              {councilMode === "pane" && councilData ? (
-                <CouncilPane
-                  data={councilData}
-                  selectedId={councilMemberId}
-                  statusOf={councilStatusOf}
-                  width={councilWidth}
-                  paneRef={councilPaneRef}
-                  onClose={closeCouncilPane}
-                  onFullscreen={openCouncilFullscreen}
-                  onDrag={onCouncilDrag}
-                  onSelect={selectCouncilMember}
-                  subscribe={subscribe}
-                  live={live}
-                  reconnects={reconnects}
-                  mobile={mobile}
-                  councils={councilSwitcherRows}
-                  selectedCouncilName={councilName}
-                  onSelectCouncil={switchCouncil}
-                  onStop={stopCouncil}
-                />
-              ) : null}
-              {councilMode === "pane" && !councilData ? (
-                <div
-                  className="ob-preview-pane"
-                  style={{ width: councilWidth }}
-                >
-                  <Stack
-                    direction="row"
-                    spacing={1}
-                    alignItems="center"
-                    className="ob-preview-bar"
-                  >
-                    <Typography variant="caption" sx={{ flex: 1 }}>
-                      Council{councilName ? ` ${councilName}` : ""}
-                    </Typography>
-                    <Button
-                      size="small"
-                      variant="text"
-                      onClick={closeCouncilPane}
-                    >
-                      Close
-                    </Button>
-                  </Stack>
-                  <CouncilGroupSwitcher
-                    councils={councilSwitcherRows}
-                    selectedName={councilName}
-                    onSelect={switchCouncil}
+              {/* The side panes travel in one box so the chat can measure
+                  what they take (chatColumnWidth). Content-sized like the
+                  panes themselves — nothing here ever shrinks — and hidden
+                  while empty so a closed pane leaves no gap behind. */}
+              <Box
+                ref={sidePanesRef}
+                sx={{
+                  display: sidePaneOpen ? "flex" : "none",
+                  flexDirection: "row",
+                  gap: 1,
+                  flex: "0 0 auto",
+                  minHeight: 0,
+                }}
+              >
+                {previewMode === "pane" && previewSrc ? (
+                  <PreviewPane
+                    src={previewSrc}
+                    width={previewWidth}
+                    paneRef={previewPaneRef}
+                    onClose={closePreview}
+                    onFullscreen={openPreviewFullscreen}
+                    onDrag={onPreviewDrag}
+                    power={previewPower}
+                    onWake={wakePreview}
                   />
-                  <Typography
-                    variant="body2"
-                    color="textSecondary"
-                    sx={{ p: 2 }}
+                ) : null}
+                {councilMode === "pane" && councilData ? (
+                  <CouncilPane
+                    data={councilData}
+                    selectedId={councilMemberId}
+                    statusOf={councilStatusOf}
+                    width={councilWidth}
+                    paneRef={councilPaneRef}
+                    onClose={closeCouncilPane}
+                    onFullscreen={openCouncilFullscreen}
+                    onDrag={onCouncilDrag}
+                    onSelect={selectCouncilMember}
+                    subscribe={subscribe}
+                    live={live}
+                    reconnects={reconnects}
+                    mobile={mobile}
+                    councils={councilSwitcherRows}
+                    selectedCouncilName={councilName}
+                    onSelectCouncil={switchCouncil}
+                    onStop={stopCouncil}
+                  />
+                ) : null}
+                {councilMode === "pane" && !councilData ? (
+                  <div
+                    className="ob-preview-pane"
+                    style={{ width: councilWidth }}
                   >
-                    {!running
-                      ? "Start the desktop to view this council."
-                      : councilError || "Opening council…"}
-                  </Typography>
-                </div>
-              ) : null}
-              {fileMode === "pane" && fileSrc ? (
-                <FilePreviewPane
-                  path={filePath}
-                  src={fileSrc}
-                  width={fileWidth}
-                  paneRef={filePaneRef}
-                  onClose={closeFilePane}
-                  onFullscreen={openFileFullscreen}
-                  onDrag={onFileDrag}
-                />
-              ) : null}
-              {screenMode === "pane" ? (
-                <ScreenPane
-                  title={screenTitle}
-                  path={screen?.sessionId === sessionId ? screen.path : ""}
-                  error={screenError}
-                  held={held}
-                  reloadKey={desktopKey}
-                  controlDisabled={
-                    !running || sending || stopping || controlBusy
-                  }
-                  onToggleControl={toggleStageControl}
-                  onReload={() => setDesktopKey((key) => key + 1)}
-                  apps={screenApps}
-                  width={screenWidth}
-                  paneRef={screenPaneRef}
-                  onClose={closeScreenStage}
-                  onFullscreen={openScreenFullscreen}
-                  onDrag={onScreenDrag}
-                />
-              ) : null}
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      alignItems="center"
+                      className="ob-preview-bar"
+                    >
+                      <Typography variant="caption" sx={{ flex: 1 }}>
+                        Council{councilName ? ` ${councilName}` : ""}
+                      </Typography>
+                      <Button
+                        size="small"
+                        variant="text"
+                        onClick={closeCouncilPane}
+                      >
+                        Close
+                      </Button>
+                    </Stack>
+                    <CouncilGroupSwitcher
+                      councils={councilSwitcherRows}
+                      selectedName={councilName}
+                      onSelect={switchCouncil}
+                    />
+                    <Typography
+                      variant="body2"
+                      color="textSecondary"
+                      sx={{ p: 2 }}
+                    >
+                      {!running
+                        ? "Start the desktop to view this council."
+                        : councilError || "Opening council…"}
+                    </Typography>
+                  </div>
+                ) : null}
+                {fileMode === "pane" && fileSrc ? (
+                  <FilePreviewPane
+                    path={filePath}
+                    src={fileSrc}
+                    width={fileWidth}
+                    paneRef={filePaneRef}
+                    onClose={closeFilePane}
+                    onFullscreen={openFileFullscreen}
+                    onDrag={onFileDrag}
+                  />
+                ) : null}
+                {screenMode === "pane" ? (
+                  <ScreenPane
+                    title={screenTitle}
+                    path={screen?.sessionId === sessionId ? screen.path : ""}
+                    error={screenError}
+                    held={held}
+                    reloadKey={desktopKey}
+                    controlDisabled={
+                      !running || sending || stopping || controlBusy
+                    }
+                    onToggleControl={toggleStageControl}
+                    onReload={() => setDesktopKey((key) => key + 1)}
+                    apps={screenApps}
+                    width={screenWidth}
+                    paneRef={screenPaneRef}
+                    onClose={closeScreenStage}
+                    onFullscreen={openScreenFullscreen}
+                    onDrag={onScreenDrag}
+                  />
+                ) : null}
+              </Box>
             </Box>
           </Box>
           {previewMode === "overlay" && previewSrc ? (

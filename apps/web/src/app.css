@@ -1175,6 +1175,19 @@ body,
   border-bottom: 1px solid var(--ob-border, rgba(127, 127, 127, 0.25));
 }
 
+/* Narrow council pane: the split dragged small while the window stays
+   wide. The pane carries .ob-council-narrow (CouncilView measures its
+   own width) and its transcript's bubbles get the declarations the
+   max-width:899px blocks give a phone — keep them in sync. */
+.ob-council-narrow .ob-bubble-user {
+  max-width: 88%;
+  padding: 8px 12px;
+}
+
+.ob-council-narrow .ob-bubble-assistant {
+  padding: 0;
+}
+
 /* Phones: clear the notch/home indicator (viewport-fit=cover) and give the
    overlay chrome real tap targets. */
 @media (max-width: 899px) {
@@ -3394,8 +3407,9 @@ body.ob-home-dragging iframe {
 
 /* Narrow split pane: the workspace carries .ob-workspace-narrow when its
    own measured width fits only the small-screen layout (hooks.ts
-   isNarrowPane) while the window stays wide, so the media queries above
-   never fire. These rules mirror the chat-scoped declarations of the
+   isNarrowPane) while the window stays wide, or when the side panes leave
+   the chat column that narrow (chatColumnWidth), so the media queries
+   above never fire. These rules mirror the chat-scoped declarations of the
    max-width:899px blocks — keep them in sync when those change. */
 .ob-workspace-narrow .ob-chat-log {
   padding: 8px 10px;
