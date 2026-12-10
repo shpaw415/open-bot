@@ -23,7 +23,9 @@ import {
   parseCliStatus,
   parseMuseLine,
   routeCliModel,
+  SKILLS_NOTE,
   threadUsage,
+  trimSkillsIndex,
 } from "./providers"
 
 test("registry covers the four CLIs with unique bare model ids", () => {
@@ -101,6 +103,69 @@ test("a thread's title comes from the user's first message", () => {
   expect(long).toBe("Investigate why the dashboard shows nothing when…")
   expect(localTitle(ask, "")).toBeNull()
   expect(localTitle(ask, "   \n  ")).toBeNull()
+})
+
+test("the skills list opencode writes for its own agent is left out", () => {
+  // The shape of a desktop's system prompt: the agent prompt, the
+  // instructions, MCP, then opencode's skill list with its lead-in.
+  const skills = `<available_skills>
+  <skill>
+    <name>apps</name>
+    <description>Open native desktop apps.</description>
+    <location>/home/agent/.config/opencode/skills/apps/SKILL.md</location>
+  </skill>
+</available_skills>`
+  const system = `You are a conversational bot.\n\nInstructions from: /home/agent/.config/opencode/AGENTS.md\n# OpenBot\n\nBe brief.\n\n<mcp_instructions>\n<server name="openviking">memory</server>\n</mcp_instructions>\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n${skills}`
+  const trimmed = trimSkillsIndex(system)
+  expect(trimmed).toContain("You are a conversational bot.")
+  expect(trimmed).toContain("Be brief.")
+  expect(trimmed).toContain("<mcp_instructions>")
+  expect(trimmed).not.toContain("<available_skills>")
+  expect(trimmed).not.toContain("Skills provide specialized instructions")
+  expect(trimmed.endsWith(SKILLS_NOTE)).toBe(true)
+  // Everything before the list is kept byte for byte.
+  expect(trimmed).toBe(
+    `${system.slice(0, system.indexOf("</mcp_instructions>") + "</mcp_instructions>".length)}\n${SKILLS_NOTE}`,
+  )
+  // A list in the middle keeps what follows it.
+  const middle = `before ${skills} after`
+  expect(trimSkillsIndex(middle)).toBe(`before\n${SKILLS_NOTE}\nafter`)
+  // Not a list, or one that never closes: the prompt is passed as it is.
+  expect(trimSkillsIndex("no list here")).toBe("no list here")
+  expect(trimSkillsIndex(`<available_skills> never closed`)).toBe(
+    `<available_skills> never closed`,
+  )
+  // A sentence like the lead-in that is not right before the list stays.
+  expect(
+    trimSkillsIndex(
+      `Skills provide specialized instructions long ago. ${"x".repeat(500)} ${skills}`,
+    ),
+  ).toBe(
+    `Skills provide specialized instructions long ago. ${"x".repeat(500)}\n${SKILLS_NOTE}`,
+  )
+})
+
+test("the harness is told the thread without the skills list; opencode keeps it", () => {
+  const messages = [
+    {
+      role: "system",
+      content: `Be brief.\n\n<available_skills>\n<skill><name>apps</name></skill>\n</available_skills>`,
+    },
+    { role: "user", content: "hello" },
+  ]
+  const flat = flattenMessages(messages)
+  expect(flat.system).not.toContain("<available_skills>")
+  expect(flat.system).toContain("Be brief.")
+  // What opencode is charged is what opencode holds, list included.
+  expect(threadUsage(messages, "ok").promptTokens).toBeGreaterThan(
+    threadUsage(
+      [
+        { role: "system", content: "Be brief." },
+        { role: "user", content: "hello" },
+      ],
+      "ok",
+    ).promptTokens,
+  )
 })
 
 test("the usage charged to a thread is estimated from its text", () => {
