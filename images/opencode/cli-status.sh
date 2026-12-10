@@ -7,7 +7,6 @@
 export HOME="${HOME:-/home/agent}"
 
 json_bool() { [ "$1" = "1" ] && printf 'true' || printf 'false'; }
-
 # --- Claude Code -------------------------------------------------------
 claude_installed=0
 claude_logged=0
@@ -48,13 +47,64 @@ if command -v muse >/dev/null 2>&1; then
   [ -s "$muse_auth" ] && muse_logged=1
 fi
 
+# --- Antigravity --------------------------------------------------------
+# agy.sh (the /usr/local/bin/agy launcher) forces file token storage, so
+# the sign-in is a token file and the probe is offline. The models are the
+# catalog `agy models` last published for this account (the bridge's
+# cache), reported for the Providers page: running the CLI here would put
+# a network call on every probe.
+agy_installed=0
+agy_logged=0
+agy_models=""
+# The launcher alone is not the CLI: a build whose download failed still
+# ships agy.sh, so the binary it execs has to be there too.
+if command -v agy >/dev/null 2>&1 && [ -x "${AGY_REAL_BIN:-/opt/antigravity/agy}" ]; then
+  agy_installed=1
+  for token in "$HOME"/.gemini/antigravity-cli/antigravity-oauth-token*; do
+    [ -s "$token" ] && agy_logged=1
+  done
+  agy_cache="$HOME/.open-bot/cli-bridge/antigravity-models.json"
+  if [ -s "$agy_cache" ]; then
+    agy_models=$(jq -c '[.models[]? | {id: .id, name: (.name // .id)}]' "$agy_cache" 2>/dev/null || true)
+  fi
+fi
+
+# --- Codex -----------------------------------------------------------------
+# `codex login status` is offline: it reads the stored sign-in and exits
+# non-zero without one. The models are the catalog the bridge's
+# `model/list` last remembered for this account (its cache), reported
+# for the Providers page without a network call.
+codex_installed=0
+codex_logged=0
+codex_models=""
+if command -v codex >/dev/null 2>&1; then
+  codex_installed=1
+  if timeout 15 codex login status >/dev/null 2>&1; then
+    codex_logged=1
+  fi
+  codex_cache="$HOME/.open-bot/cli-bridge/codex-models.json"
+  if [ -s "$codex_cache" ]; then
+    codex_models=$(jq -c '[.models[]? | {id: .id, name: (.name // .id)}]' "$codex_cache" 2>/dev/null || true)
+  fi
+fi
+
 jq -n \
   --argjson ci "$(json_bool "$claude_installed")" \
   --argjson cl "$(json_bool "$claude_logged")" \
   --arg ca "$claude_account" \
   --argjson mi "$(json_bool "$muse_installed")" \
   --argjson ml "$(json_bool "$muse_logged")" \
+  --argjson ai "$(json_bool "$agy_installed")" \
+  --argjson al "$(json_bool "$agy_logged")" \
+  --arg am "$agy_models" \
+  --argjson xi "$(json_bool "$codex_installed")" \
+  --argjson xl "$(json_bool "$codex_logged")" \
+  --arg xm "$codex_models" \
   '{
     claudeCode: ({installed: $ci, loggedIn: $cl} + (if $ca == "" then {} else {account: $ca} end)),
-    museCode: {installed: $mi, loggedIn: $ml}
+    museCode: {installed: $mi, loggedIn: $ml},
+    antigravity: ({installed: $ai, loggedIn: $al}
+      + (if $am == "" or $am == "[]" then {} else {models: ($am | fromjson)} end)),
+    codex: ({installed: $xi, loggedIn: $xl}
+      + (if $xm == "" or $xm == "[]" then {} else {models: ($xm | fromjson)} end))
   }'

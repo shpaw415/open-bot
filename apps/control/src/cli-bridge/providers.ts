@@ -1,5 +1,5 @@
-// CLI subscription providers: Muse and Muse exposed to
-// opencode as custom OpenAI-compatible providers through the in-desktop
+// CLI subscription providers: Claude Code, Muse and Antigravity exposed
+// to opencode as custom OpenAI-compatible providers through the in-desktop
 // bridge (server.ts in this directory, copied into the image at
 // /opt/open-bot/cli-bridge/). The CLIs are full agents, not model APIs:
 // the bridge hands each opencode chat request to the CLI's headless mode
@@ -10,8 +10,8 @@
 //
 // This module is the single registry shared by the control plane
 // (login/logout, auth sync, /api/providers), the image entrypoint
-// (opencode.json provider entries, re-derived every boot in jq from the
-// same shapes below), and the bridge itself.
+// (opencode.json provider entries, re-derived every boot by
+// apply-config.ts from the same shapes below), and the bridge itself.
 
 export const CLI_BRIDGE_PORT = 4760
 export const CLI_BRIDGE_URL = `http://127.0.0.1:${CLI_BRIDGE_PORT}/v1`
@@ -20,11 +20,25 @@ export const CLI_BRIDGE_URL = `http://127.0.0.1:${CLI_BRIDGE_PORT}/v1`
 // which ignores it (the CLI's own subscription login is the real auth).
 export const CLI_BRIDGE_KEY = "open-bot-cli-bridge"
 
-export type CliId = "claude-code" | "muse-code"
+export type CliId = "claude-code" | "muse-code" | "antigravity" | "codex"
+
+// How the bridge keeps a conversation with the CLI. Absent: one
+// headless run per turn (the CLI is started over with the flattened
+// thread). Present: one harness process per conversation, spoken to
+// over the CLI's own stateful protocol (session.ts).
+export type CliSession =
+  // The Agent Client Protocol (Antigravity).
+  | { kind: "acp" }
+  // Claude Code's bidirectional stream-json.
+  | { kind: "claude" }
+  // Muse's session host (`muse serve`, MSP).
+  | { kind: "muse" }
+  // Codex's app-server.
+  | { kind: "codex" }
 
 export type CliModel = {
   // Model id inside the opencode provider entry. Bare ids must stay
-  // unique across both CLI providers: the bridge routes on this alone.
+  // unique across the CLI providers: the bridge routes on this alone.
   id: string
   name: string
   // Value for the CLI's --model flag; null omits the flag (CLI default).
@@ -45,10 +59,68 @@ export type CliProvider = {
   loginArgs: string[]
   logoutArgs: string[]
   models: CliModel[]
+  // The CLI publishes its own catalog (`agy models`), and it is both
+  // plan-specific and revised often: what opencode offers is rebuilt from
+  // what the signed-in account can use (discovery in antigravity.ts) and
+  // `models` above is only the fallback.
+  discover?: boolean
+  // How this CLI's sign-in completes, shown on the Providers page.
+  loginHint?: string
+  session?: CliSession
 }
+
+// Models a CLI discovered for the signed-in account, by provider id.
+export type DiscoveredModels = Partial<Record<CliId, CliModel[]>>
 
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 const MUSE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+
+// opencode counts context against these to decide when to compact; the
+// bridge never forwards max_tokens (the CLI decides its own output size),
+// so a conservative window only compacts early, never overflows.
+export const CLI_MODEL_LIMIT = { context: 200_000, output: 32_000 }
+
+// `agy models` slugs carry the thinking level in their name
+// (gemini-4-hydrogen-high), so each one is its own model here with no
+// effort variants. Fallback only: a signed-in desktop replaces the list
+// with what the account actually offers.
+function agyModel(slug: string, name: string): CliModel {
+  return {
+    id: slug,
+    name,
+    cliModel: slug,
+    ...CLI_MODEL_LIMIT,
+    variants: [],
+  }
+}
+
+const ANTIGRAVITY_FALLBACK: CliModel[] = [
+  agyModel("gemini-4-hydrogen-low", "Gemini 4 Hydrogen (Low)"),
+  agyModel("gemini-4-hydrogen-medium", "Gemini 4 Hydrogen (Medium)"),
+  agyModel("gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"),
+  agyModel("gemini-4-hydrogen-xhigh", "Gemini 4 Hydrogen (XHigh)"),
+  agyModel("gemini-4-carbon-low", "Gemini 4 Carbon (Low)"),
+  agyModel("gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"),
+  agyModel("gemini-4-carbon-high", "Gemini 4 Carbon (High)"),
+  agyModel("gemini-4-neon-low", "Gemini 4 Neon (Low)"),
+  agyModel("gemini-4-neon-medium", "Gemini 4 Neon (Medium)"),
+  agyModel("gemini-4-neon-high", "Gemini 4 Neon (High)"),
+  agyModel("gemini-4-neon-xhigh", "Gemini 4 Neon (XHigh)"),
+  agyModel("gemini-pro-orchestrator", "Orchestrator (Carbon)"),
+  agyModel("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"),
+]
+
+// Each Codex model carries its reasoning efforts as variants (the
+// catalog reports them per model). Fallback only.
+function codexModel(id: string, name: string): CliModel {
+  return {
+    id,
+    name: `Codex · ${name}`,
+    cliModel: id,
+    ...CLI_MODEL_LIMIT,
+    variants: ["low", "medium", "high", "xhigh"],
+  }
+}
 
 export const cliProviders: CliProvider[] = [
   {
@@ -60,6 +132,7 @@ export const cliProviders: CliProvider[] = [
     binEnv: "OPEN_BOT_CLAUDE_BIN",
     loginArgs: ["auth", "login"],
     logoutArgs: ["auth", "logout"],
+    session: { kind: "claude" },
     models: [
       {
         id: "opus",
@@ -96,6 +169,7 @@ export const cliProviders: CliProvider[] = [
     binEnv: "OPEN_BOT_MUSE_BIN",
     loginArgs: ["login"],
     logoutArgs: ["logout"],
+    session: { kind: "muse" },
     models: [
       {
         id: "default",
@@ -107,10 +181,47 @@ export const cliProviders: CliProvider[] = [
       },
     ],
   },
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    description:
+      "Google Antigravity CLI with your Google account sign-in (agy login): the Gemini models your Google AI plan includes. Runs its own agent loop in the workspace.",
+    bin: "agy",
+    binEnv: "OPEN_BOT_AGY_BIN",
+    // Both are the desktop launcher's (images/opencode/agy.sh): the sign-in
+    // is `agy acp --login`, the sign-out the ACP `logout` method.
+    loginArgs: ["login"],
+    logoutArgs: ["logout"],
+    session: { kind: "acp" },
+    discover: true,
+    loginHint:
+      "Open the link the terminal prints, sign in with your Google account, then paste the authorization code the page shows into the terminal.",
+    models: ANTIGRAVITY_FALLBACK,
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    description:
+      "Codex CLI with your ChatGPT subscription login (codex login). Runs its own agent loop in the workspace.",
+    bin: "codex",
+    binEnv: "OPEN_BOT_CODEX_BIN",
+    loginArgs: ["login"],
+    logoutArgs: ["logout"],
+    session: { kind: "codex" },
+    // `codex app-server` lists the models the account may use
+    // (discovery in harness.ts); `models` is only the fallback.
+    discover: true,
+    loginHint:
+      "The terminal prints a sign-in link and a code: open the link, sign in with your ChatGPT account, and enter the code on the page.",
+    models: [
+      codexModel("gpt-6.2-sol", "GPT-6.2-Sol"),
+      codexModel("gpt-6.2", "GPT-6.2"),
+    ],
+  },
 ]
 
 export function isCliProviderId(value: unknown): value is CliId {
-  return value === "claude-code" || value === "muse-code"
+  return cliProviders.some((item) => item.id === value)
 }
 
 export function cliProviderById(id: string): CliProvider | undefined {
@@ -120,26 +231,42 @@ export function cliProviderById(id: string): CliProvider | undefined {
 export type CliRoute = { provider: CliProvider; model: CliModel }
 
 // The bridge receives the bare model id from opencode's OpenAI-compatible
-// call. Accept (and strip) a "<provider>/" prefix defensively.
-export function routeCliModel(modelId: string): CliRoute | null {
+// call. Accept (and strip) a "<provider>/" prefix defensively. A model the
+// CLI published for this account routes like a registered one.
+export function routeCliModel(
+  modelId: string,
+  discovered: DiscoveredModels = {},
+): CliRoute | null {
   const bare = modelId.includes("/")
     ? (modelId.split("/").slice(1).join("/") ?? modelId)
     : modelId
   for (const provider of cliProviders) {
-    const model = provider.models.find((item) => item.id === bare)
+    const model =
+      provider.models.find((item) => item.id === bare) ??
+      discovered[provider.id]?.find((item) => item.id === bare)
     if (model) return { provider, model }
   }
   return null
 }
 
-// The opencode.json `.provider` entries for both CLIs. No apiKey in
+// The models opencode offers for a provider: what the CLI published for
+// this account when anybody has discovered them, the registry otherwise.
+export function cliModelsFor(
+  provider: CliProvider,
+  discovered: DiscoveredModels = {},
+): CliModel[] {
+  const found = discovered[provider.id]
+  return found?.length ? found : provider.models
+}
+
+// The opencode.json `.provider` entries for every CLI. No apiKey in
 // options on purpose: connected state comes from the auth.json entry the
 // control plane syncs from the CLI's real login state.
-export function opencodeCliProviderConfig() {
+export function opencodeCliProviderConfig(discovered: DiscoveredModels = {}) {
   const out: Record<string, unknown> = {}
   for (const provider of cliProviders) {
     const models: Record<string, unknown> = {}
-    for (const model of provider.models) {
+    for (const model of cliModelsFor(provider, discovered)) {
       const variants: Record<string, unknown> = {}
       for (const variant of model.variants) {
         variants[variant] = { reasoningEffort: variant }
@@ -279,6 +406,8 @@ export type CliEvent = {
   result?: {
     text: string
     isError: boolean
+    // The CLI's own words for a failed run, when it gives any.
+    error?: string
     usage?: { promptTokens: number; completionTokens: number }
   }
 }
@@ -362,8 +491,52 @@ export function parseMuseLine(line: string): CliEvent | null {
     : null
 }
 
+// One line of `agy --output-format stream-json`: an `init` event, then
+// `step_update` events (an `agent_response` step carries `text_delta`
+// fragments), then one `result`. Usage counts the whole run:
+// `input_tokens` already includes the cached read and `output_tokens` the
+// thinking tokens.
+export function parseAntigravityLine(line: string): CliEvent | null {
+  const trimmed = line.trim()
+  if (!trimmed.startsWith("{")) return null
+  let event: Record<string, unknown>
+  try {
+    event = JSON.parse(trimmed) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  if (event.event === "step_update") {
+    const step = asRecord(event.step_update)
+    return step?.step_type === "agent_response" &&
+      typeof step.text_delta === "string" &&
+      step.text_delta
+      ? { delta: step.text_delta }
+      : null
+  }
+  if (event.event !== "result") return null
+  const result = asRecord(event.result)
+  if (!result) return null
+  const usage = asRecord(result.usage)
+  return {
+    result: {
+      text: typeof result.response === "string" ? result.response : "",
+      isError: result.status !== "SUCCESS",
+      error:
+        typeof result.error === "string" && result.error
+          ? result.error
+          : undefined,
+      usage: usage
+        ? {
+            promptTokens: num(usage.input_tokens),
+            completionTokens: num(usage.output_tokens),
+          }
+        : undefined,
+    },
+  }
+}
+
 export function looksLoggedOut(text: string): boolean {
-  return /not logged in|please run \/login|run `?muse login|no (saved )?credential|authentication required/i.test(
+  return /not logged in|please run \/login|run `?muse login|no (saved )?credential|authentication required|authentication failed|please sign in|not logged into antigravity/i.test(
     text,
   )
 }
@@ -623,18 +796,48 @@ export function museFailedMcpServer(text: string): string | null {
   return match?.[1] ?? null
 }
 
+// Antigravity takes no MCP servers per run (`--settings` rejects
+// `mcpServers`): they live in ~/.gemini/config/mcp_config.json, whose
+// document this builds — the shape `agy mcp add` writes.
+export function antigravityMcpDocument(
+  servers: Record<string, McpServerShape>,
+) {
+  const mcpServers: Record<string, unknown> = {}
+  for (const [name, server] of Object.entries(servers)) {
+    mcpServers[name] =
+      server.kind === "stdio"
+        ? {
+            command: server.command,
+            args: server.args,
+            ...(Object.keys(server.env).length ? { env: server.env } : {}),
+          }
+        : {
+            serverUrl: server.url,
+            ...(Object.keys(server.headers).length
+              ? { headers: server.headers }
+              : {}),
+          }
+  }
+  return { mcpServers }
+}
+
 // Merge the CLI provider entries into an opencode.json document. The
 // entrypoint re-applies this every boot (apply-config.ts) so registry
 // changes land without a config migration; user entries under other
 // provider ids are preserved, ours win their own ids.
-export function mergeCliProviderConfig(config: unknown) {
+export function mergeCliProviderConfig(
+  config: unknown,
+  discovered: DiscoveredModels = {},
+) {
   const root = asRecord(config) ?? {}
   const existing = asRecord(root.provider) ?? {}
   return {
     ...root,
-    provider: { ...existing, ...opencodeCliProviderConfig() },
+    provider: { ...existing, ...opencodeCliProviderConfig(discovered) },
   }
 }
+
+export type CliModelRef = { id: string; name: string }
 
 export type CliStatus = {
   id: CliId
@@ -642,6 +845,34 @@ export type CliStatus = {
   installed: boolean
   loggedIn: boolean
   account: string | null
+  // The catalog a discovering CLI last published for this account.
+  models?: CliModelRef[]
+}
+
+// cli-status.sh key per provider. An image that predates a provider
+// simply omits its row: the provider reports not installed.
+const CLI_STATUS_KEYS: Record<CliId, string> = {
+  "claude-code": "claudeCode",
+  "muse-code": "museCode",
+  antigravity: "antigravity",
+  codex: "codex",
+}
+
+const MAX_DISCOVERED_MODELS = 200
+
+function discoveredModels(value: unknown): CliModelRef[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) return undefined
+  const out: CliModelRef[] = []
+  for (const item of value) {
+    const row = asRecord(item)
+    if (typeof row?.id !== "string" || !row.id) continue
+    out.push({
+      id: row.id,
+      name: typeof row.name === "string" && row.name ? row.name : row.id,
+    })
+    if (out.length >= MAX_DISCOVERED_MODELS) break
+  }
+  return out.length ? out : undefined
 }
 
 // opencode reports keyless custom providers as connected even when the
@@ -666,14 +897,16 @@ export function filterCliModels<T extends { providerID: string }>(
 export function parseCliStatus(raw: unknown): CliStatus[] | null {
   const root = asRecord(raw)
   if (!root) return null
-  const read = (key: string) => asRecord(root[key])
-  const rows: Record<CliId, Record<string, unknown> | null> = {
-    "claude-code": read("claudeCode"),
-    "muse-code": read("museCode"),
-  }
-  if (!rows["claude-code"] && !rows["muse-code"]) return null
+  const rows = Object.fromEntries(
+    cliProviders.map((provider) => [
+      provider.id,
+      asRecord(root[CLI_STATUS_KEYS[provider.id]]),
+    ]),
+  ) as Record<CliId, Record<string, unknown> | null>
+  if (cliProviders.every((provider) => !rows[provider.id])) return null
   return cliProviders.map((provider) => {
     const row = rows[provider.id]
+    const models = discoveredModels(row?.models)
     return {
       id: provider.id,
       label: provider.label,
@@ -681,6 +914,7 @@ export function parseCliStatus(raw: unknown): CliStatus[] | null {
       loggedIn: row?.loggedIn === true,
       account:
         typeof row?.account === "string" && row.account ? row.account : null,
+      ...(models ? { models } : {}),
     }
   })
 }

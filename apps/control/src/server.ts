@@ -3305,10 +3305,15 @@ async function api(
             installed: row ? row.installed : null,
             loggedIn: row ? row.loggedIn : null,
             account: row?.account ?? null,
-            models: provider.models.map((model) => ({
-              id: model.id,
-              name: model.name,
-            })),
+            // A CLI that publishes its own catalog (Antigravity) reports
+            // what the signed-in plan can use; older images report none.
+            loginHint: provider.loginHint ?? null,
+            models: (row?.models?.length ? row.models : provider.models).map(
+              (model) => ({
+                id: model.id,
+                name: model.name,
+              }),
+            ),
           }
         }),
       },

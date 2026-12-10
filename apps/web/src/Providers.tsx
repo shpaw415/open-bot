@@ -42,6 +42,8 @@ type CliProviderItem = {
   loggedIn: boolean | null
   account: string | null
   models: { id: string; name: string }[]
+  // How this CLI's sign-in completes (null on an older control plane).
+  loginHint?: string | null
 }
 
 const PROVIDER_PRIORITY = [
@@ -330,6 +332,130 @@ function mergedOptions(
       if (byPriority !== 0) return byPriority
       return a.label.localeCompare(b.label) || a.id.localeCompare(b.id)
     })
+}
+
+type CliSubscriptionsProps = {
+  items: CliProviderItem[]
+  available: boolean
+  teamLockedAuth: boolean
+  loginBusy: boolean
+  mobile: boolean
+  onLogin: (id: string) => void
+  onLogout: (id: string) => void
+}
+
+// The "CLI subscriptions" card: one row per CLI the desktop bridges in.
+export function CliSubscriptions({
+  items,
+  available,
+  teamLockedAuth,
+  loginBusy,
+  mobile,
+  onLogin,
+  onLogout,
+}: CliSubscriptionsProps) {
+  return (
+    <Paper variant="outlined" sx={{ p: 1.5 }}>
+      <Typography variant="subtitle1" sx={{ mb: 0.5 }}>
+        CLI subscriptions
+      </Typography>
+      <Typography variant="body2" color="textSecondary" sx={{ mb: 1.5 }}>
+        Claude Code, Muse, Antigravity and Codex cannot plug into OpenCode as model
+        APIs — they are standalone agents. Log in with your subscription here
+        and the desktop bridges them in as chat providers: the CLI runs its own
+        tool loop in the workspace with the same OpenViking MCP tools, the same
+        skills, your OpenCode MCP servers, and the ob-* tools on PATH. Only
+        OpenCode-native subagents stay behind. Pick the model in the composer
+        like any other provider.
+      </Typography>
+      {!available ? (
+        <Alert severity="warning" sx={{ mb: 1.5 }}>
+          This desktop image predates the CLI bridge. Rebuild images, then sleep
+          and start the desktop.
+        </Alert>
+      ) : null}
+      <Stack spacing={1.5}>
+        {items.map((item) => {
+          const names = item.models.map((model) => model.name)
+          return (
+            <Stack
+              key={item.id}
+              direction={mobile ? "column" : "row"}
+              spacing={1}
+              sx={{ alignItems: mobile ? "stretch" : "center" }}
+            >
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Stack
+                  direction="row"
+                  spacing={1}
+                  sx={{ alignItems: "center" }}
+                >
+                  <Typography variant="subtitle2">{item.label}</Typography>
+                  {item.loggedIn ? (
+                    <Chip size="small">
+                      {item.account
+                        ? `Connected · ${item.account}`
+                        : "Connected"}
+                    </Chip>
+                  ) : item.installed === false ? (
+                    <Chip size="small">Not installed</Chip>
+                  ) : (
+                    <Chip size="small">Not logged in</Chip>
+                  )}
+                </Stack>
+                {/* A CLI that lists what the signed-in plan offers can
+                  have dozens of models: name the count and a few. */}
+                <Typography variant="caption" color="textSecondary">
+                  {names.length > 6
+                    ? `${names.length} models · ${names.slice(0, 3).join(" · ")} · …`
+                    : names.join(" · ")}
+                </Typography>
+                {item.loginHint && !item.loggedIn ? (
+                  <Typography
+                    variant="caption"
+                    color="textSecondary"
+                    sx={{ display: "block", mt: 0.25 }}
+                  >
+                    {item.loginHint}
+                  </Typography>
+                ) : null}
+              </Box>
+              {teamLockedAuth ? (
+                <Typography variant="caption" color="textSecondary">
+                  Géré par l’équipe
+                </Typography>
+              ) : item.loggedIn ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  startIcon={<LogoutIcon />}
+                  onClick={() => onLogout(item.id)}
+                >
+                  Log out
+                </Button>
+              ) : (
+                <Button
+                  size="small"
+                  variant="contained"
+                  startIcon={<LoginIcon />}
+                  disabled={loginBusy || item.installed === false}
+                  onClick={() => onLogin(item.id)}
+                >
+                  Log in
+                </Button>
+              )}
+            </Stack>
+          )
+        })}
+      </Stack>
+      <Typography variant="caption" color="textSecondary" sx={{ mt: 1 }}>
+        Login runs in the terminal above (`claude auth login` / `muse login` /
+        `agy login` inside your desktop) and ends on its own once you are signed
+        in. The credential stays in the desktop — only the login state is
+        reflected to OpenCode.
+      </Typography>
+    </Paper>
+  )
 }
 
 export function Providers() {
@@ -763,89 +889,15 @@ export function Providers() {
         </Paper>
       </Stack>
 
-      <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Typography variant="subtitle1" sx={{ mb: 0.5 }}>
-          CLI subscriptions
-        </Typography>
-        <Typography variant="body2" color="textSecondary" sx={{ mb: 1.5 }}>
-          Claude Code and Muse cannot plug into OpenCode as model APIs — they
-          are standalone agents. Log in with your subscription here and the
-          desktop bridges them in as chat providers: the CLI runs its own tool
-          loop in the workspace with the same OpenViking MCP tools, the same
-          skills, your OpenCode MCP servers, and the ob-* tools on PATH. Only
-          OpenCode-native subagents stay behind. Pick the model in the composer
-          like any other provider.
-        </Typography>
-        {!cliAvailable ? (
-          <Alert severity="warning" sx={{ mb: 1.5 }}>
-            This desktop image predates the CLI bridge. Rebuild images, then
-            sleep and start the desktop.
-          </Alert>
-        ) : null}
-        <Stack spacing={1.5}>
-          {cliItems.map((item) => (
-            <Stack
-              key={item.id}
-              direction={mobile ? "column" : "row"}
-              spacing={1}
-              sx={{ alignItems: mobile ? "stretch" : "center" }}
-            >
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Stack
-                  direction="row"
-                  spacing={1}
-                  sx={{ alignItems: "center" }}
-                >
-                  <Typography variant="subtitle2">{item.label}</Typography>
-                  {item.loggedIn ? (
-                    <Chip size="small">
-                      {item.account
-                        ? `Connected · ${item.account}`
-                        : "Connected"}
-                    </Chip>
-                  ) : item.installed === false ? (
-                    <Chip size="small">Not installed</Chip>
-                  ) : (
-                    <Chip size="small">Not logged in</Chip>
-                  )}
-                </Stack>
-                <Typography variant="caption" color="textSecondary">
-                  {item.models.map((model) => model.name).join(" · ")}
-                </Typography>
-              </Box>
-              {teamLockedAuth ? (
-                <Typography variant="caption" color="textSecondary">
-                  Géré par l’équipe
-                </Typography>
-              ) : item.loggedIn ? (
-                <Button
-                  size="small"
-                  variant="text"
-                  startIcon={<LogoutIcon />}
-                  onClick={() => void logoutProvider(item.id)}
-                >
-                  Log out
-                </Button>
-              ) : (
-                <Button
-                  size="small"
-                  variant="contained"
-                  startIcon={<LoginIcon />}
-                  disabled={loginBusy || item.installed === false}
-                  onClick={() => void startLogin(item.id)}
-                >
-                  Log in
-                </Button>
-              )}
-            </Stack>
-          ))}
-        </Stack>
-        <Typography variant="caption" color="textSecondary" sx={{ mt: 1 }}>
-          Login runs in the terminal above (`claude auth login` / `muse login`
-          inside your desktop). The credential stays in the desktop — only the
-          login state is reflected to OpenCode.
-        </Typography>
-      </Paper>
+      <CliSubscriptions
+        items={cliItems}
+        available={cliAvailable}
+        teamLockedAuth={teamLockedAuth}
+        loginBusy={loginBusy}
+        mobile={mobile}
+        onLogin={(id) => void startLogin(id)}
+        onLogout={(id) => void logoutProvider(id)}
+      />
     </Stack>
   )
 }

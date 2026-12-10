@@ -1,0 +1,130 @@
+// Which agent session a chat request belongs to.
+//
+// opencode sends the whole thread with every request and no thread id, so
+// a session is recognised by the turns it already holds: they must be
+// the beginning of the incoming thread, and what follows them is new.
+// A thread that no session knows (first turn, a compaction, a fork, a
+// bridge restart) starts one, told the thread so far in its first prompt.
+
+import { createHash } from "node:crypto"
+
+export type Turn = { role: "user" | "assistant"; fp: string }
+
+// Whitespace is compared loosely: opencode stores the reply it was
+// streamed, and a stray trailing newline must not read as another thread.
+function normalize(text: string) {
+  return text.replace(/\s+/g, " ").trim()
+}
+
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  return content
+    .map((part) => {
+      const row = part as { type?: unknown; text?: unknown } | null
+      return typeof row?.text === "string" ? row.text : ""
+    })
+    .join("\n")
+}
+
+function imagesOf(content: unknown): string[] {
+  if (!Array.isArray(content)) return []
+  return content.flatMap((part) => {
+    const row = part as { type?: unknown; image_url?: { url?: unknown } } | null
+    const url = row?.image_url?.url
+    if (row?.type !== "image_url" || typeof url !== "string") return []
+    // Only the bytes identify an image; remote URLs are not re-fetched.
+    return [createHash("sha256").update(url).digest("hex")]
+  })
+}
+
+// One message's identity, or null for what carries no turn (the system
+// prompt, tool results, an empty message).
+export function turnOf(message: unknown): Turn | null {
+  const row = message as {
+    role?: unknown
+    content?: unknown
+  } | null
+  if (row?.role !== "user" && row?.role !== "assistant") return null
+  const text = normalize(textOf(row.content))
+  const images = imagesOf(row.content)
+  if (!text && images.length === 0) return null
+  const fp = createHash("sha256")
+    .update(`${row.role}\u0000${text}\u0000${images.join(",")}`)
+    .digest("hex")
+  return { role: row.role, fp }
+}
+
+// Every turn of a thread with the message it came from, in order.
+export function threadMessages(
+  messages: unknown,
+): { turn: Turn; message: unknown }[] {
+  return (Array.isArray(messages) ? messages : []).flatMap((message) => {
+    const turn = turnOf(message)
+    return turn ? [{ turn, message }] : []
+  })
+}
+
+export function threadTurns(messages: unknown): Turn[] {
+  return threadMessages(messages).map((item) => item.turn)
+}
+
+// The fingerprint of an assistant reply as the thread will show it.
+export function replyFingerprint(text: string): string | null {
+  return turnOf({ role: "assistant", content: text })?.fp ?? null
+}
+
+export type HeldTurns = { turns: string[] }
+
+// The conversation whose held turns are the beginning of the incoming
+// thread, longest match first. -1 when none is.
+export function findConversation(
+  conversations: readonly HeldTurns[],
+  incoming: readonly Turn[],
+): number {
+  let best = -1
+  let bestLength = -1
+  for (const [index, conversation] of conversations.entries()) {
+    const { turns } = conversation
+    if (turns.length > incoming.length || turns.length === 0) continue
+    let same = true
+    for (let at = 0; at < turns.length; at++) {
+      if (turns[at] !== incoming[at]?.fp) {
+        same = false
+        break
+      }
+    }
+    if (same && turns.length > bestLength) {
+      best = index
+      bestLength = turns.length
+    }
+  }
+  return best
+}
+
+export type Continuation = {
+  conversation: number
+  // The message the agent has not seen: the new user turn.
+  message: unknown
+}
+
+// Whether the incoming thread continues a known conversation with a
+// single new user turn — the only shape sent as a bare follow-up.
+export function continuationOf(
+  conversations: readonly (HeldTurns & { busy: boolean; live: boolean })[],
+  thread: readonly { turn: Turn; message: unknown }[],
+): Continuation | null {
+  const index = findConversation(
+    conversations,
+    thread.map((item) => item.turn),
+  )
+  if (index < 0) return null
+  const conversation = conversations[index]
+  const last = thread.at(-1)
+  // A turn already running on it cannot take a second prompt.
+  if (!conversation || !last || conversation.busy || !conversation.live)
+    return null
+  if (last.turn.role !== "user") return null
+  if (thread.length !== conversation.turns.length + 1) return null
+  return { conversation: index, message: last.message }
+}

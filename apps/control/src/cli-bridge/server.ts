@@ -1,14 +1,16 @@
 // CLI bridge — runs inside the desktop container (bun, entrypoint
 // supervisor loop), serving an OpenAI-compatible API on 127.0.0.1:4760
-// that opencode calls as the claude-code / muse-code custom providers.
-// Each chat request spawns the CLI headless (claude -p stream-json,
-// muse exec --json) in /home/agent/workspace with the flattened thread
-// history and streams its text back as chat completion chunks. Aborting
-// the HTTP request (opencode's stop button) kills the CLI process.
+// that opencode calls as the claude-code / muse-code / antigravity custom
+// providers. Each chat request spawns the CLI headless (claude -p
+// stream-json, muse exec --json, agy --output-format stream-json) in
+// /home/agent/workspace with the flattened thread history and streams its
+// text back as chat completion chunks. Aborting the HTTP request
+// (opencode's stop button) kills the CLI process.
 //
-// The bridge never sees credentials: both CLIs read their own
+// The bridge never sees credentials: every CLI reads its own
 // subscription login under HOME. Runs are logged (no prompt content) to
 // ~/.open-bot/cli-bridge.log.
+
 import {
   appendFileSync,
   cpSync,
@@ -22,12 +24,28 @@ import {
 import { homedir } from "node:os"
 import { join } from "node:path"
 import {
+  type AcpHooks,
+  AntigravityAuthError,
+  type AntigravitySession,
+  openAntigravitySession,
+  rememberedCliModels,
+  syncAntigravityMcp,
+} from "./antigravity"
+import {
+  continuationOf,
+  replyFingerprint,
+  threadMessages,
+} from "./conversation"
+import { harnessTransports, rememberedHarnessModels } from "./harness"
+import {
   bridgeMcpServers,
   CLI_BRIDGE_PORT,
   type CliEvent,
   type CliId,
   type CliRoute,
+  type CliSession,
   claudeMcpConfig,
+  cliModelsFor,
   cliProviders,
   completionBody,
   completionChunk,
@@ -37,11 +55,20 @@ import {
   museFailedMcpServer,
   museMcpPlan,
   opencodeSkillPaths,
+  parseAntigravityLine,
   parseClaudeLine,
   parseMuseLine,
   routeCliModel,
   usageChunk,
 } from "./providers"
+import {
+  SessionAuthError,
+  type SessionBlock,
+  type SessionHandle,
+  type SessionOpenOptions,
+  type SessionTransport,
+  SessionTurnError,
+} from "./session"
 
 type Usage = { promptTokens: number; completionTokens: number }
 
@@ -114,7 +141,20 @@ function readOpencodeConfig(env: Record<string, string | undefined>): unknown {
 const CLI_SKILL_ROOTS: Record<CliId, string> = {
   "claude-code": ".claude/skills",
   "muse-code": ".agents/skills",
+  antigravity: ".gemini/antigravity-cli/skills",
+  // Codex's own user skills directory.
+  codex: ".agents/skills",
 }
+
+// One line of the CLI's stream → a bridge event. Only the CLIs with a
+// headless run have one.
+const LINE_PARSERS: Partial<Record<CliId, (line: string) => CliEvent | null>> =
+  {
+    "claude-code": parseClaudeLine,
+    "muse-code": parseMuseLine,
+    antigravity: parseAntigravityLine,
+  }
+const parseNothing = () => null
 
 export function syncCliSkills(opts: {
   home: string
@@ -273,6 +313,431 @@ function prepareMuse(
   }
 }
 
+// Settings for one run only (`--settings` is never saved): nobody can
+// answer a headless prompt, so artifact reviews never wait, and the
+// agent's file tools reach the whole home the way the ob-* CLIs on PATH
+// already do. The workspace is trusted for the same reason.
+function antigravitySettings(workspace: string) {
+  return JSON.stringify({
+    allowNonWorkspaceAccess: true,
+    artifactReviewPolicy: "always-proceed",
+    trustedWorkspaces: [workspace],
+  })
+}
+
+function prepareAntigravity(
+  route: CliRoute,
+  flat: ReturnType<typeof flattenMessages>,
+  workspace: string,
+): PreparedRun {
+  const temps: string[] = []
+  const args = [
+    "--output-format",
+    "stream-json",
+    "--dangerously-skip-permissions",
+    // The transcript is sent as typed: a message that happens to start
+    // with "/" must not run as a command.
+    "--disable-slash-commands",
+  ]
+  if (route.model.cliModel) args.push("--model", route.model.cliModel)
+  args.push("--settings", antigravitySettings(workspace))
+  // The CLI has no system-prompt flag; the system text leads the prompt.
+  let prompt = flat.system
+    ? `System instructions:\n${flat.system}\n\n---\n\n${flat.prompt}`
+    : flat.prompt
+  // Its stdin protocol takes text blocks only, so an image travels as a
+  // file for the CLI's own reading tool.
+  flat.images.forEach((image, index) => {
+    const file = tempFile(
+      `image-${index}`,
+      IMAGE_EXT[image.mediaType] ?? "png",
+      Buffer.from(image.dataBase64, "base64"),
+    )
+    temps.push(file)
+    prompt += `\n\n[attached image ${index + 1}: ${file} — open it with your file reading tool]`
+  })
+  return {
+    args,
+    // The prompt rides stdin: Linux caps a single argv entry at 128 KB,
+    // far below what a long transcript needs.
+    stdin: `${prompt}\n`,
+    cleanup: () => {
+      for (const item of temps) rmSync(item, { force: true })
+    },
+  }
+}
+
+// ---- One harness process per conversation -------------------------------
+//
+// T3 Code's shape for subscription harnesses: Claude Code, Muse, Codex
+// and Antigravity each keep a stateful process per conversation, so the
+// harness keeps its own context — the files it read, the commands it
+// ran — and a follow-up turn is one small prompt instead of the
+// flattened thread and a cold start. Which conversation a request
+// belongs to is read off the thread itself (conversation.ts): opencode
+// names no thread on the wire. Each harness is spoken to over its own
+// protocol (session.ts, harness.ts, antigravity.ts).
+//
+// Nothing here is certain to work on every harness version, so a turn
+// that fails on this path before its first token is served by the
+// headless run below; the trace in the log line says which one answered.
+
+// Each conversation is a harness process (hundreds of MB resident), and
+// the desktop's memory is capped: a few at a time, dropped when idle.
+const MAX_CONVERSATIONS = 3
+const CONVERSATION_IDLE_MS = 15 * 60_000
+const CANCEL_SETTLE_MS = 5000
+
+type SessionConversation = {
+  // Fingerprints of the turns the harness holds, the reply it gave
+  // last included.
+  turns: string[]
+  session: SessionHandle | null
+  // What the session fixed at startup (a model or effort that is a
+  // process flag); empty when it can change per turn.
+  key: string
+  hooks: AcpHooks
+  busy: boolean
+  lastUsed: number
+}
+
+// Conversations by provider: one pool per harness.
+type ConversationPool = Map<string, SessionConversation[]>
+
+const conversationView = (conversations: SessionConversation[]) =>
+  conversations.map((item) => ({
+    turns: item.turns,
+    busy: item.busy,
+    live: item.session?.live === true,
+  }))
+
+async function closeConversation(conversation: SessionConversation) {
+  const session = conversation.session
+  conversation.session = null
+  if (session) await session.close().catch(() => null)
+}
+
+function sweepConversations(
+  pool: ConversationPool,
+  now = Date.now(),
+  idleMs = CONVERSATION_IDLE_MS,
+) {
+  for (const conversations of pool.values()) {
+    for (const conversation of [...conversations]) {
+      if (conversation.busy || !conversation.session) continue
+      const idle = now - conversation.lastUsed >= idleMs
+      if (conversation.session.live && !idle) continue
+      conversations.splice(conversations.indexOf(conversation), 1)
+      void closeConversation(conversation)
+    }
+  }
+}
+
+// ACP content blocks: the message's text and its images as the bytes the
+// agent reads itself (no temporary file to name in the prompt).
+function contentBlocks(content: unknown): SessionBlock[] {
+  const blocks: SessionBlock[] = []
+  if (typeof content === "string") {
+    if (content) blocks.push({ type: "text", text: content })
+    return blocks
+  }
+  if (!Array.isArray(content)) return blocks
+  for (const part of content) {
+    const row = part as {
+      type?: unknown
+      text?: unknown
+      image_url?: { url?: unknown }
+    } | null
+    if (row?.type === "text" && typeof row.text === "string" && row.text) {
+      blocks.push({ type: "text", text: row.text })
+      continue
+    }
+    const url = row?.type === "image_url" ? row.image_url?.url : undefined
+    const match =
+      typeof url === "string" ? /^data:([^;,]+)[^,]*,(.+)$/s.exec(url) : null
+    if (match)
+      blocks.push({ type: "image", data: match[2], mimeType: match[1] })
+  }
+  return blocks
+}
+
+// What a new conversation is told first: the thread so far, with the
+// system instructions in front unless the harness already holds them.
+// The images travel as the bytes the harness reads itself.
+function catchUpBlocks(
+  flat: ReturnType<typeof flattenMessages>,
+  systemHeld: boolean,
+): SessionBlock[] {
+  const prompt = systemHeld
+    ? flat.prompt
+    : `System instructions:\n${flat.system}\n\n---\n\n${flat.prompt}`
+  return [
+    ...contentBlocks(prompt),
+    ...flat.images.map((image) => ({
+      type: "image" as const,
+      data: image.dataBase64,
+      mimeType: image.mediaType,
+    })),
+  ]
+}
+
+// The transports that are not ACP, by session kind (harness.ts).
+const HARNESS_TRANSPORTS: Partial<
+  Record<CliSession["kind"], SessionTransport>
+> = harnessTransports
+
+// Antigravity's ACP session in the runner's contract. The text arrives
+// through the conversation's ACP hooks, which forward to onDelta.
+const acpHandle = (agent: AntigravitySession): SessionHandle => ({
+  get live() {
+    return agent.live
+  },
+  onDelta: undefined,
+  async prompt(blocks) {
+    const result = await agent.client.request<{
+      stopReason?: unknown
+      usage?: Record<string, unknown>
+    }>("session/prompt", { sessionId: agent.sessionId, prompt: blocks })
+    const usage = result?.usage
+    const count = (key: string) => {
+      const value = usage?.[key]
+      return typeof value === "number" && Number.isFinite(value) ? value : 0
+    }
+    return {
+      stopReason:
+        typeof result?.stopReason === "string" ? result.stopReason : undefined,
+      // This agent's inputTokens leaves the cached read out (T3 Code's
+      // reading of the same counters), so the prompt is the sum.
+      usage: usage
+        ? {
+            promptTokens: count("inputTokens") + count("cachedReadTokens"),
+            completionTokens: count("outputTokens"),
+          }
+        : undefined,
+    }
+  },
+  setModel: (model) => agent.setModel(model),
+  cancel: () => {
+    agent.client.notify("session/cancel", { sessionId: agent.sessionId })
+  },
+  close: () => agent.close(),
+})
+
+type SessionAsk = SessionOpenOptions & { hooks: AcpHooks }
+
+function sessionKeyFor(
+  provider: CliRoute["provider"],
+  opts: SessionOpenOptions,
+) {
+  if (provider.session?.kind === "acp") return ""
+  const kind = provider.session?.kind
+  return (kind && HARNESS_TRANSPORTS[kind]?.sessionKey?.(opts)) || ""
+}
+
+// Opens the provider's session on its own protocol.
+async function openSession(
+  provider: CliRoute["provider"],
+  opts: SessionAsk,
+): Promise<{
+  session: SessionHandle
+  systemPromptAppended: boolean
+  key: string
+}> {
+  const base: SessionOpenOptions = {
+    env: opts.env,
+    cwd: opts.cwd,
+    config: opts.config,
+    systemPrompt: opts.systemPrompt,
+    model: opts.model,
+    effort: opts.effort,
+  }
+  const kind = provider.session?.kind
+  const transport = kind ? HARNESS_TRANSPORTS[kind] : undefined
+  if (transport) {
+    const opened = await transport.open(base)
+    return {
+      ...opened,
+      key: transport.sessionKey?.(base) ?? "",
+    }
+  }
+  const opened = await openAntigravitySession({ ...base, hooks: opts.hooks })
+  return {
+    session: acpHandle(opened.session),
+    systemPromptAppended: opened.systemPromptAppended,
+    key: "",
+  }
+}
+
+// Turns the bridge cannot serve on a session and the headless run takes.
+class AcpUnavailable extends Error {}
+
+async function runSession(
+  route: CliRoute,
+  body: Record<string, unknown>,
+  opts: RunOpts,
+  handlers: RunHandlers,
+  config: unknown,
+  pool: ConversationPool,
+  effort: string | undefined,
+): Promise<RunOutcome> {
+  let conversations = pool.get(route.provider.id)
+  if (!conversations) {
+    conversations = []
+    pool.set(route.provider.id, conversations)
+  }
+  const flat = flattenMessages(body.messages)
+  const thread = threadMessages(body.messages)
+  const ask = {
+    model: route.model.cliModel,
+    effort,
+  }
+  // A session that fixed another model or effort at startup cannot
+  // take this turn: the thread then reads as a new conversation.
+  const key = sessionKeyFor(route.provider, { ...ask } as SessionOpenOptions)
+  const usable = conversations.filter(
+    (item) => !item.session?.live || !item.key || item.key === key,
+  )
+  const continued = continuationOf(conversationView(usable), thread)
+  let conversation: SessionConversation
+  let prompt: SessionBlock[] = []
+  if (continued) {
+    conversation = usable[continued.conversation] as SessionConversation
+    prompt = contentBlocks(
+      (continued.message as { content?: unknown } | null)?.content,
+    )
+    if (opts.trace) opts.trace.acp = "continued"
+  } else {
+    opts.sweep?.()
+    const idle = conversations.filter((item) => !item.busy)
+    while (conversations.length >= MAX_CONVERSATIONS && idle.length > 0) {
+      const oldest = idle.shift() as SessionConversation
+      conversations.splice(conversations.indexOf(oldest), 1)
+      void closeConversation(oldest)
+    }
+    if (conversations.length >= MAX_CONVERSATIONS)
+      throw new AcpUnavailable("every harness process is busy")
+    conversation = {
+      turns: [],
+      session: null,
+      key: "",
+      hooks: {},
+      busy: true,
+      lastUsed: Date.now(),
+    }
+    conversations.push(conversation)
+    if (opts.trace) opts.trace.acp = "new"
+  }
+  // Antigravity streams through its ACP notifications; the other
+  // harnesses through the session's own onDelta.
+  conversation.hooks.onNotification = (_method: string, params: unknown) => {
+    const update = (params as { update?: Record<string, unknown> } | null)
+      ?.update
+    if (update?.sessionUpdate !== "agent_message_chunk") return
+    const chunk = update.content as { type?: unknown; text?: unknown } | null
+    if (chunk?.type !== "text" || typeof chunk.text !== "string" || !chunk.text)
+      return
+    conversation.session?.onDelta?.(chunk.text)
+  }
+  // Whether this turn opens the session the conversation will run on.
+  const fresh = !continued || conversation.session === null
+
+  let streamed = ""
+  let sawDelta = false
+  conversation.busy = true
+  let settle: (() => void) | undefined
+  try {
+    if (fresh) {
+      const opened = await openSession(route.provider, {
+        env: opts.env,
+        cwd: opts.workspace,
+        config,
+        systemPrompt: flat.system,
+        hooks: conversation.hooks,
+        ...ask,
+      })
+      conversation.session = opened.session
+      conversation.key = opened.key
+      prompt = catchUpBlocks(flat, opened.systemPromptAppended)
+      // The harness now holds the whole thread, the new user turn included.
+      conversation.turns = thread.map((item) => item.turn.fp)
+    }
+    const session = conversation.session as SessionHandle
+    if (route.model.cliModel) await session.setModel?.(route.model.cliModel)
+    session.onDelta = (text) => {
+      sawDelta = true
+      streamed += text
+      handlers.onDelta(text)
+    }
+
+    // A prompt ends its turn on cancel; a harness that does not answer
+    // it loses its process, and the turn with it.
+    let settled = false
+    const onCancel = () => {
+      session.cancel()
+      setTimeout(() => {
+        if (!settled) void closeConversation(conversation)
+      }, CANCEL_SETTLE_MS).unref?.()
+    }
+    handlers.signal.addEventListener("abort", onCancel, { once: true })
+    settle = () => {
+      settled = true
+      handlers.signal.removeEventListener("abort", onCancel)
+    }
+    const result = await session.prompt(prompt).finally(() => settle?.())
+    if (handlers.signal.aborted || result.stopReason === "cancelled")
+      throw new BridgeError(499, "request aborted")
+    if (sawDelta) {
+      // A continued session was told one new turn; a new one the whole
+      // thread, that turn included.
+      const sent = fresh ? undefined : thread.at(-1)?.turn.fp
+      if (sent) conversation.turns.push(sent)
+      conversation.turns.push(
+        replyFingerprint(streamed) ?? `${conversation.turns.length}`,
+      )
+      return { text: streamed, usage: result.usage }
+    }
+    // No reply and no error is not an answer only this path could give:
+    // let the headless run try.
+    throw new AcpUnavailable(
+      `${route.provider.label} ended the turn without a reply`,
+    )
+  } catch (error) {
+    if (
+      error instanceof AntigravityAuthError ||
+      error instanceof SessionAuthError
+    )
+      throw new BridgeError(
+        401,
+        `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
+      )
+    // The harness answered with a failure: the headless run would say
+    // the same.
+    if (error instanceof SessionTurnError)
+      throw new BridgeError(502, describe(error))
+    if (handlers.signal.aborted && !(error instanceof BridgeError))
+      throw new BridgeError(499, "request aborted")
+    // A reply already streaming cannot be taken back: the turn fails.
+    if (sawDelta && !(error instanceof AcpUnavailable))
+      throw error instanceof BridgeError
+        ? error
+        : new BridgeError(502, describe(error))
+    throw error
+  } finally {
+    settle?.()
+    if (conversation.session) conversation.session.onDelta = undefined
+    conversation.busy = false
+    conversation.lastUsed = Date.now()
+    // A conversation that never opened, or lost its harness, is worth
+    // nothing to the next turn.
+    if (!continued && !conversation.session?.live)
+      conversations.splice(conversations.indexOf(conversation), 1)
+  }
+}
+
+function describe(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
+}
+
 type RunHandlers = {
   onDelta: (text: string) => void
   signal: AbortSignal
@@ -294,6 +759,10 @@ class BridgeError extends Error {
 
 type RunOpts = Required<Pick<BridgeOptions, "workspace">> & {
   env: Record<string, string | undefined>
+  // How the turn was served, for the run's log line.
+  trace?: Record<string, unknown>
+  // The bridge's idle reaper, run before a conversation is opened.
+  sweep?: () => void
 }
 
 async function runCli(
@@ -301,6 +770,7 @@ async function runCli(
   body: Record<string, unknown>,
   opts: RunOpts,
   handlers: RunHandlers,
+  pool: ConversationPool = new Map(),
 ): Promise<RunOutcome> {
   const flat = flattenMessages(body.messages)
   const effortRaw =
@@ -323,6 +793,33 @@ async function runCli(
     // discovery degrades to the transcript; never fail the turn
   }
   const bin = binFor(route, opts.env)
+  const session = route.provider.session
+  const headless =
+    opts.env.OPEN_BOT_CLI_TRANSPORT === "headless" ||
+    (route.provider.id === "antigravity" &&
+      opts.env.OPEN_BOT_AGY_TRANSPORT === "headless")
+  if (session && !headless) {
+    try {
+      const outcome = await runSession(
+        route,
+        body,
+        opts,
+        handlers,
+        config,
+        pool,
+        effort,
+      )
+      if (opts.trace) opts.trace.transport = session.kind
+      return outcome
+    } catch (error) {
+      // Only a turn that never started streaming may change horses.
+      if (error instanceof BridgeError) throw error
+      if (session.kind === "codex") throw new BridgeError(502, describe(error))
+      if (opts.trace) opts.trace.acpError = describe(error).slice(0, 240)
+    }
+  }
+  if (route.provider.id === "codex")
+    throw new BridgeError(502, "Codex has no headless run")
   if (route.provider.id === "claude-code") {
     return runOnce(
       prepareClaude(route, flat, effort, opts.env, config),
@@ -332,6 +829,28 @@ async function runCli(
       handlers,
     )
   }
+  if (route.provider.id === "antigravity") {
+    // The CLI takes no MCP servers per run: the desktop's servers live in
+    // its own config file, aligned here so the run sees what opencode sees.
+    if (opts.trace) opts.trace.transport = "headless"
+    try {
+      syncAntigravityMcp({
+        home: opts.env.HOME || homedir(),
+        config,
+        env: opts.env,
+      })
+    } catch {
+      // the run goes ahead with whatever servers the file already holds
+    }
+    return runOnce(
+      prepareAntigravity(route, flat, opts.workspace),
+      bin,
+      route,
+      opts,
+      handlers,
+    )
+  }
+  if (opts.trace) opts.trace.transport = "headless"
   // Muse fails the whole run when a configured MCP server cannot
   // start; drop the named server and retry while nothing streamed yet.
   const servers = bridgeMcpServers(config, opts.env)
@@ -401,8 +920,7 @@ async function runOnce(
     }
   }
   handlers.signal.addEventListener("abort", onAbort, { once: true })
-  const parse =
-    route.provider.id === "claude-code" ? parseClaudeLine : parseMuseLine
+  const parse = LINE_PARSERS[route.provider.id] ?? parseNothing
   let streamed = ""
   let sawDelta = false
   const assistantTexts: string[] = []
@@ -469,9 +987,27 @@ async function runOnce(
       ? streamed
       : assistantTexts.join("") || result?.text || ""
     if (result?.isError) {
+      // A failed run whose own words say it needs a sign-in is a
+      // logged-out CLI (Antigravity reports one as an error result).
+      if (looksLoggedOut(`${result.error ?? ""}\n${stderrTail}`)) {
+        throw new BridgeError(
+          401,
+          `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
+        )
+      }
       throw new BridgeError(
         502,
-        result.text || `${route.provider.label} run failed`,
+        result.error?.trim() ||
+          result.text ||
+          `${route.provider.label} run failed`,
+      )
+    }
+    // A run that says it needs a sign-in is a logged-out CLI whatever
+    // its exit code (Claude Code exits 1 on its "Not logged in" reply).
+    if (looksLoggedOut(fallback) && !result?.usage?.completionTokens) {
+      throw new BridgeError(
+        401,
+        `${route.provider.label} is not logged in. Open Config → Providers and log in.`,
       )
     }
     if (code !== 0) {
@@ -522,7 +1058,9 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     options.logPath === undefined
       ? join(homedir(), ".open-bot", "cli-bridge.log")
       : options.logPath
+  const home = env.HOME || homedir()
   const encoder = new TextEncoder()
+  const conversations: ConversationPool = new Map()
 
   async function chatCompletions(req: Request) {
     const body = (await req.json().catch(() => null)) as Record<
@@ -536,7 +1074,10 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       )
     }
     const modelId = typeof body.model === "string" ? body.model : ""
-    const route = routeCliModel(modelId)
+    const route = routeCliModel(modelId, {
+      ...rememberedCliModels(home),
+      ...rememberedHarnessModels(home),
+    })
     if (!route) {
       return Response.json(
         {
@@ -555,29 +1096,40 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       (body.stream_options as { include_usage?: unknown } | undefined)
         ?.include_usage,
     )
-    const finish = (ok: boolean, error?: string) =>
+    const finish = (
+      ok: boolean,
+      error?: string,
+      trace: Record<string, unknown> = {},
+    ) =>
       logLine(logPath, {
         provider: route.provider.id,
         model: route.model.id,
         ms: Date.now() - started,
         ok,
         ...(error ? { error: error.slice(0, 240) } : {}),
+        ...trace,
       })
 
     if (!stream) {
+      const trace: Record<string, unknown> = {}
       try {
         const outcome = await runCli(
           route,
           body,
-          { workspace, env },
+          { workspace, env, trace, sweep: bridgeFetch.sweep },
           { onDelta: () => {}, signal: req.signal },
+          conversations,
         )
-        finish(true)
+        finish(true, undefined, trace)
         return Response.json(
           completionBody(id, route.model.id, outcome.text, outcome.usage),
         )
       } catch (error) {
-        finish(false, error instanceof Error ? error.message : String(error))
+        finish(
+          false,
+          error instanceof Error ? error.message : String(error),
+          trace,
+        )
         return errorResponse(error)
       }
     }
@@ -604,14 +1156,15 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
     void (async () => {
       let sentRole = false
+      const trace: Record<string, unknown> = {}
       try {
         const outcome = await runCli(
           route,
           body,
-          { workspace, env },
+          { workspace, env, trace, sweep: bridgeFetch.sweep },
           {
             signal: req.signal,
-            onDelta: (text) => {
+            onDelta: (text: string) => {
               if (!sentRole) {
                 sentRole = true
                 send(completionChunk(id, route.model.id, { role: "assistant" }))
@@ -619,6 +1172,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
               send(completionChunk(id, route.model.id, { content: text }))
             },
           },
+          conversations,
         )
         if (!sentRole)
           send(completionChunk(id, route.model.id, { role: "assistant" }))
@@ -626,9 +1180,13 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         if (includeUsage && outcome.usage) {
           send(usageChunk(id, route.model.id, outcome.usage))
         }
-        finish(true)
+        finish(true, undefined, trace)
       } catch (error) {
-        finish(false, error instanceof Error ? error.message : String(error))
+        finish(
+          false,
+          error instanceof Error ? error.message : String(error),
+          trace,
+        )
         send({
           error: {
             message:
@@ -653,14 +1211,17 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     })
   }
 
-  return async function bridgeFetch(req: Request): Promise<Response> {
+  const bridgeFetch = async function bridgeFetch(
+    req: Request,
+  ): Promise<Response> {
     const url = new URL(req.url)
     if (url.pathname === "/healthz") return Response.json({ ok: true })
     if (url.pathname === "/v1/models" && req.method === "GET") {
+      const discovered = rememberedCliModels(home)
       return Response.json({
         object: "list",
         data: cliProviders.flatMap((provider) =>
-          provider.models.map((model) => ({
+          cliModelsFor(provider, discovered).map((model) => ({
             id: model.id,
             object: "model",
             owned_by: provider.id,
@@ -676,10 +1237,19 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
       { status: 404 },
     )
   }
+  // Idle agent processes are reaped between requests too.
+  bridgeFetch.sweep = () =>
+    sweepConversations(
+      conversations,
+      Date.now(),
+      Number(env.OPEN_BOT_ACP_IDLE_MS) || CONVERSATION_IDLE_MS,
+    )
+  return bridgeFetch
 }
 
 export function createBridge(options: BridgeOptions = {}) {
   const bridgeFetch = createBridgeFetch(options)
+  setInterval(() => bridgeFetch.sweep?.(), 60_000).unref?.()
   return Bun.serve({
     port: options.port ?? CLI_BRIDGE_PORT,
     hostname: options.hostname ?? "127.0.0.1",

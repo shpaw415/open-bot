@@ -1,31 +1,62 @@
 import { expect, test } from "bun:test"
 import {
+  antigravityMcpDocument,
   bridgeMcpServers,
   claudeMcpConfig,
+  cliModelsFor,
+  cliProviderById,
   cliProviders,
   filterCliModels,
   flattenMessages,
+  isCliProviderId,
   looksLoggedOut,
   mergeCliProviderConfig,
   museFailedMcpServer,
   museMcpPlan,
   opencodeCliProviderConfig,
   openVikingMcpServer,
+  parseAntigravityLine,
   parseClaudeLine,
   parseCliStatus,
   parseMuseLine,
   routeCliModel,
 } from "./providers"
 
-test("registry covers both CLIs with unique bare model ids", () => {
+test("registry covers the four CLIs with unique bare model ids", () => {
   expect(cliProviders.map((item) => item.id)).toEqual([
     "claude-code",
     "muse-code",
+    "antigravity",
+    "codex",
+  ])
+  // Every CLI keeps a conversation on its own protocol.
+  expect(cliProviders.map((item) => [item.id, item.session?.kind])).toEqual([
+    ["claude-code", "claude"],
+    ["muse-code", "muse"],
+    ["antigravity", "acp"],
+    ["codex", "codex"],
   ])
   const ids = cliProviders.flatMap((item) =>
     item.models.map((model) => model.id),
   )
   expect(new Set(ids).size).toBe(ids.length)
+})
+
+test("the CLIs that publish a catalog discover it", () => {
+  const agy = cliProviderById("antigravity")
+  expect(agy?.discover).toBe(true)
+  expect(
+    cliProviders.filter((item) => item.discover).map((item) => item.id),
+  ).toEqual(["antigravity", "codex"])
+  // The desktop launcher's pair, not a CLI subcommand.
+  expect(agy?.loginArgs).toEqual(["login"])
+  expect(agy?.logoutArgs).toEqual(["logout"])
+  // `agy models` slugs carry the effort: one model each, no variants.
+  expect(agy?.models.every((model) => model.variants.length === 0)).toBe(true)
+  expect(agy?.models.every((model) => model.cliModel === model.id)).toBe(true)
+  expect(agy?.loginHint).toContain("paste the authorization code")
+  expect(isCliProviderId("antigravity")).toBe(true)
+  expect(isCliProviderId("gpt")).toBe(false)
 })
 
 test("routeCliModel routes bare and prefixed ids, rejects unknown", () => {
@@ -36,6 +67,28 @@ test("routeCliModel routes bare and prefixed ids, rejects unknown", () => {
   expect(routeCliModel("gpt-5")).toBeNull()
 })
 
+test("routeCliModel routes a discovered catalog beside the registry", () => {
+  const discovered = {
+    antigravity: [
+      {
+        id: "gemini-9-titan-medium",
+        name: "Gemini 9 Titan (Medium)",
+        cliModel: "gemini-9-titan-medium",
+        context: 200_000,
+        output: 32_000,
+        variants: [],
+      },
+    ],
+  }
+  const route = routeCliModel("antigravity/gemini-9-titan-medium", discovered)
+  expect(route?.provider.id).toBe("antigravity")
+  expect(route?.model.name).toBe("Gemini 9 Titan (Medium)")
+  // Without the catalog the slug is unknown.
+  expect(routeCliModel("gemini-9-titan-medium")).toBeNull()
+  // A registry model keeps winning over a same-id discovered one.
+  expect(routeCliModel("opus", discovered)?.provider.id).toBe("claude-code")
+})
+
 test("opencode config has bridge URL, no apiKey, effort variants", () => {
   const config = opencodeCliProviderConfig() as Record<
     string,
@@ -44,13 +97,46 @@ test("opencode config has bridge URL, no apiKey, effort variants", () => {
       models: Record<string, { variants: Record<string, unknown> }>
     }
   >
-  for (const id of ["claude-code", "muse-code"]) {
+  for (const id of ["claude-code", "muse-code", "antigravity"]) {
     expect(config[id]?.options.baseURL).toBe("http://127.0.0.1:4760/v1")
     expect(config[id]?.options.apiKey).toBeUndefined()
   }
   expect(config["claude-code"]?.models.opus?.variants.high).toEqual({
     reasoningEffort: "high",
   })
+  expect(Object.keys(config.antigravity?.models ?? {})).toContain(
+    "gemini-4-hydrogen-high",
+  )
+})
+
+test("a discovered catalog replaces the fallback in the opencode entry", () => {
+  const model = {
+    id: "gemini-9-titan-medium",
+    name: "Gemini 9 Titan (Medium)",
+    cliModel: "gemini-9-titan-medium",
+    context: 200_000,
+    output: 32_000,
+    variants: [],
+  }
+  const config = opencodeCliProviderConfig({
+    antigravity: [model],
+  }) as Record<string, { models: Record<string, { name: string }> }>
+  expect(Object.keys(config.antigravity?.models ?? {})).toEqual([
+    "gemini-9-titan-medium",
+  ])
+  // Other providers keep their registry models.
+  expect(Object.keys(config["muse-code"]?.models ?? {})).toEqual(["default"])
+  // An empty catalog is no catalog.
+  const agy = cliProviderById("antigravity")
+  if (!agy) throw new Error("registry lost antigravity")
+  const empty = opencodeCliProviderConfig({ antigravity: [] }) as Record<
+    string,
+    { models: Record<string, unknown> }
+  >
+  expect(Object.keys(empty.antigravity?.models ?? {})).toEqual(
+    agy.models.map((item) => item.id),
+  )
+  expect(cliModelsFor(agy, { antigravity: [] })).toBe(agy.models)
 })
 
 test("mergeCliProviderConfig preserves user providers, wins its own ids", () => {
@@ -66,6 +152,7 @@ test("mergeCliProviderConfig preserves user providers, wins its own ids", () => 
   expect(merged.provider["claude-code"]?.stale).toBeUndefined()
   expect(merged.provider["claude-code"]?.npm).toBe("@ai-sdk/openai-compatible")
   expect(merged.provider["muse-code"]).toBeDefined()
+  expect(merged.provider.antigravity).toBeDefined()
 })
 
 test("flattenMessages: single user turn stays a bare prompt", () => {
@@ -187,10 +274,130 @@ test("parseMuseLine: run.output.delta only, banners skipped", () => {
   expect(parseMuseLine("muse: workspace root: /tmp")).toBeNull()
 })
 
-test("looksLoggedOut matches both CLIs' auth failures", () => {
+test("looksLoggedOut matches every CLI's auth failures", () => {
   expect(looksLoggedOut("Not logged in · Please run /login")).toBe(true)
   expect(looksLoggedOut("no saved credential; run `muse login`")).toBe(true)
+  // agy, headless: stderr and the error result.
+  expect(
+    looksLoggedOut(
+      "Error: authentication required. Run 'agy' to log in, then retry.",
+    ),
+  ).toBe(true)
+  expect(looksLoggedOut("authentication failed or timed out")).toBe(true)
+  expect(looksLoggedOut("Please sign in to view available models.")).toBe(true)
   expect(looksLoggedOut("all good")).toBe(false)
+})
+
+test("parseAntigravityLine: agent_response deltas and the result event", () => {
+  expect(
+    parseAntigravityLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 2,
+          state: "ACTIVE",
+          step_type: "agent_response",
+          text_delta: "Git",
+        },
+      }),
+    ),
+  ).toEqual({ delta: "Git" })
+  // A DONE step carries the last fragment ("apple" + "\n" = the result's
+  // "apple\n"): it is a delta like the ACTIVE ones.
+  expect(
+    parseAntigravityLine(
+      JSON.stringify({
+        event: "step_update",
+        step_update: {
+          step_index: 2,
+          state: "DONE",
+          step_type: "agent_response",
+          text_delta: "Git rebase.\n",
+          usage: { input_tokens: 10302, output_tokens: 582 },
+        },
+      }),
+    ),
+  ).toEqual({ delta: "Git rebase.\n" })
+  for (const skip of [
+    { event: "init", init: { tools: ["run_command"] } },
+    {
+      event: "step_update",
+      step_update: { step_type: "tool", tool_name: "run_command" },
+    },
+    {
+      event: "step_update",
+      step_update: { step_type: "agent_response", text_delta: "" },
+    },
+  ]) {
+    expect(parseAntigravityLine(JSON.stringify(skip))).toBeNull()
+  }
+  expect(
+    parseAntigravityLine(
+      JSON.stringify({
+        event: "result",
+        result: {
+          status: "SUCCESS",
+          response: "done",
+          usage: {
+            input_tokens: 10418,
+            output_tokens: 589,
+            thinking_tokens: 551,
+            cache_read_tokens: 8113,
+            total_tokens: 11007,
+          },
+        },
+      }),
+    ),
+  ).toEqual({
+    result: {
+      text: "done",
+      isError: false,
+      error: undefined,
+      // input already counts the cached read, output the thinking tokens.
+      usage: { promptTokens: 10418, completionTokens: 589 },
+    },
+  })
+  expect(
+    parseAntigravityLine(
+      JSON.stringify({
+        event: "result",
+        result: {
+          status: "ERROR",
+          response: "",
+          error: "invalid model selection",
+          usage: { input_tokens: 0, output_tokens: 0 },
+        },
+      }),
+    )?.result,
+  ).toEqual({
+    text: "",
+    isError: true,
+    error: "invalid model selection",
+    usage: { promptTokens: 0, completionTokens: 0 },
+  })
+  expect(parseAntigravityLine("not json")).toBeNull()
+})
+
+test("antigravityMcpDocument writes the shape agy mcp add writes", () => {
+  expect(
+    antigravityMcpDocument({
+      files: { kind: "stdio", command: "npx", args: ["srv"], env: { A: "1" } },
+      web: {
+        kind: "http",
+        url: "https://x.test/mcp",
+        headers: { Authorization: "Bearer k" },
+      },
+    }),
+  ).toEqual({
+    mcpServers: {
+      files: { command: "npx", args: ["srv"], env: { A: "1" } },
+      web: {
+        serverUrl: "https://x.test/mcp",
+        headers: { Authorization: "Bearer k" },
+      },
+    },
+  })
+  expect(antigravityMcpDocument({})).toEqual({ mcpServers: {} })
 })
 
 test("claudeMcpConfig translates local + remote, drops disabled/unknown", () => {
@@ -315,14 +522,17 @@ test("filterCliModels drops logged-out CLI models only", () => {
     { providerID: "openai", modelID: "gpt" },
     { providerID: "claude-code", modelID: "opus" },
     { providerID: "muse-code", modelID: "default" },
+    { providerID: "antigravity", modelID: "gemini-4-hydrogen-high" },
   ]
   const status = parseCliStatus({
     claudeCode: { installed: true, loggedIn: false },
     museCode: { installed: true, loggedIn: true },
+    antigravity: { installed: true, loggedIn: true },
   })
   expect(filterCliModels(models, status).map((m) => m.providerID)).toEqual([
     "openai",
     "muse-code",
+    "antigravity",
   ])
   expect(filterCliModels(models, null)).toEqual(models)
 })
@@ -347,7 +557,55 @@ test("parseCliStatus maps probe output, tolerates missing rows", () => {
       loggedIn: false,
       account: null,
     },
+    {
+      // An image without the CLI reports no row: not installed.
+      id: "antigravity",
+      label: "Antigravity",
+      installed: false,
+      loggedIn: false,
+      account: null,
+    },
+    {
+      id: "codex",
+      label: "Codex",
+      installed: false,
+      loggedIn: false,
+      account: null,
+    },
   ])
   expect(parseCliStatus("nope")).toBeNull()
   expect(parseCliStatus({})).toBeNull()
+})
+
+test("parseCliStatus carries the catalog a CLI published for the account", () => {
+  const agy = parseCliStatus({
+    antigravity: {
+      installed: true,
+      loggedIn: true,
+      models: [
+        { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+        { id: "gemini-4-x", name: "" },
+        { name: "no id" },
+        "junk",
+      ],
+    },
+  })?.find((row) => row.id === "antigravity")
+  expect(agy?.models).toEqual([
+    { id: "gemini-4-neon-high", name: "Gemini 4 Neon (High)" },
+    { id: "gemini-4-x", name: "gemini-4-x" },
+  ])
+  // No usable row → no catalog, and a lone antigravity image still parses.
+  expect(
+    parseCliStatus({ antigravity: { installed: true, loggedIn: false } })?.map(
+      (row) => [row.id, row.installed, row.models],
+    ),
+  ).toEqual([
+    ["claude-code", false, undefined],
+    ["muse-code", false, undefined],
+    ["antigravity", true, undefined],
+    ["codex", false, undefined],
+  ])
+  expect(
+    parseCliStatus({ antigravity: { models: ["junk"] } })?.[2]?.models,
+  ).toBeUndefined()
 })

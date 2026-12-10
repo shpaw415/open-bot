@@ -1,4 +1,5 @@
 import type { Db, Role, TeamKey } from "@open-bot/db"
+import { isCliProviderId } from "./cli-bridge/providers"
 import { type ImageProviderId, imageProviders } from "./image-providers"
 import { type Model3dProviderId, model3dProviders } from "./model3d-providers"
 import {
@@ -425,7 +426,7 @@ function shareableOpencodeEntries(
 ): Record<string, unknown> {
   const shared: Record<string, unknown> = {}
   for (const [id, entry] of Object.entries(entries)) {
-    if (id === "claude-code" || id === "muse-code") continue
+    if (isCliProviderId(id)) continue
     if (!isObject(entry) || entry.type !== "api") continue
     shared[id] = entry
   }
