@@ -1,10 +1,29 @@
-import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { User } from "@open-bot/db"
 import { type Db, emptyAppliedLog, openDatabase } from "@open-bot/db"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import {
+  type FetchLike,
+  type PluginManifest,
+  sha256Hex,
+} from "@open-bot/plugin-kit"
 import * as dockerModule from "./docker"
 import * as pluginArtifactModule from "./plugin-artifact"
 import * as pluginLocal from "./plugin-local"
@@ -124,7 +143,10 @@ describe("plugins router", () => {
   test("validates manifests", async () => {
     const good = route("/api/plugins/validate", "POST", { manifest })
     const goodRes = await handlePlugins(good.req, good.url, db, user(), hub)
-    expect(await goodRes?.json()).toMatchObject({ ok: true })
+    const goodBody = (await goodRes?.json()) as Record<string, unknown>
+    expect(goodBody).toMatchObject({ ok: true })
+    // A request that asks for no vendored proof is answered without one.
+    expect("vendored" in goodBody).toBe(false)
 
     const bad = route("/api/plugins/validate", "POST", {
       manifest: { ...manifest, version: "nope!" },
@@ -2673,5 +2695,353 @@ describe("webhook endpoint routes", () => {
     )
     expect(denied?.status).toBe(403)
     expect(db.getSetting("public_origin")).toBe("")
+  })
+})
+
+describe("vendored payload proofs on the validate route", () => {
+  // `ob-plugin validate` sends one digest per files[] entry that declares
+  // `vendored` (#292); the route asks the npm registry whether each is the
+  // published file's. The registry here is in memory — a metadata document
+  // and the tarball it hashes — swapped in for the global fetch.
+  let db: Db
+  const realFetch = globalThis.fetch
+  const temp: string[] = []
+  beforeEach(() => {
+    db = openDatabase(join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"))
+    db.createUser(user())
+  })
+  afterEach(() => {
+    globalThis.fetch = realFetch
+    delete process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS
+    for (const dir of temp.splice(0))
+      rmSync(dir, { recursive: true, force: true })
+  })
+
+  // A real npm-style tarball, built with tar: every file under package/.
+  function tarballOf(files: Record<string, string>): Uint8Array {
+    const dir = mkdtempSync(join(tmpdir(), "vendored-"))
+    temp.push(dir)
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(join(dir, "package", path, ".."), { recursive: true })
+      writeFileSync(join(dir, "package", path), body)
+    }
+    const out = join(dir, "out.tgz")
+    const built = Bun.spawnSync([
+      "tar",
+      "--format=gnu",
+      "-czf",
+      out,
+      "-C",
+      dir,
+      "package",
+    ])
+    if (built.exitCode !== 0)
+      throw new Error(new TextDecoder().decode(built.stderr))
+    return new Uint8Array(readFileSync(out))
+  }
+
+  const katex = "export const katex = { render() {} }\n"
+  const theme = "body { margin: 0 }\n"
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const digestOf = (text: string) => sha256Hex(encode(text))
+
+  // `status` is what the metadata document answers; `hang` never answers
+  // until the request's signal aborts.
+  async function npmRegistry(
+    options: {
+      files?: Record<string, string>
+      status?: number
+      unreachable?: boolean
+      hang?: boolean
+    } = {},
+  ) {
+    const tarball = tarballOf(options.files ?? { "dist/renderer.mjs": katex })
+    const hash = new Uint8Array(
+      await crypto.subtle.digest("SHA-512", tarball as BufferSource),
+    )
+    const integrity = `sha512-${btoa(Array.from(hash, (byte) => String.fromCharCode(byte)).join(""))}`
+    const tarballUrl = "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz"
+    const urls: string[] = []
+    let aborted = 0
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = String(input)
+      urls.push(url)
+      if (options.hang)
+        return new Promise<Response>((_, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            aborted += 1
+            reject(new DOMException("aborted", "AbortError"))
+          })
+        })
+      if (options.unreachable) throw new Error("connect ECONNREFUSED")
+      if (url === "https://registry.npmjs.org/pkg/1.0.0") {
+        if (options.status)
+          return new Response("nope", { status: options.status })
+        return Response.json({ dist: { tarball: tarballUrl, integrity } })
+      }
+      if (url === tarballUrl) return new Response(tarball as BlobPart)
+      return new Response("not found", { status: 404 })
+    }
+    return { fetchImpl, urls, tarball, aborted: () => aborted }
+  }
+
+  function vendoredManifest(paths: string[]) {
+    return {
+      ...manifest,
+      files: paths.map((path) => ({
+        name: path.replace(/[^a-z0-9]+/g, "-"),
+        source: `vendor/${path}`,
+        vendored: { name: "pkg", version: "1.0.0", path },
+      })),
+    }
+  }
+  const proof = async (path: string, text: string) => ({
+    name: "pkg",
+    version: "1.0.0",
+    path,
+    sha256: await digestOf(text),
+  })
+
+  async function validate(body: unknown, holdOpen?: () => void) {
+    const { req, url } = route("/api/plugins/validate", "POST", body)
+    const res = await handlePlugins(req, url, db, user(), hub, holdOpen)
+    return {
+      status: res?.status,
+      body: (await res?.json()) as Record<string, unknown>,
+    }
+  }
+
+  test("proves each declared digest, in the request's order, asking the registry once per package version", async () => {
+    const registry = await npmRegistry({
+      files: { "dist/renderer.mjs": katex, "dist/theme.css": theme },
+    })
+    globalThis.fetch = registry.fetchImpl
+    const declared = vendoredManifest(["dist/renderer.mjs", "dist/theme.css"])
+    const { status, body } = await validate({
+      manifest: declared,
+      vendored: [
+        await proof("dist/theme.css", theme),
+        await proof("dist/renderer.mjs", katex),
+      ],
+    })
+    expect(status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(typeof body.permissions).toBe("object")
+    expect(body.vendored).toEqual([
+      {
+        name: "pkg",
+        version: "1.0.0",
+        path: "dist/theme.css",
+        state: "verified",
+        sha256: await digestOf(theme),
+      },
+      {
+        name: "pkg",
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        state: "verified",
+        sha256: await digestOf(katex),
+      },
+    ])
+    // Two files of one package version: one metadata document, one tarball.
+    expect(registry.urls).toEqual([
+      "https://registry.npmjs.org/pkg/1.0.0",
+      "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+    ])
+  })
+
+  test("a digest that is not the published file's is a mismatch naming both digests", async () => {
+    const registry = await npmRegistry()
+    globalThis.fetch = registry.fetchImpl
+    const changed = katex.replace("render", "danger")
+    const { body } = await validate({
+      manifest: vendoredManifest(["dist/renderer.mjs"]),
+      vendored: [await proof("dist/renderer.mjs", changed)],
+    })
+    expect(body.vendored).toEqual([
+      {
+        name: "pkg",
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        state: "mismatch",
+        sha256: await digestOf(katex),
+        detail: `the file's sha256 is ${await digestOf(changed)}; the published file's is ${await digestOf(katex)}`,
+      },
+    ])
+  })
+
+  test("a digest is read in either case, and compared as the registry's file spells it", async () => {
+    const registry = await npmRegistry()
+    globalThis.fetch = registry.fetchImpl
+    const { body } = await validate({
+      manifest: vendoredManifest(["dist/renderer.mjs"]),
+      vendored: [
+        {
+          name: "pkg",
+          version: "1.0.0",
+          path: "dist/renderer.mjs",
+          sha256: (await digestOf(katex)).toUpperCase(),
+        },
+      ],
+    })
+    expect(body.vendored).toMatchObject([
+      { state: "verified", sha256: await digestOf(katex) },
+    ])
+  })
+
+  test("whatever the registry cannot vouch for is unavailable, with the registry's reason", async () => {
+    const missing = await npmRegistry({ status: 404 })
+    globalThis.fetch = missing.fetchImpl
+    const declared = vendoredManifest(["dist/renderer.mjs"])
+    const notListed = await validate({
+      manifest: declared,
+      vendored: [await proof("dist/renderer.mjs", katex)],
+    })
+    expect(notListed.body.vendored).toMatchObject([
+      {
+        state: "unavailable",
+        detail: "the registry answered 404 for pkg@1.0.0",
+      },
+    ])
+
+    const down = await npmRegistry({ unreachable: true })
+    globalThis.fetch = down.fetchImpl
+    const unreachable = await validate({
+      manifest: declared,
+      vendored: [await proof("dist/renderer.mjs", katex)],
+    })
+    expect(unreachable.body.vendored).toMatchObject([
+      {
+        state: "unavailable",
+        detail: "the registry could not be reached (connect ECONNREFUSED)",
+      },
+    ])
+  })
+
+  test("an entry that is not the manifest's own declaration, or carries no digest, is a 400 naming it", async () => {
+    const registry = await npmRegistry()
+    globalThis.fetch = registry.fetchImpl
+    const declared = vendoredManifest(["dist/renderer.mjs"])
+    const stranger = await validate({
+      manifest: declared,
+      vendored: [
+        {
+          name: "other",
+          version: "1.0.0",
+          path: "dist/renderer.mjs",
+          sha256: await digestOf(katex),
+        },
+      ],
+    })
+    expect(stranger.status).toBe(400)
+    expect(stranger.body.error).toBe(
+      "vendored[0] (other@1.0.0 dist/renderer.mjs) is not a files[] entry's own vendored declaration in this manifest",
+    )
+    const otherPath = await validate({
+      manifest: declared,
+      vendored: [await proof("dist/missing.mjs", katex)],
+    })
+    expect(otherPath.status).toBe(400)
+    expect(otherPath.body.error).toContain(
+      "vendored[0] (pkg@1.0.0 dist/missing.mjs)",
+    )
+
+    const short = await validate({
+      manifest: declared,
+      vendored: [
+        {
+          name: "pkg",
+          version: "1.0.0",
+          path: "dist/renderer.mjs",
+          sha256: "abc",
+        },
+      ],
+    })
+    expect(short.status).toBe(400)
+    expect(short.body.error).toBe(
+      "vendored[0] (pkg@1.0.0 dist/renderer.mjs) carries no sha256 digest (64 hex characters)",
+    )
+    // None of them reached the registry.
+    expect(registry.urls).toEqual([])
+  })
+
+  test("at most 64 entries are verified in one request", async () => {
+    const registry = await npmRegistry()
+    globalThis.fetch = registry.fetchImpl
+    const entry = await proof("dist/renderer.mjs", katex)
+    const { status, body } = await validate({
+      manifest: vendoredManifest(["dist/renderer.mjs"]),
+      vendored: Array.from({ length: 65 }, () => entry),
+    })
+    expect(status).toBe(400)
+    expect(body.error).toBe(
+      "vendored lists 65 entries; at most 64 are verified in one request",
+    )
+    expect(registry.urls).toEqual([])
+  })
+
+  test("a manifest the route refuses is never asked about, and neither is a list that is not one", async () => {
+    const registry = await npmRegistry()
+    globalThis.fetch = registry.fetchImpl
+    const invalid = await validate({
+      manifest: {
+        ...vendoredManifest(["dist/renderer.mjs"]),
+        version: "nope!",
+      },
+      vendored: [await proof("dist/renderer.mjs", katex)],
+    })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body.ok).toBe(false)
+    const notAList = await validate({
+      manifest: vendoredManifest(["dist/renderer.mjs"]),
+      vendored: { name: "pkg" },
+    })
+    expect(notAList.status).toBe(400)
+    expect(notAList.body.error).toBe(
+      "vendored must be an array of {name, version, path, sha256}",
+    )
+    expect(registry.urls).toEqual([])
+  })
+
+  test("a request that runs out of its budget answers unavailable for what did not finish and stops its fetches", async () => {
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "40"
+    const hanging = await npmRegistry({ hang: true })
+    globalThis.fetch = hanging.fetchImpl
+    let held = 0
+    const { status, body } = await validate(
+      {
+        manifest: vendoredManifest(["dist/renderer.mjs", "dist/theme.css"]),
+        vendored: [
+          await proof("dist/renderer.mjs", katex),
+          await proof("dist/theme.css", theme),
+        ],
+      },
+      () => {
+        held += 1
+      },
+    )
+    expect(status).toBe(200)
+    expect(body.vendored).toEqual([
+      {
+        name: "pkg",
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        state: "unavailable",
+        detail:
+          "the request's 40 ms budget ran out before this declaration was verified",
+      },
+      {
+        name: "pkg",
+        version: "1.0.0",
+        path: "dist/theme.css",
+        state: "unavailable",
+        detail:
+          "the request's 40 ms budget ran out before this declaration was verified",
+      },
+    ])
+    // The one fetch both declarations share was aborted, not left to hang.
+    expect(hanging.aborted()).toBe(1)
+    // The request can outlast the listener's idle limit: it is held open.
+    expect(held).toBeGreaterThan(0)
   })
 })

@@ -13,9 +13,11 @@ import {
   type FetchLike,
   isPackageFilePath,
   NPM_EXACT_VERSION_PATTERN,
+  publishedNpmFileSha256,
   sha256Hex,
   tarFiles,
   vendoredDeclarationError,
+  verifyVendoredNpmDigest,
   verifyVendoredNpmFile,
 } from "./vendored-npm"
 
@@ -265,6 +267,118 @@ test("anything the registry cannot vouch for is unavailable, never verified", as
     state: "unavailable",
     detail: "the registry answered 503 for pkg@1.0.0",
   })
+})
+
+test("a digest the caller computed is verified against the same published file", async () => {
+  const tarball = tarballOf({
+    "dist/renderer.mjs": katex,
+    "package.json": "{}",
+  })
+  const good = registry(tarball, { integrity: await integrityOf(tarball) })
+  const bytes = new TextEncoder().encode(katex)
+  const digest = await sha256Hex(bytes)
+  const options = { fetch: good.fetchImpl }
+
+  expect(await publishedNpmFileSha256(declaration, options)).toEqual({
+    state: "found",
+    sha256: digest,
+  })
+  // One round trip per call: the metadata document, then its tarball.
+  expect(good.urls).toEqual([
+    "https://registry.npmjs.org/pkg/1.0.0",
+    "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+  ])
+  const byDigest = await verifyVendoredNpmDigest(declaration, digest, options)
+  expect(byDigest).toEqual({ state: "verified", sha256: digest })
+  expect(byDigest).toEqual(
+    await verifyVendoredNpmFile(declaration, bytes, options),
+  )
+
+  // A digest that is not the published file's is a mismatch that names both.
+  const other = "0".repeat(64)
+  expect(await verifyVendoredNpmDigest(declaration, other, options)).toEqual({
+    state: "mismatch",
+    expectedSha256: digest,
+    actualSha256: other,
+  })
+  // Nothing is normalized into a pass: the digest is compared as written.
+  expect(
+    await verifyVendoredNpmDigest(declaration, digest.toUpperCase(), options),
+  ).toEqual({
+    state: "mismatch",
+    expectedSha256: digest,
+    actualSha256: digest.toUpperCase(),
+  })
+})
+
+test("whatever the registry cannot vouch for is one unavailable answer for a digest", async () => {
+  const tarball = tarballOf({ "dist/renderer.mjs": katex })
+  const digest = await sha256Hex(new TextEncoder().encode(katex))
+  const listed = await integrityOf(tarball)
+  const cases: [
+    string,
+    Parameters<typeof registry>[1],
+    typeof declaration,
+    string,
+  ][] = [
+    [
+      "a tarball that is not the one the registry hashed",
+      { integrity: "sha512-unused" },
+      declaration,
+      "the tarball does not match the integrity the registry lists for it",
+    ],
+    [
+      "a version listed without an integrity",
+      { integrity: null },
+      declaration,
+      "the registry lists no tarball or no integrity for pkg@1.0.0",
+    ],
+    [
+      "a tarball on a host the registry does not name",
+      { integrity: listed, host: "evil.example" },
+      declaration,
+      "the tarball is not on a trusted host (evil.example)",
+    ],
+    [
+      "a file the package does not contain",
+      { integrity: listed },
+      { ...declaration, path: "dist/missing.mjs" },
+      "dist/missing.mjs is not a file in pkg@1.0.0",
+    ],
+    [
+      "no registry at all",
+      { integrity: "sha512-unused", unreachable: true },
+      declaration,
+      "the registry could not be reached (connect ECONNREFUSED)",
+    ],
+    [
+      "a registry that answers 5xx",
+      { integrity: "sha512-unused", status: 503 },
+      declaration,
+      "the registry answered 503 for pkg@1.0.0",
+    ],
+    [
+      "a declaration that is not a claim the validator takes",
+      { integrity: listed },
+      { ...declaration, version: "^1.0.0" },
+      "file.vendored.version must be an exact version",
+    ],
+  ]
+  for (const [label, options, declared, detail] of cases) {
+    const answer = await publishedNpmFileSha256(declared, {
+      fetch: registry(tarball, options).fetchImpl,
+    })
+    expect(answer.state, label).toBe("unavailable")
+    if (answer.state !== "unavailable") throw new Error(label)
+    expect(answer.detail, label).toContain(detail)
+    // The digest form answers the same, before it looks at the digest.
+    expect(
+      await verifyVendoredNpmDigest(declared, digest, {
+        fetch: registry(tarball, options).fetchImpl,
+      }),
+      label,
+    ).toEqual(answer)
+  }
 })
 
 test("a long file name is found however the tarball spells it", async () => {

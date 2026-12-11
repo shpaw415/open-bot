@@ -379,8 +379,13 @@ file_chars() {
 # the budget is known before a vendor bundle is inlined, not after. Window
 # constants mirror packages/plugin-kit (REVIEW_*); the plugin-kit drift test
 # asserts this text stays in sync. One record per declared source lands in
-# $work/budget (state, source, bytes, chars, counted — tab-separated); the
-# findings append to $errors/$warnings and the scan never decides the outcome.
+# $work/budget (state, source, bytes, chars, counted, declared —
+# tab-separated); the findings append to $errors/$warnings and the scan never
+# decides the outcome.
+#
+# A source that declares `vendored` is measured here and proved later
+# (vendored_resolve): its bytes leave both windows only when the control
+# plane shows them equal to the published npm file's (#292).
 payload_scan() {
   dir="$1"
   file="$2"
@@ -388,6 +393,8 @@ payload_scan() {
   payload_files=0
   ui_entry=""
   : > "$work/budget"
+  : > "$work/vendored"
+  : > "$work/vendored.sent"
   jq -r '[(.files // [])[] | .source] | .[]' "$file" > "$work/sources" 2>/dev/null || : > "$work/sources"
   while IFS= read -r source; do
     [ -n "$source" ] || continue
@@ -401,35 +408,35 @@ payload_scan() {
     fi
     if [ -L "$dir/$source" ]; then
       add_error "declared files[] source \"$source\" is a symlink — the release review and the installer refuse symlinks; ship a regular file"
-      printf 'missing\t%s\t0\t0\t0\n' "$source" >> "$work/budget"
+      printf 'missing\t%s\t0\t0\t0\t0\n' "$source" >> "$work/budget"
       continue
     fi
     if [ ! -f "$dir/$source" ]; then
       add_error "declared files[] source \"$source\" is missing from the plugin directory — fix the spelling or add the file (the release review cannot read it, and the install would only 404 later)"
-      printf 'missing\t%s\t0\t0\t0\n' "$source" >> "$work/budget"
+      printf 'missing\t%s\t0\t0\t0\t0\n' "$source" >> "$work/budget"
       continue
     fi
     bytes=$(wc -c < "$dir/$source" | tr -d ' ')
     chars=$(file_chars "$dir/$source")
-    counted=0
     # CONFIG.md is reviewed as the config guide, outside both payload windows.
+    counted=0
+    declared=0
     if [ "$source" != "CONFIG.md" ]; then
       counted=1
-      if [ "$chars" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
-        add_error "payload file \"$source\" is $chars chars; the security-review window is $REVIEW_PAYLOAD_FILE_CHARS chars per file — split it into a second files[] payload the page loads lazily, or shorten it"
-      elif [ $((chars * 100)) -ge $((REVIEW_PAYLOAD_FILE_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
-        add_warning "payload file \"$source\" is at $((chars * 100 / REVIEW_PAYLOAD_FILE_CHARS))% of the $REVIEW_PAYLOAD_FILE_CHARS-char per-file security-review window ($((REVIEW_PAYLOAD_FILE_CHARS - chars)) chars left)"
+      vendored=$(jq -c --arg s "$source" \
+        '[(.files // [])[] | select(.source == $s) | .vendored] | map(select(. != null)) | .[0] // empty' \
+        "$file" 2>/dev/null || true)
+      if [ -n "$vendored" ]; then
+        # Counted until the control plane proves it: the per-file check and
+        # the totals wait for that answer.
+        declared=1
+        vendored_record "$dir" "$source" "$vendored" "$bytes" "$chars"
+      else
+        payload_count "$source" "$chars"
       fi
-      total_chars=$((total_chars + chars))
-      payload_files=$((payload_files + 1))
     fi
-    printf 'ok\t%s\t%s\t%s\t%s\n' "$source" "$bytes" "$chars" "$counted" >> "$work/budget"
+    printf 'ok\t%s\t%s\t%s\t%s\t%s\n' "$source" "$bytes" "$chars" "$counted" "$declared" >> "$work/budget"
   done < "$work/sources"
-  if [ "$total_chars" -gt "$REVIEW_PAYLOAD_TOTAL_CHARS" ]; then
-    add_error "payload files total $total_chars chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — trim or split the payloads"
-  elif [ "$payload_files" -gt 0 ] && [ $((total_chars * 100)) -ge $((REVIEW_PAYLOAD_TOTAL_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
-    add_warning "payload files total $total_chars chars is at $((total_chars * 100 / REVIEW_PAYLOAD_TOTAL_CHARS))% of the $REVIEW_PAYLOAD_TOTAL_CHARS-char total security-review window ($((REVIEW_PAYLOAD_TOTAL_CHARS - total_chars)) chars left)"
-  fi
   # Compact and key-sorted: the length the control plane enforces is
   # JSON.stringify(manifest), and a pretty-printed copy over-counts it.
   jq -cS . "$file" > "$work/manifest.json" 2>/dev/null || : > "$work/manifest.json"
@@ -438,6 +445,138 @@ payload_scan() {
     add_error "open-bot.plugin.json is $manifest_chars chars; the security-review window is $REVIEW_MANIFEST_CHARS — trim skills/personas/tools/cron content"
   fi
   ui_entry=$(jq -r 'if type == "object" then (.dashboard.pages.ui // empty) else empty end' "$file" 2>/dev/null || true)
+}
+
+# The per-file window for one payload that counts, and the totals it joins.
+payload_count() {
+  pc_source="$1"
+  pc_chars="$2"
+  if [ "$pc_chars" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
+    add_error "payload file \"$pc_source\" is $pc_chars chars; the security-review window is $REVIEW_PAYLOAD_FILE_CHARS chars per file — split it into a second files[] payload the page loads lazily, or shorten it"
+  elif [ $((pc_chars * 100)) -ge $((REVIEW_PAYLOAD_FILE_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
+    add_warning "payload file \"$pc_source\" is at $((pc_chars * 100 / REVIEW_PAYLOAD_FILE_CHARS))% of the $REVIEW_PAYLOAD_FILE_CHARS-char per-file security-review window ($((REVIEW_PAYLOAD_FILE_CHARS - pc_chars)) chars left)"
+  fi
+  total_chars=$((total_chars + pc_chars))
+  payload_files=$((payload_files + 1))
+}
+
+# The total window, once every payload that counts is known — a vendored file
+# joins the total here when its proof did not hold.
+payload_total_check() {
+  if [ "$total_chars" -gt "$REVIEW_PAYLOAD_TOTAL_CHARS" ]; then
+    add_error "payload files total $total_chars chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — trim or split the payloads"
+  elif [ "$payload_files" -gt 0 ] && [ $((total_chars * 100)) -ge $((REVIEW_PAYLOAD_TOTAL_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
+    add_warning "payload files total $total_chars chars is at $((total_chars * 100 / REVIEW_PAYLOAD_TOTAL_CHARS))% of the $REVIEW_PAYLOAD_TOTAL_CHARS-char total security-review window ($((REVIEW_PAYLOAD_TOTAL_CHARS - total_chars)) chars left)"
+  fi
+}
+
+# One declared source as sent to the control plane ($work/vendored.sent):
+# source, name, version, path, the file's sha256, bytes, chars —
+# tab-separated. The digest is empty when this machine could not compute it;
+# such an entry is not sent and counts as an ordinary payload.
+vendored_record() {
+  vr_dir="$1"
+  vr_source="$2"
+  vr_declaration="$3"
+  vr_digest=$(sha256sum "$vr_dir/$vr_source" 2>/dev/null | cut -d ' ' -f1 || true)
+  printf '%s' "$vr_digest" | grep -Eq '^[0-9a-f]{64}$' || vr_digest=""
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$vr_source" \
+    "$(printf '%s' "$vr_declaration" | jq -r '.name // ""')" \
+    "$(printf '%s' "$vr_declaration" | jq -r '.version // ""')" \
+    "$(printf '%s' "$vr_declaration" | jq -r '.path // ""')" \
+    "$vr_digest" "$4" "$5" >> "$work/vendored.sent"
+}
+
+# The proofs the control plane is asked for: one per declared file whose
+# digest this machine computed.
+vendored_requests() {
+  jq -Rn '
+    [ inputs
+      | split("\t")
+      | select(.[4] != "")
+      | { name: .[1], version: .[2], path: .[3], sha256: .[4] } ]' \
+    "$work/vendored.sent" 2>/dev/null || echo "[]"
+}
+
+# The first 16 hex characters of a digest: enough to recognize a file,
+# short enough for one table row.
+short_digest() { printf '%.16s' "$1"; }
+
+# A verified file leaves the budget: its record's counted column goes to 0.
+# The source reaches awk through the environment, as written.
+budget_uncount() {
+  BUDGET_SOURCE="$1" awk -F '\t' -v OFS='\t' \
+    '$2 == ENVIRON["BUDGET_SOURCE"] { $5 = 0 } { print }' \
+    "$work/budget" > "$work/budget.next" && mv "$work/budget.next" "$work/budget"
+}
+
+# Applies the control plane's verdicts to the files that declare `vendored`
+# (#292). Only `verified` takes a file out of both windows. Anything else
+# counts it as the ordinary payload it then is — a `mismatch` is an error, a
+# proof that could not be made a warning — with the per-file check an
+# undeclared payload gets. $1 is the control plane's answer file, or "" when
+# there is none; $2, when given, replaces the reason of an unproven entry
+# (doctor proves nothing and says so). One record per declared source lands
+# in $work/vendored (source, name, version, path, sha256, state, published
+# sha256, detail — tab-separated).
+vendored_resolve() {
+  vendored_answer="$1"
+  vendored_unproven="${2:-}"
+  [ -s "$work/vendored.sent" ] || return 0
+  : > "$work/vendored"
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r v_source v_name v_version v_path v_sha256 v_bytes v_chars; do
+    v_state="unproven"
+    v_published=""
+    v_detail="$vendored_unproven"
+    if [ -z "$v_sha256" ]; then
+      v_detail="its sha256 could not be computed on this machine (sha256sum)"
+    elif [ -z "$vendored_answer" ] || ! jq -e 'type == "object"' "$vendored_answer" > /dev/null 2>&1; then
+      v_detail="${v_detail:-the control plane gave no answer to prove it with}"
+    else
+      verdict=$(jq -c --arg name "$v_name" --arg version "$v_version" --arg path "$v_path" \
+        '[.vendored[]? | select(.name == $name and .version == $version and .path == $path)] | .[0] // empty' \
+        "$vendored_answer" 2>/dev/null || true)
+      if [ -n "$verdict" ]; then
+        v_state=$(printf '%s' "$verdict" | jq -r '.state // "unavailable"')
+        # A state this CLI does not know is never read as a pass.
+        case "$v_state" in
+          verified|mismatch|unavailable) ;;
+          *) v_state="unavailable" ;;
+        esac
+        v_published=$(printf '%s' "$verdict" | jq -r '.sha256 // ""')
+        # The record is tab-separated: a reason is one line of it.
+        v_detail=$(printf '%s' "$verdict" | jq -r '(.detail // "") | gsub("[\\t\\r\\n]+"; " ")')
+        if [ -z "$v_detail" ] && [ "$v_state" != "verified" ]; then
+          v_detail="the registry did not say why"
+        fi
+      elif jq -e '.ok == true' "$vendored_answer" > /dev/null 2>&1; then
+        v_detail="this control plane does not verify vendored files (no \"vendored\" in its answer) — update it, then validate again"
+      else
+        v_detail="the control plane's manifest check did not pass, so it was not proved"
+      fi
+    fi
+    v_claim="files[] \"$v_source\" declares vendored $v_name@$v_version $v_path"
+    case "$v_state" in
+      verified)
+        budget_uncount "$v_source"
+        ;;
+      mismatch)
+        add_error "$v_claim, but its bytes differ from the published file (sha256 $(short_digest "$v_sha256") here, $(short_digest "$v_published") published) — the declaration claims unmodified bytes: remove \"vendored\" from the entry or restore the published file"
+        payload_count "$v_source" "$v_chars"
+        ;;
+      unavailable)
+        payload_count "$v_source" "$v_chars"
+        add_warning "$v_claim, which could not be verified ($v_detail) — the publish counts this file against the security-review windows"
+        ;;
+      *)
+        payload_count "$v_source" "$v_chars"
+        add_warning "$v_claim, which was not proved ($v_detail) — the publish counts this file against the security-review windows"
+        ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$v_source" "$v_name" "$v_version" "$v_path" \
+      "$v_sha256" "$v_state" "$v_published" "$v_detail" >> "$work/vendored"
+  done < "$work/vendored.sent"
 }
 
 # One row of the size budget: label, measured chars, the window it is held
@@ -453,6 +592,31 @@ budget_row() {
   printf '  %-46s %10s  %12s  %12s\n' "$row_label" "$row_chars" "/ $row_window" "$row_room"
 }
 
+# The budget row of a source that declares `vendored`: the claim and its
+# digest when the control plane verified it, an ordinary payload's row with
+# the reason it still counts when it did not.
+vendored_row() {
+  vr_source="$1"
+  vr_chars="$2"
+  vr_counted="$3"
+  tab="$(printf '\t')"
+  while IFS="$tab" read -r v_source v_name v_version v_path v_sha256 v_state v_published v_detail; do
+    [ "$v_source" = "$vr_source" ] || continue
+    if [ "$vr_counted" = "0" ]; then
+      printf '  %-46s %10s  %12s  %s\n' "$vr_source" "$vr_chars" "not counted" "(vendored $v_name@$v_version $v_path, sha256 $(short_digest "$v_sha256")…)"
+    else
+      budget_row "$vr_source" "$vr_chars" "$REVIEW_PAYLOAD_FILE_CHARS"
+      case "$v_state" in
+        mismatch) v_reason="the bytes differ from the published file (sha256 $(short_digest "$v_sha256") here, $(short_digest "$v_published") published)" ;;
+        *) v_reason="not verified: $v_detail" ;;
+      esac
+      printf '  %-46s %10s  %12s  %s\n' "" "" "counted" "(declared vendored $v_name@$v_version $v_path — $v_reason)"
+    fi
+    return 0
+  done < "$work/vendored"
+  budget_row "$vr_source" "$vr_chars" "$REVIEW_PAYLOAD_FILE_CHARS"
+}
+
 # The size budget, measured on disk before anything is built: each declared
 # files[] source against the per-file window, their total against the total
 # window, the manifest against its own, and the dashboard bundle cap the
@@ -462,9 +626,11 @@ budget_table() {
     echo "size budget — declared files[] sources measured on disk, before any build (chars are counted as the security review counts them):"
     printf '  %-46s %10s  %12s  %12s\n' "file" "chars" "window" "headroom"
     tab="$(printf '\t')"
-    while IFS="$tab" read -r state source bytes chars counted; do
+    while IFS="$tab" read -r state source bytes chars counted declared; do
       if [ "$state" != "ok" ]; then
         printf '  %-46s %10s  %12s  %12s\n' "$source" "missing" "" ""
+      elif [ "$declared" = "1" ]; then
+        vendored_row "$source" "$chars" "$counted"
       elif [ "$counted" = "1" ]; then
         budget_row "$source" "$chars" "$REVIEW_PAYLOAD_FILE_CHARS"
       else
@@ -493,10 +659,29 @@ budget_json() {
           bytes: (.[2] | tonumber),
           chars: (.[3] | tonumber),
           counted: (.[4] == "1"),
+          vendored: (.[5] == "1"),
         } ]' "$work/budget" > "$work/budget.files.json" 2>/dev/null \
     || echo "[]" > "$work/budget.files.json"
+  # What the control plane answered for each declared file, and whether the
+  # file counts: only `verified` leaves the windows.
+  jq -Rn '
+    [ inputs
+      | split("\t")
+      | {
+          source: .[0],
+          name: .[1],
+          version: .[2],
+          path: .[3],
+          sha256: (.[4] | if . == "" then null else . end),
+          state: .[5],
+          publishedSha256: (.[6] | if . == "" then null else . end),
+          detail: (.[7] | if . == "" then null else . end),
+          counted: (.[5] != "verified"),
+        } ]' "$work/vendored" > "$work/budget.vendored.json" 2>/dev/null \
+    || echo "[]" > "$work/budget.vendored.json"
   jq -n \
     --slurpfile files "$work/budget.files.json" \
+    --slurpfile vendored "$work/budget.vendored.json" \
     --argjson totalChars "$total_chars" \
     --argjson manifestChars "$manifest_chars" \
     --argjson bundleBytes "${bundle_bytes:-null}" \
@@ -513,6 +698,7 @@ budget_json() {
        uiBundleCapBytes: $uiBundleCap,
        headroomWarnPercent: $headroomPercent,
        files: $files[0],
+       vendored: $vendored[0],
        totalChars: $totalChars,
        manifestChars: $manifestChars,
        uiBundleBytes: $bundleBytes,
@@ -937,7 +1123,6 @@ EOF
     # (1) Local checks first — they need neither the control plane nor a build.
     if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
       payload_scan "$dir" "$file"
-      [ "$json" -eq 1 ] || budget_table
     else
       parse_error=$(jq . "$file" 2>&1 >/dev/null | head -n 1 | tr -d '\n')
       add_error "open-bot.plugin.json is not a valid JSON object${parse_error:+ — $parse_error}"
@@ -947,8 +1132,12 @@ EOF
     manifest_state="invalid-json"
     if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
       manifest_state="unverified"
-      body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
-      if request POST /api/plugins/validate "$body" > "$work/validate.json"; then
+      # A vendored declaration rides along as a list of digests; the control
+      # plane bounds that check at 30s, so the request waits longer than the
+      # manifest check needed and far less than the default 300s.
+      body=$(jq -n --slurpfile m "$file" --argjson v "$(vendored_requests)" \
+        '{manifest: $m[0]} + (if $v == [] then {} else {vendored: $v} end)')
+      if request POST /api/plugins/validate "$body" 45 > "$work/validate.json"; then
         if jq -e 'type == "object" and .ok == true' "$work/validate.json" >/dev/null 2>&1; then
           manifest_state="ok"
           jq -r '.permissions[]? | " - " + .' "$work/validate.json" > "$work/permissions"
@@ -971,6 +1160,12 @@ EOF
       else
         add_error "the control plane did not answer the manifest check — the local checks ran, the manifest itself is unverified; retry when the control plane is reachable"
       fi
+      # What the control plane answered decides each vendored file: exempt
+      # when verified, an ordinary payload otherwise. The total window is
+      # checked once that is known, and the budget shows both.
+      vendored_resolve "$work/validate.json"
+      payload_total_check
+      [ "$json" -eq 1 ] || budget_table
     fi
     # (3) Bundle the declared dashboard frontend so build errors surface before
     # a release is cut (frozen installs get this same build from the control
@@ -1419,7 +1614,10 @@ EOF
     fi
     # Size budget first: measured on disk before any build, so an oversize
     # payload is visible before a release is cut (same scan as validate).
+    # Doctor proves no vendored declaration: every declared file counts here.
     payload_scan "$dir" "$file"
+    vendored_resolve "" "doctor does not prove it; ob-plugin validate does"
+    payload_total_check
     budget_table
     repo=$(jq -r '.repo' "$file")
     version=$(jq -r '.version' "$file")

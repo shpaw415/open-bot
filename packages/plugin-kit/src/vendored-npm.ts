@@ -192,13 +192,18 @@ async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer())
 }
 
-// Are the bytes the published file? Never throws.
-export async function verifyVendoredNpmFile(
+// What the registry publishes at `package/<path>` for that exact version:
+// the tarball is proven to be the one the registry hashed before any file is
+// read from it. Never throws.
+export type PublishedNpmFile =
+  | { state: "found"; sha256: string }
+  | { state: "unavailable"; detail: string }
+
+export async function publishedNpmFileSha256(
   declaration: VendoredNpmFile,
-  bytes: Uint8Array,
   options: VerifyVendoredOptions = {},
-): Promise<VendoredVerdict> {
-  const unavailable = (detail: string): VendoredVerdict => ({
+): Promise<PublishedNpmFile> {
+  const unavailable = (detail: string): PublishedNpmFile => ({
     state: "unavailable",
     detail,
   })
@@ -214,7 +219,6 @@ export async function verifyVendoredNpmFile(
   )
   const maxBytes = options.maxTarballBytes ?? VENDORED_MAX_TARBALL_BYTES
   const signal = AbortSignal.timeout(options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
-  const actualSha256 = await sha256Hex(bytes)
 
   let metadata: unknown
   try {
@@ -289,8 +293,34 @@ export async function verifyVendoredNpmFile(
     return unavailable(
       `${declaration.path} is not a file in ${declaration.name}@${declaration.version}`,
     )
-  const expectedSha256 = await sha256Hex(published.data)
-  return expectedSha256 === actualSha256
-    ? { state: "verified", sha256: expectedSha256 }
-    : { state: "mismatch", expectedSha256, actualSha256 }
+  return { state: "found", sha256: await sha256Hex(published.data) }
+}
+
+// Is a digest the published file's? The caller computed it — a CLI reading
+// its checkout, a control plane sent one per file — so the registry is asked
+// once per package version, however many of its files are declared. A digest
+// is compared as written; nothing but an equal one verifies.
+export async function verifyVendoredNpmDigest(
+  declaration: VendoredNpmFile,
+  actualSha256: string,
+  options: VerifyVendoredOptions = {},
+): Promise<VendoredVerdict> {
+  const published = await publishedNpmFileSha256(declaration, options)
+  if (published.state === "unavailable") return published
+  return published.sha256 === actualSha256
+    ? { state: "verified", sha256: published.sha256 }
+    : {
+        state: "mismatch",
+        expectedSha256: published.sha256,
+        actualSha256,
+      }
+}
+
+// Are the bytes the published file? Never throws.
+export async function verifyVendoredNpmFile(
+  declaration: VendoredNpmFile,
+  bytes: Uint8Array,
+  options: VerifyVendoredOptions = {},
+): Promise<VendoredVerdict> {
+  return verifyVendoredNpmDigest(declaration, await sha256Hex(bytes), options)
 }
