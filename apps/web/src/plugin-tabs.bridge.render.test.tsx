@@ -13,6 +13,7 @@ import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { type PaneNav, PaneNavContext } from "./back-nav"
 import { PluginAppsView, type PluginTab } from "./plugin-tabs"
+import { APPS_UI } from "./texts"
 import { publishThreadInfos } from "./thread-info"
 
 // The host side of `window.openbot` (control's plugin-frame-bridge.ts): a
@@ -55,7 +56,11 @@ class FakeSocket {
   }
 }
 
-function mount() {
+function mount(
+  search = PANE_SEARCH,
+  // `split: false` is the pane maximized out of the split.
+  options: { split?: boolean } = {},
+) {
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
   const realWorker = globalThis.Worker
@@ -150,7 +155,7 @@ function mount() {
   let mounted: HTMLIFrameElement | null = null
   const paneNav: PaneNav = {
     pathname: "/notes:board",
-    search: PANE_SEARCH,
+    search,
     pushSearch: (patch) => {
       navigated.push(patch)
       return true
@@ -164,6 +169,7 @@ function mount() {
     workerCalls,
     posted,
     navigated,
+    dom: container,
     get closed() {
       return closed
     },
@@ -189,12 +195,20 @@ function mount() {
               onAddPlugin={() => {}}
               onManagePlugins={() => {}}
               meId="user-a"
-              onCloseSplit={() => {
-                closed++
-              }}
-              onPaneWidth={(share) => {
-                width = share
-              }}
+              onCloseSplit={
+                options.split === false
+                  ? undefined
+                  : () => {
+                      closed++
+                    }
+              }
+              onPaneWidth={
+                options.split === false
+                  ? undefined
+                  : (share) => {
+                      width = share
+                    }
+              }
             />
           </PaneNavContext.Provider>,
         )
@@ -350,6 +364,43 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       })
     } finally {
       view.close()
+    }
+  })
+
+  test("carries no app header while it is the chat's split pane", async () => {
+    // Opened by a chat action: no "back to the apps" arrow and no favorite
+    // toggle — the split's own bar (the switcher on phones) leaves or
+    // closes the pane — and the frame is what fills it.
+    const pane = mount()
+    try {
+      await pane.open()
+      expect(
+        pane.dom.querySelector(`[aria-label="${APPS_UI.backToApps}"]`),
+      ).toBeNull()
+      expect(
+        pane.dom.querySelector(
+          `[aria-label="${APPS_UI.addFavorite(tab.title)}"]`,
+        ),
+      ).toBeNull()
+      expect(pane.dom.querySelector("iframe")).not.toBeNull()
+    } finally {
+      pane.close()
+    }
+    // Maximized out of the split, the same page is an ordinary app page:
+    // the header returns.
+    const maximized = mount(PANE_SEARCH, { split: false })
+    try {
+      await maximized.open()
+      expect(
+        maximized.dom.querySelector(`[aria-label="${APPS_UI.backToApps}"]`),
+      ).not.toBeNull()
+      expect(
+        maximized.dom.querySelector(
+          `[aria-label="${APPS_UI.addFavorite(tab.title)}"]`,
+        ),
+      ).not.toBeNull()
+    } finally {
+      maximized.close()
     }
   })
 
