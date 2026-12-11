@@ -2706,6 +2706,10 @@ describe("vendored payload proofs on the validate route", () => {
   let db: Db
   const realFetch = globalThis.fetch
   const temp: string[] = []
+  // The registry stands in for the global fetch for one test.
+  const serve = (fetchImpl: FetchLike) => {
+    globalThis.fetch = fetchImpl as typeof fetch
+  }
   beforeEach(() => {
     db = openDatabase(join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"))
     db.createUser(user())
@@ -2815,7 +2819,7 @@ describe("vendored payload proofs on the validate route", () => {
     const registry = await npmRegistry({
       files: { "dist/renderer.mjs": katex, "dist/theme.css": theme },
     })
-    globalThis.fetch = registry.fetchImpl
+    serve(registry.fetchImpl)
     const declared = vendoredManifest(["dist/renderer.mjs", "dist/theme.css"])
     const { status, body } = await validate({
       manifest: declared,
@@ -2852,7 +2856,7 @@ describe("vendored payload proofs on the validate route", () => {
 
   test("a digest that is not the published file's is a mismatch naming both digests", async () => {
     const registry = await npmRegistry()
-    globalThis.fetch = registry.fetchImpl
+    serve(registry.fetchImpl)
     const changed = katex.replace("render", "danger")
     const { body } = await validate({
       manifest: vendoredManifest(["dist/renderer.mjs"]),
@@ -2872,7 +2876,7 @@ describe("vendored payload proofs on the validate route", () => {
 
   test("a digest is read in either case, and compared as the registry's file spells it", async () => {
     const registry = await npmRegistry()
-    globalThis.fetch = registry.fetchImpl
+    serve(registry.fetchImpl)
     const { body } = await validate({
       manifest: vendoredManifest(["dist/renderer.mjs"]),
       vendored: [
@@ -2891,7 +2895,7 @@ describe("vendored payload proofs on the validate route", () => {
 
   test("whatever the registry cannot vouch for is unavailable, with the registry's reason", async () => {
     const missing = await npmRegistry({ status: 404 })
-    globalThis.fetch = missing.fetchImpl
+    serve(missing.fetchImpl)
     const declared = vendoredManifest(["dist/renderer.mjs"])
     const notListed = await validate({
       manifest: declared,
@@ -2905,7 +2909,7 @@ describe("vendored payload proofs on the validate route", () => {
     ])
 
     const down = await npmRegistry({ unreachable: true })
-    globalThis.fetch = down.fetchImpl
+    serve(down.fetchImpl)
     const unreachable = await validate({
       manifest: declared,
       vendored: [await proof("dist/renderer.mjs", katex)],
@@ -2920,7 +2924,7 @@ describe("vendored payload proofs on the validate route", () => {
 
   test("an entry that is not the manifest's own declaration, or carries no digest, is a 400 naming it", async () => {
     const registry = await npmRegistry()
-    globalThis.fetch = registry.fetchImpl
+    serve(registry.fetchImpl)
     const declared = vendoredManifest(["dist/renderer.mjs"])
     const stranger = await validate({
       manifest: declared,
@@ -2967,7 +2971,7 @@ describe("vendored payload proofs on the validate route", () => {
 
   test("at most 64 entries are verified in one request", async () => {
     const registry = await npmRegistry()
-    globalThis.fetch = registry.fetchImpl
+    serve(registry.fetchImpl)
     const entry = await proof("dist/renderer.mjs", katex)
     const { status, body } = await validate({
       manifest: vendoredManifest(["dist/renderer.mjs"]),
@@ -2982,7 +2986,7 @@ describe("vendored payload proofs on the validate route", () => {
 
   test("a manifest the route refuses is never asked about, and neither is a list that is not one", async () => {
     const registry = await npmRegistry()
-    globalThis.fetch = registry.fetchImpl
+    serve(registry.fetchImpl)
     const invalid = await validate({
       manifest: {
         ...vendoredManifest(["dist/renderer.mjs"]),
@@ -3006,7 +3010,7 @@ describe("vendored payload proofs on the validate route", () => {
   test("a request that runs out of its budget answers unavailable for what did not finish and stops its fetches", async () => {
     process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "40"
     const hanging = await npmRegistry({ hang: true })
-    globalThis.fetch = hanging.fetchImpl
+    serve(hanging.fetchImpl)
     let held = 0
     const { status, body } = await validate(
       {
