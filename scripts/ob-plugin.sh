@@ -530,16 +530,6 @@ vendored_requests() {
   ' "$work/vendored.sent" > "$work/vendored.request" 2>/dev/null || echo "[]" > "$work/vendored.request"
 }
 
-# The position a declared file was sent at — its request entry is the one
-# with its declaration and the digest this machine measured — or "" when it
-# was not sent.
-vendored_send_index() {
-  jq -r --arg name "$1" --arg version "$2" --arg path "$3" --arg sha256 "$4" '
-    [ .[] | select(.name == $name and .version == $version and .path == $path and .sha256 == $sha256)
-      | .index ] | first // ""
-  ' "$work/vendored.request" 2>/dev/null || printf ''
-}
-
 # The first 16 hex characters of a digest: enough to recognize a file,
 # short enough for one table row.
 short_digest() { printf '%.16s' "$1"; }
@@ -568,6 +558,7 @@ vendored_resolve() {
   : > "$work/vendored"
   : > "$work/vendored.unexempted"
   jq -c '.' "$work/vendored.sent" > "$work/vendored.each" 2>/dev/null || : > "$work/vendored.each"
+  v_next_index=0
   while IFS= read -r v_entry; do
     v_field() { printf '%s' "$v_entry" | jq -r "$1"; }
     v_source=$(v_field '.source')
@@ -578,8 +569,13 @@ vendored_resolve() {
     v_problem=$(v_field '.problem // ""')
     v_chars=$(v_field '.chars')
     # Where its verdict is read back: the position its own request entry was
-    # sent at, and nothing when it was not sent.
-    v_index=$(vendored_send_index "$v_name" "$v_version" "$v_path" "$v_sha256")
+    # sent at (numbered sequentially across sent entries), and nothing when it
+    # was not sent.
+    v_index=""
+    if [ -n "$v_sha256" ] && [ -z "$v_problem" ]; then
+      v_index="$v_next_index"
+      v_next_index=$((v_next_index + 1))
+    fi
     v_state="unproven"
     v_published=""
     v_published_at=""
@@ -594,12 +590,13 @@ vendored_resolve() {
     # Only an answer whose manifest check passed carries verdicts: a failed
     # check proves nothing, whatever else it says.
     elif [ -n "$vendored_answer" ] && jq -e 'type == "object" and .ok == true' "$vendored_answer" > /dev/null 2>&1; then
+      v_has_vendored=$(jq -r 'if (.vendored | type) == "array" then "yes" else "no" end' "$vendored_answer" 2>/dev/null || printf 'no')
       verdict=$(jq -c --argjson index "$v_index" \
-        'if (.vendored | type) == "array" then (.vendored[$index] // empty) else empty end' \
+        'if (.vendored | type) == "array" and ($index < (.vendored | length)) then .vendored[$index] else empty end' \
         "$vendored_answer" 2>/dev/null || true)
-      if [ -n "$verdict" ]; then
+      if [ -n "$verdict" ] && printf '%s' "$verdict" | jq -e 'type == "object"' > /dev/null 2>&1; then
         v_field() { printf '%s' "$verdict" | jq -r "$1"; }
-        v_state=$(v_field '.state // "unavailable"')
+        v_state=$(v_field 'if (.state | type) == "string" then .state else "unavailable" end')
         # A state this CLI does not know is never read as a pass.
         case "$v_state" in
           verified|mismatch|unavailable) ;;
@@ -628,6 +625,12 @@ vendored_resolve() {
         if [ "$v_state" != "verified" ] && [ -z "$v_detail" ]; then
           v_detail="the control plane's answer said no more"
         fi
+      elif [ -n "$verdict" ]; then
+        v_state="unavailable"
+        v_detail="the control plane's answer at index $v_index is not an object"
+      elif [ "$v_has_vendored" = "yes" ]; then
+        v_state="unavailable"
+        v_detail="the control plane returned no verdict at index $v_index"
       else
         v_detail="this control plane does not verify vendored files (no \"vendored\" in its answer) — update it, then validate again"
       fi
@@ -1261,7 +1264,7 @@ EOF
           jq -r '.issues[]? | " - \(.path // "manifest"): \(.message)"' "$work/validate.json" > "$work/issues"
           add_error "the manifest failed validation ($(count_lines "$work/issues") issue(s) listed above)"
         else
-          reason=$(jq -r 'if type == "object" then (.error // "an answer without a verdict") else "" end' "$work/validate.json" 2>/dev/null || true)
+          reason=$(jq -r 'if type == "object" and (.error | type) == "string" and .error != "" then (.error | gsub("[\\t\\r\\n]+"; " ")) elif type == "object" then "an answer without a verdict" else "" end' "$work/validate.json" 2>/dev/null || true)
           if [ -z "$reason" ]; then
             digest=$(non_json_digest < "$work/validate.json")
             if [ -n "$digest" ]; then

@@ -130,6 +130,9 @@ export default {
           actionBasePath: "src/actions",
           outDir: ".frame-master/build",
           serverPort: WranglerServerPort,
+          buildFunctionConfigOverride: {
+            external: ["node:*"],
+          },
         }),
         CloudflareUpdateManager({
           paths: {

@@ -16,7 +16,8 @@
 // desktop, the control plane, and the review Worker. It never throws: a
 // verdict that is not `verified` is the caller's signal to apply the
 // ordinary windows. The tarball is never held: it is hashed and unpacked as
-// it flows, and only the bytes of the requested files are kept.
+// it flows, and only the digests (or bounded bytes, when asked) of the
+// requested files are kept.
 
 import { createHash } from "node:crypto"
 
@@ -523,6 +524,16 @@ export async function readTarStream(
     }
     return hash.digest("hex")
   }
+  // Drops every remaining byte in the stream (bounded by `maxUnpackedBytes`)
+  // so an integrity digest computed upstream still sees the whole tarball.
+  const drain = async (): Promise<void> => {
+    chunks.length = 0
+    queued = 0
+    while (await arrive()) {
+      chunks.length = 0
+      queued = 0
+    }
+  }
   // An entry's padded data, refused unless it fits the budget that is left.
   const claim = (size: number): number | TarRefused => {
     const padded = Math.ceil(size / 512) * 512
@@ -533,6 +544,7 @@ export async function readTarStream(
   try {
     let longName: string | null = null
     let pax: string | null = null
+    let zeroBlocks = 0
     for (;;) {
       const header = await take(512)
       if (!header) break
@@ -543,8 +555,18 @@ export async function readTarStream(
           break
         }
       }
-      // The end-of-archive blocks: read on, the digest covers them too.
-      if (empty) continue
+      if (empty) {
+        zeroBlocks += 1
+        // Two consecutive 512-byte zero blocks mark POSIX end-of-archive:
+        // stop parsing headers and drain any trailing record padding so the
+        // compressed-stream integrity digest covers every byte.
+        if (zeroBlocks >= 2) {
+          await drain()
+          break
+        }
+        continue
+      }
+      zeroBlocks = 0
       const field = (at: number, length: number) =>
         decoder
           .decode(header.subarray(at, at + length))
@@ -572,43 +594,50 @@ export async function readTarStream(
         else if (typeflag === "x") pax = paxPath(data)
         continue
       }
+      // Every entry's claimed size — wanted, duplicated, or skipped — is
+      // checked against the unpacked budget that is left before reading or
+      // dropping a byte of it.
+      const padded = claim(size)
+      if (typeof padded !== "number") return padded
       const entryName = nameOf(pax ?? longName ?? name)
       longName = null
       pax = null
       const keep = wanted.get(entryName)
-      if (regular && keep && seen.has(entryName)) {
-        // Listed twice: the first is forgotten, the second is not taken.
+      if (keep && seen.has(entryName)) {
+        // Listed twice (whether regular or link/other): the first is
+        // forgotten and the entry is not trusted.
         entries.delete(entryName)
         duplicated.add(entryName)
-      } else if (regular && keep && !duplicated.has(entryName)) {
+      } else if (keep) {
         seen.add(entryName)
-        // What the entry claims is checked against the budget that is left
-        // before a byte of it is read into anything.
-        const padded = claim(size)
-        if (typeof padded !== "number") return padded
-        if (keep === "bytes" && size > options.maxEntryBytes) {
-          // Nothing of it is kept but its size.
-          if (!(await drop(padded))) break
-          entries.set(entryName, { oversize: size })
+        if (regular && !duplicated.has(entryName)) {
+          if (keep === "bytes" && size > options.maxEntryBytes) {
+            // Nothing of it is kept but its size.
+            if (!(await drop(padded))) break
+            entries.set(entryName, { oversize: size })
+            continue
+          }
+          if (keep === "bytes") {
+            const data = await take(padded)
+            if (!data) break
+            entries.set(entryName, { bytes: data.subarray(0, size) })
+          } else {
+            // The file's bytes, and not the zeros that pad its last block.
+            const sha256 = await digestOf(size)
+            if (sha256 === null) break
+            if (!(await drop(padded - size))) break
+            entries.set(entryName, { sha256 })
+          }
           continue
         }
-        if (keep === "bytes") {
-          const data = await take(padded)
-          if (!data) break
-          entries.set(entryName, { bytes: data.subarray(0, size) })
-        } else {
-          // The file's bytes, and not the zeros that pad its last block.
-          const sha256 = await digestOf(size)
-          if (sha256 === null) break
-          if (!(await drop(padded - size))) break
-          entries.set(entryName, { sha256 })
-        }
-        continue
       }
-      if (!(await drop(Math.ceil(size / 512) * 512))) break
+      if (!(await drop(padded))) break
     }
     finished = true
     return { entries, duplicated }
+  } catch (error) {
+    if (error instanceof TooLarge) return { detail: error.message }
+    throw error
   } finally {
     // An exit before the end leaves a stream mid-read: it is cancelled, not
     // left to deliver what nobody will read.
@@ -688,15 +717,19 @@ async function readVersion(
       { headers: { accept: "application/json" }, redirect: "manual", signal },
     )
     // A registry that sends us elsewhere is not followed.
-    if (isRedirect(response))
+    if (isRedirect(response)) {
+      await response.body?.cancel().catch(() => undefined)
       return refused(
         `the registry redirected the request for ${named}, and redirects are not followed`,
       )
-    if (!response.ok)
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
       return refused(
         `the registry answered ${response.status} for ${named}`,
         isTransientStatus(response.status),
       )
+    }
     const bytes = await readBounded(
       response,
       maxMetadata,
@@ -864,22 +897,33 @@ export async function verifyVendoredPackage(
 
   // One pass over the tarball: hashed whole for the integrity, unpacked
   // without being held, every requested path digested from it.
-  const hash = createHash(integrity.algorithm)
+  let hash: ReturnType<typeof createHash>
+  try {
+    hash = createHash(integrity.algorithm)
+  } catch (error) {
+    return everyone(
+      `this runtime cannot compute ${integrity.algorithm} (${messageOf(error)})`,
+    )
+  }
   let read: TarEntries | TarRefused
   try {
     const response = await fetchImpl(tarballUrl, {
       redirect: "manual",
       signal,
     }).catch(throwUnreachable)
-    if (isRedirect(response))
+    if (isRedirect(response)) {
+      await response.body?.cancel().catch(() => undefined)
       return everyone(
         `the registry redirected the tarball request for ${named}, and redirects are not followed`,
       )
-    if (!response.ok)
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
       return everyone(
         `the tarball could not be fetched (${response.status})`,
         isTransientStatus(response.status),
       )
+    }
     if (!response.body) return everyone("the registry sent no tarball")
     const tooLarge = `the package's tarball is larger than the ${limit(maxTarball)} limit`
     if (Number(response.headers.get("content-length")) > maxTarball) {

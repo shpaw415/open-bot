@@ -1701,6 +1701,119 @@ test("ob-plugin validate tells a control plane that refused the manifest check f
     )
     expect(doc.errors[0]).toBe(doc.reason)
     expect(doc.outcome).toBe(`unverified: ${doc.reason}`)
+
+    const multiline = await runValidate(
+      home,
+      dir,
+      ["--json"],
+      {},
+      JSON.stringify({ error: "line one\nline two" }),
+    )
+    expect(multiline.code).toBe(1)
+    const multilineDoc = JSON.parse(multiline.stdout)
+    expect(multilineDoc.verdict).toBe("unverified")
+    expect(multilineDoc.reason).toContain("line one line two")
+    expect(multilineDoc.reason).not.toContain("\n")
+    expect(multilineDoc.errors[0]).toBe(multilineDoc.reason)
+
+    const nonString = await runValidate(
+      home,
+      dir,
+      ["--json"],
+      {},
+      JSON.stringify({ error: { nested: true } }),
+    )
+    expect(nonString.code).toBe(1)
+    const nonStringDoc = JSON.parse(nonString.stdout)
+    expect(nonStringDoc.verdict).toBe("unverified")
+    expect(nonStringDoc.reason).toContain("an answer without a verdict")
+    expect(nonStringDoc.errors[0]).toBe(nonStringDoc.reason)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate handles non-object verdicts and keeps identical twin vendored files at distinct indices", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const bigText = "x".repeat(1_200_000)
+    const digest = sha256(bigText)
+    const dir = pluginFixture(home, vendoredPage(bigText))
+    for (const raw of ["oops", 42, true, null, []]) {
+      const answer = JSON.stringify({
+        ok: true,
+        permissions: [],
+        vendored: [raw],
+      })
+      const res = await runValidate(home, dir, [], {}, answer)
+      expect(res.code, JSON.stringify(raw)).toBe(1)
+      expect(res.stderr, JSON.stringify(raw)).not.toContain("jq:")
+      expect(res.stdout, JSON.stringify(raw)).toContain(
+        "the control plane's answer at index 0 is not an object",
+      )
+      expect(res.last, JSON.stringify(raw)).toMatch(/^rejected for publish: /)
+    }
+    const shortRes = await runValidate(
+      home,
+      dir,
+      [],
+      {},
+      JSON.stringify({ ok: true, permissions: [], vendored: [] }),
+    )
+    expect(shortRes.code).toBe(1)
+    expect(shortRes.stderr).not.toContain("jq:")
+    expect(shortRes.stdout).toContain(
+      "the control plane returned no verdict at index 0",
+    )
+    expect(shortRes.last).toMatch(/^rejected for publish: /)
+
+    const twinHome = mkdtempSync(join(tmpdir(), "ob-plugin-validate-twin-"))
+    try {
+      const twinDir = pluginFixture(twinHome, [
+        {
+          name: "a.mjs",
+          source: "vendor/a.mjs",
+          exec: false,
+          body: bigText,
+          vendored: KATEX,
+        },
+        {
+          name: "b.mjs",
+          source: "vendor/b.mjs",
+          exec: false,
+          body: bigText,
+          vendored: KATEX,
+        },
+      ])
+      const twinAnswer = JSON.stringify({
+        ok: true,
+        permissions: [],
+        vendored: [
+          {
+            index: 0,
+            ...KATEX,
+            state: "verified",
+            sha256: digest,
+            publishedAt: "2026-01-01T00:00:00.000Z",
+          },
+          {
+            index: 1,
+            ...KATEX,
+            state: "unavailable",
+            detail: "budget ran out",
+          },
+        ],
+      })
+      const twinRes = await runValidate(twinHome, twinDir, [], {}, twinAnswer)
+      expect(twinRes.code).toBe(1)
+      expect(twinRes.stdout).toContain(
+        'payload file "vendor/b.mjs" is 1200000 chars',
+      )
+      expect(twinRes.stdout).toContain("budget ran out")
+      expect(twinRes.last).toMatch(/^rejected for publish: /)
+    } finally {
+      rmSync(twinHome, { recursive: true, force: true })
+    }
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
