@@ -11,8 +11,8 @@ https://market.open-bot.app.
 - D1 (`DB` binding) for `plugins`, `plugin_versions`, `plugin_comments`,
   `market_users`, `auth_sessions`, `api_keys`, `issues`
 - KV (`DYNAMIC_PAGE_KV`) for the dynamic-SSR middleware
-- Workers AI (`AI` binding) — GLM 5.3-flash security review, consumed from a
-  queue by the `open-bot-marketplace-review` Worker
+- Workers AI (`AI` binding) — Inkling 2 Small security review, consumed from
+  a queue by the `open-bot-marketplace-review` Worker
 - Queues producer `SECURITY_REVIEW` (`open-bot-marketplace-security`)
 - R2 (`RELEASES` binding, bucket `open-bot-marketplace-releases`) — stores the
   release tarball of plugins that pass review
@@ -39,7 +39,8 @@ in `open-bot-marketplace-review` (Pages cannot consume queues):
    `v<version>`, and a bounded sample of script files.
 2. Fetches the release tarball from codeload (25 MB cap) and hashes it
    (SHA-256).
-3. Asks GLM 5.3-flash (`@cf/zai-org/glm-5.3-flash`) for a strict-JSON verdict.
+3. Asks Inkling 2 Small (`@cf/thinkingmachines/inkling-2-small`) for a
+   strict-JSON verdict.
 4. **pass** → plugin `approved` (public) and `latest_version` moves, tarball
    stored at `releases/<id>/<version>.tar.gz` with its sha256 in D1.
    **concern** → that version is rejected; the currently listed version is
@@ -127,7 +128,7 @@ wrangler secret put GITHUB_TOKEN -c ../workers/review-worker/wrangler.jsonc
 - `POST /api/plugins/:id/comments` — instance-token write
 - `POST /api/plugins/:id/download` — instance-token install counter
 - `POST /api/publish` — instance token or user API key (`obm_…`), `{manifest}`
-  upsert; enqueues the GLM security review and returns `security.status:
+  upsert; enqueues the security review and returns `security.status:
   queued` plus `review.poll`. The verdict lands on the version row.
 - `GET /api/plugins/:id/review?version=` — same auth; current review state
 - `GET /api/auth/login` → issuer redirect · `GET /api/auth/callback` ·

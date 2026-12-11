@@ -14,7 +14,7 @@ ob-plugin publish DIR        # or: --dev for staging
 ```
 
 1. `POST /api/publish` enqueues `{pluginId, version, enqueuedAt}` on Cloudflare Queue `open-bot-marketplace-security` and returns immediately.
-2. The consumer Worker (`apps/workers/review-worker`, deployed via Workers Builds on push to `main`) runs two passes with GLM 5.3-flash through the Workers AI `AI` binding on the manifest + repo content at tag `v<version>`. Declared `files[]` payloads are extracted from the codeload tarball and fed in full — they are the plugin's primary execution surface. The **security** pass hunts credential exfiltration, destructive commands, prompt injection and unwanted persistence; the **privacy** pass hunts personal information hard-coded into what ships.
+2. The consumer Worker (`apps/workers/review-worker`, deployed via Workers Builds on push to `main`) runs two passes with Inkling 2 Small (`@cf/thinkingmachines/inkling-2-small`) through the Workers AI `AI` binding on the manifest + repo content at tag `v<version>`. Declared `files[]` payloads are extracted from the codeload tarball and fed in full — they are the plugin's primary execution surface. The **security** pass hunts credential exfiltration, destructive commands, prompt injection and unwanted persistence; the **privacy** pass hunts personal information hard-coded into what ships.
 3. Poll `GET /api/plugins/:id/review?version=` for `queued | running | pass | concern | error`.
 
 | Result | Effect |

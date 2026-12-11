@@ -554,6 +554,23 @@ describe("reviewPublish against the model", () => {
     })
     expect(calls).toHaveLength(2)
   })
+
+  test("both passes ask inkling-2-small with room to reason", async () => {
+    const asked: { model: string; maxTokens: unknown }[] = []
+    const run = async (model: string, request: Record<string, unknown>) => {
+      asked.push({ model, maxTokens: request.max_tokens })
+      return PASS
+    }
+    await offline(() =>
+      reviewPublish({ AI: { run } as unknown as Ai }, MANIFEST, null),
+    )
+    expect(asked).toEqual([
+      { model: "@cf/thinkingmachines/inkling-2-small", maxTokens: 65536 },
+      { model: "@cf/thinkingmachines/inkling-2-small", maxTokens: 65536 },
+    ])
+    // The cap must stay clear of what reasoning has needed on a real plugin.
+    expect(GLM_REVIEW_MAX_TOKENS).toBeGreaterThan(50_000)
+  })
 })
 
 describe("payload extraction", () => {
