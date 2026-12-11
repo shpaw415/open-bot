@@ -11,6 +11,8 @@
 // dependency beyond bun: the bridge runs in the desktop image as bare
 // .ts files.
 
+import type { PersonaScope } from "./providers"
+
 export type Usage = {
   promptTokens: number
   completionTokens: number
@@ -52,6 +54,8 @@ export type SessionOpenOptions = {
   systemPrompt: string
   model: string | null
   effort: string | undefined
+  // The persona's scope for the thread, when it restricts anything.
+  scope?: PersonaScope
 }
 
 export type OpenedSession = {

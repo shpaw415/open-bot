@@ -368,9 +368,14 @@ const BRIDGE_CLIENT: AcpAgentInfo & { version: string } = {
 export function acpMcpServers(
   config: unknown,
   env: Record<string, string | undefined>,
+  // The servers a persona's scope lets the thread talk to; undefined or
+  // null for all of them.
+  allowed?: string[] | null,
 ) {
   const out: Record<string, unknown>[] = []
-  for (const [name, server] of Object.entries(bridgeMcpServers(config, env))) {
+  for (const [name, server] of Object.entries(
+    bridgeMcpServers(config, env, allowed),
+  )) {
     out.push(
       server.kind === "stdio"
         ? {
@@ -440,6 +445,41 @@ export const allowAllPermissionHandler: AcpAgentRequestHandler = (
   )
 }
 
+// The refusal the agent is shown when a call is turned down: the
+// option that refuses it once, when the agent offers one.
+const rejectOnce = (params: Record<string, unknown>) =>
+  ((params.options ?? []) as { optionId?: unknown; kind?: unknown }[]).find(
+    (item) => item.kind === "reject_once",
+  )?.optionId as string | undefined
+
+// Every call is allowed on this desktop, except the ones a persona's
+// scope refuses.
+const scopedPermissionHandler = (
+  refuseToolCall?: (toolCall: Record<string, unknown>) => string | null,
+): AcpAgentRequestHandler =>
+  refuseToolCall
+    ? (request, respond, reject) => {
+        if (request.method !== "session/request_permission") {
+          reject(ACP_METHOD_NOT_FOUND, "method not found")
+          return
+        }
+        const toolCall = (request.params.toolCall ?? {}) as Record<
+          string,
+          unknown
+        >
+        if (refuseToolCall(toolCall)) {
+          const optionId = rejectOnce(request.params)
+          respond(
+            optionId
+              ? { outcome: { outcome: "selected", optionId } }
+              : { outcome: { outcome: "cancelled" } },
+          )
+          return
+        }
+        allowAllPermissionHandler(request, respond, reject)
+      }
+    : allowAllPermissionHandler
+
 // What the session's owner wants to hear about while it runs. The
 // session outlives a turn, so the turn plugs its own listener in.
 export type AcpHooks = {
@@ -456,6 +496,13 @@ export type AntigravitySessionOptions = {
   hooks: AcpHooks
   onAgentRequest?: AcpAgentRequestHandler
   timeoutMs?: number
+  // False for a scoped thread: the agent asks before each tool call and
+  // `refuseToolCall` decides. The default lets it run without asking.
+  skipPermissions?: boolean
+  // The MCP servers the thread may talk to (names); absent for all.
+  mcp?: string[] | null
+  // Why a tool call is refused, or null to let it run.
+  refuseToolCall?: (toolCall: Record<string, unknown>) => string | null
 }
 
 export async function openAntigravitySession(
@@ -471,12 +518,18 @@ export async function openAntigravitySession(
   const client = await AcpClient.spawn({
     // The desktop is allow-all, like the headless run: the agent does
     // not ask before a tool call.
-    argv: antigravityAcpArgv(opts.env, "--dangerously-skip-permissions"),
+    argv: antigravityAcpArgv(
+      opts.env,
+      ...(opts.skipPermissions === false
+        ? []
+        : ["--dangerously-skip-permissions"]),
+    ),
     cwd: opts.cwd,
     env: antigravityEnv(opts.env),
     onNotification: (method, params) =>
       opts.hooks.onNotification?.(method, params),
-    onAgentRequest: opts.onAgentRequest ?? allowAllPermissionHandler,
+    onAgentRequest:
+      opts.onAgentRequest ?? scopedPermissionHandler(opts.refuseToolCall),
     onExit: () => {
       state.live = false
     },
@@ -510,7 +563,7 @@ export async function openAntigravitySession(
       "session/new",
       {
         cwd: opts.cwd,
-        mcpServers: acpMcpServers(opts.config, opts.env),
+        mcpServers: acpMcpServers(opts.config, opts.env, opts.mcp),
         ...(systemPromptAppended
           ? {
               _meta: {

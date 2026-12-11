@@ -22,7 +22,7 @@ import {
   readHarnessModelsCache,
   rememberedHarnessModels,
 } from "./harness"
-import { createBridgeFetch } from "./server"
+import { createBridgeFetch, refusalNote, refusalReply } from "./server"
 import type { OpenedSession } from "./session"
 
 const dir = mkdtempSync(join(tmpdir(), "ob-harness-"))
@@ -561,4 +561,207 @@ test("a signed-out Claude Code streams nothing before the 401", async () => {
   expect(out.status).toBe(200)
   expect(ofDelta(out.body, "content")).toBe("")
   expect(out.body).toContain("Claude Code is not logged in.")
+})
+
+// The persona scope tag the control plane writes into the prompt.
+const scopedSystem = (skills?: string, mcp?: string) => {
+  const attrs = [
+    skills === undefined ? "" : ` skills="${skills}"`,
+    mcp === undefined ? "" : ` mcp="${mcp}"`,
+  ].join("")
+  return {
+    role: "system",
+    content: `Be brief.\n\n<open-bot-persona-scope${attrs}/>`,
+  }
+}
+const agyLog = () =>
+  readFileSync(join(dir, "agy-scope.log"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map(
+      (line) =>
+        JSON.parse(line) as Row & {
+          method?: string
+          params?: Record<string, unknown>
+          permission?: unknown
+        },
+    )
+
+test("a scope's MCP list reaches every harness as the servers it is given", async () => {
+  const config = join(dir, "opencode-scope.json")
+  writeFileSync(
+    config,
+    JSON.stringify({
+      mcp: {
+        files: { type: "local", command: ["npx", "srv"] },
+        other: { type: "local", command: ["npx", "other"] },
+      },
+    }),
+  )
+  // Muse: the servers ride session/start.
+  const muse = await completions({ OPEN_BOT_OPENCODE_CONFIG: config })
+  await muse({
+    model: "default",
+    messages: [scopedSystem(undefined, "files"), user("hello")],
+  })
+  const start = launches("muse").find((row) => row.sessionStart)
+    ?.sessionStart as {
+    config?: { mcpServers?: Record<string, unknown> }
+  }
+  expect(Object.keys(start.config?.mcpServers ?? {})).toEqual(["files"])
+  // Nothing allowed: no server is named at all.
+  rmSync(capture, { force: true })
+  await muse({
+    model: "default",
+    messages: [scopedSystem(undefined, ""), user("hello")],
+  })
+  const none = launches("muse").find((row) => row.sessionStart)
+    ?.sessionStart as {
+    config?: { mcpServers?: Record<string, unknown> }
+  }
+  expect(none.config?.mcpServers).toBeUndefined()
+  // Antigravity: the servers ride session/new.
+  rmSync(capture, { force: true })
+  const agy = join(dir, "agy-scope-bin")
+  writeFileSync(
+    agy,
+    `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`,
+  )
+  chmodSync(agy, 0o755)
+  const log = join(dir, "agy-scope.log")
+  rmSync(log, { force: true })
+  const grav = await completions({
+    OPEN_BOT_OPENCODE_CONFIG: config,
+    OPEN_BOT_AGY_BIN: agy,
+    STUB_LOG: log,
+  })
+  await grav({
+    model: "gemini-4-hydrogen-high",
+    messages: [scopedSystem(undefined, "files"), user("hello")],
+  })
+  const created = agyLog().find((row) => row.method === "session/new")
+    ?.params as {
+    mcpServers?: { name: string }[]
+  }
+  expect(created.mcpServers?.map((server) => server.name)).toEqual(["files"])
+})
+
+test("a scope's skill list is held where the harness offers a hook", async () => {
+  // Claude Code: the loader is refused by name for every skill outside.
+  for (const name of ["apps", "web-perf", "xlsx"])
+    mkdirSync(join(home, ".claude", "skills", name), { recursive: true })
+  const claude = await completions()
+  await claude({
+    model: "haiku",
+    messages: [scopedSystem("apps", undefined), user("hello")],
+  })
+  const argv = launches("claude").find((row) => row.argv)?.argv ?? []
+  const at = argv.indexOf("--disallowedTools")
+  expect(at).toBeGreaterThan(0)
+  expect(argv.slice(at + 1)).toEqual(["Skill(web-perf)", "Skill(xlsx)"])
+})
+
+test("a scoped Antigravity session asks before each call and refuses a skill outside the list", async () => {
+  for (const name of ["apps", "web-perf"])
+    mkdirSync(join(home, ".gemini", "antigravity-cli", "skills", name), {
+      recursive: true,
+    })
+  const agy = join(dir, "agy-scope-bin")
+  writeFileSync(
+    agy,
+    `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`,
+  )
+  chmodSync(agy, 0o755)
+  const log = join(dir, "agy-scope.log")
+  const ask = async (skills: string, prompt: string) => {
+    rmSync(log, { force: true })
+    const run = await completions({ OPEN_BOT_AGY_BIN: agy, STUB_LOG: log })
+    const out = await run({
+      model: "gemini-4-hydrogen-high",
+      messages: [scopedSystem(skills, undefined), user(prompt)],
+    })
+    expect(out.status).toBe(200)
+    return agyLog().find((row) => row.permission)?.permission
+  }
+  // With a skill list the agent asks instead of running unchecked.
+  const refused = await ask("apps", "SKILL:web-perf")
+  expect(agyLog().find((row) => row.argv)?.argv).not.toContain(
+    "--dangerously-skip-permissions",
+  )
+  expect(refused).toMatchObject({
+    outcome: { outcome: "selected", optionId: "reject" },
+  })
+  // A skill on the list, and a call that names no skill, go through.
+  expect(await ask("apps", "SKILL:apps")).toMatchObject({
+    outcome: { outcome: "selected", optionId: "allow" },
+  })
+  // Refused, the agent gives up without a word: the refusal is the answer.
+  {
+    rmSync(log, { force: true })
+    const run = await completions({ OPEN_BOT_AGY_BIN: agy, STUB_LOG: log })
+    const out = await run({
+      model: "gemini-4-hydrogen-high",
+      messages: [scopedSystem("apps", undefined), user("SKILL:web-perf")],
+    })
+    expect(out.status).toBe(200)
+    expect(answer(out)).toContain("a skill outside its scope (web-perf)")
+  }
+  expect(await ask("apps", "ASK")).toMatchObject({
+    outcome: { outcome: "selected", optionId: "allow" },
+  })
+  // Without a skill list nothing changes: the agent runs unchecked.
+  rmSync(log, { force: true })
+  const run = await completions({ OPEN_BOT_AGY_BIN: agy, STUB_LOG: log })
+  await run({
+    model: "gemini-4-hydrogen-high",
+    messages: [scopedSystem(undefined, "files"), user("ASK")],
+  })
+  expect(agyLog().find((row) => row.argv)?.argv).toContain(
+    "--dangerously-skip-permissions",
+  )
+})
+
+test("a changed scope is another session; a scoped Antigravity turn never falls back headless", async () => {
+  const muse = await completions()
+  await muse({ model: "default", messages: [user("hello")] })
+  await muse({
+    model: "default",
+    messages: [scopedSystem("apps", undefined), user("hello")],
+  })
+  expect(launches("muse").filter((row) => row.argv)).toHaveLength(2)
+  // The headless run shares an MCP file and skips permissions: forced
+  // headless on a scoped thread is refused, not run outside the scope.
+  const agy = join(dir, "agy-scope-bin")
+  writeFileSync(
+    agy,
+    `#!/bin/sh\nexec bun '${join(import.meta.dir, "agy-stub.ts")}' "$@"\n`,
+  )
+  chmodSync(agy, 0o755)
+  const grav = await completions({
+    OPEN_BOT_AGY_BIN: agy,
+    OPEN_BOT_AGY_TRANSPORT: "headless",
+  })
+  const out = await grav({
+    model: "gemini-4-hydrogen-high",
+    messages: [scopedSystem("apps", "files"), user("hello")],
+  })
+  expect(out.status).toBe(502)
+  expect(out.body.error?.message).toContain(
+    "cannot honor this personality's scope",
+  )
+})
+
+test("a refusal is told to the thread, under the agent's words or alone", () => {
+  // The refusal carries no reason back through the protocol, and the
+  // agent guesses; the thread reads what happened.
+  expect(refusalNote(["web-perf"])).toContain(
+    "Refused by this personality's scope: the skill `web-perf` is outside its list",
+  )
+  expect(refusalNote(["a", "a", "b"])).toContain("`a`, `b`")
+  expect(refusalNote([])).toBe("")
+  expect(refusalReply(["web-perf"])).toContain(
+    "it needed a skill outside its scope (web-perf)",
+  )
+  expect(refusalReply(["a", "b"])).toContain("skills outside its scope (a, b)")
+  expect(refusalReply([])).toBe("")
 })

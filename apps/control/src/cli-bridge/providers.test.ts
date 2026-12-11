@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   antigravityMcpDocument,
   bridgeMcpServers,
@@ -8,6 +11,7 @@ import {
   cliProviderById,
   cliProviders,
   completionBody,
+  disallowedSkills,
   filterCliModels,
   flattenMessages,
   isCliProviderId,
@@ -22,8 +26,12 @@ import {
   parseClaudeLine,
   parseCliStatus,
   parseMuseLine,
+  parsePersonaScope,
+  personaScopeKey,
   routeCliModel,
   SKILLS_NOTE,
+  scopeMcpServers,
+  skillRefusal,
   threadUsage,
   trimSkillsIndex,
 } from "./providers"
@@ -190,6 +198,112 @@ test("the usage charged to a thread is estimated from its text", () => {
   )
   expect(one.promptTokens).toBe(100)
   expect(two.promptTokens).toBe(300)
+})
+
+test("the scope tag is read off the prompt, with its three states", () => {
+  // No tag: the thread is unrestricted.
+  expect(
+    parsePersonaScope([
+      { role: "system", content: "For this thread only, answer as A." },
+      { role: "user", content: "hi" },
+    ]),
+  ).toBeNull()
+  const tag = (attrs: string) => [
+    {
+      role: "system",
+      content: `Be brief.\n\n<open-bot-persona-scope${attrs}/>`,
+    },
+  ]
+  // A list, nothing, and an absent attribute (unrestricted).
+  expect(parsePersonaScope(tag(' skills="a b" mcp="x y"'))).toEqual({
+    skills: ["a", "b"],
+    mcp: ["x", "y"],
+  })
+  expect(parsePersonaScope(tag(' skills="" mcp=""'))).toEqual({
+    skills: [],
+    mcp: [],
+  })
+  expect(parsePersonaScope(tag(' mcp="x"'))).toEqual({
+    skills: null,
+    mcp: ["x"],
+  })
+  expect(parsePersonaScope(tag(' skills="a"'))).toEqual({
+    skills: ["a"],
+    mcp: null,
+  })
+  // A tag in a message that is not the system prompt is not a scope.
+  expect(
+    parsePersonaScope([
+      { role: "user", content: '<open-bot-persona-scope skills="a"/>' },
+    ]),
+  ).toBeNull()
+  // The key tells a narrowed scope from the one before it.
+  expect(personaScopeKey(undefined)).toBe("")
+  expect(personaScopeKey({ skills: ["a"], mcp: null })).not.toBe(
+    personaScopeKey({ skills: ["a", "b"], mcp: null }),
+  )
+})
+
+test("a scope keeps its servers, names its refused skills, and refuses the calls that reach one", () => {
+  const servers = { files: { command: "npx" }, other: { command: "npx" } }
+  expect(Object.keys(scopeMcpServers(servers, null))).toEqual([
+    "files",
+    "other",
+  ])
+  expect(Object.keys(scopeMcpServers(servers, undefined))).toEqual([
+    "files",
+    "other",
+  ])
+  expect(Object.keys(scopeMcpServers(servers, ["files"]))).toEqual(["files"])
+  expect(scopeMcpServers(servers, [])).toEqual({})
+  const home = mkdtempSync(join(tmpdir(), "ob-scope-"))
+  for (const name of ["apps", "web-perf", "xlsx"])
+    mkdirSync(join(home, ".claude", "skills", name), { recursive: true })
+  expect(disallowedSkills(home, ".claude/skills", ["apps"])).toEqual([
+    "web-perf",
+    "xlsx",
+  ])
+  // A root that is not there refuses nothing.
+  expect(disallowedSkills(home, ".codex/skills", ["apps"])).toEqual([])
+  const known = new Set(["apps", "web-perf"])
+  const keep = new Set(["apps"])
+  // A call that names a skill directory outside the list is refused…
+  expect(
+    skillRefusal(
+      {
+        title: "read skills/web-perf/SKILL.md",
+        rawInput: {
+          CommandLine:
+            "cat /home/agent/.gemini/antigravity-cli/skills/web-perf/SKILL.md",
+        },
+      },
+      keep,
+      known,
+    ),
+  ).toContain("web-perf")
+  // …not one on the list, nor one naming no known skill.
+  expect(
+    skillRefusal(
+      { title: "read apps", rawInput: { Path: "/x/skills/apps/SKILL.md" } },
+      keep,
+      known,
+    ),
+  ).toBeNull()
+  expect(
+    skillRefusal(
+      { title: "ls", rawInput: { CommandLine: "ls skills/not-a-skill" } },
+      keep,
+      known,
+    ),
+  ).toBeNull()
+  // A loader call that names the skill directly.
+  expect(
+    skillRefusal(
+      { name: "Skill", rawInput: { skill: "web-perf" } },
+      keep,
+      known,
+    ),
+  ).toContain("web-perf")
 })
 
 test("the CLIs that publish a catalog discover it", () => {

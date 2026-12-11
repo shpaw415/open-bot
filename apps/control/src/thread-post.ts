@@ -10,7 +10,7 @@ import {
   threadModelChoice,
 } from "./effort"
 import type { EventHub } from "./events"
-import { type PersonaView, personaSystem, resolvePersona } from "./personas"
+import { type PersonaView, personaSystemLine, resolvePersona } from "./personas"
 import { provisionScreenPrompt } from "./screens"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
@@ -132,7 +132,7 @@ export async function threadPromptSystem(
   persona: PersonaView | null,
 ): Promise<string> {
   const screenLine = await provisionScreenPrompt(db, userId, sessionId)
-  return [personaSystem(persona), screenLine]
+  return [await personaSystemLine(db, userId, persona), screenLine]
     .filter((item): item is string => Boolean(item))
     .join("\n\n")
 }

@@ -5,7 +5,7 @@ import type { EventHub } from "./events"
 import { resolveDesktopProviders } from "./key-vault"
 import {
   personaScope,
-  personaSystem,
+  personaSystemLine,
   resolvePersona,
   type ScopeRule,
 } from "./personas"
@@ -1113,7 +1113,7 @@ export async function fireCronJob(
       if (job.personaId) {
         const persona = resolvePersona(db, job.userId, job.personaId)
         if (!persona) throw new Error("personality not found")
-        personaLine = personaSystem(persona)
+        personaLine = await personaSystemLine(db, job.userId, persona)
         personaRuleset = await personaScope(db, job.userId, persona)
       }
       // The run session is a child of the delivery thread; children share the
