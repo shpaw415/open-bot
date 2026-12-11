@@ -313,7 +313,13 @@
           }
         },
         "if": { "required": ["vendored"] },
-        "then": { "properties": { "exec": { "const": false } } }
+        "then": {
+          "required": ["exec"],
+          "properties": {
+            "exec": { "const": false },
+            "source": { "not": { "const": "CONFIG.md" } }
+          }
+        }
       }
     },
     "configs": {

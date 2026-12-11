@@ -25,6 +25,7 @@ import {
   sha256Hex,
 } from "@open-bot/plugin-kit"
 import * as dockerModule from "./docker"
+import { httpErrorResponse, RetryableError } from "./http-error"
 import * as pluginArtifactModule from "./plugin-artifact"
 import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
@@ -3349,5 +3350,166 @@ describe("vendored payload proofs on the validate route", () => {
     const nulls = await validate(null)
     expect(nulls.status).toBe(400)
     expect(nulls.body).toEqual({ error: "invalid json" })
+  })
+
+  // Waits until the condition holds, for as long as a second.
+  const settledBy = async (condition: () => boolean) => {
+    for (let waited = 0; !condition() && waited < 1000; waited += 5)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    return condition()
+  }
+  const checkOf = async (name: string, index = 0) => ({
+    index,
+    name,
+    version: "1.0.0",
+    path: "dist/renderer.mjs",
+    sha256: await digestOf(renderer),
+  })
+  const declaring = (names: string[]) => ({
+    manifest: manifestOf(
+      names.map((name) => ({
+        source: `vendor/${name}.mjs`,
+        path: "dist/renderer.mjs",
+        package: name,
+      })),
+    ),
+  })
+
+  test("an account holds at most two vendored checks at once: a third is refused with a time to wait, and a finished one frees its place", async () => {
+    const gates = new Map<string, () => void>()
+    const routes: Record<string, PackageRoute> = {}
+    for (const name of ["a", "b"])
+      routes[name] = {
+        gate: new Promise<void>((resolve) => gates.set(name, resolve)),
+      }
+    const source = registry(routes)
+    await source.build()
+    serve(source.fetchImpl)
+    const ask = async (who: User, body: unknown) => {
+      const { req, url } = route("/api/plugins/validate", "POST", body)
+      const res = await handlePlugins(req, url, db, who, hub)
+      return {
+        status: res?.status,
+        body: (await res?.json()) as Record<string, unknown>,
+      }
+    }
+    const first = ask(user(), {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    })
+    const second = ask(user(), {
+      ...declaring(["b"]),
+      vendored: [await checkOf("b")],
+    })
+    expect(await settledBy(() => source.inFlight.now === 2)).toBe(true)
+    // A third for the same account is refused before it streams anything,
+    // and told how long to wait.
+    const asked = source.urls.length
+    const third = await ask(user(), {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    }).catch((error: unknown) => error)
+    expect(third).toBeInstanceOf(RetryableError)
+    expect(third).toMatchObject({
+      status: 429,
+      code: "vendored_requests_busy",
+      retryAfter: 5,
+    })
+    const answer = httpErrorResponse(third)
+    expect(answer.headers.get("retry-after")).toBe("5")
+    expect(await answer.json()).toEqual({
+      error:
+        "2 vendored checks are already running for this account; at most 2 run at once",
+      code: "vendored_requests_busy",
+      retryable: true,
+      retryAfter: 5,
+    })
+    expect(source.urls.length).toBe(asked)
+    // Another account's check is not held by this one, and an empty list
+    // streams nothing, so it takes no place.
+    const other = user({ id: "b", email: "b@localhost" })
+    db.createUser(other)
+    const theirs = ask(other, {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    })
+    const empty = await ask(user(), { ...declaring(["a"]), vendored: [] })
+    expect(empty.status).toBe(200)
+    // Finished checks give their places back.
+    for (const open of gates.values()) open()
+    for (const { status, body } of await Promise.all([first, second, theirs])) {
+      expect(status).toBe(200)
+      expect((body.vendored as { state: string }[])[0]?.state).toBe("verified")
+    }
+    const again = await ask(user(), {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    })
+    expect(again.status).toBe(200)
+    expect((again.body.vendored as { state: string }[])[0]?.state).toBe(
+      "verified",
+    )
+  })
+
+  test("a check whose caller goes away is stopped: its tarballs are aborted, what was not proved says so, and the place is free", async () => {
+    // Short enough that a check which ignored its caller ends here too —
+    // with other words.
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "400"
+    const routes: Record<string, PackageRoute> = {}
+    for (const name of ["a", "b", "c", "d"]) routes[name] = { hang: true }
+    const source = registry(routes)
+    await source.build()
+    serve(source.fetchImpl)
+    const names = Object.keys(routes)
+    const checks = await Promise.all(names.map((name, i) => checkOf(name, i)))
+    const caller = new AbortController()
+    const { req, url } = route("/api/plugins/validate", "POST", {
+      ...declaring(names),
+      vendored: checks,
+    })
+    const begun = Date.now()
+    const pending = handlePlugins(
+      new Request(req, { signal: caller.signal }),
+      url,
+      db,
+      user(),
+      hub,
+    )
+    expect(await settledBy(() => source.inFlight.now === 2)).toBe(true)
+    caller.abort()
+    const res = await pending
+    // Not the budget: the caller.
+    expect(Date.now() - begun).toBeLessThan(400)
+    expect(res?.status).toBe(200)
+    expect((await res?.json()) as Record<string, unknown>).toEqual({
+      ok: true,
+      vendored: names.map((name, index) => ({
+        index,
+        name,
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        state: "unavailable",
+        detail:
+          "the request was ended by its caller before this declaration was verified",
+      })),
+      permissions: expect.anything(),
+    })
+    // The two in flight were aborted; the other two were never asked.
+    expect(source.aborts.count).toBe(2)
+    expect(source.urls.filter((url) => url.includes("/-/")).length).toBe(2)
+    // The account's place is free.
+    const fresh = registry({
+      pkg: { files: { "dist/renderer.mjs": renderer } },
+    })
+    await fresh.build()
+    serve(fresh.fetchImpl)
+    const { status, body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+      ]),
+      vendored: [await entry("dist/renderer.mjs", renderer, 0)],
+    })
+    expect(status).toBe(200)
+    expect((body.vendored as { state: string }[])[0]?.state).toBe("verified")
   })
 })

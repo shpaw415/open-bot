@@ -19,7 +19,7 @@ import {
   marketplaceUrl,
   publicOrigin,
 } from "./env"
-import { HttpError } from "./http-error"
+import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import {
   type InstallProgress,
@@ -531,6 +531,34 @@ export function vendoredRequestTimeoutMs(): number {
 // Package versions are proved a few at a time: each streams a tarball while
 // it runs, and this is the most the request keeps in flight at once.
 const VENDORED_REQUEST_CONCURRENCY = 2
+// A vendored check streams registry tarballs for as long as it runs, and
+// each account may hold at most this many of them at once: a further one is
+// refused with a time to wait, instead of streaming a third tarball for one
+// caller while everyone else's check waits on the registry. The places are
+// kept per account, in memory: a control-plane restart empties them.
+const VENDORED_REQUESTS_PER_USER = 2
+const VENDORED_REQUEST_RETRY_AFTER_S = 5
+const vendoredInFlight = new Map<string, number>()
+
+function refuseBusyVendoredRequest(userId: string): RetryableError | null {
+  const running = vendoredInFlight.get(userId) ?? 0
+  if (running < VENDORED_REQUESTS_PER_USER) {
+    vendoredInFlight.set(userId, running + 1)
+    return null
+  }
+  return new RetryableError(
+    429,
+    `${running} vendored checks are already running for this account; at most ${VENDORED_REQUESTS_PER_USER} run at once`,
+    "vendored_requests_busy",
+    VENDORED_REQUEST_RETRY_AFTER_S,
+  )
+}
+
+function releaseVendoredRequest(userId: string): void {
+  const running = (vendoredInFlight.get(userId) ?? 1) - 1
+  if (running > 0) vendoredInFlight.set(userId, running)
+  else vendoredInFlight.delete(userId)
+}
 
 // An entry of the request: its position, and the digest of the file the
 // CLI measured.
@@ -651,11 +679,14 @@ function vendoredAnswer(
 // couple of tarballs' worth of streaming state. Each version waits at most
 // its own timeout, and the whole request one budget: what has not answered
 // when it runs out is `unavailable` saying so, and a version that cannot
-// finish is not begun. Never throws: anything it cannot answer is
+// finish is not begun. A `signal` is the caller's own: when it is ended the
+// check stops the same way — nothing is streamed on for a caller that went
+// away — and says that instead. Never throws: anything it cannot answer is
 // `unavailable`.
 export async function verifyVendoredRequests(
   requests: VendoredRequest[],
   fetchImpl: FetchLike = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<VendoredAnswer[]> {
   const unanswerable = (detail: string): VendoredAnswer[] =>
     requests.map(({ index, name, version, path }) => ({
@@ -670,6 +701,9 @@ export async function verifyVendoredRequests(
     const answers = new Map<number, VendoredAnswer>()
     const budgetMs = vendoredRequestTimeoutMs()
     const request = new AbortController()
+    // How the request ended before every version answered: its budget ran
+    // out, or its caller went away.
+    let ended: "budget" | "caller" | null = null
     const versions = new Map<
       string,
       { source: { name: string; version: string }; entries: VendoredRequest[] }
@@ -686,14 +720,22 @@ export async function verifyVendoredRequests(
       })
     }
     const waiting = [...versions.values()]
-    let ranOut = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    const deadline = new Promise<"ran out">((resolve) => {
+    const deadline = new Promise<"ended">((resolve) => {
       timer = setTimeout(() => {
+        ended = "budget"
         request.abort()
-        ranOut = true
-        resolve("ran out")
+        resolve("ended")
       }, budgetMs)
+    })
+    const gone = new Promise<"ended">((resolve) => {
+      const leave = () => {
+        ended = "caller"
+        request.abort()
+        resolve("ended")
+      }
+      if (signal?.aborted) leave()
+      else signal?.addEventListener("abort", leave, { once: true })
     })
     const prove = async ({
       source,
@@ -711,9 +753,9 @@ export async function verifyVendoredRequests(
           signal: request.signal,
         },
       )
-      // A verdict that lands after the budget ran out came of an ended
-      // request: it is not what the request waited for.
-      if (ranOut) return
+      // A verdict that lands after the request was ended came of one nobody
+      // waits for: it is not what the request waited for.
+      if (ended) return
       for (const [position, verdict] of proof.files.entries()) {
         const entry = entries[position]
         if (entry) answers.set(entry.index, vendoredAnswer(entry, verdict))
@@ -721,9 +763,9 @@ export async function verifyVendoredRequests(
     }
     const lane = async (): Promise<void> => {
       for (;;) {
-        // The budget is checked before a version is started: one that
-        // cannot finish is not begun.
-        if (ranOut) return
+        // Checked before a version is started: past the budget, or once the
+        // caller is gone, one that cannot finish is not begun.
+        if (ended) return
         const next = waiting.shift()
         if (!next) return
         await prove(next)
@@ -735,11 +777,12 @@ export async function verifyVendoredRequests(
           Array.from({ length: VENDORED_REQUEST_CONCURRENCY }, () => lane()),
         ),
         deadline,
+        gone,
       ])
     } finally {
       clearTimeout(timer)
     }
-    if (ranOut)
+    if (ended)
       for (const { index, name, version, path } of requests)
         if (!answers.has(index))
           answers.set(index, {
@@ -748,7 +791,10 @@ export async function verifyVendoredRequests(
             version,
             path,
             state: "unavailable",
-            detail: `the request's ${budgetMs} ms budget ran out before this declaration was verified`,
+            detail:
+              ended === "budget"
+                ? `the request's ${budgetMs} ms budget ran out before this declaration was verified`
+                : "the request was ended by its caller before this declaration was verified",
           })
     return requests.map(
       ({ index, name, version, path }) =>
@@ -2233,8 +2279,22 @@ export function handlePlugins(
       // Each declaration costs a registry round trip, and the request can
       // outlast the listener's idle limit.
       keepAlive()
-      const vendored = await verifyVendoredRequests(requested)
-      return json({ ok: true, permissions, vendored })
+      // Each proof streams registry tarballs: the account's place is taken
+      // for as long as the check runs, and given back however it ends. A
+      // caller that goes away ends its own check.
+      const busy =
+        requested.length > 0 ? refuseBusyVendoredRequest(user.id) : null
+      if (busy) throw busy
+      try {
+        const vendored = await verifyVendoredRequests(
+          requested,
+          globalThis.fetch,
+          req.signal,
+        )
+        return json({ ok: true, permissions, vendored })
+      } finally {
+        if (requested.length > 0) releaseVendoredRequest(user.id)
+      }
     })()
   }
 

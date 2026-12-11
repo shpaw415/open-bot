@@ -18,7 +18,7 @@
 // ordinary windows. The tarball is never held: it is hashed and unpacked as
 // it flows, and only the bytes of the requested files are kept.
 
-import { type HashAlgorithm, incrementalDigest } from "./incremental-hash"
+import { createHash } from "node:crypto"
 
 export type VendoredNpmFile = {
   name: string
@@ -98,20 +98,29 @@ export function vendoredDeclarationError(value: unknown): string | null {
 // code and instructions whatever their bytes say, so a manifest cannot
 // exempt them.
 export function vendoredEntryError(
-  file: { source?: unknown; exec?: unknown; vendored?: unknown },
+  file: {
+    name?: unknown
+    source?: unknown
+    exec?: unknown
+    vendored?: unknown
+  },
   manifest: { dashboard?: { pages?: { entry?: unknown; ui?: unknown } } },
 ): string | null {
   if (file.vendored === undefined || file.vendored === null) return null
   if (file.exec !== false)
     return "file.vendored requires exec: false — a vendored file is a plain payload asset, never an executable"
+  // `dashboard.pages.entry` names a `files[].name`; `dashboard.pages.ui` is
+  // a source.
+  const pages = manifest.dashboard?.pages
+  const isPageServer =
+    typeof file.name === "string" && file.name === pages?.entry
   const source = file.source
-  const own = [manifest.dashboard?.pages?.entry, manifest.dashboard?.pages?.ui]
-  if (
-    typeof source === "string" &&
-    (source === "CONFIG.md" || own.includes(source))
-  )
-    return `file.vendored cannot be declared on "${source}": the page server entry, the dashboard UI entry and CONFIG.md are reviewed whatever their bytes say`
-  return null
+  const refused =
+    isPageServer ||
+    (typeof source === "string" &&
+      (source === "CONFIG.md" || source === pages?.ui))
+  if (!refused) return null
+  return `file.vendored cannot be declared on "${isPageServer ? file.name : source}": the page server entry, the dashboard UI entry and CONFIG.md are reviewed whatever their bytes say`
 }
 
 // Two entries on one source install as one file: the second would hide
@@ -187,18 +196,8 @@ function hex(bytes: Uint8Array): string {
   return out
 }
 
-export async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  return hex(
-    new Uint8Array(
-      await crypto.subtle.digest("SHA-256", bytes as BufferSource),
-    ),
-  )
-}
-
-function base64(bytes: Uint8Array): string {
-  let binary = ""
-  for (const byte of bytes) binary += String.fromCharCode(byte)
-  return btoa(binary)
+export function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex")
 }
 
 const limit = (bytes: number) =>
@@ -221,19 +220,40 @@ function isTransientStatus(status: number): boolean {
 class TooLarge extends Error {}
 class Unreachable extends Error {}
 
-// The strongest integrity the registry lists that this reader verifies.
+// The network's own failure, marked so the catch that names it does not
+// blame the bytes.
+function throwUnreachable(error: unknown): never {
+  throw new Unreachable(messageOf(error), { cause: error })
+}
+
+// The strongest integrity the registry lists that this reader verifies, as
+// node's `createHash` names it: `sha512-<base64>` is the algorithm's name
+// without its hyphen.
 function integrityOf(integrity: string): {
-  algorithm: HashAlgorithm
+  algorithm: "sha512" | "sha256" | "sha1"
   expected: string
 } | null {
   const tokens = integrity.split(/\s+/)
-  for (const algorithm of ["SHA-512", "SHA-256", "SHA-1"] as const) {
-    // `sha512-<base64>`: the algorithm's name without its hyphen.
-    const prefix = `${algorithm.toLowerCase().replace("-", "")}-`
-    const token = tokens.find((candidate) => candidate.startsWith(prefix))
-    if (token) return { algorithm, expected: token.slice(prefix.length) }
+  for (const algorithm of ["sha512", "sha256", "sha1"] as const) {
+    const token = tokens.find((candidate) =>
+      candidate.startsWith(`${algorithm}-`),
+    )
+    if (token) return { algorithm, expected: token.slice(algorithm.length + 1) }
   }
   return null
+}
+
+// A registry that sends us elsewhere is not followed, on either request.
+// Workers answer a manual redirect with status 0 and the type
+// "opaqueredirect" (a type their own declarations do not list); a runtime
+// that exposes the status answers 3xx.
+function isRedirect(response: Response): boolean {
+  const type = (response as { type?: unknown }).type
+  return (
+    type === "opaqueredirect" ||
+    response.status === 0 ||
+    (response.status >= 300 && response.status < 400)
+  )
 }
 
 // The bytes of a response, read only up to a cap: the length the response
@@ -248,21 +268,28 @@ async function readBounded(
     await response.body?.cancel()
     throw new TooLarge(tooLarge)
   }
-  if (!response.body) return new Uint8Array(await response.arrayBuffer())
+  if (!response.body) {
+    const whole = new Uint8Array(await response.arrayBuffer())
+    if (whole.byteLength > maxBytes) throw new TooLarge(tooLarge)
+    return whole
+  }
   const reader = response.body.getReader()
   const parts: Uint8Array[] = []
   let total = 0
-  for (;;) {
-    const { done, value } = await reader.read().catch(throwUnreachable)
-    if (done) break
-    total += value.byteLength
-    if (total > maxBytes) {
-      await reader.cancel()
-      throw new TooLarge(tooLarge)
+  try {
+    for (;;) {
+      const { done, value } = await reader.read().catch(throwUnreachable)
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel()
+        throw new TooLarge(tooLarge)
+      }
+      parts.push(value)
     }
-    parts.push(value)
+  } finally {
+    reader.releaseLock()
   }
-  reader.releaseLock()
   const out = new Uint8Array(total)
   let offset = 0
   for (const part of parts) {
@@ -272,19 +299,13 @@ async function readBounded(
   return out
 }
 
-// The network's own failure, marked so the catch that names it does not
-// blame the bytes.
-function throwUnreachable(error: unknown): never {
-  throw new Unreachable(messageOf(error), { cause: error })
-}
-
 // The compressed tarball as it arrives: counted against its cap and fed to
 // the integrity digest, never kept.
 function counted(
   body: ReadableStream<Uint8Array>,
   maxBytes: number,
   tooLarge: string,
-  hash: ReturnType<typeof incrementalDigest>,
+  hash: ReturnType<typeof createHash>,
 ): ReadableStream<Uint8Array> {
   const reader = body.getReader()
   let total = 0
@@ -308,29 +329,147 @@ function counted(
   })
 }
 
-// Reads a decompressed tar as it flows and keeps only the bytes of the
-// wanted entries; everything else is dropped unread, and unpacked bytes are
-// counted as they arrive. The stream is read to its end even once every
-// wanted entry is held: the integrity digest covers the whole tarball.
-async function readTarEntries(
+// How a wanted entry is kept: its bytes (small, and read in full — an
+// ordinary payload), or only its digest (hashed as its bytes stream, never
+// buffered whole).
+export type TarWanted = "bytes" | "digest"
+
+export type TarEntry =
+  | { bytes: Uint8Array }
+  | { sha256: string }
+  // A `bytes` entry past the caller's bound: how large it claims to be,
+  // and nothing of it kept.
+  | { oversize: number }
+
+export type TarEntries = {
+  // By wanted name.
+  entries: Map<string, TarEntry>
+  // Wanted names the archive lists more than once: npm and tar extract
+  // last-wins, and this reader does not guess.
+  duplicated: Set<string>
+}
+
+// The reader refused the archive it was given: its own verdict, never a throw.
+export type TarRefused = { detail: string }
+
+// A name, a path record or a link target rides an entry before the one it
+// names; larger than this, it is not a name.
+export const TAR_MAX_RECORD_BYTES = 64 * 1024
+
+// The size field of a header: eleven octal digits and a pad, or GNU base-256
+// (the leading byte's high bit). Anything else is not a size.
+function tarSize(field: Uint8Array, regular: boolean): number | null {
+  const first = field[0]
+  if (first === undefined) return null
+  if (first === 0x80 || first === 0xff) {
+    // Negative sizes are not followed.
+    if (first === 0xff) return null
+    let value = first & 0x7f
+    for (let at = 1; at < 12; at++) {
+      // Past what a budget could allow, the claim is what is compared.
+      if (value > Number.MAX_SAFE_INTEGER / 256) return Number.MAX_SAFE_INTEGER
+      value = value * 256 + (field[at] ?? 0)
+    }
+    return value
+  }
+  // Octal: spaces may lead, digits follow, and nothing but NUL or space
+  // pads the rest of the field — "100xyz" is not a size.
+  let at = 0
+  while (at < 12 && field[at] === 0x20) at += 1
+  let value = 0
+  let digits = 0
+  while (at < 12) {
+    const byte = field[at]
+    if (byte === undefined || byte < 0x30 || byte > 0x37) break
+    value = value * 8 + (byte - 0x30)
+    digits += 1
+    at += 1
+  }
+  for (; at < 12; at++) {
+    const byte = field[at]
+    if (byte !== 0 && byte !== 0x20) return null
+  }
+  // No digits at all: no size on a regular file, nothing to skip otherwise.
+  if (digits === 0) return regular ? null : 0
+  return value
+}
+
+// The `path` of a pax header, from records of `<length> <key>=<value>\n`.
+function paxPath(records: Uint8Array): string | null {
+  const decoder = new TextDecoder()
+  let at = 0
+  let path: string | null = null
+  while (at < records.byteLength) {
+    const space = records.indexOf(0x20, at)
+    if (space === -1) return path
+    // The record's length, in bytes: decimal digits and nothing else, and
+    // it counts the length itself, the key, the value and the line feed.
+    const lengthField = decoder.decode(records.subarray(at, space))
+    if (!/^[1-9][0-9]*$/.test(lengthField)) return path
+    const length = Number(lengthField)
+    if (at + length > records.byteLength) return path
+    const record = decoder.decode(records.subarray(space + 1, at + length))
+    if (!record.endsWith("\n")) return path
+    const equals = record.indexOf("=")
+    if (equals !== -1 && record.slice(0, equals) === "path")
+      path = record.slice(equals + 1, -1)
+    at += length
+  }
+  return path
+}
+
+export type TarStreamOptions = {
+  // The unpacked bytes the archive may claim in all: an entry that would
+  // take it past this is refused before anything is allocated for it.
+  maxUnpackedBytes: number
+  tooLarge: string
+  // A `bytes` entry may claim at most this; past it only its size is kept.
+  maxEntryBytes: number
+  // What an entry is named, for matching against `wanted`: the archive's
+  // own name unless a caller strips a root directory.
+  nameOf?: (name: string) => string
+}
+
+// Reads a decompressed tar as it flows and keeps only what was asked for: a
+// `bytes` entry, read in full under its bound, or the digest of a `digest`
+// entry, hashed as its bytes stream. Everything else is dropped unread, and
+// unpacked bytes are counted as they arrive. A header is never trusted: its
+// size is checked against the budget that is left before anything is
+// allocated, a size that does not parse is refused, and an entry listed
+// twice under one wanted name is not guessed at. The stream is read to its
+// end even once every wanted entry is held — an integrity digest computed
+// over the compressed bytes covers the whole tarball — and every early exit
+// cancels the stream it was reading. Never throws for the archive's sake: a
+// refusal is returned, and only a cap passed or a stream that failed throws.
+export async function readTarStream(
   stream: ReadableStream<Uint8Array>,
-  wanted: Set<string>,
-  maxUnpacked: number,
-  tooLarge: string,
-): Promise<Map<string, Uint8Array>> {
+  wanted: Map<string, TarWanted>,
+  options: TarStreamOptions,
+): Promise<TarEntries | TarRefused> {
   const reader = stream.getReader()
-  const found = new Map<string, Uint8Array>()
+  const entries = new Map<string, TarEntry>()
+  const duplicated = new Set<string>()
+  const seen = new Set<string>()
+  const decoder = new TextDecoder()
+  const nameOf = options.nameOf ?? ((name: string) => name)
   const chunks: Uint8Array[] = []
   let queued = 0
-  let unpacked = 0
+  // What the archive has delivered, and what it has claimed so far.
+  let arrived = 0
+  let consumed = 0
+  let finished = false
   // Waits for at least one more chunk; false when the stream ended.
   const arrive = async (): Promise<boolean> => {
     const { done, value } = await reader.read()
-    if (done) return false
-    unpacked += value.byteLength
-    if (unpacked > maxUnpacked) {
+    // The stream ended: nothing is left to cancel.
+    if (done) {
+      finished = true
+      return false
+    }
+    arrived += value.byteLength
+    if (arrived > options.maxUnpackedBytes) {
       await reader.cancel()
-      throw new TooLarge(tooLarge)
+      throw new TooLarge(options.tooLarge)
     }
     chunks.push(value)
     queued += value.byteLength
@@ -338,6 +477,7 @@ async function readTarEntries(
   }
   // Drops `count` bytes; false when the stream ended first.
   const drop = async (count: number): Promise<boolean> => {
+    consumed += count
     while (count > 0) {
       if (queued === 0 && !(await arrive())) return false
       const head = chunks[0]
@@ -350,9 +490,10 @@ async function readTarEntries(
     }
     return true
   }
-  // Takes `count` bytes, filled chunk by chunk; null when the stream ended
-  // first. Only a wanted entry is taken: a header, a long name, a file.
+  // Takes exactly `count` bytes into one buffer — a header, a record, or a
+  // wanted entry under its bound; null when the stream ended first.
   const take = async (count: number): Promise<Uint8Array | null> => {
+    consumed += count
     const out = new Uint8Array(count)
     let offset = 0
     while (offset < count) {
@@ -371,10 +512,34 @@ async function readTarEntries(
     }
     return out
   }
-
-  let longName: string | null = null
-  let paxPath: string | null = null
+  // Hashes `count` bytes as they flow; false when the stream ended first.
+  const digestOf = async (count: number): Promise<string | null> => {
+    consumed += count
+    const hash = createHash("sha256")
+    let remaining = count
+    while (remaining > 0) {
+      if (queued === 0 && !(await arrive())) return null
+      const head = chunks[0]
+      if (!head) return null
+      const taken = Math.min(remaining, head.byteLength)
+      hash.update(taken === head.byteLength ? head : head.subarray(0, taken))
+      remaining -= taken
+      if (taken === head.byteLength) chunks.shift()
+      else chunks[0] = head.subarray(taken)
+      queued -= taken
+    }
+    return hash.digest("hex")
+  }
+  // An entry's padded data, refused unless it fits the budget that is left.
+  const claim = (size: number): number | TarRefused => {
+    const padded = Math.ceil(size / 512) * 512
+    if (consumed + padded > options.maxUnpackedBytes)
+      return { detail: options.tooLarge }
+    return padded
+  }
   try {
+    let longName: string | null = null
+    let pax: string | null = null
     for (;;) {
       const header = await take(512)
       if (!header) break
@@ -385,60 +550,84 @@ async function readTarEntries(
           break
         }
       }
+      // The end-of-archive blocks: read on, the digest covers them too.
       if (empty) continue
       const field = (at: number, length: number) =>
-        encoder
+        decoder
           .decode(header.subarray(at, at + length))
           .replace(/\0[\s\S]*$/, "")
       let name = field(0, 100)
       const prefix = field(345, 155)
       if (prefix) name = `${prefix}/${name}`
       const typeflag = String.fromCharCode(header[156] ?? 0x30)
-      // GNU base-256 for a size past the octal field: never met at these
-      // caps, and not walked past — a tarball that uses it is refused.
-      if ((header[124] ?? 0) === 0x80) break
-      const size = Number.parseInt(field(124, 12).trim(), 8)
-      if (!Number.isFinite(size) || size < 0) break
-      const padded = Math.ceil(size / 512) * 512
-      if (typeflag === "L" || typeflag === "x") {
-        // The three ways a tarball spells a long file name: the name rides
-        // the entry before the one it names.
-        const data = await take(padded)
+      const regular = typeflag === "0" || typeflag === "\0"
+      const size = tarSize(header.subarray(124, 136), regular)
+      // A size that is not one: nothing after it can be walked past.
+      if (size === null)
+        return { detail: "a tar header carries a size that does not parse" }
+      if (typeflag === "L" || typeflag === "x" || typeflag === "g") {
+        if (size > TAR_MAX_RECORD_BYTES)
+          return { detail: "a tar header record is larger than 64 KiB" }
+        const padded = claim(size)
+        if (typeof padded !== "number") return padded
+        const record = await take(padded)
+        // A record is padded with zeros past its size.
+        const data = record?.subarray(0, size)
         if (!data) break
-        const record = encoder.decode(data.subarray(0, size))
-        if (typeflag === "L") longName = record.replace(/\0+$/, "")
-        else {
-          const path = /\d+ path=([^\n]*)\n/.exec(record)?.[1]
-          if (path !== undefined) paxPath = path
+        if (typeflag === "L")
+          longName = decoder.decode(data).replace(/\0+$/, "")
+        else if (typeflag === "x") pax = paxPath(data)
+        continue
+      }
+      const entryName = nameOf(pax ?? longName ?? name)
+      longName = null
+      pax = null
+      const keep = wanted.get(entryName)
+      if (regular && keep && seen.has(entryName)) {
+        // Listed twice: the first is forgotten, the second is not taken.
+        entries.delete(entryName)
+        duplicated.add(entryName)
+      } else if (regular && keep && !duplicated.has(entryName)) {
+        seen.add(entryName)
+        // What the entry claims is checked against the budget that is left
+        // before a byte of it is read into anything.
+        const padded = claim(size)
+        if (typeof padded !== "number") return padded
+        if (keep === "bytes" && size > options.maxEntryBytes) {
+          // Nothing of it is kept but its size.
+          if (!(await drop(padded))) break
+          entries.set(entryName, { oversize: size })
+          continue
+        }
+        if (keep === "bytes") {
+          const data = await take(padded)
+          if (!data) break
+          entries.set(entryName, { bytes: data.subarray(0, size) })
+        } else {
+          // The file's bytes, and not the zeros that pad its last block.
+          const sha256 = await digestOf(size)
+          if (sha256 === null) break
+          if (!(await drop(padded - size))) break
+          entries.set(entryName, { sha256 })
         }
         continue
       }
-      if (typeflag === "g") {
-        if (!(await drop(padded))) break
-        continue
-      }
-      const entryName = paxPath ?? longName ?? name
-      longName = null
-      paxPath = null
-      if (typeflag !== "0" && typeflag !== "\0") {
-        if (!(await drop(padded))) break
-        continue
-      }
-      if (wanted.has(entryName) && !found.has(entryName)) {
-        const data = await take(padded)
-        if (!data) break
-        found.set(entryName, data.subarray(0, size))
-      } else if (!(await drop(padded))) break
+      if (!(await drop(Math.ceil(size / 512) * 512))) break
     }
-    return found
+    finished = true
+    return { entries, duplicated }
   } finally {
+    // An exit before the end leaves a stream mid-read: it is cancelled, not
+    // left to deliver what nobody will read.
+    if (!finished) await reader.cancel().catch(() => undefined)
     reader.releaseLock()
   }
 }
 
 // One file asked of a package version: its path inside the package, and
 // what the caller holds — the digest of the file (a control plane was sent
-// one per file) or the file itself (a review holds the release's).
+// one per file, a review hashed its bytes as they streamed) or the file
+// itself.
 export type VendoredFileClaim = {
   path: string
   sha256?: string
@@ -474,11 +663,84 @@ export function publicationAgeError(
   } ago; a vendored file must come from a version published at least ${VENDORED_MIN_AGE_DAYS} days ago`
 }
 
+// What the packument says of one version. The document itself — megabytes
+// for a long-lived package — does not outlive this function: three fields
+// leave it, so the document is released before the tarball is fetched.
+type PackumentVersion =
+  | {
+      state: "found"
+      tarball: unknown
+      integrity: unknown
+      published: unknown
+    }
+  | { state: "refused"; detail: string; transient?: true }
+
+async function readVersion(
+  fetchImpl: FetchLike,
+  registry: string,
+  name: string,
+  version: string,
+  signal: AbortSignal,
+  maxMetadata: number,
+): Promise<PackumentVersion> {
+  const named = `${name}@${version}`
+  const refused = (detail: string, transient = false): PackumentVersion => ({
+    state: "refused",
+    detail,
+    ...(transient ? { transient: true as const } : {}),
+  })
+  try {
+    const response = await fetchImpl(
+      `${registry}/${encodeURIComponent(name)}`,
+      { headers: { accept: "application/json" }, redirect: "manual", signal },
+    )
+    // A registry that sends us elsewhere is not followed.
+    if (isRedirect(response))
+      return refused(
+        `the registry redirected the request for ${named}, and redirects are not followed`,
+      )
+    if (!response.ok)
+      return refused(
+        `the registry answered ${response.status} for ${named}`,
+        isTransientStatus(response.status),
+      )
+    const bytes = await readBounded(
+      response,
+      maxMetadata,
+      `the registry's document for ${name} is larger than the ${limit(maxMetadata)} limit`,
+    )
+    const document = JSON.parse(new TextDecoder().decode(bytes)) as {
+      versions?: Record<
+        string,
+        { dist?: { tarball?: unknown; integrity?: unknown } }
+      >
+      time?: Record<string, unknown>
+    } | null
+    const dist = document?.versions?.[version]?.dist
+    if (!dist)
+      return refused(`the registry lists no version ${version} for ${name}`)
+    return {
+      state: "found",
+      tarball: dist.tarball,
+      integrity: dist.integrity,
+      published: document?.time?.[version],
+    }
+  } catch (error) {
+    if (error instanceof TooLarge) return refused(error.message)
+    if (error instanceof SyntaxError)
+      return refused(`the registry's document for ${name} is not JSON`)
+    return refused(
+      `the registry could not be reached (${messageOf(error)})`,
+      true,
+    )
+  }
+}
+
 // Proves, for one package version, that each claim's file is the one the
 // registry publishes: the packument names the version, its tarball and its
 // integrity, and says when it was published; the tarball is then streamed —
 // hashed whole, unpacked without being held — and every requested path is
-// read from that one pass. Never throws: anything it cannot vouch for is
+// digested from that one pass. Never throws: anything it cannot vouch for is
 // `unavailable`, with a reason that says which of them failed.
 export async function verifyVendoredPackage(
   source: { name: string; version: string },
@@ -502,7 +764,7 @@ export async function verifyVendoredPackage(
         index,
         "file.vendored.path must be a path inside the package (no leading /, no .. segment, no backslash)",
       )
-    else if (claim.bytes) digests.set(index, await sha256Hex(claim.bytes))
+    else if (claim.bytes) digests.set(index, sha256Hex(claim.bytes))
     else if (
       typeof claim.sha256 === "string" &&
       DIGEST_PATTERN.test(claim.sha256)
@@ -528,6 +790,18 @@ export async function verifyVendoredPackage(
     }),
   })
   if (digests.size === 0) return answer(new Map())
+  // Every claim is answered alike when the package version is the problem.
+  const everyone = (detail: string, transient = false) =>
+    answer(
+      new Map(
+        [...digests.keys()].map((index) => [
+          index,
+          unavailable(detail, transient),
+        ]),
+      ),
+    )
+  const isShape = vendoredNameError(name) ?? vendoredVersionError(version)
+  if (isShape) return everyone(isShape)
 
   const fetchImpl = options.fetch ?? fetch
   const registry = (options.registry ?? NPM_REGISTRY).replace(/\/+$/, "")
@@ -544,71 +818,37 @@ export async function verifyVendoredPackage(
   const signal = options.signal
     ? AbortSignal.any([options.signal, deadline])
     : deadline
-  const everyone = (detail: string, transient = false) =>
-    answer(
-      new Map(
-        [...digests.keys()].map((index) => [
-          index,
-          unavailable(detail, transient),
-        ]),
-      ),
-    )
-  // Every claim is answered alike when the package version is the problem.
-  const isShape = vendoredNameError(name) ?? vendoredVersionError(version)
-  if (isShape) return everyone(isShape)
   // A caller whose budget already ran out is not kept waiting.
   if (signal.aborted)
     return everyone("the check was ended before it began", true)
 
-  let document: unknown
-  try {
-    const response = await fetchImpl(
-      `${registry}/${encodeURIComponent(name)}`,
-      { headers: { accept: "application/json" }, redirect: "error", signal },
-    )
-    if (!response.ok)
-      return everyone(
-        `the registry answered ${response.status} for ${named}`,
-        isTransientStatus(response.status),
-      )
-    const bytes = await readBounded(
-      response,
-      maxMetadata,
-      `the registry's document for ${name} is larger than the ${limit(maxMetadata)} limit`,
-    )
-    document = JSON.parse(new TextDecoder().decode(bytes))
-  } catch (error) {
-    if (error instanceof TooLarge) return everyone(error.message)
-    if (error instanceof SyntaxError)
-      return everyone(`the registry's document for ${name} is not JSON`)
-    return everyone(
-      `the registry could not be reached (${messageOf(error)})`,
-      true,
-    )
-  }
-  const record = document as {
-    versions?: Record<
-      string,
-      { dist?: { tarball?: unknown; integrity?: unknown } }
-    >
-    time?: Record<string, unknown>
-  } | null
-  const dist = record?.versions?.[version]?.dist
-  if (!dist)
-    return everyone(`the registry lists no version ${version} for ${name}`)
-  if (typeof dist.tarball !== "string" || typeof dist.integrity !== "string")
+  const record = await readVersion(
+    fetchImpl,
+    registry,
+    name,
+    version,
+    signal,
+    maxMetadata,
+  )
+  if (record.state === "refused")
+    return everyone(record.detail, record.transient)
+  if (
+    typeof record.tarball !== "string" ||
+    typeof record.integrity !== "string"
+  )
     return everyone(
       `the registry lists no tarball or no integrity for ${named}`,
     )
-  const integrity = integrityOf(dist.integrity)
+  const integrity = integrityOf(record.integrity)
   if (!integrity)
     return everyone(
-      `the registry lists an integrity for ${named} that this reader does not verify (${dist.integrity.slice(0, 40)})`,
+      `the registry lists an integrity for ${named} that this reader does not verify (${record.integrity.slice(0, 40)})`,
     )
   // The trust floor.
-  const published = record?.time?.[version]
   const publishedAt =
-    typeof published === "string" ? Date.parse(published) : Number.NaN
+    typeof record.published === "string"
+      ? Date.parse(record.published)
+      : Number.NaN
   if (!Number.isFinite(publishedAt))
     return everyone(`the registry lists no publication time for ${named}`)
   const publishedIso = new Date(publishedAt).toISOString()
@@ -622,7 +862,7 @@ export async function verifyVendoredPackage(
 
   let tarballUrl: URL
   try {
-    tarballUrl = new URL(dist.tarball)
+    tarballUrl = new URL(record.tarball)
   } catch {
     return everyone("the registry named a tarball URL that does not parse")
   }
@@ -630,14 +870,18 @@ export async function verifyVendoredPackage(
     return everyone(`the tarball is not on a trusted host (${tarballUrl.host})`)
 
   // One pass over the tarball: hashed whole for the integrity, unpacked
-  // without being held, every requested path read from it.
-  const hash = incrementalDigest(integrity.algorithm)
-  let entries: Map<string, Uint8Array>
+  // without being held, every requested path digested from it.
+  const hash = createHash(integrity.algorithm)
+  let read: TarEntries | TarRefused
   try {
     const response = await fetchImpl(tarballUrl, {
-      redirect: "error",
+      redirect: "manual",
       signal,
     }).catch(throwUnreachable)
+    if (isRedirect(response))
+      return everyone(
+        `the registry redirected the tarball request for ${named}, and redirects are not followed`,
+      )
     if (!response.ok)
       return everyone(
         `the tarball could not be fetched (${response.status})`,
@@ -650,20 +894,26 @@ export async function verifyVendoredPackage(
       return everyone(tooLarge)
     }
     const compressed = counted(response.body, maxTarball, tooLarge, hash)
-    entries = await readTarEntries(
+    read = await readTarStream(
       compressed.pipeThrough(
         new DecompressionStream("gzip") as unknown as TransformStream<
           Uint8Array,
           Uint8Array
         >,
       ),
-      new Set(
+      new Map<string, TarWanted>(
         claims.flatMap((claim, index) =>
-          digests.has(index) ? [`package/${claim.path}`] : [],
+          digests.has(index)
+            ? [[`package/${claim.path}`, "digest"] as const]
+            : [],
         ),
       ),
-      maxUnpacked,
-      `the package's tarball unpacks to more than the ${limit(maxUnpacked)} limit`,
+      {
+        maxUnpackedBytes: maxUnpacked,
+        tooLarge: `the package's tarball unpacks to more than the ${limit(maxUnpacked)} limit`,
+        // Nothing of an npm tarball is kept but digests.
+        maxEntryBytes: 0,
+      },
     )
   } catch (error) {
     if (error instanceof TooLarge) return everyone(error.message)
@@ -675,22 +925,33 @@ export async function verifyVendoredPackage(
     // The decompressor refused the bytes.
     return everyone("the tarball is not valid gzip data")
   }
-  if (base64(hash.digest()) !== integrity.expected)
+  if ("detail" in read) return everyone(read.detail)
+  if (hash.digest("base64") !== integrity.expected)
     return everyone(
       "the tarball does not match the integrity the registry lists for it",
     )
 
   const verdicts = new Map<number, VendoredVerdict>()
   for (const [index, claim] of claims.entries()) {
-    const publishedFile = entries.get(`package/${claim.path}`)
-    if (!publishedFile) {
+    const key = `package/${claim.path}`
+    const entry = read.entries.get(key)
+    if (read.duplicated.has(key)) {
+      verdicts.set(
+        index,
+        unavailable(
+          `${claim.path} is listed more than once in ${named}, and the reader does not guess which one is the published file`,
+        ),
+      )
+      continue
+    }
+    if (!entry || !("sha256" in entry)) {
       verdicts.set(
         index,
         unavailable(`${claim.path} is not a file in ${named}`),
       )
       continue
     }
-    const expectedSha256 = await sha256Hex(publishedFile)
+    const expectedSha256 = entry.sha256
     const actualSha256 = digests.get(index) ?? ""
     verdicts.set(
       index,
