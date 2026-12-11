@@ -27,6 +27,7 @@ import {
   type ReviewRuntime,
   reviewPublish,
   type SecurityFinding,
+  type SecurityNote,
   type SecurityReview,
 } from "./security"
 
@@ -68,21 +69,35 @@ export async function schemaSelfCheck(
   return schemaCheckCache
 }
 
-function parseFindings(raw: string | null): SecurityFinding[] {
-  if (!raw) return []
+// The review's stored detail, one JSON array: its findings, and the notes
+// kept beside them (tagged `kind: "note"` when written). A note says
+// nothing against the plugin — what the review did not read, or why a claim
+// was not honoured — so it never reads as a finding.
+function parseReviewDetail(raw: string | null): {
+  findings: SecurityFinding[]
+  notes: SecurityNote[]
+} {
+  const findings: SecurityFinding[] = []
+  const notes: SecurityNote[] = []
+  if (!raw) return { findings, notes }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is SecurityFinding =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as SecurityFinding).title === "string" &&
-        typeof (item as SecurityFinding).detail === "string",
-    )
-  } catch {
-    return []
-  }
+    if (!Array.isArray(parsed)) return { findings, notes }
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue
+      const record = item as Record<string, unknown>
+      if (typeof record.title !== "string" || typeof record.detail !== "string")
+        continue
+      if (record.kind === "note")
+        notes.push({
+          title: record.title,
+          detail: record.detail,
+          path: typeof record.path === "string" ? record.path : null,
+        })
+      else findings.push(item as SecurityFinding)
+    }
+  } catch {}
+  return { findings, notes }
 }
 
 function retryView(
@@ -99,7 +114,7 @@ function retryView(
 }
 
 export function reviewViewFromRow(row: VersionRow): ReviewView {
-  const findings = parseFindings(row.security_findings)
+  const { findings, notes } = parseReviewDetail(row.security_findings)
   const status = row.security_status
   const phase =
     status === "queued" ||
@@ -113,6 +128,7 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
     status: phase,
     severity: phase === "pass" ? null : highestSeverity(findings),
     findings,
+    notes,
     issueUrl: row.issue_url,
     artifactKey: row.artifact_key,
     artifactSha256: row.artifact_sha256,
@@ -128,6 +144,7 @@ export function reviewViewFromResult(review: SecurityReview): ReviewView {
     status: review.status,
     severity: review.severity,
     findings: review.findings,
+    notes: review.notes,
     issueUrl: review.issueUrl,
     artifactKey: review.artifactKey,
     artifactSha256: review.artifactSha256,
@@ -321,7 +338,12 @@ export async function applySecurityReview(
       manifest.id,
       manifest.version,
       review.status,
-      JSON.stringify(review.findings),
+      // The notes ride the same column, tagged: a listing shows them apart
+      // from the findings.
+      JSON.stringify([
+        ...review.findings,
+        ...review.notes.map((note) => ({ ...note, kind: "note" })),
+      ]),
       review.artifactKey,
       review.artifactSha256,
       now,
@@ -392,6 +414,7 @@ function errorReview(message: string): SecurityReview {
   return {
     status: "error",
     findings: [],
+    notes: [],
     severity: null,
     artifactKey: null,
     artifactSha256: null,

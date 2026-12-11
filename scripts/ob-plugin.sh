@@ -237,16 +237,19 @@ review_retry_note() {
       if . == "exception" then "the model call raised an error"
       elif . == "empty" then "the model returned no content"
       elif . == "exhausted" then "the model exhausted its token budget before a verdict"
+      elif . == "registry" then "the npm registry could not be reached to verify a declared vendored file"
       else "the model reply carried no verdict" end;
+    # A registry outage is a request of the review itself, not a model pass.
+    def lead: if .reason == "registry" then (.reason | reason_text) else "\(.pass) pass: \(.reason | reason_text)" end;
     def hint:
       if . == "exhausted" then "trim the plugin payload files, skills, or manifest content, then republish a new version"
       else "republish to run the review again" end;
     .security.retry? // empty
     | select(if $mode == "final" then .final == true else .final != true end)
     | if $mode == "final" then
-        "ob-plugin: security review failed after \(.attempt) attempt(s) — \(.pass) pass: \(.reason | reason_text)\(if .finishReason then " (finish_reason=\(.finishReason))" else "" end) — \(.reason | hint)"
+        "ob-plugin: security review failed after \(.attempt) attempt(s) — \(. | lead)\(if .finishReason then " (finish_reason=\(.finishReason))" else "" end) — \(.reason | hint)"
       else
-        "ob-plugin: review attempt \(.attempt) of \(.maxAttempts // 3) failed transiently — \(.pass) pass: \(.reason | reason_text) — the marketplace retries it automatically; poll again with: ob-plugin review \($id) --version \($version)"
+        "ob-plugin: review attempt \(.attempt) of \(.maxAttempts // 3) failed transiently — \(. | lead) — the marketplace retries it automatically; poll again with: ob-plugin review \($id) --version \($version)"
       end' 2>/dev/null) || return 1
   [ -n "$line" ] || return 1
   echo "$line" >&2
@@ -1079,7 +1082,7 @@ Manifest quick reference:
 - personas[]: {name, instruction, skills?: [...], mcp?: [...]} — personalities the thread picker can choose; skills is an optional allowlist (max 64 skill-name slugs, never globs) limiting which skills load in threads running that persona; mcp is the same model for MCP server names (max 16, letters/digits/dots/hyphens/underscores) limiting which servers' tools load; users extend either per install with skillsExtra/mcpExtra
 - cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars; everySeconds is 60-31536000; a script is bash in ~/workspace; the scheduler waits 2 minutes then records a timeout without stopping the script (longer work is an ob-process job), output clipped at 12,000 chars; run=script posts to the job thread on every fire, an empty run included — a job that is usually quiet wants run=auto)
 - tools[]: {name, content, exec} — scripts installed as \`ob-plugin-<id>-<name>\` (the name a skill calls)
-- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build
+- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build. An unmodified file of a published npm package version may declare vendored: {name, version, path} — the npm package, one exact version at least 14 days old, the file inside it, on an entry with exec: false; proven against the npm registry at validate and at review, a verified file leaves both windows and its bytes are not read, and one the registry does not vouch for is an ordinary payload under the windows (plugin-creator skill, payloads.md)
 - dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
 - hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}

@@ -22,6 +22,7 @@ import { fetchReadme } from "../../lib/security"
 const enqueueError = {
   status: "error" as const,
   findings: [],
+  notes: [],
   severity: null,
   artifactKey: null,
   artifactSha256: null,

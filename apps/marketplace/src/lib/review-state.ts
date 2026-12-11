@@ -1,6 +1,7 @@
 import type {
   ReviewFailureDetail,
   SecurityFinding,
+  SecurityNote,
   SecuritySeverity,
 } from "./security"
 
@@ -27,6 +28,8 @@ export type ReviewView = {
   status: ReviewPhase
   severity: SecuritySeverity | null
   findings: SecurityFinding[]
+  // What the review kept beside its findings; never a finding itself.
+  notes: SecurityNote[]
   issueUrl: string | null
   artifactKey: string | null
   artifactSha256: string | null
@@ -35,6 +38,15 @@ export type ReviewView = {
   // failure is being retried (status still queued or running) and on a
   // terminal failure caused by one. Null when none was recorded.
   retry: ReviewRetry | null
+}
+
+// The key of each note of a review, as the listing renders it. Two entries
+// may declare one source and get one note each with the same title, so a
+// key made of those alone repeats; the position is part of it.
+export function reviewNoteKeys(
+  notes: { path: string | null; title: string }[],
+): string[] {
+  return notes.map((note, index) => `${index}:${note.path ?? ""}:${note.title}`)
 }
 
 export type PluginListing = {
@@ -96,6 +108,7 @@ export function emptyReview(status: "queued" | "running"): ReviewView {
     status,
     severity: null,
     findings: [],
+    notes: [],
     issueUrl: null,
     artifactKey: null,
     artifactSha256: null,

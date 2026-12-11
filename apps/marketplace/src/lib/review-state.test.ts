@@ -8,6 +8,7 @@ import {
   publishOwnerAllowed,
   publishShouldPoll,
   REVIEW_MAX_ATTEMPTS,
+  reviewNoteKeys,
   reviewPending,
   shouldQueueReview,
 } from "./review-state"
@@ -136,11 +137,38 @@ describe("security review queue", () => {
       status: "running",
       severity: null,
       findings: [],
+      // No finding and no note: a review not yet made has neither.
+      notes: [],
       issueUrl: null,
       artifactKey: null,
       artifactSha256: null,
       error: null,
       retry: null,
     })
+  })
+})
+
+describe("review notes as a listing renders them", () => {
+  test("two entries on one source get keys of their own", () => {
+    // Two entries may declare one source and get one note each with the same
+    // title: a key made of path and title alone repeated.
+    const note = {
+      title: "Vendored file not exempt: reviewed as an ordinary payload",
+      path: "vendor/katex.mjs",
+    }
+    const keys = reviewNoteKeys([note, note, { title: "Other", path: null }])
+    expect(new Set(keys).size).toBe(3)
+    expect(keys[2]).toBe("2::Other")
+    // The listing keys its notes with it.
+    const page = readFileSync(
+      join(import.meta.dir, "../pages/plugins/[id].tsx"),
+      "utf8",
+    )
+    expect(page).toContain("const noteKeys = reviewNoteKeys(notes)")
+    expect(page).toContain("key={noteKeys[index]}")
+    // Not keyed by path and title alone.
+    const dollar = "$"
+    const oldKey = `key={\`${dollar}{note.path ?? ""}:${dollar}{note.title}\`}`
+    expect(page).not.toContain(oldKey)
   })
 })

@@ -2320,6 +2320,82 @@ test("ob-plugin review says when the marketplace is retrying the review", async 
   }
 })
 
+test("ob-plugin review names a registry outage, not a model failure, when that is what is being retried", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const detail = {
+      pass: "security",
+      stage: "call",
+      finishReason: null,
+      contentChars: 0,
+      reason: "registry",
+    }
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        ...REVIEW_BASE,
+        status: "running",
+        analyzedAt: null,
+        security: {
+          ...SECURITY_QUIET,
+          status: "running",
+          error: JSON.stringify({ ...detail, attempt: 2 }),
+          retry: { ...detail, attempt: 2, final: false, maxAttempts: 3 },
+        },
+      }),
+    )
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(3)
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: review attempt 2 of 3 failed transiently — the npm registry could not be reached to verify a declared vendored file — the marketplace retries it automatically; poll again with: ob-plugin review price-scout --version 0.1.0",
+    ])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin review names a registry outage on the last attempt too", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const detail = {
+      pass: "security",
+      stage: "call",
+      finishReason: null,
+      contentChars: 0,
+      reason: "registry",
+    }
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        ...REVIEW_BASE,
+        status: "error",
+        analyzedAt: 3,
+        security: {
+          ...SECURITY_QUIET,
+          status: "error",
+          error: JSON.stringify({ ...detail, attempt: 3 }),
+          retry: { ...detail, attempt: 3, final: true, maxAttempts: 3 },
+        },
+      }),
+    )
+    const result = await run(
+      home,
+      ["review", "price-scout", "--version", "0.1.0"],
+      bin,
+    )
+    expect(result.code).toBe(1)
+    expect(result.stderr.trim().split("\n")).toEqual([
+      "ob-plugin: security review failed after 3 attempt(s) — the npm registry could not be reached to verify a declared vendored file — republish to run the review again",
+    ])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin review names a terminal transient failure in one line", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
   try {

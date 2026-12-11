@@ -50,7 +50,15 @@ export type CommentRow = {
 export type SecuritySummary = {
   status: string | null
   findings: SecurityFindingJson[]
+  // The notes the review kept beside its findings; never findings.
+  notes: SecurityNoteJson[]
   analyzedAt: number | null
+}
+
+export type SecurityNoteJson = {
+  title: string
+  detail: string
+  path: string | null
 }
 
 export type SecurityFindingJson = {
@@ -128,27 +136,41 @@ export function pluginFromRow(row: PluginRow): MarketPlugin {
   }
 }
 
-function parseFindings(raw: string | null): SecurityFindingJson[] {
-  if (!raw) return []
+// The review's stored detail: findings, and notes tagged `kind: "note"`
+// beside them.
+function parseReviewDetail(raw: string | null): {
+  findings: SecurityFindingJson[]
+  notes: SecurityNoteJson[]
+} {
+  const findings: SecurityFindingJson[] = []
+  const notes: SecurityNoteJson[] = []
+  if (!raw) return { findings, notes }
   try {
     const parsed: unknown = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed.filter(
-      (item): item is SecurityFindingJson =>
-        Boolean(item) &&
-        typeof item === "object" &&
-        typeof (item as SecurityFindingJson).title === "string" &&
-        typeof (item as SecurityFindingJson).detail === "string",
-    )
+    if (!Array.isArray(parsed)) return { findings, notes }
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue
+      const record = item as SecurityFindingJson & { kind?: unknown }
+      if (typeof record.title !== "string" || typeof record.detail !== "string")
+        continue
+      if (record.kind === "note")
+        notes.push({
+          title: record.title,
+          detail: record.detail,
+          path: typeof record.path === "string" ? record.path : null,
+        })
+      else findings.push(record)
+    }
   } catch {
-    return []
+    return { findings, notes }
   }
+  return { findings, notes }
 }
 
 export function securityFromRow(row: VersionRow): SecuritySummary {
   return {
     status: row.security_status,
-    findings: parseFindings(row.security_findings),
+    ...parseReviewDetail(row.security_findings),
     analyzedAt: row.analyzed_at,
   }
 }

@@ -37,6 +37,7 @@ import {
   UI_BUNDLE_MAX_BYTES,
   validatePluginManifest,
 } from "./manifest"
+import { VENDORED_MIN_AGE_DAYS } from "./vendored-npm"
 
 const repoRoot = join(import.meta.dir, "../../..")
 const seedSkill = (path: string) =>
@@ -163,6 +164,169 @@ describe("docs drift", () => {
     ).toContain(`${headroom}% of a window is a warning`)
   })
 
+  // #292: a vendor renderer that is one published npm file leaves the
+  // review windows once its bytes are proven against the npm registry. The
+  // exemption is taught where the windows are — the reader chooses a shape
+  // there — with the declaration's shape and what validate answers; a card
+  // that names the windows and not the way leaves the reader at a rejection.
+  test("vendored npm files are taught wherever the review windows are", () => {
+    const card = readFileSync(seedSkill("plugin-creator/payloads.md"), "utf8")
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+    const review = readFileSync(
+      join(repoRoot, "apps/marketplace/src/lib/security.ts"),
+      "utf8",
+    )
+    const marketplaceReadme = readFileSync(
+      join(repoRoot, "apps/marketplace/README.md"),
+      "utf8",
+    )
+    const surfaces: [string, string][] = [
+      [card, "plugin-creator/payloads.md"],
+      [
+        readFileSync(seedSkill("plugin-creator/shape.md"), "utf8"),
+        "plugin-creator/shape.md",
+      ],
+      [
+        readFileSync(seedSkill("plugin-creator/pages-theme.md"), "utf8"),
+        "plugin-creator/pages-theme.md",
+      ],
+      [
+        readFileSync(seedSkill("plugin-creator/manifest.md"), "utf8"),
+        "plugin-creator/manifest.md",
+      ],
+      [readFileSync(seedSkill(pluginManifestRef), "utf8"), pluginManifestRef],
+      [readFileSync(seedSkill(pluginPagesRef), "utf8"), pluginPagesRef],
+      [cli, "scripts/ob-plugin.sh"],
+      [
+        readFileSync(
+          join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+          "utf8",
+        ),
+        "plugins.mdx",
+      ],
+      [marketplaceReadme, "apps/marketplace/README.md"],
+    ]
+    for (const [doc, name] of surfaces) {
+      expect(doc, name).toContain("vendored: {name, version, path}")
+      expect(doc, name).toContain("npm registry")
+    }
+    // The declaration's rules are the validator's: a package, one exact
+    // version, a file inside it.
+    expect(card).toContain("never a range or a tag")
+    expect(card).toContain("`version` one exact version")
+    // Every verdict the CLI can answer is reported in the card, in the
+    // words the CLI prints.
+    expect(cli).toContain("verified|mismatch|unavailable)")
+    for (const state of ["verified", "mismatch", "unavailable"])
+      expect(card).toContain(`\`${state}\``)
+    expect(card).toContain("no `vendored` in the answer")
+    expect(card).toContain("not counted (vendored katex@0.19.1 dist/katex.mjs")
+    expect(cli).toContain('"not counted"')
+    expect(cli).toContain(
+      "(vendored $(v_field '.name')@$(v_field '.version') $(v_field '.path'), sha256 $(short_digest",
+    )
+    expect(card).toContain("remove `vendored` or restore the published file")
+    expect(cli).toContain(
+      'remove \\"vendored\\" from the entry or restore the published file',
+    )
+    // The trust floor is the verifier's constant, in the card and in the
+    // prompt the model reads.
+    expect(card).toContain(
+      `version must be at least ${VENDORED_MIN_AGE_DAYS} days old`,
+    )
+    expect(card).toContain(
+      "A package published yesterday can be your own upload",
+    )
+    // The prompt interpolates the same constant the card states.
+    expect(review).toContain(
+      "published version at least $" + "{VENDORED_MIN_AGE_DAYS} days old",
+    )
+    expect(review).toContain(
+      "it says nothing about whether the code is harmless",
+    )
+    // What may be vendored is the card's first rule.
+    expect(card).toContain("`exec: false`")
+    expect(card).toContain("`CONFIG.md`")
+    expect(card).toContain("each `source` is declared once")
+    // The notes the review keeps are the same in the card and in the review.
+    for (const title of [
+      "Vendored file not read: verified against the npm registry",
+      "Vendored file not exempt: reviewed as an ordinary payload",
+    ]) {
+      expect(review).toContain(`title: "${title}"`)
+      expect(card).toContain(`\`${title}\``)
+    }
+    // The card says what the code does for each of the three outcomes: an
+    // unvouched file is an ordinary payload, not an error; an outage is
+    // retried; a changed byte fails.
+    expect(card).toContain("**Not vouched for**")
+    expect(card).toContain("ordinary payload")
+    expect(card).toContain("A registry that cannot be reached is retried")
+    expect(card).toContain("**A changed byte**")
+    expect(review).toContain('| "registry"')
+    expect(marketplaceReadme).toContain("never read by the model")
+    expect(marketplaceReadme).toContain(
+      "is an ordinary payload under the ordinary",
+    )
+    // The trust floor, what may declare, and the fate of a file the registry
+    // did not vouch for, on the three surfaces that summarize the way: the
+    // card, the docs site and the scaffold's quick reference — the last two
+    // point at the card for the rest.
+    for (const name of [
+      "plugin-creator/payloads.md",
+      "plugins.mdx",
+      "scripts/ob-plugin.sh",
+    ]) {
+      const doc = surfaces.find(([, named]) => named === name)?.[0] ?? ""
+      expect(doc, name).toContain(`${VENDORED_MIN_AGE_DAYS} days`)
+      expect(doc, name).toContain("exec: false")
+      expect(doc, name).toContain("ordinary payload")
+      if (name !== "plugin-creator/payloads.md")
+        expect(doc, name).toContain("payloads.md")
+    }
+  })
+
+  // An example an agent may paste is JSON, or it is a trap: the card's
+  // vendored entry once carried a key without its quotes.
+  test("every JSON block of the payloads card parses, and its examples validate", () => {
+    const card = readFileSync(seedSkill("plugin-creator/payloads.md"), "utf8")
+    const blocks = [...card.matchAll(/```json\n([\s\S]*?)```/g)].map(
+      (match) => match[1] ?? "",
+    )
+    expect(blocks.length).toBeGreaterThanOrEqual(2)
+    for (const block of blocks)
+      expect(() => JSON.parse(block), block).not.toThrow()
+    const entry = JSON.parse(blocks[0] ?? "{}")
+    expect(entry).toMatchObject({
+      name: "katex.mjs",
+      exec: false,
+      vendored: { name: "katex", version: "0.19.1", path: "dist/katex.mjs" },
+    })
+    // The entry validates where the validator would meet it.
+    const around = validatePluginManifest({
+      id: "lazy-demo",
+      name: "Lazy demo",
+      version: "0.1.0",
+      description: "The vendored entry, in a manifest.",
+      author: "open-bot agent",
+      repo: "OWNER/lazy-demo",
+      category: "utilities",
+      tags: [],
+      files: [
+        { name: "server.ts", source: "server/server.ts" },
+        { name: "index.html", source: "server/index.html", exec: false },
+        entry,
+      ],
+      dashboard: {
+        pages: { entry: "server.ts", ui: "server/index.html" },
+      },
+    })
+    expect(around.ok, JSON.stringify(around)).toBe(true)
+    // The whole-manifest example validates as it stands.
+    const example = validatePluginManifest(JSON.parse(blocks[1] ?? "{}"))
+    expect(example.ok, JSON.stringify(example)).toBe(true)
+  })
+
   // #297: validate's verdict is its last line only. Every surface that tells
   // the agent how to read validate must name the outcomes.
   test("the skills teach validate's single outcome line", () => {
@@ -180,6 +344,18 @@ describe("docs drift", () => {
       expect(text, doc).toContain("rejected for publish")
       expect(text, doc).toContain("unverified")
       expect(text, doc).toContain("valid with warnings")
+    }
+    // `unverified` has two causes and each skill that names the outcome
+    // names both: a plane that did not answer, and one that refused the
+    // check (the reason says which).
+    for (const doc of [
+      "plugin/SKILL.md",
+      "plugin-creator/pages-theme.md",
+      "plugin-creator/testing.md",
+      "plugin-creator/publish.md",
+    ]) {
+      const text = readFileSync(seedSkill(doc), "utf8")
+      expect(text, doc).toMatch(/unverified: <reason>[^\n]{0,160}refused/)
     }
     // The lazy-payload card is reachable from the index.
     expect(

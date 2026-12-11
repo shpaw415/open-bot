@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import type { PluginManifest } from "@open-bot/plugin-kit"
 import consumer from "../../../workers/review-worker/src/review-consumer"
 import { getPluginRow, getVersionRow, type VersionRow } from "./db"
 import { REVIEW_MAX_ATTEMPTS, type SecurityReviewMessage } from "./review-state"
@@ -16,6 +17,7 @@ import {
   terminalReviewError,
 } from "./review-store"
 import {
+  CONCERN,
   EXHAUSTED,
   fakeAi,
   MANIFEST,
@@ -25,6 +27,8 @@ import {
   PROSE,
   passCalls,
   type ScriptedAi,
+  sha256Hex,
+  withNetwork,
 } from "./review-test-support"
 import { isReviewTransientError, ReviewTransientError } from "./security"
 
@@ -358,5 +362,167 @@ describe("review queue consumer", () => {
     await offline(() => consumer.queue(batch, env as unknown as Env))
     expect(calls).toEqual({ ack: 1, retry: 0 })
     expect((await version(env)).security_status).toBe("pass")
+  })
+})
+
+describe("vendored payload files in the stored review", () => {
+  // A renderer past the per-file window that the registry vouches for.
+  const renderer = `/* KATEX_RENDER_MARKER */${"x".repeat(1_100_000)}`
+  const manifest: PluginManifest = {
+    ...MANIFEST,
+    files: [
+      {
+        name: "katex.mjs",
+        source: "vendor/katex.mjs",
+        exec: false,
+        vendored: { name: "katex", version: "0.19.1", path: "dist/katex.mjs" },
+      },
+    ],
+  }
+  const routes = {
+    release: [["vendor/katex.mjs", renderer]] as [string, string][],
+    registry: { tarball: [["dist/katex.mjs", renderer]] as [string, string][] },
+  }
+  async function queuedVendored(env: TestEnv): Promise<SecurityReviewMessage> {
+    const { enqueuedAt } = await enqueueSecurityReview(
+      env,
+      manifest,
+      null,
+      null,
+    )
+    return { pluginId: manifest.id, version: manifest.version, enqueuedAt }
+  }
+
+  test("what a pass exempted is stored as a note apart from the findings, and the pass stays a pass", async () => {
+    const { env } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    await withNetwork(routes, async () =>
+      processSecurityReview(env, await queuedVendored(env), {
+        attempt: 1,
+      }),
+    )
+    const row = await version(env)
+    expect(row).toMatchObject({ security_status: "pass", security_error: null })
+    // The stored detail is where the listing reads it: the exempted file
+    // with its package, version, path, publication date and digest — a
+    // note, not a finding, and with no severity.
+    const view = reviewViewFromRow(row)
+    expect(view.status).toBe("pass")
+    expect(view.severity).toBeNull()
+    expect(view.findings).toEqual([])
+    expect(view.notes).toMatchObject([
+      {
+        title: "Vendored file not read: verified against the npm registry",
+        path: "vendor/katex.mjs",
+      },
+    ])
+    expect(view.notes[0]?.detail).toContain(
+      `katex@0.19.1 dist/katex.mjs, published ${new Date(Date.now() - 40 * 86_400_000).toISOString().slice(0, 10)}, sha256 ${await sha256Hex(renderer)}`,
+    )
+    expect(await getPluginRow(env.DB, manifest.id)).toMatchObject({
+      status: "approved",
+      security_status: "pass",
+      latest_version: manifest.version,
+    })
+  })
+
+  test("a note never reaches the rejection comment", async () => {
+    const { env } = openEnv({
+      security_verdict: [CONCERN],
+      privacy_verdict: [PASS],
+    })
+    await withNetwork(routes, async () =>
+      processSecurityReview(env, await queuedVendored(env), { attempt: 1 }),
+    )
+    const view = reviewViewFromRow(await version(env))
+    expect(view.status).toBe("concern")
+    // The finding is the model's; the note is the review's own record, and
+    // the listing reads them apart.
+    expect(view.findings.map((finding) => finding.title)).toEqual(["curl|bash"])
+    expect(view.notes.map((note) => note.title)).toEqual([
+      "Vendored file not read: verified against the npm registry",
+    ])
+    const comment = await env.DB.prepare(
+      "SELECT body FROM plugin_comments WHERE plugin_id = ?1 AND author = 'security-bot' ORDER BY created_at DESC LIMIT 1",
+    )
+      .bind(manifest.id)
+      .first<{ body: string }>()
+    expect(comment?.body).toContain("Security review rejected this publish:")
+    expect(comment?.body).toContain("curl|bash")
+    expect(comment?.body).not.toContain("Vendored file")
+  })
+
+  test("a registry outage is retried like a model failure, and the redelivery passes", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queuedVendored(env)
+    const error = await withNetwork(
+      { ...routes, registry: { down: true } },
+      () => processSecurityReview(env, message, { attempt: 1 }),
+    ).catch(caught)
+    expect(isReviewTransientError(error)).toBe(true)
+    expect(error).toMatchObject({ pass: "security", reason: "registry" })
+    // Nothing is decided about the version and the model was never asked.
+    expect(calls).toHaveLength(0)
+    expect(reviewViewFromRow(await version(env))).toMatchObject({
+      status: "running",
+      error: null,
+      retry: {
+        pass: "security",
+        stage: "call",
+        reason: "registry",
+        attempt: 1,
+        final: false,
+        maxAttempts: REVIEW_MAX_ATTEMPTS,
+      },
+    })
+    // The registry is back: the same delivery passes and the marker clears.
+    await withNetwork(routes, () =>
+      processSecurityReview(env, message, { attempt: 2 }),
+    )
+    expect(await version(env)).toMatchObject({
+      security_status: "pass",
+      security_error: null,
+    })
+    expect(passCalls(calls, "security_verdict")).toHaveLength(1)
+  })
+
+  test("the consumer's last attempt records the registry failure as terminal", async () => {
+    const { env } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queuedVendored(env)
+    const calls = { ack: 0, retry: 0 }
+    const batch = {
+      queue: "open-bot-marketplace-security",
+      messages: [
+        {
+          id: "msg-1",
+          timestamp: Date.now(),
+          body: message,
+          attempts: REVIEW_MAX_ATTEMPTS,
+          ack: () => {
+            calls.ack += 1
+          },
+          retry: () => {
+            calls.retry += 1
+          },
+        },
+      ],
+    } as unknown as MessageBatch<SecurityReviewMessage>
+    await withNetwork({ ...routes, registry: { status: 503 } }, () =>
+      consumer.queue(batch, env as unknown as Env),
+    )
+    expect(calls).toEqual({ ack: 1, retry: 0 })
+    const row = await version(env)
+    expect(row.security_status).toBe("error")
+    expect(row.security_error).toBe(
+      '{"pass":"security","stage":"call","finishReason":null,"contentChars":0,"attempt":3,"reason":"registry"}',
+    )
   })
 })
