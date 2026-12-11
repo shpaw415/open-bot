@@ -78,7 +78,7 @@ function sha512Constants() {
   const words = (count: number, degree: bigint, shift: bigint) => {
     const out = new Uint32Array(count * 2)
     for (let index = 0; index < count; index++) {
-      const root = integerRoot(BigInt(PRIMES[index]) << shift, degree)
+      const root = integerRoot(BigInt(PRIMES[index] ?? 0) << shift, degree)
       out[index * 2] = Number((root >> 32n) & 0xffffffffn)
       out[index * 2 + 1] = Number(root & 0xffffffffn)
     }
