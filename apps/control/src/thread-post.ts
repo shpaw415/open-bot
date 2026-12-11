@@ -10,6 +10,7 @@ import {
   threadModelChoice,
 } from "./effort"
 import type { EventHub } from "./events"
+import { emittedAtSentence } from "./internal-prompt"
 import { type PersonaView, personaSystemLine, resolvePersona } from "./personas"
 import { provisionScreenPrompt } from "./screens"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
@@ -392,20 +393,23 @@ export function deferredPostNotice(
   return `deferred relaunch skipped (${SKIP_REASON[outcome.reason]}) — member ${member}`
 }
 
-/** The one line the member's coordinator receives once the job is spent. */
+/** The one line the member's coordinator receives once the job is spent.
+ * It says when the outcome was written, right after its first sentence. */
 export function deferredPostLine(
   prefix: string,
   outcome: DeferredPostResult,
   sessionId: string | null,
   message: string,
+  emittedAt: number,
 ): string {
   const member = sessionId ?? "(no target)"
+  const stamp = ` ${emittedAtSentence(emittedAt)}`
   const tail = " This is an automatic notice, not a user reply."
   if (outcome.kind === "delivered")
-    return `${prefix} Deferred relaunch delivered: member ${member} was posted "${preview(message)}" and is working again. Its completion wake follows when it goes idle — nothing to do until then.${tail}`
+    return `${prefix} Deferred relaunch delivered: member ${member} was posted "${preview(message)}" and is working again.${stamp} Its completion wake follows when it goes idle — nothing to do until then.${tail}`
   if (outcome.kind === "failed")
-    return `${prefix} Deferred relaunch FAILED: member ${member} could not be posted (${outcome.error}). Post it directly, or schedule it again with \`ob-thread post ${member} --at <time> "continue: ..."\` once the desktop answers.${tail}`
-  return `${prefix} Deferred relaunch skipped: ${SKIP_REASON[outcome.reason]} (member ${member}) — no prompt was sent.${tail}`
+    return `${prefix} Deferred relaunch FAILED: member ${member} could not be posted (${outcome.error}).${stamp} Post it directly, or schedule it again with \`ob-thread post ${member} --at <time> "continue: ..."\` once the desktop answers.${tail}`
+  return `${prefix} Deferred relaunch skipped: ${SKIP_REASON[outcome.reason]} (member ${member}) — no prompt was sent.${stamp}${tail}`
 }
 
 // The councils a member belongs to right now, by membership row and by
@@ -464,7 +468,7 @@ function recordOutcome(
     db,
     job.userId,
     creator,
-    deferredPostLine(prefix, outcome, target, job.message),
+    deferredPostLine(prefix, outcome, target, job.message, now),
     hub,
     {
       kind: "notice",

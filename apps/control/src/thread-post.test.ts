@@ -45,6 +45,7 @@ const {
   pendingDeferredPost,
   scheduleDeferredPost,
 } = await import("./thread-post")
+const { isInternalPrompt } = await import("./internal-prompt")
 
 const user: User = {
   id: "u1",
@@ -517,6 +518,12 @@ describe("fireCronJob with a deferred post", () => {
     expect(queued).toHaveLength(1)
     expect(queued[0]?.text).toContain("[council: auth-review]")
     expect(queued[0]?.text).toContain("Deferred relaunch delivered")
+    // The notice says when the outcome was written, right after its first
+    // sentence (#341).
+    expect(queued[0]?.text).toMatch(
+      /^\[council: auth-review\] Deferred relaunch delivered: .* and is working again\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. Its completion wake follows/,
+    )
+    expect(isInternalPrompt(queued[0]?.text ?? "")).toBe(true)
     expect(JSON.parse(queued[0]?.meta ?? "null")).toMatchObject({
       kind: "notice",
       subject: "member",
@@ -552,9 +559,12 @@ describe("fireCronJob with a deferred post", () => {
     expect(db.recentCronNotices("u1", 20)[0]?.summary).toContain(
       "deferred relaunch skipped (the member's session no longer exists",
     )
-    expect(db.threadQueue("u1", "coordinator")[0]?.text).toContain(
-      "Deferred relaunch skipped",
+    const skipped = db.threadQueue("u1", "coordinator")[0]?.text ?? ""
+    expect(skipped).toContain("Deferred relaunch skipped")
+    expect(skipped).toMatch(
+      /^\[council: auth-review\] Deferred relaunch skipped: .* — no prompt was sent\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. This is an automatic notice/,
     )
+    expect(isInternalPrompt(skipped)).toBe(true)
   })
 
   test("skips when the member's council was closed but its session survived", async () => {
@@ -662,6 +672,10 @@ describe("fireCronJob with a deferred post", () => {
     )
     const queued = db.threadQueue("u1", "coordinator")[0]?.text ?? ""
     expect(queued).toContain("Deferred relaunch FAILED")
+    expect(queued).toMatch(
+      /^\[council: auth-review\] Deferred relaunch FAILED: .*\)\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. Post it directly/,
+    )
+    expect(isInternalPrompt(queued)).toBe(true)
     expect(queued).toContain(
       'ob-thread post member --at <time> "continue: ..."',
     )

@@ -45,6 +45,10 @@ const {
   resolveDelegationCreator,
   wakeableSessionRow,
 } = await import("./delegations")
+const { emittedAtOf, emittedAtSentence, isInternalPrompt } = await import(
+  "./internal-prompt"
+)
+const { staleWakeLine } = await import("./stale-wake")
 
 type WatchRow = {
   id: string
@@ -245,13 +249,29 @@ describe("dispatchDelegationWakes", () => {
     expect(store.queue).toHaveLength(0)
 
     statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
+    const before = Date.now()
     await handleDelegationIdle(store.db, "user-1", "m2")
+    const after = Date.now()
     expect(store.queue).toHaveLength(1)
     expect(store.queue[0]?.sessionId).toBe("chat1")
     expect(prompts).toHaveLength(0)
     const text = store.queue[0]?.text ?? ""
     expect(text).toContain("[council: auth-review]")
     expect(text).toContain("All 2 members finished")
+    // The wake says when it was written, right after its first sentence,
+    // and its queue row carries the same instant (#341). No finish time is
+    // known for either member here, so none is named.
+    const emittedAt = stampAfter(
+      "[council: auth-review] All 2 members finished their work.",
+      text,
+      before,
+      after,
+    )
+    expect(text).toContain(
+      ". This is an automatic wake-up, not a user reply. Member session ids: ",
+    )
+    expect(text).not.toContain("Member finish time")
+    expect(isInternalPrompt(text)).toBe(true)
     // The wake ends with the close-out: an assigned scope ends with the
     // council, and the completed outcome is what gets recorded (#196).
     expect(text).toContain(
@@ -272,7 +292,7 @@ describe("dispatchDelegationWakes", () => {
     expect(meta).toMatchObject({
       kind: "delegation",
       councilId: "c1",
-      emittedAt: expect.any(Number),
+      emittedAt: emittedAt,
     })
     expect(meta.membersHash).toMatch(/^[a-f0-9]{64}$/)
     expect(store.watches.map((row) => row.wokenAt)).toEqual([
@@ -301,11 +321,23 @@ describe("dispatchDelegationWakes", () => {
       ],
     }
     statusMap = { m1: { type: "idle" }, m2: { type: "busy" } }
+    const before = Date.now()
     await handleDelegationIdle(store.db, "user-1", "m1")
+    const after = Date.now()
     expect(store.queue).toHaveLength(1)
     const holder = store.queue[0]
     expect(holder?.sessionId).toBe("chat1")
     expect(holder?.text).toContain("went idle without a completion receipt")
+    stampAfter(
+      "[council: auth-review] Member m1 went idle without a completion receipt — its last turn boom.",
+      holder?.text ?? "",
+      before,
+      after,
+    )
+    expect(holder?.text).toContain(
+      "Z. The council is still working, so this is not the completion wake. It may hold work in progress",
+    )
+    expect(isInternalPrompt(holder?.text ?? "")).toBe(true)
     expect(holder?.text).toContain("Do not start a replacement writer")
     expect(holder?.text).not.toContain("All 2 members finished")
     expect(JSON.parse(holder?.meta ?? "null")).toMatchObject({
@@ -617,7 +649,9 @@ describe("dispatchDelegationWakes", () => {
         },
       ],
     }
+    const before = Date.now()
     await handleDelegationIdle(store.db, "user-1", "mate1")
+    const after = Date.now()
     expect(store.queue).toHaveLength(1)
     const text = store.queue[0]?.text ?? ""
     expect(text).toContain("[teammate]")
@@ -625,6 +659,131 @@ describe("dispatchDelegationWakes", () => {
     expect(text).toContain("Animate seven heroes")
     expect(text).toContain("All seven heroes animated and saved.")
     expect(text).toContain("ob-thread read")
+    stampAfter(
+      '[teammate] Teammate "Animate seven heroes" (mate1) finished its current work.',
+      text,
+      before,
+      after,
+    )
+    expect(isInternalPrompt(text)).toBe(true)
+  })
+
+  test("a wake read three days later is told for what it is (#341)", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+    ])
+    store.councils.push({
+      id: "c1",
+      userId: "user-1",
+      name: "linked-notes-parity-18",
+    })
+    statusMap = { m1: { type: "idle" } }
+    await handleDelegationIdle(store.db, "user-1", "m1")
+    const wake = store.queue[0]?.text ?? ""
+    const emittedAt = emittedAtOf(wake) as number
+    // The branch of #341: a finished turn, then the wake the split stopped
+    // at, as the prompt the daemon holds.
+    const branch = [
+      {
+        info: { role: "user", time: { created: emittedAt - 60_000 } },
+        parts: [{ type: "text", text: "ship the plugin" }],
+      },
+      {
+        info: { role: "assistant", finish: "stop", time: { created: 1 } },
+        parts: [],
+      },
+      {
+        info: { role: "user", time: { created: emittedAt } },
+        parts: [{ type: "text", text: wake }],
+      },
+    ]
+    const threeDaysLater = emittedAt + 3 * 24 * 60 * 60_000
+    const line = staleWakeLine(branch, threeDaysLater)
+    expect(line).toContain("Stale wake:")
+    expect(line).toContain(`emitted at ${new Date(emittedAt).toISOString()}`)
+    // Answered in the turn it started — the source thread: nothing to say.
+    expect(
+      staleWakeLine(
+        [...branch, { info: { role: "assistant", finish: "stop" }, parts: [] }],
+        threeDaysLater,
+      ),
+    ).toBe("")
+  })
+
+  test("the council wake names the members' finish time when the transcript has it", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+      { id: "w2", creator: "chat1", subject: "m2", councilId: "c1" },
+    ])
+    store.councils.push({ id: "c1", userId: "user-1", name: "auth-review" })
+    const done = (at: string) => ({
+      created: Date.parse(at) - 60_000,
+      completed: Date.parse(at),
+    })
+    messages = {
+      m1: [
+        {
+          info: {
+            role: "assistant",
+            finish: "stop",
+            time: done("2026-12-08T05:10:12Z"),
+          },
+          parts: [],
+        },
+      ],
+      // A turn the desktop went down under: no finish, no completion time.
+      m2: [
+        {
+          info: { role: "assistant", time: { created: 1 } },
+          parts: [],
+        },
+      ],
+    }
+    statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
+    await handleDelegationIdle(store.db, "user-1", "m1")
+    const text = store.queue[0]?.text ?? ""
+    expect(text).toMatch(
+      /^\[council: auth-review\] All 2 members finished their work\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. Member finish time: 2026-12-08T05:10:12\.000Z\. This is an automatic wake-up/,
+    )
+  })
+
+  test("several known finish times are listed oldest first", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
+      { id: "w2", creator: "chat1", subject: "m2", councilId: "c1" },
+    ])
+    store.councils.push({ id: "c1", userId: "user-1", name: "auth-review" })
+    const done = (at: string) => ({ created: 1, completed: Date.parse(at) })
+    messages = {
+      m1: [
+        {
+          info: {
+            role: "assistant",
+            finish: "stop",
+            time: done("2026-12-08T05:12:30Z"),
+          },
+          parts: [],
+        },
+      ],
+      m2: [
+        {
+          info: {
+            role: "assistant",
+            finish: "stop",
+            time: done("2026-12-08T05:10:12Z"),
+          },
+          parts: [],
+        },
+      ],
+    }
+    statusMap = { m1: { type: "idle" }, m2: { type: "idle" } }
+    await handleDelegationIdle(store.db, "user-1", "m1")
+    expect(store.queue[0]?.text).toContain(
+      "Member finish times: 2026-12-08T05:10:12.000Z, 2026-12-08T05:12:30.000Z.",
+    )
   })
 
   test("sessions without watch rows are ignored", async () => {
@@ -835,6 +994,102 @@ describe("resolveDelegationCreator", () => {
     installSessionFetch({ status: {} })
     expect(
       (await resolveDelegationCreator(ctx.base, ctx.headers, "")).creator,
+    ).toBeNull()
+  })
+})
+
+// The stamp an internal prompt carries right after its first sentence
+// (#341): an ISO instant inside the window the prompt was written in.
+function stampAfter(
+  firstSentence: string,
+  text: string,
+  before: number,
+  after: number,
+) {
+  expect(text.startsWith(`${firstSentence} Emitted at `)).toBe(true)
+  const at = emittedAtOf(text)
+  expect(at).not.toBeNull()
+  expect(at as number).toBeGreaterThanOrEqual(before)
+  expect(at as number).toBeLessThanOrEqual(after)
+  return at as number
+}
+
+describe("internal prompts say when they were emitted (#341)", () => {
+  test("every internal prompt the control plane writes opens on a listed prefix", () => {
+    const table = [
+      "[council: linked-notes-parity-18] All 1 member finished their work. This is an automatic wake-up, not a user reply.",
+      "[council: auth-review] All 2 members finished their work. Emitted at 2026-12-08T05:13:44.000Z. This is…",
+      '[teammate] Teammate "Animate seven heroes" (ses_1) finished its current work.\nLast reply:\ndone',
+      "[council: auth-review] Member ses_1 went idle without a completion receipt — its last turn was aborted. The council is still working…",
+      '[council: auth-review] Deferred relaunch delivered: member ses_1 was posted "continue" and is working again.',
+      "[teammate] Deferred relaunch skipped: the member's session no longer exists (member ses_1) — no prompt was sent.",
+      "[council: auth-review] Deferred relaunch FAILED: member ses_1 could not be posted (500).",
+      "[teammate update from ses_1] the contract is settled",
+      "[screen] This thread's screen was re-provisioned: The previous screen was evicted. The browser is new…",
+    ]
+    for (const text of table) {
+      expect(isInternalPrompt(text)).toBe(true)
+      // Surrounding whitespace is not part of the text.
+      expect(isInternalPrompt(`\n  ${text}\n`)).toBe(true)
+    }
+  })
+
+  test("a person's message that quotes a wake further down is not one", () => {
+    expect(
+      isInternalPrompt(
+        "I got this:\n[council: c1] All 1 member finished their work.",
+      ),
+    ).toBe(false)
+    expect(
+      isInternalPrompt(
+        're: [teammate] Teammate "x" (s) finished its current work.',
+      ),
+    ).toBe(false)
+    // The marker the agent ends a reply with is not a prompt prefix.
+    expect(isInternalPrompt("![council: c1](open-bot://council/c1)")).toBe(
+      false,
+    )
+    // The prefix with other words after it is a person's bracket.
+    expect(isInternalPrompt("[council: c1] close that team")).toBe(false)
+    expect(isInternalPrompt("[screen] share the screen")).toBe(false)
+    expect(isInternalPrompt("[teammate] ping")).toBe(false)
+  })
+
+  test("empty or unreadable text is not an internal prompt", () => {
+    for (const text of ["", "   ", "\n"])
+      expect(isInternalPrompt(text)).toBe(false)
+  })
+
+  test("the sentence builder and emittedAtOf are each other's inverse", () => {
+    const at = Date.parse("2026-12-08T05:13:44.123Z")
+    expect(emittedAtSentence(at)).toBe("Emitted at 2026-12-08T05:13:44.123Z.")
+    expect(emittedAtOf(emittedAtSentence(at))).toBe(at)
+    expect(
+      emittedAtOf(
+        "[teammate] Teammate x finished. Emitted at 2026-12-08T05:13:44Z. more",
+      ),
+    ).toBe(Date.parse("2026-12-08T05:13:44Z"))
+  })
+
+  test("emittedAtOf reads the first stamp only, and refuses what is not one", () => {
+    // A worker's update may quote a wake of its own: the control plane's
+    // stamp, the first one, is the one that dates the prompt.
+    expect(
+      emittedAtOf(
+        "[teammate update from s] Emitted at 2026-12-11T02:00:00.000Z. I was woken: [council: c] All 1 member finished their work. Emitted at 2026-12-08T05:13:44.000Z.",
+      ),
+    ).toBe(Date.parse("2026-12-11T02:00:00Z"))
+    // Written before the stamp, or not a stamp at all.
+    expect(
+      emittedAtOf("[council: c] All 1 member finished their work."),
+    ).toBeNull()
+    expect(emittedAtOf("")).toBeNull()
+    expect(emittedAtOf("Emitted at yesterday.")).toBeNull()
+    expect(emittedAtOf("Emitted at 2026-13-45T99:99:99Z.")).toBeNull()
+    // The stamp sits by the first sentence: one repeated far below the
+    // quoted replies is not the prompt's.
+    expect(
+      emittedAtOf(`${"x".repeat(5000)} Emitted at 2026-12-11T02:00:00.000Z.`),
     ).toBeNull()
   })
 })
