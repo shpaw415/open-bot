@@ -1693,6 +1693,81 @@ describe("thread relay grants", () => {
   })
 })
 
+describe("thread forks", () => {
+  const watch = (
+    db: ReturnType<typeof openDatabase>,
+    id: string,
+    creatorSessionId: string,
+    subjectSessionId: string,
+    createdAt: number,
+  ) =>
+    db.createDelegationWatch({
+      id,
+      userId: "u1",
+      kind: "council",
+      creatorSessionId,
+      subjectSessionId,
+      councilId: "c1",
+      createdAt,
+      wokenAt: null,
+      pending: false,
+    })
+
+  test("one lineage row per branch, oldest first, cleared with the branch", () => {
+    const db = openDatabase(":memory:")
+    db.setThreadFork({
+      userId: "u1",
+      sessionId: "branch",
+      sourceSessionId: "source",
+      messageId: "m2",
+      createdAt: 20,
+    })
+    db.setThreadFork({
+      userId: "u1",
+      sessionId: "other",
+      sourceSessionId: "branch",
+      messageId: "m9",
+      createdAt: 30,
+    })
+    // The same branch split again replaces its row instead of stacking one.
+    db.setThreadFork({
+      userId: "u1",
+      sessionId: "branch",
+      sourceSessionId: "source",
+      messageId: "m4",
+      createdAt: 25,
+    })
+    expect(
+      db.threadForks("u1").map((row) => [row.sessionId, row.messageId]),
+    ).toEqual([
+      ["branch", "m4"],
+      ["other", "m9"],
+    ])
+    expect(db.threadForks("u2")).toEqual([])
+    db.clearThreadFork("u1", "branch")
+    expect(db.threadForks("u1").map((row) => row.sessionId)).toEqual(["other"])
+  })
+
+  test("re-homing moves the named watches only and keeps their wake state", () => {
+    const db = openDatabase(":memory:")
+    watch(db, "w1", "source", "member-1", 10)
+    watch(db, "w2", "source", "member-2", 20)
+    watch(db, "w3", "elsewhere", "member-3", 20)
+    db.markDelegationsWoken("u1", ["w1"], 99)
+    expect(
+      db.rehomeDelegationWatches("u1", ["w1", "w3", "nope"], "branch"),
+    ).toBe(2)
+    expect(db.rehomeDelegationWatches("u1", [], "branch")).toBe(0)
+    expect(
+      db.delegationWatchesByCreator("u1", "branch").map((row) => row.id),
+    ).toEqual(["w1", "w3"])
+    expect(
+      db.delegationWatchesByCreator("u1", "source").map((row) => row.id),
+    ).toEqual(["w2"])
+    expect(db.delegationWatchesBySubject("u1", "member-1")[0]?.wokenAt).toBe(99)
+  })
+})
+
 describe("project rename", () => {
   test("rename keeps the id, path, and owner scoping (#95)", () => {
     const path = join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite")

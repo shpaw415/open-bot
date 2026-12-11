@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import type { Db } from "@open-bot/db"
+import { type Db, openDatabase } from "@open-bot/db"
 import { splitForkBoundary, splitThread } from "./thread-split"
 
-const msg = (id: string, role = "user") => ({ info: { id, role }, parts: [] })
+const msg = (id: string, role = "user", created?: number) => ({
+  info: { id, role, ...(created === undefined ? {} : { time: { created } }) },
+  parts: [],
+})
 
 describe("splitForkBoundary", () => {
   const list = [msg("m1"), msg("m2", "assistant"), msg("m3")]
@@ -100,7 +103,13 @@ function installFetch() {
     if (url.endsWith("/session/s1/message")) {
       if (listStatus !== 200)
         return new Response("boom", { status: listStatus })
-      return Response.json([msg("m1"), msg("m2", "assistant"), msg("m3")])
+      // m3 is the boundary of a split at m2: what came after it was
+      // never in that branch's history.
+      return Response.json([
+        msg("m1", "user", 1000),
+        msg("m2", "assistant", 2000),
+        msg("m3", "user", 3000),
+      ])
     }
     if (url.endsWith("/session/status"))
       return Response.json(statusType ? { s1: { type: statusType } } : {})
@@ -109,7 +118,7 @@ function installFetch() {
         return new Response("gone", { status: sessionStatus })
       return Response.json(sessionRow)
     }
-    return new Response("unexpected " + url, { status: 500 })
+    return new Response(`unexpected ${url}`, { status: 500 })
   }) as unknown as typeof fetch
 }
 
@@ -146,6 +155,8 @@ describe("splitThread", () => {
       sourceId: "s1",
       messageId: "m2",
       copiedMessages: 2,
+      // No delegation store on this stub: nothing to hand over, never an error.
+      delegations: { watches: 0, queued: 0 },
     })
     // Fork is exclusive: the boundary is the message AFTER the selected one.
     expect(forkCalls).toEqual([
@@ -275,6 +286,138 @@ describe("splitThread", () => {
     const res = await split({ messageId: "m2" }, db)
     expect(res.status).toBe(502)
     expect((await res.json()).code).toBe("fork_failed")
+  })
+
+  test("the branch takes over the delegations its history shows", async () => {
+    const db = openDatabase(":memory:")
+    const watch = (
+      id: string,
+      subject: string,
+      councilId: string,
+      at: number,
+    ) =>
+      db.createDelegationWatch({
+        id,
+        userId: "u1",
+        kind: "council",
+        creatorSessionId: "s1",
+        subjectSessionId: subject,
+        councilId,
+        createdAt: at,
+        wokenAt: null,
+        pending: false,
+      })
+    // A council the copied messages show, one the source started after the
+    // fork point, and another thread's.
+    watch("shown", "member-a", "c1", 2500)
+    watch("later", "member-b", "c2", 3500)
+    db.createDelegationWatch({
+      id: "theirs",
+      userId: "u1",
+      kind: "council",
+      creatorSessionId: "other",
+      subjectSessionId: "member-x",
+      councilId: "c1",
+      createdAt: 100,
+      wokenAt: null,
+      pending: false,
+    })
+    const queued = (id: string, text: string, meta: string | null) =>
+      db.enqueueThreadMessage({
+        id,
+        userId: "u1",
+        sessionId: "s1",
+        text,
+        files: "[]",
+        meta,
+        createdAt: 1,
+      })
+    queued(
+      "held",
+      "wake nobody read",
+      JSON.stringify({ kind: "delegation", councilId: "c1", emittedAt: 2600 }),
+    )
+    queued("typed", "typed by the user", null)
+
+    installFetch()
+    const res = await splitThread({
+      db,
+      userId: "u1",
+      base: "http://opencode:4096",
+      headers: { authorization: "Basic x" },
+      sessionId: "s1",
+      body: { messageId: "m2" },
+    })
+    expect(res.status).toBe(201)
+    expect((await res.json()).delegations).toEqual({ watches: 1, queued: 1 })
+
+    expect(
+      db.delegationWatchesByCreator("u1", "ses_new").map((row) => row.id),
+    ).toEqual(["shown"])
+    expect(
+      db.delegationWatchesByCreator("u1", "s1").map((row) => row.id),
+    ).toEqual(["later"])
+    expect(
+      db.delegationWatchesByCreator("u1", "other").map((row) => row.id),
+    ).toEqual(["theirs"])
+    expect(db.threadForks("u1")).toEqual([
+      {
+        userId: "u1",
+        sessionId: "ses_new",
+        sourceSessionId: "s1",
+        messageId: "m2",
+        createdAt: expect.any(Number),
+      },
+    ])
+    expect(db.threadQueue("u1", "ses_new").map((row) => row.text)).toEqual([
+      "wake nobody read",
+    ])
+    expect(db.threadQueue("u1", "s1").map((row) => row.text)).toEqual([
+      "typed by the user",
+    ])
+    db.close()
+  })
+
+  test("a branch of the whole thread takes the source's latest council too", async () => {
+    const db = openDatabase(":memory:")
+    db.createDelegationWatch({
+      id: "latest",
+      userId: "u1",
+      kind: "council",
+      creatorSessionId: "s1",
+      subjectSessionId: "member-b",
+      councilId: "c2",
+      createdAt: 3500,
+      wokenAt: null,
+      pending: false,
+    })
+    installFetch()
+    const res = await splitThread({
+      db,
+      userId: "u1",
+      base: "http://opencode:4096",
+      headers: { authorization: "Basic x" },
+      sessionId: "s1",
+      body: { messageId: "m3" },
+    })
+    expect(res.status).toBe(201)
+    expect((await res.json()).delegations).toEqual({ watches: 1, queued: 0 })
+    expect(
+      db.delegationWatchesByCreator("u1", "ses_new").map((row) => row.id),
+    ).toEqual(["latest"])
+    db.close()
+  })
+
+  test("a failing handover never fails the split", async () => {
+    const { db, calls } = stubDb()
+    db.threadForks = () => {
+      throw new Error("lineage unreadable")
+    }
+    const res = await split({ messageId: "m2" }, db)
+    expect(res.status).toBe(201)
+    expect((await res.json()).delegations).toEqual({ watches: 0, queued: 0 })
+    // The other bindings were still copied.
+    expect(calls.map((call) => call[0])).toEqual(["persona", "model", "dir"])
   })
 
   test("no bindings are written when the source has none", async () => {

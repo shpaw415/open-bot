@@ -47,6 +47,7 @@ import {
   teamKeys,
   threadDirAssignments,
   threadDirs,
+  threadForks,
   threadModels,
   threadPersonas,
   threadQueue,
@@ -734,6 +735,16 @@ export type DelegationWatch = {
   createdAt: number
   wokenAt: number | null
   pending: boolean
+}
+
+/** One thread split: `sessionId` is the branch, forked from `sourceSessionId`. */
+export type ThreadFork = {
+  userId: string
+  sessionId: string
+  sourceSessionId: string
+  messageId: string
+  /** When the split happened. */
+  createdAt: number
 }
 
 export type ThreadRelayGrant = {
@@ -3105,6 +3116,41 @@ export function openDatabase(path: string) {
         .where(eq(delegationWatches.userId, userId))
         .all()
     },
+    delegationWatchesByCreator(userId: string, creatorSessionId: string) {
+      return orm
+        .select()
+        .from(delegationWatches)
+        .where(
+          and(
+            eq(delegationWatches.userId, userId),
+            eq(delegationWatches.creatorSessionId, creatorSessionId),
+          ),
+        )
+        .all()
+    },
+    /**
+     * Moves watches to another coordinator (a thread split hands the source's
+     * delegations to its branch). Wake state travels untouched: a row already
+     * woken this cycle stays woken. Returns how many rows moved.
+     */
+    rehomeDelegationWatches(
+      userId: string,
+      ids: string[],
+      creatorSessionId: string,
+    ) {
+      if (ids.length === 0) return 0
+      return orm
+        .update(delegationWatches)
+        .set({ creatorSessionId })
+        .where(
+          and(
+            eq(delegationWatches.userId, userId),
+            inArray(delegationWatches.id, ids),
+          ),
+        )
+        .returning({ id: delegationWatches.id })
+        .all().length
+    },
     pendingDelegationWatches(userId: string, creatorSessionId: string) {
       return orm
         .select()
@@ -3178,6 +3224,43 @@ export function openDatabase(path: string) {
           and(
             eq(delegationWatches.userId, userId),
             eq(delegationWatches.creatorSessionId, sessionId),
+          ),
+        )
+        .run()
+    },
+    // --- thread splits (the branch lineage) ---
+    setThreadFork(row: ThreadFork) {
+      orm
+        .insert(threadForks)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [threadForks.userId, threadForks.sessionId],
+          set: {
+            sourceSessionId: row.sourceSessionId,
+            messageId: row.messageId,
+            createdAt: row.createdAt,
+          },
+        })
+        .run()
+    },
+    /** Every fork row of the user, oldest first — the lineage the split walks. */
+    threadForks(userId: string): ThreadFork[] {
+      return (
+        orm
+          .select()
+          .from(threadForks)
+          .where(eq(threadForks.userId, userId))
+          .orderBy(asc(threadForks.createdAt), asc(threadForks.sessionId))
+          .all() ?? []
+      )
+    },
+    clearThreadFork(userId: string, sessionId: string) {
+      orm
+        .delete(threadForks)
+        .where(
+          and(
+            eq(threadForks.userId, userId),
+            eq(threadForks.sessionId, sessionId),
           ),
         )
         .run()
@@ -4216,6 +4299,7 @@ export function openDatabase(path: string) {
         tx.delete(threadRelayGrants)
           .where(eq(threadRelayGrants.userId, userId))
           .run()
+        tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
         tx.delete(threadScreens).where(eq(threadScreens.userId, userId)).run()
         tx.delete(threadTitles).where(eq(threadTitles.userId, userId)).run()
@@ -4255,6 +4339,7 @@ export function openDatabase(path: string) {
         tx.delete(threadRelayGrants)
           .where(eq(threadRelayGrants.userId, userId))
           .run()
+        tx.delete(threadForks).where(eq(threadForks.userId, userId)).run()
         tx.delete(threadQueue).where(eq(threadQueue.userId, userId)).run()
         tx.delete(threadScreens).where(eq(threadScreens.userId, userId)).run()
         tx.delete(threadDirAssignments)

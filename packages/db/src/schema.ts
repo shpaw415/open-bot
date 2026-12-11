@@ -566,6 +566,27 @@ export const threadRelayGrants = sqliteTable(
   ],
 )
 
+// A thread split ("New thread up to this message"): the branch, the thread
+// its messages were forked from, and the message it ends at. `createdAt` is
+// the split itself — a delegation watch created before it was handed over
+// to the branch, one created after was started by the branch. The lineage
+// (source → branch → branch of a branch) decides where council and teammate
+// wakes go: the newest branch of a conversation coordinates them.
+export const threadForks = sqliteTable(
+  "thread_forks",
+  {
+    userId: text("user_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    sourceSessionId: text("source_session_id").notNull(),
+    messageId: text("message_id").notNull(),
+    createdAt: integer("created_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.sessionId] }),
+    index("thread_forks_user_source").on(table.userId, table.sourceSessionId),
+  ],
+)
+
 export const cronJobs = sqliteTable(
   "cron_jobs",
   {
