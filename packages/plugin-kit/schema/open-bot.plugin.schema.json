@@ -283,6 +283,33 @@
             "type": "boolean",
             "default": true,
             "description": "Omitted = executable (true): installers treat files without an explicit exec flag as executable code. Set false for a plain data file."
+          },
+          "vendored": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "version", "path"],
+            "description": "Declares that this file's bytes are an unmodified file of a published npm package version. The declaration is only a claim: the bytes are provenance-checked against the registry's tarball and integrity wherever the payload windows apply, and a file that does not match is an ordinary payload.",
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 214,
+                "pattern": "^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$",
+                "description": "The npm package name, lowercase, optionally scoped."
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\\+[0-9A-Za-z.-]+)?$",
+                "description": "One exact version. Never a range or a tag: a range could resolve to different bytes."
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200,
+                "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\\\\\u0000-\\u001f\\u007f]{1,200}$",
+                "description": "The file inside the package (under its package/ folder), as the tarball names it: no leading /, no .. segment, no backslash."
+              }
+            }
           }
         }
       }
