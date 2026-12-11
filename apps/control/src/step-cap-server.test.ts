@@ -31,6 +31,13 @@ const prompts: Record<string, unknown>[] = []
 const nudges: Record<string, unknown>[] = []
 // Sessions the daemon reports busy with a tool that hung an hour ago.
 let stuckSessions: string[] = []
+// Transcripts with message ids and times, for the split route; a session
+// without one answers the stuck fixture.
+const transcripts: Record<string, unknown[]> = {}
+const stamped = (id: string, role: string, created: number) => ({
+  info: { id, role, time: { created } },
+  parts: [],
+})
 const upstream = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -41,26 +48,34 @@ const upstream = Bun.serve({
       return Response.json({ id: `ses_${created}` }, { status: 201 })
     }
     if (req.method === "GET" && /^\/session\/(?!status$)[^/]+$/.test(path))
-      return Response.json({ parentID: null, title: "New session" })
+      return Response.json({
+        id: path.split("/")[2],
+        parentID: null,
+        title: "New session",
+      })
     if (req.method === "GET" && path === "/session/status")
       return Response.json(
         Object.fromEntries(stuckSessions.map((id) => [id, { type: "busy" }])),
       )
     if (req.method === "GET" && path.endsWith("/message"))
-      return Response.json([
-        {
-          parts: [
-            {
-              type: "tool",
-              state: {
-                status: "running",
-                time: { start: Date.now() - 3_600_000 },
-                input: { command: "sleep 9999" },
+      return Response.json(
+        transcripts[path.split("/")[2] ?? ""] ?? [
+          {
+            parts: [
+              {
+                type: "tool",
+                state: {
+                  status: "running",
+                  time: { start: Date.now() - 3_600_000 },
+                  input: { command: "sleep 9999" },
+                },
               },
-            },
-          ],
-        },
-      ])
+            ],
+          },
+        ],
+      )
+    if (req.method === "POST" && path.endsWith("/fork"))
+      return Response.json({ id: "ses_fork", title: "New session (fork #1)" })
     if (req.method === "POST" && path.endsWith("/abort"))
       return Response.json({})
     if (
@@ -160,6 +175,7 @@ beforeEach(() => {
   prompts.length = 0
   nudges.length = 0
   stuckSessions = []
+  for (const key of Object.keys(transcripts)) delete transcripts[key]
 })
 
 async function call(
@@ -312,5 +328,89 @@ describe("step-cap binding through the dashboard routes (#168)", () => {
       expect(JSON.stringify(body)).toContain(
         "stopped automatically by the stuck-command watchdog",
       )
+  })
+})
+
+describe("a branch takes over the source's delegations through the split route", () => {
+  test("the split re-homes the watches and each thread is told where the wakes go", async () => {
+    const cookie = await login()
+    const watch = (
+      id: string,
+      subject: string,
+      councilId: string,
+      at: number,
+    ) =>
+      db.createDelegationWatch({
+        id,
+        userId: user.id,
+        kind: "council",
+        creatorSessionId: "ses_src",
+        subjectSessionId: subject,
+        councilId,
+        createdAt: at,
+        wokenAt: null,
+        pending: false,
+      })
+    // One council the copied messages show, one the source started after
+    // the message the branch ends at.
+    watch("shown", "ses_member", "c1", 2500)
+    watch("later", "ses_late", "c2", 3500)
+    transcripts.ses_src = [
+      stamped("m1", "user", 1000),
+      stamped("m2", "assistant", 2000),
+      stamped("m3", "user", 3000),
+    ]
+
+    const split = await call("/api/opencode/session/ses_src/split", {
+      method: "POST",
+      cookie,
+      body: { messageId: "m2" },
+    })
+    expect(split.status).toBe(201)
+    expect((await split.json()).delegations).toEqual({ watches: 1, queued: 0 })
+
+    // What the thread list reads to lift a hidden member's busy state.
+    const delegations = await (
+      await call("/api/delegations", { cookie })
+    ).json()
+    expect(delegations.watches).toEqual([
+      {
+        kind: "council",
+        creator: "ses_fork",
+        subject: "ses_member",
+        councilId: "c1",
+      },
+      {
+        kind: "council",
+        creator: "ses_src",
+        subject: "ses_late",
+        councilId: "c2",
+      },
+    ])
+
+    // The branch's next prompt carries the handover line; so does the
+    // source's, naming the branch that holds the members now.
+    prompts.length = 0
+    const inBranch = await call("/api/opencode/session/ses_fork/message", {
+      method: "POST",
+      cookie,
+      body: { parts: [{ type: "text", text: "continue" }] },
+    })
+    expect(inBranch.status).toBe(200)
+    const inSource = await call("/api/opencode/session/ses_src/message", {
+      method: "POST",
+      cookie,
+      body: { parts: [{ type: "text", text: "and now?" }] },
+    })
+    expect(inSource.status).toBe(200)
+    expect(String(prompts[0]?.system)).toContain(
+      "Thread handover: this conversation is a branch",
+    )
+    expect(String(prompts[0]?.system)).toContain("members ses_member")
+    expect(String(prompts[0]?.system)).toContain("Your session id is ses_fork")
+    expect(String(prompts[1]?.system)).toContain(
+      "A branch of this conversation (ses_fork) now coordinates",
+    )
+    expect(String(prompts[1]?.system)).toContain("— ses_member.")
   })
 })

@@ -1,5 +1,10 @@
 import type { Db } from "@open-bot/db"
 import { storedThreadAgent } from "./effort"
+import {
+  type Handover,
+  handOverDelegations,
+  splitBoundaryTime,
+} from "./thread-handover"
 import { CRON_TITLE_PREFIX, WORKER_TITLE_PREFIX } from "./threads"
 
 // Split a dashboard thread at one message: the new thread ends at the
@@ -12,6 +17,11 @@ import { CRON_TITLE_PREFIX, WORKER_TITLE_PREFIX } from "./threads"
 // with no boundary when M is the thread's last raw message. Forked
 // sessions are top-level with fresh message ids and the title
 // "<source title> (fork #N)".
+//
+// The branch continues the conversation, so it inherits the source's
+// control-plane bindings and takes over the delegations its copied history
+// shows (thread-handover.ts): a council the branch resumes reports to the
+// branch, not to the thread it was forked from.
 
 export type SplitBoundary =
   | { forkMessageId: string | null; copied: number }
@@ -183,6 +193,24 @@ export async function splitThread(opts: {
     return json({ error: "thread fork failed", code: "fork_failed" }, 502)
   const newId = forked.id
 
+  // The branch's copied history names the source's councils and teammates,
+  // so it takes over their delegation watches — first, before the other
+  // bindings: a member can go idle any moment, and its wake must already
+  // be bound to the branch when it does.
+  let handover: Handover = { watches: 0, queued: 0 }
+  try {
+    handover = handOverDelegations(db, {
+      userId,
+      source: sessionId,
+      branch: newId,
+      messageId,
+      boundaryAt: splitBoundaryTime(messages, boundary.copied),
+      createdAt: Date.now(),
+    })
+  } catch {
+    // never fail the split for it; the next split re-walks the lineage
+  }
+
   // The branch continues the same conversation, so it inherits the
   // source thread's control-plane bindings: persona (its scope re-applies
   // on the next dashboard prompt), model/effort pick, step-cap binding, and folder. Best
@@ -219,6 +247,9 @@ export async function splitThread(opts: {
       sourceId: sessionId,
       messageId,
       copiedMessages: boundary.copied,
+      // Delegations the branch took over: watch rows, and the wake rows
+      // queued for them that followed.
+      delegations: handover,
     },
     201,
   )

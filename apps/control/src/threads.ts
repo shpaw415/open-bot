@@ -77,6 +77,7 @@ import {
   sanitizeDirName,
   type ThreadDirView,
 } from "./thread-dirs"
+import { releaseBranchDelegations } from "./thread-handover"
 import {
   clearDeferredPosts,
   parseDeferredAt,
@@ -1061,6 +1062,9 @@ export async function cleanupDeletedThread(
   userId: string,
   sessionId: string,
 ): Promise<void> {
+  // A branch gives back what it inherited before anything of it is dropped
+  // (the queue and the watches go a few lines below).
+  await releaseBranchDelegations(db, userId, sessionId).catch(() => {})
   // A sandbox thread's delete destroys its container too (idempotent).
   await destroySandboxBySession(db, userId, sessionId).catch(() => {})
   db.clearThreadPersona(userId, sessionId)
@@ -1068,6 +1072,9 @@ export async function cleanupDeletedThread(
   db.clearThreadQueue(userId, sessionId)
   db.clearThreadTitle(userId, sessionId)
   db.clearThreadDir(userId, sessionId)
+  // The split lineage of a deleted branch goes with it; rows naming it as a
+  // source stay, since the branches below it were still forked from it.
+  db.clearThreadFork?.(userId, sessionId)
   db.clearCouncilMember(userId, sessionId)
   db.deleteDelegationWatches(userId, sessionId)
   db.deleteDelegationWatchesByCreator(userId, sessionId)
