@@ -53,7 +53,8 @@ no rate limit, no MIME rewriting, and WebSockets upgrade through. What is
 different from the direct `127.0.0.1:<port>` URL:
 
 - The frame is an opaque origin: storage and `getUserMedia` go through the
-  injected shim (see the `plugin` skill's device-access section), and the
+  injected shim (see *Devices* in
+  `~/.config/opencode/skills/plugin/reference/dashboard-pages.md`), and the
   capability token in the path expires after ~10 idle minutes — a stale
   embed reloads.
 - Every asset request is one control-plane → desktop round trip over the

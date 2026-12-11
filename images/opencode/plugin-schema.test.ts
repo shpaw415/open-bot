@@ -4,10 +4,17 @@ import { join } from "node:path"
 
 const entrypoint = readFileSync(join(import.meta.dir, "entrypoint.sh"), "utf8")
 const dockerfile = readFileSync(join(import.meta.dir, "Dockerfile"), "utf8")
-const seedSkill = readFileSync(
-  join(import.meta.dir, "seed/skills/plugin/SKILL.md"),
-  "utf8",
-)
+// The whole seed skill: the operator's manual plus the reference files
+// beside it — a contract may live in either.
+const seedSkill = [
+  "SKILL.md",
+  "reference/manifest-fields.md",
+  "reference/dashboard-pages.md",
+]
+  .map((file) =>
+    readFileSync(join(import.meta.dir, "seed/skills/plugin", file), "utf8"),
+  )
+  .join("\n")
 const schema = JSON.parse(
   readFileSync(
     join(

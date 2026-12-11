@@ -28,7 +28,7 @@ The dashboard injects `window.openbot` into every plugin frame, ahead of the pag
 - The page's own `fetch`/XHR calls to its page server carry `x-open-bot-thread`, `x-open-bot-thread-title`, `x-open-bot-thread-persona` (title and persona percent-encoded — `decodeURIComponent`). A header you set yourself is left alone; requests to another origin carry nothing. The document request gets the same facts as query params (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`), so a server-rendered page can use them too.
 - `await openbot.pane.navigate(path)` asks the pane to render another of the plugin's routes (the page reloads there), `openbot.pane.setWidth(share)` resizes it, `openbot.pane.close()` closes it.
 
-Store the thread id as an opaque string and scope every query by it (`WHERE thread_id = ?`); never parse it.
+Store the thread id as an opaque string and scope every query by it (`WHERE thread_id = ?`); never parse it. Do not copy the title or the persona into the database — they are conversation content and they change; keep the id and read the rest from `openbot.context` when you render.
 
 ## The synced database (`dashboard.database`)
 
@@ -99,4 +99,89 @@ The page server's requests learn the conversation from the `x-open-bot-thread*` 
 
 ## Test it
 
-`bun test` your server logic against `bun:sqlite` with the same tables. The bridge and the database routes need the real control plane: install the checkout (`ob-plugin install --path ~/plugins-create/<slug>` — it runs with `bun --hot`), then click the chat's action button and exercise the page. The `ob-preview` embed carries no `window.openbot` and its server has no page token the control plane knows (its database calls answer 401), so it cannot exercise this surface — say so when you show a preview.
+The button, the pane and `window.openbot` exist only in the user's dashboard — this desktop's browser cannot open the dashboard — so test what you can reach, in this order, and say what stayed unverified:
+
+1. **`bun test` the page's data logic against a stub.** Keep the queries in a small module that takes `db` and the thread id (no DOM, no `window`), and test it with this `window.openbot` — the bridge's shape over an in-memory SQLite holding your declared tables. It lives under `test/`, never in `files[]`: it does not ship.
+
+   ```ts
+   // server/notes.ts — the page's data logic, no DOM
+   export type Db = {
+     all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>
+     run(sql: string, params?: unknown[]): Promise<{ changes: number; lastInsertRowid: number | null }>
+   }
+   export const listNotes = (db: Db, threadId: string) =>
+     db.all<{ id: string; body: string }>("SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC", [threadId])
+   export const addNote = (db: Db, threadId: string, body: string) =>
+     db.run("INSERT INTO notes (id, thread_id, body, updated_at) VALUES (?, ?, ?, ?)", [crypto.randomUUID(), threadId, body, Date.now()])
+   ```
+
+   ```ts
+// test/openbot.ts
+import { Database, type SQLQueryBindings } from "bun:sqlite"
+
+type Thread = { id: string; title: string; persona: string | null } | null
+type Table = { name: string; columns: { name: string; type: string; primaryKey?: boolean; notNull?: boolean }[] }
+
+/** A `window.openbot` for `bun test`: the bridge's shape over an in-memory SQLite holding the declared tables. */
+export function openbotStub(tables: Table[]) {
+  const sqlite = new Database(":memory:")
+  for (const t of tables)
+    sqlite.run(`CREATE TABLE ${t.name} (${t.columns.map((c) => `${c.name} ${c.type}${c.primaryKey ? " PRIMARY KEY" : ""}${c.notNull ? " NOT NULL" : ""}`).join(", ")})`)
+  const contextListeners = new Set<(context: unknown) => void>()
+  const changeListeners = new Set<() => void>()
+  const bind = (params: unknown[]) => params as SQLQueryBindings[]
+  const rows = <T>(sql: string, params: unknown[]) => sqlite.query(sql).all(...bind(params)) as T[]
+  const run = async (sql: string, params: unknown[] = []) => {
+    const { changes, lastInsertRowid } = sqlite.run(sql, bind(params))
+    for (const l of changeListeners) l()
+    return { changes: Number(changes), lastInsertRowid: lastInsertRowid === null ? null : Number(lastInsertRowid) }
+  }
+  const openbot = {
+    context: { plugin: { id: "test" }, action: { id: "test" }, thread: { id: "ses_a", title: "Thread A", persona: null } as Thread },
+    onContext(listener: (context: unknown) => void) { contextListeners.add(listener); return () => contextListeners.delete(listener) },
+    pane: { navigate: async () => {}, setWidth: async () => {}, close: async () => {} },
+    /** The test switches conversation, as the dashboard does when the person opens another thread. */
+    setThread(thread: Thread) { openbot.context = { ...openbot.context, thread }; for (const l of contextListeners) l(openbot.context) },
+    db: {
+      status: "ready",
+      async all<T = Record<string, unknown>>(sql: string, params: unknown[] = []) { return rows<T>(sql, params) },
+      async get<T = Record<string, unknown>>(sql: string, params: unknown[] = []) { return rows<T>(sql, params)[0] },
+      run,
+      async tx(stmts: { sql: string; params?: unknown[] }[]) { const out = []; for (const s of stmts) out.push(await run(s.sql, s.params)); return out },
+      async sync() {},
+      onChange(listener: () => void) { changeListeners.add(listener); return () => changeListeners.delete(listener) },
+    },
+  }
+  return openbot
+}
+   ```
+
+   ```ts
+// notes.test.ts
+import { expect, test } from "bun:test"
+import manifest from "./open-bot.plugin.json"
+import { openbotStub } from "./test/openbot"
+import { addNote, listNotes } from "./server/notes"
+
+// The declared tables, read from the manifest — the stub never drifts from it.
+const ob = openbotStub(manifest.dashboard.database.tables)
+
+test("notes are scoped to the conversation and survive a switch", async () => {
+  await addNote(ob.db, ob.context.thread?.id ?? "", "first")
+  ob.setThread({ id: "ses_b", title: "Thread B", persona: null })
+  expect(await listNotes(ob.db, "ses_a")).toHaveLength(1)
+  expect(await listNotes(ob.db, "ses_b")).toHaveLength(0)
+})
+   ```
+
+2. **The installed copy, server side.** `ob-plugin install --path ~/plugins-create/<slug>` (a local install runs `bun --hot`), then `ob-plugin page <slug>` for the port. Your server's `db("query" | "exec")` now carries the page token the control plane issued it — a token no command prints for you — so let the route that reads the database also take the exact owner token, then call it with what `ob-plugin owner-token <slug>` prints: rows back over loopback prove the whole server → control plane → database path. Take the exact token only — the scaffold's `ownerAuthorized()` is open while no owner token is configured and would open the route to anyone. Under a bare `bun server/server.ts` the page token was never issued, so the same route answers its failure (502 in the reference plugin) — assert that too, and never show it as empty data.
+
+   ```ts
+   const notesAuthorized = (req: Request) =>
+     authorized(req) ||
+     (expectedOwner !== "" &&
+       req.headers.get("x-open-bot-owner-token") === expectedOwner)
+   ```
+3. **The button is the user's click.** You cannot press it. After 1 and 2, end with one line asking the person to click the button in their chat (it stays disabled until a conversation is open when it declares `context`) and say what should happen — or state plainly that the pane is unverified. Never report the pane as tested.
+
+The `ob-preview` embed carries no `window.openbot` and its server has no page token the control plane knows (its database calls answer 401), so a preview cannot exercise this surface — say so when you show a preview.

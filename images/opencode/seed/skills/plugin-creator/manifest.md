@@ -6,7 +6,7 @@ The scaffold writes `open-bot.plugin.json` for you; edit it in place. Unknown fi
 2. Extract just the field from the schema:
    `jq '.properties.<section>' ~/.config/opencode/skills/plugin/open-bot.plugin.schema.json`
    Field `description`s in the schema carry the real contract (prefix stripping, caps, formats).
-3. Only then grep the `plugin` skill for the section.
+3. Only then read that section of the `plugin` skill's reference: `~/.config/opencode/skills/plugin/reference/manifest-fields.md`.
 
 ## Field discipline
 

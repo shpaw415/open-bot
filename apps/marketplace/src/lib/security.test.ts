@@ -601,3 +601,21 @@ describe("payload extraction", () => {
     expect(extracted.size).toBe(0)
   })
 })
+
+// The reviewer is told what the chat-action surface grants: the synced
+// database is reachable from the page server, and the page is told the open
+// conversation — both judged by what the plugin does with them.
+test("the security prompt knows chat actions, the conversation and the database", () => {
+  const request = glmReviewRequest("plugin content") as {
+    messages: { role: string; content: string }[]
+  }
+  const system = request.messages[0]?.content ?? ""
+  for (const expected of [
+    "dashboard.database",
+    "/api/plugins/db/query",
+    "x-open-bot-thread",
+    "dashboard.actions",
+  ]) {
+    expect(system).toContain(expected)
+  }
+})

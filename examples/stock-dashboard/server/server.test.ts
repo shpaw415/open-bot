@@ -1,35 +1,46 @@
 // The reference plugin models the guard its own documentation mandates: the
 // control plane injects the page token on every proxied request, and nothing
-// beyond /healthz answers without it.
+// beyond /healthz answers without it — except /api/notes, which also takes the
+// exact owner token so the desktop agent can exercise the server-side database
+// read on an installed copy (no command prints the page token).
 //
-// The server runs in its own process and is asked over node:http on purpose.
-// In a whole-repository `bun test` an earlier file may have replaced this
-// process's fetch or window globals, and set nothing here may leak into a
-// later file — so nothing here is set on this process at all.
+// The servers run in their own processes and are asked over node:http on
+// purpose. In a whole-repository `bun test` an earlier file may have replaced
+// this process's fetch or window globals, and nothing here is set on this
+// process at all.
 import { afterAll, expect, test } from "bun:test"
 import { request as httpRequest } from "node:http"
 import { join } from "node:path"
 
 const token = "a".repeat(64)
-// A fresh port per run: another server of this example must not answer for it.
-const port = 20_000 + Math.floor(Math.random() * 20_000)
+const owner = "c".repeat(64)
 
-const child = Bun.spawn(["bun", join(import.meta.dir, "server.ts")], {
-  env: {
-    ...process.env,
-    OPEN_BOT_PAGE_PORT: String(port),
-    OPEN_BOT_PAGE_TOKEN: token,
-    // The checkout branch of the "/" route: the HTML import, not a bundle.
-    OPEN_BOT_PAGE_UI: "",
-    // No control plane here: the plugin database is reachable only from a
-    // running desktop, so the server-side read must refuse, not hang.
-    OPEN_BOT_CONTROL_URL: "http://127.0.0.1:9",
-  },
-  stdout: "ignore",
-  stderr: "pipe",
-})
+type Server = { child: Subprocess; port: number }
+
+// A fresh port per server: another server of this example must not answer
+// for it.
+function start(extraEnv: Record<string, string>): Server {
+  const port = 20_000 + Math.floor(Math.random() * 20_000)
+  const child = Bun.spawn(["bun", join(import.meta.dir, "server.ts")], {
+    env: {
+      ...process.env,
+      OPEN_BOT_PAGE_PORT: String(port),
+      OPEN_BOT_PAGE_TOKEN: token,
+      // The checkout branch of the "/" route: the HTML import, not a bundle.
+      OPEN_BOT_PAGE_UI: "",
+      // No control plane here: the plugin database is reachable only from a
+      // running desktop, so the server-side read must refuse, not hang.
+      OPEN_BOT_CONTROL_URL: "http://127.0.0.1:9",
+      ...extraEnv,
+    },
+    stdout: "ignore",
+    stderr: "pipe",
+  })
+  return { child, port }
+}
 
 function status(
+  server: Server,
   method: string,
   path: string,
   headers: Record<string, string> = {},
@@ -37,7 +48,7 @@ function status(
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
-      { host: "127.0.0.1", port, method, path, headers },
+      { host: "127.0.0.1", port: server.port, method, path, headers },
       (res) => {
         res.resume()
         res.on("end", () => resolve(res.statusCode ?? 0))
@@ -48,37 +59,46 @@ function status(
   })
 }
 
-async function waitForServer() {
+async function waitForServer(server: Server) {
   for (let attempt = 0; attempt < 100; attempt++) {
-    const up = await status("GET", "/healthz")
+    const up = await status(server, "GET", "/healthz")
       .then((code) => code === 200)
       .catch(() => false)
     if (up) return
     await Bun.sleep(50)
   }
   throw new Error(
-    `server did not come up:\n${await new Response(child.stderr).text()}`,
+    `server did not come up:\n${await new Response(server.child.stderr).text()}`,
   )
 }
 
+// An installed server: both tokens configured.
+const installed = start({ OPEN_BOT_PAGE_OWNER_TOKEN: owner })
+// A server started without an owner token: nothing may lean on one.
+const noOwner = start({ OPEN_BOT_PAGE_OWNER_TOKEN: "" })
+
 const withToken = { "x-open-bot-page-token": token }
+const withOwner = { "x-open-bot-owner-token": owner }
 
 test("healthz is open and every other route needs the exact page token", async () => {
-  await waitForServer()
+  await waitForServer(installed)
 
-  expect(await status("GET", "/api/summary")).toBe(401)
-  expect(await status("GET", "/mentions")).toBe(401)
-  expect(await status("POST", "/api/items", {}, "{}")).toBe(401)
+  expect(await status(installed, "GET", "/api/summary")).toBe(401)
+  expect(await status(installed, "GET", "/mentions")).toBe(401)
+  expect(await status(installed, "POST", "/api/items", {}, "{}")).toBe(401)
   expect(
-    await status("GET", "/api/summary", {
+    await status(installed, "GET", "/api/summary", {
       "x-open-bot-page-token": "b".repeat(64),
     }),
   ).toBe(401)
+  // The owner proof opens /api/notes only.
+  expect(await status(installed, "GET", "/api/summary", withOwner)).toBe(401)
 
-  expect(await status("GET", "/api/summary", withToken)).toBe(200)
-  expect(await status("GET", "/mentions", withToken)).toBe(200)
+  expect(await status(installed, "GET", "/api/summary", withToken)).toBe(200)
+  expect(await status(installed, "GET", "/mentions", withToken)).toBe(200)
   expect(
     await status(
+      installed,
       "POST",
       "/api/items",
       { ...withToken, "content-type": "application/json" },
@@ -86,30 +106,73 @@ test("healthz is open and every other route needs the exact page token", async (
     ),
   ).toBe(201)
   // The seeded items are ids 1-3, so the one just added is 4.
-  expect(await status("DELETE", "/api/items/4", withToken)).toBe(200)
+  expect(await status(installed, "DELETE", "/api/items/4", withToken)).toBe(200)
 
   // Still closed after the guarded calls.
-  expect(await status("GET", "/api/items")).toBe(401)
+  expect(await status(installed, "GET", "/api/items")).toBe(401)
 })
 
 test("the notes page and its server-side database read", async () => {
   // The page a chat action opens: the same bundle, on /notes. The static
   // page shells ("/" and "/notes") are served before fetch(); every data
-  // route behind them needs the token.
-  expect(await status("GET", "/notes")).toBe(200)
+  // route behind them needs a credential.
+  expect(await status(installed, "GET", "/notes")).toBe(200)
 
   // The page server reads the plugin's database through the control plane;
   // which conversation is the page's statement (the frame bridge's header).
-  expect(await status("GET", "/api/notes", withToken)).toBe(400)
+  expect(await status(installed, "GET", "/api/notes", withToken)).toBe(400)
   expect(
-    await status("GET", "/api/notes", {
+    await status(installed, "GET", "/api/notes", {
       ...withToken,
+      "x-open-bot-thread": "ses_1",
+    }),
+  ).toBe(502)
+  expect(await status(installed, "GET", "/api/notes")).toBe(401)
+  expect(
+    await status(installed, "GET", "/api/notes", {
+      "x-open-bot-owner-token": "d".repeat(64),
+      "x-open-bot-thread": "ses_1",
+    }),
+  ).toBe(401)
+})
+
+test("the exact owner token reaches the database read on an installed server", async () => {
+  // What `ob-plugin owner-token <id>` prints lets the desktop agent exercise
+  // the route: past the guard, then the control plane's answer (unreachable
+  // here, so the route's own failure — never a hang, never empty data).
+  expect(await status(installed, "GET", "/api/notes", withOwner)).toBe(400)
+  expect(
+    await status(installed, "GET", "/api/notes", {
+      ...withOwner,
       "x-open-bot-thread": "ses_1",
     }),
   ).toBe(502)
 })
 
+test("without a configured owner token the header opens nothing", async () => {
+  await waitForServer(noOwner)
+
+  // Not "open while none is configured": the page token is still required.
+  expect(await status(noOwner, "GET", "/api/notes")).toBe(401)
+  expect(
+    await status(noOwner, "GET", "/api/notes", {
+      ...withOwner,
+      "x-open-bot-thread": "ses_1",
+    }),
+  ).toBe(401)
+  expect(
+    await status(noOwner, "GET", "/api/notes", {
+      "x-open-bot-owner-token": "",
+      "x-open-bot-thread": "ses_1",
+    }),
+  ).toBe(401)
+  expect(await status(noOwner, "GET", "/api/summary", withOwner)).toBe(401)
+  expect(await status(noOwner, "GET", "/api/notes", withToken)).toBe(400)
+})
+
 afterAll(async () => {
-  child.kill()
-  await child.exited
+  for (const { child } of [installed, noOwner]) {
+    child.kill()
+    await child.exited
+  }
 })
