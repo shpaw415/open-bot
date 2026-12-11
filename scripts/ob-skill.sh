@@ -64,16 +64,24 @@ request() {
     [1-5][0-9][0-9]) req_out=${req_out%"$newline"*} ;;
     *) http_code=0 ;;
   esac
-  # A non-2xx answer is an object with .error, .code and .httpStatus — also
-  # when a proxy answered with HTML instead of JSON.
+  # A 2xx answer is returned as it came (#317: this branch used to match every
+  # 1xx-5xx status, 200 included, so each healthy answer gained an error and
+  # every verb exited 1). Anything else is an object with .error, .code and
+  # .httpStatus — also when a proxy answered with HTML instead of JSON, or
+  # with nothing. A fallback names the status and the body's key names, never
+  # a value.
   case "$http_code" in
+    2[0-9][0-9]) ;;
     [1-5][0-9][0-9])
-      if printf '%s' "$req_out" | jq -e 'type == "object"' >/dev/null 2>&1; then
+      if [ -z "$req_out" ]; then
+        req_out=$(jq -cn --argjson status "$http_code" \
+          '{error:("control plane answered HTTP " + ($status|tostring) + " with an empty body"), code:"http_error", httpStatus:$status}')
+      elif printf '%s' "$req_out" | jq -e 'type == "object"' >/dev/null 2>&1; then
         req_out=$(printf '%s' "$req_out" | jq --argjson status "$http_code" \
-          '. + {httpStatus:$status} | if .error then . else . + {error:"control plane answered without an error body", code:(.code // "http_error")} end')
+          '(. | keys | join(", ")) as $keys | . + {httpStatus:$status} | if .error then . else . + {error:("control plane answered HTTP " + ($status|tostring) + " without an error body (keys: " + $keys + ")"), code:(.code // "http_error")} end')
       else
         req_out=$(jq -cn --argjson status "$http_code" \
-          '{error:"control plane answered with a non-JSON body", code:"http_error", httpStatus:$status}')
+          '{error:("control plane answered with a non-JSON body (HTTP " + ($status|tostring) + ")"), code:"http_error", httpStatus:$status}')
       fi
       ;;
   esac
