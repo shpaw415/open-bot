@@ -171,6 +171,35 @@ describe("staleWakeLine", () => {
       expect(staleWakeLine([asked(text)], NOW)).toContain("Stale wake:")
   })
 
+  test("the recalled context the memory plugin puts in front is not the prompt", () => {
+    // The OpenViking plugin unshifts the recalled context onto the user
+    // message as its own `synthetic` text part: on the daemon, a wake does
+    // not start at index 0.
+    const line = staleWakeLine(
+      [
+        {
+          info: { role: "user", time: { created: NOW - 60_000 } },
+          parts: [
+            {
+              type: "text",
+              text: "<openviking-context>\n## Message:\nship the plugin\n…</openviking-context>",
+              synthetic: true,
+            },
+            { type: "text", text: stamped(WAKE, WAKE_AT) },
+            {
+              type: "file",
+              url: "data:image/png;base64,AAAA",
+              mime: "image/png",
+            },
+          ],
+        },
+      ],
+      NOW,
+    )
+    expect(line).toContain("Stale wake:")
+    expect(line).toContain(`emitted at ${WAKE_ISO}`)
+  })
+
   test("the line carries the wake's time and never its text", () => {
     // The thread's own words stay in the thread: the line adds the reading
     // and the time, nothing a later prompt would otherwise repeat.
