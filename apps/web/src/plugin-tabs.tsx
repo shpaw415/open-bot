@@ -1944,7 +1944,8 @@ function OpenAppHeader({
 // copied link and Back/Forward all restore the same identity, and the
 // document title names the open app. selectedKey "" (the /apps route)
 // shows the launcher grid on desktop and the home screen on mobile;
-// an open app gets the full pane under OpenAppHeader either way.
+// an open app gets the full pane under OpenAppHeader either way — except
+// the page a chat action opens beside the conversation in the split.
 export function PluginAppsView({
   tabs,
   status,
@@ -1992,6 +1993,13 @@ export function PluginAppsView({
     () => (active && launch?.path ? { ...active, path: launch.path } : active),
     [active, launch?.path],
   )
+  // A chat action opened this page beside the conversation, and it is
+  // still a split pane: no app header. The split's own bar (the switcher
+  // on phones) leaves or closes it, and "back to the apps" has no meaning
+  // for a page bound to the chat — the header would only spend the pane's
+  // height. Maximized out of the split, the page is an ordinary app page
+  // again and the header returns.
+  const quickActionPane = launch !== null && onCloseSplit !== undefined
   // The page asked for another of the plugin's paths: the pane's own URL
   // changes (a reload of the frame), not the pair's history.
   const navigate = useCallback(
@@ -2074,12 +2082,14 @@ export function PluginAppsView({
   const openApp = (tab: PluginTab | null) =>
     tab ? (
       <>
-        <OpenAppHeader
-          tab={tab}
-          favorite={favorites.includes(tab.key)}
-          onClose={onClose}
-          onToggleFavorite={onToggleFavorite}
-        />
+        {quickActionPane ? null : (
+          <OpenAppHeader
+            tab={tab}
+            favorite={favorites.includes(tab.key)}
+            onClose={onClose}
+            onToggleFavorite={onToggleFavorite}
+          />
+        )}
         <AppsStaleBanner status={status} />
         <Box sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
           <PluginTabView
