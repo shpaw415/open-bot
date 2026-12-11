@@ -728,8 +728,9 @@ export async function verifyVendoredRequests(
         resolve("ended")
       }, budgetMs)
     })
+    let leave: (() => void) | undefined
     const gone = new Promise<"ended">((resolve) => {
-      const leave = () => {
+      leave = () => {
         ended = "caller"
         request.abort()
         resolve("ended")
@@ -781,6 +782,7 @@ export async function verifyVendoredRequests(
       ])
     } finally {
       clearTimeout(timer)
+      if (leave) signal?.removeEventListener("abort", leave)
     }
     if (ended)
       for (const { index, name, version, path } of requests)

@@ -1309,3 +1309,88 @@ test("the one-file forms are the package proof of a single claim", async () => {
     detail: "dist/missing.mjs is not a file in pkg@1.0.0",
   })
 })
+
+test("readTarStream checks every entry against the unpacked budget, flags regular+symlink duplicates, and stops at two zero EOF blocks", async () => {
+  const body = encode(katex)
+  const unwantedResult = source([
+    entryBlocks("package/a.js", body),
+    headerBlock("package/unwanted.bin", octal(4 * 1024 * 1024 * 1024)),
+    new Uint8Array(512),
+  ])
+  expect(
+    await readTarStream(
+      unwantedResult.stream,
+      new Map([["package/a.js", "digest"]]),
+      { ...readerOptions, maxUnpackedBytes: 10_000 },
+    ),
+  ).toEqual({ detail: readerOptions.tooLarge })
+  expect(unwantedResult.seen.cancels).toBe(1)
+
+  const overStream = source([
+    new Uint8Array(6_000),
+    new Uint8Array(6_000),
+    new Uint8Array(6_000),
+  ])
+  expect(
+    await readTarStream(
+      overStream.stream,
+      new Map([["package/a.js", "digest"]]),
+      { ...readerOptions, maxUnpackedBytes: 10_000 },
+    ),
+  ).toEqual({ detail: readerOptions.tooLarge })
+  expect(overStream.seen.cancels).toBe(1)
+
+  const linkCollision = tarOf(
+    entryBlocks("package/a.js", body),
+    headerBlock("package/a.js", octal(0), "2"),
+  )
+  expect(
+    await readTarStream(
+      source([linkCollision]).stream,
+      new Map([["package/a.js", "digest"]]),
+      readerOptions,
+    ),
+  ).toEqual({
+    entries: new Map(),
+    duplicated: new Set(["package/a.js"]),
+  })
+
+  const trailingJunk = new Uint8Array(512).fill(0x78)
+  const withTrailing = new Uint8Array(
+    tarOf(entryBlocks("package/a.js", body)).byteLength +
+      trailingJunk.byteLength,
+  )
+  const baseTar = tarOf(entryBlocks("package/a.js", body))
+  withTrailing.set(baseTar, 0)
+  withTrailing.set(trailingJunk, baseTar.byteLength)
+  expect(
+    await readTarStream(
+      source([withTrailing]).stream,
+      new Map([["package/a.js", "digest"]]),
+      readerOptions,
+    ),
+  ).toEqual({
+    entries: new Map([["package/a.js", { sha256: sha256Hex(body) }]]),
+    duplicated: new Set(),
+  })
+})
+
+test("marketplace Pages Functions externalize node:* so browser-targeted builds keep node:crypto", async () => {
+  const repoRoot = join(import.meta.dir, "..", "..", "..")
+  const configText = readFileSync(
+    join(repoRoot, "apps/marketplace/frame-master.config.ts"),
+    "utf8",
+  )
+  expect(configText).toContain('external: ["node:*"]')
+  const built = await Bun.build({
+    entrypoints: [join(import.meta.dir, "vendored-npm.ts")],
+    target: "browser",
+    external: ["node:*"],
+  })
+  expect(built.success).toBe(true)
+  const firstOutput = built.outputs[0]
+  expect(firstOutput).toBeDefined()
+  const output = await firstOutput?.text()
+  expect(output).toContain('"node:crypto"')
+  expect(output).not.toContain("crypto-browserify")
+})
