@@ -268,6 +268,63 @@ describe("docs drift", () => {
     expect(marketplaceReadme).toContain(
       "is an ordinary payload under the ordinary",
     )
+    // The trust floor, what may declare, and the fate of a file the registry
+    // did not vouch for, on the three surfaces that summarize the way: the
+    // card, the docs site and the scaffold's quick reference — the last two
+    // point at the card for the rest.
+    for (const name of [
+      "plugin-creator/payloads.md",
+      "plugins.mdx",
+      "scripts/ob-plugin.sh",
+    ]) {
+      const doc = surfaces.find(([, named]) => named === name)?.[0] ?? ""
+      expect(doc, name).toContain(`${VENDORED_MIN_AGE_DAYS} days`)
+      expect(doc, name).toContain("exec: false")
+      expect(doc, name).toContain("ordinary payload")
+      if (name !== "plugin-creator/payloads.md")
+        expect(doc, name).toContain("payloads.md")
+    }
+  })
+
+  // An example an agent may paste is JSON, or it is a trap: the card's
+  // vendored entry once carried a key without its quotes.
+  test("every JSON block of the payloads card parses, and its examples validate", () => {
+    const card = readFileSync(seedSkill("plugin-creator/payloads.md"), "utf8")
+    const blocks = [...card.matchAll(/```json\n([\s\S]*?)```/g)].map(
+      (match) => match[1] ?? "",
+    )
+    expect(blocks.length).toBeGreaterThanOrEqual(2)
+    for (const block of blocks)
+      expect(() => JSON.parse(block), block).not.toThrow()
+    const entry = JSON.parse(blocks[0] ?? "{}")
+    expect(entry).toMatchObject({
+      name: "katex.mjs",
+      exec: false,
+      vendored: { name: "katex", version: "0.19.1", path: "dist/katex.mjs" },
+    })
+    // The entry validates where the validator would meet it.
+    const around = validatePluginManifest({
+      id: "lazy-demo",
+      name: "Lazy demo",
+      version: "0.1.0",
+      description: "The vendored entry, in a manifest.",
+      author: "open-bot agent",
+      repo: "OWNER/lazy-demo",
+      category: "utilities",
+      tags: [],
+      files: [
+        { name: "server.ts", source: "server/server.ts" },
+        { name: "index.html", source: "server/index.html", exec: false },
+        entry,
+      ],
+      dashboard: {
+        pages: { entry: "server.ts", ui: "server/index.html" },
+      },
+    })
+    expect(around.ok, JSON.stringify(around)).toBe(true)
+    // The whole-manifest example validates as it stands.
+    const example = validatePluginManifest(JSON.parse(blocks[1] ?? "{}"))
+    expect(example.ok, JSON.stringify(example)).toBe(true)
   })
 
   // #297: validate's verdict is its last line only. Every surface that tells
@@ -287,6 +344,18 @@ describe("docs drift", () => {
       expect(text, doc).toContain("rejected for publish")
       expect(text, doc).toContain("unverified")
       expect(text, doc).toContain("valid with warnings")
+    }
+    // `unverified` has two causes and each skill that names the outcome
+    // names both: a plane that did not answer, and one that refused the
+    // check (the reason says which).
+    for (const doc of [
+      "plugin/SKILL.md",
+      "plugin-creator/pages-theme.md",
+      "plugin-creator/testing.md",
+      "plugin-creator/publish.md",
+    ]) {
+      const text = readFileSync(seedSkill(doc), "utf8")
+      expect(text, doc).toMatch(/unverified: <reason>[^\n]{0,160}refused/)
     }
     // The lazy-payload card is reachable from the index.
     expect(

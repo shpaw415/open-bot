@@ -150,6 +150,10 @@ export type RegistryRoute =
 export type NetworkRoutes = {
   // What codeload serves for the tag, by path relative to the repository.
   release: [string, string][]
+  // Served by codeload instead of the archive built from `release`: the
+  // archive's own bytes (one a test built its own way), or "corrupt" for a
+  // body that is not a gzip archive.
+  archive?: ArrayBuffer | "corrupt"
   // What GitHub lists in the repository tree at the tag; absent, the tree
   // answers 404 and nothing is sampled from the repository.
   tree?: { path: string; size: number }[]
@@ -181,15 +185,19 @@ export async function withNetwork<T>(
   globalThis.fetch = (async (input) => {
     const url = String(input)
     if (url.startsWith("https://codeload.github.com/"))
-      return new Response(
-        // GitHub's archive keeps the tag's tree under one root directory.
-        await gzTar(
-          routes.release.map(([path, body]) => [
-            `v${MANIFEST.version}/${path}`,
-            body,
-          ]),
-        ),
-      )
+      return routes.archive === "corrupt"
+        ? new Response("this is not a tarball")
+        : new Response(
+            routes.archive ??
+              // GitHub's archive keeps the tag's tree under one root
+              // directory.
+              (await gzTar(
+                routes.release.map(([path, body]) => [
+                  `v${MANIFEST.version}/${path}`,
+                  body,
+                ]),
+              )),
+          )
     if (url.startsWith("https://api.github.com/") && routes.tree)
       return Response.json({
         tree: routes.tree.map((entry) => ({ ...entry, type: "blob" })),
@@ -205,27 +213,6 @@ export async function withNetwork<T>(
       if ("down" in routes.registry) throw new Error("connect ECONNREFUSED")
       if ("status" in routes.registry)
         return new Response("not found", { status: routes.registry.status })
-      if (url === "https://registry.npmjs.org/katex/0.19.1") {
-        // The abbreviated document: it names the version and its tarball,
-        // and carries no publication time.
-        const route = routes.registry
-        return Response.json({
-          name: "katex",
-          version: "0.19.1",
-          dist: {
-            tarball: NPM_TARBALL,
-            integrity: await npmTarball(route.tarball).then((buffer) =>
-              crypto.subtle.digest("SHA-512", buffer),
-            ).then((hash) =>
-              btoa(
-                Array.from(new Uint8Array(hash), (byte) =>
-                  String.fromCharCode(byte),
-                ).join(""),
-              ),
-            ).then((base64) => `sha512-${base64}`),
-          },
-        })
-      }
       if (url === "https://registry.npmjs.org/katex") {
         const route = routes.registry
         integrity ??= npmTarball(route.tarball)

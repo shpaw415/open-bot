@@ -40,6 +40,15 @@ export type ReviewView = {
   retry: ReviewRetry | null
 }
 
+// The key of each note of a review, as the listing renders it. Two entries
+// may declare one source and get one note each with the same title, so a
+// key made of those alone repeats; the position is part of it.
+export function reviewNoteKeys(
+  notes: { path: string | null; title: string }[],
+): string[] {
+  return notes.map((note, index) => `${index}:${note.path ?? ""}:${note.title}`)
+}
+
 export type PluginListing = {
   status: "pending" | "approved" | "rejected"
   latestVersion: string

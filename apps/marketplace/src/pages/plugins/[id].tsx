@@ -43,6 +43,7 @@ import {
   reviewLabel,
 } from "../../lib/format"
 import { Markdown } from "../../lib/markdown"
+import { reviewNoteKeys } from "../../lib/review-state"
 
 type PluginPageData =
   | { ok: false; error: string }
@@ -595,6 +596,7 @@ function SecurityPanel({
     path: string | null
   }[]
 }) {
+  const noteKeys = reviewNoteKeys(notes)
   return (
     <Card className="p-5">
       <SectionHeading label="Security review" />
@@ -638,9 +640,9 @@ function SecurityPanel({
             ) : null}
             {notes.length > 0 ? (
               <ul aria-label="Review notes" className="mt-3 space-y-2">
-                {notes.map((note) => (
+                {notes.map((note, index) => (
                   <li
-                    key={`${note.path ?? ""}:${note.title}`}
+                    key={noteKeys[index]}
                     className="rounded-[10px] border border-line bg-sunken p-3 text-[13px] leading-5"
                   >
                     <span className="font-medium text-ink">{note.title}</span>

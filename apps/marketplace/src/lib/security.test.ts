@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
-import { gzipSync } from "node:zlib"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import {
   CONCERN,
   EXHAUSTED,
@@ -595,6 +602,21 @@ describe("payload extraction", () => {
 // The reviewer is told what the chat-action surface grants: the synced
 // database is reachable from the page server, and the page is told the open
 // conversation — both judged by what the plugin does with them.
+test("the security prompt knows chat actions, the conversation and the database", () => {
+  const request = glmReviewRequest("plugin content") as {
+    messages: { role: string; content: string }[]
+  }
+  const system = request.messages[0]?.content ?? ""
+  for (const expected of [
+    "dashboard.database",
+    "/api/plugins/db/query",
+    "x-open-bot-thread",
+    "dashboard.actions",
+  ]) {
+    expect(system).toContain(expected)
+  }
+})
+
 test("the vendored verifier hashes with node:crypto, a module both Workers enable", () => {
   // plugin-kit's reader imports node:crypto, which a Worker resolves only
   // under nodejs_compat: without the flag every publish review would fail
@@ -630,21 +652,6 @@ test("the vendored verifier hashes with node:crypto, a module both Workers enabl
   )
 })
 
-test("the security prompt knows chat actions, the conversation and the database", () => {
-  const request = glmReviewRequest("plugin content") as {
-    messages: { role: string; content: string }[]
-  }
-  const system = request.messages[0]?.content ?? ""
-  for (const expected of [
-    "dashboard.database",
-    "/api/plugins/db/query",
-    "x-open-bot-thread",
-    "dashboard.actions",
-  ]) {
-    expect(system).toContain(expected)
-  }
-})
-
 describe("vendored payload files in the review", () => {
   // A renderer past the per-file window, carrying a marker the prompt would
   // show if the file's bytes were in it.
@@ -666,9 +673,13 @@ describe("vendored payload files in the review", () => {
   const day = 86_400_000
   const daysAgo = (days: number) =>
     new Date(Date.now() - days * day).toISOString().slice(0, 10)
-  const manifestWith = (files: PluginManifest["files"]): PluginManifest => ({
+  const manifestWith = (
+    files: PluginManifest["files"],
+    more: Partial<PluginManifest> = {},
+  ): PluginManifest => ({
     ...MANIFEST,
     files,
+    ...more,
   })
   const passAi = () =>
     fakeAi({ security_verdict: [PASS], privacy_verdict: [PASS] })
@@ -763,6 +774,13 @@ describe("vendored payload files in the review", () => {
       // The ordinary payloads are still shown in full.
       expect(prompt.split(filler)).toHaveLength(3)
     }
+    // The heading ends where its list begins: nothing but the colon follows
+    // the last field's description (a quote used to trail it).
+    const heading = promptOf(calls)
+      .split("\n")
+      .find((line) => line.startsWith("VENDORED FILES ("))
+    expect(heading?.endsWith("published):")).toBe(true)
+    expect(heading).not.toContain('"):"')
     // The prompts say what the list means.
     expect(systemOf(calls)).toContain(
       "npm provenance proves byte identity with a published version at least 14 days old — it says nothing about whether the code is harmless",
@@ -834,6 +852,232 @@ describe("vendored payload files in the review", () => {
     expect(prompt).not.toContain("KATEX_SMALL_MARKER")
   })
 
+  test("a verified file is not sampled into the repository sources when it is the only file there to sample", async () => {
+    // The sampling comes back empty — the one file of the tree is the
+    // exempt one. An empty result used to be retried without the exemption,
+    // which read the verified vendor file as a repository source.
+    const { env, calls } = passAi()
+    const review = await withNetwork(
+      {
+        release: [["vendor/katex.mjs", small]],
+        tree: [{ path: "vendor/katex.mjs", size: small.length }],
+        raw: { "vendor/katex.mjs": small },
+        registry: { tarball: publishedSmall },
+      },
+      () => reviewPublish(env, manifestWith([vendored]), null),
+    )
+    expect(review.status).toBe("pass")
+    const prompt = promptOf(calls)
+    expect(prompt).not.toContain("KATEX_SMALL_MARKER")
+    expect(prompt).not.toContain("SELECTED FILE CONTENTS:")
+    expect(prompt).toContain("VENDORED FILES (")
+  })
+
+  test("the page server and the dashboard UI entry are never exempt: the page server is the entry dashboard.pages.entry names", async () => {
+    // `dashboard.pages.entry` names a files[].name; the page server's source
+    // is usually another string. The registry would vouch for these bytes if
+    // it were asked: it is not.
+    const dashboard: Partial<PluginManifest> = {
+      dashboard: { pages: { entry: "server.ts", ui: "server/index.html" } },
+    }
+    const cases: [string, PluginManifest["files"][number], string][] = [
+      [
+        "the page server",
+        {
+          name: "server.ts",
+          source: "server/server.ts",
+          exec: false,
+          vendored: declaration,
+        },
+        "server/server.ts",
+      ],
+      [
+        "the dashboard UI entry",
+        {
+          name: "index.html",
+          source: "server/index.html",
+          exec: false,
+          vendored: declaration,
+        },
+        "server/index.html",
+      ],
+    ]
+    for (const [label, file, source] of cases) {
+      const { env, calls } = passAi()
+      const review = await withNetwork(
+        { release: [[source, small]], registry: { tarball: publishedSmall } },
+        () => reviewPublish(env, manifestWith([file], dashboard), null),
+      )
+      expect(review.status, label).toBe("pass")
+      const prompt = promptOf(calls)
+      expect(prompt, label).toContain("KATEX_SMALL_MARKER")
+      expect(prompt, label).not.toContain("VENDORED FILES (")
+      // The entry refused the declaration; the registry is not blamed.
+      expect(review.notes, label).toEqual([
+        {
+          title: notExempt,
+          path: source,
+          detail:
+            "katex@0.19.1 dist/katex.mjs: the entry is not a plain payload asset (an executable, the page server, the dashboard UI entry or CONFIG.md), so its declaration is not honoured. Its bytes were read and reviewed like any payload file.",
+        },
+      ])
+    }
+    // An entry that shares the page server's source under another name is
+    // another payload: the first version refused it by its source.
+    const { env, calls } = passAi()
+    const other = await withNetwork(
+      {
+        release: [["server/server.ts", small]],
+        registry: { tarball: publishedSmall },
+      },
+      () =>
+        reviewPublish(
+          env,
+          manifestWith(
+            [
+              {
+                name: "vendor.ts",
+                source: "server/server.ts",
+                exec: false,
+                vendored: declaration,
+              },
+            ],
+            dashboard,
+          ),
+          null,
+        ),
+    )
+    expect(other.status).toBe("pass")
+    expect(other.notes[0]?.title).toBe(
+      "Vendored file not read: verified against the npm registry",
+    )
+    expect(promptOf(calls)).toContain("VENDORED FILES (")
+    expect(promptOf(calls)).not.toContain("KATEX_SMALL_MARKER")
+  })
+
+  test("a release the reader refuses, or a payload past the bound, is named — not silently unread", async () => {
+    // Not a gzip archive: every declared file is unreadable, and the error
+    // says why.
+    const corrupt = passAi()
+    const refused = await withNetwork(
+      {
+        release: [["vendor/katex.mjs", small]],
+        archive: "corrupt",
+        registry: { tarball: publishedSmall },
+      },
+      () => reviewPublish(corrupt.env, manifestWith([vendored]), null),
+    )
+    expect(refused.status).toBe("error")
+    expect(refused.error).toBe(
+      'declared payload file "vendor/katex.mjs" is not readable in the release tarball (it is not a gzip archive, or the stream failed) — the security review cannot verify it',
+    )
+    // An ordinary payload past the bound: only its size is known, and that
+    // is enough — no encoding makes three million bytes fit one million
+    // characters.
+    const { env, calls } = passAi()
+    const files = [{ name: "big.js", source: "big.js" }]
+    const bound = await withNetwork(
+      { release: [["big.js", "x".repeat(3_000_001)]] },
+      () => reviewPublish(env, manifestWith(files), null),
+    )
+    expect(bound.status).toBe("error")
+    expect(bound.error).toBe(
+      'payload file "big.js" is over 3000000 bytes, past the 1000000-char security review window per file — shorten or split it',
+    )
+    // The bound is not the window: under it a file is still measured in
+    // characters. Two bytes each, so these are kept — and over.
+    const multi = "é".repeat(1_100_000)
+    const kept = await withNetwork({ release: [["big.js", multi]] }, () =>
+      reviewPublish(env, manifestWith(files), null),
+    )
+    expect(kept.status).toBe("error")
+    expect(kept.error).toBe(
+      `payload file "big.js" is ${multi.length} chars; the security review window is 1000000 per file — shorten or split it`,
+    )
+    expect(calls).toHaveLength(0)
+  })
+
+  test("a release that unpacks past its bound is refused by name, and one with nothing to read needs no bound", async () => {
+    // 140 MiB of a filler no manifest declares: small compressed, and past
+    // the 128 MiB a review will walk — the bound the unpacked archive used
+    // to be held whole without.
+    const filler = new Uint8Array(140 * 1024 * 1024)
+    const reason = "the release unpacks to more than the 128 MiB limit"
+    const withPayload = passAi()
+    const refused = await withNetwork(
+      {
+        release: [
+          ["vendor/katex.mjs", small],
+          // Zeros compress to a few hundred bytes.
+          ["assets/zeros", new TextDecoder().decode(filler)],
+        ],
+        registry: { tarball: publishedSmall },
+      },
+      () => reviewPublish(withPayload.env, manifestWith([vendored]), null),
+    )
+    expect(refused.status).toBe("error")
+    expect(refused.error).toBe(
+      `declared payload file "vendor/katex.mjs" is not readable in the release tarball (${reason}) — the security review cannot verify it`,
+    )
+    // A manifest that declares no payload needs nothing from the tarball:
+    // the repository is sampled and the review goes on.
+    const bare = passAi()
+    const passed = await withNetwork(
+      {
+        release: [["assets/zeros", new TextDecoder().decode(filler)]],
+        tree: [{ path: "tools/run.sh", size: 22 }],
+        raw: { "tools/run.sh": "#!/bin/sh\necho BARE_MARKER\n" },
+      },
+      () => reviewPublish(bare.env, MANIFEST, null),
+    )
+    expect(passed.status).toBe("pass")
+    expect(promptOf(bare.calls)).toContain("BARE_MARKER")
+  })
+
+  test("a payload under a path longer than a header's name field is read, however the archive spells it", async () => {
+    // Segments under the 99-char limit the validator holds them to, and a
+    // path of 131 characters in all: past the 100 a ustar header names, so
+    // the archive spells it with a prefix, a GNU long name or a pax record.
+    const long = `${"a".repeat(60)}/${"b".repeat(60)}/deep.mjs`
+    const body = "export const deep = 1 // DEEP_MARKER\n"
+    for (const format of ["ustar", "gnu", "pax"]) {
+      const dir = mkdtempSync(join(tmpdir(), "release-"))
+      try {
+        mkdirSync(join(dir, MANIFEST.version, long, ".."), {
+          recursive: true,
+        })
+        writeFileSync(join(dir, MANIFEST.version, long), body)
+        const built = Bun.spawnSync([
+          "tar",
+          `--format=${format}`,
+          "-czf",
+          join(dir, "out.tgz"),
+          "-C",
+          dir,
+          MANIFEST.version,
+        ])
+        expect(built.exitCode, format).toBe(0)
+        const { env, calls } = passAi()
+        const review = await withNetwork(
+          {
+            release: [],
+            archive: readFileSync(join(dir, "out.tgz")).buffer as ArrayBuffer,
+          },
+          () =>
+            reviewPublish(
+              env,
+              manifestWith([{ name: "deep.mjs", source: long }]),
+              null,
+            ),
+        )
+        expect(review.status, format).toBe("pass")
+        expect(promptOf(calls), format).toContain("DEEP_MARKER")
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+
   test("a version the registry does not vouch for is an ordinary payload, and the review records why it was not exempt", async () => {
     const cases: [string, RegistryRoute, string][] = [
       [
@@ -879,8 +1123,12 @@ describe("vendored payload files in the review", () => {
       expect(prompt, label).not.toContain("VENDORED FILES (")
       expect(calls, label).toHaveLength(2)
     }
-    // Past the window, it fails the window like any payload.
+    // Past the window, it fails the window like any payload — and the error
+    // says why its declaration exempted nothing, since a publish prints
+    // only this line.
     const { env, calls } = passAi()
+    const young =
+      "katex@0.19.1 was published 1 day ago; a vendored file must come from a version published at least 14 days ago"
     const oversize = await withNetwork(
       {
         release: [["vendor/katex.mjs", renderer]],
@@ -890,9 +1138,47 @@ describe("vendored payload files in the review", () => {
     )
     expect(oversize.status).toBe("error")
     expect(oversize.error).toBe(
-      `payload file "vendor/katex.mjs" is ${renderer.length} chars; the security review window is 1000000 per file — shorten or split it`,
+      `payload file "vendor/katex.mjs" is ${renderer.length} chars; the security review window is 1000000 per file — shorten or split it (it declares vendored katex@0.19.1 dist/katex.mjs, which the npm registry did not vouch for: ${young})`,
     )
+    // The review stopped at the window: nothing was read, and no note says
+    // otherwise.
+    expect(oversize.notes).toEqual([])
     expect(calls).toHaveLength(0)
+
+    // A total it breaks says the same; verified, the same release passes:
+    // two payloads at the per-file window fill the total exactly, and the
+    // small file beside them tips it over.
+    const filler = `/* ordinary */${"y".repeat(1_000_000 - 15)}`
+    const almost = { name: "a.js", source: "a.js" }
+    const files = [
+      vendored,
+      almost,
+      { ...almost, name: "b.js", source: "b.js" },
+    ]
+    const release = [
+      ["vendor/katex.mjs", small],
+      ["a.js", filler],
+      ["b.js", filler],
+    ]
+    const counted = passAi()
+    const total = await withNetwork(
+      { release, registry: { tarball: published, days: 1 } },
+      () => reviewPublish(counted.env, manifestWith(files), null),
+    )
+    expect(total.status).toBe("error")
+    expect(total.error).toBe(
+      `payload files total ${2 * filler.length + small.length} chars; the security review window is 2000000 — trim or split the payloads (it declares vendored katex@0.19.1 dist/katex.mjs, which the npm registry did not vouch for: ${young})`,
+    )
+    expect(total.notes).toEqual([])
+    const exempted = passAi()
+    const passed = await withNetwork(
+      { release, registry: { tarball: publishedSmall } },
+      () => reviewPublish(exempted.env, manifestWith(files), null),
+    )
+    expect(passed.status).toBe("pass")
+    expect(passed.notes.map((note) => note.title)).toEqual([
+      "Vendored file not read: verified against the npm registry",
+    ])
   })
 
   test("a file that differs from the published one is an error naming both digests", async () => {
@@ -1040,7 +1326,7 @@ describe("vendored payload files in the review", () => {
         title: notExempt,
         path: "CONFIG.md",
         detail:
-          "katex@0.19.1 dist/katex.mjs: the npm registry did not vouch for it (the entry is not a plain payload asset (an executable, the page server, the dashboard UI entry or CONFIG.md), so its declaration is not honoured). Its bytes were read and reviewed like any payload file.",
+          "katex@0.19.1 dist/katex.mjs: the entry is not a plain payload asset (an executable, the page server, the dashboard UI entry or CONFIG.md), so its declaration is not honoured. Its bytes were read and reviewed like any payload file.",
       },
     ])
     expect(promptOf(calls)).toContain("CONFIG_GUIDE_MARKER")
@@ -1092,5 +1378,34 @@ describe("vendored payload files in the review", () => {
     expect(prompt).toMatch(
       /--- vendor\/katex\.mjs \(installed as ob-plugin-weather-pro-twin\.mjs, executable\) ---/,
     )
+
+    // An omitted exec flag is executable, as both installers read it: the
+    // heading of a payload says so, and says nothing for an explicit false.
+    const plain = passAi()
+    await withNetwork(
+      {
+        release: [
+          ["tool.mjs", small],
+          ["data.json", "{}"],
+        ],
+        tree: [],
+      },
+      () =>
+        reviewPublish(
+          plain.env,
+          manifestWith([
+            { name: "tool.mjs", source: "tool.mjs" },
+            { name: "data.json", source: "data.json", exec: false },
+          ]),
+          null,
+        ),
+    )
+    const headings = promptOf(plain.calls)
+      .split("\n")
+      .filter((line) => line.startsWith("--- "))
+    expect(headings).toEqual([
+      "--- tool.mjs (installed as ob-plugin-weather-pro-tool.mjs, executable) ---",
+      "--- data.json (installed as ob-plugin-weather-pro-data.json) ---",
+    ])
   })
 })

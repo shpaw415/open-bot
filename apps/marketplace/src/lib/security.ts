@@ -4,7 +4,11 @@ import {
   REVIEW_MANIFEST_CHARS,
   REVIEW_PAYLOAD_FILE_CHARS,
   REVIEW_PAYLOAD_TOTAL_CHARS,
-  REVIEW_TAR_PATH_MAX,
+  readTarStream,
+  type TarEntries,
+  type TarRefused,
+  type TarWanted,
+  VENDORED_MAX_UNPACKED_BYTES,
   VENDORED_MIN_AGE_DAYS,
   verifyVendoredPackage,
 } from "@open-bot/plugin-kit"
@@ -413,87 +417,125 @@ async function fetchTarball(
   }
 }
 
-function tarName(bytes: Uint8Array, start: number, length: number): string {
-  let end = start
-  const limit = start + length
-  while (end < limit && bytes[end] !== 0) end++
-  return new TextDecoder().decode(bytes.subarray(start, end))
+// The most a kept payload may be, in bytes. UTF-8 spends at most three
+// bytes on one UTF-16 unit, so a file past it is past the per-file window
+// whatever its encoding — and only its size is kept, never its bytes.
+const MAX_KEPT_PAYLOAD_BYTES = 3 * MAX_PAYLOAD_FILE_CHARS
+// The most a release may unpack to: the bound the vendored reader holds an
+// npm tarball to. A review holds the compressed release (at most
+// MAX_TARBALL, for the artifact) while this one streams; before the reader
+// it held the unpacked archive whole, with no bound at all.
+const MAX_RELEASE_UNPACKED_BYTES = VENDORED_MAX_UNPACKED_BYTES
+const RELEASE_TOO_LARGE = `the release unpacks to more than the ${MAX_RELEASE_UNPACKED_BYTES / (1024 * 1024)} MiB limit`
+const UNREADABLE_RELEASE = "it is not a gzip archive, or the stream failed"
+
+// What the release tarball brought, per declared source: the bytes of an
+// ordinary payload, kept under the window's bound, or the digest of a
+// declared vendored file, hashed as it streamed — none of it is held, so a
+// vendor file may be larger than the window it is exempt from.
+type ReleasePayloads = {
+  bytes: Map<string, Uint8Array>
+  digests: Map<string, string>
+  // An ordinary payload past its bound: how many bytes it claims to be.
+  oversize: Map<string, number>
+  // Why the archive could not be walked, when it could not.
+  refused: string | null
 }
 
-function tarSize(bytes: Uint8Array): number {
-  // Octal size field at 124..136; GNU base-256 for huge sizes (never hit at
-  // our caps, but parse it so offsets stay sane).
-  if ((bytes[124] ?? 0) === 0x80) return 0
-  let size = 0
-  for (let i = 124; i < 136; i++) {
-    const byte = bytes[i]
-    if (byte === undefined || byte === 0 || byte === 0x20) {
-      if (size > 0) break
-      continue
-    }
-    if (byte < 0x30 || byte > 0x37) break
-    size = size * 8 + (byte - 0x30)
+// Walks the release tarball as it decompresses: nothing of it is held
+// unpacked, and no header is trusted — plugin-kit's reader checks each
+// entry's size against the budget that is left before a byte of it is read
+// into anything. GitHub's archive keeps the tag's tree under one root
+// directory, which the first path segment names.
+async function readRelease(
+  buffer: ArrayBuffer,
+  wanted: Map<string, TarWanted>,
+): Promise<ReleasePayloads> {
+  const out: ReleasePayloads = {
+    bytes: new Map(),
+    digests: new Map(),
+    oversize: new Map(),
+    refused: null,
   }
-  return size
+  if (wanted.size === 0) return out
+  // The tarball is already held: its bytes are streamed from memory, with
+  // no copy made of them.
+  const compressed = new Response(buffer).body
+  if (!compressed) {
+    out.refused = UNREADABLE_RELEASE
+    return out
+  }
+  let read: TarEntries | TarRefused
+  try {
+    read = await readTarStream(
+      compressed.pipeThrough(new DecompressionStream("gzip")),
+      wanted,
+      {
+        maxUnpackedBytes: MAX_RELEASE_UNPACKED_BYTES,
+        tooLarge: RELEASE_TOO_LARGE,
+        maxEntryBytes: MAX_KEPT_PAYLOAD_BYTES,
+        nameOf: (name) => name.slice(name.indexOf("/") + 1),
+      },
+    )
+  } catch (error) {
+    // The reader returns a header's refusal; it throws when the stream
+    // itself passes the unpacked bound (naming it with the words given
+    // here) or fails.
+    out.refused =
+      error instanceof Error && error.message === RELEASE_TOO_LARGE
+        ? RELEASE_TOO_LARGE
+        : UNREADABLE_RELEASE
+    return out
+  }
+  if ("detail" in read) {
+    out.refused = read.detail
+    return out
+  }
+  for (const source of wanted.keys()) {
+    const entry = read.entries.get(source)
+    if (!entry) continue
+    if ("sha256" in entry) out.digests.set(source, entry.sha256)
+    else if ("bytes" in entry) out.bytes.set(source, entry.bytes)
+    else out.oversize.set(source, entry.oversize)
+  }
+  return out
 }
 
-// Gunzips the release tarball in-memory and returns the decoded text of the
-// manifest's declared payload files (files[].source, paths relative to the
-// tarball root segment), in FULL — the caller enforces the review windows and
-// fails closed on missing or oversized payloads. (Tar entries needing the
-// long-name extension cannot be matched by this parser, so such files also
-// come back absent and fail the review below.)
+// What the review asks of the release, given which entries it holds as
+// vendored: a source whose every entry is one is asked for its digest, and
+// every other declared source for its bytes. A source two entries share is
+// read for the one that needs its bytes. The config guide travels with
+// every release and is always read.
+function releaseWanted(
+  manifest: PluginManifest,
+  digested: Set<number>,
+): Map<string, TarWanted> {
+  const wanted = new Map<string, TarWanted>()
+  for (const [index, file] of (manifest.files ?? []).entries())
+    wanted.set(
+      file.source,
+      wanted.get(file.source) === "bytes" || !digested.has(index)
+        ? "bytes"
+        : "digest",
+    )
+  if (!wanted.has(CONFIG_GUIDE_SOURCE)) wanted.set(CONFIG_GUIDE_SOURCE, "bytes")
+  return wanted
+}
+
+// The declared payload files' decoded text (paths relative to the tarball
+// root segment), in FULL — the caller enforces the review windows and fails
+// closed on missing or oversized payloads.
 export async function extractPayloadSources(
   buffer: ArrayBuffer,
   sources: string[],
 ): Promise<Map<string, string>> {
   const decoder = new TextDecoder()
   const out = new Map<string, string>()
-  for (const [source, data] of await extractPayloadBytes(buffer, sources))
-    out.set(source, decoder.decode(data))
-  return out
-}
-
-// The same files as bytes: a declared vendored file is proven on them and
-// never decoded, since none of it is read by the model.
-async function extractPayloadBytes(
-  buffer: ArrayBuffer,
-  sources: string[],
-): Promise<Map<string, Uint8Array>> {
-  const out = new Map<string, Uint8Array>()
-  if (sources.length === 0) return out
-  let bytes: Uint8Array
-  try {
-    const stream = new Blob([buffer])
-      .stream()
-      .pipeThrough(new DecompressionStream("gzip"))
-    bytes = new Uint8Array(await new Response(stream).arrayBuffer())
-  } catch {
-    return out
-  }
-  const wanted = new Set(sources)
-  let offset = 0
-  while (offset + 512 <= bytes.length) {
-    const header = bytes.subarray(offset, offset + 512)
-    if (header.every((byte) => byte === 0)) break
-    let name = tarName(header, 0, 100)
-    const prefix = tarName(header, 345, 155)
-    if (prefix) name = `${prefix}/${name}`
-    const typeflag = String.fromCharCode(header[156] ?? 0x30)
-    const size = tarSize(header)
-    offset += 512
-    if (typeflag !== "0" && typeflag !== "\0") {
-      // Directories, long names, pax headers: skip their data block.
-      offset += Math.ceil(size / 512) * 512
-      continue
-    }
-    const slash = name.indexOf("/")
-    const rel = slash === -1 ? name : name.slice(slash + 1)
-    if (wanted.has(rel) && !out.has(rel)) {
-      out.set(rel, bytes.slice(offset, offset + size))
-    }
-    offset += Math.ceil(size / 512) * 512
-  }
+  const read = await readRelease(
+    buffer,
+    new Map(sources.map((source) => [source, "bytes"] as const)),
+  )
+  for (const [source, data] of read.bytes) out.set(source, decoder.decode(data))
   return out
 }
 
@@ -507,27 +549,34 @@ type VendoredExemption = {
   publishedAt: string
 }
 
-// A declared vendored entry the registry did not vouch for: an ordinary
-// payload, with the reason kept.
+// A declared vendored entry that was not exempt: an ordinary payload, with
+// the reason kept and who gave it — the entry itself (never vendored,
+// whatever the registry would say) or the registry (asked, and it did not
+// vouch for the file).
 type VendoredNotExempt = {
   file: PluginFile
+  cause: "entry" | "registry"
   detail: string
 }
 
 // Never exempt, whatever a manifest says of them: the validator refuses the
 // declaration there, and the review does not honour it either.
+// `dashboard.pages.entry` names a files[].name — the page server is the
+// entry with that name, whatever its source; `dashboard.pages.ui` is a
+// source.
 function isNeverVendored(file: PluginFile, manifest: PluginManifest): boolean {
   const pages = manifest.dashboard?.pages
   return (
     file.exec !== false ||
     file.source === CONFIG_GUIDE_SOURCE ||
-    file.source === pages?.entry ||
+    file.name === pages?.entry ||
     file.source === pages?.ui
   )
 }
 
-// Proves the declared vendored entries, each on its own bytes, once per
-// package version (one tarball streams for every file asked of it). Only
+// Proves the declared vendored entries, each on its own bytes or on the
+// digest the release reader measured as they streamed, once per package
+// version (one tarball streams for every file asked of it). Only
 // `verified` exempts one. A changed byte is the review's error. A registry
 // that cannot be asked (unreachable, a 5xx, a timeout) says nothing about
 // the plugin: that is thrown as transient, and the queue retries the
@@ -537,7 +586,7 @@ function isNeverVendored(file: PluginFile, manifest: PluginManifest): boolean {
 // the review.
 async function verifyVendoredPayloads(
   manifest: PluginManifest,
-  payloadBytes: Map<string, Uint8Array>,
+  payloads: ReleasePayloads,
 ): Promise<
   | {
       exempt: Map<number, VendoredExemption>
@@ -555,6 +604,7 @@ async function verifyVendoredPayloads(
     if (isNeverVendored(entry.file, manifest)) {
       notExempt.push({
         file: entry.file,
+        cause: "entry",
         detail:
           "the entry is not a plain payload asset (an executable, the page server, the dashboard UI entry or CONFIG.md), so its declaration is not honoured",
       })
@@ -562,7 +612,11 @@ async function verifyVendoredPayloads(
     }
     // A declared file the tarball lacks is left to the ordinary check,
     // which names it.
-    if (!payloadBytes.has(entry.file.source)) continue
+    if (
+      !payloads.digests.has(entry.file.source) &&
+      !payloads.bytes.has(entry.file.source)
+    )
+      continue
     const key = `${entry.declaration.name}@${entry.declaration.version}`
     versions.set(key, [...(versions.get(key) ?? []), entry])
   }
@@ -574,7 +628,9 @@ async function verifyVendoredPayloads(
       { name, version },
       entries.map((entry) => ({
         path: entry.declaration.path,
-        bytes: payloadBytes.get(entry.file.source),
+        // The digest when the file streamed as one, its bytes when it was kept.
+        sha256: payloads.digests.get(entry.file.source),
+        bytes: payloads.bytes.get(entry.file.source),
       })),
     )
     for (const [position, entry] of entries.entries()) {
@@ -583,6 +639,7 @@ async function verifyVendoredPayloads(
       if (!verdict) {
         notExempt.push({
           file: entry.file,
+          cause: "registry",
           detail: "the npm registry check did not answer",
         })
         continue
@@ -601,7 +658,12 @@ async function verifyVendoredPayloads(
         }
       else if (verdict.transient)
         throw ReviewTransientError.fromRegistry(named, verdict.detail)
-      else notExempt.push({ file: entry.file, detail: verdict.detail })
+      else
+        notExempt.push({
+          file: entry.file,
+          cause: "registry",
+          detail: verdict.detail,
+        })
     }
   }
   return { exempt, notExempt }
@@ -647,13 +709,30 @@ function vendoredNotes(
       }),
     ),
     ...notExempt.map(
-      ({ file, detail }): SecurityNote => ({
+      ({ file, cause, detail }): SecurityNote => ({
         title: "Vendored file not exempt: reviewed as an ordinary payload",
-        detail: `${of(file)}: the npm registry did not vouch for it (${detail}). Its bytes were read and reviewed like any payload file.`,
+        // The registry is blamed only when it was asked.
+        detail: `${of(file)}: ${cause === "registry" ? `the npm registry did not vouch for it (${detail})` : detail}. Its bytes were read and reviewed like any payload file.`,
         path: file.source,
       }),
     ),
   ]
+}
+
+// Why a declared vendored file still counts, for a window it breaks: a
+// publish prints only the review's error, so the error carries the reason
+// the declaration was not honoured.
+function vendoredWhy(
+  notExempt: VendoredNotExempt[],
+  file?: PluginFile,
+): string {
+  const claims = notExempt
+    .filter((entry) => file === undefined || entry.file === file)
+    .map(
+      ({ file, cause, detail }) =>
+        `it declares vendored ${file.vendored?.name}@${file.vendored?.version} ${file.vendored?.path}, ${cause === "registry" ? `which the npm registry did not vouch for: ${detail}` : `but ${detail}`}`,
+    )
+  return claims.length === 0 ? "" : ` (${claims.join("; ")})`
 }
 
 // The payload section: one entry after another, each with its own text (an
@@ -671,7 +750,8 @@ function formatPayloadFiles(
     const slice = text.slice(0, MAX_PAYLOAD_FILE_CHARS)
     total += slice.length
     chunks.push(
-      `--- ${file.source} (installed as ob-plugin-${manifest.id}-${file.name}${file.exec ? ", executable" : ""}) ---\n${slice}`,
+      // An omitted exec flag is executable, as both installers read it.
+      `--- ${file.source} (installed as ob-plugin-${manifest.id}-${file.name}${file.exec === false ? "" : ", executable"}) ---\n${slice}`,
     )
   }
   return chunks.join("\n\n")
@@ -1172,7 +1252,7 @@ function buildUserContent(
   if (vendoredFiles) {
     parts.push(
       "",
-      `VENDORED FILES (payload files the manifest declares as unmodified files of published npm packages, at least ${VENDORED_MIN_AGE_DAYS} days old, each verified byte-for-byte against the npm registry — their bytes are not shown and were not read by you; judge how the plugin loads and uses them. One JSON object per file: source is the repo path, installedAs the file the desktop installs it as, vendored the npm package, version and path it is equal to, published the date that npm version was published):"`,
+      `VENDORED FILES (payload files the manifest declares as unmodified files of published npm packages, at least ${VENDORED_MIN_AGE_DAYS} days old, each verified byte-for-byte against the npm registry — their bytes are not shown and were not read by you; judge how the plugin loads and uses them. One JSON object per file: source is the repo path, installedAs the file the desktop installs it as, vendored the npm package, version and path it is equal to, published the date that npm version was published):`,
       vendoredFiles,
     )
   }
@@ -1293,80 +1373,109 @@ export async function reviewPublish(
   let exempt = new Map<number, VendoredExemption>()
   const notExempt: VendoredNotExempt[] = []
   if (tarball) {
-    const declared = (manifest.files ?? []).map((file) => file.source)
-    const payloadBytes = await extractPayloadBytes(
-      tarball.buffer,
-      declared.includes(CONFIG_GUIDE_SOURCE)
-        ? declared
-        : [...declared, CONFIG_GUIDE_SOURCE],
-    )
     // A declared vendored file is proven before the windows are applied:
     // only what the registry published leaves them, and a claim the registry
-    // did not vouch for is an ordinary payload like any other.
-    const proof = await verifyVendoredPayloads(manifest, payloadBytes)
+    // did not vouch for is an ordinary payload like any other. Its digest is
+    // measured as the release streams; a file the registry did not vouch
+    // for is read back, as the ordinary payload it then is.
+    const candidates = new Set<number>()
+    for (const [index, file] of (manifest.files ?? []).entries())
+      if (file.vendored && !isNeverVendored(file, manifest))
+        candidates.add(index)
+    let payloads = await readRelease(
+      tarball.buffer,
+      releaseWanted(manifest, candidates),
+    )
+    const proof = await verifyVendoredPayloads(manifest, payloads)
     if ("error" in proof)
       return { status: "error", ...base, error: proof.error }
     exempt = proof.exempt
     notExempt.push(...proof.notExempt)
-    notes.push(...vendoredNotes(exempt, notExempt, manifest))
-    const exemptSources = new Set(
-      [...exempt.values()].map((entry) => entry.file.source),
-    )
+    if ([...candidates].some((index) => !exempt.has(index)))
+      payloads = await readRelease(
+        tarball.buffer,
+        releaseWanted(manifest, new Set(exempt.keys())),
+      )
+    // The config guide is read in full; one past the bound cannot be.
+    if (payloads.oversize.has(CONFIG_GUIDE_SOURCE))
+      return {
+        status: "error",
+        ...base,
+        error: `${CONFIG_GUIDE_SOURCE} is over ${MAX_KEPT_PAYLOAD_BYTES} bytes — the security review reads the config guide in full and cannot read that much; shorten it`,
+      }
     const decoder = new TextDecoder()
     // What each entry that is not exempt brings: its own bytes, whatever
     // another entry declares of the same source.
     const extracted = new Map<number, string>()
-    for (const [index, file] of (manifest.files ?? []).entries())
-      if (!exempt.has(index) && payloadBytes.has(file.source))
-        extracted.set(
-          index,
-          decoder.decode(payloadBytes.get(file.source) ?? new Uint8Array()),
-        )
     // Fail closed on review-window violations: a declared payload the
-    // extraction could not match (missing from the release, or a path the
-    // tar parser cannot address) or one past the per-file window would
-    // otherwise install bytes the reviewer never saw. The version stays
-    // 'error' (republish retries after the author fixes it).
+    // extraction could not match (missing from the release, or an archive
+    // the reader refused) or one past the per-file window would otherwise
+    // install bytes the reviewer never saw. The version stays 'error'
+    // (republish retries after the author fixes it). A window a declared
+    // vendored file breaks says why its declaration exempted nothing: a
+    // publish prints only this error.
     let totalChars = 0
     for (const [index, file] of (manifest.files ?? []).entries()) {
       if (exempt.has(index)) continue
-      const text = extracted.get(index)
-      if (text === undefined) {
+      const bytes = payloads.bytes.get(file.source)
+      const oversize = payloads.oversize.get(file.source)
+      if (bytes === undefined && oversize === undefined) {
         return {
           status: "error",
           ...base,
-          error: `declared payload file "${file.source}" is not readable in the release tarball (missing, or a path segment longer than ${REVIEW_TAR_PATH_MAX} chars) — the security review cannot verify it`,
+          error: `declared payload file "${file.source}" is not readable in the release tarball${payloads.refused ? ` (${payloads.refused})` : ""} — the security review cannot verify it`,
         }
       }
-      if (file.source !== CONFIG_GUIDE_SOURCE) {
-        if (text.length > MAX_PAYLOAD_FILE_CHARS) {
-          return {
-            status: "error",
-            ...base,
-            error: `payload file "${file.source}" is ${text.length} chars; the security review window is ${MAX_PAYLOAD_FILE_CHARS} per file — shorten or split it`,
-          }
+      const text = bytes === undefined ? "" : decoder.decode(bytes)
+      extracted.set(index, text)
+      if (file.source === CONFIG_GUIDE_SOURCE) continue
+      const why = vendoredWhy(notExempt, file)
+      if (bytes === undefined) {
+        // Past the bound only the size is known, and a file of that size is
+        // past the window whatever its encoding: one UTF-16 unit costs UTF-8
+        // at most three bytes.
+        return {
+          status: "error",
+          ...base,
+          error: `payload file "${file.source}" is over ${MAX_KEPT_PAYLOAD_BYTES} bytes, past the ${MAX_PAYLOAD_FILE_CHARS}-char security review window per file — shorten or split it${why}`,
         }
-        totalChars += text.length
       }
+      if (text.length > MAX_PAYLOAD_FILE_CHARS) {
+        return {
+          status: "error",
+          ...base,
+          error: `payload file "${file.source}" is ${text.length} chars; the security review window is ${MAX_PAYLOAD_FILE_CHARS} per file — shorten or split it${why}`,
+        }
+      }
+      totalChars += text.length
     }
     if (totalChars > MAX_PAYLOAD_TOTAL_CHARS) {
       return {
         status: "error",
         ...base,
-        error: `payload files total ${totalChars} chars; the security review window is ${MAX_PAYLOAD_TOTAL_CHARS} — trim or split the payloads`,
+        error: `payload files total ${totalChars} chars; the security review window is ${MAX_PAYLOAD_TOTAL_CHARS} — trim or split the payloads${vendoredWhy(notExempt)}`,
       }
     }
     // CONFIG.md travels with every release and is reviewed as agent-facing
     // instructions whatever the manifest declares of it — vendored or a
     // payload — in one place: here, never in PAYLOAD FILES as well.
-    const guideBytes = payloadBytes.get(CONFIG_GUIDE_SOURCE)
+    const guideBytes = payloads.bytes.get(CONFIG_GUIDE_SOURCE)
     configGuide = guideBytes ? decoder.decode(guideBytes) : ""
     for (const [index, file] of (manifest.files ?? []).entries())
       if (file.source === CONFIG_GUIDE_SOURCE) extracted.delete(index)
     payloadFiles = formatPayloadFiles(manifest, extracted)
     vendoredFiles = vendoredLines(exempt, manifest)
+    // What the review did with each declaration is kept with a review that
+    // went on to read the payloads: one that stopped at a window read
+    // nothing, and says so by keeping no note.
+    notes.push(...vendoredNotes(exempt, notExempt, manifest))
+    const exemptSources = new Set(
+      [...exempt.values()].map((entry) => entry.file.source),
+    )
     // A file the registry vouched for is not sampled into the repository
-    // sources either: the prompt says its bytes were not read.
+    // sources either: the prompt says its bytes were not read. This is the
+    // only sampling of the repository — an empty result is not retried
+    // without the exemption, which would read a verified vendor file.
     sources = await fetchScriptSources(
       repo,
       tag,
@@ -1381,9 +1490,11 @@ export async function reviewPublish(
       ...base,
       error: "release tarball could not be fetched for payload review",
     }
-  }
-  if (!sources)
+  } else {
+    // No payload is declared, so nothing needs the tarball: the repository
+    // is sampled whole.
     sources = await fetchScriptSources(repo, tag, tree, env.GITHUB_TOKEN)
+  }
   const userContent = buildUserContent(
     manifest,
     readme,
