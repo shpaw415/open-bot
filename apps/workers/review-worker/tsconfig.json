@@ -27,5 +27,12 @@
     "noUnusedParameters": false,
     "noPropertyAccessFromIndexSignature": false
   },
-  "include": ["src", "../../marketplace/types.d.ts"]
+  // The review worker runs plugin-kit's vendored-file verifier, which hashes
+  // with node:crypto: the marketplace's hand-written declaration of that
+  // module covers it here too (this workspace has no @types/node).
+  "include": [
+    "src",
+    "../../marketplace/types.d.ts",
+    "../../marketplace/src/types/vendor/node-crypto.d.ts"
+  ]
 }

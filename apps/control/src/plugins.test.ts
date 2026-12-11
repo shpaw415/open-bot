@@ -1,11 +1,31 @@
-import { beforeEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { mkdirSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs"
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { User } from "@open-bot/db"
 import { type Db, emptyAppliedLog, openDatabase } from "@open-bot/db"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import {
+  type FetchLike,
+  type PluginManifest,
+  sha256Hex,
+} from "@open-bot/plugin-kit"
 import * as dockerModule from "./docker"
+import { httpErrorResponse, RetryableError } from "./http-error"
 import * as pluginArtifactModule from "./plugin-artifact"
 import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
@@ -14,6 +34,7 @@ import {
   guardScript,
   handlePlugins,
   reviewNotPassedAnswer,
+  vendoredRequestTimeoutMs,
 } from "./plugins"
 import {
   applyPluginInstall,
@@ -124,7 +145,10 @@ describe("plugins router", () => {
   test("validates manifests", async () => {
     const good = route("/api/plugins/validate", "POST", { manifest })
     const goodRes = await handlePlugins(good.req, good.url, db, user(), hub)
-    expect(await goodRes?.json()).toMatchObject({ ok: true })
+    const goodBody = (await goodRes?.json()) as Record<string, unknown>
+    expect(goodBody).toMatchObject({ ok: true })
+    // A request that asks for no vendored proof is answered without one.
+    expect("vendored" in goodBody).toBe(false)
 
     const bad = route("/api/plugins/validate", "POST", {
       manifest: { ...manifest, version: "nope!" },
@@ -2673,5 +2697,819 @@ describe("webhook endpoint routes", () => {
     )
     expect(denied?.status).toBe(403)
     expect(db.getSetting("public_origin")).toBe("")
+  })
+})
+
+describe("vendored payload proofs on the validate route", () => {
+  // `ob-plugin validate` sends one digest per files[] entry that declares
+  // `vendored` (#292); the route asks the npm registry whether each is the
+  // published file's. The registry here is in memory — each package's
+  // document and the tarball it lists, streamed in pieces — swapped in for
+  // the global fetch.
+  let db: Db
+  const realFetch = globalThis.fetch
+  const temp: string[] = []
+  // The registry stands in for the global fetch for one test.
+  const serve = (fetchImpl: FetchLike) => {
+    globalThis.fetch = fetchImpl as typeof fetch
+  }
+  beforeEach(() => {
+    db = openDatabase(join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"))
+    db.createUser(user())
+  })
+  afterEach(() => {
+    globalThis.fetch = realFetch
+    delete process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS
+    for (const dir of temp.splice(0))
+      rmSync(dir, { recursive: true, force: true })
+  })
+
+  // A real npm-style tarball, built with tar: every file under package/.
+  function tarballOf(files: Record<string, string>): Uint8Array {
+    const dir = mkdtempSync(join(tmpdir(), "vendored-"))
+    temp.push(dir)
+    for (const [path, body] of Object.entries(files)) {
+      mkdirSync(join(dir, "package", path, ".."), { recursive: true })
+      writeFileSync(join(dir, "package", path), body)
+    }
+    const out = join(dir, "out.tgz")
+    const built = Bun.spawnSync([
+      "tar",
+      "--format=gnu",
+      "-czf",
+      out,
+      "-C",
+      dir,
+      "package",
+    ])
+    if (built.exitCode !== 0)
+      throw new Error(new TextDecoder().decode(built.stderr))
+    return new Uint8Array(readFileSync(out))
+  }
+
+  const encode = (text: string) => new TextEncoder().encode(text)
+  const digestOf = (text: string) => sha256Hex(encode(text))
+  const DAY_MS = 86_400_000
+  const renderer = "export const katex = { render() {} }\n"
+  const theme = "body { margin: 0 }\n"
+
+  type PackageRoute = {
+    // The version's files; null serves no tarball (a 404).
+    files?: Record<string, string> | null
+    // When the version was published, in days ago; null: it does not say.
+    days?: number | null
+    // The document's status.
+    status?: number
+    // What the document lists; "wrong" is the digest of other bytes.
+    integrity?: string | null | "wrong"
+    // The tarball request never answers until it is aborted.
+    hang?: boolean
+    // The tarball request waits for this before it answers.
+    gate?: Promise<void>
+    // A content-length the tarball answer lies with.
+    announced?: number
+  }
+
+  // The registry, in memory: one document per package (its one version,
+  // `1.0.0`, and when it was published — forty days ago unless said) and the
+  // tarball that version lists.
+  function registry(routes: Record<string, PackageRoute>) {
+    const urls: string[] = []
+    const inFlight = { now: 0, most: 0 }
+    const aborts = { count: 0 }
+    const pulls: Record<string, number> = {}
+    const documents = new Map<string, string>()
+    const tarballs = new Map<string, Uint8Array>()
+    const build = async () => {
+      for (const [name, route] of Object.entries(routes)) {
+        const tarball = tarballOf(
+          route.files ?? { "dist/renderer.mjs": renderer },
+        )
+        tarballs.set(name, tarball)
+        const integrity =
+          route.integrity === "wrong"
+            ? `sha512-${btoa(String.fromCharCode(7).repeat(64))}`
+            : (route.integrity ??
+              `sha512-${btoa(
+                Array.from(
+                  new Uint8Array(
+                    await crypto.subtle.digest(
+                      "SHA-512",
+                      tarball as BufferSource,
+                    ),
+                  ),
+                  (byte) => String.fromCharCode(byte),
+                ).join(""),
+              )}`)
+        documents.set(
+          name,
+          JSON.stringify({
+            name,
+            versions: {
+              "1.0.0": {
+                name,
+                version: "1.0.0",
+                dist: {
+                  tarball: `https://registry.npmjs.org/${name}/-/${name}-1.0.0.tgz`,
+                  integrity,
+                },
+              },
+            },
+            time: {
+              "1.0.0":
+                route.days === null
+                  ? undefined
+                  : new Date(
+                      Date.now() - (route.days ?? 40) * DAY_MS,
+                    ).toISOString(),
+            },
+          }),
+        )
+      }
+    }
+    // A response whose body is the stream itself, in pieces: a cancel and a
+    // pull reach the source, which a real Response would hide.
+    const answer = (
+      bytes: Uint8Array,
+      status: number,
+      counted: () => void,
+      cancelled: () => void,
+      headers: Record<string, string> = {},
+    ): Response => {
+      let rest = bytes
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: new Headers(headers),
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            counted()
+            if (rest.byteLength === 0) {
+              controller.close()
+              return
+            }
+            controller.enqueue(rest.subarray(0, 1000))
+            rest = rest.subarray(1000)
+          },
+          cancel() {
+            cancelled()
+          },
+        }),
+      } as unknown as Response
+    }
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = String(input)
+      urls.push(url)
+      const match = /^https:\/\/registry\.npmjs\.org\/([^/]+)(\/-.+)?$/.exec(
+        url,
+      )
+      const name = match?.[1]
+      const route = name ? routes[name] : undefined
+      if (!name || !route) return new Response("not found", { status: 404 })
+      if (match?.[2]) {
+        inFlight.now += 1
+        inFlight.most = Math.max(inFlight.most, inFlight.now)
+        try {
+          if (route.hang)
+            await new Promise<void>((_, reject) =>
+              init?.signal?.addEventListener("abort", () => {
+                aborts.count += 1
+                reject(new DOMException("aborted", "AbortError"))
+              }),
+            )
+          await route.gate
+          return answer(
+            route.files === null
+              ? new Uint8Array()
+              : (tarballs.get(name) ?? new Uint8Array()),
+            route.files === null ? 404 : 200,
+            () => {
+              pulls[name] = (pulls[name] ?? 0) + 1
+            },
+            () => {},
+            route.announced
+              ? { "content-length": String(route.announced) }
+              : {},
+          )
+        } finally {
+          inFlight.now -= 1
+        }
+      }
+      return answer(
+        encode(documents.get(name) ?? "{}"),
+        route.status ?? 200,
+        () => {},
+        () => {},
+      )
+    }
+    return { fetchImpl, urls, inFlight, aborts, pulls, build }
+  }
+
+  function manifestOf(
+    files: { source: string; path: string; package?: string }[],
+  ) {
+    return {
+      ...manifest,
+      files: files.map((file) => ({
+        name: file.source.replace(/[^a-z0-9]+/g, "-"),
+        source: file.source,
+        exec: false,
+        vendored: {
+          name: file.package ?? "pkg",
+          version: "1.0.0",
+          path: file.path,
+        },
+      })),
+    }
+  }
+  const entry = async (path: string, text: string, index?: number) => ({
+    ...(index === undefined ? {} : { index }),
+    name: "pkg",
+    version: "1.0.0",
+    path,
+    sha256: await digestOf(text),
+  })
+
+  async function validate(body: unknown, holdOpen?: () => void) {
+    const { req, url } = route("/api/plugins/validate", "POST", body)
+    const res = await handlePlugins(req, url, db, user(), hub, holdOpen)
+    return {
+      status: res?.status,
+      body: (await res?.json()) as Record<string, unknown>,
+    }
+  }
+
+  test("proves each declared digest by its index, one pass per package version", async () => {
+    const source = registry({
+      pkg: {
+        files: { "dist/renderer.mjs": renderer, "dist/theme.css": theme },
+      },
+    })
+    await source.build()
+    serve(source.fetchImpl)
+    const { status, body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+        { source: "vendor/theme.css", path: "dist/theme.css" },
+      ]),
+      vendored: [
+        await entry("dist/theme.css", theme, 0),
+        await entry("dist/renderer.mjs", renderer, 1),
+      ],
+    })
+    expect(status).toBe(200)
+    expect(body.ok).toBe(true)
+    expect(typeof body.permissions).toBe("object")
+    const rows = body.vendored as Record<string, unknown>[]
+    expect(rows.map((row) => [row.index, row.path, row.state])).toEqual([
+      [0, "dist/theme.css", "verified"],
+      [1, "dist/renderer.mjs", "verified"],
+    ])
+    expect(rows[0]?.sha256).toBe(await digestOf(theme))
+    expect(Date.parse(rows[0]?.publishedAt as string)).toBeGreaterThan(
+      Date.now() - 41 * DAY_MS,
+    )
+    // Two files of one package version: one document, one tarball.
+    expect(source.urls).toEqual([
+      "https://registry.npmjs.org/pkg",
+      "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
+    ])
+  })
+
+  test("package versions are proved two at a time, each from its own tarball", async () => {
+    const gates = new Map<string, () => void>()
+    const routes: Record<string, PackageRoute> = {}
+    for (const name of ["a", "b", "c", "d"])
+      routes[name] = {
+        gate: new Promise<void>((resolve) => gates.set(name, resolve)),
+      }
+    const source = registry(routes)
+    await source.build()
+    serve(source.fetchImpl)
+    const names = Object.keys(routes)
+    const sent = await Promise.all(
+      names.map(async (name, index) => ({
+        index,
+        name,
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        sha256: await digestOf(renderer),
+      })),
+    )
+    let settled = false
+    const pending = validate({
+      manifest: manifestOf(
+        names.map((name) => ({
+          source: `vendor/${name}.mjs`,
+          path: "dist/renderer.mjs",
+          package: name,
+        })),
+      ),
+      vendored: sent,
+    }).then((result) => {
+      settled = true
+      return result
+    })
+    // Two tarballs are in flight; the other two versions are not begun.
+    const settledBy = async (condition: () => boolean) => {
+      for (let waited = 0; !condition() && waited < 1000; waited++)
+        await new Promise((resolve) => setTimeout(resolve, 5))
+      return condition()
+    }
+    expect(await settledBy(() => source.inFlight.now === 2)).toBe(true)
+    expect(settled).toBe(false)
+    const tarballsAsked = () =>
+      source.urls
+        .filter((url) => url.includes("/-/"))
+        .map((url) => url.replace(/.*registry\.npmjs\.org\/([^/]+)\/-.*/, "$1"))
+    expect(tarballsAsked().sort()).toEqual(["a", "b"])
+    // One version finishing lets the next begin; never more than two.
+    gates.get("a")?.()
+    expect(await settledBy(() => tarballsAsked().includes("c"))).toBe(true)
+    expect(tarballsAsked().sort()).toEqual(["a", "b", "c"])
+    gates.get("b")?.()
+    gates.get("c")?.()
+    gates.get("d")?.()
+    const { body } = await pending
+    expect(settled).toBe(true)
+    expect(
+      (body.vendored as { state: string }[]).map((row) => row.state),
+    ).toEqual(names.map(() => "verified"))
+    expect(source.inFlight.most).toBe(2)
+    expect(tarballsAsked().sort()).toEqual(["a", "b", "c", "d"])
+  })
+
+  test("when the budget runs out, what did not answer is unavailable and what was not begun is not requested", async () => {
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "300"
+    const routes: Record<string, PackageRoute> = {}
+    for (const name of ["a", "b", "c", "d"]) routes[name] = { hang: true }
+    const source = registry(routes)
+    await source.build()
+    serve(source.fetchImpl)
+    const names = Object.keys(routes)
+    const sent = await Promise.all(
+      names.map(async (name, index) => ({
+        index,
+        name,
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        sha256: await digestOf(renderer),
+      })),
+    )
+    let held = 0
+    const { status, body } = await validate(
+      {
+        manifest: manifestOf(
+          names.map((name) => ({
+            source: `vendor/${name}.mjs`,
+            path: "dist/renderer.mjs",
+            package: name,
+          })),
+        ),
+        vendored: sent,
+      },
+      () => {
+        held += 1
+      },
+    )
+    expect(status).toBe(200)
+    expect(body.vendored).toEqual(
+      names.map((name, index) => ({
+        index,
+        name,
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        state: "unavailable",
+        detail:
+          "the request's 300 ms budget ran out before this declaration was verified",
+      })),
+    )
+    // The two that were in flight were aborted; the other two were never asked.
+    expect(source.aborts.count).toBe(2)
+    expect(source.urls.filter((url) => url.includes("/-/")).length).toBe(2)
+    // The request can outlast the listener's idle limit: it is held open.
+    expect(held).toBeGreaterThan(0)
+  })
+
+  test("the request's budget is clamped to what the CLI waits", () => {
+    delete process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS
+    expect(vendoredRequestTimeoutMs()).toBe(30_000)
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "250"
+    expect(vendoredRequestTimeoutMs()).toBe(250)
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "9999999"
+    expect(vendoredRequestTimeoutMs()).toBe(40_000)
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "nonsense"
+    expect(vendoredRequestTimeoutMs()).toBe(30_000)
+  })
+
+  test("nothing is read of a tarball announced past its cap", async () => {
+    const source = registry({ pkg: { announced: 400_000_000 } })
+    await source.build()
+    serve(source.fetchImpl)
+    const { body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+      ]),
+      vendored: [await entry("dist/renderer.mjs", renderer, 0)],
+    })
+    expect(body.vendored).toMatchObject([
+      {
+        index: 0,
+        state: "unavailable",
+        detail: "the package's tarball is larger than the 50 MiB limit",
+      },
+    ])
+    // Only the chunk a stream fetches for itself.
+    expect(source.pulls.pkg ?? 0).toBeLessThanOrEqual(1)
+  })
+
+  test("a digest that is not the published file's is a mismatch naming both digests", async () => {
+    const source = registry({ pkg: {} })
+    await source.build()
+    serve(source.fetchImpl)
+    const changed = renderer.replace("render", "danger")
+    const { body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+      ]),
+      vendored: [await entry("dist/renderer.mjs", changed, 0)],
+    })
+    expect(body.vendored).toMatchObject([
+      {
+        index: 0,
+        state: "mismatch",
+        sha256: await digestOf(renderer),
+        detail: `the file's sha256 is ${await digestOf(changed)}; the published file's is ${await digestOf(renderer)}`,
+      },
+    ])
+    expect(
+      Date.parse(
+        (body.vendored as Record<string, unknown>[])[0]?.publishedAt as string,
+      ),
+    ).not.toBeNaN()
+  })
+
+  test("what the registry contradicts is unavailable, each with its own reason", async () => {
+    const declared = manifestOf([
+      { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+    ])
+    const cases: [string, PackageRoute, string][] = [
+      [
+        "a version the registry does not list",
+        { status: 404 },
+        "the registry answered 404 for pkg@1.0.0",
+      ],
+      [
+        "a tarball that is not served",
+        { files: null },
+        "the tarball could not be fetched (404)",
+      ],
+      [
+        "a tarball that is not the one the registry hashed",
+        { integrity: "wrong" },
+        "the tarball does not match the integrity the registry lists for it",
+      ],
+      [
+        "a version published yesterday",
+        { days: 1 },
+        "pkg@1.0.0 was published 1 day ago; a vendored file must come from a version published at least 14 days ago",
+      ],
+      [
+        "a version the registry dates not",
+        { days: null },
+        "the registry lists no publication time for pkg@1.0.0",
+      ],
+    ]
+    for (const [label, route, detail] of cases) {
+      const source = registry({ pkg: route })
+      await source.build()
+      serve(source.fetchImpl)
+      const { body } = await validate({
+        manifest: declared,
+        vendored: [await entry("dist/renderer.mjs", renderer, 0)],
+      })
+      expect(body.vendored, label).toMatchObject([
+        { index: 0, state: "unavailable", detail },
+      ])
+    }
+    // A file the package does not contain.
+    const source = registry({ pkg: {} })
+    await source.build()
+    serve(source.fetchImpl)
+    const { body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/missing.css", path: "dist/missing.css" },
+      ]),
+      vendored: [await entry("dist/missing.css", renderer, 0)],
+    })
+    expect(body.vendored).toMatchObject([
+      {
+        state: "unavailable",
+        detail: "dist/missing.css is not a file in pkg@1.0.0",
+      },
+    ])
+  })
+
+  test("an entry that is not the manifest's own declaration, misindexed or without a digest, is a 400 naming it", async () => {
+    const source = registry({ pkg: {} })
+    await source.build()
+    serve(source.fetchImpl)
+    const declared = manifestOf([
+      { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+    ])
+    const stranger = await validate({
+      manifest: declared,
+      vendored: [
+        {
+          index: 0,
+          name: "other",
+          version: "1.0.0",
+          path: "dist/renderer.mjs",
+          sha256: await digestOf(renderer),
+        },
+      ],
+    })
+    expect(stranger.status).toBe(400)
+    expect(stranger.body.error).toBe(
+      "vendored[0] (other@1.0.0 dist/renderer.mjs) is not a files[] entry's own vendored declaration in this manifest",
+    )
+    // A verdict is read back by position: an entry that claims another
+    // position would hand its verdict to a different file.
+    const misindexed = await validate({
+      manifest: declared,
+      vendored: [await entry("dist/renderer.mjs", renderer, 3)],
+    })
+    expect(misindexed.status).toBe(400)
+    expect(misindexed.body.error).toBe(
+      "vendored[0] says it is entry 3; entries are answered by their position",
+    )
+    const otherPath = await validate({
+      manifest: declared,
+      vendored: [await entry("dist/missing.mjs", renderer, 0)],
+    })
+    expect(otherPath.status).toBe(400)
+    expect(otherPath.body.error).toContain(
+      "vendored[0] (pkg@1.0.0 dist/missing.mjs)",
+    )
+    const short = await validate({
+      manifest: declared,
+      vendored: [
+        {
+          index: 0,
+          name: "pkg",
+          version: "1.0.0",
+          path: "dist/renderer.mjs",
+          sha256: "abc",
+        },
+      ],
+    })
+    expect(short.status).toBe(400)
+    expect(short.body.error).toBe(
+      "vendored[0] (pkg@1.0.0 dist/renderer.mjs) carries no sha256 digest (64 hex characters)",
+    )
+    // None of them reached the registry.
+    expect(source.urls).toEqual([])
+  })
+
+  test("at most 64 entries are verified in one request", async () => {
+    const source = registry({ pkg: {} })
+    await source.build()
+    serve(source.fetchImpl)
+    const one = await entry("dist/renderer.mjs", renderer, 0)
+    const { status, body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+      ]),
+      vendored: Array.from({ length: 65 }, (_, index) => ({ ...one, index })),
+    })
+    expect(status).toBe(400)
+    expect(body.error).toBe(
+      "vendored lists 65 entries; at most 64 are verified in one request",
+    )
+    expect(source.urls).toEqual([])
+  })
+
+  test("a manifest the route refuses is never asked about, and neither is a list that is not one", async () => {
+    const source = registry({ pkg: {} })
+    await source.build()
+    serve(source.fetchImpl)
+    const invalid = await validate({
+      manifest: {
+        ...manifestOf([
+          { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+        ]),
+        version: "nope!",
+      },
+      vendored: [await entry("dist/renderer.mjs", renderer, 0)],
+    })
+    expect(invalid.status).toBe(400)
+    expect(invalid.body.ok).toBe(false)
+    // A manifest that declares vendored on an executable is refused too, by
+    // the validator's own rule.
+    const executable = await validate({
+      manifest: {
+        ...manifest,
+        files: [
+          {
+            name: "tool",
+            source: "tool.sh",
+            vendored: {
+              name: "pkg",
+              version: "1.0.0",
+              path: "dist/renderer.mjs",
+            },
+          },
+        ],
+      },
+      vendored: [await entry("dist/renderer.mjs", renderer, 0)],
+    })
+    expect(executable.status).toBe(400)
+    expect(JSON.stringify(executable.body.issues)).toContain(
+      "file.vendored requires exec: false",
+    )
+    const notAList = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+      ]),
+      vendored: { name: "pkg" },
+    })
+    expect(notAList.status).toBe(400)
+    expect(notAList.body.error).toBe(
+      "vendored must be an array of {index, name, version, path, sha256}",
+    )
+    expect(source.urls).toEqual([])
+  })
+
+  test('only the body\'s own reading answers "invalid json"', async () => {
+    const { req, url } = route("/api/plugins/validate", "POST")
+    const broken = new Request(req, { body: "{not json" })
+    const res = await handlePlugins(broken, url, db, user(), hub)
+    expect(res?.status).toBe(400)
+    expect(await res?.json()).toEqual({ error: "invalid json" })
+    // A body that is JSON and nothing else.
+    const nulls = await validate(null)
+    expect(nulls.status).toBe(400)
+    expect(nulls.body).toEqual({ error: "invalid json" })
+  })
+
+  // Waits until the condition holds, for as long as a second.
+  const settledBy = async (condition: () => boolean) => {
+    for (let waited = 0; !condition() && waited < 1000; waited += 5)
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    return condition()
+  }
+  const checkOf = async (name: string, index = 0) => ({
+    index,
+    name,
+    version: "1.0.0",
+    path: "dist/renderer.mjs",
+    sha256: await digestOf(renderer),
+  })
+  const declaring = (names: string[]) => ({
+    manifest: manifestOf(
+      names.map((name) => ({
+        source: `vendor/${name}.mjs`,
+        path: "dist/renderer.mjs",
+        package: name,
+      })),
+    ),
+  })
+
+  test("an account holds at most two vendored checks at once: a third is refused with a time to wait, and a finished one frees its place", async () => {
+    const gates = new Map<string, () => void>()
+    const routes: Record<string, PackageRoute> = {}
+    for (const name of ["a", "b"])
+      routes[name] = {
+        gate: new Promise<void>((resolve) => gates.set(name, resolve)),
+      }
+    const source = registry(routes)
+    await source.build()
+    serve(source.fetchImpl)
+    const ask = async (who: User, body: unknown) => {
+      const { req, url } = route("/api/plugins/validate", "POST", body)
+      const res = await handlePlugins(req, url, db, who, hub)
+      return {
+        status: res?.status,
+        body: (await res?.json()) as Record<string, unknown>,
+      }
+    }
+    const first = ask(user(), {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    })
+    const second = ask(user(), {
+      ...declaring(["b"]),
+      vendored: [await checkOf("b")],
+    })
+    expect(await settledBy(() => source.inFlight.now === 2)).toBe(true)
+    // A third for the same account is refused before it streams anything,
+    // and told how long to wait.
+    const asked = source.urls.length
+    const third = await ask(user(), {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    }).catch((error: unknown) => error)
+    expect(third).toBeInstanceOf(RetryableError)
+    expect(third).toMatchObject({
+      status: 429,
+      code: "vendored_requests_busy",
+      retryAfter: 5,
+    })
+    const answer = httpErrorResponse(third)
+    expect(answer.headers.get("retry-after")).toBe("5")
+    expect(await answer.json()).toEqual({
+      error:
+        "2 vendored checks are already running for this account; at most 2 run at once",
+      code: "vendored_requests_busy",
+      retryable: true,
+      retryAfter: 5,
+    })
+    expect(source.urls.length).toBe(asked)
+    // Another account's check is not held by this one, and an empty list
+    // streams nothing, so it takes no place.
+    const other = user({ id: "b", email: "b@localhost" })
+    db.createUser(other)
+    const theirs = ask(other, {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    })
+    const empty = await ask(user(), { ...declaring(["a"]), vendored: [] })
+    expect(empty.status).toBe(200)
+    // Finished checks give their places back.
+    for (const open of gates.values()) open()
+    for (const { status, body } of await Promise.all([first, second, theirs])) {
+      expect(status).toBe(200)
+      expect((body.vendored as { state: string }[])[0]?.state).toBe("verified")
+    }
+    const again = await ask(user(), {
+      ...declaring(["a"]),
+      vendored: [await checkOf("a")],
+    })
+    expect(again.status).toBe(200)
+    expect((again.body.vendored as { state: string }[])[0]?.state).toBe(
+      "verified",
+    )
+  })
+
+  test("a check whose caller goes away is stopped: its tarballs are aborted, what was not proved says so, and the place is free", async () => {
+    // Short enough that a check which ignored its caller ends here too —
+    // with other words.
+    process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS = "400"
+    const routes: Record<string, PackageRoute> = {}
+    for (const name of ["a", "b", "c", "d"]) routes[name] = { hang: true }
+    const source = registry(routes)
+    await source.build()
+    serve(source.fetchImpl)
+    const names = Object.keys(routes)
+    const checks = await Promise.all(names.map((name, i) => checkOf(name, i)))
+    const caller = new AbortController()
+    const { req, url } = route("/api/plugins/validate", "POST", {
+      ...declaring(names),
+      vendored: checks,
+    })
+    const begun = Date.now()
+    const pending = handlePlugins(
+      new Request(req, { signal: caller.signal }),
+      url,
+      db,
+      user(),
+      hub,
+    )
+    expect(await settledBy(() => source.inFlight.now === 2)).toBe(true)
+    caller.abort()
+    const res = await pending
+    // Not the budget: the caller.
+    expect(Date.now() - begun).toBeLessThan(400)
+    expect(res?.status).toBe(200)
+    expect((await res?.json()) as Record<string, unknown>).toEqual({
+      ok: true,
+      vendored: names.map((name, index) => ({
+        index,
+        name,
+        version: "1.0.0",
+        path: "dist/renderer.mjs",
+        state: "unavailable",
+        detail:
+          "the request was ended by its caller before this declaration was verified",
+      })),
+      permissions: expect.anything(),
+    })
+    // The two in flight were aborted; the other two were never asked.
+    expect(source.aborts.count).toBe(2)
+    expect(source.urls.filter((url) => url.includes("/-/")).length).toBe(2)
+    // The account's place is free.
+    const fresh = registry({
+      pkg: { files: { "dist/renderer.mjs": renderer } },
+    })
+    await fresh.build()
+    serve(fresh.fetchImpl)
+    const { status, body } = await validate({
+      manifest: manifestOf([
+        { source: "vendor/katex.mjs", path: "dist/renderer.mjs" },
+      ]),
+      vendored: [await entry("dist/renderer.mjs", renderer, 0)],
+    })
+    expect(status).toBe(200)
+    expect((body.vendored as { state: string }[])[0]?.state).toBe("verified")
   })
 })

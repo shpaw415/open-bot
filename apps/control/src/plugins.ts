@@ -1,12 +1,16 @@
 import type { CronJob, Db, PluginAppliedLog, User } from "@open-bot/db"
 import {
   configIsSecret,
+  type FetchLike,
   manifestIssuesText,
   PLUGIN_VERSION_PATTERN,
   type PluginManifest,
   parsePluginManifest,
   pluginPermissionSummary,
+  type VendoredNpmFile,
+  type VendoredVerdict,
   validateConfigValue,
+  verifyVendoredPackage,
 } from "@open-bot/plugin-kit"
 import { GUARD_JOB_RE, nextRunMs } from "./cron"
 import {
@@ -15,7 +19,7 @@ import {
   marketplaceUrl,
   publicOrigin,
 } from "./env"
-import { HttpError } from "./http-error"
+import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import {
   type InstallProgress,
@@ -501,6 +505,314 @@ export function reviewNotPassedAnswer(
     code: "security_review_not_passed",
     reviewStatus: status,
     next,
+  }
+}
+
+// `ob-plugin validate` sends one digest per files[] entry that declares
+// `vendored`, and the validate route asks the registry whether each is the
+// published file's (#292). The route proves only what the manifest it is
+// validating already declares — an entry that is not one of its declarations
+// is refused — so no caller has arbitrary packages looked up through it.
+const VENDORED_REQUEST_MAX_ENTRIES = 64
+// One package version waits at most this long for the registry.
+const VENDORED_DECLARATION_TIMEOUT_MS = 20_000
+// The whole request at most this long: what has not answered when it runs
+// out is `unavailable` saying so, and the CLI counts that file like any
+// other payload. The same budget, overridable for a test or a diagnosis and
+// clamped to what the CLI's own request waits.
+const VENDORED_REQUEST_TIMEOUT_MS = 30_000
+const VENDORED_REQUEST_TIMEOUT_MAX_MS = 40_000
+export function vendoredRequestTimeoutMs(): number {
+  const raw = Number(process.env.OPEN_BOT_VENDORED_REQUEST_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw >= 1
+    ? Math.min(Math.floor(raw), VENDORED_REQUEST_TIMEOUT_MAX_MS)
+    : VENDORED_REQUEST_TIMEOUT_MS
+}
+// Package versions are proved a few at a time: each streams a tarball while
+// it runs, and this is the most the request keeps in flight at once.
+const VENDORED_REQUEST_CONCURRENCY = 2
+// A vendored check streams registry tarballs for as long as it runs, and
+// each account may hold at most this many of them at once: a further one is
+// refused with a time to wait, instead of streaming a third tarball for one
+// caller while everyone else's check waits on the registry. The places are
+// kept per account, in memory: a control-plane restart empties them.
+const VENDORED_REQUESTS_PER_USER = 2
+const VENDORED_REQUEST_RETRY_AFTER_S = 5
+const vendoredInFlight = new Map<string, number>()
+
+function refuseBusyVendoredRequest(userId: string): RetryableError | null {
+  const running = vendoredInFlight.get(userId) ?? 0
+  if (running < VENDORED_REQUESTS_PER_USER) {
+    vendoredInFlight.set(userId, running + 1)
+    return null
+  }
+  return new RetryableError(
+    429,
+    `${running} vendored checks are already running for this account; at most ${VENDORED_REQUESTS_PER_USER} run at once`,
+    "vendored_requests_busy",
+    VENDORED_REQUEST_RETRY_AFTER_S,
+  )
+}
+
+function releaseVendoredRequest(userId: string): void {
+  const running = (vendoredInFlight.get(userId) ?? 1) - 1
+  if (running > 0) vendoredInFlight.set(userId, running)
+  else vendoredInFlight.delete(userId)
+}
+
+// An entry of the request: its position, and the digest of the file the
+// CLI measured.
+type VendoredRequest = VendoredNpmFile & { index: number; sha256: string }
+// One row per request, in the request's order, each carrying the index it
+// was sent at. `sha256` is the published file's digest whenever the registry
+// yielded one: the entry's own when it verified, the one it should have been
+// on a mismatch.
+type VendoredAnswer = VendoredNpmFile & { index: number } & (
+    | {
+        state: "verified" | "mismatch"
+        sha256: string
+        publishedAt: string
+        detail?: string
+      }
+    | {
+        state: "unavailable"
+        sha256?: never
+        publishedAt?: never
+        detail: string
+      }
+  )
+
+function vendoredKey(declaration: VendoredNpmFile): string {
+  return JSON.stringify([
+    declaration.name,
+    declaration.version,
+    declaration.path,
+  ])
+}
+
+// The list the route may act on, or the refusal naming the entry.
+function parseVendoredRequests(
+  value: unknown,
+  manifest: PluginManifest,
+): VendoredRequest[] | string {
+  if (value === undefined) return []
+  if (!Array.isArray(value))
+    return "vendored must be an array of {index, name, version, path, sha256}"
+  if (value.length > VENDORED_REQUEST_MAX_ENTRIES)
+    return `vendored lists ${value.length} entries; at most ${VENDORED_REQUEST_MAX_ENTRIES} are verified in one request`
+  const declared = new Set(
+    (manifest.files ?? []).flatMap((file) =>
+      file.vendored ? [vendoredKey(file.vendored)] : [],
+    ),
+  )
+  const requests: VendoredRequest[] = []
+  for (const [index, entry] of value.entries()) {
+    const label = `vendored[${index}]`
+    if (!entry || typeof entry !== "object" || Array.isArray(entry))
+      return `${label} must be an object {index, name, version, path, sha256}`
+    const { name, version, path, sha256 } = entry as Record<string, unknown>
+    // An entry is read back by its position: an index that says otherwise
+    // would hand its verdict to another file.
+    if ("index" in entry && entry.index !== index)
+      return `${label} says it is entry ${String(entry.index)}; entries are answered by their position`
+    if (
+      typeof name !== "string" ||
+      typeof version !== "string" ||
+      typeof path !== "string"
+    )
+      return `${label} must name a package, one version and a path`
+    const named = `${label} (${name}@${version} ${path})`
+    if (!declared.has(vendoredKey({ name, version, path })))
+      return `${named} is not a files[] entry's own vendored declaration in this manifest`
+    if (typeof sha256 !== "string" || !/^[0-9a-fA-F]{64}$/.test(sha256))
+      return `${named} carries no sha256 digest (64 hex characters)`
+    requests.push({
+      index,
+      name,
+      version,
+      path,
+      sha256: sha256.toLowerCase(),
+    })
+  }
+  return requests
+}
+
+function vendoredAnswer(
+  request: VendoredRequest,
+  verdict: VendoredVerdict,
+): VendoredAnswer {
+  const { index, name, version, path } = request
+  if (verdict.state === "verified")
+    return {
+      index,
+      name,
+      version,
+      path,
+      state: "verified",
+      sha256: verdict.sha256,
+      publishedAt: verdict.publishedAt,
+    }
+  if (verdict.state === "mismatch")
+    return {
+      index,
+      name,
+      version,
+      path,
+      state: "mismatch",
+      sha256: verdict.expectedSha256,
+      publishedAt: verdict.publishedAt,
+      detail: `the file's sha256 is ${verdict.actualSha256}; the published file's is ${verdict.expectedSha256}`,
+    }
+  return {
+    index,
+    name,
+    version,
+    path,
+    state: "unavailable",
+    detail: verdict.detail,
+  }
+}
+
+// Every declaration of the request, proved. The entries of one package
+// version are proved together, from one tarball, and the versions follow one
+// another — a few at a time — so the request never holds more than a
+// couple of tarballs' worth of streaming state. Each version waits at most
+// its own timeout, and the whole request one budget: what has not answered
+// when it runs out is `unavailable` saying so, and a version that cannot
+// finish is not begun. A `signal` is the caller's own: when it is ended the
+// check stops the same way — nothing is streamed on for a caller that went
+// away — and says that instead. Never throws: anything it cannot answer is
+// `unavailable`.
+export async function verifyVendoredRequests(
+  requests: VendoredRequest[],
+  fetchImpl: FetchLike = globalThis.fetch,
+  signal?: AbortSignal,
+): Promise<VendoredAnswer[]> {
+  const unanswerable = (detail: string): VendoredAnswer[] =>
+    requests.map(({ index, name, version, path }) => ({
+      index,
+      name,
+      version,
+      path,
+      state: "unavailable",
+      detail,
+    }))
+  try {
+    const answers = new Map<number, VendoredAnswer>()
+    const budgetMs = vendoredRequestTimeoutMs()
+    const request = new AbortController()
+    // How the request ended before every version answered: its budget ran
+    // out, or its caller went away.
+    let ended: "budget" | "caller" | null = null
+    const versions = new Map<
+      string,
+      { source: { name: string; version: string }; entries: VendoredRequest[] }
+    >()
+    for (const entry of requests) {
+      const key = `${entry.name}@${entry.version}`
+      const group = versions.get(key) ?? {
+        source: { name: entry.name, version: entry.version },
+        entries: [],
+      }
+      versions.set(key, {
+        source: group.source,
+        entries: [...group.entries, entry],
+      })
+    }
+    const waiting = [...versions.values()]
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<"ended">((resolve) => {
+      timer = setTimeout(() => {
+        ended = "budget"
+        request.abort()
+        resolve("ended")
+      }, budgetMs)
+    })
+    let leave: (() => void) | undefined
+    const gone = new Promise<"ended">((resolve) => {
+      leave = () => {
+        ended = "caller"
+        request.abort()
+        resolve("ended")
+      }
+      if (signal?.aborted) leave()
+      else signal?.addEventListener("abort", leave, { once: true })
+    })
+    const prove = async ({
+      source,
+      entries,
+    }: {
+      source: { name: string; version: string }
+      entries: VendoredRequest[]
+    }): Promise<void> => {
+      const proof = await verifyVendoredPackage(
+        source,
+        entries.map((entry) => ({ path: entry.path, sha256: entry.sha256 })),
+        {
+          fetch: fetchImpl,
+          timeoutMs: VENDORED_DECLARATION_TIMEOUT_MS,
+          signal: request.signal,
+        },
+      )
+      // A verdict that lands after the request was ended came of one nobody
+      // waits for: it is not what the request waited for.
+      if (ended) return
+      for (const [position, verdict] of proof.files.entries()) {
+        const entry = entries[position]
+        if (entry) answers.set(entry.index, vendoredAnswer(entry, verdict))
+      }
+    }
+    const lane = async (): Promise<void> => {
+      for (;;) {
+        // Checked before a version is started: past the budget, or once the
+        // caller is gone, one that cannot finish is not begun.
+        if (ended) return
+        const next = waiting.shift()
+        if (!next) return
+        await prove(next)
+      }
+    }
+    try {
+      await Promise.race([
+        Promise.all(
+          Array.from({ length: VENDORED_REQUEST_CONCURRENCY }, () => lane()),
+        ),
+        deadline,
+        gone,
+      ])
+    } finally {
+      clearTimeout(timer)
+      if (leave) signal?.removeEventListener("abort", leave)
+    }
+    if (ended)
+      for (const { index, name, version, path } of requests)
+        if (!answers.has(index))
+          answers.set(index, {
+            index,
+            name,
+            version,
+            path,
+            state: "unavailable",
+            detail:
+              ended === "budget"
+                ? `the request's ${budgetMs} ms budget ran out before this declaration was verified`
+                : "the request was ended by its caller before this declaration was verified",
+          })
+    return requests.map(
+      ({ index, name, version, path }) =>
+        answers.get(index) ?? {
+          index,
+          name,
+          version,
+          path,
+          state: "unavailable",
+          detail: "the registry check did not answer",
+        },
+    )
+  } catch (error) {
+    return unanswerable(
+      `the registry check failed (${error instanceof Error ? error.message : String(error)})`,
+    )
   }
 }
 
@@ -1950,19 +2262,42 @@ export function handlePlugins(
   }
 
   if (path === "/api/plugins/validate" && req.method === "POST") {
-    return req
-      .json()
-      .then((body: Record<string, unknown>) => {
-        const result = parsePluginManifest(JSON.stringify(body.manifest ?? {}))
-        if (!result.ok) {
-          return json({ ok: false, issues: result.issues }, 400)
-        }
-        return json({
-          ok: true,
-          permissions: pluginPermissionSummary(result.manifest),
-        })
-      })
-      .catch(() => json({ error: "invalid json" }, 400))
+    return (async (): Promise<Response> => {
+      // Only the body's own reading answers "invalid json": a failure
+      // further down is a fault, and keeps its own words.
+      const body: unknown = await req.json().catch(() => null)
+      if (!body || typeof body !== "object" || Array.isArray(body))
+        return json({ error: "invalid json" }, 400)
+      const request = body as Record<string, unknown>
+      const result = parsePluginManifest(JSON.stringify(request.manifest ?? {}))
+      if (!result.ok) {
+        return json({ ok: false, issues: result.issues }, 400)
+      }
+      const permissions = pluginPermissionSummary(result.manifest)
+      // A request without `vendored` is answered as it always was.
+      if (request.vendored === undefined) return json({ ok: true, permissions })
+      const requested = parseVendoredRequests(request.vendored, result.manifest)
+      if (typeof requested === "string") return json({ error: requested }, 400)
+      // Each declaration costs a registry round trip, and the request can
+      // outlast the listener's idle limit.
+      keepAlive()
+      // Each proof streams registry tarballs: the account's place is taken
+      // for as long as the check runs, and given back however it ends. A
+      // caller that goes away ends its own check.
+      const busy =
+        requested.length > 0 ? refuseBusyVendoredRequest(user.id) : null
+      if (busy) throw busy
+      try {
+        const vendored = await verifyVendoredRequests(
+          requested,
+          globalThis.fetch,
+          req.signal,
+        )
+        return json({ ok: true, permissions, vendored })
+      } finally {
+        if (requested.length > 0) releaseVendoredRequest(user.id)
+      }
+    })()
   }
 
   if (path === "/api/plugins/notice" && req.method === "POST") {

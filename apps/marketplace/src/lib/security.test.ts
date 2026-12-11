@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import {
   CONCERN,
@@ -622,6 +623,41 @@ describe("payload extraction", () => {
 // The reviewer is told what the chat-action surface grants: the synced
 // database is reachable from the page server, and the page is told the open
 // conversation — both judged by what the plugin does with them.
+test("the vendored verifier hashes with node:crypto, a module both Workers enable", () => {
+  // plugin-kit's reader imports node:crypto, which a Worker resolves only
+  // under nodejs_compat: without the flag every publish review would fail
+  // on a missing module.
+  const flagsOf = (file: string) => {
+    const text = readFileSync(new URL(file, import.meta.url), "utf8")
+    return (
+      JSON.parse(text.replace(/^\s*\/\/.*$/gm, "")) as {
+        compatibility_flags?: string[]
+      }
+    ).compatibility_flags
+  }
+  expect(flagsOf("../../wrangler.jsonc")).toContain("nodejs_compat")
+  expect(flagsOf("../../../workers/review-worker/wrangler.jsonc")).toContain(
+    "nodejs_compat",
+  )
+  // Neither Worker's project has @types/node: the module is declared by
+  // hand, and the review worker — which runs the same verifier — reads that
+  // declaration too.
+  const declaration = readFileSync(
+    new URL("../types/vendor/node-crypto.d.ts", import.meta.url),
+    "utf8",
+  )
+  expect(declaration).toContain('declare module "node:crypto"')
+  const worker = JSON.parse(
+    readFileSync(
+      new URL("../../../workers/review-worker/tsconfig.json", import.meta.url),
+      "utf8",
+    ).replace(/^\s*\/\/.*$/gm, ""),
+  ) as { include?: string[] }
+  expect(worker.include).toContain(
+    "../../marketplace/src/types/vendor/node-crypto.d.ts",
+  )
+})
+
 test("the security prompt knows chat actions, the conversation and the database", () => {
   const request = glmReviewRequest("plugin content") as {
     messages: { role: string; content: string }[]
