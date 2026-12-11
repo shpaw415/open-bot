@@ -1,0 +1,144 @@
+import { describe, expect, test } from "bun:test"
+import { spawnSync } from "node:child_process"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const entrypoint = readFileSync(join(import.meta.dir, "entrypoint.sh"), "utf8")
+
+// The script as the shell reads it: continuations joined, comments gone.
+const script = entrypoint
+  .replace(/\s*\\\n\s*/g, " ")
+  .split("\n")
+  .filter((line) => !/^\s*#/.test(line))
+  .map((line) => line.trim())
+
+const RESTORE_IF = "if [ -f /home/agent/.open-bot/need-full-chown ]; then"
+const RESTORE_FLAG = "rm -f /home/agent/.open-bot/need-full-chown"
+const WHOLE_HOME = "chown -R agent:agent /home/agent"
+const TOP_LEVEL =
+  "chown agent:agent /home/agent/workspace /home/agent/.config /home/agent/.local /home/agent/.local/share"
+
+const NARROWED = [
+  "find",
+  "/home/agent/.open-bot",
+  "/home/agent/.local/bin",
+  "/home/agent/.config/opencode",
+  "/home/agent/.config/chromium",
+  "/home/agent/.config/chromium-threads",
+  "/home/agent/.openviking",
+  "/home/agent/.local/share/opencode",
+  "/home/agent/plugins-create",
+  "'('",
+  "!",
+  "-user",
+  "agent",
+  "-o",
+  "!",
+  "-group",
+  "agent",
+  "')'",
+  "-exec",
+  "chown",
+  "agent:agent",
+  "{}",
+  "+",
+]
+
+// The narrowed command as the script spells it, one token per word.
+function narrowedCommand(): string[] {
+  const narrowed = script.filter((line) => line.startsWith("find "))
+  expect(narrowed).toHaveLength(1)
+  return narrowed[0].split(/\s+/)
+}
+
+// Whoever runs the test, as chown spells it: uid:gid.
+const self = `${process.getuid?.()}:${process.getgid?.()}`
+
+// The command as argv, run without root: its roots move onto temp trees
+// (round-robin) and its owner onto whoever runs the test. `user` is the
+// owner it selects by, so the test can pretend the files are someone else's.
+function localArgv(
+  command: string[],
+  roots: string[],
+  user = process.getuid?.(),
+) {
+  let next = 0
+  return command.map((token) =>
+    token.startsWith("/home/agent/")
+      ? roots[next++ % roots.length]
+      : token === "agent"
+        ? String(user)
+        : token === "agent:agent"
+          ? self
+          : token.replace(/^'|'$/g, ""),
+  )
+}
+
+// #337: a chown rewrites the ctime of every file it visits, and the file
+// guards on the desktop compare ctime. The boot pass therefore touches only
+// entries that are not already agent:agent; the whole-home pass stays for a
+// volume restore, which no live session is misled by.
+describe("the chown passes of the entrypoint (#337)", () => {
+  test("the whole home is chowned recursively on a restore only", () => {
+    const recursive = script.filter((line) =>
+      /\bchown\b.*\s-R(\s|$)/.test(line),
+    )
+    expect(recursive).toEqual([WHOLE_HOME])
+    const restore = script.indexOf(RESTORE_IF)
+    const wholeHome = script.indexOf(WHOLE_HOME)
+    expect(restore).toBeGreaterThan(-1)
+    expect(wholeHome).toBeGreaterThan(restore)
+    expect(wholeHome).toBeLessThan(script.indexOf(RESTORE_FLAG))
+    // The plain chown of the top-level directories is not this pass's.
+    expect(script).toContain(TOP_LEVEL)
+  })
+
+  test("the recursive list is chowned through find, only where the owner is not agent", () => {
+    expect(narrowedCommand()).toEqual(NARROWED)
+  })
+
+  test("run as the current user, it leaves an owned file's ctime alone", async () => {
+    const command = narrowedCommand()
+    const home = mkdtempSync(join(tmpdir(), "ob-boot-chown-"))
+    const roots = [join(home, "workspace"), join(home, "plugins-create")]
+    for (const root of roots) mkdirSync(join(root, "pkg"), { recursive: true })
+    const owned = join(roots[0], "pkg", "index.ts")
+    writeFileSync(owned, "export {}\n")
+    writeFileSync(join(roots[1], "pkg", "index.ts"), "export {}\n")
+
+    await Bun.sleep(20)
+    const before = statSync(owned).ctimeMs
+    const kept = Bun.spawnSync(localArgv(command, roots), {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect([kept.exitCode, String(kept.stderr)]).toEqual([0, ""])
+    expect(statSync(owned).ctimeMs).toBe(before)
+
+    // Not vacuous. What the command replaced — the same owner, chowned
+    // wholesale — moves the ctime although nothing changes hands.
+    await Bun.sleep(20)
+    const old = spawnSync("chown", ["-R", self, ...roots])
+    expect(old.status).toBe(0)
+    expect(statSync(owned).ctimeMs).not.toBe(before)
+
+    // And the predicate still reaches an entry whose owner differs: with
+    // another owner named, every file is selected and chowned (to the same
+    // owner, so it needs no root) — and its ctime moves.
+    await Bun.sleep(20)
+    const settled = statSync(owned).ctimeMs
+    const selecting = Bun.spawnSync(localArgv(command, roots, 0), {
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    expect([selecting.exitCode, String(selecting.stderr)]).toEqual([0, ""])
+    expect(statSync(owned).ctimeMs).not.toBe(settled)
+  })
+})

@@ -2537,17 +2537,33 @@ export async function runPluginInitCommands(
     const ok = code === 0 && !timedOut
     if (ok) {
       // Plugin commands run as root; make sure anything they dropped into the
-      // agent's own directories stays writable by the agent.
+      // agent's own directories stays writable by the agent. Only entries
+      // that are not already agent:agent are touched: a chown rewrites the
+      // ctime of every file it visits, and the file guards on the desktop
+      // compare ctime, so a blanket `chown -R` made every file in both trees
+      // look changed to the sessions editing them (#337).
       sh(
         [
           "docker",
           "exec",
           n.opencode,
-          "chown",
-          "-R",
-          "agent:agent",
+          "find",
           "/home/agent/workspace",
           "/home/agent/plugins-create",
+          "(",
+          "!",
+          "-user",
+          "agent",
+          "-o",
+          "!",
+          "-group",
+          "agent",
+          ")",
+          "-exec",
+          "chown",
+          "agent:agent",
+          "{}",
+          "+",
         ],
         undefined,
         120_000,

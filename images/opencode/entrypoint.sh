@@ -106,7 +106,10 @@ chown agent:agent \
   /home/agent/.config \
   /home/agent/.local \
   /home/agent/.local/share
-chown -R agent:agent \
+# Only entries that are not already agent:agent are touched: a chown rewrites
+# the ctime of every file it visits, and the file guards on the desktop
+# compare ctime (#337).
+find \
   /home/agent/.open-bot \
   /home/agent/.local/bin \
   /home/agent/.config/opencode \
@@ -114,7 +117,9 @@ chown -R agent:agent \
   /home/agent/.config/chromium-threads \
   /home/agent/.openviking \
   /home/agent/.local/share/opencode \
-  /home/agent/plugins-create
+  /home/agent/plugins-create \
+  '(' ! -user agent -o ! -group agent ')' \
+  -exec chown agent:agent {} +
 chmod 1777 /tmp/.X11-unix
 # Package restore can download for minutes on a slow mirror; run it in the
 # background so the desktop reports ready first. The delay lets plugin setup
