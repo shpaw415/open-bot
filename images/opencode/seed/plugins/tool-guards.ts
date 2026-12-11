@@ -17,6 +17,9 @@
 // - openviking_find / openviking_search output is bounded and annotated
 //   (boundVikingFind below): OpenViking prints the stored abstract with no
 //   cap, and for remember-written cards that abstract is the whole document.
+// - the skills the model is shown follow the persona's scope, and lose
+//   their file paths (trimSkillList below): opencode lists every skill it
+//   knows in the system prompt, 716 on a desktop and nine tenths of it.
 //
 // ONE export only: opencode invokes every exported function as a plugin
 // factory. When bashDenial was also exported, opencode 1.19.5 ran it as a
@@ -24,7 +27,15 @@
 // /provider + /provider/auth call then 500'd, so no provider or model
 // could be listed or added. Helpers ride on the plugin export as
 // properties (tests read them there), never as their own exports.
-import { closeSync, existsSync, openSync, readSync, statSync } from "node:fs"
+import {
+  appendFileSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  statSync,
+} from "node:fs"
 import { basename, dirname, resolve } from "node:path"
 
 type BeforeInput = { tool: string; sessionID: string; callID: string }
@@ -545,6 +556,120 @@ function boundVikingToolResult(output: unknown, args: unknown): void {
     record.output = boundVikingFind(record.output, bounds)
 }
 
+// --- the skills the model is shown -------------------------------------------
+// opencode lists every skill it knows in the system prompt — 716 on a
+// desktop, ~273 000 characters, nine tenths of it — whatever the session
+// may load; its permission rules only refuse the loader afterwards. The
+// persona's scope, read off the prompt (the tag the control plane ends the
+// persona line with: apps/control/src/personas.ts `harnessScopeTag`),
+// decides which entries the model is shown at all. And every entry loses
+// its file path: the skill tool loads by name, and the 716 paths were
+// ~57 000 characters nobody read. Nothing changes for a prompt without the
+// list.
+const SKILLS_BLOCK = /<available_skills>([\s\S]*?)<\/available_skills>/
+const SKILL_ENTRY = /<skill>([\s\S]*?)<\/skill>/g
+const SKILL_NAME = /<name>\s*([\s\S]*?)\s*<\/name>/
+const SKILL_LOCATION = /\s*<location>[\s\S]*?<\/location>/
+
+// The skills a persona allows, from the tag in the prompt: null when the
+// persona restricts nothing, an empty list when it allows none.
+function personaSkillScope(system: readonly unknown[]): string[] | null {
+  for (const entry of system) {
+    if (typeof entry !== "string") continue
+    const tag = /<open-bot-persona-scope([^>]*)\/>/.exec(entry)
+    if (!tag) continue
+    const match = /\sskills="([^"]*)"/.exec(tag[1])
+    return match ? (match[1].trim() ? match[1].trim().split(/\s+/) : []) : null
+  }
+  return null
+}
+
+type SkillTrim = {
+  before: number
+  after: number
+  // The entries kept, and the entries there were.
+  shown: number
+  total: number
+  // Whether a persona's scope decided the entries.
+  scoped: boolean
+}
+
+const skillName = (entry: string) => SKILL_NAME.exec(entry)?.[1]
+
+function trimSkillList(
+  text: string,
+  allowed: string[] | null,
+): { text: string; trim: SkillTrim } | null {
+  const block = SKILLS_BLOCK.exec(text)
+  // Not this entry, or a list that never closes: left as it is.
+  if (!block) return null
+  const keep = allowed === null ? null : new Set(allowed)
+  const entries = [...block[1].matchAll(SKILL_ENTRY)].map((match) => match[0])
+  if (entries.length === 0) return null
+  const kept = entries.filter((entry) => {
+    const name = skillName(entry)
+    return keep === null || (name !== undefined && keep.has(name))
+  })
+  // One entry per skill, without its path.
+  const inner = kept.length
+    ? `\n  ${kept.map((entry) => entry.replace(SKILL_LOCATION, "")).join("\n  ")}\n`
+    : "\n(No skill is available in this thread: this personality's scope includes none.)\n"
+  const trimmed = `${text.slice(0, block.index)}<available_skills>${inner}</available_skills>${text.slice(block.index + block[0].length)}`
+  return {
+    text: trimmed,
+    trim: {
+      before: text.length,
+      after: trimmed.length,
+      shown: kept.length,
+      total: entries.length,
+      scoped: allowed !== null,
+    },
+  }
+}
+
+// Rewrites the system prompt's entries in place (opencode reads the same
+// array after the hook). What was cut, for the log.
+function trimSkillListInPlace(system: unknown[]): SkillTrim | null {
+  const scoped = personaSkillScope(system)
+  let trim: SkillTrim | null = null
+  for (const [index, entry] of system.entries()) {
+    if (typeof entry !== "string" || !entry.includes("<available_skills>"))
+      continue
+    const result = trimSkillList(entry, scoped)
+    if (!result) continue
+    system[index] = result.text
+    trim = result.trim
+  }
+  return trim
+}
+
+// One line per prompt that was cut, under ~/.open-bot: the proof the hook
+// runs on a desktop, and what it saves there. Kept small.
+const SKILL_TRIM_LOG = ".open-bot/skill-trim.log"
+const SKILL_TRIM_LOG_MAX = 256 * 1024
+
+function noteSkillTrim(cut: SkillTrim): void {
+  const home = process.env.HOME
+  if (!home || cut.before <= cut.after) return
+  const path = resolve(home, SKILL_TRIM_LOG)
+  try {
+    let size = 0
+    try {
+      size = statSync(path).size
+    } catch {
+      size = 0
+    }
+    if (size > SKILL_TRIM_LOG_MAX) return
+    mkdirSync(dirname(path), { recursive: true })
+    appendFileSync(
+      path,
+      `${JSON.stringify({ ts: Date.now(), before: cut.before, after: cut.after, shown: cut.shown, total: cut.total, scoped: cut.scoped })}\n`,
+    )
+  } catch {
+    // a note must never fail a prompt
+  }
+}
+
 const toolGuards = async (ctx?: { directory?: string }) => {
   const base = ctx?.directory ?? process.cwd()
   // Per session: path -> on-disk stamp when this session last saw the
@@ -688,6 +813,17 @@ const toolGuards = async (ctx?: { directory?: string }) => {
       if (VIKING_FIND_TOOLS.has(input.tool))
         boundVikingToolResult(output, input.args)
     },
+    // The system prompt, before opencode sends it: the skills the model
+    // is shown follow the persona's scope.
+    "experimental.chat.system.transform": async (
+      _input: unknown,
+      output: unknown,
+    ) => {
+      const system = (output as { system?: unknown } | null)?.system
+      if (!Array.isArray(system)) return
+      const cut = trimSkillListInPlace(system)
+      if (cut) noteSkillTrim(cut)
+    },
   }
 }
 
@@ -698,4 +834,6 @@ export const ToolGuards = Object.assign(toolGuards, {
   patchRepeatDenial,
   boundVikingFind,
   identifierTokens,
+  personaSkillScope,
+  trimSkillList,
 })
