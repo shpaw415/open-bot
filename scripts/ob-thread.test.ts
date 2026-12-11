@@ -464,6 +464,24 @@ printf '{"sessionId":"ses_fixture","state":"allocating"}'
     // apart from a refusal (#283).
     expect(ensure.code).toBe(3)
     expect(ensure.stderr).toContain("waitable, not failed")
+    // A receipt from an older control plane names no step.
+    expect(ensure.stderr).toContain(
+      "(state allocating; waiting for the allocator)",
+    )
+    // With the allocation's own facts, the line says what it waits for and
+    // for how long (#305).
+    writeFileSync(
+      join(home, "bin/curl"),
+      `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
+printf '{"sessionId":"ses_fixture","state":"allocating","step":"queued","queuedAhead":2,"since":1700000000000,"waitingSeconds":95}'
+`,
+    )
+    const queued = await run(home, ["screen", "ses_fixture", "--ensure"])
+    expect(queued.code).toBe(3)
+    expect(queued.stderr).toContain(
+      "(state allocating; waiting for the screen queue of this desktop (2 screen operation(s) ahead) — 95s so far)",
+    )
     writeFileSync(
       join(home, "bin/curl"),
       `#!/bin/sh

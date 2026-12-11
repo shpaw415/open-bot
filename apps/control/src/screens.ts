@@ -54,7 +54,20 @@ export type ScreenProvisionState = {
   code?: string
   message?: string
   capacity?: ScreenCapacitySnapshot
+  // What an `allocating` receipt waits for (#305): the moment the
+  // allocation started, the step it has reached, and how many screen
+  // operations of the same user were ahead of it when it was admitted.
+  since?: number
+  step?: ScreenAllocationStep
+  queuedAhead?: number
+  waitingSeconds?: number
 }
+
+export type ScreenAllocationStep =
+  | "queued"
+  | "starting"
+  | "readiness"
+  | "replacing"
 
 export function screenProvisionState(
   userId: string,
@@ -71,6 +84,14 @@ export function screenProvisionState(
     const snap = capacitySnapshots.get(key)
     if (snap) return { ...settled, capacity: snap.snapshot }
   }
+  if (settled.state === "allocating" && typeof settled.since === "number")
+    return {
+      ...settled,
+      waitingSeconds: Math.max(
+        0,
+        Math.round((Date.now() - settled.since) / 1000),
+      ),
+    }
   return settled
 }
 
@@ -390,16 +411,25 @@ async function busySessions(userId: string, db: Db): Promise<string[] | null> {
   }
 }
 
+// Screen operations of one user run one at a time. This counts the ones
+// admitted and not finished, so an allocation can say how many are ahead of
+// it on that queue (#305).
+const lockDepth = new Map<string, number>()
+
 function lockUser<T>(userId: string, fn: () => Promise<T>): Promise<T> {
   const prev = chains.get(userId) ?? Promise.resolve()
   const run = prev.then(fn, fn)
-  chains.set(
-    userId,
-    run.then(
-      () => undefined,
-      () => undefined,
-    ),
+  lockDepth.set(userId, (lockDepth.get(userId) ?? 0) + 1)
+  const settled = run.then(
+    () => undefined,
+    () => undefined,
   )
+  chains.set(userId, settled)
+  void settled.finally(() => {
+    const left = (lockDepth.get(userId) ?? 1) - 1
+    if (left > 0) lockDepth.set(userId, left)
+    else lockDepth.delete(userId)
+  })
   return run
 }
 
@@ -882,33 +912,78 @@ export function ensureThreadScreen(
   // receipt's code rides along, so an eviction or release stays visible
   // as the reason the next allocation is a replacement.
   const previous = provisionStates.get(key)
-  if (previous?.state !== "ready" && previous?.state !== "held") {
+  const allocating = previous?.state !== "ready" && previous?.state !== "held"
+  // An allocation says what it waits for (#305): the per-user lock it queues
+  // on and how many screen operations are ahead of it there, then the step
+  // it has reached — counted from the moment it started, so a long wait
+  // reads as a long queue and not as a hung allocator.
+  const since = allocating ? Date.now() : null
+  const queuedAhead = lockDepth.get(userId) ?? 0
+  const allocatingNow = (step: ScreenAllocationStep): ScreenProvisionState => ({
+    sessionId: id,
+    state: "allocating",
+    updatedAt: Date.now(),
+    since: since ?? Date.now(),
+    step,
+    queuedAhead,
+  })
+  if (allocating) {
     provisionStates.set(key, {
-      sessionId: id,
-      state: "allocating",
-      updatedAt: Date.now(),
+      ...allocatingNow("queued"),
       ...(previous?.code
         ? { code: previous.code, message: previous.message }
         : {}),
     })
   }
-  const publish = async (state: ScreenProvisionState) => {
+  // Receipts are written in order: a step marked without awaiting its write
+  // must never land on disk after the ready or failed receipt that follows
+  // it. The map is updated at once; the disk write queues.
+  let writes = Promise.resolve()
+  const publish = (state: ScreenProvisionState) => {
     provisionStates.set(key, state)
-    await runtime.persist(userId, state).catch(() => {})
+    writes = writes.then(() => runtime.persist(userId, state).catch(() => {}))
+    return writes
+  }
+  // A step is reported from the map at once and written nowhere: the receipt
+  // on disk is for the states that outlive a control restart (the queued
+  // allocation and the outcome). One step per write would add three docker
+  // execs to every allocation and hold its `ready` behind them, on the
+  // saturated desktop a long allocation is about.
+  const mark = (step: ScreenAllocationStep) => {
+    const now = provisionStates.get(key)
+    if (now?.state !== "allocating" || now.step === step) return
+    provisionStates.set(key, { ...now, ...allocatingNow(step) })
+  }
+  // Only a real allocation reports its steps: a healthy screen re-ensured
+  // stays `ready` through the same calls.
+  const stepped: ScreenRuntime = {
+    ...runtime,
+    run: (owner, container, script, args) => {
+      if (since !== null && !script.endsWith("screen-list.sh"))
+        mark(script.endsWith("-down.sh") ? "replacing" : "starting")
+      return runtime.run(owner, container, script, args)
+    },
+    ready: (owner, display) => {
+      if (since !== null) mark("readiness")
+      return runtime.ready(owner, display)
+    },
+    stop: (owner, session, purge, note) => {
+      if (since !== null) mark("replacing")
+      return runtime.stop(owner, session, purge, note)
+    },
   }
   const job = lockUser(userId, async () => {
     // Read under the lock: an operation that ran before this one may have
     // changed the receipt since the call.
     const prior = provisionStates.get(key) ?? previous
-    await publish(screenProvisionState(userId, id))
+    const { waitingSeconds: _waited, ...current } = screenProvisionState(
+      userId,
+      id,
+    )
+    await publish(current)
     try {
-      const view = await ensureInner(db, userId, id, runtime, prior, {
-        onReplacing: () =>
-          publish({
-            sessionId: id,
-            state: "allocating",
-            updatedAt: Date.now(),
-          }),
+      const view = await ensureInner(db, userId, id, stepped, prior, {
+        onReplacing: () => publish(allocatingNow("replacing")),
       })
       await publish({
         sessionId: id,

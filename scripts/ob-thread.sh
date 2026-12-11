@@ -1088,8 +1088,18 @@ case "$cmd" in
         ready) exit 0 ;;
         allocating)
           # Still provisioning is waitable, not failed: exit 3, the same code
-          # the browser CLIs use for their "provisioning" receipt.
-          echo "ob-thread: screen is still provisioning (state allocating) — exit 3 means waitable, not failed; rerun with --ensure --wait SEC, or the same command once after ~30s" >&2
+          # the browser CLIs use for their "provisioning" receipt. The
+          # receipt says what the allocation waits for and for how long
+          # (#305); an older control plane answers without them.
+          reason=$(printf '%s' "$out" | jq -r '
+            "waiting for " + (
+              if .step == "queued" then "the screen queue of this desktop (" + ((.queuedAhead // 0) | tostring) + " screen operation(s) ahead)"
+              elif .step == "starting" then "the screen processes to start"
+              elif .step == "readiness" then "the browser and VNC to answer"
+              elif .step == "replacing" then "another screen to be stopped first"
+              else "the allocator" end)
+            + (if (.waitingSeconds // null) != null then " — " + (.waitingSeconds | tostring) + "s so far" else "" end)' 2>/dev/null) || reason="the allocator"
+          echo "ob-thread: screen is still provisioning (state allocating; $reason) — exit 3 means waitable, not failed; rerun with --ensure --wait SEC, or the same command once after ~30s" >&2
           exit 3
           ;;
         *) exit 1 ;;

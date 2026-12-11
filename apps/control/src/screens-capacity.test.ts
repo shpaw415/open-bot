@@ -216,6 +216,92 @@ describe("allocation settle and release (#263/#264/#252)", () => {
     expect(ALLOCATION_SETTLE_MS).toBeLessThan(5 * 60_000)
   })
 
+  test("an allocation says what it waits for and for how long (#305)", async () => {
+    const gate = () => {
+      let open!: () => void
+      const promise = new Promise<void>((resolve) => {
+        open = resolve
+      })
+      return { promise, open }
+    }
+    const firstUp = gate()
+    const secondUp = gate()
+    const secondReady = gate()
+    let ups = 0
+    const base = fakeRuntime({ listed: "", busy: [] })
+    const runtime: ScreenRuntime = {
+      ...base,
+      run: async (userId, container, script, args) => {
+        // One allocation runs screen-up.sh then vnc-up.sh: gate the first
+        // script of each allocation, so the count is allocations, not calls.
+        if (script.endsWith("screen-up.sh")) {
+          ups += 1
+          await (ups === 1 ? firstUp.promise : secondUp.promise)
+        }
+        return base.run(userId, container, script, args)
+      },
+      ready: async (userId, display) => {
+        if (ups >= 2) await secondReady.promise
+        await base.ready(userId, display)
+      },
+    }
+    // The first allocation holds the user's lock inside its screen-up.
+    const first = ensureThreadScreen(db, user.id, "ses-first", runtime)
+    await Bun.sleep(20)
+    expect(screenProvisionState(user.id, "ses-first")).toMatchObject({
+      state: "allocating",
+      step: "starting",
+      queuedAhead: 0,
+    })
+    // The second queues behind it and says so.
+    const second = ensureThreadScreen(db, user.id, "ses-second", runtime)
+    const queued = screenProvisionState(user.id, "ses-second")
+    expect(queued).toMatchObject({
+      state: "allocating",
+      step: "queued",
+      queuedAhead: 1,
+    })
+    expect(queued.waitingSeconds).toBe(0)
+    firstUp.open()
+    await first
+    expect(screenProvisionState(user.id, "ses-first").state).toBe("ready")
+    await Bun.sleep(20)
+    expect(screenProvisionState(user.id, "ses-second")).toMatchObject({
+      state: "allocating",
+      step: "starting",
+      queuedAhead: 1,
+    })
+    secondUp.open()
+    await Bun.sleep(20)
+    expect(screenProvisionState(user.id, "ses-second")).toMatchObject({
+      state: "allocating",
+      step: "readiness",
+    })
+    secondReady.open()
+    await second
+    // A finished allocation carries no step: only the wait is described.
+    const done = screenProvisionState(user.id, "ses-second")
+    expect(done.state).toBe("ready")
+    expect(done.step).toBeUndefined()
+    expect(done.waitingSeconds).toBeUndefined()
+  })
+
+  test("a healthy screen re-ensured never reads as an allocation in a step", async () => {
+    const runtime = fakeRuntime({ listed: "", busy: [] })
+    await ensureThreadScreen(db, user.id, "ses-healthy", runtime)
+    const before = screenProvisionState(user.id, "ses-healthy")
+    expect(before.state).toBe("ready")
+    const again = ensureThreadScreen(db, user.id, "ses-healthy", runtime)
+    await Bun.sleep(20)
+    const during = screenProvisionState(user.id, "ses-healthy")
+    await again
+    // #288: the re-ensure's own calls mark no step, so the receipt stays
+    // `ready` from before the check to after it.
+    for (const seen of [before, during])
+      expect(seen).toMatchObject({ state: "ready" })
+    expect(during.step).toBeUndefined()
+  })
+
   test("release refuses held and unallocated screens, frees owned ones", async () => {
     const calls: FakeCall[] = []
     db.upsertThreadScreen({
