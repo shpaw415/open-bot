@@ -1933,6 +1933,10 @@ test("council close proceeds when every member is idle", async () => {
     const result = await run(home, ["council", "close", "auth-review"])
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("council auth-review closed")
+    // The close is where an assigned scope ends: say so (#196).
+    expect(result.stderr).toContain(
+      "ob-thread: record the completed outcome — a file scope assigned in a brief was this council's coordination, not a lasting fact; if it was saved as memory, say it is released",
+    )
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
