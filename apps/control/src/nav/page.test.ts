@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test"
-import { normalize, OBNAV_SELECTOR, targetedProbe } from "./cdp"
+import {
+  normalize,
+  OBNAV_FP_FN,
+  OBNAV_SELECTOR,
+  obnavFindExpr,
+  PROBE,
+  targetedProbe,
+} from "./cdp"
 import {
   parsePageAction,
   parseReadFlags,
@@ -9,6 +16,7 @@ import {
   secretOriginError,
   shapeView,
 } from "./page"
+import { readExpression } from "./page-state"
 
 test("ordinary type distinguishes empty text from absent argv (#176)", () => {
   for (const text of ["", "  ", "é🙂", "--literal"])
@@ -143,25 +151,179 @@ test("read flags stay explicit and bounded (#268)", () => {
   expect(() => parseReadFlags(["--bogus"])).toThrow("usage:")
 })
 
-test("the targeted probe stamps ids the action verbs resolve (#268)", () => {
-  const expr = targetedProbe(
-    JSON.stringify("input[type=checkbox]"),
-    JSON.stringify("Export"),
+// A probe is parsed and run the way `readExpression` sends it to the page —
+// in expression position — never through `new Function(probe)`, a statement
+// context where leading `const` declarations are legal (#316).
+type FakeControl = {
+  tagName: string
+  innerText: string
+  ownerDocument: unknown
+  getAttribute: (name: string) => string | null
+  setAttribute: (name: string, value: string) => void
+  getBoundingClientRect: () => {
+    left: number
+    top: number
+    right: number
+    bottom: number
+    width: number
+    height: number
+  }
+  contains: () => boolean
+  [key: string]: unknown
+}
+type PageSample = {
+  observation: Record<string, unknown>
+  value: {
+    elements: Record<string, unknown>[]
+    total_matches: number
+    elements_truncated: boolean
+    error: string | null
+  }
+}
+
+// One page: a "Zero Trust" button and an "Export" checkbox, the two controls
+// the issue's commands were looking for.
+function pageGlobals() {
+  const rect = { left: 0, top: 0, right: 40, bottom: 20, width: 40, height: 20 }
+  function control(
+    tagName: string,
+    attrs: Record<string, string>,
+    extra: Record<string, unknown> = {},
+  ): FakeControl {
+    const stored = { ...attrs }
+    return {
+      tagName,
+      innerText: "",
+      ownerDocument: null,
+      matches: () => false,
+      getAttribute: (name) => stored[name] ?? null,
+      setAttribute: (name, value) => {
+        stored[name] = value
+      },
+      getBoundingClientRect: () => rect,
+      contains: () => false,
+      ...extra,
+    }
+  }
+  const button = control("BUTTON", {
+    type: "button",
+    "aria-label": "Zero Trust",
+  })
+  const checkbox = control(
+    "INPUT",
+    { type: "checkbox", "aria-label": "Export" },
+    {
+      value: "",
+      disabled: false,
+      readOnly: false,
+      matches: (selector: string) => selector.startsWith("input"),
+    },
   )
+  const elements = [button, checkbox]
+  const bySelector: Record<string, FakeControl[]> = {
+    "*": elements,
+    [OBNAV_SELECTOR]: elements,
+    "table tbody tr:nth-child(2) button": [button],
+  }
+  const document = {
+    title: "Dashboard",
+    readyState: "complete",
+    documentElement: {},
+    body: {},
+    contentType: "text/html",
+    querySelectorAll: (selector: string) => bySelector[selector] ?? [],
+    querySelector: (selector: string) => {
+      const id = /^\[data-obnav="([^"]+)"\]$/.exec(selector)?.[1]
+      return id
+        ? (elements.find((el) => el.getAttribute("data-obnav") === id) ?? null)
+        : null
+    },
+    getElementById: () => null,
+    elementFromPoint: () => button,
+  }
+  for (const el of elements) el.ownerDocument = document
+  const window = { innerWidth: 640, innerHeight: 480 }
+  const run = (probe: string) =>
+    new Function(
+      "document",
+      "location",
+      "window",
+      "getComputedStyle",
+      `return ${readExpression(probe)}`,
+    )(document, { href: "https://dash.example.test/" }, window, () => ({
+      visibility: "visible",
+      display: "block",
+    })) as PageSample
+  return { run, button }
+}
+
+test("every probe the page reader receives is one expression (#316)", () => {
+  const probes = [
+    PROBE,
+    targetedProbe(
+      JSON.stringify("table tbody tr:nth-child(2) button"),
+      JSON.stringify(""),
+    ),
+    targetedProbe(JSON.stringify(OBNAV_SELECTOR), JSON.stringify("Zero Trust")),
+    obnavFindExpr(JSON.stringify("n1")),
+  ]
+  for (const probe of probes)
+    expect(() => new Function(`return ${readExpression(probe)}`)).not.toThrow()
+  // What the focused read used to build: its helpers ahead of the IIFE.
+  expect(
+    () =>
+      new Function(`return ${readExpression(`${OBNAV_FP_FN}\n(() => 1)()`)}`),
+  ).toThrow(SyntaxError)
+})
+
+test("the focused read runs and stamps ids an action re-resolves (#268 #316)", () => {
+  // ob-page read --selector "table tbody tr:nth-child(2) button"
+  const bySelector = pageGlobals()
+  const focused = bySelector.run(
+    targetedProbe(
+      JSON.stringify("table tbody tr:nth-child(2) button"),
+      JSON.stringify(""),
+    ),
+  )
+  expect(focused.observation.url).toBe("https://dash.example.test/")
+  expect(focused.value.total_matches).toBe(1)
+  expect(focused.value.elements).toEqual([
+    {
+      target_id: "n1",
+      role: "button",
+      label: "Zero Trust",
+      value: "",
+      editable: false,
+      actionable: true,
+      sensitive: false,
+      offscreen: false,
+    },
+  ])
   // Same helper block and bag as the full probe: the ids it stamps are the
   // ids obnavFindExpr re-resolves for click/type/upload.
-  expect(expr).toContain("__obLabelFor")
-  expect(expr).toContain("window.__obnav")
-  expect(expr).toContain('"input[type=checkbox]"')
-  expect(expr).toContain('"Export"')
-  // Valid JavaScript: it must evaluate as a function expression.
-  expect(() => new Function(expr)).not.toThrow()
-  // The no-selector form falls back to the full probe's control selector.
-  const fallback = targetedProbe(
-    JSON.stringify(OBNAV_SELECTOR),
-    JSON.stringify(""),
+  const resolved: unknown = bySelector.run(
+    obnavFindExpr(JSON.stringify("n1")),
+  ).value
+  expect(resolved).toBe(bySelector.button)
+
+  // ob-page read --name "Zero Trust"
+  const byName = pageGlobals()
+  const named = byName.run(
+    targetedProbe(JSON.stringify(OBNAV_SELECTOR), JSON.stringify("Zero Trust")),
   )
-  expect(() => new Function(fallback)).not.toThrow()
+  expect(named.value.total_matches).toBe(1)
+  expect(named.value.elements[0]).toMatchObject({
+    target_id: "n1",
+    role: "button",
+    label: "Zero Trust",
+  })
+
+  // The no-selector form falls back to the full probe's control selector.
+  expect(
+    pageGlobals().run(
+      targetedProbe(JSON.stringify(OBNAV_SELECTOR), JSON.stringify("Export")),
+    ).value.elements[0],
+  ).toMatchObject({ target_id: "n1", role: "input", label: "Export" })
 })
 
 test("type-secret takes only an element id and exact expected origin (#148)", () => {

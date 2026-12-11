@@ -10,6 +10,15 @@ import {
 } from "./page-dialogs"
 import { redactBrowserText, redactBrowserUrl } from "./privacy"
 
+// How `read` sends a built-in probe to the page: one expression, placed in
+// expression position. A probe is therefore a single expression — leading
+// `const` declarations parse only in statement context, which is where a
+// test that wraps the probe in `new Function(probe)` runs it (#316: the
+// focused read was a SyntaxError on every page and passed everywhere else).
+export function readExpression(probe: string): string {
+  return `(()=>({observation:{url:location.href,title:document.title,readyState:document.readyState,hasRoot:!!document.documentElement,hasBody:!!document.body,contentType:document.contentType},value:(${probe})}))()`
+}
+
 export type NavigationOutcome =
   | "ready"
   | "loading"
@@ -419,7 +428,7 @@ export class PageSession {
         const result = (await this.call(
           "Runtime.evaluate",
           {
-            expression: `(()=>({observation:{url:location.href,title:document.title,readyState:document.readyState,hasRoot:!!document.documentElement,hasBody:!!document.body,contentType:document.contentType},value:(${probe})}))()`,
+            expression: readExpression(probe),
             returnByValue: true,
           },
           deadline,
