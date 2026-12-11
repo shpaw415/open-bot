@@ -1,7 +1,7 @@
 import type { Db, DelegationKind, User } from "@open-bot/db"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
-import { emittedAtSentence } from "./internal-prompt"
+import { emittedAtSentence, instantOf } from "./internal-prompt"
 import {
   fetchSessionStatusMap,
   type SessionStatusMap,
@@ -347,10 +347,9 @@ export function lastAssistantCompletedAt(messages: unknown): number | null {
     if (!message || typeof message !== "object") continue
     const info = message.info
     if (!info || info.role !== "assistant" || info.summary === true) continue
-    const completed = info.time?.completed
-    return typeof completed === "number" && Number.isFinite(completed)
-      ? completed
-      : null
+    // Only a time `Date` can print is a finish time: a corrupt one would
+    // throw inside the wake that names it.
+    return instantOf(info.time?.completed)
   }
   return null
 }

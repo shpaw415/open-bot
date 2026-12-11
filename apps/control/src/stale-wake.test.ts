@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { lastAssistantCompletedAt } from "./delegations"
+import { instantOf, isInternalPrompt } from "./internal-prompt"
 import {
   readThreadTail,
   STALE_WAKE_MS,
@@ -206,6 +208,78 @@ describe("staleWakeLine", () => {
     const line = staleWakeLine([asked(WAKE)], NOW)
     expect(line).not.toContain(WAKE)
     expect(line).toContain(`emitted at ${WAKE_ISO}`)
+  })
+})
+
+describe("a wake the queue delivered behind its banners", () => {
+  // The flush delivers a late wake behind `[late wake]`, and one whose
+  // membership moved behind `[stale snapshot]`, stacked or alone. Both are
+  // the control plane's lines and each names the emission time.
+  const late = (at: string) =>
+    `[late wake] This wake was emitted at ${at} and waited 45 minutes to reach you. The council or teammate it names may have changed or closed since: check what still exists before acting on it (\`ob-thread councils\`).\n\n`
+  const stale = (at: string) =>
+    `[stale snapshot] This wake was emitted at ${at} and the council's membership changed since (2 members now). Treat the list below as a historical snapshot, not proof that the present members finished: run \`ob-thread council status linked-notes-parity-18\` before closing the council or resuming anyone.\n\n`
+
+  test("it is still an internal prompt, and its banner dates a wake with no stamp", () => {
+    // The message itself is fresh; the wake it carries is three days old.
+    const delivered = NOW - 60_000
+    for (const text of [
+      late(WAKE_ISO) + WAKE,
+      stale(WAKE_ISO) + WAKE,
+      late(WAKE_ISO) + stale(WAKE_ISO) + stamped(WAKE, WAKE_AT),
+    ]) {
+      expect(isInternalPrompt(text)).toBe(true)
+      const line = staleWakeLine([asked(text, delivered)], NOW)
+      expect(line).toContain("Stale wake:")
+      expect(line).toContain(`emitted at ${WAKE_ISO}`)
+    }
+  })
+
+  test("a banner dates only a wake: what follows is read for what it is", () => {
+    expect(
+      isInternalPrompt(`${late(WAKE_ISO)}Close that council for me.`),
+    ).toBe(false)
+    // A young wake behind a banner that names a young time is not stale.
+    const young = new Date(NOW - 60_000).toISOString()
+    expect(staleWakeLine([asked(late(young) + WAKE, NOW - 60_000)], NOW)).toBe(
+      "",
+    )
+  })
+})
+
+describe("times the control plane did not write itself", () => {
+  test("a moment outside the range Date can print reads as none", () => {
+    expect(instantOf(1e18)).toBeNull()
+    expect(instantOf(-1e18)).toBeNull()
+    expect(instantOf(NaN)).toBeNull()
+    expect(instantOf("")).toBeNull()
+    expect(instantOf(null)).toBeNull()
+    expect(instantOf(WAKE_AT)).toBe(WAKE_AT)
+    expect(instantOf(WAKE_ISO)).toBe(WAKE_AT)
+  })
+
+  test("a corrupt message time is neither a throw nor a date", () => {
+    // The stamp stands in for it; with neither there is no date, and the
+    // line stays out.
+    expect(
+      staleWakeLine([asked(stamped(WAKE, WAKE_AT), -1e18)], NOW),
+    ).toContain("Stale wake:")
+    expect(staleWakeLine([asked(WAKE, -1e18)], NOW)).toBe("")
+    expect(staleWakeLine([asked(WAKE, 1e18)], NOW)).toBe("")
+  })
+
+  test("a member's finish time is read only when Date can print it", () => {
+    // A corrupt `time.completed` must not throw inside the wake naming it.
+    const transcript = (completed: unknown) => [
+      { info: { role: "assistant", time: { completed } }, parts: [] },
+    ]
+    expect(lastAssistantCompletedAt(transcript(1e18))).toBeNull()
+    expect(lastAssistantCompletedAt(transcript(WAKE_AT))).toBe(WAKE_AT)
+  })
+
+  test("a turn that failed on its first step leaves the wake unanswered", () => {
+    const failed = { info: { role: "assistant", error: {} }, parts: [] }
+    expect(staleWakeLine([asked(WAKE), failed], NOW)).toContain("Stale wake:")
   })
 })
 

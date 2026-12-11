@@ -13,6 +13,26 @@ export function emittedAtSentence(at: number): string {
   return `Emitted at ${new Date(at).toISOString()}.`
 }
 
+/**
+ * A moment as opencode or the control plane writes it: milliseconds, or an
+ * ISO instant. Null for anything else — a finite number outside the range
+ * `Date` can represent included, which `toISOString` would throw on.
+ */
+export function instantOf(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && Math.abs(value) <= 8_640_000_000_000_000
+      ? value
+      : null
+  }
+  if (typeof value === "string" && value.trim()) {
+    const at = Date.parse(value)
+    return Number.isFinite(at) && Math.abs(at) <= 8_640_000_000_000_000
+      ? at
+      : null
+  }
+  return null
+}
+
 // How each internal prompt opens, exactly as its writer builds it. The one
 // list `isInternalPrompt` matches from, so a new internal prompt is added
 // here or is not recognised.
@@ -31,18 +51,48 @@ const INTERNAL_PROMPT_PREFIXES = [
   /^\[screen\] This thread's screen was re-provisioned: /,
 ]
 
+// The banners the queue flush stacks in front of a wake (reconcileQueuedMeta
+// in thread-queue.ts): one line each, closed by a blank line, each naming
+// the time the wake was emitted.
+const BANNER = /^\[(?:late wake|stale snapshot)\] [^\n]*\n\n/
+const BANNER_TIME =
+  /emitted at (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)/
+
 /**
- * Whether a prompt's text is one the control plane wrote. Matched against
- * the start of the trimmed text only: a person's message that quotes a wake
- * further down is still the person's message.
+ * A prompt without the banners stacked in front of it, and the time its
+ * outermost banner names. Both are the control plane's, so a bannered wake
+ * is still an internal prompt — and a wake written before the stamp
+ * existed is dated by its banner.
  */
-export function isInternalPrompt(text: string): boolean {
-  const trimmed = text.trim()
-  if (!trimmed) return false
-  return INTERNAL_PROMPT_PREFIXES.some((prefix) => prefix.test(trimmed))
+export function withoutBanners(text: string): {
+  text: string
+  emittedAt: number | null
+} {
+  let rest = text.trim()
+  let emittedAt: number | null = null
+  for (let stacked = 0; stacked < 4; stacked++) {
+    const banner = BANNER.exec(rest)
+    if (!banner) break
+    const time = BANNER_TIME.exec(banner[0])
+    const at = time ? instantOf(Date.parse(time[1])) : null
+    if (at !== null && emittedAt === null) emittedAt = at
+    rest = rest.slice(banner[0].length).trim()
+  }
+  return { text: rest, emittedAt }
 }
 
-// Only the head of the text is searched: the stamp follows the first
+/**
+ * Whether a prompt's text is one the control plane wrote — banners
+ * included. Matched against the start of the trimmed text only: a person's
+ * message that quotes a wake further down is still the person's message.
+ */
+export function isInternalPrompt(text: string): boolean {
+  const { text: prompt } = withoutBanners(text)
+  if (!prompt) return false
+  return INTERNAL_PROMPT_PREFIXES.some((prefix) => prefix.test(prompt))
+}
+
+// Only the head of the prompt is searched: the stamp follows the first
 // sentence, and a wake's quoted "Last reply" or a worker's update may
 // repeat the sentence — the first one is the control plane's own.
 const STAMP_HEAD = 1000
@@ -51,11 +101,12 @@ const EMITTED_AT =
 
 /**
  * When an internal prompt says it was emitted: null for a prompt written
- * before the stamp existed, or one whose stamp cannot be read.
+ * before the stamp existed with no banner to date it, or one whose time
+ * cannot be read. A banner's time stands in when the stamp is missing.
  */
 export function emittedAtOf(text: string): number | null {
-  const match = EMITTED_AT.exec(text.slice(0, STAMP_HEAD))
-  if (!match) return null
-  const at = Date.parse(match[1])
-  return Number.isFinite(at) ? at : null
+  const { text: prompt, emittedAt: bannerAt } = withoutBanners(text)
+  const match = EMITTED_AT.exec(prompt.slice(0, STAMP_HEAD))
+  if (!match) return bannerAt
+  return instantOf(Date.parse(match[1])) ?? bannerAt
 }

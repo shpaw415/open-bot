@@ -1,4 +1,4 @@
-import { emittedAtOf, isInternalPrompt } from "./internal-prompt"
+import { emittedAtOf, instantOf, isInternalPrompt } from "./internal-prompt"
 
 // A wake that was never answered is marked stale when the thread next
 // speaks (#341). A council wake was delivered on 12-08 and handled in the
@@ -34,16 +34,6 @@ function record(value: unknown): Record<string, unknown> | null {
     : null
 }
 
-// A timestamp as opencode writes it (milliseconds) or as an ISO instant.
-function instantOf(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? value : null
-  if (typeof value === "string" && value.trim()) {
-    const at = Date.parse(value)
-    return Number.isFinite(at) ? at : null
-  }
-  return null
-}
-
 // What a prompt said, as the control plane wrote it: its own text parts.
 // A recalled-context part is `synthetic` and is not what was written.
 function promptText(message: Record<string, unknown>): string {
@@ -55,6 +45,7 @@ function promptText(message: Record<string, unknown>): string {
       return row &&
         row.type === "text" &&
         row.synthetic !== true &&
+        row.ignored !== true &&
         typeof row.text === "string"
         ? row.text
         : ""
@@ -67,12 +58,13 @@ function promptText(message: Record<string, unknown>): string {
  * The line for a prompt about to be sent to a thread whose last prompt is
  * an internal one that was never answered — or "" whenever that is not
  * what the newest messages show. All of it must hold:
- * - the last user-role message is an internal prompt;
+ * - the last user-role message is an internal prompt (behind whatever
+ *   banners the queue flush stacked in front of it);
  * - every message after it is an assistant message and none has a finish:
  *   a turn that completed, or only progressed to its tool calls, answered
  *   it (or the thread was split at that message and there is nothing);
- * - it is older than STALE_WAKE_MS by the stamp in its text when it has
- *   one (a prompt written before the stamp is dated by its message time).
+ * - it is at least STALE_WAKE_MS old, by the stamp in its text when it has
+ *   one, else by the banner's time, else by its message time.
  */
 export function staleWakeLine(messages: unknown, now: number): string {
   if (!Array.isArray(messages)) return ""

@@ -546,14 +546,20 @@ describe("reconcileQueuedMeta", () => {
   test("a row without provenance, or with an unreadable time, is kept", () => {
     const db = fixture()
     expect(reconcileQueuedMeta(db, "u1", row(null), NOW)).toBe("keep")
-    expect(
-      reconcileQueuedMeta(
-        db,
-        "u1",
-        row({ kind: "delegation", emittedAt: "soon" }),
-        NOW,
-      ),
-    ).toBe("keep")
+    // A time `Date` cannot print must neither throw nor date the banner to
+    // 1970 — a word, a blank, a null, a finite number out of range — even
+    // an hour later, when a readable one would be bannered.
+    const hourLater = NOW + 60 * 60_000
+    for (const emittedAt of ["soon", "", null, -1e18, 1e18, {}, NaN]) {
+      expect(
+        reconcileQueuedMeta(
+          db,
+          "u1",
+          row({ kind: "delegation", emittedAt } as never),
+          hourLater,
+        ),
+      ).toBe("keep")
+    }
     db.close()
   })
 

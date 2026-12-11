@@ -9,6 +9,7 @@ import {
 import { desktopPhase, endpoint } from "./docker"
 import { basicOpencodeAuth } from "./effort"
 import type { EventHub } from "./events"
+import { instantOf } from "./internal-prompt"
 import { sendDashboardPrompt } from "./prompt-send"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { parseQueueMeta } from "./thread-queue-enqueue"
@@ -334,7 +335,7 @@ function waitedFor(ms: number): string {
   if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`
   const days = Math.floor(hours / 24)
   const rest = hours % 24
-  return `${days} day${days === 1 ? "" : "s"}${rest ? ` ${rest} hours` : ""}`
+  return `${days} day${days === 1 ? "" : "s"}${rest ? ` ${rest} hour${rest === 1 ? "" : "s"}` : ""}`
 }
 
 /**
@@ -365,6 +366,12 @@ export function reconcileQueuedMeta(
   const meta = parseQueueMeta(row.meta)
   if (!meta || meta.kind === "notice") return "keep"
   if (meta.councilId && councilClosed(db, userId, meta.councilId)) return "drop"
+  // A provenance record whose time cannot be read is not interpreted: the
+  // row goes as it was written, with no banner either way. The record is
+  // whoever wrote it: a blank, a null or an out-of-range number must not
+  // throw here — this runs on every drain tick.
+  const emittedAt = instantOf(meta.emittedAt)
+  if (emittedAt === null) return "keep"
   let text = row.text
   if (
     meta.councilId &&
@@ -375,7 +382,7 @@ export function reconcileQueuedMeta(
     const council = db.councilById(meta.councilId, userId)
     const watches = db.delegationWatchesByCouncil(userId, meta.councilId)
     const name = council?.name ?? meta.councilId
-    const emitted = new Date(meta.emittedAt).toISOString()
+    const emitted = new Date(emittedAt).toISOString()
     text =
       `[stale snapshot] This wake was emitted at ${emitted} and the council's membership changed ` +
       `since (${watches.length} member${watches.length === 1 ? "" : "s"} now). Treat the list below as a historical ` +
@@ -384,10 +391,10 @@ export function reconcileQueuedMeta(
   }
   // Last, so it stays the first line: the late banner reads over the wake
   // and everything already stacked above it.
-  if (now - meta.emittedAt > LATE_WAKE_MS) {
-    const emitted = new Date(meta.emittedAt).toISOString()
+  if (now - emittedAt > LATE_WAKE_MS) {
+    const emitted = new Date(emittedAt).toISOString()
     text =
-      `[late wake] This wake was emitted at ${emitted} and waited ${waitedFor(now - meta.emittedAt)} to reach you. ` +
+      `[late wake] This wake was emitted at ${emitted} and waited ${waitedFor(now - emittedAt)} to reach you. ` +
       "The council or teammate it names may have changed or closed since: check what still exists " +
       "before acting on it (`ob-thread councils`).\n\n" +
       text
