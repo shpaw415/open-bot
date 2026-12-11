@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as pluginModule from "./seed/plugins/tool-guards"
@@ -537,5 +537,110 @@ test("the after hook rewrites openviking_find/search text in place and leaves ot
     expect(content.output).not.toContain("capped at 280 chars")
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// --- the skills the model is shown --------------------------------------------
+const { personaSkillScope, trimSkillList } = ToolGuards
+
+const skillEntry = (name: string) =>
+  `  <skill>\n    <name>${name}</name>\n    <description>Does ${name} things.</description>\n    <location>/home/agent/.config/opencode/skills/${name}/SKILL.md</location>\n  </skill>\n`
+// The shape of opencode's system prompt on a desktop: the instructions,
+// then its skill list behind a lead-in sentence.
+const skillList = (...names: string[]) =>
+  `Instructions from: /home/agent/.config/opencode/AGENTS.md\n# OpenBot\n\nSkills provide specialized instructions and workflows for specific tasks.\nUse the skill tool to load a skill when a task matches its description.\n<available_skills>\n${names.map((name) => skillEntry(name)).join("")}</available_skills>`
+const scopeTag = (skills: string) =>
+  `For this thread only, answer as Chef. Only these skills load in this thread: ${skills}.\n\n<open-bot-persona-scope skills="${skills}"/>`
+
+test("the persona's skill scope is read off the prompt, with its three states", () => {
+  expect(personaSkillScope(["no tag here"])).toBeNull()
+  expect(personaSkillScope([scopeTag("apps media")])).toEqual(["apps", "media"])
+  // Empty: nothing. Absent: unrestricted.
+  expect(
+    personaSkillScope(['<open-bot-persona-scope skills="" mcp="rea"/>']),
+  ).toEqual([])
+  expect(personaSkillScope(['<open-bot-persona-scope mcp="rea"/>'])).toBeNull()
+})
+
+test("a scoped prompt shows only the persona's skills, without their paths", () => {
+  const text = skillList("apps", "web-perf", "xlsx")
+  const scoped = trimSkillList(text, ["apps"])
+  expect(scoped?.text).toContain("<name>apps</name>")
+  expect(scoped?.text).toContain("<description>Does apps things.</description>")
+  expect(scoped?.text).not.toContain("web-perf")
+  expect(scoped?.text).not.toContain("<location>")
+  // The instructions in front of the list are kept byte for byte.
+  expect(
+    scoped?.text.startsWith(
+      "Instructions from: /home/agent/.config/opencode/AGENTS.md\n# OpenBot\n\nSkills provide",
+    ),
+  ).toBe(true)
+  expect(scoped?.trim).toMatchObject({
+    shown: 1,
+    total: 3,
+    scoped: true,
+    before: text.length,
+  })
+  expect(scoped?.trim.after ?? 0).toBeLessThan(text.length / 2)
+})
+
+test("an unrestricted prompt keeps every skill and still loses the paths", () => {
+  const text = skillList("apps", "web-perf")
+  const open = trimSkillList(text, null)
+  expect(open?.text).toContain("<name>apps</name>")
+  expect(open?.text).toContain("<name>web-perf</name>")
+  expect(open?.text).not.toContain("<location>")
+  expect(open?.trim).toMatchObject({ shown: 2, total: 2, scoped: false })
+})
+
+test("a persona with no skill gets a list that says so; a prompt without a list is untouched", () => {
+  const none = trimSkillList(skillList("apps"), [])
+  expect(none?.text).toContain("No skill is available in this thread")
+  expect(none?.text).not.toContain("<skill>")
+  expect(none?.trim.shown).toBe(0)
+  expect(trimSkillList("no list here", ["apps"])).toBeNull()
+  expect(trimSkillList("<available_skills> never closed", ["apps"])).toBeNull()
+})
+
+test("the system hook rewrites the prompt in place and notes what it cut", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-skill-trim-"))
+  const previous = process.env.HOME
+  process.env.HOME = home
+  try {
+    const plugin = (await ToolGuards({})) as unknown as {
+      "experimental.chat.system.transform": (
+        input: unknown,
+        output: unknown,
+      ) => Promise<void>
+    }
+    const system = [
+      "You are a conversational bot.",
+      scopeTag("apps"),
+      skillList("apps", "web-perf", "xlsx"),
+    ]
+    await plugin["experimental.chat.system.transform"](
+      { sessionID: "ses_1", model: {} },
+      { system },
+    )
+    // The same array, the other entries as they were.
+    expect(system).toHaveLength(3)
+    expect(system[0]).toBe("You are a conversational bot.")
+    expect(system[1]).toBe(scopeTag("apps"))
+    expect(system[2]).toContain("<name>apps</name>")
+    expect(system[2]).not.toContain("web-perf")
+    expect(system[2]).not.toContain("<location>")
+    const rows = readFileSync(join(home, ".open-bot", "skill-trim.log"), "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>)
+    expect(rows.at(-1)).toMatchObject({ shown: 1, total: 3, scoped: true })
+    expect(rows.at(-1)?.after as number).toBeLessThan(
+      rows.at(-1)?.before as number,
+    )
+    // An output without a system array is left alone.
+    await plugin["experimental.chat.system.transform"]({}, {})
+  } finally {
+    process.env.HOME = previous
+    rmSync(home, { recursive: true, force: true })
   }
 })
