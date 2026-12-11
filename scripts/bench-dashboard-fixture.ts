@@ -205,6 +205,33 @@ if (import.meta.main) {
   rmSync(dir, { recursive: true, force: true })
   if (copy.exitCode !== 0)
     throw new Error(`docker cp failed: ${copy.stderr.toString()}`)
+  // docker cp lands the files as root. Hand them to the desktop's own user:
+  // the agent's tools must be able to change them, and removing the thread's
+  // vault album with its sources must be able to delete them. A plain
+  // `docker exec` runs as root in the desktop, so the user is named.
+  const ownerOf = (flag: string) =>
+    Bun.spawnSync(["docker", "exec", container, "id", flag, "agent"])
+      .stdout.toString()
+      .trim()
+  const uid = ownerOf("-u")
+  const gid = ownerOf("-g")
+  if (!/^\d+$/.test(uid) || !/^\d+$/.test(gid))
+    throw new Error(`the desktop has no agent user: ${uid}:${gid}`)
+  const chown = Bun.spawnSync([
+    "docker",
+    "exec",
+    "-u",
+    "root",
+    container,
+    "chown",
+    "-R",
+    `${uid}:${gid}`,
+    remote,
+  ])
+  if (chown.exitCode !== 0)
+    throw new Error(
+      `chown of the copied PNGs failed: ${chown.stderr.toString()}`,
+    )
   sizes.sort((a, b) => a - b)
   console.log(
     `${count} PNGs in ${Date.now() - started} ms · median ${(sizes[count >> 1] / 1024).toFixed(0)} KB · max ${((sizes.at(-1) ?? 0) / 1048576).toFixed(1)} MB · total ${(sizes.reduce((s, n) => s + n, 0) / 1048576).toFixed(1)} MB`,

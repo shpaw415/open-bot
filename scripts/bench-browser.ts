@@ -115,12 +115,92 @@ const INSTALL = `
 })();
 `
 
-export type Browser = {
+/** How long one DevTools call may wait for its answer. */
+export const SEND_TIMEOUT_MS = 30_000
+
+export type Session = {
   send: (method: string, params?: object) => Promise<Record<string, any>>
-  evaluate: (expression: string) => Promise<any>
   /** Console errors, exceptions and network log since the last call. */
   takeEvents: () => { method: string; params: Record<string, any> }[]
   close: () => void
+}
+
+type Pending = {
+  resolve: (value: Record<string, any>) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+/**
+ * One DevTools session over an open socket. A call whose answer never comes
+ * fails: the socket closing (the page or the browser went away) rejects the
+ * calls still waiting, and a call that outlives `timeoutMs` is rejected
+ * too — an answer is not waited on forever.
+ */
+export function devtoolsSession(
+  socket: WebSocket,
+  timeoutMs: number = SEND_TIMEOUT_MS,
+): Session {
+  const events: { method: string; params: Record<string, any> }[] = []
+  let next = 0
+  const pending = new Map<number, Pending>()
+  const fail = (error: Error) => {
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer)
+      entry.reject(error)
+    }
+    pending.clear()
+  }
+  socket.onmessage = (event) => {
+    const message = JSON.parse(String(event.data))
+    if (message.id && pending.has(message.id)) {
+      const entry = pending.get(message.id) as Pending
+      pending.delete(message.id)
+      clearTimeout(entry.timer)
+      entry.resolve(message)
+      return
+    }
+    events.push(message)
+  }
+  socket.onclose = () =>
+    fail(new Error("DevTools socket closed: the page or the browser went away"))
+  const send = (method: string, params: object = {}) =>
+    new Promise<Record<string, any>>((resolve, reject) => {
+      const id = ++next
+      const timer = setTimeout(() => {
+        pending.delete(id)
+        reject(
+          new Error(
+            `${method}: DevTools did not answer within ${timeoutMs / 1000}s`,
+          ),
+        )
+      }, timeoutMs)
+      pending.set(id, { resolve, reject, timer })
+      try {
+        socket.send(JSON.stringify({ id, method, params }))
+      } catch (error) {
+        clearTimeout(timer)
+        pending.delete(id)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  return {
+    send,
+    takeEvents: () => {
+      const copy = events.slice()
+      events.length = 0
+      return copy
+    },
+    close: () => {
+      try {
+        socket.close()
+      } catch {}
+    },
+  }
+}
+
+export type Browser = Session & {
+  evaluate: (expression: string) => Promise<any>
   proc: ReturnType<typeof Bun.spawn>
   profile: string
 }
@@ -177,27 +257,21 @@ export async function launchBrowser(options: {
   }
   const socket = ws
   await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve()
-    socket.onerror = () => reject(new Error("DevTools socket failed"))
-  })
-  const events: { method: string; params: Record<string, any> }[] = []
-  let next = 0
-  const pending = new Map<number, (value: Record<string, any>) => void>()
-  socket.onmessage = (event) => {
-    const message = JSON.parse(String(event.data))
-    if (message.id && pending.has(message.id)) {
-      pending.get(message.id)?.(message)
-      pending.delete(message.id)
-      return
+    const timer = setTimeout(
+      () => reject(new Error("DevTools socket did not open")),
+      SEND_TIMEOUT_MS,
+    )
+    socket.onopen = () => {
+      clearTimeout(timer)
+      resolve()
     }
-    events.push(message)
-  }
-  const send = (method: string, params: object = {}) =>
-    new Promise<Record<string, any>>((resolve) => {
-      next += 1
-      pending.set(next, resolve)
-      socket.send(JSON.stringify({ id: next, method, params }))
-    })
+    socket.onerror = () => {
+      clearTimeout(timer)
+      reject(new Error("DevTools socket failed"))
+    }
+  })
+  const session = devtoolsSession(socket)
+  const { send } = session
   const evaluate = async (expression: string) => {
     const out = await send("Runtime.evaluate", {
       expression,
@@ -228,22 +302,7 @@ export async function launchBrowser(options: {
     uploadThroughput: -1,
   })
   await send("Page.addScriptToEvaluateOnNewDocument", { source: INSTALL })
-  return {
-    send,
-    evaluate,
-    takeEvents: () => {
-      const copy = events.slice()
-      events.length = 0
-      return copy
-    },
-    proc,
-    profile,
-    close: () => {
-      try {
-        socket.close()
-      } catch {}
-    },
-  }
+  return { ...session, send, evaluate, proc, profile }
 }
 
 /** Signs into the control plane and returns the session cookie pair. */
@@ -275,9 +334,20 @@ export async function sessionCookie(
 }
 
 /** Records the network log of one page load (see Network.run). */
-export function networkRecorder(browser: Browser) {
+export function networkRecorder(
+  browser: Pick<Browser, "takeEvents">,
+  now: () => number = () => performance.now(),
+) {
   const requests = new Map<string, Req>()
   const inflight = new Set<string>()
+  const liveIds = new Set<string>()
+  const lastEventAt = new Map<string, number>()
+  let activityAt = 0
+  const touch = (id: string) => {
+    if (liveIds.has(id)) return
+    if (inflight.has(id)) lastEventAt.set(id, now())
+    activityAt = now()
+  }
   const collect = (
     batch: {
       method: string
@@ -305,7 +375,9 @@ export function networkRecorder(browser: Browser) {
           frame: String(params.frameId ?? ""),
           initiator: initiatorOf(params.initiator),
         })
-        if (!live) inflight.add(params.requestId)
+        if (live) liveIds.add(params.requestId)
+        else inflight.add(params.requestId)
+        touch(params.requestId)
       } else if (method === "Network.responseReceived") {
         const req = requests.get(params.requestId)
         if (!req) continue
@@ -317,24 +389,55 @@ export function networkRecorder(browser: Browser) {
             params.response.fromPrefetchCache ||
             params.response.fromServiceWorker,
         )
+        touch(params.requestId)
+      } else if (method === "Network.dataReceived") {
+        if (inflight.has(params.requestId)) touch(params.requestId)
       } else if (method === "Network.loadingFinished") {
         const req = requests.get(params.requestId)
         if (!req) continue
         req.end = params.timestamp * 1000
         req.bytes = params.encodedDataLength
         inflight.delete(params.requestId)
+        lastEventAt.delete(params.requestId)
+        touch(params.requestId)
       } else if (method === "Network.loadingFailed") {
         const req = requests.get(params.requestId)
         if (!req) continue
         req.end = params.timestamp * 1000
         req.failed = params.errorText
         inflight.delete(params.requestId)
+        lastEventAt.delete(params.requestId)
+        touch(params.requestId)
       }
     }
   }
   return {
     requests,
     inflight,
+    /** `now()` of the last recorded network event; 0 when there was none. Live streams (the event stream, sockets) do not count. */
+    lastActivity: () => activityAt,
+    /**
+     * The in-flight requests a quiet check must still wait for: every one
+     * that had an event within the last `windowMs`, and every non-script
+     * one however long it has been silent. A script load that has gone
+     * silent for that whole window is let go and named by `unreported()`:
+     * Chrome announces a dedicated worker's script on the page's session
+     * but not always its completion (the load continues on the worker's own
+     * session), and waiting for it parks the check until its deadline.
+     */
+    blocking(windowMs: number): string[] {
+      const cutoff = now() - windowMs
+      return [...inflight].filter((id) => {
+        if (requests.get(id)?.type !== "Script") return true
+        return (lastEventAt.get(id) ?? 0) > cutoff
+      })
+    },
+    /** Script loads still in flight that the page session never reported as finished. */
+    unreported(): Req[] {
+      return [...inflight]
+        .filter((id) => requests.get(id)?.type === "Script")
+        .map((id) => requests.get(id) as Req)
+    },
     /** Drains browser events: the network ones are recorded, the rest returned (console, exceptions). */
     drain(): { method: string; params: Record<string, any> }[] {
       const batch = browser.takeEvents()
@@ -342,9 +445,9 @@ export function networkRecorder(browser: Browser) {
       return batch.filter((event) => !event.method.startsWith("Network."))
     },
     list(): Req[] {
-      return [...requests.values()].filter(
-        (req) => req.type !== "WebSocket" && req.url !== "/api/events",
-      )
+      return [...requests.entries()]
+        .filter(([id]) => !liveIds.has(id))
+        .map(([, req]) => req)
     },
   }
 }

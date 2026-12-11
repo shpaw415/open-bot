@@ -111,7 +111,7 @@ async function open(
     const list = network.list()
     if (
       list.length > 12 &&
-      network.inflight.size === 0 &&
+      network.blocking(4_000).length === 0 &&
       (await browser
         .evaluate(`document.querySelectorAll(".ob-msg").length`)
         .catch(() => 0)) > 0
