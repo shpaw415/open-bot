@@ -106,6 +106,7 @@ COPY scripts/ob-backup.sh /usr/local/bin/ob-backup
 COPY scripts/ob-reset.sh /usr/local/bin/ob-reset
 COPY images/opencode/apply-plugin-auth.sh /opt/open-bot/apply-plugin-auth.sh
 COPY images/opencode/entrypoint.sh /opt/open-bot/entrypoint.sh
+COPY images/opencode/viking-knobs.ts /opt/open-bot/viking-knobs.ts
 COPY images/opencode/apply-model.sh /opt/open-bot/apply-model.sh
 COPY images/opencode/apply-image-auth.sh /opt/open-bot/apply-image-auth.sh
 COPY images/opencode/gen-image.ts /opt/open-bot/gen-image.ts

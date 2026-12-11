@@ -79,9 +79,21 @@ jq --arg prompt "$prompt" --argjson step_cap "$step_cap" --slurpfile seed /opt/o
   /home/agent/.config/opencode/opencode.json > /tmp/oc-perm.json
 mv /tmp/oc-perm.json /home/agent/.config/opencode/opencode.json
 cp /opt/open-bot/seed/openviking-config.json /home/agent/.config/opencode/openviking-config.json
+# The plugin's recall bounds go where the installed plugin reads them: the
+# `plugin` section of ovcli.conf, by flat knob name. It no longer reads
+# ~/.config/opencode/openviking-config.json (still copied above, for a cached
+# older plugin), so bounds written only there were silently unapplied (#165).
+# recallQueryFilters is declared by plugin 2026.10.14 and not applied to its
+# recall: the wake rule is written for the version that applies it, in the
+# plugin's own rule syntax (the character after the operator is the
+# delimiter, so the pattern cannot use `/`), and /opt/open-bot/viking-knobs.ts
+# says which written keys the installed plugin knows. Nothing here can keep
+# a desktop from booting.
+ovcli_plugin='{"recallLimit":6,"recallMaxTokens":1600,"recallDedupTurns":5,"recallQueryFilters":["d/^\\[(council:|teammate\\])/"]}'
 cat > /home/agent/.openviking/ovcli.conf <<EOF
-{"url":"${OPENVIKING_URL}","api_key":"${OPENVIKING_API_KEY}"}
+{"url":"${OPENVIKING_URL}","api_key":"${OPENVIKING_API_KEY}","plugin":${ovcli_plugin}}
 EOF
+( bun /opt/open-bot/viking-knobs.ts >>/home/agent/.open-bot/viking-knobs.log 2>&1 || true ) &
 # A full recursive chown of the persistent home is slow (5 GB+), so only the
 # subtrees that root tooling writes get one on every boot. A volume restore
 # drops .open-bot/need-full-chown to request the whole-home pass.
