@@ -6,6 +6,7 @@ import {
   validatePluginDatabase,
 } from "./database"
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
+import { type VendoredNpmFile, vendoredDeclarationError } from "./vendored-npm"
 
 export const MANIFEST_FILE = "open-bot.plugin.json"
 
@@ -132,10 +133,13 @@ export type PluginTool = {
 
 // A payload file shipped in the plugin's release tarball (not inline in the
 // manifest). Installed next to tools as /usr/local/bin/ob-plugin-<id>-<name>.
+// `vendored` declares that its bytes are an unmodified file of a published npm
+// package version (#292); `verifyVendoredNpmFile` is what proves it.
 export type PluginFile = {
   name: string
   source: string
   exec?: boolean
+  vendored?: VendoredNpmFile
 }
 
 export type PluginSetup = {
@@ -1258,6 +1262,10 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       }
       if (file?.exec !== undefined && typeof file.exec !== "boolean") {
         issues.push({ path, message: "file.exec must be a boolean" })
+      }
+      if (file?.vendored !== undefined) {
+        const error = vendoredDeclarationError(file.vendored)
+        if (error) issues.push({ path: `${path}.vendored`, message: error })
       }
     }
   }
