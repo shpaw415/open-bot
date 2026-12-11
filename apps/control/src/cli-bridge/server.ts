@@ -50,6 +50,7 @@ import {
   cliProviders,
   completionBody,
   completionChunk,
+  disallowedSkills,
   flattenMessages,
   localTitle,
   looksLoggedOut,
@@ -57,10 +58,15 @@ import {
   museFailedMcpServer,
   museMcpPlan,
   opencodeSkillPaths,
+  type PersonaScope,
   parseAntigravityLine,
   parseClaudeLine,
   parseMuseLine,
+  parsePersonaScope,
+  personaScopeKey,
   routeCliModel,
+  scopeMcpServers,
+  skillRefusal,
   TITLE_SYSTEM_PREFIX,
   threadUsage,
   usageChunk,
@@ -233,6 +239,7 @@ function prepareClaude(
   effort: string | undefined,
   env: Record<string, string | undefined>,
   config: unknown,
+  scope?: PersonaScope,
 ): PreparedRun {
   const temps: string[] = []
   const args = [
@@ -251,8 +258,19 @@ function prepareClaude(
     temps.push(file)
     args.push("--system-prompt-file", file)
   }
-  const mcp = claudeMcpConfig(config, env)
+  // A persona's scope: only its MCP servers, and its skill list held by
+  // refusing the loader for every mirrored skill outside it.
+  const mcp = claudeMcpConfig(config, env, scope?.mcp)
   if (mcp) args.push("--mcp-config", mcp)
+  if (scope?.skills) {
+    const refused = disallowedSkills(
+      env.HOME ?? "",
+      ".claude/skills",
+      scope.skills,
+    )
+    if (refused.length)
+      args.push("--disallowedTools", ...refused.map((name) => `Skill(${name})`))
+  }
   let prompt = flat.prompt
   flat.images.forEach((image, index) => {
     const file = tempFile(
@@ -407,6 +425,8 @@ type SessionConversation = {
   lastUsed: number
   // The ACP tool calls already reported on the running turn.
   seenTools: Set<string>
+  // The skills a scoped agent was refused on the running turn.
+  refused: string[]
 }
 
 // Conversations by provider: one pool per harness.
@@ -531,13 +551,18 @@ const acpHandle = (agent: AntigravitySession): SessionHandle => ({
   close: () => agent.close(),
 })
 
-type SessionAsk = SessionOpenOptions & { hooks: AcpHooks }
+type SessionAsk = SessionOpenOptions & {
+  hooks: AcpHooks
+  // The skills a scoped agent was refused on the running turn.
+  refused: string[]
+}
 
 function sessionKeyFor(
   provider: CliRoute["provider"],
   opts: SessionOpenOptions,
 ) {
-  if (provider.session?.kind === "acp") return ""
+  // A thread whose persona narrowed its scope reopens the session.
+  if (provider.session?.kind === "acp") return personaScopeKey(opts.scope)
   const kind = provider.session?.kind
   return (kind && HARNESS_TRANSPORTS[kind]?.sessionKey?.(opts)) || ""
 }
@@ -558,6 +583,7 @@ async function openSession(
     systemPrompt: opts.systemPrompt,
     model: opts.model,
     effort: opts.effort,
+    scope: opts.scope,
   }
   const kind = provider.session?.kind
   const transport = kind ? HARNESS_TRANSPORTS[kind] : undefined
@@ -568,12 +594,69 @@ async function openSession(
       key: transport.sessionKey?.(base) ?? "",
     }
   }
-  const opened = await openAntigravitySession({ ...base, hooks: opts.hooks })
+  // A scoped thread asks before each tool call: the agent reads its
+  // skills as files, so the calls that reach into one outside the
+  // persona's list are the ones refused.
+  const scopedSkills = opts.scope?.skills
+  const gate = scopedSkills ? skillGate(opts.env, scopedSkills) : undefined
+  const opened = await openAntigravitySession({
+    ...base,
+    hooks: opts.hooks,
+    ...(scopedSkills ? { skipPermissions: false } : {}),
+    mcp: opts.scope?.mcp,
+    refuseToolCall: gate
+      ? (toolCall) => {
+          const reason = gate(toolCall)
+          // The refusal is the turn's answer when the agent gives up.
+          if (reason) opts.refused.push(skillOf(reason))
+          return reason
+        }
+      : undefined,
+  })
   return {
     session: acpHandle(opened.session),
     systemPromptAppended: opened.systemPromptAppended,
-    key: "",
+    key: personaScopeKey(opts.scope),
   }
+}
+
+const skillOf = (reason: string) => /"([^"]+)"/.exec(reason)?.[1] ?? reason
+
+// What the thread reads under an agent's own words when it was refused
+// on the way: the refusal carries no reason back through ACP, and the
+// agent guesses ("the file does not exist").
+export function refusalNote(names: readonly string[]) {
+  const unique = [...new Set(names)]
+  if (unique.length === 0) return ""
+  const list = unique.map((name) => `\`${name}\``).join(", ")
+  return unique.length === 1
+    ? `\n\n> Refused by this personality's scope: the skill ${list} is outside its list, so the agent could not use it.`
+    : `\n\n> Refused by this personality's scope: the skills ${list} are outside its list, so the agent could not use them.`
+}
+
+// What the thread reads when a scoped agent gave up on a refusal.
+export function refusalReply(names: readonly string[]) {
+  const unique = [...new Set(names)]
+  if (unique.length === 0) return ""
+  return unique.length === 1
+    ? `I couldn't complete that within this personality: it needed a skill outside its scope (${unique[0]}). Ask for a personality that includes it, or rephrase the request.`
+    : `I couldn't complete that within this personality: it needed skills outside its scope (${unique.join(", ")}). Ask for a personality that includes them, or rephrase the request.`
+}
+
+// What a scoped Antigravity session may reach: the skills mirrored into
+// its root, kept to the persona's list. A root that cannot be read
+// refuses nothing (there is nothing to know).
+function skillGate(env: Record<string, string | undefined>, allowed: string[]) {
+  let names: string[] = []
+  try {
+    names = readdirSync(join(env.HOME || "", CLI_SKILL_ROOTS.antigravity))
+  } catch {
+    names = []
+  }
+  const known = new Set(names)
+  const keep = new Set(allowed)
+  return (toolCall: Record<string, unknown>) =>
+    skillRefusal(toolCall, keep, known)
 }
 
 // Turns the bridge cannot serve on a session and the headless run takes.
@@ -587,6 +670,7 @@ async function runSession(
   config: unknown,
   pool: ConversationPool,
   effort: string | undefined,
+  scope: PersonaScope | undefined,
 ): Promise<RunOutcome> {
   let conversations = pool.get(route.provider.id)
   if (!conversations) {
@@ -598,6 +682,7 @@ async function runSession(
   const ask = {
     model: route.model.cliModel,
     effort,
+    scope,
   }
   // A session that fixed another model or effort at startup cannot
   // take this turn: the thread then reads as a new conversation.
@@ -636,6 +721,7 @@ async function runSession(
       busy: true,
       lastUsed: Date.now(),
       seenTools: new Set(),
+      refused: [],
     }
     conversations.push(conversation)
     if (opts.trace) opts.trace.acp = "new"
@@ -677,6 +763,7 @@ async function runSession(
     conversation.session?.onDelta?.(chunk.text)
   }
   conversation.seenTools.clear()
+  conversation.refused.length = 0
   // Whether this turn opens the session the conversation will run on.
   const fresh = !picked || conversation.session === null
 
@@ -693,6 +780,7 @@ async function runSession(
         config,
         systemPrompt: flat.system,
         hooks: conversation.hooks,
+        refused: conversation.refused,
         ...ask,
       })
       conversation.session = opened.session
@@ -730,6 +818,16 @@ async function runSession(
     const result = await session.prompt(prompt).finally(() => settle?.())
     if (handlers.signal.aborted || result.stopReason === "cancelled")
       throw new BridgeError(499, "request aborted")
+    // An agent refused a skill often gives up without a word: the
+    // refusal is the answer, not a failed turn.
+    const refusal = sawDelta
+      ? refusalNote(conversation.refused)
+      : refusalReply(conversation.refused)
+    if (refusal) {
+      sawDelta = true
+      streamed += refusal
+      handlers.onDelta(refusal)
+    }
     if (sawDelta) {
       // A continued session was told one new turn; a new one the whole
       // thread, that turn included.
@@ -776,6 +874,17 @@ async function runSession(
     // What the harness was told, for the log: the system text after the
     // skills list opencode shows its own agent was left out.
     if (opts.trace) opts.trace.systemChars = flat.system.length
+    if (opts.trace)
+      opts.trace.mcpServers = Object.keys(
+        scopeMcpServers(bridgeMcpServers(config, opts.env), opts.scope?.mcp),
+      ).length
+    if (opts.trace && scoped(opts.scope))
+      opts.trace.scope = [
+        opts.scope?.skills != null ? "skills" : "",
+        opts.scope?.mcp != null ? "mcp" : "",
+      ]
+        .filter(Boolean)
+        .join(",")
     if (opts.trace && activity) opts.trace.tools = activity
     if (conversation.session) {
       conversation.session.onDelta = undefined
@@ -841,12 +950,18 @@ class BridgeError extends Error {
   }
 }
 
+// Whether a scope restricts anything at all.
+const scoped = (scope: PersonaScope | undefined) =>
+  Boolean(scope && (scope.skills !== null || scope.mcp !== null))
+
 type RunOpts = Required<Pick<BridgeOptions, "workspace">> & {
   env: Record<string, string | undefined>
   // How the turn was served, for the run's log line.
   trace?: Record<string, unknown>
   // The bridge's idle reaper, run before a conversation is opened.
   sweep?: () => void
+  // The persona's scope for the thread, when the prompt carries one.
+  scope?: PersonaScope
 }
 
 async function runCli(
@@ -892,6 +1007,7 @@ async function runCli(
         config,
         pool,
         effort,
+        opts.scope,
       )
       if (opts.trace) opts.trace.transport = session.kind
       return outcome
@@ -899,14 +1015,24 @@ async function runCli(
       // Only a turn that never started streaming may change horses.
       if (error instanceof BridgeError) throw error
       if (session.kind === "codex") throw new BridgeError(502, describe(error))
+      // Antigravity's headless run cannot honor a scope: its MCP servers
+      // are a file every run shares and it skips permissions. A scoped
+      // thread fails with the session's error rather than run outside it.
+      if (route.provider.id === "antigravity" && scoped(opts.scope))
+        throw new BridgeError(502, describe(error))
       if (opts.trace) opts.trace.acpError = describe(error).slice(0, 240)
     }
   }
   if (route.provider.id === "codex")
     throw new BridgeError(502, "Codex has no headless run")
+  if (route.provider.id === "antigravity" && scoped(opts.scope))
+    throw new BridgeError(
+      502,
+      "The headless run cannot honor this personality's scope; remove OPEN_BOT_CLI_TRANSPORT=headless",
+    )
   if (route.provider.id === "claude-code") {
     return runOnce(
-      prepareClaude(route, flat, effort, opts.env, config),
+      prepareClaude(route, flat, effort, opts.env, config, opts.scope),
       bin,
       route,
       opts,
@@ -937,7 +1063,10 @@ async function runCli(
   if (opts.trace) opts.trace.transport = "headless"
   // Muse fails the whole run when a configured MCP server cannot
   // start; drop the named server and retry while nothing streamed yet.
-  const servers = bridgeMcpServers(config, opts.env)
+  const servers = scopeMcpServers(
+    bridgeMcpServers(config, opts.env),
+    opts.scope?.mcp,
+  )
   const dropped = new Set<string>()
   for (;;) {
     const plan = museMcpPlan(servers, dropped)
@@ -1175,6 +1304,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
     const id = `chatcmpl-${crypto.randomUUID()}`
     const started = Date.now()
+    const scope = parsePersonaScope(body.messages) ?? undefined
 
     const stream = body.stream === true
     const includeUsage = Boolean(
@@ -1224,7 +1354,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         const outcome = await runCli(
           route,
           body,
-          { workspace, env, trace, sweep: bridgeFetch.sweep },
+          { workspace, env, trace, sweep: bridgeFetch.sweep, scope },
           {
             onDelta: () => {},
             onActivity: (line: string) => {
@@ -1303,7 +1433,7 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
         const outcome = await runCli(
           route,
           body,
-          { workspace, env, trace, sweep: bridgeFetch.sweep },
+          { workspace, env, trace, sweep: bridgeFetch.sweep, scope },
           {
             signal: req.signal,
             onDelta: (text: string) => {

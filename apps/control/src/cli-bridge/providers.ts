@@ -13,6 +13,9 @@
 // (opencode.json provider entries, re-derived every boot by
 // apply-config.ts from the same shapes below), and the bridge itself.
 
+import { readdirSync } from "node:fs"
+import { join } from "node:path"
+
 export const CLI_BRIDGE_PORT = 4760
 export const CLI_BRIDGE_URL = `http://127.0.0.1:${CLI_BRIDGE_PORT}/v1`
 // Dummy key written into opencode's auth.json while the CLI is logged in;
@@ -768,17 +771,123 @@ export function openVikingMcpServer(
   }
 }
 
+// The scope a persona gives a thread, as the control plane writes it
+// into the prompt for an agent that runs its own tools (personas.ts,
+// harnessScopeTag): which skills it may load and which MCP servers it
+// may talk to. Null means unrestricted; an empty list, nothing. opencode's
+// permission rules reach only its own skill loader and tool map, so a
+// harness is told the scope in its instructions and held to it here.
+export type PersonaScope = {
+  skills: string[] | null
+  mcp: string[] | null
+}
+
+export function parsePersonaScope(messages: unknown): PersonaScope | null {
+  const list = Array.isArray(messages) ? messages : []
+  for (const message of list as ChatMessageLike[]) {
+    if (message.role !== "system") continue
+    const tag = /<open-bot-persona-scope([^>]*)\/>/.exec(
+      messageText(message, []),
+    )
+    if (!tag) continue
+    // An attribute that is absent means unrestricted; an empty one, nothing.
+    const names = (name: string) => {
+      const match = new RegExp(`\\s${name}="([^"]*)"`).exec(tag[1])
+      return match
+        ? match[1].trim()
+          ? match[1].trim().split(/\s+/)
+          : []
+        : null
+    }
+    return { skills: names("skills"), mcp: names("mcp") }
+  }
+  return null
+}
+
+// What changes a session when the scope does: a thread whose persona was
+// narrowed reopens its session instead of continuing a wider one.
+export function personaScopeKey(scope: PersonaScope | undefined) {
+  if (!scope) return ""
+  return `${scope.skills?.join(",") ?? "*"}|${scope.mcp?.join(",") ?? "*"}`
+}
+
+// The servers a scope lets a harness talk to.
+export function scopeMcpServers<T>(
+  servers: Record<string, T>,
+  allowed: string[] | null | undefined,
+): Record<string, T> {
+  if (!allowed) return servers
+  const keep = new Set(allowed)
+  return Object.fromEntries(
+    Object.entries(servers).filter(([name]) => keep.has(name)),
+  )
+}
+
+// The skills mirrored into a harness's root that a scope does not allow.
+export function disallowedSkills(
+  home: string,
+  root: string,
+  allowed: string[],
+): string[] {
+  const keep = new Set(allowed)
+  try {
+    return readdirSync(join(home, root))
+      .filter((name) => !keep.has(name))
+      .sort()
+  } catch {
+    return []
+  }
+}
+
+// Why a tool call reaches into a skill the thread's persona does not
+// allow, or null. A harness without a skill loader (Antigravity reads its
+// skills as files) is refused the calls that name a skill directory
+// outside the list; a call naming no known skill is left alone.
+export function skillRefusal(
+  toolCall: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  known: ReadonlySet<string>,
+): string | null {
+  let text = ""
+  try {
+    text = JSON.stringify(
+      [toolCall.title, toolCall.name, toolCall.rawInput, toolCall.args].filter(
+        (value) => value !== undefined,
+      ),
+    )
+  } catch {
+    return null
+  }
+  for (const match of text.matchAll(/skills\/([A-Za-z0-9._-]+)/g)) {
+    const name = match[1]
+    if (known.has(name) && !allowed.has(name))
+      return `the skill "${name}" is outside this personality's scope`
+  }
+  const input = toolCall.rawInput as Record<string, unknown> | undefined
+  const named = input?.skill ?? input?.skillName
+  if (
+    /skill/i.test(String(toolCall.name ?? "")) &&
+    typeof named === "string" &&
+    known.has(named) &&
+    !allowed.has(named)
+  )
+    return `the skill "${named}" is outside this personality's scope`
+  return null
+}
+
 // User/plugin MCP servers from opencode.json plus OpenViking, which wins
 // its own name: the on-disk entry (when present) is opencode's stdio
-// proxy, and both CLIs do better talking to the server directly.
+// proxy, and both CLIs do better talking to the server directly. A
+// scope's list keeps only the servers it allows.
 export function bridgeMcpServers(
   opencodeConfig: unknown,
   env: Record<string, string | undefined>,
+  allowed?: string[] | null,
 ): Record<string, McpServerShape> {
   const servers = mcpServersFromOpencode(opencodeConfig)
   const viking = openVikingMcpServer(env)
   if (viking) servers.openviking = viking
-  return servers
+  return scopeMcpServers(servers, allowed)
 }
 
 function claudeServerEntry(server: McpServerShape): Record<string, unknown> {
@@ -800,8 +909,9 @@ function claudeServerEntry(server: McpServerShape): Record<string, unknown> {
 export function claudeMcpConfig(
   opencodeConfig: unknown,
   env: Record<string, string | undefined> = {},
+  allowed?: string[] | null,
 ): string | null {
-  const servers = bridgeMcpServers(opencodeConfig, env)
+  const servers = bridgeMcpServers(opencodeConfig, env, allowed)
   if (Object.keys(servers).length === 0) return null
   const mcpServers: Record<string, unknown> = {}
   for (const [name, server] of Object.entries(servers)) {

@@ -543,6 +543,102 @@ export function personaSystem(persona: PersonaView | null): string | null {
   return `For this thread only, answer as ${persona.name}. ${persona.instruction} This does not replace desktop, memory, or safety rules. Do not announce this persona unless asked.${scope}${mcpScope}`
 }
 
+// What an agent that runs its own tools — a CLI harness behind the bridge
+// (Claude Code, Muse, Antigravity, Codex) — must be given for a persona:
+// its scope as names. opencode's permission rules reach only opencode's
+// own skill loader and tool map; a harness has its own, so the scope is
+// also written into the prompt as a tag the bridge reads. Null means
+// unrestricted; an empty list, nothing.
+export type HarnessScope = {
+  skills: string[] | null
+  mcp: string[] | null
+}
+
+// The scope for a few seconds: computing it reads the desktop (the seed
+// skills, the MCP config), and every prompt of a persona-bound thread
+// asks for it beside the rules it already applies.
+const HARNESS_SCOPE_TTL_MS = 30_000
+const harnessScopes = new Map<string, { at: number; scope: HarnessScope }>()
+
+export async function personaHarnessScope(
+  db: Db,
+  userId: string,
+  persona: PersonaView | null,
+): Promise<HarnessScope> {
+  if (!persona) return { skills: null, mcp: null }
+  const key = `${userId}\0${JSON.stringify(persona)}`
+  const remembered = harnessScopes.get(key)
+  if (remembered && Date.now() - remembered.at < HARNESS_SCOPE_TTL_MS)
+    return remembered.scope
+  const scope = await computeHarnessScope(db, userId, persona)
+  harnessScopes.set(key, { at: Date.now(), scope })
+  return scope
+}
+
+// The same reading the ruleset gets (`personaScope`): a failed probe
+// degrades to unrestricted, never blocks the prompt.
+async function computeHarnessScope(
+  db: Db,
+  userId: string,
+  persona: PersonaView,
+): Promise<HarnessScope> {
+  if (!persona.builtin)
+    return { skills: persona.skillsEffective, mcp: persona.mcpEffective }
+  let skills: string[] | null = null
+  if (persona.skillsNone) skills = []
+  else if (!builtinLoadsAllSkills(persona)) {
+    try {
+      const seeds = await seedSkillDescriptions(userId)
+      skills =
+        seeds.size > 0
+          ? [...new Set([...seeds.keys(), ...(persona.skillsExtra ?? [])])]
+          : null
+    } catch {
+      skills = null
+    }
+  }
+  let mcp: string[] | null = null
+  try {
+    const configured = Object.keys(await readMcpConfig(userId))
+    if (persona.mcpNone) mcp = []
+    else {
+      const owners = pluginMcpOwners(db, userId)
+      mcp = [
+        ...configured.filter((name) => !owners.has(name)),
+        ...(persona.mcpExtra ?? []),
+      ]
+    }
+  } catch {
+    mcp = null
+  }
+  return { skills, mcp }
+}
+
+// The tag the bridge reads: names are slugs and server names, so
+// spaces separate them and nothing needs escaping. An attribute that is
+// absent means unrestricted; an empty one, nothing.
+export const HARNESS_SCOPE_OPEN = "<open-bot-persona-scope"
+
+export function harnessScopeTag(scope: HarnessScope): string | null {
+  if (scope.skills === null && scope.mcp === null) return null
+  const attribute = (name: string, names: string[] | null) =>
+    names === null ? "" : ` ${name}="${names.join(" ")}"`
+  return `${HARNESS_SCOPE_OPEN}${attribute("skills", scope.skills)}${attribute("mcp", scope.mcp)}/>`
+}
+
+// The persona line every prompt of a bound thread carries, ending with
+// the scope tag when the persona restricts anything.
+export async function personaSystemLine(
+  db: Db,
+  userId: string,
+  persona: PersonaView | null,
+): Promise<string | null> {
+  const line = personaSystem(persona)
+  if (!line) return null
+  const tag = harnessScopeTag(await personaHarnessScope(db, userId, persona))
+  return tag ? `${line}\n\n${tag}` : line
+}
+
 export function mergeSystem(existing: unknown, line: string): string {
   if (typeof existing === "string" && existing.trim())
     return `${existing.trim()}\n\n${line}`

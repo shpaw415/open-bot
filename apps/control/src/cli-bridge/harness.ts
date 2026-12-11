@@ -26,9 +26,12 @@ import {
   type CliSession,
   claudeMcpConfig,
   type DiscoveredModels,
+  disallowedSkills,
   looksLoggedOut,
   museFailedMcpServer,
   parseClaudeLine,
+  personaScopeKey,
+  scopeMcpServers,
 } from "./providers"
 import {
   type OpenedSession,
@@ -165,7 +168,19 @@ async function openClaudeSession(
     temps.push(file)
     args.push("--system-prompt-file", file)
   }
-  const mcp = claudeMcpConfig(opts.config, opts.env)
+  // A persona's scope: only its MCP servers, and its skill list held by
+  // refusing the loader for every mirrored skill outside it (Claude
+  // Code's `Skill(<name>)` permission rule).
+  const mcp = claudeMcpConfig(opts.config, opts.env, opts.scope?.mcp)
+  if (opts.scope?.skills) {
+    const refused = disallowedSkills(
+      opts.env.HOME ?? "",
+      ".claude/skills",
+      opts.scope.skills,
+    )
+    if (refused.length)
+      args.push("--disallowedTools", ...refused.map((name) => `Skill(${name})`))
+  }
   if (mcp) {
     const file = tempFile("claude-mcp", "json", mcp)
     temps.push(file)
@@ -496,7 +511,10 @@ async function openMuseSession(
   }
   // Muse refuses a session whose MCP server cannot start; the server
   // is dropped and the session asked for again.
-  const servers = bridgeMcpServers(opts.config, opts.env)
+  const servers = scopeMcpServers(
+    bridgeMcpServers(opts.config, opts.env),
+    opts.scope?.mcp,
+  )
   const dropped = new Set<string>()
   let session: SessionHandle
   try {
@@ -980,7 +998,7 @@ async function openCodexSession(
     // The desktop's MCP servers ride the thread's config overrides.
     const config: Record<string, string | string[]> = {}
     for (const [name, server] of Object.entries(
-      bridgeMcpServers(opts.config, opts.env),
+      scopeMcpServers(bridgeMcpServers(opts.config, opts.env), opts.scope?.mcp),
     )) {
       if (server.kind !== "stdio") continue
       config[`mcp_servers.${name}.command`] = server.command
@@ -1077,19 +1095,24 @@ export const claudeTransport: SessionTransport = {
   label: "Claude Code",
   open: openClaudeSession,
   // The model and the effort are startup flags of the one process.
-  sessionKey: (opts) => `${opts.model ?? ""}|${opts.effort ?? ""}`,
+  // A thread whose persona narrowed its scope reopens the session.
+  sessionKey: (opts) =>
+    `${opts.model ?? ""}|${opts.effort ?? ""}|${personaScopeKey(opts.scope)}`,
 }
 
 export const museTransport: SessionTransport = {
   label: "Muse",
   open: openMuseSession,
   // Chosen when the session starts; the effort rides each turn.
-  sessionKey: (opts) => opts.model ?? "",
+  sessionKey: (opts) => `${opts.model ?? ""}|${personaScopeKey(opts.scope)}`,
 }
 
 export const codexTransport: SessionTransport = {
   label: "Codex",
   open: openCodexSession,
+  // The thread is created with its MCP servers: a changed scope is
+  // another thread.
+  sessionKey: (opts) => personaScopeKey(opts.scope),
 }
 
 // Every session transport by the registry's session kind.

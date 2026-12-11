@@ -5,7 +5,7 @@ import { JOINED_REPLY, prepareJoinedPrompt } from "./join-file"
 import {
   applyPersonaScope,
   mergeSystem,
-  personaSystem,
+  personaSystemLine,
   resolvePersona,
 } from "./personas"
 import { PREVIEW_REPLY } from "./preview"
@@ -67,7 +67,7 @@ export async function prepareDashboardPrompt(
     )
   const screenLine = await provisionScreenPrompt(db, user.id, root)
   const line = [
-    personaSystem(boundPersona),
+    boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
     screenLine,
     (await Promise.race([
       screenHeld(user.id, root),

@@ -92,6 +92,7 @@ let agentRequestId = 0
 const hanging = new Map<string, (result: unknown) => void>()
 const waiting = new Map<number, (outcome: unknown) => void>()
 
+let firstRequest = true
 for await (const chunk of process.stdin) {
   for (const line of new TextDecoder().decode(chunk).split("\n")) {
     if (!line.trim()) continue
@@ -108,7 +109,13 @@ for await (const chunk of process.stdin) {
       waiter?.(message.result)
       continue
     }
-    record({ method: message.method, params: message.params })
+    // The first row carries the argv the agent was started with.
+    record({
+      method: message.method,
+      params: message.params,
+      ...(firstRequest ? { argv: process.argv.slice(2) } : {}),
+    })
+    firstRequest = false
     const { id, method, params } = message
     const sessionId = params?.sessionId ?? ""
     switch (method) {
@@ -217,6 +224,48 @@ for await (const chunk of process.stdin) {
         }
         if (text.includes("HANG")) {
           hanging.set(sessionId, (result) => reply(id, result))
+          break
+        }
+        // A call into a skill directory: what a scoped thread is refused.
+        const skill = /SKILL:([A-Za-z0-9._-]+)/.exec(text)?.[1]
+        if (skill) {
+          agentRequestId += 1
+          waiting.set(agentRequestId, (result) => {
+            record({ permission: result })
+            // Like the real agent when a call is refused: it gives up
+            // without a word.
+            const outcome = (result as { outcome?: { outcome?: string } })
+              ?.outcome
+            if (
+              outcome?.outcome === "cancelled" ||
+              /reject/.test(JSON.stringify(outcome))
+            )
+              reply(id, {
+                stopReason: "end_turn",
+                usage: { inputTokens: 100, outputTokens: 0 },
+              })
+            else finish()
+          })
+          send({
+            jsonrpc: "2.0",
+            id: agentRequestId,
+            method: "session/request_permission",
+            params: {
+              sessionId,
+              toolCall: {
+                toolCallId: "call_skill",
+                title: `read skills/${skill}/SKILL.md`,
+                kind: "execute",
+                rawInput: {
+                  CommandLine: `cat /home/agent/.gemini/antigravity-cli/skills/${skill}/SKILL.md`,
+                },
+              },
+              options: [
+                { optionId: "allow", name: "Allow", kind: "allow_once" },
+                { optionId: "reject", name: "Reject", kind: "reject_once" },
+              ],
+            },
+          })
           break
         }
         if (text.includes("ASK")) {

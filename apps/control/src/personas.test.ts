@@ -37,8 +37,10 @@ const {
   parseMcpList,
   parsePersonaInput,
   parseSkillList,
+  harnessScopeTag,
   personaScope,
   personaSystem,
+  personaSystemLine,
   resolvePersona,
   rulesetAlreadyApplied,
   skillRuleset,
@@ -920,4 +922,33 @@ describe("persona system line", () => {
       error: "instruction must be 1–2000 characters (got 2001, 1 over)",
     })
   })
+})
+
+test("the persona line ends with the scope tag a harness reads", async () => {
+  const db = open()
+  addCustom(db, "p1", "Chef", ["research", "media"], null, ["stock"])
+  addCustom(db, "p2", "Baker")
+  // Nothing restricted: no tag at all.
+  expect(harnessScopeTag({ skills: null, mcp: null })).toBeNull()
+  expect(harnessScopeTag({ skills: ["a"], mcp: [] })).toBe(
+    '<open-bot-persona-scope skills="a" mcp=""/>',
+  )
+  const chef = await personaSystemLine(db, "u", resolvePersona(db, "u", "p1"))
+  expect(chef).toContain("answer as Chef")
+  expect(
+    chef?.endsWith(
+      '<open-bot-persona-scope skills="research media" mcp="stock"/>',
+    ),
+  ).toBe(true)
+  // The same names the ruleset gives opencode's own agent.
+  const rules =
+    (await personaScope(db, "u", resolvePersona(db, "u", "p1"))) ?? []
+  expect(
+    rules.map((rule) => `${rule.permission}:${rule.pattern}:${rule.action}`),
+  ).toEqual(["skill:*:deny", "skill:research:allow", "skill:media:allow"])
+  // An unrestricted persona carries no tag; no persona, no line.
+  expect(
+    await personaSystemLine(db, "u", resolvePersona(db, "u", "p2")),
+  ).not.toContain("open-bot-persona-scope")
+  expect(await personaSystemLine(db, "u", null)).toBeNull()
 })
