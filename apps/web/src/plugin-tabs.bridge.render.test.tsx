@@ -1,10 +1,14 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
+// A DOM for this file only. Bun orders test files by size, and a file that
+// server-renders (header.render.test.tsx) relies on `document` being
+// undefined — mui-lite portals as soon as a DOM exists — so what this file
+// registers, it unregisters.
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { type PaneNav, PaneNavContext } from "./back-nav"
@@ -26,6 +30,10 @@ const tab: PluginTab = {
   path: "/",
   hasDatabase: true,
 }
+afterAll(() => {
+  if (registeredHere) GlobalRegistrator.unregister()
+})
+
 // The pane's URL as the action button wrote it: the action's page, the
 // action, and the conversation the pane follows.
 const PANE_SEARCH = "?obpath=%2Fboard&obaction=open-board&obthread=ses_a"

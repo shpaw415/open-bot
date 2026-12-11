@@ -1,10 +1,14 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
+// A DOM for this file only. Bun orders test files by size, and a file that
+// server-renders (header.render.test.tsx) relies on `document` being
+// undefined — mui-lite portals as soon as a DOM exists — so what this file
+// registers, it unregisters.
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import {
@@ -15,6 +19,10 @@ import {
 } from "./plugin-actions"
 import { type PluginTab, pluginTabs } from "./plugin-tabs"
 import type { InstalledPluginInfo } from "./plugin-ui"
+
+afterAll(() => {
+  if (registeredHere) GlobalRegistrator.unregister()
+})
 
 // A plugin's chat action buttons (`dashboard.actions`): what they open,
 // when they wait for a conversation, and what the pane is told.
