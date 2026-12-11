@@ -6,7 +6,9 @@ import {
   REVIEW_TAR_PATH_MAX,
 } from "@open-bot/plugin-kit"
 
-const MODEL = "@cf/zai-org/glm-5.3-flash"
+// Workers AI retired the previous model (@cf/zai-org/glm-5.3-flash) on
+// 2026-11-20: every call raised after that, and no review passed.
+const MODEL = "@cf/thinkingmachines/inkling-2-small"
 const MAX_TARBALL = 25 * 1024 * 1024
 const MAX_MANIFEST_CHARS = REVIEW_MANIFEST_CHARS
 const MAX_README_CHARS = 20_000
@@ -73,7 +75,12 @@ type GlmRunner = {
   run: (model: string, inputs: Record<string, unknown>) => Promise<unknown>
 }
 
-export const GLM_REVIEW_MAX_TOKENS = 8192
+// Reasoning is generated inside the same completion budget as the verdict.
+// At high effort the security pass on a real plugin has needed up to 50K
+// tokens, so the old 8,192 cut it off before a verdict existed. A run which
+// never reaches one still ends well inside the queue consumer's 15-minute
+// wall clock.
+export const GLM_REVIEW_MAX_TOKENS = 65536
 // The one in-worker retry for a reply that carries content but no verdict:
 // the same reasoning effort (a verdict reached with less reasoning is not an
 // equal verdict) and an explicit JSON-only instruction appended to the
