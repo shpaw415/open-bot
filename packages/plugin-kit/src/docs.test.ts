@@ -163,6 +163,72 @@ describe("docs drift", () => {
     ).toContain(`${headroom}% of a window is a warning`)
   })
 
+  // #292: a vendor renderer that is one published npm file leaves the
+  // review windows once its bytes are proven against the npm registry. The
+  // exemption is taught where the windows are — the reader chooses a shape
+  // there — with the declaration's shape and what validate answers; a card
+  // that names the windows and not the way leaves the reader at a rejection.
+  test("vendored npm files are taught wherever the review windows are", () => {
+    const card = readFileSync(seedSkill("plugin-creator/payloads.md"), "utf8")
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+    const review = readFileSync(
+      join(repoRoot, "apps/marketplace/src/lib/security.ts"),
+      "utf8",
+    )
+    const marketplaceReadme = readFileSync(
+      join(repoRoot, "apps/marketplace/README.md"),
+      "utf8",
+    )
+    const surfaces: [string, string][] = [
+      [card, "plugin-creator/payloads.md"],
+      [
+        readFileSync(seedSkill("plugin-creator/manifest.md"), "utf8"),
+        "plugin-creator/manifest.md",
+      ],
+      [readFileSync(seedSkill(pluginManifestRef), "utf8"), pluginManifestRef],
+      [readFileSync(seedSkill(pluginPagesRef), "utf8"), pluginPagesRef],
+      [cli, "scripts/ob-plugin.sh"],
+      [
+        readFileSync(
+          join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+          "utf8",
+        ),
+        "plugins.mdx",
+      ],
+      [marketplaceReadme, "apps/marketplace/README.md"],
+    ]
+    for (const [doc, name] of surfaces) {
+      expect(doc, name).toContain("vendored: {name, version, path}")
+      expect(doc, name).toContain("npm registry")
+    }
+    // The declaration's rules are the validator's: a package, one exact
+    // version, a file inside it.
+    expect(card).toContain("never a range or a tag")
+    expect(card).toContain("`version` one exact version")
+    // Every verdict the CLI can answer is reported in the card, in the
+    // words the CLI prints.
+    expect(cli).toContain("verified|mismatch|unavailable)")
+    for (const state of ["verified", "mismatch", "unavailable"])
+      expect(card).toContain(`\`${state}\``)
+    expect(card).toContain("no `vendored` in the answer")
+    expect(card).toContain("not counted (vendored katex@0.19.1 dist/katex.mjs")
+    expect(cli).toContain('"not counted" "(vendored $v_name@$v_version $v_path')
+    expect(card).toContain("remove `vendored` or restore the published file")
+    expect(cli).toContain(
+      'remove \\"vendored\\" from the entry or restore the published file',
+    )
+    // The note the review keeps is the same in the card and in the review.
+    const note = review.match(/title:\s*"(Vendored file verified[^"]+)"/)?.[1]
+    expect(note).toBeDefined()
+    expect(card).toContain(`\`${note}\``)
+    // Fail closed is stated, not implied: an outage is retried, anything
+    // else about the declaration is the author's to fix.
+    expect(card).toContain("A registry outage is retried")
+    expect(card).toContain("fails the review closed")
+    expect(review).toContain('| "registry"')
+    expect(marketplaceReadme).toContain("never read by the model")
+  })
+
   // #297: validate's verdict is its last line only. Every surface that tells
   // the agent how to read validate must name the outcomes.
   test("the skills teach validate's single outcome line", () => {

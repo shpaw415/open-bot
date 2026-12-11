@@ -12,7 +12,7 @@ Read this when a `files[]` file approaches the security-review window, or the pa
 | the built dashboard bundle (`dashboard.pages.ui` → one HTML file) | 8,388,608 bytes (8 MB) | install fails (`ui_build_size`) |
 
 - A char is what the review counts: UTF-16 code units of the decoded text. `ob-plugin validate` measures the same way and prints each file, the total, and the headroom; 80% of a window is a warning (`valid with warnings`, exit 0), past it a `rejected for publish: <reason>` line (exit 1). `unverified: <reason>` (exit 1) means only the control-plane manifest check failed — nothing local is wrong, but the manifest was not validated: retry once the control plane answers. CONFIG.md is reviewed separately as the config guide and is not counted.
-- The windows are review policy, not a tuning knob: a 2–3 MB minified renderer cannot ship as one file at all. File the need with `ob-improve` instead of working around the review, and keep each shipped file reviewable.
+- The windows are review policy, not a tuning knob: a 2–3 MB file you wrote or changed cannot ship as one file at all — split it, or file the need with `ob-improve` instead of working around the review. One file is the exception: an unmodified file of a published npm package, declared `vendored` (the third way below).
 
 ## The shape: a second `files[]` payload, loaded at runtime
 
@@ -25,6 +25,37 @@ The rules that make it work:
 3. **Serve it from `fetch()` after `authorized()`**, with an explicit `content-type: text/javascript; charset=utf-8` — module scripts refuse any other MIME type. An entry in Bun's `routes` map runs before `fetch()`, so it would skip the token check.
 4. **Locate the sibling for both install modes.** Frozen installs flatten `files[]` into `/usr/local/bin/ob-plugin-<id>-<name>`; local installs, `ob-preview`, and `bun test` run the checkout layout. Probe the frozen path, fall back to the checkout path.
 5. **Text payloads only.** The installer reads `files[]` as UTF-8 text, so a `.woff2` font cannot be one: ship fonts as base64 `data:` URLs inside a CSS payload served the same way, and add that stylesheet lazily (`<link rel="stylesheet">` created after the first paint). A single payload still has to fit the per-file window, and all of them the total.
+
+## The third way: a published npm file, declared `vendored`
+
+A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file is exempt from both windows once its bytes are proven equal to the published file's:
+
+```json
+{
+  "name": "katex.mjs",
+  "source": "vendor/katex.mjs",
+  "exec": false,
+  "vendored": { "name": "katex", "version": "0.19.1", "path": "dist/katex.mjs" }
+}
+```
+
+- `name` is the npm package (lowercase, optionally scoped), `version` one exact version — never a range or a tag — and `path` the file inside the package.
+- **The bytes must be exactly the published file.** Copy it out of the package (`npm pack katex@0.19.1`, or `node_modules/`) and never touch it: not a byte stripped, not a header moved, not a minifier run over it. One changed byte and the declaration is false.
+- What it buys: the file leaves both windows and the security review does not read it — the reviewer is told what it is and judges how your page loads and uses it. It is installed and runs on the desktop like any other payload, so the wrapper you write around it is reviewed as always.
+- A file the registry cannot vouch for is an ordinary payload under the ordinary windows. Nothing you wrote can be declared `vendored`.
+
+**What `ob-plugin validate` reports** — it sends each declared file's sha256 with the manifest check and the control plane proves it against the registry:
+
+| the answer | the budget row | the outcome |
+| --- | --- | --- |
+| `verified` | `not counted (vendored katex@0.19.1 dist/katex.mjs, sha256 5f0c3749f8b28ce…)` | nothing — the file is out of both windows |
+| `mismatch` | an ordinary payload's row, plus the two digests | `rejected for publish`: the bytes differ from the published file — remove `vendored` or restore the published file |
+| `unavailable` | an ordinary payload's row | `valid with warnings`: the registry's reason — the publish counts this file |
+| no `vendored` in the answer | an ordinary payload's row | `valid with warnings`: this control plane is older than the CLI — update it, then validate again |
+
+`doctor` proves nothing: there a declared file always counts. `--json` carries the answers in `budget.vendored[]`.
+
+**What the publish does**: the marketplace proves each declared file again, on the release tarball. A `verified` file leaves the review windows and the prompt, is named there by its identity, and is kept with the review's findings as a low note (`Vendored file verified against the npm registry — bytes not reviewed`) so the listing shows what was not read. A changed byte, a version the registry does not list, or a path the package lacks fails the review closed with a message naming the file — fix the declaration and publish again. A registry outage is retried by the queue, like a model failure.
 
 ## Tested example
 

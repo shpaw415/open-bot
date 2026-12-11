@@ -16,6 +16,7 @@ import {
   publishedNpmFileSha256,
   sha256Hex,
   tarFiles,
+  VENDORED_MAX_UNPACKED_BYTES,
   vendoredDeclarationError,
   verifyVendoredNpmDigest,
   verifyVendoredNpmFile,
@@ -80,6 +81,8 @@ function registry(
     integrity: string | null
     host?: string
     status?: number
+    // What the tarball itself answers; `status` is the metadata document's.
+    tarballStatus?: number
     unreachable?: boolean
   },
 ) {
@@ -98,7 +101,10 @@ function registry(
         dist: { tarball: tarballUrl, integrity: options.integrity },
       })
     }
-    if (url === tarballUrl) return new Response(tarball as BlobPart)
+    if (url === tarballUrl)
+      return options.tarballStatus
+        ? new Response("nope", { status: options.tarballStatus })
+        : new Response(tarball as BlobPart)
     return new Response("not found", { status: 404 })
   }
   return { fetchImpl, urls }
@@ -379,6 +385,72 @@ test("whatever the registry cannot vouch for is one unavailable answer for a dig
       label,
     ).toEqual(answer)
   }
+})
+
+test("an unavailable answer says when the registry could not be asked", async () => {
+  const tarball = tarballOf({ "dist/renderer.mjs": katex })
+  const listed = await integrityOf(tarball)
+  const verdict = (options: Partial<Parameters<typeof registry>[1]>) =>
+    publishedNpmFileSha256(declaration, {
+      fetch: registry(tarball, { integrity: listed, ...options }).fetchImpl,
+    })
+
+  // Nothing about the plugin is known: the caller may ask again.
+  expect(await verdict({ unreachable: true })).toMatchObject({
+    state: "unavailable",
+    transient: true,
+  })
+  expect(await verdict({ status: 503 })).toMatchObject({
+    state: "unavailable",
+    transient: true,
+  })
+  expect(await verdict({ status: 429 })).toMatchObject({
+    state: "unavailable",
+    transient: true,
+  })
+  expect(
+    await verdict({ integrity: listed, tarballStatus: 502 }),
+  ).toMatchObject({ state: "unavailable", transient: true })
+
+  // The registry answered and contradicted the declaration: no retry of the
+  // same claim will change it.
+  for (const options of [
+    { status: 404 },
+    { status: 401 },
+    { tarballStatus: 404 },
+    { integrity: null },
+    { host: "evil.example" },
+  ]) {
+    const answer = await verdict(options)
+    expect(answer.state, JSON.stringify(options)).toBe("unavailable")
+    expect("transient" in answer, JSON.stringify(options)).toBe(false)
+  }
+})
+
+test("a tarball that unpacks past the bound is unavailable, and the bound is the caller's", async () => {
+  // 300 KB of one character: a tarball of a few hundred bytes that
+  // expands a thousandfold.
+  const filler = "0".repeat(300_000)
+  const tarball = tarballOf({ "dist/renderer.mjs": filler })
+  const fetchImpl = registry(tarball, {
+    integrity: await integrityOf(tarball),
+  }).fetchImpl
+  const bytes = new TextEncoder().encode(filler)
+
+  expect(VENDORED_MAX_UNPACKED_BYTES).toBe(128 * 1024 * 1024)
+  expect(
+    await verifyVendoredNpmFile(declaration, bytes, {
+      fetch: fetchImpl,
+      maxUnpackedBytes: 100_000,
+    }),
+  ).toEqual({
+    state: "unavailable",
+    detail: "the tarball unpacks larger than the limit",
+  })
+  // Under the default bound the same tarball verifies.
+  expect(
+    await verifyVendoredNpmFile(declaration, bytes, { fetch: fetchImpl }),
+  ).toEqual({ state: "verified", sha256: await sha256Hex(bytes) })
 })
 
 test("a long file name is found however the tarball spells it", async () => {

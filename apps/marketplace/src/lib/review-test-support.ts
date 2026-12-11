@@ -85,3 +85,127 @@ export async function offline<T>(fn: () => Promise<T>): Promise<T> {
     console.error = originalError
   }
 }
+
+// A tar entry as a real archive writes it: a ustar header and the file's
+// data padded to the block size.
+export function tarEntry(path: string, content: string): Uint8Array[] {
+  const encoder = new TextEncoder()
+  const data = encoder.encode(content)
+  const header = new Uint8Array(512)
+  header.set(encoder.encode(path.slice(0, 100)), 0)
+  header.set(
+    encoder.encode(`${data.length.toString(8).padStart(11, "0")}\0`),
+    124,
+  )
+  header[156] = 0x30 // '0' — regular file
+  header.set(encoder.encode("ustar"), 257)
+  const block = new Uint8Array(Math.ceil(data.length / 512) * 512 || 512)
+  block.set(data)
+  return [header, block]
+}
+
+export async function gzTar(files: [string, string][]): Promise<ArrayBuffer> {
+  const chunks = files.flatMap(([path, content]) => tarEntry(path, content))
+  const tar = new Uint8Array(
+    chunks.reduce((total, chunk) => total + chunk.length, 0),
+  )
+  let offset = 0
+  for (const chunk of chunks) {
+    tar.set(chunk, offset)
+    offset += chunk.length
+  }
+  const stream = new Blob([tar as BlobPart])
+    .stream()
+    .pipeThrough(new CompressionStream("gzip"))
+  return await new Response(stream).arrayBuffer()
+}
+
+export async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(text),
+  )
+  return [...new Uint8Array(digest)]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("")
+}
+
+// What the npm registry serves for one version, in a review test: its
+// tarball (files under package/), or a refusal.
+export type RegistryRoute =
+  | { tarball: [string, string][] }
+  // The metadata document answers this status (404: no such version).
+  | { status: number }
+  // The registry is unreachable.
+  | { down: true }
+
+export type NetworkRoutes = {
+  // What codeload serves for the tag, by path relative to the repository.
+  release: [string, string][]
+  // Absent: the registry answers 404, as it would for a plugin that
+  // declares nothing vendored.
+  registry?: RegistryRoute
+}
+
+const NPM_TARBALL = "https://registry.npmjs.org/katex/-/katex-0.19.1.tgz"
+
+// Every file of an npm tarball sits under package/.
+const npmTarball = (files: [string, string][]) =>
+  gzTar(files.map(([path, body]) => [`package/${path}`, body]))
+
+// The network a review of a plugin with payload files needs, in memory:
+// codeload serving the release tarball and the npm registry serving one
+// package version (katex 0.19.1). Everything else answers 404 — no tree, no
+// README, no script sources. The expected console.error lines of a transient
+// failure are muted so the run stays readable.
+export async function withNetwork<T>(
+  routes: NetworkRoutes,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const originalFetch = globalThis.fetch
+  const originalError = console.error
+  let integrity: Promise<string> | null = null
+  globalThis.fetch = (async (input) => {
+    const url = String(input)
+    if (url.startsWith("https://codeload.github.com/"))
+      return new Response(
+        // GitHub's archive keeps the tag's tree under one root directory.
+        await gzTar(
+          routes.release.map(([path, body]) => [
+            `v${MANIFEST.version}/${path}`,
+            body,
+          ]),
+        ),
+      )
+    if (url.startsWith("https://registry.npmjs.org/") && routes.registry) {
+      if ("down" in routes.registry) throw new Error("connect ECONNREFUSED")
+      if ("status" in routes.registry)
+        return new Response("not found", { status: routes.registry.status })
+      if (url.endsWith("/katex/0.19.1")) {
+        integrity ??= npmTarball(routes.registry.tarball)
+          .then((buffer) => crypto.subtle.digest("SHA-512", buffer))
+          .then((hash) =>
+            btoa(
+              Array.from(new Uint8Array(hash), (byte) =>
+                String.fromCharCode(byte),
+              ).join(""),
+            ),
+          )
+          .then((base64) => `sha512-${base64}`)
+        return Response.json({
+          dist: { tarball: NPM_TARBALL, integrity: await integrity },
+        })
+      }
+      if (url === NPM_TARBALL)
+        return new Response(await npmTarball(routes.registry.tarball))
+    }
+    return new Response("not found", { status: 404 })
+  }) as typeof fetch
+  console.error = () => undefined
+  try {
+    return await fn()
+  } finally {
+    globalThis.fetch = originalFetch
+    console.error = originalError
+  }
+}

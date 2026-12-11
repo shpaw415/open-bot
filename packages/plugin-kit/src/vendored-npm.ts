@@ -66,10 +66,14 @@ export function vendoredDeclarationError(value: unknown): string | null {
   return null
 }
 
+// `transient` marks an `unavailable` that says nothing about the
+// declaration: the registry could not be asked (unreachable, a timeout) or
+// is failing (a 429, a 5xx). A caller that retries its own failures may
+// retry this one; every other reason is the author's to fix.
 export type VendoredVerdict =
   | { state: "verified"; sha256: string }
   | { state: "mismatch"; expectedSha256: string; actualSha256: string }
-  | { state: "unavailable"; detail: string }
+  | { state: "unavailable"; detail: string; transient?: true }
 
 // What the verifier needs from fetch: callers inject one in tests, and the
 // default is the global.
@@ -83,6 +87,7 @@ export type VerifyVendoredOptions = {
   registry?: string
   timeoutMs?: number
   maxTarballBytes?: number
+  maxUnpackedBytes?: number
   // The registry names the tarball host; a metadata document that points
   // anywhere else is not followed.
   allowedTarballHosts?: string[]
@@ -90,6 +95,10 @@ export type VerifyVendoredOptions = {
 
 export const NPM_REGISTRY = "https://registry.npmjs.org"
 export const VENDORED_MAX_TARBALL_BYTES = 50 * 1024 * 1024
+// A small tarball can expand without limit. The largest package measured at
+// the bound's choosing (monaco-editor 0.52.2: a 17.6 MiB tarball) unpacks
+// to 95 MiB.
+export const VENDORED_MAX_UNPACKED_BYTES = 128 * 1024 * 1024
 const DEFAULT_TIMEOUT_MS = 20_000
 
 const encoder = new TextDecoder()
@@ -185,11 +194,46 @@ export function tarFiles(
   return files
 }
 
-async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([bytes as BlobPart])
+// The decompressed bytes, or null past the bound: the stream is read in
+// chunks and cut there, so no caller holds more of an expanding tarball
+// than it chose to. A stream that is not gzip data rejects the read.
+async function gunzip(
+  bytes: Uint8Array,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const reader = new Blob([bytes as BlobPart])
     .stream()
     .pipeThrough(new DecompressionStream("gzip"))
-  return new Uint8Array(await new Response(stream).arrayBuffer())
+    .getReader()
+  const parts: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel()
+        return null
+      }
+      parts.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const unpacked = new Uint8Array(total)
+  let offset = 0
+  for (const part of parts) {
+    unpacked.set(part, offset)
+    offset += part.byteLength
+  }
+  return unpacked
+}
+
+// A status the registry fails on, as opposed to one that answers the
+// question ("no such version").
+function isTransientStatus(status: number): boolean {
+  return status === 429 || status >= 500
 }
 
 // What the registry publishes at `package/<path>` for that exact version:
@@ -197,15 +241,19 @@ async function gunzip(bytes: Uint8Array): Promise<Uint8Array> {
 // read from it. Never throws.
 export type PublishedNpmFile =
   | { state: "found"; sha256: string }
-  | { state: "unavailable"; detail: string }
+  | { state: "unavailable"; detail: string; transient?: true }
 
 export async function publishedNpmFileSha256(
   declaration: VendoredNpmFile,
   options: VerifyVendoredOptions = {},
 ): Promise<PublishedNpmFile> {
-  const unavailable = (detail: string): PublishedNpmFile => ({
+  const unavailable = (
+    detail: string,
+    transient = false,
+  ): PublishedNpmFile => ({
     state: "unavailable",
     detail,
+    ...(transient ? { transient: true as const } : {}),
   })
   const shape = vendoredDeclarationError(declaration)
   if (shape) return unavailable(shape)
@@ -229,11 +277,13 @@ export async function publishedNpmFileSha256(
     if (!response.ok)
       return unavailable(
         `the registry answered ${response.status} for ${declaration.name}@${declaration.version}`,
+        isTransientStatus(response.status),
       )
     metadata = await response.json()
   } catch (error) {
     return unavailable(
       `the registry could not be reached (${error instanceof Error ? error.message : String(error)})`,
+      true,
     )
   }
   const dist = (
@@ -264,6 +314,7 @@ export async function publishedNpmFileSha256(
     if (!response.ok)
       return unavailable(
         `the tarball could not be fetched (${response.status})`,
+        isTransientStatus(response.status),
       )
     if (declared > maxBytes)
       return unavailable("the tarball is larger than the limit")
@@ -271,6 +322,7 @@ export async function publishedNpmFileSha256(
   } catch (error) {
     return unavailable(
       `the tarball could not be fetched (${error instanceof Error ? error.message : String(error)})`,
+      true,
     )
   }
   if (tarball.byteLength > maxBytes)
@@ -280,12 +332,16 @@ export async function publishedNpmFileSha256(
       "the tarball does not match the integrity the registry lists for it",
     )
 
-  let unpacked: Uint8Array
+  let unpacked: Uint8Array | null
   try {
-    unpacked = await gunzip(tarball)
+    unpacked = await gunzip(
+      tarball,
+      options.maxUnpackedBytes ?? VENDORED_MAX_UNPACKED_BYTES,
+    )
   } catch {
     return unavailable("the tarball is not gzip data")
   }
+  if (!unpacked) return unavailable("the tarball unpacks larger than the limit")
   const published = tarFiles(unpacked).find(
     (file) => file.name === `package/${declaration.path}`,
   )

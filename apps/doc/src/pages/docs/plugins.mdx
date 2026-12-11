@@ -15,7 +15,7 @@ Key fields:
 
 | Field | Purpose |
 | --- | --- |
-| `files[]` | `{name, source, exec}` payload files fetched from the reviewed release tarball at install; text files only. |
+| `files[]` | `{name, source, exec}` payload files fetched from the reviewed release tarball at install; text files only. An entry that is an unmodified file of a published npm package version may declare `vendored: {name, version, path}`: proven against the npm registry at validate and at review, it leaves the review windows and its bytes are not read. |
 | `setup.commands` / `setup.uninstall` | Root commands run at install (and after every desktop recreate via `onDesktopReady` → `reapplyPluginSetup`; the update recycle waits for that re-run to finish); uninstall runs best-effort. Logged to `~/.open-bot/plugin-init/<id>.log`; shown in the consent dialog; security-reviewed. Must be **idempotent** — they re-run on an already-set-up desktop, so every step has to succeed twice (pipe `grep`/`diff` style exits through `\|\| true`, guard installs with `test`). |
 | `opencode.agents` | Registers new agent workers (deep-merged into `opencode.json`; reserved names rejected). Helper sessions must use the `worker:` title prefix so the dashboard hides them. |
 | `opencode.agentTools` | Patches tool globs on existing agents, e.g. `{"build": {"blender_*": false}}`. |

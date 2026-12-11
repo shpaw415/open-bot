@@ -38,7 +38,13 @@ in `open-bot-marketplace-review` (Pages cannot consume queues):
 1. Collects the manifest payload, README, the repo file tree at tag
    `v<version>`, and a bounded sample of script files.
 2. Fetches the release tarball from codeload (25 MB cap) and hashes it
-   (SHA-256).
+   (SHA-256). Every declared payload file is read in full within the review
+   windows, except one declared `vendored: {name, version, path}`: its bytes
+   are proven against the npm registry (`verifyVendoredNpmFile`), and a file
+   equal to the published one is exempt — listed in the prompt by identity,
+   never read by the model. Anything else fails closed: a changed byte, a
+   version or path the registry does not have is a review error, a registry
+   outage is retried like a model failure.
 3. Asks Inkling 2 Small (`@cf/thinkingmachines/inkling-2-small`) for a
    strict-JSON verdict.
 4. **pass** → plugin `approved` (public) and `latest_version` moves, tarball

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { gzipSync } from "node:zlib"
 import {
   CONCERN,
   EXHAUSTED,
   fakeAi,
+  gzTar,
   MANIFEST,
   modelReply,
   NO_VERDICT,
@@ -13,6 +13,8 @@ import {
   PRIVACY_LOW,
   PROSE,
   passCalls,
+  sha256Hex,
+  withNetwork,
 } from "./review-test-support"
 import {
   extractPayloadSources,
@@ -31,39 +33,6 @@ import {
   transientDetailText,
   verdictFromModelResult,
 } from "./security"
-
-function tarEntry(path: string, content: string): Uint8Array[] {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(content)
-  const header = new Uint8Array(512)
-  header.set(encoder.encode(path.slice(0, 100)), 0)
-  header.set(
-    encoder.encode(`${data.length.toString(8).padStart(11, "0")}\0`),
-    124,
-  )
-  header[156] = 0x30 // '0' — regular file
-  header.set(encoder.encode("ustar"), 257)
-  const block = new Uint8Array(Math.ceil(data.length / 512) * 512 || 512)
-  block.set(data)
-  return [header, block]
-}
-
-function gzTar(files: [string, string][]): ArrayBuffer {
-  const chunks = files.flatMap(([path, content]) => tarEntry(path, content))
-  const tar = new Uint8Array(
-    chunks.reduce((total, chunk) => total + chunk.length, 0),
-  )
-  let offset = 0
-  for (const chunk of chunks) {
-    tar.set(chunk, offset)
-    offset += chunk.length
-  }
-  const buf = gzipSync(tar)
-  return buf.buffer.slice(
-    buf.byteOffset,
-    buf.byteOffset + buf.byteLength,
-  ) as ArrayBuffer
-}
 
 describe("security review model call", () => {
   test("asks for high reasoning and a json verdict", () => {
@@ -575,7 +544,7 @@ describe("reviewPublish against the model", () => {
 
 describe("payload extraction", () => {
   test("pulls declared payload files out of the release tarball", async () => {
-    const tarball = gzTar([
+    const tarball = await gzTar([
       ["weather-pro-1.0.0/README.md", "docs only"],
       [
         "weather-pro-1.0.0/tools/weather.sh",
@@ -595,7 +564,7 @@ describe("payload extraction", () => {
   })
 
   test("pulls the repo-root CONFIG.md configuration guide from the tarball", async () => {
-    const tarball = gzTar([
+    const tarball = await gzTar([
       ["weather-pro-1.0.0/README.md", "docs only"],
       [
         "weather-pro-1.0.0/CONFIG.md",
@@ -636,3 +605,210 @@ test("the security prompt knows chat actions, the conversation and the database"
     expect(system).toContain(expected)
   }
 })
+
+describe("vendored payload files in the review", () => {
+  // A renderer past the per-file window, carrying a marker the prompt would
+  // show if the file's bytes were in it.
+  const renderer = `/* KATEX_RENDER_MARKER */${"x".repeat(1_100_000)}`
+  const declaration = {
+    name: "katex",
+    version: "0.19.1",
+    path: "dist/katex.mjs",
+  }
+  const vendored = {
+    name: "katex.mjs",
+    source: "vendor/katex.mjs",
+    vendored: declaration,
+  }
+  const manifestWith = (files: PluginManifest["files"]): PluginManifest => ({
+    ...MANIFEST,
+    files,
+  })
+  const published: [string, string][] = [["dist/katex.mjs", renderer]]
+  const digest = () => sha256Hex(renderer)
+  const promptOf = (
+    calls: { name: string; request: Record<string, unknown> }[],
+  ) =>
+    passCalls(calls, "security_verdict")[0]?.request.messages as {
+      role: string
+      content: string
+    }[]
+  const identity = (sha: string) =>
+    `vendor/katex.mjs: vendored katex@0.19.1 dist/katex.mjs, sha256 ${sha} — verified against the npm registry, bytes not shown`
+
+  test("a verified file leaves both windows and the prompt, named by its identity", async () => {
+    // Two ordinary payloads beside it: under the windows alone, over the
+    // total if the vendored file were counted.
+    const filler = `/* ordinary */${"y".repeat(600_000)}`
+    const { env, calls } = fakeAi({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const review = await withNetwork(
+      {
+        release: [
+          ["vendor/katex.mjs", renderer],
+          ["a.js", filler],
+          ["b.js", filler],
+        ],
+        registry: { tarball: published },
+      },
+      () => reviewPublish(env, manifestWith([vendored, aFile, bFile]), null),
+    )
+    expect(review.status).toBe("pass")
+    expect(review.error).toBeNull()
+    expect(review.severity).toBeNull()
+    // What was exempted travels with the review's findings.
+    expect(review.findings).toEqual([
+      {
+        title:
+          "Vendored file verified against the npm registry — bytes not reviewed",
+        severity: "low",
+        path: "vendor/katex.mjs",
+        detail: `katex@0.19.1 dist/katex.mjs, sha256 ${await digest()}: equal to the file the registry publishes, so the review did not read it. It is installed as the plugin's payload all the same.`,
+      },
+    ])
+    const sha = await digest()
+    for (const name of ["security_verdict", "privacy_verdict"]) {
+      const messages = passCalls(calls, name)[0]?.request.messages as {
+        role: string
+        content: string
+      }[]
+      expect(messages[1].content).toContain("VENDORED FILES (")
+      expect(messages[1].content).toContain(identity(sha))
+      expect(messages[1].content).not.toContain("KATEX_RENDER_MARKER")
+    }
+    // The security prompt says what the list means.
+    expect(promptOf(calls)[0].content).toContain(
+      "A VENDORED FILES list names payload files",
+    )
+    // The ordinary payloads are still shown in full.
+    expect(promptOf(calls)[1].content).toContain(filler)
+  })
+
+  test("a file that differs from the published one is an error naming both digests", async () => {
+    const { env, calls } = fakeAi({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const changed = renderer.replace("KATEX", "KATEXX")
+    const review = await withNetwork(
+      {
+        release: [["vendor/katex.mjs", renderer]],
+        registry: { tarball: [["dist/katex.mjs", changed]] },
+      },
+      () => reviewPublish(env, manifestWith([vendored]), null),
+    )
+    expect(review.status).toBe("error")
+    expect(review.error).toBe(
+      `declared vendored file "vendor/katex.mjs" (katex@0.19.1 dist/katex.mjs) differs from the published file: sha256 ${await digest()} here, ${await sha256Hex(changed)} published — the declaration claims unmodified bytes; restore the published file or remove the declaration`,
+    )
+    // Nothing was asked of the model.
+    expect(calls).toHaveLength(0)
+  })
+
+  test("a version the registry does not list, or a path the package lacks, is an error", async () => {
+    const { env, calls } = fakeAi({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const missing = await withNetwork(
+      { release: [["vendor/katex.mjs", renderer]], registry: { status: 404 } },
+      () => reviewPublish(env, manifestWith([vendored]), null),
+    )
+    expect(missing.status).toBe("error")
+    expect(missing.error).toContain(
+      'declared vendored file "vendor/katex.mjs" (katex@0.19.1 dist/katex.mjs) could not be verified: the registry answered 404 for katex@0.19.1 — the declaration must name a file the npm registry publishes for that exact version',
+    )
+    const elsewhere = await withNetwork(
+      {
+        release: [["vendor/katex.mjs", renderer]],
+        registry: { tarball: [["dist/other.mjs", renderer]] },
+      },
+      () =>
+        reviewPublish(
+          env,
+          manifestWith([
+            {
+              ...vendored,
+              vendored: { ...declaration, path: "dist/missing.mjs" },
+            },
+          ]),
+          null,
+        ),
+    )
+    expect(elsewhere.status).toBe("error")
+    expect(elsewhere.error).toContain(
+      "dist/missing.mjs is not a file in katex@0.19.1",
+    )
+    expect(calls).toHaveLength(0)
+  })
+
+  test("a registry that cannot be asked is transient, so the delivery is retried", async () => {
+    const { env, calls } = fakeAi({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    for (const registry of [
+      { down: true as const },
+      { status: 503 as const },
+    ]) {
+      const error = await withNetwork(
+        { release: [["vendor/katex.mjs", renderer]], registry },
+        () => reviewPublish(env, manifestWith([vendored]), null),
+      ).catch((caught: unknown) => caught)
+      expect(isReviewTransientError(error)).toBe(true)
+      expect(error).toMatchObject({ pass: "security", reason: "registry" })
+      // The detail round-trips where the retry is read.
+      expect(
+        parseFailureDetail((error as ReviewTransientError).detailText(2)),
+      ).toMatchObject({
+        pass: "security",
+        stage: "call",
+        reason: "registry",
+        attempt: 2,
+      })
+      expect((error as ReviewTransientError).message).toBe(
+        "the npm registry could not be reached to verify a declared vendored file",
+      )
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  test("an ordinary payload, or a declared one missing from the release, is still refused", async () => {
+    const { env, calls } = fakeAi({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const refused = await withNetwork(
+      {
+        release: [
+          ["vendor/katex.mjs", renderer],
+          ["big.js", renderer],
+        ],
+        registry: { tarball: published },
+      },
+      () => reviewPublish(env, manifestWith([vendored, bigFile]), null),
+    )
+    expect(refused.status).toBe("error")
+    expect(refused.error).toBe(
+      `payload file "big.js" is ${renderer.length} chars; the security review window is 1000000 per file — shorten or split it`,
+    )
+    expect(refused.findings).toEqual([])
+    // A declaration whose file the release lacks proves nothing and is
+    // named like any other missing payload.
+    const absent = await withNetwork(
+      { release: [["other.mjs", renderer]], registry: { tarball: published } },
+      () => reviewPublish(env, manifestWith([vendored]), null),
+    )
+    expect(absent.status).toBe("error")
+    expect(absent.error).toContain(
+      'declared payload file "vendor/katex.mjs" is not readable in the release tarball',
+    )
+    expect(calls).toHaveLength(0)
+  })
+})
+
+const aFile = { name: "a.js", source: "a.js" }
+const bFile = { name: "b.js", source: "b.js" }
+const bigFile = { name: "big.js", source: "big.js" }
