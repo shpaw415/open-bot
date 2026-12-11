@@ -9,6 +9,8 @@
 //   also optimistic: if the file changed on disk since this session read
 //   it (a parallel teammate's write), the write throws until re-read, so
 //   read-modify-write races surface instead of silently clobbering.
+//   Changed means the bytes or the size: a chown, a chmod or a touch that
+//   leaves the content alone is not a change (#337).
 // - grep with a file `path` searches that file: the built-in grep treats
 //   `path` as a directory and ignored a file path, returning matches from
 //   neighboring files. A file path is rewritten to its directory plus an
@@ -34,6 +36,7 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  type Stats,
   statSync,
 } from "node:fs"
 import { basename, dirname, resolve } from "node:path"
@@ -670,39 +673,143 @@ function noteSkillTrim(cut: SkillTrim): void {
   }
 }
 
-const toolGuards = async (ctx?: { directory?: string }) => {
+// --- file change stamp (#337) -----------------------------------------------
+// A session remembers every file it read, wrote or edited with its stat
+// stamp (mtime, ctime, size), and the next edit or write of that path is
+// refused when the stamp moved. ctime caught more than writes: on Linux a
+// chown rewrites it even when the owner does not change, and `chown -R`
+// ran over /home/agent/workspace and /home/agent/plugins-create after every
+// plugin setup, while sessions were live — thousands of intact files with a
+// week-old mtime and a ctime from the same few seconds. So a moved stamp is
+// only the signal to look: the entry also carries a SHA-256 of the bytes,
+// and the same digest means the file did not change. A chown, a chmod, a
+// touch, or a checkout that restores the same bytes is not a change; a
+// teammate's write still is. Past the cap a file gets no digest and keeps
+// the strict rule: a moved stamp is a change.
+const DIGEST_MAX_BYTES = 8 * 1024 * 1024
+
+// SHA-256 hex of the file's bytes, or null when it cannot vouch for them:
+// past the cap, unreadable, or grown over the cap while being read. Null is
+// the strict rule, never "unchanged".
+function contentDigest(
+  path: string,
+  maxBytes: number = DIGEST_MAX_BYTES,
+): string | null {
+  let fd: number | null = null
+  try {
+    const stat = statSync(path)
+    // Only a regular file is hashed: opening a FIFO would block.
+    if (!stat.isFile() || stat.size > maxBytes) return null
+    fd = openSync(path, "r")
+    const hasher = new Bun.CryptoHasher("sha256")
+    // Fixed-size chunks: a file at the cap costs one small buffer, not an
+    // allocation of its own size.
+    const buffer = Buffer.alloc(64 * 1024)
+    let read = 0
+    for (;;) {
+      const got = readSync(fd, buffer, 0, buffer.length, null)
+      if (got <= 0) break
+      read += got
+      // More than the cap on disk tells a file that grew over it between
+      // the stat and the read.
+      if (read > maxBytes) return null
+      hasher.update(buffer.subarray(0, got))
+    }
+    return hasher.digest("hex")
+  } catch {
+    return null
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+}
+
+// What a file was when a session last saw it. A null digest is a file past
+// the cap: its stamp alone decides.
+type SeenFile = {
+  mtimeMs: number
+  ctimeMs: number
+  size: number
+  digest: string | null
+}
+
+type Digest = (path: string) => string | null
+
+// The hooks for one project directory, vouching with the given digest.
+// opencode only ever gets the factory below, with `contentDigest`: its
+// context object is upstream's, so no test seam may be read off it — a
+// key of the same name there would either throw on every file tool or
+// quietly hash the wrong thing. The tests use `createWithDigest`.
+async function guardsWith(
+  ctx: { directory?: string } | undefined,
+  digestOf: Digest,
+) {
   const base = ctx?.directory ?? process.cwd()
-  // Per session: path -> on-disk stamp when this session last saw the
+  // Per session: path -> the file as it was when this session last saw the
   // contents (read, wrote, or edited — edit reads internally to match
-  // oldString). The stamp is what turns a parallel teammate's intervening
+  // oldString). The entry is what turns a parallel teammate's intervening
   // write into a visible conflict instead of a silent clobber.
-  const known = new Map<string, Map<string, string>>()
+  const known = new Map<string, Map<string, SeenFile>>()
   const pending = new Map<string, { sessionID: string; path: string }>()
-  const stampOf = (path: string): string | null => {
+  const statOf = (path: string): Stats | null => {
     try {
-      const stat = statSync(path)
-      return `${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`
+      return statSync(path)
     } catch {
       return null
     }
   }
+  const sameStamp = (a: Stats, b: Stats): boolean =>
+    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size
   const seen = (sessionID: string, path: string) =>
     known.get(sessionID)?.has(path) ?? false
+  // The digest is only kept when the stamp was the same before and after
+  // the file was read: a write landing in between would pair one content
+  // with another's stamp. A file that will not hold still gets no digest.
+  const entryOf = (stat: Stats, digest: string | null): SeenFile => ({
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    size: stat.size,
+    digest,
+  })
+  const snapshotOf = (path: string): SeenFile | null => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const before = statOf(path)
+      if (!before) return null
+      const digest = digestOf(path)
+      const after = statOf(path)
+      if (!after) return null
+      if (sameStamp(before, after)) return entryOf(after, digest)
+    }
+    const now = statOf(path)
+    return now && entryOf(now, null)
+  }
   const remember = (sessionID: string, path: string) => {
     let map = known.get(sessionID)
     if (!map) {
-      map = new Map<string, string>()
+      map = new Map<string, SeenFile>()
       known.set(sessionID, map)
     }
-    const stamp = stampOf(path)
-    if (stamp) map.set(path, stamp)
+    const entry = snapshotOf(path)
+    if (entry) map.set(path, entry)
     else map.delete(path)
   }
   const changedSinceSeen = (sessionID: string, path: string): boolean => {
-    const stamp = known.get(sessionID)?.get(path)
-    if (!stamp) return false
-    const now = stampOf(path)
-    return now !== null && now !== stamp
+    const entry = known.get(sessionID)?.get(path)
+    if (!entry) return false
+    const now = statOf(path)
+    if (!now) return false
+    if (now.size !== entry.size) return true
+    if (now.mtimeMs === entry.mtimeMs && now.ctimeMs === entry.ctimeMs)
+      return false
+    if (!entry.digest) return true
+    const digest = digestOf(path)
+    // The digest speaks for `now` only if the stamp held still while the
+    // file was being read.
+    const after = statOf(path)
+    if (!after || !sameStamp(now, after)) return true
+    if (digest !== entry.digest) return true
+    entry.mtimeMs = now.mtimeMs
+    entry.ctimeMs = now.ctimeMs
+    return false
   }
   const filePathOf = (args: Record<string, unknown>): string | null =>
     typeof args.filePath === "string" && args.filePath
@@ -827,6 +934,9 @@ const toolGuards = async (ctx?: { directory?: string }) => {
   }
 }
 
+const toolGuards = async (ctx?: { directory?: string }) =>
+  guardsWith(ctx, contentDigest)
+
 // The module's only export (see the top): the plugin factory, with the
 // pure helpers attached for unit tests so they never become "plugins".
 export const ToolGuards = Object.assign(toolGuards, {
@@ -836,4 +946,8 @@ export const ToolGuards = Object.assign(toolGuards, {
   identifierTokens,
   personaSkillScope,
   trimSkillList,
+  contentDigest,
+  // For the tests only: the same hooks with a digest of their choosing.
+  createWithDigest: (digestOf: Digest, ctx?: { directory?: string }) =>
+    guardsWith(ctx, digestOf),
 })

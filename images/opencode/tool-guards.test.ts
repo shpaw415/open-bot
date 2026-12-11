@@ -1,5 +1,14 @@
 import { expect, test } from "bun:test"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import * as pluginModule from "./seed/plugins/tool-guards"
@@ -123,6 +132,221 @@ test("write refuses when the file changed since this session read it", async () 
       args: { filePath: file, content: '{"a":1,"b":2,"c":3}\n' },
     }),
   ).resolves.toBeUndefined()
+})
+
+// --- content, not ownership (#337) ------------------------------------------
+// A moved stamp says "look again", not "changed": a chown -R had rewritten
+// the ctime of thousands of intact files while sessions were live. These
+// drive the real hooks the way opencode does.
+
+const CHANGED = "changed on disk since you read it"
+
+async function sessionReads(hooks: Hooks, file: string) {
+  await hooks["tool.execute.before"](call("read", "s1", "c1"), {
+    args: { filePath: file },
+  })
+  await hooks["tool.execute.after"](call("read", "s1", "c1"), {})
+}
+
+function sessionEdits(hooks: Hooks, file: string, callID: string) {
+  return hooks["tool.execute.before"](call("edit", "s1", callID), {
+    args: { filePath: file, oldString: "b", newString: "c" },
+  })
+}
+
+// Linux stamps a file from a coarse clock (about a jiffy), so two changes
+// inside one tick can carry the same ctime: wait one out first.
+const tick = () => Bun.sleep(20)
+
+test("a chmod that keeps the bytes does not refuse the next edit (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  const hooks = await guards(dir)
+  await sessionReads(hooks, file)
+  await tick()
+  const { mode, ctimeMs } = statSync(file)
+  chmodSync(file, mode)
+  // The case is a moved ctime with the bytes intact: it proves nothing if
+  // the chmod did not move it.
+  expect(statSync(file).ctimeMs).not.toBe(ctimeMs)
+  await expect(sessionEdits(hooks, file, "c2")).resolves.toBeUndefined()
+})
+
+test("the chown from the report does not refuse the next edit either (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  const hooks = await guards(dir)
+  await sessionReads(hooks, file)
+  await tick()
+  // The pass itself, on this tree: the same owner, chowned wholesale. An
+  // owner may do that without root, and Linux still rewrites the ctime.
+  const { ctimeMs } = statSync(file)
+  const chown = spawnSync("chown", [
+    "-R",
+    `${process.getuid?.()}:${process.getgid?.()}`,
+    dir,
+  ])
+  expect(chown.status).toBe(0)
+  expect(statSync(file).ctimeMs).not.toBe(ctimeMs)
+  await expect(sessionEdits(hooks, file, "c2")).resolves.toBeUndefined()
+})
+
+test("a touch that keeps the bytes does not refuse the next edit (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  const hooks = await guards(dir)
+  await sessionReads(hooks, file)
+  await tick()
+  const { mtimeMs } = statSync(file)
+  const later = new Date(Date.now() + 3_600_000)
+  utimesSync(file, later, later)
+  expect(statSync(file).mtimeMs).not.toBe(mtimeMs)
+  await expect(sessionEdits(hooks, file, "c2")).resolves.toBeUndefined()
+})
+
+test("a rewrite is refused whether or not it changes the length (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  const hooks = await guards(dir)
+  await sessionReads(hooks, file)
+  await tick()
+  // One byte, same length: only the content tells this from a chmod.
+  writeFileSync(file, "export const b = 1\n")
+  await expect(sessionEdits(hooks, file, "c2")).rejects.toThrow(CHANGED)
+  // Re-reading refreshes what the session saw.
+  await sessionReads(hooks, file)
+  await tick()
+  writeFileSync(file, "export const b = 12\n")
+  await expect(sessionEdits(hooks, file, "c3")).rejects.toThrow(CHANGED)
+})
+
+test("write keeps read-first and the refusal of a real change (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  const hooks = await guards(dir)
+  const write = (callID: string, content: string) =>
+    hooks["tool.execute.before"](call("write", "s1", callID), {
+      args: { filePath: file, content },
+    })
+  await expect(write("c1", "x")).rejects.toThrow("read-first")
+  await sessionReads(hooks, file)
+  await tick()
+  writeFileSync(file, "export const b = 1\n")
+  await expect(write("c2", "x")).rejects.toThrow(
+    "changed on disk since you read it",
+  )
+  // The current bytes read, a chmod on top of them is nothing.
+  await sessionReads(hooks, file)
+  await tick()
+  const { mode, ctimeMs } = statSync(file)
+  chmodSync(file, mode)
+  expect(statSync(file).ctimeMs).not.toBe(ctimeMs)
+  await expect(write("c3", "x")).resolves.toBeUndefined()
+})
+
+test("past the digest cap a file keeps the strict rule (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "blob.bin")
+  writeFileSync(file, "x".repeat(64))
+  const hooks = (await ToolGuards.createWithDigest(
+    (path) => ToolGuards.contentDigest(path, 32),
+    { directory: dir },
+  )) as unknown as Hooks
+  await sessionReads(hooks, file)
+  await tick()
+  const { mode, ctimeMs } = statSync(file)
+  chmodSync(file, mode)
+  expect(statSync(file).ctimeMs).not.toBe(ctimeMs)
+  await expect(sessionEdits(hooks, file, "c2")).rejects.toThrow(CHANGED)
+})
+
+test("an equal digest refreshes the stamp, so the next check reads nothing (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  let digests = 0
+  const hooks = (await ToolGuards.createWithDigest(
+    (path) => {
+      digests += 1
+      return ToolGuards.contentDigest(path)
+    },
+    { directory: dir },
+  )) as unknown as Hooks
+  await sessionReads(hooks, file)
+  expect(digests).toBe(1)
+  await tick()
+  chmodSync(file, statSync(file).mode)
+  await expect(sessionEdits(hooks, file, "c2")).resolves.toBeUndefined()
+  // The moved stamp cost one read, and the refresh made it the last.
+  expect(digests).toBe(2)
+  await expect(sessionEdits(hooks, file, "c3")).resolves.toBeUndefined()
+  expect(digests).toBe(2)
+})
+
+test("contentDigest vouches for the bytes of a file up to the cap", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "a.txt")
+  writeFileSync(file, "same bytes\n")
+  const digest = ToolGuards.contentDigest(file)
+  expect(digest).toMatch(/^[0-9a-f]{64}$/)
+  writeFileSync(file, "same bytes\n")
+  expect(ToolGuards.contentDigest(file)).toBe(digest)
+  writeFileSync(file, "other bytes\n")
+  expect(ToolGuards.contentDigest(file)).not.toBe(digest)
+  // Past the cap, or unreadable: nothing is vouched for.
+  expect(ToolGuards.contentDigest(file, 8)).toBeNull()
+  expect(ToolGuards.contentDigest(join(dir, "missing.txt"))).toBeNull()
+  // The cap is inclusive and an empty file is content: both are vouched
+  // for, one byte past is not. A directory is not hashed either.
+  writeFileSync(file, "x".repeat(8))
+  expect(ToolGuards.contentDigest(file, 8)).toMatch(/^[0-9a-f]{64}$/)
+  expect(ToolGuards.contentDigest(file, 7)).toBeNull()
+  writeFileSync(file, "")
+  expect(ToolGuards.contentDigest(file)).toMatch(/^[0-9a-f]{64}$/)
+  expect(ToolGuards.contentDigest(dir)).toBeNull()
+})
+
+test("the factory never reads a digest off opencode's context (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  // Upstream owns this object: a key named `digest` there is not ours.
+  const hooks = (await ToolGuards({
+    directory: dir,
+    digest: 7,
+  } as never)) as unknown as Hooks
+  await sessionReads(hooks, file)
+  await tick()
+  await expect(sessionEdits(hooks, file, "c2")).resolves.toBeUndefined()
+})
+
+test("a file that will not hold still while it is digested keeps the strict rule (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  // The digest moves the stamp every time it is asked: stat, read, stat
+  // never agree, so nothing is vouched for.
+  const hooks = (await ToolGuards.createWithDigest(
+    (path) => {
+      const { atime } = statSync(path)
+      utimesSync(path, atime, new Date())
+      return ToolGuards.contentDigest(path)
+    },
+    { directory: dir },
+  )) as unknown as Hooks
+  await sessionReads(hooks, file)
+  await tick()
+  // Nothing was vouched for, so a stamp that moves with the bytes intact
+  // is a change again: the strict rule a file past the cap keeps.
+  const { mode, ctimeMs } = statSync(file)
+  chmodSync(file, mode)
+  expect(statSync(file).ctimeMs).not.toBe(ctimeMs)
+  await expect(sessionEdits(hooks, file, "c2")).rejects.toThrow(CHANGED)
 })
 
 test("grep with a file path is rewritten onto that one file", async () => {
