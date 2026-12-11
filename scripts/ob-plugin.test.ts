@@ -1593,6 +1593,214 @@ test("ob-plugin validate names a sha256sum failure as an error and counts the fi
   }
 })
 
+test("ob-plugin validate numbers the proofs it sends, so a file that is not sent moves no verdict", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    // The first declared file cannot be sent: its declaration is not one.
+    // The second is the real thing, far past the window.
+    const genuineText = "x".repeat(1_500_000)
+    const dir = pluginFixture(home, [
+      payload("tiny.js", "export const x = 1\n"),
+      {
+        name: "bad.mjs",
+        source: "vendor/bad.mjs",
+        vendored: "katex@0.19.1",
+        body: "export const bad = 1\n",
+      },
+      {
+        name: "katex.mjs",
+        source: "vendor/katex.mjs",
+        vendored: KATEX,
+        body: genuineText,
+      },
+    ])
+    const digest = sha256(genuineText)
+    // One proof was asked for, and its verdict sits first in the answer.
+    const answer = JSON.stringify({
+      ok: true,
+      permissions: [],
+      vendored: [{ index: 0, ...KATEX, state: "verified", sha256: digest }],
+    })
+    const result = await runValidate(home, dir, [], {}, answer)
+    // The malformed declaration is still an error — the only one: the real
+    // file is exempt, read back where its own proof was sent.
+    expect(result.code).toBe(1)
+    expect(result.last).toBe(
+      'rejected for publish: files[] "vendor/bad.mjs" declares vendored, but the vendored declaration is not an object with a string name, version and path — the declaration cannot be proved, and the publish counts this file against the security-review windows',
+    )
+    expect(result.stdout).toMatch(
+      /vendor\/katex\.mjs\s+1500000\s+not counted\s+\(vendored katex@0\.19\.1 dist\/katex\.mjs, sha256 [0-9a-f]{16}…\)/,
+    )
+    // The ordinary payload and the malformed declaration: 19 + 21 chars.
+    expect(result.stdout).toMatch(/payload total \(2 files\)\s+40\s+/)
+    // The row of a declaration that has no package, version or path to
+    // name does not pretend to one.
+    expect(result.stdout).not.toContain("vendored @ —")
+    expect(result.stdout).toMatch(
+      /\(declared vendored — not verified: the vendored declaration is not an object with a string name, version and path\)/,
+    )
+    const sent = JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
+    expect(sent.vendored).toEqual([
+      {
+        index: 0,
+        name: "katex",
+        version: "0.19.1",
+        path: "dist/katex.mjs",
+        sha256: digest,
+      },
+    ])
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate tells a control plane that refused the manifest check from one that cannot be reached", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const dir = pluginFixture(home, TINY_PAGE)
+    // A refusal that names its cause, and a time to wait.
+    const limited = await runValidate(
+      home,
+      dir,
+      [],
+      {},
+      JSON.stringify({
+        error: "too many vendored checks at once",
+        retryAfter: 7,
+      }),
+    )
+    expect(limited.code).toBe(1)
+    expect(limited.last).toBe(
+      "unverified: the control plane refused the manifest check: too many vendored checks at once — retry after 7s — the local checks ran, the manifest itself is unverified; retry once the cause is fixed",
+    )
+    // An edge's page is a refusal too, named by what it is.
+    const page = await runValidate(
+      home,
+      dir,
+      [],
+      {},
+      "<html><body><h1>502 Bad Gateway</h1></body></html>",
+    )
+    expect(page.code).toBe(1)
+    expect(page.last).toBe(
+      "unverified: the control plane refused the manifest check: an answer without a verdict: 502 Bad Gateway — the local checks ran, the manifest itself is unverified; retry once the cause is fixed",
+    )
+    const empty = await runValidate(home, dir, [], {}, "")
+    expect(empty.last).toBe(
+      "unverified: the control plane refused the manifest check: an empty answer — the local checks ran, the manifest itself is unverified; retry once the cause is fixed",
+    )
+    // The outcome and its reason are the first problem, in the document as
+    // on the line.
+    const doc = JSON.parse(
+      (await runValidate(home, dir, ["--json"], {}, '{"error":"bad request"}'))
+        .stdout,
+    )
+    expect(doc.verdict).toBe("unverified")
+    expect(doc.reason).toBe(
+      "the control plane refused the manifest check: bad request — the local checks ran, the manifest itself is unverified; retry once the cause is fixed",
+    )
+    expect(doc.errors[0]).toBe(doc.reason)
+    expect(doc.outcome).toBe(`unverified: ${doc.reason}`)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin validate honours a verdict only from an answer whose manifest check passed, and does not break on what a verdict carries", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
+  try {
+    const bigText = "x".repeat(1_500_000)
+    const dir = pluginFixture(home, vendoredPage(bigText))
+    const window = (why: string) =>
+      `payload file "vendor/katex.mjs" is 1500000 chars; the security-review window is 1000000 chars per file — split it into a second files[] payload the page loads lazily, or shorten it (${why})`
+    // A failed manifest check that says "verified" anyway: nothing is exempt.
+    const failed = JSON.stringify({
+      ok: false,
+      issues: [{ path: "id", message: "is taken" }],
+      vendored: [
+        {
+          index: 0,
+          ...KATEX,
+          state: "verified",
+          sha256: sha256(bigText),
+        },
+      ],
+    })
+    const result = await runValidate(home, dir, [], {}, failed)
+    expect(result.code).toBe(1)
+    const notProved =
+      "the control plane's manifest check did not pass, so it was not proved"
+    expect(result.stdout).toContain(
+      `warning: files[] "vendor/katex.mjs" declares vendored katex@0.19.1 dist/katex.mjs, which was not proved (${notProved}) — the publish counts this file against the security-review windows`,
+    )
+    // The window the file then breaks says why its declaration exempted
+    // nothing: a publish may print that line alone.
+    expect(result.stdout).toContain(
+      window(
+        `declares vendored katex@0.19.1 dist/katex.mjs, which was not proved: ${notProved}`,
+      ),
+    )
+
+    // A verdict whose reason, digest and date are not what they should be
+    // is still a verdict: the file counts, with a reason that is a line.
+    const labels: unknown[] = [{ code: 429 }, ["a", "b"], 12, null]
+    for (const detail of labels) {
+      const answer = JSON.stringify({
+        ok: true,
+        permissions: [],
+        vendored: [
+          {
+            index: 0,
+            ...KATEX,
+            state: "unavailable",
+            detail,
+            sha256: { not: "a string" },
+            publishedAt: 42,
+          },
+        ],
+      })
+      const odd = await runValidate(home, dir, [], {}, answer)
+      const label = JSON.stringify(detail)
+      expect(odd.stderr, label).not.toContain("jq:")
+      expect(odd.stdout, label).toContain(
+        "which could not be verified (the control plane's answer said no more) — the publish counts this file against the security-review windows",
+      )
+      expect(odd.stdout, label).toContain(
+        window(
+          "declares vendored katex@0.19.1 dist/katex.mjs, which the control plane could not verify: the control plane's answer said no more",
+        ),
+      )
+    }
+    // And one with its reason: the window error carries it.
+    const said = await runValidate(
+      home,
+      dir,
+      [],
+      {},
+      JSON.stringify({
+        ok: true,
+        permissions: [],
+        vendored: [
+          {
+            index: 0,
+            ...KATEX,
+            state: "unavailable",
+            detail: "the registry answered 404 for katex@0.19.1",
+          },
+        ],
+      }),
+    )
+    expect(said.code).toBe(1)
+    expect(said.last).toBe(
+      `rejected for publish: ${window(
+        "declares vendored katex@0.19.1 dist/katex.mjs, which the control plane could not verify: the registry answered 404 for katex@0.19.1",
+      )}`,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin validate stays unverified when the control plane does not answer, whatever else it found", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
@@ -1729,8 +1937,10 @@ test("ob-plugin validate sends no vendored list when no file declares one, and c
     )
     const counted = await runValidate(home, dir)
     expect(counted.code).toBe(1)
+    // A declared file that was not exempted is named in the total it breaks,
+    // with why: a publish may print that line alone.
     expect(counted.last).toBe(
-      "rejected for publish: payload files total 2050000 chars; the security-review window is 2000000 — trim or split the payloads",
+      'rejected for publish: payload files total 2050000 chars; the security-review window is 2000000 — trim or split the payloads (declares vendored katex@0.19.1 dist/katex.mjs, which was not proved: this control plane does not verify vendored files (no "vendored" in its answer) — update it, then validate again)',
     )
     expect(counted.stdout).toMatch(
       /payload total \(3 files\)\s+2050000\s+\/ 2000000\s+over by 50000/,

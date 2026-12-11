@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import {
   mkdirSync,
   mkdtempSync,
@@ -14,7 +15,10 @@ import {
   isPackageFilePath,
   NPM_EXACT_VERSION_PATTERN,
   publicationAgeError,
+  readTarStream,
   sha256Hex,
+  TAR_MAX_RECORD_BYTES,
+  type TarWanted,
   VENDORED_MIN_AGE_DAYS,
   type VendoredFileClaim,
   type VendoredNpmFile,
@@ -181,6 +185,9 @@ type RegistryOptions = {
   // A content-length an answer lies with.
   announcedDocument?: number
   announcedTarball?: number
+  // A registry that answers a redirect: "bun" is the status a runtime that
+  // exposes one gives, "workers" the opaque answer.
+  redirect?: { document?: "bun" | "workers"; tarball?: "bun" | "workers" }
 }
 
 // The registry, in memory: the packument of the package (its versions, and
@@ -254,11 +261,34 @@ function registry(tarball: Uint8Array, options: RegistryOptions) {
         options.days === null ? undefined : published(options.days ?? 40),
     },
   })
+  const redirected = (kind: "bun" | "workers"): Response =>
+    kind === "bun"
+      ? ({
+          ok: false,
+          status: 302,
+          type: "default",
+          headers: new Headers({ location: "https://elsewhere.example/x" }),
+          body: null,
+        } as unknown as Response)
+      : ({
+          ok: false,
+          status: 0,
+          type: "opaqueredirect",
+          headers: new Headers(),
+          body: null,
+        } as unknown as Response)
   const fetchImpl: FetchLike = async (input, init) => {
     const url = String(input)
     urls.push(url)
     requests.push(init)
     if (options.unreachable) throw new Error("connect ECONNREFUSED")
+    if (
+      url.endsWith(`/${encodeURIComponent(name)}`) &&
+      options.redirect?.document
+    )
+      return redirected(options.redirect.document)
+    if (url === tarballUrl && options.redirect?.tarball)
+      return redirected(options.redirect.tarball)
     if (options.hang)
       return new Promise<Response>((_, reject) => {
         const refuse = () => reject(new DOMException("aborted", "AbortError"))
@@ -299,13 +329,14 @@ function registry(tarball: Uint8Array, options: RegistryOptions) {
 // Proves the files of `pkg@1.0.0` against a registry that lists the given
 // tarball with its true digest, at NOW, unless said otherwise.
 async function prove(
-  files: Record<string, string>,
+  // A tar of files, or the tarball's own bytes.
+  files: Record<string, string> | Uint8Array,
   claims: VendoredFileClaim[],
   options: RegistryOptions = {},
   more: Partial<VerifyVendoredOptions> = {},
   source: { name: string; version: string } = declaration,
 ) {
-  const tarball = tarballOf(files)
+  const tarball = files instanceof Uint8Array ? files : tarballOf(files)
   const served = registry(tarball, {
     integrity: await integrityOf(tarball),
     ...options,
@@ -368,7 +399,7 @@ test("every file of one package version is proved in one pass, and dated", async
     "https://registry.npmjs.org/pkg/-/pkg-1.0.0.tgz",
   ])
   expect(
-    served.requests.every((request) => request?.redirect === "error"),
+    served.requests.every((request) => request?.redirect === "manual"),
   ).toBe(true)
   expect(served.requests[0]?.headers).toEqual({ accept: "application/json" })
   // Read to its end for the integrity, in pieces, and never cancelled.
@@ -670,6 +701,438 @@ test("a long file name is found however the tarball spells it", async () => {
   }
 })
 
+test("a registry that sends us elsewhere is not followed, on either request, and that is not transient", async () => {
+  const files = { "dist/renderer.mjs": katex }
+  const claim = [{ path: "dist/renderer.mjs", bytes: encode(katex) }]
+  for (const shape of ["bun", "workers"] as const) {
+    const document = await prove(files, claim, {
+      redirect: { document: shape },
+    })
+    expect(document.first, shape).toEqual({
+      state: "unavailable",
+      detail:
+        "the registry redirected the request for pkg@1.0.0, and redirects are not followed",
+    })
+    // Not followed, and not asked for the tarball either.
+    expect(document.served.urls, shape).toEqual([
+      "https://registry.npmjs.org/pkg",
+    ])
+    const tarball = await prove(files, claim, {
+      redirect: { tarball: shape },
+    })
+    expect(tarball.first, shape).toEqual({
+      state: "unavailable",
+      detail:
+        "the registry redirected the tarball request for pkg@1.0.0, and redirects are not followed",
+    })
+  }
+  // Both requests are made in the mode that keeps a redirect visible
+  // instead of throwing it as a network failure, which is transient.
+  const served = registry(tarballOf(files), { integrity: "sha512-x" })
+  await verifyVendoredPackage(declaration, claim, { fetch: served.fetchImpl })
+  expect(served.requests.map((request) => request?.redirect)).toEqual([
+    "manual",
+    "manual",
+  ])
+})
+
+// A tar, written by hand: its headers say whatever a test needs them to.
+const BLOCK = 512
+const MiB = 1024 * 1024
+const END = new Uint8Array(2 * BLOCK)
+
+// A size field as tar writes one: eleven octal digits and a NUL.
+const octal = (value: number) => `${value.toString(8).padStart(11, "0")}\0`
+
+// GNU base-256, as bytes: the high bit of the first byte says so, and the
+// rest is the size big-endian. Negative when the first byte is all ones.
+const base256 = (bytes: number[]) => new Uint8Array([0x80, ...bytes])
+const negative256 = new Uint8Array([0xff, ...new Array(11).fill(0)])
+
+function headerBlock(
+  name: string,
+  sizeField: string | Uint8Array,
+  typeflag = "0",
+): Uint8Array {
+  const block = new Uint8Array(BLOCK)
+  const put = (text: string, at: number) => {
+    block.set(encode(text), at)
+  }
+  put(name.slice(0, 100), 0)
+  put("0000644\0", 100)
+  put("0000000\0", 108)
+  put("0000000\0", 116)
+  block.set(typeof sizeField === "string" ? encode(sizeField) : sizeField, 124)
+  put("15000000000\0", 136)
+  put("        ", 148)
+  block[156] = typeflag.charCodeAt(0)
+  put("ustar\0", 257)
+  put("00", 263)
+  return block
+}
+
+// The blocks of one entry: its header, its bytes padded to a block.
+function entryBlocks(
+  name: string,
+  body: Uint8Array,
+  sizeField: string | Uint8Array = octal(body.byteLength),
+  typeflag = "0",
+): Uint8Array {
+  const padded = Math.ceil(body.byteLength / BLOCK) * BLOCK
+  const out = new Uint8Array(BLOCK + padded)
+  out.set(headerBlock(name, sizeField, typeflag), 0)
+  out.set(body, BLOCK)
+  return out
+}
+
+// A tar of entries, with the end blocks.
+function tarOf(...entries: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(
+    entries.reduce((sum, entry) => sum + entry.byteLength, END.byteLength),
+  )
+  let at = 0
+  for (const entry of entries) {
+    out.set(entry, at)
+    at += entry.byteLength
+  }
+  out.set(END, at)
+  return out
+}
+
+// A tar as the registry serves one: compressed.
+const packed = (tar: Uint8Array<ArrayBuffer>) =>
+  new Uint8Array(Bun.gzipSync(tar))
+
+// A stream of parts, each its own chunk; what the reader did to it is kept.
+function source(parts: Uint8Array[]) {
+  let next = 0
+  const seen = { pulls: 0, cancels: 0 }
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      seen.pulls += 1
+      const part = parts[next++]
+      if (!part) {
+        controller.close()
+        return
+      }
+      controller.enqueue(part)
+    },
+    cancel() {
+      seen.cancels += 1
+    },
+  })
+  return { stream, seen }
+}
+
+const readerOptions = {
+  maxUnpackedBytes: 1024 * 1024,
+  tooLarge: "the archive unpacks to more than the limit",
+  maxEntryBytes: 64 * 1024,
+}
+
+test("a header is never trusted: what an entry claims is checked before a byte of it is read", async () => {
+  const claim = [{ path: "dist/renderer.mjs", bytes: encode(katex) }]
+  const refused: VendoredVerdict = { state: "unavailable", detail: "" }
+  // Incompressible, so the compressed tarball is still arriving when the
+  // refusal comes.
+  let seed = 987
+  const noise = encode(
+    Array.from({ length: 120_000 }, () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
+      return String.fromCharCode(97 + (seed % 26))
+    }).join(""),
+  )
+  // An entry that claims more than the budget has left: refused at its
+  // header — the stream is cancelled, not read on to the end.
+  const lying = source([
+    headerBlock("package/big.txt", octal(100_000)),
+    new Uint8Array(4 * BLOCK),
+    END,
+  ])
+  expect(
+    await readTarStream(
+      lying.stream,
+      new Map([["package/big.txt", "digest"]]),
+      { ...readerOptions, maxUnpackedBytes: 10_000 },
+    ),
+  ).toEqual({
+    detail: "the archive unpacks to more than the limit",
+  })
+  expect(lying.seen).toEqual({ pulls: 2, cancels: 1 })
+  const { first, served } = await prove(
+    packed(
+      tarOf(
+        entryBlocks("package/dist/renderer.mjs", encode(katex), octal(100_000)),
+        entryBlocks("package/noise.bin", noise),
+      ),
+    ),
+    claim,
+    {},
+    { maxUnpackedBytes: 10_000 },
+  )
+  expect(first).toEqual({
+    ...refused,
+    detail: "the package's tarball unpacks to more than the 10 KiB limit",
+  })
+  // Stopped at the first header, not read on through the noise behind it
+  // (the decompressor buffers a few compressed chunks before it answers).
+  expect(served.cancels.tarball).toBe(1)
+  expect(served.pulls.tarball).toBeLessThan(10)
+
+  // A size that is not one: nothing after it can be walked past.
+  const noSize = "a tar header carries a size that does not parse"
+  for (const sizeField of [
+    // Not octal past its digits.
+    "0000000100xy",
+    // All NUL on a regular file: no size at all.
+    "\0".repeat(12),
+    // GNU base-256, negative.
+    negative256,
+  ]) {
+    const broken = source([
+      entryBlocks("package/dist/renderer.mjs", encode(katex), sizeField),
+      END,
+    ])
+    expect(
+      await readTarStream(broken.stream, new Map(), readerOptions),
+    ).toEqual({
+      detail: noSize,
+    })
+    expect(broken.seen.cancels, JSON.stringify(sizeField)).toBe(1)
+    const proof = await prove(
+      packed(
+        tarOf(
+          entryBlocks("package/dist/renderer.mjs", encode(katex), sizeField),
+        ),
+      ),
+      claim,
+    )
+    expect(proof.first, JSON.stringify(sizeField)).toEqual({
+      ...refused,
+      detail: noSize,
+    })
+    expect(proof.proof.publishedAt).toBeNull()
+  }
+  // All NUL on a directory is a size of zero: walked past. And a positive
+  // GNU base-256 size is the size.
+  const mixed = tarOf(
+    headerBlock("package/", "\0".repeat(12), "5"),
+    entryBlocks(
+      "package/dist/renderer.mjs",
+      encode(katex),
+      base256([...new Array(10).fill(0), katex.length]),
+    ),
+  )
+  expect(
+    await readTarStream(
+      source([mixed]).stream,
+      new Map([["package/dist/renderer.mjs", "digest"]]),
+      readerOptions,
+    ),
+  ).toEqual({
+    entries: new Map([
+      [
+        "package/dist/renderer.mjs",
+        { sha256: createHash("sha256").update(encode(katex)).digest("hex") },
+      ],
+    ]),
+    duplicated: new Set(),
+  })
+  expect((await prove(packed(mixed), claim)).first).toMatchObject({
+    state: "verified",
+  })
+
+  // A long-name or pax record past 64 KiB is not a name.
+  const record = { detail: "a tar header record is larger than 64 KiB" }
+  expect(TAR_MAX_RECORD_BYTES).toBe(64 * 1024)
+  for (const typeflag of ["L", "x", "g"]) {
+    const capped = source([
+      headerBlock("package/record", octal(TAR_MAX_RECORD_BYTES + 1), typeflag),
+      END,
+    ])
+    expect(
+      await readTarStream(capped.stream, new Map(), readerOptions),
+    ).toEqual(record)
+    expect(capped.seen.cancels, typeflag).toBe(1)
+    expect(
+      (
+        await prove(
+          packed(
+            tarOf(headerBlock("package/record", octal(100_000), typeflag)),
+          ),
+          claim,
+        )
+      ).first,
+    ).toEqual({ ...refused, ...record })
+  }
+})
+
+test("a wanted entry is hashed as it streams, and never held", async () => {
+  // An entry of 128 MiB of zeros, produced one block at a time: nothing on
+  // the source's side is large, so whatever the process holds is the reader's.
+  const size = 128 * MiB
+  let left = size
+  let started = false
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!started) {
+        started = true
+        controller.enqueue(headerBlock("package/big.bin", octal(size)))
+        return
+      }
+      if (left === 0) {
+        controller.close()
+        return
+      }
+      left -= BLOCK
+      controller.enqueue(new Uint8Array(BLOCK))
+    },
+  })
+  const zeros = new Uint8Array(64 * 1024)
+  const expected = createHash("sha256")
+  for (let at = 0; at < size; at += zeros.byteLength) expected.update(zeros)
+  const before = process.memoryUsage.rss()
+  const read = await readTarStream(
+    stream,
+    new Map([["package/big.bin", "digest"]]),
+    { ...readerOptions, maxUnpackedBytes: 256 * MiB },
+  )
+  // Held: the digest, and chunks.
+  expect(read).toEqual({
+    entries: new Map([["package/big.bin", { sha256: expected.digest("hex") }]]),
+    duplicated: new Set(),
+  })
+  expect(process.memoryUsage.rss() - before).toBeLessThan(size / 3)
+})
+
+test("an entry listed twice is not guessed at", async () => {
+  const name = "package/dist/renderer.mjs"
+  const other = "export const other = 1\n"
+  const twice = tarOf(
+    entryBlocks(name, encode(katex)),
+    entryBlocks(name, encode(other)),
+    entryBlocks("package/dist/last.mjs", encode(other)),
+  )
+  // Read on past it: the entries after a duplicate are still read.
+  expect(
+    await readTarStream(
+      source([twice]).stream,
+      new Map([
+        [name, "digest"],
+        ["package/dist/last.mjs", "bytes"],
+      ]),
+      readerOptions,
+    ),
+  ).toEqual({
+    entries: new Map([["package/dist/last.mjs", { bytes: encode(other) }]]),
+    duplicated: new Set([name]),
+  })
+  expect(
+    (
+      await prove(packed(twice), [
+        { path: "dist/renderer.mjs", bytes: encode(katex) },
+      ])
+    ).first,
+  ).toEqual({
+    state: "unavailable",
+    detail:
+      "dist/renderer.mjs is listed more than once in pkg@1.0.0, and the reader does not guess which one is the published file",
+  })
+})
+
+// A pax record: `<length> <key>=<value>\n`, its length counting itself.
+function paxRecord(key: string, value: string): string {
+  let length = key.length + value.length + 3
+  for (;;) {
+    const total = String(length).length + key.length + value.length + 3
+    if (total === length) return `${total} ${key}=${value}\n`
+    length = total
+  }
+}
+
+test("a pax record is `<length> <key>=<value>\\n`, and a record that is not one names nothing", async () => {
+  const long = `package/${"a".repeat(60)}/${"b".repeat(60)}/renderer.mjs`
+  const body = encode(katex)
+  const ofRecord = (record: string) =>
+    tarOf(
+      entryBlocks(
+        "package/pax",
+        encode(record),
+        octal(encode(record).byteLength),
+        "x",
+      ),
+      entryBlocks("package/short.mjs", body),
+    )
+  const wanted = new Map<string, TarWanted>([
+    [long, "bytes"],
+    ["package/short.mjs", "bytes"],
+  ])
+  // The record names the entry that follows it, under a name its header
+  // could not hold.
+  expect(
+    await readTarStream(
+      source([ofRecord(paxRecord("path", long))]).stream,
+      wanted,
+      readerOptions,
+    ),
+  ).toEqual({
+    entries: new Map([[long, { bytes: body }]]),
+    duplicated: new Set(),
+  })
+  for (const record of [
+    // No length.
+    "path=" + long + "\n",
+    // A length that does not count the record.
+    "12 path=" + long + "\n",
+    // No line feed at its end.
+    "30 path=package/other.mjs  ",
+  ]) {
+    expect(
+      await readTarStream(
+        source([ofRecord(record)]).stream,
+        wanted,
+        readerOptions,
+      ),
+      JSON.stringify(record),
+    ).toEqual({
+      entries: new Map([["package/short.mjs", { bytes: body }]]),
+      duplicated: new Set(),
+    })
+  }
+})
+
+test("an entry kept for its bytes is read under its bound, and past it only its size is", async () => {
+  const body = encode("x".repeat(3000))
+  const tar = tarOf(
+    entryBlocks("release/package/a.txt", body),
+    entryBlocks("release/package/b.txt", encode(theme)),
+  )
+  const under = await readTarStream(
+    source([tar]).stream,
+    new Map([["package/a.txt", "bytes"]]),
+    // A caller strips the root the archive puts around its entries.
+    { ...readerOptions, nameOf: (name) => name.replace(/^release\//, "") },
+  )
+  expect(under).toEqual({
+    entries: new Map([["package/a.txt", { bytes: body }]]),
+    duplicated: new Set(),
+  })
+  expect(
+    await readTarStream(
+      source([tar]).stream,
+      new Map([["package/a.txt", "bytes"]]),
+      {
+        ...readerOptions,
+        maxEntryBytes: 1024,
+        nameOf: (name) => name.replace(/^release\//, ""),
+      },
+    ),
+  ).toEqual({
+    entries: new Map([["package/a.txt", { oversize: 3000 }]]),
+    duplicated: new Set(),
+  })
+})
+
 test("the manifest validator takes the declaration, and only on what may be vendored", () => {
   const base = {
     id: "weather-pro",
@@ -693,10 +1156,12 @@ test("the manifest validator takes the declaration, and only on what may be vend
     entry: unknown,
     manifest: Record<string, unknown> = {},
   ) => issuesOf({ ...base, files: [entry], ...manifest }, "files[0]")
+  // `dashboard.pages.entry` names a files[].name: the page server is the
+  // entry with that name, whatever its source.
+  const refused = (named: string) =>
+    `file.vendored cannot be declared on "${named}": the page server entry, the dashboard UI entry and CONFIG.md are reviewed whatever their bytes say`
   const dashboard = {
-    dashboard: {
-      pages: { entry: "server/server.ts", ui: "server/index.html" },
-    },
+    dashboard: { pages: { entry: "server.ts", ui: "server/index.html" } },
   }
   // A plain payload asset, beside the page server or anywhere else.
   expect(entryIssues({ ...file, exec: false, vendored: declaration })).toEqual(
@@ -712,19 +1177,26 @@ test("the manifest validator takes the declaration, and only on what may be vend
     ])
   }
   // Never the page server, the dashboard UI entry, or the config guide.
-  const refused = (source: string) =>
-    `file.vendored cannot be declared on "${source}": the page server entry, the dashboard UI entry and CONFIG.md are reviewed whatever their bytes say`
+  const pageServer = {
+    name: "server.ts",
+    source: "server/server.ts",
+    exec: false,
+    vendored: declaration,
+  }
+  // The manifest is a valid one: the page server is declared as its
+  // `dashboard.pages.entry` names it.
   expect(
-    entryIssues(
-      {
-        name: "server",
-        source: "server/server.ts",
-        exec: false,
-        vendored: declaration,
-      },
-      dashboard,
-    ),
-  ).toEqual([refused("server/server.ts")])
+    validatePluginManifest({
+      ...base,
+      ...dashboard,
+      files: [
+        { ...pageServer, vendored: undefined },
+        { name: "index.html", source: "server/index.html", exec: false },
+        file,
+      ],
+    }),
+  ).toMatchObject({ ok: true })
+  expect(entryIssues(pageServer, dashboard)).toEqual([refused("server.ts")])
   expect(
     entryIssues(
       {
@@ -744,6 +1216,23 @@ test("the manifest validator takes the declaration, and only on what may be vend
       vendored: declaration,
     }),
   ).toEqual([refused("CONFIG.md")])
+  // An entry that shares the page server's source but not its name is
+  // another payload: it may be vendored.
+  expect(
+    entryIssues(
+      {
+        name: "vendor.ts",
+        source: "server/server.ts",
+        exec: false,
+        vendored: declaration,
+      },
+      dashboard,
+    ),
+  ).toEqual([])
+  // A file that is only data can be vendored beside them.
+  expect(
+    entryIssues({ ...file, exec: false, vendored: declaration }, dashboard),
+  ).toEqual([])
   // Two entries on one source: the second would hide behind the first.
   expect(
     issuesOf(

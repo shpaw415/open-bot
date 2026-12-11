@@ -35,6 +35,7 @@ import {
   TOOL_GLOB_PATTERN,
 } from "./manifest"
 import { unknownManifestFields } from "./unknown-fields"
+import { vendoredEntryError } from "./vendored-npm"
 
 type Schema = Record<string, any>
 
@@ -401,5 +402,63 @@ describe("plugin schema", () => {
     // default. It said false here while its own description said true.
     expect(top.files.items.properties.exec.default).toBe(true)
     expect(top.tools.items.properties.exec.default).toBe(true)
+  })
+
+  test("a vendored entry is a plain payload in the schema too: exec is required false, and CONFIG.md never declares one", () => {
+    // An omitted exec is executable (the test above), so a vendored entry
+    // that omits it says nothing true: the schema requires the flag, false.
+    // The config guide is reviewed whatever its bytes say, and never
+    // declares a vendored file.
+    const item = top.files.items
+    expect(item.if).toEqual({ required: ["vendored"] })
+    expect(item.then).toEqual({
+      required: ["exec"],
+      properties: {
+        exec: { const: false },
+        source: { not: { const: "CONFIG.md" } },
+      },
+    })
+    expect(item.properties.vendored.additionalProperties).toBe(false)
+    // The validator says the same of what one entry shows, and more: the
+    // page server and the dashboard UI entry are refused there alone —
+    // which file they are is not visible from the entry.
+    const declaration = {
+      name: "katex",
+      version: "0.19.1",
+      path: "dist/katex.mjs",
+    }
+    expect(
+      vendoredEntryError(
+        {
+          name: "katex",
+          source: "vendor/katex.mjs",
+          exec: undefined,
+          vendored: declaration,
+        },
+        {},
+      ),
+    ).toContain("exec: false")
+    expect(
+      vendoredEntryError(
+        {
+          name: "config",
+          source: "CONFIG.md",
+          exec: false,
+          vendored: declaration,
+        },
+        {},
+      ),
+    ).toContain('"CONFIG.md"')
+    expect(
+      vendoredEntryError(
+        {
+          name: "server.ts",
+          source: "server/server.ts",
+          exec: false,
+          vendored: declaration,
+        },
+        { dashboard: { pages: { entry: "server.ts" } } },
+      ),
+    ).toContain('"server.ts"')
   })
 })
