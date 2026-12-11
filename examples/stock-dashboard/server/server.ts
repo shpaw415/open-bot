@@ -39,6 +39,19 @@ const authorized = (req: Request) =>
   expectedToken === "dev-preview" ||
   req.headers.get("x-open-bot-page-token") === expectedToken
 
+// The owner proof, for /api/notes only: the dashboard proxies inject
+// x-open-bot-owner-token (env OPEN_BOT_PAGE_OWNER_TOKEN) and the public
+// /hooks endpoint never does. An exact match lets the desktop agent exercise
+// the server-side database read on an installed copy (`ob-plugin owner-token
+// <id>` prints it) — no command prints the page token. Exact only, never
+// "open while none is configured": this route would then answer anyone who
+// lacks the page token.
+const expectedOwner = process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? ""
+const notesAuthorized = (req: Request) =>
+  authorized(req) ||
+  (expectedOwner !== "" &&
+    req.headers.get("x-open-bot-owner-token") === expectedOwner)
+
 // The plugin's synced database (dashboard.database), from the page server:
 // through the control plane, with the page token — it says which user's
 // install of which plugin is asking. Reads are {sql, params}; writes are
@@ -118,7 +131,8 @@ const server = Bun.serve({
     const url = new URL(req.url)
 
     if (url.pathname === "/healthz") return new Response("ok")
-    if (!authorized(req)) return new Response("unauthorized", { status: 401 })
+    if (url.pathname !== "/api/notes" && !authorized(req))
+      return new Response("unauthorized", { status: 401 })
 
     if (url.pathname === "/mentions") {
       // The control plane injects the dashboard's language (Config page →
@@ -144,6 +158,8 @@ const server = Bun.serve({
     // conversation the page was opened for on its requests
     // (x-open-bot-thread; the title and persona ride along, percent-encoded).
     if (url.pathname === "/api/notes") {
+      if (!notesAuthorized(req))
+        return new Response("unauthorized", { status: 401 })
       const thread = req.headers.get("x-open-bot-thread") ?? ""
       if (!thread) {
         return Response.json({ error: "thread is required" }, { status: 400 })

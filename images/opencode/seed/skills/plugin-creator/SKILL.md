@@ -1,6 +1,6 @@
 ---
 name: plugin-creator
-description: Lean build playbook for creating an open-bot plugin — smallest shape first, token-cheap by construction, tested before it ships. Use when building, extending, or publishing a plugin from a local checkout. For marketplace maintenance, installs, and the guard cron, use the plugin skill.
+description: Lean build playbook for creating an open-bot plugin — smallest shape first, token-cheap by construction, tested before it ships. Use when building, extending, or publishing a plugin from a local checkout, including a chat action button (a page opened beside the conversation), a page that needs the open conversation, or data the plugin keeps. For marketplace maintenance, installs, and the guard cron, use the plugin skill.
 ---
 
 # Plugin creator

@@ -248,6 +248,67 @@ describe("docs drift", () => {
     )
   })
 
+  // The round trip of the plugin skills: the desktop agent cannot reach the
+  // chat's button, its pane or window.openbot — they exist only in the user's
+  // dashboard — so every surface that teaches the feature says so, hands over
+  // the stub that tests the page's data logic without the control plane, and
+  // refuses the guard that is open while no owner token is configured.
+  test("the chat-action surface is taught with the test an agent can run", () => {
+    const card = readFileSync(seedSkill("plugin-creator/panels.md"), "utf8")
+    const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    const testing = readFileSync(seedSkill("plugin-creator/testing.md"), "utf8")
+    const stress = readFileSync(seedSkill("stress-test/SKILL.md"), "utf8")
+    const mdx = readFileSync(
+      join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+      "utf8",
+    )
+    for (const [doc, name] of [
+      [card, "plugin-creator/panels.md"],
+      [pluginSkill, "plugin/SKILL.md"],
+      [testing, "plugin-creator/testing.md"],
+      [stress, "stress-test/SKILL.md"],
+      [mdx, "plugins.mdx"],
+    ] as const) {
+      // The button is the user's click: the dashboard is out of the
+      // desktop's reach, and no doc may tell the agent to press it.
+      expect(doc.includes("cannot open"), `${name}: out of reach`).toBe(true)
+    }
+    for (const [doc, name] of [
+      [card, "plugin-creator/panels.md"],
+      [pluginSkill, "plugin/SKILL.md"],
+      [stress, "stress-test/SKILL.md"],
+      [mdx, "plugins.mdx"],
+    ] as const) {
+      expect(doc.includes("ob-plugin owner-token"), `${name}: owner rung`).toBe(
+        true,
+      )
+    }
+    // The stub is the bridge's shape, and the card's test reads the declared
+    // tables off the manifest.
+    expect(card).toContain("export function openbotStub(")
+    expect(card).toContain("manifest.dashboard.database.tables")
+    expect(card).toContain("setThread(")
+    // The owner guard is the exact token only — stated, and what the
+    // reference plugin runs.
+    const exact =
+      /expectedOwner !== "" &&\s+req\.headers\.get\("x-open-bot-owner-token"\) === expectedOwner/
+    expect(card).toContain("authorized(req) ||")
+    expect(card).toMatch(exact)
+    expect(card).toContain("open while no owner token is configured")
+    const example = readFileSync(
+      join(repoRoot, "examples/stock-dashboard/server/server.ts"),
+      "utf8",
+    )
+    expect(example).toMatch(exact)
+    // The seed working rules and the creator's trigger name the surface.
+    const seedAgents = readFileSync(
+      join(repoRoot, "images/opencode/seed/AGENTS.md"),
+      "utf8",
+    )
+    expect(seedAgents).toContain("chat action buttons")
+    expect(seedAgents).toContain("including a chat action button")
+  })
+
   test("the manifest snippets for actions and the database validate", () => {
     const base = {
       id: "notes-pro",
@@ -507,12 +568,18 @@ describe("docs drift", () => {
       "utf8",
     )
     cites(example, 'req.headers.get("x-open-bot-page-token") === expectedToken')
-    for (const doc of [example, pluginSkill]) {
-      cites(
-        doc,
-        'if (!authorized(req)) return new Response("unauthorized", { status: 401 })',
-      )
-    }
+    cites(
+      pluginSkill,
+      'if (!authorized(req)) return new Response("unauthorized", { status: 401 })',
+    )
+    // The reference plugin's one wider route: its server-side database read
+    // takes the exact owner token beside the page token; every other route
+    // still refuses without the page token.
+    cites(example, 'if (url.pathname !== "/api/notes" && !authorized(req))')
+    cites(
+      example,
+      'req.headers.get("x-open-bot-owner-token") === expectedOwner',
+    )
   })
 
   test("the stress test runs on a dev tag, never by cutting stable releases", () => {

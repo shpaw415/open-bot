@@ -767,6 +767,12 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
       parts.push(`${manifest.dashboard.tabs.length} dashboard tab(s)`)
     if (mentions?.length)
       parts.push(`@mentions: ${mentions.map((m) => m.section).join(", ")}`)
+    const actions = (manifest.dashboard as { actions?: unknown[] }).actions
+    if (actions?.length) parts.push(`${actions.length} chat action button(s)`)
+    const tables = (manifest.dashboard as { database?: { tables?: unknown[] } })
+      .database?.tables
+    if (tables?.length)
+      parts.push(`a synced database (${tables.length} table(s))`)
     if (parts.length)
       rows.push({
         icon: icons.layout,

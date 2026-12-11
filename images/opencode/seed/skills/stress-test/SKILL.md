@@ -16,6 +16,7 @@ Before touching anything, write 3-5 complex use cases a real user could ask for,
 - hostile input: empty, very long, unicode, or nonsense arguments,
 - a failure path: what the user sees when a dependency is down,
 - a repeat run: doing it twice in a row must not corrupt state.
+- a plugin with a synced database: a write one frame made is what another frame and the page server read back, and a write refused (a constraint, or the control plane out of reach) fails loudly — never as empty data.
 
 ## 2. Test each surface from the user's seat
 
@@ -30,6 +31,7 @@ ob-skill get <skill-name>
 - Personas: this thread cannot switch. Run a one-shot cron job with `--persona <id>` and check the voice holds on a hard case.
 - Tools: run the `ob-plugin-<id>-*` binaries yourself with real and edge-case arguments.
 - Dashboard tabs and composer features: load the `desktop` skill and click through with `ob-chrome navigate` + `ob-page` like a user.
+- Chat action buttons and the synced database (`dashboard.actions` / `dashboard.database`): the button and its pane live in the user's dashboard, which this desktop's browser cannot open — you cannot click it. Verify what reaches it: the page's data logic under `bun test` with the stub (plugin-creator card `panels.md`), and the page server's database read from the installed copy, over loopback with what `ob-plugin owner-token <slug>` prints. The pane itself — the button disabled until a conversation is open, the pane following a thread switch, a note surviving a reload — goes in the final message as **needs your click**; never report it as tested.
 - Configs: set values with `ob-plugin settings <slug> key=value`, then verify behavior again with the value missing.
 
 Anything broken — an error, a wrong result, confusing output, a step you had to fake — is a finding. Never paper over it by editing installed payloads by hand; that is forbidden and it hides the bug.
@@ -57,4 +59,4 @@ Then re-run the case that failed **and** the whole plan again (regression). Sati
 
 ## 5. Report
 
-One final message: cases passed and failed, issues filed and closed, versions published, `ob-report` findings filed or closed, improve reports filed. Remove any stress cron jobs you created. Leave the `plugin:<slug>:guard` cron alone.
+One final message: cases passed and failed, what only the user could exercise (a chat action's pane) and the one click it needs, issues filed and closed, versions published, `ob-report` findings filed or closed, improve reports filed. Remove any stress cron jobs you created. Leave the `plugin:<slug>:guard` cron alone.
