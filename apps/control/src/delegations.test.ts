@@ -252,6 +252,14 @@ describe("dispatchDelegationWakes", () => {
     const text = store.queue[0]?.text ?? ""
     expect(text).toContain("[council: auth-review]")
     expect(text).toContain("All 2 members finished")
+    // The wake ends with the close-out: an assigned scope ends with the
+    // council, and the completed outcome is what gets recorded (#196).
+    expect(text).toContain(
+      "Close the team with `ob-thread council close auth-review` once the work is delivered, and record the completed outcome",
+    )
+    expect(text).toContain(
+      "if one was saved as memory, say now that it is released",
+    )
     expect(text).toContain("m1")
     expect(text).toContain("m2")
     // The wake carries its emission-time membership snapshot (#238).

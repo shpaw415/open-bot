@@ -859,6 +859,7 @@ case "$cmd" in
         if [ "$(printf '%s' "$out" | jq -r '.closed // false')" = "true" ]; then
           printf '%s' "$out" | jq -r 'if (.deleted | length) > 0 then "deleted: " + (.deleted | join(", ")) else empty end'
           echo "council $name closed"
+          echo "ob-thread: record the completed outcome — a file scope assigned in a brief was this council's coordination, not a lasting fact; if it was saved as memory, say it is released" >&2
           exit 0
         fi
         deleted=$(printf '%s' "$out" | jq -r '.deleted | length')
@@ -872,6 +873,7 @@ case "$cmd" in
         fi
         if [ "$(printf '%s' "$out" | jq -r '.skipped | length')" -eq 0 ]; then
           echo "council $name closed"
+          echo "ob-thread: record the completed outcome — a file scope assigned in a brief was this council's coordination, not a lasting fact; if it was saved as memory, say it is released" >&2
         else
           echo "council $name partially closed; remaining members are still tracked"
         fi

@@ -49,7 +49,8 @@ Rules:
 - Members share ONE filesystem. Parallel members writing the same tree have
   silently overwritten each other's files and left shared crates
   uncompilable mid-campaign, repeatedly. Partition the work in the briefs:
-  one working tree (or one exclusive set of files/crates) per member, and
+  one working tree (or one exclusive set of files/crates) per member — held
+  until this council closes, never saved as memory — and
   integrate through one coordinator pass afterwards. An integrating copy is
   done with `rsync -a --delete` or git — never parse `diff -rq` output into
   `cp` loops (`Only in` lines name a bare file, not a path; modules vanish
@@ -132,7 +133,10 @@ Rules:
   end the turn — an idle session is never killed, and the wake-up brings you
   back when the team finishes.
 - Close the team when the work is done: `ob-thread council close auth-review`
-  deletes every member thread and the council. Do it in the same session
+  deletes every member thread and the council. Then record the completed
+  outcome — what shipped, and that the scopes in your briefs are released. A
+  scope you assigned in a brief is this council's coordination, not a lasting
+  fact: never save it as memory, and if one was saved, say it is released. Do it in the same session
   that concludes the work, or a later one — `ob-thread councils` lists what
   is still open.
 
