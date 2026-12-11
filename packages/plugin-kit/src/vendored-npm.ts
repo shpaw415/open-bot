@@ -188,13 +188,6 @@ export const VENDORED_MIN_AGE_DAYS = 14
 export const VENDORED_TIMEOUT_MS = 20_000
 
 const DAY_MS = 86_400_000
-const encoder = new TextDecoder()
-
-function hex(bytes: Uint8Array): string {
-  let out = ""
-  for (const byte of bytes) out += byte.toString(16).padStart(2, "0")
-  return out
-}
 
 export function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex")
