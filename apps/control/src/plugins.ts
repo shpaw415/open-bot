@@ -472,6 +472,38 @@ function publicInstalled(
   }
 }
 
+// The install refusal for a version whose marketplace security review has
+// not passed (#314): the status, and what to do about it. A review that
+// errored after its retries is run again by a republish, a rejected version
+// needs a new one, and an in-flight one only needs time. The last step is
+// always the command that shows the status and the findings.
+export function reviewNotPassedAnswer(
+  pluginId: string,
+  version: string,
+  status: string | null,
+) {
+  const next: string[] = []
+  if (status === "error")
+    next.push(
+      "ob-plugin publish <dir>: a publish is what runs the review again — fix what the review reported first",
+    )
+  else if (status === "concern")
+    next.push(
+      "the review rejected this version: fix its findings, then publish a new version",
+    )
+  else if (status === "queued" || status === "running")
+    next.push("the review is still running: install again once it passes")
+  next.push(
+    `ob-plugin review ${pluginId} --version ${version} — the review's status and findings`,
+  )
+  return {
+    error: `version ${version} has not passed the marketplace security review (status: ${status ?? "unreviewed"})`,
+    code: "security_review_not_passed",
+    reviewStatus: status,
+    next,
+  }
+}
+
 async function fetchDetail(
   db: Db,
   pluginId: string,
@@ -1317,9 +1349,11 @@ export function handlePlugins(
           null
         if (chosenSecurity !== "pass") {
           return json(
-            {
-              error: `version ${detail.manifest.version} has not passed the marketplace security review (status: ${chosenSecurity ?? "unreviewed"})`,
-            },
+            reviewNotPassedAnswer(
+              pluginId,
+              detail.manifest.version,
+              chosenSecurity,
+            ),
             403,
           )
         }
