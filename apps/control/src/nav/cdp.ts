@@ -721,9 +721,11 @@ export const OBNAV_SELECTOR =
 // so truncation is explicit. Off-viewport matches are listed too (click/type
 // re-resolve by attribute/fingerprint and the caller can scroll), while
 // occlusion is reported per row via `actionable`, not silently filtered.
+// One expression, as `readExpression` places it: the helpers are declared
+// inside the IIFE (#316).
 export function targetedProbe(selectorExpr: string, nameExpr: string): string {
-  return `${OBNAV_FP_FN}
-(() => {
+  return `(() => {
+  ${OBNAV_FP_FN}
   const selector = ${selectorExpr}
   const needle = ${nameExpr}.toLowerCase()
   const max = 24
