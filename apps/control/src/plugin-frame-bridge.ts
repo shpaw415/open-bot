@@ -1,0 +1,333 @@
+/**
+ * `window.openbot` — what a plugin's page can do from inside its frame.
+ *
+ * Injected ahead of every page script in a plugin frame (by the frame
+ * proxy), after the storage shim. Three surfaces, all of them the frame
+ * asking its host — the dashboard — which decides:
+ *
+ * - `openbot.context`: what the page was opened for. The plugin and the
+ *   action, and the conversation (`thread: { id, title, persona }`) when a
+ *   chat action button opened this pane for one. It starts from the frame
+ *   URL (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`) and the
+ *   shell keeps it current (`ob-context`) while the pane follows the open
+ *   conversation. The same facts ride the page's own requests to its page
+ *   server as `x-open-bot-thread`, `x-open-bot-thread-title` and
+ *   `x-open-bot-thread-persona` (the last two percent-encoded).
+ * - `openbot.db`: the plugin's synced database (`dashboard.database`) —
+ *   reads against the browser's mirror, writes sent to the server copy and
+ *   answered once the mirror holds them. Present only when the plugin
+ *   declares a database.
+ * - `openbot.pane`: ask the split pane to render another of the plugin's
+ *   paths, to resize itself, or to close.
+ *
+ * The frame never holds a credential: every request is a postMessage the
+ * shell answers for the frame it owns (the shell binds each message to its
+ * frame's own window), and the shell calls the control plane itself.
+ */
+
+// Values a header can carry whatever the thread's title holds: UTF-8,
+// percent-encoded, bounded.
+export const THREAD_HEADER = "x-open-bot-thread"
+export const THREAD_TITLE_HEADER = "x-open-bot-thread-title"
+export const THREAD_PERSONA_HEADER = "x-open-bot-thread-persona"
+export const THREAD_HEADERS = [
+  THREAD_HEADER,
+  THREAD_TITLE_HEADER,
+  THREAD_PERSONA_HEADER,
+]
+
+export const THREAD_ID_MAX = 200
+export const THREAD_TITLE_MAX = 500
+const ENCODED_MAX = 1800
+
+/**
+ * The conversation a frame's request says it is for. Only the frame proxy
+ * forwards these (the public endpoint and the direct page proxy drop
+ * them): they are the page's own statement, for its own page server.
+ */
+export function threadContextOf(
+  headers: Headers,
+): { thread: string; title: string; persona: string } | null {
+  const thread = (headers.get(THREAD_HEADER) ?? "").trim()
+  if (
+    !thread ||
+    thread.length > THREAD_ID_MAX ||
+    // Printable ASCII without spaces — what a header value can be.
+    !/^[!-~]+$/.test(thread)
+  ) {
+    return null
+  }
+  return {
+    thread,
+    title: bounded(headers.get(THREAD_TITLE_HEADER)),
+    persona: bounded(headers.get(THREAD_PERSONA_HEADER)),
+  }
+}
+
+function bounded(raw: string | null): string {
+  const value = (raw ?? "").trim()
+  return value.length <= ENCODED_MAX ? value : ""
+}
+
+/** Put a request's thread context back on the headers sent upstream. */
+export function applyThreadContext(
+  headers: Headers,
+  context: ReturnType<typeof threadContextOf>,
+) {
+  if (!context) return
+  headers.set(THREAD_HEADER, context.thread)
+  if (context.title) headers.set(THREAD_TITLE_HEADER, context.title)
+  if (context.persona) headers.set(THREAD_PERSONA_HEADER, context.persona)
+}
+
+const SCRIPT = `(function(){
+"use strict";
+var boot = window.__openBotBoot || {};
+var query = new URLSearchParams(location.search);
+var pluginId = query.get("obplugin") || "";
+var actionId = query.get("obaction") || "";
+var threadId = query.get("obthread") || "";
+var context = {
+  plugin: { id: pluginId || null },
+  action: { id: actionId || null },
+  thread: threadId
+    ? {
+        id: threadId,
+        title: query.get("obtitle") || "",
+        persona: query.get("obpersona") || null,
+      }
+    : null,
+};
+var contextListeners = [];
+var changeListeners = [];
+function emitContext() {
+  for (var i = 0; i < contextListeners.length; i++) {
+    try {
+      contextListeners[i](context);
+    } catch (error) {}
+  }
+}
+var seq = 0;
+var pending = {};
+function say(message) {
+  message.source = "open-bot-frame";
+  try {
+    parent.postMessage(message, "*");
+  } catch (error) {}
+}
+function failure(code, message) {
+  var error = new Error(message || code || "unavailable");
+  error.code = code || "unavailable";
+  return error;
+}
+var CALL_TIMEOUT_MS = 30000;
+function call(type, args) {
+  return new Promise(function (resolve, reject) {
+    var id = "ob" + ++seq + "." + Math.random().toString(36).slice(2);
+    args = args || {};
+    args.type = type;
+    args.id = id;
+    pending[id] = {
+      resolve: resolve,
+      reject: reject,
+      timer: setTimeout(function () {
+        var waiter = pending[id];
+        if (!waiter) return;
+        delete pending[id];
+        waiter.reject(failure("timeout", "the dashboard did not answer"));
+      }, CALL_TIMEOUT_MS),
+    };
+    say(args);
+  });
+}
+window.addEventListener("message", function (event) {
+  var data = event.data;
+  if (!data || data.source !== "open-bot-shell") return;
+  if (data.type === "ob-context" && data.context && typeof data.context === "object") {
+    context = data.context;
+    emitContext();
+    return;
+  }
+  if (data.type === "db-changed") {
+    for (var i = 0; i < changeListeners.length; i++) {
+      try {
+        changeListeners[i](data.seq);
+      } catch (error) {}
+    }
+    return;
+  }
+  var waiter = pending[data.id];
+  if (!waiter) return;
+  delete pending[data.id];
+  clearTimeout(waiter.timer);
+  if (data.ok) waiter.resolve(data.value);
+  else
+    waiter.reject(
+      failure(
+        data.error && data.error.code,
+        data.error && data.error.message,
+      ),
+    );
+});
+function sameOrigin(input) {
+  try {
+    var url = new URL(String(input), document.baseURI);
+    return url.origin === location.origin;
+  } catch (error) {
+    return false;
+  }
+}
+function contextHeaders(set) {
+  if (!context.thread) return;
+  set("x-open-bot-thread", context.thread.id);
+  set("x-open-bot-thread-title", encodeURIComponent(context.thread.title || ""));
+  set(
+    "x-open-bot-thread-persona",
+    encodeURIComponent(context.thread.persona || ""),
+  );
+}
+function isEmpty(value) {
+  return value === undefined || value === null || value === "";
+}
+// The page's own requests carry what the page knows: its page server reads
+// the conversation off them. A header the page set itself is left alone.
+var nativeFetch = window.fetch;
+if (nativeFetch) {
+  window.fetch = function (input, init) {
+    try {
+      var target = typeof input === "object" && input && input.url !== undefined ? input.url : input;
+      if (sameOrigin(target)) {
+        init = init ? Object.assign({}, init) : {};
+        var headers = new Headers(init.headers || []);
+        contextHeaders(function (name, value) {
+          if (isEmpty(value)) return;
+          try {
+            if (!headers.has(name)) headers.set(name, value);
+          } catch (error) {}
+        });
+        init.headers = headers;
+      }
+    } catch (error) {}
+    return nativeFetch.call(this, input, init);
+  };
+}
+var nativeOpen = XMLHttpRequest.prototype.open;
+var nativeSet = XMLHttpRequest.prototype.setRequestHeader;
+var nativeSend = XMLHttpRequest.prototype.send;
+XMLHttpRequest.prototype.open = function () {
+  try {
+    this.__obUrl = arguments[1];
+    this.__obHeaders = {};
+  } catch (error) {}
+  return nativeOpen.apply(this, arguments);
+};
+XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+  try {
+    if (this.__obHeaders) this.__obHeaders[String(name).toLowerCase()] = true;
+  } catch (error) {}
+  return nativeSet.apply(this, arguments);
+};
+XMLHttpRequest.prototype.send = function () {
+  try {
+    if (sameOrigin(this.__obUrl)) {
+      var self = this;
+      contextHeaders(function (name, value) {
+        if (isEmpty(value)) return;
+        try {
+          if (!self.__obHeaders || !self.__obHeaders[name]) {
+            nativeSet.call(self, name, value);
+          }
+        } catch (error) {}
+      });
+    }
+  } catch (error) {}
+  return nativeSend.apply(this, arguments);
+};
+var api = {
+  onContext: function (listener) {
+    contextListeners.push(listener);
+    return function () {
+      var at = contextListeners.indexOf(listener);
+      if (at >= 0) contextListeners.splice(at, 1);
+    };
+  },
+  pane: {
+    navigate: function (path) {
+      return call("pane-navigate", { path: String(path) });
+    },
+    close: function () {
+      return call("pane-close", {});
+    },
+    setWidth: function (width) {
+      return call("pane-width", { width: Number(width) });
+    },
+  },
+};
+Object.defineProperty(api, "context", {
+  get: function () {
+    return context;
+  },
+});
+var dbStatus = "starting";
+if (boot.db) {
+  var db = {
+    get: function (sql, params) {
+      return call("db-query", { sql: String(sql), params: params || [], limit: 1 }).then(function (rows) {
+        return rows && rows[0] ? rows[0] : undefined;
+      });
+    },
+    all: function (sql, params) {
+      return call("db-query", { sql: String(sql), params: params || [] });
+    },
+    run: function (sql, params) {
+      return call("db-write", { stmts: [{ sql: String(sql), params: params || [] }] }).then(function (results) {
+        return results && results[0] ? results[0] : { changes: 0, lastInsertRowid: null };
+      });
+    },
+    tx: function (stmts) {
+      return call("db-write", { stmts: stmts || [] });
+    },
+    sync: function () {
+      return call("db-sync", {});
+    },
+    onChange: function (listener) {
+      changeListeners.push(listener);
+      return function () {
+        var at = changeListeners.indexOf(listener);
+        if (at >= 0) changeListeners.splice(at, 1);
+      };
+    },
+  };
+  Object.defineProperty(db, "status", {
+    get: function () {
+      return dbStatus;
+    },
+  });
+  api.db = db;
+  call("db-status", {}).then(
+    function (value) {
+      dbStatus = value && value.status ? value.status : "ready";
+    },
+    function () {
+      dbStatus = "error";
+    },
+  );
+}
+Object.defineProperty(window, "openbot", {
+  value: api,
+  configurable: true,
+});
+say({ type: "ob-ready" });
+})()`
+
+/**
+ * The bridge for one frame: the script element to inject ahead of the
+ * page's own scripts. `db` says whether the plugin declares a database —
+ * `openbot.db` exists only then.
+ */
+export function pluginFrameBridge(options: { db: boolean }): string {
+  const boot = `<script data-cfasync="false">window.__openBotBoot=${JSON.stringify(
+    { db: options.db === true },
+  )};</script>`
+  return `${boot}<script data-cfasync="false">${SCRIPT}</script>`
+}

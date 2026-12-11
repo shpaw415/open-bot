@@ -139,6 +139,32 @@ export type InstalledPluginInfo = {
         label?: string
         path?: string
       }[]
+      // Chat action buttons that open one of the plugin's app pages in a
+      // split pane (plugin-actions.tsx, plugin-panel.ts).
+      actions?: {
+        id: string
+        label: string
+        icon?: string
+        tab: string
+        path?: string
+        context?: "thread"[]
+        width?: number
+      }[]
+      // The plugin's synced database (plugin-db.ts): declared tables.
+      database?: {
+        tables: {
+          name: string
+          columns: {
+            name: string
+            type: string
+            primaryKey?: boolean
+            notNull?: boolean
+            unique?: boolean
+            default?: string | number | boolean | null
+          }[]
+          indexes?: { name: string; columns: string[]; unique?: boolean }[]
+        }[]
+      }
     }
     textbox?: PluginTextboxManifest
   }

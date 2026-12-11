@@ -1,0 +1,550 @@
+import { createHash } from "node:crypto"
+import { rmSync } from "node:fs"
+import { join } from "node:path"
+import type { Db } from "@open-bot/db"
+import {
+  type DbIssue,
+  type DbLogPage,
+  type DbPushed,
+  type DbQueryResult,
+  type DbState,
+  type DbStatementResult,
+  PLUGIN_DB_OPS_MAX,
+  PLUGIN_DB_STMTS_MAX,
+  PLUGIN_DB_TIMEOUT_MS,
+  type PluginDatabase,
+  validatePluginDatabase,
+} from "@open-bot/plugin-kit"
+import { dataDir } from "./env"
+import type { EventHub } from "./events"
+import { HttpError, RetryableError } from "./http-error"
+import { pageServerByToken } from "./plugin-pages"
+
+/**
+ * Plugin databases (`dashboard.database`): one SQLite file per user and
+ * plugin under DATA_DIR/plugin-db, each owned by one database process
+ * (plugin-db-process.ts) for as long as it is asked for.
+ *
+ * Two ways in, for the plugin's two halves:
+ * - the dashboard's frames (session cookie): the log (`state`, `pull`) and
+ *   writes (`push`, idempotent by op id) — a frame's mirror replays the log;
+ * - the page server (its page token, from the desktop): `query` and `exec`.
+ * Every write is one ordered log: whoever wrote it, every mirror converges
+ * on the same rows.
+ */
+
+export const PLUGIN_DB_BODY_MAX = 4_000_000
+/** A database process nobody asks for this long is retired. */
+export const PLUGIN_DB_IDLE_MS = 60_000
+
+const OP_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
+const PROCESS_ENTRY = join(import.meta.dir, "plugin-db-process.ts")
+
+let root = join(dataDir, "plugin-db")
+
+/** Point the files elsewhere (a test's temporary directory). */
+export function setPluginDbRootForTests(dir: string) {
+  root = dir
+}
+
+/** One request's budget in the database process. */
+export function pluginDbTimeoutMs(): number {
+  const raw = Number(process.env.OPEN_BOT_PLUGIN_DB_TIMEOUT_MS)
+  if (!Number.isFinite(raw) || raw <= 0) return PLUGIN_DB_TIMEOUT_MS
+  return Math.min(30_000, Math.max(200, Math.round(raw)))
+}
+
+// The directory is named by a digest of the user id, not the id itself:
+// ids that differ only in punctuation must never share a directory.
+export function pluginDbDir(userId: string): string {
+  return join(
+    root,
+    createHash("sha256").update(userId).digest("hex").slice(0, 32),
+  )
+}
+
+export function pluginDatabasePath(userId: string, pluginId: string): string {
+  return join(pluginDbDir(userId), `${pluginId}.sqlite`)
+}
+
+type Answer =
+  | { id: number; ok: true; value: unknown }
+  | { id: number; ok: false; error: { code: string; message: string } }
+
+type Pending = {
+  resolve: (value: unknown) => void
+  reject: (error: unknown) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+type Child = {
+  proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>
+  pending: Map<number, Pending>
+  nextId: number
+  dead: boolean
+  stderr: string[]
+}
+
+const children = new Map<string, Child>()
+const queues = new Map<string, Promise<unknown>>()
+
+// What the database answered, as an HTTP error: a write SQLite or a limit
+// refused is the plugin's to fix (400); a process that had to be killed or
+// ended is not (503 — the next attempt starts a fresh process).
+function dbError(code: string, message: string): HttpError {
+  if (code === "plugin_db_timeout") return new HttpError(503, message, code)
+  if (code === "plugin_db_unavailable") {
+    return new RetryableError(503, message, code, 1)
+  }
+  return new HttpError(400, message, code)
+}
+
+function settle(child: Child, message: string) {
+  child.dead = true
+  for (const pending of child.pending.values()) {
+    clearTimeout(pending.timer)
+    pending.reject(new RetryableError(503, message, "plugin_db_unavailable", 1))
+  }
+  child.pending.clear()
+}
+
+function kill(child: Child) {
+  child.dead = true
+  try {
+    child.proc.kill("SIGKILL")
+  } catch {
+    // already gone
+  }
+  settle(child, "the plugin's database process was stopped")
+}
+
+function spawn(): Child {
+  const proc = Bun.spawn([process.execPath, PROCESS_ENTRY], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const child: Child = {
+    proc,
+    pending: new Map(),
+    nextId: 1,
+    dead: false,
+    stderr: [],
+  }
+  const decoder = new TextDecoder()
+  void (async () => {
+    let buffer = ""
+    try {
+      const reader = proc.stdout.getReader()
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        let newline = buffer.indexOf("\n")
+        while (newline !== -1) {
+          const line = buffer.slice(0, newline)
+          buffer = buffer.slice(newline + 1)
+          newline = buffer.indexOf("\n")
+          if (line.trim().length === 0) continue
+          let answer: Answer | null = null
+          try {
+            answer = JSON.parse(line) as Answer
+          } catch {
+            continue
+          }
+          const pending = child.pending.get(answer.id)
+          if (!pending) continue
+          child.pending.delete(answer.id)
+          clearTimeout(pending.timer)
+          if (answer.ok) pending.resolve(answer.value)
+          else {
+            pending.reject(dbError(answer.error.code, answer.error.message))
+          }
+        }
+      }
+    } catch {
+      // the pipe closed
+    }
+    settle(child, "the plugin's database process ended")
+  })()
+  void (async () => {
+    try {
+      const reader = proc.stderr.getReader()
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        child.stderr.push(decoder.decode(value, { stream: true }))
+        if (child.stderr.length > 8) child.stderr.shift()
+      }
+    } catch {
+      // the pipe closed
+    }
+  })()
+  void proc.exited.then(() => {
+    settle(child, "the plugin's database process ended")
+    for (const [key, known] of children) {
+      if (known === child) children.delete(key)
+    }
+  })
+  return child
+}
+
+function request(
+  child: Child,
+  method: string,
+  args: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<unknown> {
+  return new Promise((resolve, reject) => {
+    const id = child.nextId++
+    const timer = setTimeout(() => {
+      child.pending.delete(id)
+      // The statement is stopped, not left running: the process is killed
+      // and its file is consistent (the transaction never committed).
+      kill(child)
+      reject(
+        new HttpError(
+          503,
+          `the plugin's database did not answer within ${timeoutMs} ms — the statement was stopped`,
+          "plugin_db_timeout",
+        ),
+      )
+    }, timeoutMs)
+    child.pending.set(id, { resolve, reject, timer })
+    try {
+      child.proc.stdin.write(`${JSON.stringify({ id, method, args })}\n`)
+      void Promise.resolve(child.proc.stdin.flush()).catch(() => {})
+    } catch (error) {
+      clearTimeout(timer)
+      child.pending.delete(id)
+      reject(error)
+    }
+  })
+}
+
+const idles = new Map<string, ReturnType<typeof setTimeout>>()
+
+function scheduleIdle(key: string, child: Child) {
+  const prior = idles.get(key)
+  if (prior) clearTimeout(prior)
+  const timer = setTimeout(() => {
+    idles.delete(key)
+    if (children.get(key) !== child || child.dead) return
+    // stdin closing ends the process once its current answer is written.
+    children.delete(key)
+    try {
+      child.proc.stdin.end()
+    } catch {
+      kill(child)
+      return
+    }
+    const force = setTimeout(() => kill(child), 5_000)
+    force.unref?.()
+  }, PLUGIN_DB_IDLE_MS)
+  timer.unref?.()
+  idles.set(key, timer)
+}
+
+// Every request for one database runs on one queue: a request is sent when
+// the previous one is answered, so a process is never asked two things at
+// once and a request's budget is spent on its own work alone.
+function call<T>(
+  key: string,
+  path: string,
+  spec: PluginDatabase,
+  method: string,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const timeoutMs = pluginDbTimeoutMs()
+  const previous = queues.get(key) ?? Promise.resolve()
+  const run = previous
+    .catch(() => {})
+    .then(async () => {
+      const prior = idles.get(key)
+      if (prior) clearTimeout(prior)
+      let child = children.get(key)
+      if (!child || child.dead) {
+        child = spawn()
+        try {
+          await request(child, "open", { path, spec }, timeoutMs)
+        } catch (error) {
+          kill(child)
+          throw error
+        }
+        children.set(key, child)
+      }
+      const active = child
+      try {
+        return await request(active, method, args, timeoutMs)
+      } finally {
+        scheduleIdle(key, active)
+      }
+    })
+  queues.set(key, run)
+  void run
+    .catch(() => {})
+    .finally(() => {
+      if (queues.get(key) === run) queues.delete(key)
+    })
+  return run as Promise<T>
+}
+
+/** Stop every database process (a shutdown, or a test's cleanup). */
+export function stopPluginDatabases() {
+  for (const timer of idles.values()) clearTimeout(timer)
+  idles.clear()
+  queues.clear()
+  for (const child of children.values()) kill(child)
+  children.clear()
+}
+
+/** Remove one plugin's database for one user — its file and its process. */
+export function deletePluginDatabase(userId: string, pluginId: string) {
+  const key = `${userId}\0${pluginId}`
+  const timer = idles.get(key)
+  if (timer) clearTimeout(timer)
+  idles.delete(key)
+  const child = children.get(key)
+  if (child) kill(child)
+  children.delete(key)
+  const base = pluginDatabasePath(userId, pluginId)
+  for (const suffix of ["", "-wal", "-shm"]) {
+    rmSync(`${base}${suffix}`, { force: true })
+  }
+}
+
+/** Remove every plugin database of one user (account deleted, desktop reset). */
+export function deleteUserPluginDatabases(userId: string) {
+  const dir = pluginDbDir(userId)
+  for (const key of [...children.keys()]) {
+    if (key.startsWith(`${userId}\0`)) {
+      const child = children.get(key)
+      if (child) kill(child)
+      children.delete(key)
+    }
+  }
+  for (const key of [...idles.keys()]) {
+    if (key.startsWith(`${userId}\0`)) {
+      clearTimeout(idles.get(key))
+      idles.delete(key)
+    }
+  }
+  rmSync(dir, { force: true, recursive: true })
+}
+
+/** Remove every plugin database (factory reset). */
+export function deleteAllPluginDatabases() {
+  stopPluginDatabases()
+  rmSync(root, { force: true, recursive: true })
+}
+
+function databaseOf(
+  row: { enabled: boolean; manifest: unknown } | null,
+): PluginDatabase | null {
+  if (!row?.enabled) return null
+  const manifest = row.manifest as {
+    dashboard?: { database?: unknown }
+  } | null
+  const database = manifest?.dashboard?.database
+  if (!database || typeof database !== "object") return null
+  // The declaration as the validator accepts it — a stored manifest is read
+  // again before any of it becomes SQL.
+  const issues: DbIssue[] = []
+  if (!validatePluginDatabase(database, "dashboard.database", issues)) {
+    return null
+  }
+  return issues.length === 0 ? (database as PluginDatabase) : null
+}
+
+async function readBody(req: Request): Promise<Record<string, unknown>> {
+  const length = Number(req.headers.get("content-length") ?? "0")
+  if (Number.isFinite(length) && length > PLUGIN_DB_BODY_MAX) {
+    throw new HttpError(413, "request body too large", "body_too_large")
+  }
+  const text = await req.text()
+  if (text.length > PLUGIN_DB_BODY_MAX) {
+    throw new HttpError(413, "request body too large", "body_too_large")
+  }
+  let parsed: unknown = {}
+  try {
+    parsed = text ? JSON.parse(text) : {}
+  } catch {
+    throw new HttpError(400, "the body is not JSON", "bad_request")
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new HttpError(400, "a JSON object is expected", "bad_request")
+  }
+  return parsed as Record<string, unknown>
+}
+
+const json = (body: unknown, status = 200) =>
+  Response.json(body, {
+    status,
+    headers: { "cache-control": "no-store" },
+  })
+
+const notFound = () =>
+  json({ error: "plugin database not found", code: "plugin_db_not_found" }, 404)
+
+const SESSION_ROUTE =
+  /^\/api\/plugins\/db\/([a-z0-9][a-z0-9-]{1,62})\/(state|pull|push)$/
+
+/** Whether a request path belongs to the session routes below. */
+export function isPluginDbPath(pathname: string): boolean {
+  return SESSION_ROUTE.test(pathname)
+}
+
+/**
+ * The dashboard's routes (session cookie, resolved by the caller):
+ * `GET …/state`, `GET …/pull?since=N`, `POST …/push` for
+ * `/api/plugins/db/<pluginId>/…`.
+ */
+export async function handlePluginDb(
+  req: Request,
+  url: URL,
+  db: Db,
+  user: { id: string },
+  hub: Pick<EventHub, "emit">,
+): Promise<Response | null> {
+  const match = url.pathname.match(SESSION_ROUTE)
+  if (!match?.[1]) return null
+  const pluginId = match[1]
+  const action = match[2]
+  const row = db.installedPlugin(user.id, pluginId)
+  const spec = databaseOf(row)
+  if (!row || !spec) return notFound()
+  const path = pluginDatabasePath(user.id, pluginId)
+  const key = `${user.id}\0${pluginId}`
+  if (req.method === "GET" && action === "state") {
+    return json(await call<DbState>(key, path, spec, "state", {}))
+  }
+  if (req.method === "GET" && action === "pull") {
+    const since = Number(url.searchParams.get("since") ?? "0")
+    if (!Number.isFinite(since) || since < 0) {
+      throw new HttpError(400, "since is a cursor (0 or more)", "bad_request")
+    }
+    return json(
+      await call<DbLogPage>(key, path, spec, "pull", {
+        since: Math.floor(since),
+      }),
+    )
+  }
+  if (req.method === "POST" && action === "push") {
+    const body = await readBody(req)
+    const ops = body.ops
+    if (!Array.isArray(ops) || ops.length === 0) {
+      throw new HttpError(400, "a push needs ops", "plugin_db_request")
+    }
+    if (ops.length > PLUGIN_DB_OPS_MAX) {
+      throw new HttpError(
+        400,
+        `a push takes at most ${PLUGIN_DB_OPS_MAX} ops`,
+        "plugin_db_request",
+      )
+    }
+    for (const op of ops) {
+      const record = op as { opId?: unknown; stmts?: unknown } | null
+      if (
+        typeof record !== "object" ||
+        record === null ||
+        typeof record.opId !== "string" ||
+        !OP_ID.test(record.opId) ||
+        !Array.isArray(record.stmts) ||
+        record.stmts.length === 0 ||
+        record.stmts.length > PLUGIN_DB_STMTS_MAX
+      ) {
+        throw new HttpError(
+          400,
+          `each op is { opId, stmts } — an id of letters, digits, ".", "_", "-", ":" and 1-${PLUGIN_DB_STMTS_MAX} statements`,
+          "plugin_db_request",
+        )
+      }
+    }
+    const pushed = await call<DbPushed>(key, path, spec, "push", { ops })
+    // Wrote something: every mirror of this database is told to pull.
+    if (pushed.applied.some((op) => !op.duplicate)) {
+      hub.emit(user.id, {
+        type: "plugin-db.changed",
+        properties: { pluginId, seq: pushed.cursor },
+      })
+    }
+    return json(pushed)
+  }
+  return json({ error: "method not allowed", code: "method_not_allowed" }, 405)
+}
+
+export function isPluginDbPagePath(pathname: string): boolean {
+  return (
+    pathname === "/api/plugins/db/query" || pathname === "/api/plugins/db/exec"
+  )
+}
+
+/**
+ * The page server's routes — authenticated by the page token the control
+ * plane injects into every request it proxies to that server, which says
+ * which user's which plugin is asking: `POST /api/plugins/db/query`
+ * `{ sql, params?, limit? }` and `POST /api/plugins/db/exec`
+ * `{ stmts: [{ sql, params? }] }` (or one `{ sql, params }`).
+ */
+export async function handlePluginDbPage(
+  req: Request,
+  url: URL,
+  db: Db,
+  hub: Pick<EventHub, "emit">,
+): Promise<Response> {
+  if (req.method !== "POST") {
+    return json(
+      { error: "method not allowed", code: "method_not_allowed" },
+      405,
+    )
+  }
+  const token = req.headers.get("x-open-bot-page-token") ?? ""
+  const owner = token ? pageServerByToken(token) : null
+  if (!owner) {
+    return json({ error: "unauthorized", code: "unauthorized" }, 401)
+  }
+  const row = db.installedPlugin(owner.userId, owner.pluginId)
+  const spec = databaseOf(row)
+  if (!row || !spec) return notFound()
+  const key = `${owner.userId}\0${owner.pluginId}`
+  const path = pluginDatabasePath(owner.userId, owner.pluginId)
+  const body = await readBody(req)
+  if (url.pathname === "/api/plugins/db/query") {
+    if (typeof body.sql !== "string") {
+      throw new HttpError(400, "a read needs an sql text", "plugin_db_request")
+    }
+    return json(
+      await call<DbQueryResult>(key, path, spec, "query", {
+        sql: body.sql,
+        params: body.params,
+        limit: body.limit,
+      }),
+    )
+  }
+  const stmts = Array.isArray(body.stmts)
+    ? body.stmts
+    : body.sql !== undefined
+      ? [{ sql: body.sql, params: body.params }]
+      : []
+  if (stmts.length === 0 || stmts.length > PLUGIN_DB_STMTS_MAX) {
+    throw new HttpError(
+      400,
+      `a write takes 1-${PLUGIN_DB_STMTS_MAX} statements`,
+      "plugin_db_request",
+    )
+  }
+  const outcome = await call<{
+    seq: number
+    results: DbStatementResult[]
+  }>(key, path, spec, "write", { stmts })
+  hub.emit(owner.userId, {
+    type: "plugin-db.changed",
+    properties: { pluginId: owner.pluginId, seq: outcome.seq },
+  })
+  return json(outcome)
+}
+
+/** Where the files live, for a status line or a test. */
+export function pluginDbRoot(): string {
+  return root
+}

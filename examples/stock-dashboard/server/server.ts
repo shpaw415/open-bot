@@ -9,6 +9,12 @@
 //                       standalone bundle of index.html (all assets inlined)
 // Settings and vault keys live in ~/.config/open-bot/plugin-<id>.json.
 //
+// A chat action button (dashboard.actions) opens this same UI on "/notes":
+// a page beside the conversation that keeps a note per conversation in the
+// plugin's synced database (dashboard.database). The page itself reads and
+// writes that database through window.openbot.db; this server reaches the
+// same data through the control plane, with the page token (see db()).
+//
 // The dashboard UI is real files next to this script — index.html + app.ts +
 // styles.css — never template strings. Two ways it reaches the browser:
 // - Frozen installs (marketplace): the control plane bundles index.html with
@@ -33,8 +39,28 @@ const authorized = (req: Request) =>
   expectedToken === "dev-preview" ||
   req.headers.get("x-open-bot-page-token") === expectedToken
 
+// The plugin's synced database (dashboard.database), from the page server:
+// through the control plane, with the page token — it says which user's
+// install of which plugin is asking. Reads are {sql, params}; writes are
+// {stmts: [{sql, params}]} on /exec. Outside the dashboard (a plain `bun
+// server/server.ts`, the ob-preview dev server) no token is registered, so
+// the call is refused: answer that, never a hang.
+async function db(route: "query" | "exec", body: unknown): Promise<unknown> {
+  const base = process.env.OPEN_BOT_CONTROL_URL ?? "http://open-bot:8787"
+  const res = await fetch(`${base}/api/plugins/db/${route}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-open-bot-page-token": expectedToken,
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(10_000),
+  })
+  return res.json()
+}
+
 // In-memory stock. Restart the page server (settings change, upgrade) resets
-// it; keep durable state under /home/agent/.open-bot/pages-data/ instead.
+// it; durable state belongs in the plugin's synced database (see /api/notes).
 const items: StockItem[] = [
   { id: 1, name: "Widget", qty: 12 },
   { id: 2, name: "Gear", qty: 40 },
@@ -63,14 +89,27 @@ function summary() {
 // bundles app.ts and styles.css into it and hot-reloads on edits. The HTML
 // import only works as a static routes value, so the table branches on the
 // mode before the server starts.
+// The "/" route (and "/notes", the page a chat action opens — the same
+// bundle: app.ts reads the path). Frozen installs serve the control plane's
+// standalone bundle file (a plain Response); local checkouts import
+// index.html live — Bun bundles app.ts and styles.css into it and
+// hot-reloads on edits. The HTML import only works as a static routes
+// value, so the table branches on the mode before the server starts.
 const routes = process.env.OPEN_BOT_PAGE_UI
   ? {
       "/": () =>
         new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
           headers: { "content-type": "text/html; charset=utf-8" },
         }),
+      "/notes": () =>
+        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
     }
-  : { "/": await import("./index.html").then((m) => m.default) }
+  : await import("./index.html").then((m) => ({
+      "/": m.default,
+      "/notes": m.default,
+    }))
 
 const server = Bun.serve({
   port,
@@ -99,6 +138,37 @@ const server = Bun.serve({
     }
 
     if (url.pathname === "/api/summary") return Response.json(summary())
+
+    // The conversation's notes, read by the page server. Which conversation
+    // is the page's own statement: the dashboard's frame bridge puts the
+    // conversation the page was opened for on its requests
+    // (x-open-bot-thread; the title and persona ride along, percent-encoded).
+    if (url.pathname === "/api/notes") {
+      const thread = req.headers.get("x-open-bot-thread") ?? ""
+      if (!thread) {
+        return Response.json({ error: "thread is required" }, { status: 400 })
+      }
+      try {
+        const reply = (await db("query", {
+          sql: "SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC, id",
+          params: [thread],
+        })) as { columns?: string[]; rows?: [string, string][]; error?: string }
+        if (!reply.rows) {
+          return Response.json(
+            { error: reply.error ?? "no answer" },
+            { status: 502 },
+          )
+        }
+        return Response.json({
+          notes: reply.rows.map(([id, body]) => ({ id, body })),
+        })
+      } catch {
+        return Response.json(
+          { error: "the plugin database is not reachable from here" },
+          { status: 502 },
+        )
+      }
+    }
 
     if (url.pathname === "/api/items" && req.method === "GET") {
       return Response.json({ items })

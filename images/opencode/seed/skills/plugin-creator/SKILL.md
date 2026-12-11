@@ -13,6 +13,7 @@ You build plugins the token-cheap way: reuse first, pick the smallest shape, wri
 | 2. Scaffold and fill the manifest | `manifest.md` |
 | Building tools, cron, hooks, MCP, vault/config | `tools-cron.md` |
 | Building a dashboard page or cards | `pages-theme.md` |
+| A chat action button, a page that needs the open conversation, or data the plugin keeps | `panels.md` |
 | A payload near the security-review window, or the page needs a vendor renderer | `payloads.md` |
 | 3. Test (mandatory before publish) | `testing.md` |
 | 4. Install locally, then publish | `publish.md` |

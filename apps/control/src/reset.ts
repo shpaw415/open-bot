@@ -18,6 +18,10 @@ import type { EventHub } from "./events"
 import { resolveDesktopProviders } from "./key-vault"
 import { deleteUserVault, VAULT_DIR } from "./media-vault"
 import { randomToken } from "./passwords"
+import {
+  deleteAllPluginDatabases,
+  deleteUserPluginDatabases,
+} from "./plugin-db"
 import { destroyUserSandboxes } from "./sandbox"
 import { deleteUserMedia } from "./workspace-snapshots"
 
@@ -86,6 +90,7 @@ export async function resetDesktop(
   await destroyDesktop(userId)
   deleteUserMedia(db, userId)
   deleteUserVault(db, userId)
+  deleteUserPluginDatabases(userId)
   db.resetDesktopState(userId)
   db.rotateDesktopTokens(userId, {
     llmToken: randomToken(),
@@ -190,6 +195,7 @@ export async function factoryResetControl(db: Db): Promise<string> {
     }
   }
   db.close()
+  deleteAllPluginDatabases()
   rmSync(join(dataDir, "workspace-media"), { force: true, recursive: true })
   rmSync(VAULT_DIR, { force: true, recursive: true })
   for (const name of [

@@ -5,7 +5,7 @@ description: Create, publish, install, and maintain open-bot plugins. Use when a
 
 # Plugins
 
-Plugins extend what you can do: skills, personalities, scheduled jobs, desktop tools, dashboard tabs, chat composer features, vault keys, and OpenCode extensions. They live on the open-bot plugin marketplace. Use the `ob-plugin` CLI.
+Plugins extend what you can do: skills, personalities, scheduled jobs, desktop tools, dashboard tabs, chat action buttons (a page opened beside the conversation, with the plugin's own synced database), chat composer features, vault keys, and OpenCode extensions. They live on the open-bot plugin marketplace. Use the `ob-plugin` CLI.
 
 ## When you lack a capability
 
@@ -219,6 +219,65 @@ Developing a dashboard page (the dev loop):
 Owner-route verification without the user's browser: `ob-plugin owner-token <id>` prints `{port, base, header, ownerToken}` for the running server — call owner-only routes directly with `curl -H "x-open-bot-owner-token: <ownerToken>" http://127.0.0.1:<port>/...`. The token is owner-equivalent on this desktop's page server only (never a dashboard session); `ob-plugin owner-token <id> --rotate` revokes it and mints a fresh one.
 
 Save the working harness (ports, commands, assertions) as a `shortcut` skill so the next stress-test reuses it.
+
+## Chat actions, thread context and the synced database
+
+Three building blocks for a plugin that works *on the conversation* — each needs a page server (`dashboard.pages`) and an app tab (`kind: "app"`):
+
+- `dashboard.actions[]` (max 8) — buttons in the chat, in a row under the title bar. Each is `{id, label, icon?, tab, path?, context?, width?}`: `tab` names one of this plugin's app tabs (the page the split pane renders), `path` opens another route of that tab, `context: ["thread"]` says the page is told which conversation is open (the button then waits, disabled, until one is), `width` (0.25-0.75) is the share of the window the pane asks for (the person can still drag the divider). The pane follows the open conversation while it stays open — switching threads in the chat switches what the page is told, without reloading it — and its URL names the page and the conversation, so reload and Back restore it. An action without `context` opens the page for nothing in particular and binds to no conversation.
+- `window.openbot` — injected into every plugin frame, ahead of the page's own scripts:
+  - `openbot.context` is `{ plugin: {id}, action: {id}, thread: {id, title, persona} | null }`; `openbot.onContext(listener)` returns an unsubscribe function. Read it reactively — the title can arrive a moment after the id.
+  - The page's requests to its own page server carry `x-open-bot-thread`, `x-open-bot-thread-title`, `x-open-bot-thread-persona` (title and persona percent-encoded — `decodeURIComponent` them); a header the page set itself is left alone, and requests to another origin carry none. The document request gets the same facts as query params (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`).
+  - `openbot.pane.navigate(path)` asks the pane to render another of the plugin's routes (the page reloads there), `openbot.pane.setWidth(share)` resizes it, `openbot.pane.close()` closes it.
+  - `openbot.db` — the synced database, only when the plugin declares one.
+- `dashboard.database` — a synced SQLite database for the plugin's own data: `{tables: [{name, columns: [{name, type, primaryKey?, notNull?, unique?, default?}], indexes?: [{name, columns, unique?}]}]}`. 1-32 tables, each with a primary key (text or integer columns — every copy addresses a row by it), columns typed `text`/`integer`/`real`/`blob`/`numeric`. The control plane holds the server copy, every dashboard frame mirrors it in the browser's SQLite, and the page server reads and writes the same data; a write is a transaction on the server copy whose resulting rows are appended to one ordered log each mirror replays — so every copy holds the same rows whoever wrote them.
+
+  ```json
+  {
+    "dashboard": {
+      "pages": { "entry": "server.ts", "ui": "server/index.html" },
+      "tabs": [{ "id": "notes", "title": "Notes", "kind": "app" }],
+      "actions": [{ "id": "open-notes", "label": "Notes", "icon": "📝", "tab": "notes", "context": ["thread"] }],
+      "database": {
+        "tables": [{
+          "name": "notes",
+          "columns": [
+            { "name": "id", "type": "text", "primaryKey": true },
+            { "name": "thread_id", "type": "text", "notNull": true },
+            { "name": "body", "type": "text", "notNull": true, "default": "" },
+            { "name": "updated_at", "type": "integer" }
+          ],
+          "indexes": [{ "name": "notes_thread", "columns": ["thread_id"] }]
+        }]
+      }
+    }
+  }
+  ```
+
+  In the page: `openbot.db.get(sql, params)` (first row), `.all(sql, params)`, `.run(sql, params)` → `{changes, lastInsertRowid}`, `.tx(stmts)` (several statements, one transaction → the results array), `.sync()`, `.onChange(listener)` (a write landed — re-query), `.status` (`starting` | `ready` | `offline` | `error`). Reads are `SELECT`s answered from the browser's copy; a write goes to the server and resolves once the copy holds it. Feature-check: `window.openbot?.db` is undefined for a plugin without a database and in the `ob-preview` embed (which carries no bridge). From the page server, through the control plane with the page token:
+
+  ```ts
+  // The page token is the credential: the control plane maps it to this
+  // user's install of this plugin.
+  const db = async (route: "query" | "exec", body: unknown) => {
+    const base = process.env.OPEN_BOT_CONTROL_URL ?? "http://open-bot:8787"
+    const res = await fetch(`${base}/api/plugins/db/${route}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-open-bot-page-token": process.env.OPEN_BOT_PAGE_TOKEN ?? "",
+      },
+      body: JSON.stringify(body),
+    })
+    return res.json()  // {columns, rows} | {seq, results} | {error, code}
+  }
+  const { rows } = await db("query", { sql: "SELECT body FROM notes WHERE thread_id = ?", params: [thread] })
+  await db("exec", { stmts: [{ sql: "INSERT INTO notes (id, thread_id, body) VALUES (?, ?, ?)", params: [id, thread, body] }] })
+  ```
+
+  Rules, enforced: a read is one `SELECT` (at most 1,000 rows); a write is `INSERT`/`UPDATE`/`DELETE`/`REPLACE` on declared tables only — no `PRAGMA`, `ATTACH`, `CREATE` or `ALTER`; a write takes at most 32 statements, changes at most 2,000 rows, and any statement that fails rolls the whole write back (a constraint refusal is a 400 with `code: "plugin_db_constraint"`); a value is at most 64 KB; the file is capped at 64 MB; a statement that outlives its 5 s budget is stopped (`503 plugin_db_timeout`). With the control plane out of reach a read still answers from the browser's copy and a write fails — never a silent local-only write. Adding a table, column or index in a later version migrates every copy; removing or retyping one does not. Integers past the safe range travel as `{$int: "..."}` and blobs as `{$blob: "<base64>"}` on the wire. Uninstalling the plugin deletes its database (disable keeps it); plugin databases are not in instance backups yet. The thread id arrives opaque — store it, never parse it.
+
+  Dev loop: server-side database calls work for an installed plugin (a local `ob-plugin install --path` runs your checkout with `bun --hot`); the `ob-preview` dev server has no page token the control plane knows, so its `db("query" | "exec")` answers 401 — exercise actions, context and the database from the installed copy: install, then click the chat's action button.
 
 ## Rules
 

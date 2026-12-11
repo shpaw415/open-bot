@@ -4,6 +4,7 @@ import { type PluginManifest, publicRouteAllowed } from "@open-bot/plugin-kit"
 import { wakeDesktop } from "./desktop-wake"
 import { endpoint } from "./docker"
 import { HttpError } from "./http-error"
+import { THREAD_HEADERS } from "./plugin-frame-bridge"
 import {
   ensurePluginPageServer,
   pageStateFor,
@@ -195,6 +196,9 @@ export function webhookHeaders(headers: Headers, token: string) {
   // The owner token is dashboard-only proof: an external caller must never
   // be able to present one through this surface, forged or leaked.
   out.delete("x-open-bot-owner-token")
+  // Which conversation a dashboard frame is for is the frame's statement
+  // alone: an external caller must never be able to pose as one.
+  for (const name of THREAD_HEADERS) out.delete(name)
   out.set("x-open-bot-page-token", token)
   return out
 }

@@ -3,7 +3,7 @@
   "id": "stock-dashboard",
   "name": "Stock Dashboard",
   "version": "1.0.0",
-  "description": "Example plugin dashboard: a live stock list with its own API for adds, removes, and live updates.",
+  "description": "Example plugin dashboard: a live stock list with its own API for adds, removes, and live updates, a chat action that opens per-conversation notes beside the chat, and the plugin's synced database.",
   "author": "open-bot",
   "repo": "shpaw415/open-bot-plugin-stock-dashboard",
   "category": "utilities",
@@ -35,6 +35,31 @@
           }
         ]
       }
-    ]
+    ],
+    "actions": [
+      {
+        "id": "open-notes",
+        "label": "Notes",
+        "icon": "📝",
+        "tab": "stock",
+        "path": "/notes",
+        "context": ["thread"],
+        "width": 0.4
+      }
+    ],
+    "database": {
+      "tables": [
+        {
+          "name": "notes",
+          "columns": [
+            { "name": "id", "type": "text", "primaryKey": true },
+            { "name": "thread_id", "type": "text", "notNull": true },
+            { "name": "body", "type": "text", "notNull": true, "default": "" },
+            { "name": "updated_at", "type": "integer" }
+          ],
+          "indexes": [{ "name": "notes_thread", "columns": ["thread_id"] }]
+        }
+      ]
+    }
   }
 }

@@ -280,9 +280,12 @@ export function rewritePreviewHtml(
   html: string,
   prefix: string,
   storageShim = false,
+  // More to run ahead of the page's own scripts, after the storage shim
+  // (a plugin frame's `window.openbot` bridge).
+  extraHead = "",
 ): string {
   const base = prefix.endsWith("/") ? prefix : `${prefix}/`
-  const head = storageShim ? FRAME_STORAGE_SHIM : ""
+  const head = (storageShim ? FRAME_STORAGE_SHIM : "") + extraHead
   // Root-absolute sub-resources: attribute form (href/src plus the
   // media-heavy srcset/poster), and url(...) inside inline <style> blocks —
   // the style element is HTML content, so the CSS rewrite below never sees

@@ -1,0 +1,197 @@
+import { searchParam, splitUrl } from "./back-nav"
+import {
+  PARAM_PLUGIN_ACTION,
+  PARAM_PLUGIN_PATH,
+  PARAM_PLUGIN_THREAD,
+  PARAM_THREAD,
+  WORKSPACE_TABS,
+  workspacePath,
+} from "./routes"
+import { buildSplitUrl, parseSplit } from "./split"
+import type { ThreadInfo } from "./thread-info"
+
+/**
+ * A plugin page opened beside a conversation.
+ *
+ * A chat action button (`dashboard.actions`) opens one of the plugin's app
+ * pages in the split screen. The pane is the app's own route —
+ * `/<pluginId>:<tabId>` — with three params riding its URL: the path it
+ * renders (`obpath`, when the action names another page than the tab's),
+ * the action that opened it (`obaction`), and the conversation it is for
+ * (`obthread`). Because the launch is in the pane's URL, reload, Back and
+ * Forward restore the same panel for the same conversation.
+ *
+ * `obthread` present (even empty) binds the pane to the conversation open
+ * in the other pane: switching threads there switches the conversation
+ * this page is told about (`followPluginPanels`), without reloading it.
+ * An action that did not ask for thread context binds nothing.
+ */
+
+export type PluginPanelLaunch = {
+  /** Path the page renders instead of the tab's own; null for the tab's. */
+  path: string | null
+  /** Id of the action that opened the pane; null for a plain app tab. */
+  actionId: string | null
+  /** The conversation the pane follows ("" while none is open); null when
+   * the pane is not bound to one. */
+  threadId: string | null
+}
+
+export const THREAD_ID_SHAPE = /^[A-Za-z0-9_.:#@-]{1,200}$/
+const ACTION_ID_SHAPE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const WORKSPACE_PATHS = new Set(WORKSPACE_TABS.map(workspacePath))
+
+/** A plugin-server-relative path: root-relative, no traversal, bounded. */
+export function pluginPathShape(path: string): string | null {
+  if (!path.startsWith("/") || path.startsWith("//") || path.length > 200) {
+    return null
+  }
+  if (
+    path.includes("\0") ||
+    path.includes("\\") ||
+    path.split("?")[0]?.includes("..")
+  ) {
+    return null
+  }
+  return path
+}
+
+/** The launch a pane's URL names, or null when it names none. */
+export function parsePluginLaunch(search: string): PluginPanelLaunch | null {
+  const params = new URLSearchParams(search)
+  const path = params.get(PARAM_PLUGIN_PATH)
+  const action = params.get(PARAM_PLUGIN_ACTION)
+  const bound = params.has(PARAM_PLUGIN_THREAD)
+  if (!path && !action && !bound) return null
+  const thread = params.get(PARAM_PLUGIN_THREAD) ?? ""
+  return {
+    path: path ? pluginPathShape(path) : null,
+    actionId: action && ACTION_ID_SHAPE.test(action) ? action : null,
+    threadId: bound ? (THREAD_ID_SHAPE.test(thread) ? thread : "") : null,
+  }
+}
+
+/** The pane URL for an app tab opened by an action. */
+export function pluginPanelUrl(
+  tabKey: string,
+  launch: {
+    path?: string | null
+    threadId?: string | null
+    actionId?: string | null
+  },
+): string {
+  const params = new URLSearchParams()
+  if (launch.path) params.set(PARAM_PLUGIN_PATH, launch.path)
+  if (launch.threadId !== null && launch.threadId !== undefined) {
+    params.set(PARAM_PLUGIN_THREAD, launch.threadId)
+  }
+  if (launch.actionId) params.set(PARAM_PLUGIN_ACTION, launch.actionId)
+  const search = params.toString()
+  return `/${tabKey}${search ? `?${search}` : ""}`
+}
+
+function isBound(search: string): boolean {
+  return new URLSearchParams(search).has(PARAM_PLUGIN_THREAD)
+}
+
+function withBoundThread(
+  part: { pathname: string; search: string },
+  thread: string,
+): { pathname: string; search: string } {
+  const params = new URLSearchParams(part.search)
+  params.set(PARAM_PLUGIN_THREAD, thread)
+  const search = params.toString()
+  return { pathname: part.pathname, search: search ? `?${search}` : "" }
+}
+
+// The conversation a pane's URL names, when that pane is a chat view:
+// "" for a chat with no thread open, null for anything else.
+function openThread(part: { pathname: string; search: string }): string | null {
+  if (!WORKSPACE_PATHS.has(part.pathname)) return null
+  return searchParam(part.search, PARAM_THREAD)
+}
+
+/**
+ * Keep every bound plugin pane on the conversation open in the other pane.
+ * Called on the full URL (primary + `?split=`) before it is written to
+ * history, so a thread switch pushes one pair entry that names both panes
+ * as they now stand, and Back returns to the previous pair.
+ */
+export function followPluginPanels(fullUrl: string): string {
+  const primary = splitUrl(fullUrl)
+  const secondary = parseSplit(primary.search)
+  if (!secondary) return fullUrl
+  const inner = splitUrl(secondary)
+  let nextInner = inner
+  let nextPrimary = primary
+  if (isBound(inner.search)) {
+    const thread = openThread(primary)
+    const bound = searchParam(inner.search, PARAM_PLUGIN_THREAD)
+    if (thread !== null && thread !== bound) {
+      nextInner = withBoundThread(inner, thread)
+    }
+  }
+  if (isBound(primary.search)) {
+    const thread = openThread(inner)
+    const bound = searchParam(primary.search, PARAM_PLUGIN_THREAD)
+    if (thread !== null && thread !== bound) {
+      nextPrimary = withBoundThread(primary, thread)
+    }
+  }
+  if (nextInner === inner && nextPrimary === primary) return fullUrl
+  return buildSplitUrl(
+    nextPrimary.pathname + nextPrimary.search,
+    nextInner.pathname + nextInner.search,
+  )
+}
+
+/** What a plugin frame is told it was opened for (see control's bridge). */
+export type PluginFrameContext = {
+  plugin: { id: string }
+  action: { id: string | null }
+  thread: { id: string; title: string; persona: string | null } | null
+}
+
+export function pluginFrameContext(
+  pluginId: string,
+  launch: PluginPanelLaunch | null,
+  info?: ThreadInfo,
+): PluginFrameContext {
+  const threadId = launch?.threadId || ""
+  return {
+    plugin: { id: pluginId },
+    action: { id: launch?.actionId ?? null },
+    thread: threadId
+      ? {
+          id: threadId,
+          title: (info?.title ?? "").slice(0, 500),
+          persona: info?.persona ?? null,
+        }
+      : null,
+  }
+}
+
+/**
+ * The frame URL with the launch on it: the plugin's page server reads the
+ * conversation off the document request, and the bridge seeds
+ * `openbot.context` from it before the shell says anything.
+ */
+export function pluginFrameQuery(
+  frameUrl: string,
+  context: PluginFrameContext,
+): string {
+  const base = "http://open-bot.invalid"
+  const url = new URL(frameUrl, base)
+  url.searchParams.set("obplugin", context.plugin.id)
+  if (context.action.id) url.searchParams.set("obaction", context.action.id)
+  if (context.thread) {
+    url.searchParams.set("obthread", context.thread.id)
+    if (context.thread.title)
+      url.searchParams.set("obtitle", context.thread.title)
+    if (context.thread.persona) {
+      url.searchParams.set("obpersona", context.thread.persona)
+    }
+  }
+  const absolute = url.toString()
+  return frameUrl.startsWith("/") ? absolute.slice(base.length) : absolute
+}

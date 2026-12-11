@@ -20,6 +20,13 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  PLUGIN_DB_CHANGE_ROWS_MAX,
+  PLUGIN_DB_ROWS_MAX,
+  PLUGIN_DB_SIZE_MAX_MB,
+  PLUGIN_DB_STMTS_MAX,
+  PLUGIN_DB_TIMEOUT_MS,
+} from "./database"
+import {
   PAGE_START_TIMEOUT_DEFAULT_SECONDS,
   PAGE_START_TIMEOUT_MAX_SECONDS,
   PAGE_START_TIMEOUT_MIN_SECONDS,
@@ -176,6 +183,109 @@ describe("docs drift", () => {
     expect(readFileSync(seedSkill("plugin/SKILL.md"), "utf8")).toContain(
       "payloads.md",
     )
+  })
+
+  // Chat actions and the synced database: every surface an author reads
+  // names both, states the limits the engines enforce, and ships manifest
+  // snippets that validate.
+  test("chat actions and the synced database are taught with their limits", () => {
+    const mdx = readFileSync(
+      join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+      "utf8",
+    )
+    const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    const card = readFileSync(seedSkill("plugin-creator/panels.md"), "utf8")
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+    for (const [doc, name] of [
+      [pluginSkill, "plugin/SKILL.md"],
+      [card, "plugin-creator/panels.md"],
+      [cli, "scripts/ob-plugin.sh"],
+      [mdx, "plugins.mdx"],
+    ] as const) {
+      for (const field of [
+        "dashboard.actions",
+        "dashboard.database",
+        "window.openbot",
+      ]) {
+        expect(doc.includes(field), `${name}: ${field}`).toBe(true)
+      }
+    }
+    // The card is reachable from its index and from the page card.
+    for (const path of [
+      "plugin-creator/SKILL.md",
+      "plugin-creator/pages-theme.md",
+      "plugin-creator/manifest.md",
+    ]) {
+      expect(readFileSync(seedSkill(path), "utf8")).toContain("panels.md")
+    }
+    const limits = [
+      readable(PLUGIN_DB_CHANGE_ROWS_MAX),
+      readable(PLUGIN_DB_ROWS_MAX),
+      String(PLUGIN_DB_STMTS_MAX),
+      `${PLUGIN_DB_SIZE_MAX_MB} MB`,
+      `${PLUGIN_DB_TIMEOUT_MS / 1000} s`,
+      "64 KB",
+    ]
+    for (const [doc, name] of [
+      [pluginSkill, "plugin/SKILL.md"],
+      [card, "plugin-creator/panels.md"],
+      [mdx, "plugins.mdx"],
+    ] as const) {
+      for (const limit of limits) {
+        expect(doc.includes(limit), `${name}: ${limit}`).toBe(true)
+      }
+      // Said in all three: the files are not in backups yet.
+      expect(doc.includes("not in instance backups"), `${name}: backups`).toBe(
+        true,
+      )
+    }
+    // The files live where the docs say, and uninstall removes them.
+    const control = (file: string) =>
+      readFileSync(join(repoRoot, "apps/control/src", file), "utf8")
+    expect(control("plugin-db.ts")).toContain('"plugin-db"')
+    expect(control("plugins-apply.ts")).toContain(
+      "deletePluginDatabase(user.id, row.pluginId)",
+    )
+  })
+
+  test("the manifest snippets for actions and the database validate", () => {
+    const base = {
+      id: "notes-pro",
+      name: "Notes Pro",
+      version: "1.0.0",
+      description: "Notes beside the conversation.",
+      author: "open-bot",
+      repo: "shpaw415/open-bot-plugin-notes-pro",
+      category: "utilities",
+      tags: [],
+    }
+    const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    const json = (text: string) =>
+      [...text.matchAll(/```json\n([\s\S]*?)```/g)].map(
+        (match) => match[1] ?? "",
+      )
+    const snippets = [
+      ...json(readFileSync(seedSkill("plugin-creator/panels.md"), "utf8")),
+      ...json(
+        pluginSkill.slice(
+          pluginSkill.indexOf("## Chat actions, thread context"),
+        ),
+      ),
+    ]
+    expect(snippets.length).toBeGreaterThanOrEqual(3)
+    for (const snippet of snippets) {
+      const dashboard = (JSON.parse(snippet) as { dashboard: unknown })
+        .dashboard
+      const result = validatePluginManifest({
+        ...base,
+        files: [
+          { name: "server.ts", source: "server/server.ts", exec: true },
+          { name: "index.html", source: "server/index.html", exec: false },
+        ],
+        dashboard,
+      })
+      expect(result.ok, JSON.stringify(result)).toBe(true)
+    }
   })
 
   test("the docs site teaches the lazy page-server lifecycle and real ports", () => {

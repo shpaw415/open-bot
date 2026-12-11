@@ -1,0 +1,209 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+// A DOM for this file only. Bun orders test files by size, and a file that
+// server-renders (header.render.test.tsx) relies on `document` being
+// undefined — mui-lite portals as soon as a DOM exists — so what this file
+// registers, it unregisters.
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+
+import { afterAll, describe, expect, test } from "bun:test"
+import { act } from "react"
+import { createRoot } from "react-dom/client"
+import {
+  type PluginAction,
+  PluginActionRow,
+  pluginActionsOf,
+  pluginActionUrl,
+} from "./plugin-actions"
+import { type PluginTab, pluginTabs } from "./plugin-tabs"
+import type { InstalledPluginInfo } from "./plugin-ui"
+
+afterAll(() => {
+  if (registeredHere) GlobalRegistrator.unregister()
+})
+
+// A plugin's chat action buttons (`dashboard.actions`): what they open,
+// when they wait for a conversation, and what the pane is told.
+
+const plugin = (overrides: {
+  id?: string
+  enabled?: boolean
+  actions?: unknown
+  tabs?: unknown
+}): InstalledPluginInfo =>
+  ({
+    id: "row",
+    pluginId: overrides.id ?? "notes-pro",
+    version: "1.0.0",
+    name: "Notes",
+    description: "",
+    author: "a",
+    repo: "a/b",
+    enabled: overrides.enabled ?? true,
+    permissions: [],
+    manifest: {
+      dashboard: {
+        pages: { entry: "server.ts" },
+        tabs: overrides.tabs ?? [
+          { id: "board", title: "Board", kind: "app" },
+          {
+            id: "log",
+            title: "Log",
+            kind: "page",
+            cards: [{ kind: "markdown", text: "x" }],
+          },
+        ],
+        actions: overrides.actions ?? [
+          {
+            id: "open-board",
+            label: "Board",
+            icon: "📋",
+            tab: "board",
+            context: ["thread"],
+          },
+          {
+            id: "tools",
+            label: "Tools",
+            tab: "board",
+            path: "/tools",
+            width: 0.4,
+          },
+        ],
+      },
+    },
+    readme: null,
+    createdAt: 0,
+    updatedAt: 0,
+  }) as unknown as InstalledPluginInfo
+
+const tabsOf = (plugins: InstalledPluginInfo[]): PluginTab[] =>
+  pluginTabs(plugins)
+
+describe("plugin chat actions", () => {
+  test("come from enabled plugins, and only for a tab the pane can render", () => {
+    const actions = pluginActionsOf([plugin({})], tabsOf([plugin({})]))
+    expect(actions).toEqual([
+      {
+        key: "notes-pro:open-board",
+        pluginId: "notes-pro",
+        pluginName: "Notes",
+        label: "Board",
+        icon: "📋",
+        tabKey: "notes-pro:board",
+        path: null,
+        thread: true,
+        width: null,
+      },
+      {
+        key: "notes-pro:tools",
+        pluginId: "notes-pro",
+        pluginName: "Notes",
+        label: "Tools",
+        icon: undefined,
+        tabKey: "notes-pro:board",
+        path: "/tools",
+        thread: false,
+        width: 0.4,
+      },
+    ])
+    expect(
+      pluginActionsOf([plugin({ enabled: false })], tabsOf([plugin({})])),
+    ).toEqual([])
+    // A page tab, or a tab of another plugin, is not a page a pane renders.
+    expect(
+      pluginActionsOf(
+        [
+          plugin({
+            actions: [
+              { id: "a", label: "A", tab: "log" },
+              { id: "b", label: "B", tab: "other:board" },
+            ],
+          }),
+        ],
+        tabsOf([plugin({})]),
+      ),
+    ).toEqual([])
+    // A width outside the window's bounds is the default, not an error.
+    expect(
+      pluginActionsOf(
+        [
+          plugin({
+            actions: [{ id: "a", label: "A", tab: "board", width: 0.95 }],
+          }),
+        ],
+        tabsOf([plugin({})]),
+      )[0]?.width,
+    ).toBeNull()
+  })
+
+  test("open the pane for the conversation when the action asked for it", () => {
+    const actions = pluginActionsOf([plugin({})], tabsOf([plugin({})]))
+    const bound = actions[0] as PluginAction
+    const unbound = actions[1] as PluginAction
+    expect(pluginActionUrl(bound, "ses_a")).toBe(
+      "/notes-pro:board?obthread=ses_a&obaction=open-board",
+    )
+    expect(pluginActionUrl(unbound, "ses_a")).toBe(
+      "/notes-pro:board?obpath=%2Ftools&obaction=tools",
+    )
+  })
+
+  test("wait for a conversation when they need one", async () => {
+    const actions = pluginActionsOf([plugin({})], tabsOf([plugin({})]))
+    const opened: [string, number | null][] = []
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    const render = (threadId: string) => {
+      act(() => {
+        root.render(
+          <PluginActionRow
+            actions={actions}
+            threadId={threadId}
+            onOpen={(url, width) => opened.push([url, width])}
+          />,
+        )
+      })
+    }
+    const buttons = () => Array.from(container.querySelectorAll("button"))
+    const click = (label: string) => {
+      const target = buttons().find((button) =>
+        button.textContent?.includes(label),
+      )
+      if (!target) throw new Error(`${label} did not render`)
+      act(() => {
+        target.dispatchEvent(new MouseEvent("click", { bubbles: true }))
+      })
+    }
+    render("")
+    expect(buttons()).toHaveLength(2)
+    expect(buttons()[0]?.disabled).toBe(true)
+    expect(buttons()[0]?.title).toContain("Ouvrez une conversation")
+    expect(buttons()[1]?.disabled).toBe(false)
+    click("Board")
+    click("Tools")
+    // The one that needs a conversation did not open; the other did.
+    expect(opened).toEqual([
+      ["/notes-pro:board?obpath=%2Ftools&obaction=tools", 0.4],
+    ])
+    render("ses_a")
+    expect(buttons()[0]?.disabled).toBe(false)
+    click("Board")
+    expect(opened.at(-1)).toEqual([
+      "/notes-pro:board?obthread=ses_a&obaction=open-board",
+      null,
+    ])
+    act(() => root.unmount())
+    // No actions: nothing to show.
+    const empty = document.createElement("div")
+    const emptyRoot = createRoot(empty)
+    act(() => {
+      emptyRoot.render(
+        <PluginActionRow actions={[]} threadId="" onOpen={() => {}} />,
+      )
+    })
+    expect(empty.childNodes).toHaveLength(0)
+    act(() => emptyRoot.unmount())
+  })
+})

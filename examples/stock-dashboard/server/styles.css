@@ -89,3 +89,33 @@ td button {
   border: 1px solid var(--border);
   padding: 4px 10px;
 }
+
+.muted {
+  color: var(--muted);
+}
+
+#note-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+#note-list li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+#note-list button {
+  background: var(--surface);
+  color: var(--danger);
+  border: 1px solid var(--border);
+  padding: 4px 10px;
+}
+
+input[name="body"] {
+  flex: 1;
+}

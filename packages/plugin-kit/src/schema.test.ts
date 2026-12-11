@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  PLUGIN_ACTION_CONTEXTS,
+  PLUGIN_DB_COLUMNS_MAX,
+  PLUGIN_DB_INDEXES_MAX,
+  PLUGIN_DB_NAME_PATTERN,
+  PLUGIN_DB_TABLES_MAX,
+  PLUGIN_DB_TYPES,
+} from "./database"
+import {
   AGENT_NAME_PATTERN,
   COMMAND_PATTERN,
   FILE_NAME_PATTERN,
@@ -10,6 +18,8 @@ import {
   PAGE_START_TIMEOUT_DEFAULT_SECONDS,
   PAGE_START_TIMEOUT_MAX_SECONDS,
   PAGE_START_TIMEOUT_MIN_SECONDS,
+  PLUGIN_ACTION_WIDTH_MAX,
+  PLUGIN_ACTION_WIDTH_MIN,
   PLUGIN_CONFIG_TYPES,
   PLUGIN_HOOK_EVENTS,
   PLUGIN_ID_PATTERN,
@@ -110,6 +120,20 @@ describe("plugin schema", () => {
       top.opencode.properties.agentTools.additionalProperties.propertyNames
         .pattern,
     ).toBe(TOOL_GLOB_PATTERN.source)
+    // Split-pane actions and the synced database mirror the validator.
+    const actions = top.dashboard.properties.actions.items.properties
+    expect(actions.id.pattern).toBe(slug)
+    expect(actions.context.items.enum).toEqual([...PLUGIN_ACTION_CONTEXTS])
+    expect(actions.width.minimum).toBe(PLUGIN_ACTION_WIDTH_MIN)
+    expect(actions.width.maximum).toBe(PLUGIN_ACTION_WIDTH_MAX)
+    const database = top.dashboard.properties.database.properties.tables.items
+    expect(database.properties.name.pattern).toBe(PLUGIN_DB_NAME_PATTERN.source)
+    expect(database.properties.columns.items.properties.name.pattern).toBe(
+      PLUGIN_DB_NAME_PATTERN.source,
+    )
+    expect(database.properties.columns.items.properties.type.enum).toEqual([
+      ...PLUGIN_DB_TYPES,
+    ])
   })
 
   test("mirrors the validator limits", () => {
@@ -169,6 +193,24 @@ describe("plugin schema", () => {
     expect(
       top.dashboard.properties.mentions.items.properties.path.maxLength,
     ).toBe(200)
+    expect(top.dashboard.properties.actions.maxItems).toBe(8)
+    expect(
+      top.dashboard.properties.actions.items.properties.label.maxLength,
+    ).toBe(48)
+    expect(
+      top.dashboard.properties.actions.items.properties.icon.maxLength,
+    ).toBe(TAB_ICON_MAX_LENGTH)
+    expect(top.dashboard.properties.database.properties.tables.maxItems).toBe(
+      PLUGIN_DB_TABLES_MAX,
+    )
+    expect(
+      top.dashboard.properties.database.properties.tables.items.properties
+        .columns.maxItems,
+    ).toBe(PLUGIN_DB_COLUMNS_MAX)
+    expect(
+      top.dashboard.properties.database.properties.tables.items.properties
+        .indexes.maxItems,
+    ).toBe(PLUGIN_DB_INDEXES_MAX)
     expect(top.setup.properties.commands.maxItems).toBe(16)
     expect(top.setup.properties.commands.items.maxLength).toBe(500)
     expect(

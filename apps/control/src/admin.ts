@@ -27,6 +27,7 @@ import {
 } from "./media-vault"
 import { model3dProviderById, model3dProviderPublic } from "./model3d-providers"
 import { randomToken } from "./passwords"
+import { deleteUserPluginDatabases } from "./plugin-db"
 import { destroyUserSandboxes } from "./sandbox"
 import { DISK_CAP_KEY, desktopDiskMaxGb, MAX_DISK_CAP_GB } from "./stats"
 import { system1ProviderById, system1ProviderPublic } from "./system1"
@@ -655,6 +656,7 @@ export async function handleAdmin(
     await destroyDesktop(target.id)
     deleteUserMedia(db, target.id)
     deleteUserVault(db, target.id)
+    deleteUserPluginDatabases(target.id)
     db.deleteUser(target.id)
     return json({ ok: true })
   }

@@ -24,8 +24,8 @@ import {
   useLocationSearch,
 } from "./back-nav"
 import { Config } from "./Config"
-import { ConversationsProvider } from "./conversations"
 import { CronView } from "./CronView"
+import { ConversationsProvider } from "./conversations"
 import { Dashboard } from "./Dashboard"
 import { clearComposerSeed, setComposerSeed } from "./dashboard-data"
 import { useOverlayA11y } from "./dialog-a11y"
@@ -50,6 +50,7 @@ import { Login, SetCredentials } from "./Login"
 import { createPopGuard } from "./nav-guard"
 import { clearNotices, markNoticesForSession } from "./notices"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
+import { followPluginPanels } from "./plugin-panel"
 import {
   PluginAppsView,
   type PluginsViewStatus,
@@ -359,7 +360,10 @@ export function App() {
   // Exact navigation: push `next` (pathname+search) as a fresh page entry.
   // Back layers belong to the page being left, so they close silently
   // first and the new entry starts layer-free.
-  const goExact = useCallback((next: string) => {
+  const goExact = useCallback((requested: string) => {
+    // A plugin pane bound to a conversation stays on the one open in the
+    // other pane: every URL written to history names a consistent pair.
+    const next = followPluginPanels(requested)
     const current = location.pathname + location.search
     if (next === current) return
     const { pathname } = splitUrl(next)
@@ -401,7 +405,8 @@ export function App() {
     [goExact],
   )
 
-  const replace = useCallback((next: string) => {
+  const replace = useCallback((requested: string) => {
+    const next = followPluginPanels(requested)
     const { pathname } = splitUrl(next)
     const id = popGuardRef.current?.tagReplace(posRef.current) ?? 0
     history.replaceState(
@@ -852,6 +857,34 @@ function Shell({
     else openSplit()
   }
 
+  /** The share of the window `pane` takes (the ratio is the primary's). */
+  function setPaneShare(pane: 1 | 2, share: number) {
+    const ratio = clampSplitRatio(pane === 1 ? share : 1 - share)
+    splitRatioRef.current = ratio
+    setSplitRatio(ratio)
+  }
+
+  /** A chat action opens a plugin page in the split, beside the chat. */
+  function openPluginPane(url: string, width: number | null, from: 1 | 2) {
+    if (width !== null) setPaneShare(from === 1 ? 2 : 1, width)
+    const secondary = parseSplit(location.search)
+    if (from === 1) {
+      // The chat is the primary pane: the page is the second one.
+      goExact(
+        buildSplitUrl(
+          secondary ? stripSplit(currentFullUrl()) : currentFullUrl(),
+          url,
+        ),
+      )
+      setFocusPane(2)
+    } else {
+      // After a swap the chat is the second pane: the page opens in the
+      // first, and the chat stays where the person left it.
+      goExact(buildSplitUrl(url, secondary ?? currentFullUrl()))
+      setFocusPane(1)
+    }
+  }
+
   function onSplitDrag(event: React.PointerEvent<HTMLDivElement>) {
     event.preventDefault()
     const row = splitRowRef.current
@@ -1071,6 +1104,7 @@ function Shell({
     paneOpenReply: (sessionId: string) => void,
     paneOpenNewThread: (seed?: string) => void,
     paneBlankRef: { current: boolean },
+    pane: 1 | 2,
   ) => {
     if (route.view === "admin") {
       return me.role === "admin" ? (
@@ -1137,6 +1171,13 @@ function Shell({
           onClose={() => paneGo("/apps")}
           onAddPlugin={() => paneGo("/config/plugins")}
           onManagePlugins={() => paneGo("/config/plugins")}
+          meId={me.id}
+          onCloseSplit={
+            splitOpen ? () => maximizePane(pane === 1 ? 2 : 1) : undefined
+          }
+          onPaneWidth={
+            splitOpen ? (share) => setPaneShare(pane, share) : undefined
+          }
         />
       )
     if (route.view === "plugin-pending") {
@@ -1227,6 +1268,7 @@ function Shell({
         onTab={(next) => paneGo(workspacePath(next))}
         onMeRefreshed={setMe}
         blankChatRef={paneBlankRef}
+        onOpenPluginPanel={(url, width) => openPluginPane(url, width, pane)}
       />
     )
   }
@@ -1237,6 +1279,7 @@ function Shell({
     makeOpenReply(1, primaryGo),
     makeOpenNewThread(1, primaryGo, blankChatRef),
     blankChatRef,
+    1,
   )
   const secondaryContent =
     secondaryParsed && splitOpen
@@ -1246,6 +1289,7 @@ function Shell({
           makeOpenReply(2, secondaryGo),
           makeOpenNewThread(2, secondaryGo, blankChatRef2),
           blankChatRef2,
+          2,
         )
       : null
 

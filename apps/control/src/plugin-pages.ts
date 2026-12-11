@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, timingSafeEqual } from "node:crypto"
 import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import type { Db, InstalledPlugin, User } from "@open-bot/db"
@@ -14,6 +14,12 @@ import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { instanceLanguage } from "./language"
 import { randomToken } from "./passwords"
 import { PLUGIN_UI_FILE_NAME } from "./plugin-artifact"
+import {
+  applyThreadContext,
+  pluginFrameBridge,
+  THREAD_HEADERS,
+  threadContextOf,
+} from "./plugin-frame-bridge"
 import {
   frameNoticeHtml,
   rewritePreviewCss,
@@ -1713,6 +1719,45 @@ export function pendingPluginPageRestartsCount() {
   return pendingRestarts.size
 }
 
+// Which user's which plugin runs under a page token — what a page server
+// presents when it calls the control plane itself (the plugin database).
+// Compared by digest, in constant time: the token is a bearer credential.
+export function pageServerByToken(
+  token: string,
+): { userId: string; pluginId: string } | null {
+  if (!/^[0-9a-f]{64}$/.test(token)) return null
+  const wanted = createHash("sha256").update(token).digest()
+  let found: { userId: string; pluginId: string } | null = null
+  for (const [key, state] of states) {
+    if (
+      timingSafeEqual(createHash("sha256").update(state.token).digest(), wanted)
+    ) {
+      const at = key.indexOf("\0")
+      found = {
+        userId: key.slice(0, at),
+        pluginId: key.slice(at + 1),
+      }
+    }
+  }
+  return found
+}
+
+// A running page server's token, without a server: what a test needs to
+// exercise the page-token routes (the plugin database) as a page server.
+export function registerPageTokenForTests(
+  userId: string,
+  pluginId: string,
+  token: string,
+) {
+  states.set(stateKey(userId, pluginId), {
+    port: 4741,
+    token,
+    ownerToken: randomToken(),
+    startedAt: Date.now(),
+    alwaysOn: false,
+  })
+}
+
 export function clearPluginPageState() {
   for (const timer of pendingRestarts.values()) clearTimeout(timer)
   pendingRestarts.clear()
@@ -1806,6 +1851,20 @@ export async function handlePluginPagesStatus(
   return Response.json(body)
 }
 
+// Whether a stored manifest declares a synced database — the frame bridge
+// offers `openbot.db` only then. Older snapshots are plain objects: judged
+// by shape, not by the validator.
+export function pluginDeclaresDatabase(manifest: unknown): boolean {
+  const database = (manifest as { dashboard?: { database?: unknown } } | null)
+    ?.dashboard?.database
+  return (
+    Boolean(database) &&
+    typeof database === "object" &&
+    Array.isArray((database as { tables?: unknown }).tables) &&
+    (database as { tables: unknown[] }).tables.length > 0
+  )
+}
+
 // Shared request-shaping for both plugin page proxies (/api/pages and the
 // _frame path): the client's headers are stripped of anything that could
 // confuse the upstream or leak identity, the page token rides in, and the
@@ -1832,6 +1891,9 @@ export function strippedHeaders(
   // a client copy is replaced or dropped, never forwarded as-is.
   if (contextId) out.set("x-open-bot-context", contextId)
   else out.delete("x-open-bot-context")
+  // Which conversation a frame is for is the frame's own statement: only
+  // the frame proxy forwards it (put back, shaped, by applyThreadContext).
+  for (const name of THREAD_HEADERS) out.delete(name)
   if (language) out.set("x-open-bot-language", language)
   out.set("cache-control", "no-cache")
   out.set("referrer-policy", "no-referrer")
@@ -1842,6 +1904,7 @@ async function rewritePageBody(
   upstream: Response,
   prefix: string,
   storageShim = false,
+  extraHead = "",
 ): Promise<Response> {
   const type = upstream.headers.get("content-type") ?? ""
   const html = type.includes("text/html")
@@ -1854,7 +1917,7 @@ async function rewritePageBody(
   if (bytes.byteLength > 8_000_000) return upstream
   const text = new TextDecoder().decode(bytes)
   const body = html
-    ? rewritePreviewHtml(text, prefix, storageShim)
+    ? rewritePreviewHtml(text, prefix, storageShim, extraHead)
     : rewritePreviewCss(text, prefix)
   const headers = new Headers(upstream.headers)
   headers.delete("content-length")
@@ -2282,15 +2345,17 @@ export async function proxyPluginPageFrame(
   // gets no body anyway, and skipping the rewrite avoids re-buffering an
   // 8 MB UI bundle on every keep-alive.
   const head = req.method === "HEAD"
+  const upstreamHeaders = strippedHeaders(
+    req.headers,
+    state.token,
+    instanceLanguage(db),
+    state.ownerToken,
+    grant.contextId,
+  )
+  applyThreadContext(upstreamHeaders, threadContextOf(req.headers))
   const upstream = await fetch(dest, {
     method: head ? "GET" : req.method,
-    headers: strippedHeaders(
-      req.headers,
-      state.token,
-      instanceLanguage(db),
-      state.ownerToken,
-      grant.contextId,
-    ),
+    headers: upstreamHeaders,
     body: head || req.method === "GET" ? undefined : req.body,
     redirect: "manual",
     duplex: "half",
@@ -2313,7 +2378,9 @@ export async function proxyPluginPageFrame(
     // Sandboxed opaque origin: keep storage-using pages alive and let edge
     // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). The
     // direct /api/pages proxy is session-credentialed and needs no shim.
+    // Then `window.openbot`: context, the synced database and the pane.
     true,
+    pluginFrameBridge({ db: pluginDeclaresDatabase(row.manifest) }),
   )
   return pageFrameCors(req, rewritten)
 }

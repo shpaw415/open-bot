@@ -41,6 +41,7 @@ import {
   fetchPluginArtifact,
   PLUGIN_UI_FILE_NAME,
 } from "./plugin-artifact"
+import { deletePluginDatabase } from "./plugin-db"
 import type { InstallProgress } from "./plugin-install-receipts"
 import {
   readLocalPluginConfigGuide,
@@ -1009,6 +1010,8 @@ export async function applyPluginUninstall(
   // Sweep the guide even when the applied log lost its marker (upgrades from
   // versions before CONFIG.md, partially failed installs).
   await syncPluginConfigGuide(user.id, row.pluginId, null).catch(() => {})
+  // The plugin's database goes with it: what it stored was its own.
+  deletePluginDatabase(user.id, row.pluginId)
   db.deleteInstalledPlugin(user.id, row.pluginId)
   refreshMentionClashes(db, user.id)
   return { leftoverSkills }

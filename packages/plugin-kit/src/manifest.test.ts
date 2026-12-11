@@ -576,6 +576,343 @@ describe("plugin manifest", () => {
     expect(badPath.ok).toBe(false)
   })
 
+  const withPageServer = (dashboard: unknown) =>
+    validatePluginManifest({
+      ...valid,
+      files: [{ name: "server.js", source: "server.js" }],
+      dashboard,
+    })
+  const appTab = { id: "board", title: "Board", kind: "app" }
+  const refusals = (cases: [unknown, string][]) => {
+    for (const [actions, expected] of cases) {
+      const result = withPageServer({
+        pages: { entry: "server.js" },
+        tabs: [
+          appTab,
+          {
+            id: "notes",
+            title: "Notes",
+            kind: "page",
+            cards: [{ kind: "markdown", text: "x" }],
+          },
+        ],
+        actions,
+      })
+      expect(result.ok, JSON.stringify(actions)).toBe(false)
+      if (!result.ok) {
+        expect(
+          manifestIssuesText(result.issues),
+          JSON.stringify(actions),
+        ).toContain(expected)
+      }
+    }
+  }
+
+  test("actions open an app tab in a split pane and name their target", () => {
+    const good = withPageServer({
+      pages: { entry: "server.js" },
+      tabs: [appTab],
+      actions: [
+        {
+          id: "open-board",
+          label: "Board",
+          icon: "📋",
+          tab: "board",
+          path: "/board",
+          context: ["thread"],
+          width: 0.4,
+        },
+      ],
+    })
+    expect(good.ok).toBe(true)
+    if (good.ok) {
+      const action = good.manifest.dashboard?.actions?.[0]
+      expect(action?.tab).toBe("board")
+      expect(action?.path).toBe("/board")
+      expect(action?.context).toEqual(["thread"])
+      const summary = pluginPermissionSummary(good.manifest)
+      expect(summary).toContain(
+        "Adds 1 action button to the chat that open its pages in the split screen",
+      )
+      expect(summary).toContain(
+        "Reads the open conversation's id, title and persona when a panel is opened from it",
+      )
+    }
+    // Without thread context nothing about the conversation is read.
+    const plain = withPageServer({
+      pages: { entry: "server.js" },
+      tabs: [appTab],
+      actions: [{ id: "open-board", label: "Board", tab: "board" }],
+    })
+    expect(plain.ok).toBe(true)
+    if (plain.ok) {
+      expect(
+        pluginPermissionSummary(plain.manifest).some((line) =>
+          line.includes("Reads the open conversation"),
+        ),
+      ).toBe(false)
+    }
+    refusals([
+      [
+        [{ id: "x", label: "X", tab: "missing" }],
+        "must name one of this plugin's app tabs: missing",
+      ],
+      // A page tab has no page of its own to render.
+      [
+        [{ id: "x", label: "X", tab: "notes" }],
+        "must name one of this plugin's app tabs: notes",
+      ],
+      [
+        [{ id: "x", label: "X" }],
+        "action.tab is the id of this plugin's app tab",
+      ],
+      [
+        [{ id: "not a slug", label: "X", tab: "board" }],
+        "action.id must be a slug",
+      ],
+      [
+        [
+          { id: "x", label: "X", tab: "board" },
+          { id: "x", label: "Y", tab: "board" },
+        ],
+        "action.id must be unique",
+      ],
+      [[{ id: "x", label: "", tab: "board" }], "action.label is required"],
+      [
+        [{ id: "x", label: "<b>X</b>", tab: "board" }],
+        "action.label must be plain text",
+      ],
+      [
+        [{ id: "x", label: "X", tab: "board", icon: "https://x/y.png" }],
+        "no URLs or markup",
+      ],
+      [
+        [{ id: "x", label: "X", tab: "board", path: "/../x" }],
+        "plugin-server-relative path",
+      ],
+      [
+        [{ id: "x", label: "X", tab: "board", context: ["user"] }],
+        "entries are one of thread",
+      ],
+      [
+        [{ id: "x", label: "X", tab: "board", context: ["thread", "thread"] }],
+        "duplicate context: thread",
+      ],
+      [
+        [{ id: "x", label: "X", tab: "board", context: "thread" }],
+        "action.context must be a list",
+      ],
+      [
+        [{ id: "x", label: "X", tab: "board", width: 0.9 }],
+        "between 0.25 and 0.75",
+      ],
+      [
+        Array.from({ length: 9 }, (_, index) => ({
+          id: `a${index}`,
+          label: "A",
+          tab: "board",
+        })),
+        "actions must be a list (max 8)",
+      ],
+    ])
+    const noPages = withPageServer({
+      tabs: [appTab],
+      actions: [{ id: "x", label: "X", tab: "board" }],
+    })
+    expect(noPages.ok).toBe(false)
+    if (!noPages.ok) {
+      expect(manifestIssuesText(noPages.issues)).toContain(
+        "actions need dashboard.pages.entry declared",
+      )
+    }
+  })
+
+  test("the synced database declares keyed tables and serves through the page server", () => {
+    const notes = {
+      name: "notes",
+      columns: [
+        { name: "id", type: "text", primaryKey: true },
+        { name: "body", type: "text", notNull: true, default: "" },
+        { name: "n", type: "integer" },
+      ],
+      indexes: [{ name: "notes_n", columns: ["n"], unique: true }],
+    }
+    const withDatabase = (database: unknown) =>
+      withPageServer({
+        pages: { entry: "server.js" },
+        tabs: [],
+        database,
+      })
+    const good = withDatabase({ tables: [notes] })
+    expect(good.ok).toBe(true)
+    if (good.ok) {
+      expect(good.manifest.dashboard?.database?.tables[0]?.name).toBe("notes")
+      expect(pluginPermissionSummary(good.manifest)).toContain(
+        "Keeps a synced SQLite database for its own data (a server copy in the control plane, a copy in the browser)",
+      )
+    }
+    const cases: [unknown, string][] = [
+      ["notes", "dashboard.database must be an object"],
+      [{}, "dashboard.database.tables must be a list"],
+      [{ tables: [] }, "tables needs 1-32 tables"],
+      [{ tables: [notes, notes] }, "duplicate table: notes"],
+      [{ tables: [{ ...notes, name: "sqlite_master" }] }, "not sqlite*"],
+      [{ tables: [{ ...notes, name: "Notes" }] }, "table.name must be"],
+      [
+        { tables: [{ ...notes, columns: [{ name: "id", type: "text" }] }] },
+        "needs a primary key",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [{ name: "id", type: "blob", primaryKey: true }],
+            },
+          ],
+        },
+        "a primary-key column is text or integer",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [{ name: "id", type: "uuid", primaryKey: true }],
+            },
+          ],
+        },
+        "column.type must be one of",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [
+                { name: "id", type: "text", primaryKey: true },
+                { name: "id", type: "text" },
+              ],
+            },
+          ],
+        },
+        "duplicate column: id",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [{ name: "rowid", type: "integer", primaryKey: true }],
+            },
+          ],
+        },
+        "are reserved",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [{ name: "id", type: "text", primaryKey: "yes" }],
+            },
+          ],
+        },
+        "column.primaryKey must be a boolean",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [
+                {
+                  name: "id",
+                  type: "text",
+                  primaryKey: true,
+                  default: { now: 1 },
+                },
+              ],
+            },
+          ],
+        },
+        "column.default is a constant",
+      ],
+      [
+        {
+          tables: [
+            {
+              ...notes,
+              columns: [
+                { name: "id", type: "text", primaryKey: true, default: "a\nb" },
+              ],
+            },
+          ],
+        },
+        "no control characters",
+      ],
+      [
+        {
+          tables: [
+            { ...notes, indexes: [{ name: "notes_n", columns: ["missing"] }] },
+          ],
+        },
+        "unknown index column: missing",
+      ],
+      [
+        {
+          tables: [{ ...notes, indexes: [{ name: "notes", columns: ["n"] }] }],
+        },
+        "duplicate index name: notes",
+      ],
+      [
+        { tables: [{ ...notes, indexes: [{ name: "notes_n", columns: [] }] }] },
+        "needs at least one column",
+      ],
+      [
+        {
+          tables: [
+            notes,
+            {
+              ...notes,
+              name: "tags",
+              indexes: [{ name: "notes_n", columns: ["n"] }],
+            },
+          ],
+        },
+        "duplicate index name: notes_n",
+      ],
+    ]
+    for (const [database, expected] of cases) {
+      const result = withDatabase(database)
+      expect(result.ok, JSON.stringify(database)).toBe(false)
+      if (!result.ok) {
+        expect(
+          manifestIssuesText(result.issues),
+          JSON.stringify(database),
+        ).toContain(expected)
+      }
+    }
+    const tooMany = withDatabase({
+      tables: Array.from({ length: 33 }, (_, index) => ({
+        ...notes,
+        name: `t${index}`,
+        indexes: [],
+      })),
+    })
+    expect(tooMany.ok).toBe(false)
+    const noPages = validatePluginManifest({
+      ...valid,
+      dashboard: { tabs: [], database: { tables: [notes] } },
+    })
+    expect(noPages.ok).toBe(false)
+    if (!noPages.ok) {
+      expect(manifestIssuesText(noPages.issues)).toContain(
+        "dashboard.database needs dashboard.pages.entry declared",
+      )
+    }
+  })
+
   test("tab icons accept emoji or icon names and reject URLs", () => {
     const withIcon = (icon: unknown) =>
       validatePluginManifest({

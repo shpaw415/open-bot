@@ -3,7 +3,7 @@ import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { ApiHttpError, api } from "./api"
 import {
   type AppRecent,
@@ -16,8 +16,9 @@ import {
   writeFavorites,
   writeRecents,
 } from "./apps-grid"
+import { usePaneNav } from "./back-nav"
 import { HomeScreen } from "./home-screen"
-import { useMobile } from "./hooks"
+import { useEventStream, useMobile } from "./hooks"
 import {
   AddIcon,
   AppTileIcon,
@@ -29,13 +30,29 @@ import {
   tileHue,
 } from "./icons"
 import {
+  acquirePluginDb,
+  type PluginDbClient,
+  PluginDbError,
+  PluginDbRequestError,
+  releasePluginDb,
+} from "./plugin-db"
+import {
+  type PluginPanelLaunch,
+  parsePluginLaunch,
+  pluginFrameContext,
+  pluginFrameQuery,
+  pluginPathShape,
+} from "./plugin-panel"
+import {
   type InstalledPluginInfo,
   type PluginCardSpec,
   PluginCards,
   type PluginsStatus,
 } from "./plugin-ui"
+import { PARAM_PLUGIN_PATH } from "./routes"
 import Stack from "./stack"
 import { APPS_UI } from "./texts"
+import { subscribeThreadInfo, threadInfo } from "./thread-info"
 
 /** What the shell's apps view needs to know about the install-list fetch. */
 export type PluginsViewStatus = {
@@ -61,6 +78,8 @@ export type PluginTab = {
   dataUrl?: string
   pollSeconds?: number
   cards?: PluginCardSpec[]
+  /** The plugin declares a synced database: its frame gets `openbot.db`. */
+  hasDatabase?: boolean
 }
 
 export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
@@ -81,6 +100,9 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
         dataUrl: tab.dataUrl,
         pollSeconds: tab.pollSeconds,
         cards: tab.cards,
+        hasDatabase: Boolean(
+          plugin.manifest.dashboard?.database?.tables?.length,
+        ),
       })),
     )
 }
@@ -324,6 +346,28 @@ type FrameInbound = {
   ts?: number
   sdp?: string
   error?: string
+  // window.openbot (plugin-frame-bridge.ts in control): what the frame asks
+  // its host for — the conversation it follows, its database, its pane.
+  path?: unknown
+  width?: unknown
+  sql?: unknown
+  params?: unknown
+  stmts?: unknown
+  limit?: unknown
+}
+
+// A bridge request's answer, in the frame's own terms.
+function bridgeRefusal(error: unknown): { code: string; message: string } {
+  if (error instanceof PluginDbRequestError) {
+    return { code: error.code, message: error.message }
+  }
+  if (error instanceof PluginDbError) {
+    return { code: error.code, message: error.message }
+  }
+  return {
+    code: "plugin_db_unavailable",
+    message: error instanceof Error ? error.message : "the request failed",
+  }
 }
 
 // Serialized MIDIPort snapshot for the frame's fake MIDIAccess.
@@ -392,6 +436,11 @@ const UI_BUILD_KEY = "ob.build"
 // app it covers.
 const FRAME_SKELETON_MAX_MS = 8_000
 
+// A plugin database mirror is told of changes by the control plane's event
+// stream; this is the backstop for a stream that was down or a change made
+// by a page server while no event could be delivered.
+const PLUGIN_DB_POLL_MS = 30_000
+
 function AppTabSkeleton() {
   return (
     <Box
@@ -437,7 +486,26 @@ function AppTabError({
   )
 }
 
-function AppTab({ tab }: { tab: PluginTab }) {
+function AppTab({
+  tab,
+  launch = null,
+  identity = "",
+  onNavigate,
+  onClose,
+  onPaneWidth,
+}: {
+  tab: PluginTab
+  /** How a chat action opened this page: which conversation it follows. */
+  launch?: PluginPanelLaunch | null
+  /** The signed-in account — its id names the browser's copy of a database. */
+  identity?: string
+  /** The page asked to render another of the plugin's paths. */
+  onNavigate?: (path: string) => void
+  /** The page asked for its pane to close. */
+  onClose?: () => void
+  /** The page asked for a share of the window (0.25-0.75). */
+  onPaneWidth?: (share: number) => void
+}) {
   const [src, setSrc] = useState("")
   const [isolated, setIsolated] = useState(false)
   const [phase, setPhase] = useState<"minting" | "ready" | "error">("minting")
@@ -480,9 +548,9 @@ function AppTab({ tab }: { tab: PluginTab }) {
   >(new Map())
   const geoWatches = useRef<Map<string, number>>(new Map())
   const midiBridges = useRef<Map<string, MIDIAccess>>(new Map())
-  const postToFrame = (msg: Record<string, unknown>) => {
+  const postToFrame = useCallback((msg: Record<string, unknown>) => {
     frameRef.current?.contentWindow?.postMessage(msg, "*")
-  }
+  }, [])
   const denyPost = (req: MediaAsk, error: string) => {
     if (req.kind === "geo") {
       postToFrame({
@@ -759,6 +827,20 @@ function AppTab({ tab }: { tab: PluginTab }) {
           ? crypto.randomUUID()
           : `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
     }
+    // The launch rides the frame URL: the plugin's page server reads the
+    // conversation off its first request, and the bridge seeds
+    // `openbot.context` from it before the shell says anything.
+    const withLaunch = (frameUrl: string) =>
+      pluginFrameQuery(
+        frameUrl,
+        pluginFrameContext(
+          tab.pluginId,
+          launchRef.current,
+          launchRef.current?.threadId
+            ? threadInfo(launchRef.current.threadId)
+            : undefined,
+        ),
+      )
     const mint = () =>
       api<{ frameUrl: string; isolated?: boolean }>("/api/pages/frame", {
         method: "POST",
@@ -769,8 +851,8 @@ function AppTab({ tab }: { tab: PluginTab }) {
         }),
       }).then((body) => {
         if (!alive) return
-        current = body.frameUrl
-        setSrc(body.frameUrl)
+        current = withLaunch(body.frameUrl)
+        setSrc(current)
         setIsolated(Boolean(body.isolated))
         setPhase("ready")
         setError("")
@@ -848,6 +930,163 @@ function AppTab({ tab }: { tab: PluginTab }) {
       document.removeEventListener("visibilitychange", onVisibility)
     }
   }, [tab.pluginId, tab.path, nonce])
+  // ---- window.openbot: what the page asks its host for ---------------------
+  // The conversation the pane follows: its id is in the pane's URL; what
+  // is known about it (title, persona) comes from the chat's own list and
+  // is kept current while the pane is open.
+  const launchRef = useRef<PluginPanelLaunch | null>(launch)
+  launchRef.current = launch
+  const followedThread = launch?.threadId || ""
+  const postContext = useCallback(() => {
+    const context = pluginFrameContext(
+      tab.pluginId,
+      launchRef.current,
+      followedThread ? threadInfo(followedThread) : undefined,
+    )
+    postToFrame({ source: "open-bot-shell", type: "ob-context", context })
+  }, [postToFrame, tab.pluginId, followedThread])
+  useEffect(() => {
+    if (!launch || launch.threadId === null) return
+    postContext()
+    return subscribeThreadInfo(postContext)
+  }, [launch, postContext])
+  const onNavigateRef = useRef(onNavigate)
+  onNavigateRef.current = onNavigate
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
+  const onPaneWidthRef = useRef(onPaneWidth)
+  onPaneWidthRef.current = onPaneWidth
+
+  // The plugin's database: one client per account and plugin, kept while
+  // this frame is mounted. Its changes reach the page; the control plane's
+  // word (and a periodic pull) keep the browser's copy current.
+  const dbRef = useRef<PluginDbClient | null>(null)
+  const hasDatabase = Boolean(tab.hasDatabase) && identity !== ""
+  const { subscribe, reconnects } = useEventStream(hasDatabase)
+  useEffect(() => {
+    if (!hasDatabase) return
+    const client = acquirePluginDb({ pluginId: tab.pluginId, identity })
+    dbRef.current = client
+    void client.ready()
+    const offChange = client.onChange((seq) =>
+      postToFrame({ source: "open-bot-shell", type: "db-changed", seq }),
+    )
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible")
+        void client.sync().catch(() => {})
+    }, PLUGIN_DB_POLL_MS)
+    return () => {
+      clearInterval(timer)
+      offChange()
+      dbRef.current = null
+      releasePluginDb(client)
+    }
+  }, [hasDatabase, tab.pluginId, identity, postToFrame])
+  useEffect(() => {
+    if (!hasDatabase) return
+    return subscribe((event) => {
+      if (event.type !== "plugin-db.changed") return
+      const changed = event.properties as { pluginId?: string } | undefined
+      if (changed?.pluginId === tab.pluginId)
+        void dbRef.current?.sync().catch(() => {})
+    })
+  }, [subscribe, hasDatabase, tab.pluginId])
+  // A stream that came back may have missed a change while it was down.
+  useEffect(() => {
+    if (reconnects > 0) void dbRef.current?.sync().catch(() => {})
+  }, [reconnects])
+
+  const answerBridge = (data: FrameInbound, event: MessageEvent) => {
+    // These reach the dashboard's own APIs (the database, the split): only
+    // this tab's own frame may ask — not another frame on the page posing
+    // with the same source tag.
+    if (event.source !== frameRef.current?.contentWindow) return
+    const id = data.id ? String(data.id) : ""
+    const reply = (value: unknown) =>
+      postToFrame({ source: "open-bot-shell", id, ok: true, value })
+    const refuse = (error: unknown) =>
+      postToFrame({
+        source: "open-bot-shell",
+        id,
+        ok: false,
+        error: bridgeRefusal(error),
+      })
+    if (data.type === "ob-ready") {
+      postContext()
+      return
+    }
+    if (!id) return
+    if (data.type === "pane-navigate") {
+      const path = pluginPathShape(String(data.path ?? ""))
+      if (!path || !onNavigateRef.current) {
+        refuse(new PluginDbError("pane_refused", "not a path of this plugin"))
+        return
+      }
+      onNavigateRef.current(path)
+      reply(true)
+      return
+    }
+    if (data.type === "pane-close") {
+      if (!onCloseRef.current) {
+        refuse(new PluginDbError("pane_refused", "this page is not in a pane"))
+        return
+      }
+      onCloseRef.current()
+      reply(true)
+      return
+    }
+    if (data.type === "pane-width") {
+      const share = Number(data.width)
+      if (!(share >= 0.25 && share <= 0.75) || !onPaneWidthRef.current) {
+        refuse(
+          new PluginDbError("pane_refused", "a share is between 0.25 and 0.75"),
+        )
+        return
+      }
+      onPaneWidthRef.current(share)
+      reply(true)
+      return
+    }
+    const client = dbRef.current
+    if (data.type === "db-status") {
+      if (!client) {
+        refuse(
+          new PluginDbError(
+            "plugin_db_unavailable",
+            "this plugin declares no database",
+          ),
+        )
+        return
+      }
+      reply({ status: client.status })
+      return
+    }
+    if (!client) {
+      refuse(
+        new PluginDbError(
+          "plugin_db_unavailable",
+          "this plugin declares no database",
+        ),
+      )
+      return
+    }
+    const params = Array.isArray(data.params) ? data.params : []
+    const limit = Number(data.limit)
+    const run =
+      data.type === "db-query"
+        ? client.query(
+            String(data.sql ?? ""),
+            params,
+            Number.isFinite(limit) && limit > 0 ? limit : undefined,
+          )
+        : data.type === "db-write"
+          ? client.write(Array.isArray(data.stmts) ? (data.stmts as never) : [])
+          : data.type === "db-sync"
+            ? client.sync()
+            : null
+    if (!run) return
+    void run.then(reply, refuse)
+  }
   // Frame messages: consent asks, WebRTC answers, releases, and the shim's
   // blocked notice (see FRAME_STORAGE_SHIM in control's preview.ts).
   // biome-ignore lint/correctness/useExhaustiveDependencies: the handlers read refs and stable setters only; the listener binds once per mount
@@ -855,6 +1094,14 @@ function AppTab({ tab }: { tab: PluginTab }) {
     const onMessage = (event: MessageEvent) => {
       const data = event.data as FrameInbound | null
       if (!data || data.source !== "open-bot-frame") return
+      if (
+        data.type === "ob-ready" ||
+        data.type?.startsWith("db-") ||
+        data.type?.startsWith("pane-")
+      ) {
+        answerBridge(data, event)
+        return
+      }
       if (data.type === "media-blocked") {
         setMediaBlocked(
           typeof data.error === "string" && data.error
@@ -1164,7 +1411,12 @@ function AppTab({ tab }: { tab: PluginTab }) {
         {...appTabFrameProps(isolated)}
         referrerPolicy="no-referrer"
         style={{ width: "100%", height: "100%", border: "none" }}
-        onLoad={() => setFrameLoaded(true)}
+        onLoad={() => {
+          setFrameLoaded(true)
+          // The bridge announces itself when its script runs; a document
+          // that never asks still gets the conversation it was opened for.
+          postContext()
+        }}
       />
       {!frameLoaded ? (
         <Box
@@ -1182,8 +1434,32 @@ function AppTab({ tab }: { tab: PluginTab }) {
   )
 }
 
-export function PluginTabView({ tab }: { tab: PluginTab }) {
-  if (tab.kind === "app") return <AppTab tab={tab} />
+export function PluginTabView({
+  tab,
+  launch,
+  identity,
+  onNavigate,
+  onClose,
+  onPaneWidth,
+}: {
+  tab: PluginTab
+  launch?: PluginPanelLaunch | null
+  identity?: string
+  onNavigate?: (path: string) => void
+  onClose?: () => void
+  onPaneWidth?: (share: number) => void
+}) {
+  if (tab.kind === "app")
+    return (
+      <AppTab
+        tab={tab}
+        launch={launch}
+        identity={identity}
+        onNavigate={onNavigate}
+        onClose={onClose}
+        onPaneWidth={onPaneWidth}
+      />
+    )
   if (tab.kind === "iframe" && tab.url && /^https:\/\//.test(tab.url)) {
     return (
       <Box sx={{ height: "100%", width: "100%" }}>
@@ -1677,6 +1953,9 @@ export function PluginAppsView({
   onClose,
   onAddPlugin,
   onManagePlugins,
+  meId = "",
+  onCloseSplit,
+  onPaneWidth,
 }: {
   tabs: PluginTab[]
   status: PluginsViewStatus
@@ -1687,6 +1966,12 @@ export function PluginAppsView({
   /** Where "Ajouter une application" leads (the extensions manager). */
   onAddPlugin: () => void
   onManagePlugins: () => void
+  /** The signed-in account: names the browser's copy of a plugin database. */
+  meId?: string
+  /** Close the split pane this app fills (a page asked for it). */
+  onCloseSplit?: () => void
+  /** Resize the split around this pane (a page asked for a share). */
+  onPaneWidth?: (share: number) => void
 }) {
   const mobile = useMobile()
   const [favorites, setFavorites] = useState<string[]>(() => readFavorites())
@@ -1694,6 +1979,26 @@ export function PluginAppsView({
   const active = useMemo(
     () => tabs.find((tab) => tab.key === selectedKey) ?? null,
     [tabs, selectedKey],
+  )
+  // A chat action opened this page: the pane's URL says which other path
+  // to render and which conversation the page is told about.
+  const paneNav = usePaneNav()
+  const paneSearch = paneNav.search
+  const launch = useMemo(
+    () => (active ? parsePluginLaunch(paneSearch) : null),
+    [active, paneSearch],
+  )
+  const shown = useMemo(
+    () => (active && launch?.path ? { ...active, path: launch.path } : active),
+    [active, launch?.path],
+  )
+  // The page asked for another of the plugin's paths: the pane's own URL
+  // changes (a reload of the frame), not the pair's history.
+  const navigate = useCallback(
+    (path: string) => {
+      paneNav.pushSearch({ [PARAM_PLUGIN_PATH]: path }, { replace: true })
+    },
+    [paneNav],
   )
   // Opening an app (tile, deep link, search hit) makes it the newest
   // recent; the launcher reads the same list. Guarded on the head entry so
@@ -1765,21 +2070,34 @@ export function PluginAppsView({
       </Box>
     )
   }
-  if (mobile) {
-    if (active) {
-      return (
-        <Stack sx={{ height: "100%", minHeight: 0 }}>
-          <OpenAppHeader
-            tab={active}
-            favorite={favorites.includes(active.key)}
-            onClose={onClose}
-            onToggleFavorite={onToggleFavorite}
+  const closePane = onCloseSplit ?? onClose
+  const openApp = (tab: PluginTab | null) =>
+    tab ? (
+      <>
+        <OpenAppHeader
+          tab={tab}
+          favorite={favorites.includes(tab.key)}
+          onClose={onClose}
+          onToggleFavorite={onToggleFavorite}
+        />
+        <AppsStaleBanner status={status} />
+        <Box sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
+          <PluginTabView
+            key={tab.key}
+            tab={tab}
+            launch={launch}
+            identity={meId}
+            onNavigate={navigate}
+            onClose={closePane}
+            onPaneWidth={onPaneWidth}
           />
-          <AppsStaleBanner status={status} />
-          <Box sx={{ flex: 1, minHeight: 0 }}>
-            <PluginTabView key={active.key} tab={active} />
-          </Box>
-        </Stack>
+        </Box>
+      </>
+    ) : null
+  if (mobile) {
+    if (shown) {
+      return (
+        <Stack sx={{ height: "100%", minHeight: 0 }}>{openApp(shown)}</Stack>
       )
     }
     return (
@@ -1808,18 +2126,5 @@ export function PluginAppsView({
       />
     )
   }
-  return (
-    <Stack sx={{ height: "100%", minHeight: 0 }}>
-      <OpenAppHeader
-        tab={active}
-        favorite={favorites.includes(active.key)}
-        onClose={onClose}
-        onToggleFavorite={onToggleFavorite}
-      />
-      <AppsStaleBanner status={status} />
-      <Box sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
-        <PluginTabView key={active.key} tab={active} />
-      </Box>
-    </Stack>
-  )
+  return <Stack sx={{ height: "100%", minHeight: 0 }}>{openApp(shown)}</Stack>
 }

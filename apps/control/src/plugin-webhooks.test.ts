@@ -339,6 +339,19 @@ describe("plugin webhooks", () => {
     expect(out.get("x-open-bot-owner-token")).toBeNull()
     expect(out.get("cookie")).toBeNull()
     expect(out.get("x-open-bot-page-token")).toBe("page-tok")
+    // Nor may an external caller pose as a dashboard frame's conversation.
+    const posing = webhookHeaders(
+      new Headers({
+        "x-open-bot-thread": "ses_1",
+        "x-open-bot-thread-title": "Notes",
+        "x-open-bot-thread-persona": "Assistant",
+        "x-open-bot-context": "ctx-1",
+      }),
+      "page-tok",
+    )
+    expect([...posing.keys()]).not.toContain("x-open-bot-thread")
+    expect(posing.get("x-open-bot-thread-title")).toBeNull()
+    expect(posing.get("x-open-bot-thread-persona")).toBeNull()
   })
 
   test("publicRoutes gate 404s private paths before any wake", async () => {
