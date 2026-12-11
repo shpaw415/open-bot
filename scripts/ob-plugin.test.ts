@@ -1582,10 +1582,36 @@ test("ob-plugin publish names a review that failed inline without a queue", asyn
       },
     })
     const { result } = await runPublish(home, [], inline)
-    expect(result.code).toBe(0)
+    // A publish whose review errored is a failure, not a success with a note
+    // (#314): exit 1, no "published" line, and the way to run the review again.
+    expect(result.code).toBe(1)
+    expect(result.stdout).not.toContain("published tag")
     expect(result.stderr).not.toContain("waiting for security review")
     expect(result.stderr).toContain(
       "ob-plugin: security review failed after 3 attempt(s) — security pass: the model exhausted its token budget",
+    )
+    expect(result.stderr).toContain(
+      `a publish is what runs the review again — fix what it reported first, then: ob-plugin publish ${join(home, "plugins-create/price-scout")}`,
+    )
+    // The same failure on a dev publish names the dev form of the command.
+    const devBin = publishCurl(home, [], inline)
+    writeFileSync(join(devBin, "gh"), "#!/bin/sh\nexit 0\n")
+    chmodSync(join(devBin, "gh"), 0o755)
+    // --dev stages a dev tag: the manifest has to carry one.
+    const devDir = join(home, "plugins-create/price-scout-dev")
+    mkdirSync(devDir, { recursive: true })
+    writeFileSync(
+      join(devDir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "price-scout",
+        version: "beta-1",
+        repo: "shpaw415/price-scout",
+      }),
+    )
+    const dev = await run(home, ["publish", devDir, "--dev"], devBin)
+    expect(dev.code).toBe(1)
+    expect(dev.stderr).toContain(
+      `a publish is what runs the review again — fix what it reported first, then: ob-plugin publish ${devDir} --dev`,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -1601,7 +1627,8 @@ test("ob-plugin publish names a retried review once per attempt and its terminal
       REVIEW_RETRYING,
       REVIEW_TERMINAL,
     ])
-    expect(result.code).toBe(0)
+    expect(result.code).toBe(1)
+    expect(result.stdout).not.toContain("published tag")
     expect(
       result.stderr.match(/review attempt 1 of 3 failed transiently/g),
     ).toHaveLength(1)
@@ -1626,14 +1653,16 @@ test("ob-plugin publish stays quiet once a retried review passes", async () => {
       REVIEW_PASSED,
     ])
     expect(result.code).toBe(0)
-    // The pre-existing waiting line, then the retry note once — and no
-    // error line for a review that landed.
+    // The pre-existing waiting line, then the retry note once, then the
+    // verdict — and no error line for a review that landed.
     expect(result.stderr.trim().split("\n")).toEqual([
       "ob-plugin: waiting for security review...",
       "ob-plugin: review attempt 1 of 3 failed transiently — security pass: the model exhausted its token budget before a verdict — the marketplace retries it automatically; poll again with: ob-plugin review price-scout --version 0.1.0",
+      "ob-plugin: security review passed — v0.1.0 is approved on the marketplace",
     ])
     expect(summary.marketplace.security.status).toBe("pass")
     expect(summary.marketplace.status).toBe("approved")
+    expect(summary.reviewVerdict).toBe("pass")
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -1643,11 +1672,168 @@ test("ob-plugin publish keeps its error line for a non-transient review failure"
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
   try {
     const { result } = await runPublish(home, [REVIEW_PLAIN_ERROR])
-    expect(result.code).toBe(0)
+    expect(result.code).toBe(1)
+    expect(result.stdout).not.toContain("published tag")
     expect(result.stderr).not.toContain("attempt")
     expect(result.stderr).toContain(
       "ob-plugin: security review error: release tarball could not be fetched for payload review",
     )
+    // Not a transient failure: nothing says the marketplace retries it.
+    expect(result.stderr).not.toContain("retries it automatically")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish exits 3 while the review is still running when its wait runs out (#314)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const bin = publishCurl(home, [REVIEW_RETRYING])
+    const dir = publishFixture(home)
+    // `date` jumps 1000 s per call, so the 8-minute deadline passes after
+    // the first poll instead of after eight real minutes.
+    writeFileSync(
+      join(bin, "date"),
+      `#!/bin/sh
+n=$(cat "$HOME/date.calls" 2>/dev/null || echo 0)
+n=$((n + 1))
+echo "$n" > "$HOME/date.calls"
+echo $((1700000000 + n * 1000))
+`,
+    )
+    chmodSync(join(bin, "date"), 0o755)
+    const result = await run(home, ["publish", dir, "--yes"], bin)
+    expect(result.code).toBe(3)
+    expect(result.stdout).not.toContain("published tag")
+    expect(result.stdout).toContain("guard cron")
+    expect(
+      JSON.parse(result.stdout.slice(0, result.stdout.indexOf("guard cron")))
+        .reviewVerdict,
+    ).toBe("running")
+    expect(result.stderr).toContain(
+      "ob-plugin: publish submitted — the security review is still running; v0.1.0 cannot be installed until it passes (exit 3 = waitable, not failed)",
+    )
+    expect(result.stderr).toContain(
+      "poll it with: ob-plugin review price-scout --version 0.1.0",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish exits 1 when the review rejects the version", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const passed = JSON.parse(REVIEW_PASSED) as {
+      status: string
+      security: Record<string, unknown>
+    }
+    const { result } = await runPublish(home, [
+      JSON.stringify({
+        ...passed,
+        status: "concern",
+        security: { ...passed.security, status: "concern" },
+      }),
+    ])
+    expect(result.code).toBe(1)
+    expect(result.stdout).not.toContain("published tag")
+    expect(result.stderr).toContain(
+      "ob-plugin: the security review rejected v0.1.0 — fix its findings and publish a new version; the findings: ob-plugin review price-scout --version 0.1.0",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin publish keeps its success line when the marketplace reports no review", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))
+  try {
+    const queued = JSON.parse(PUBLISH_QUEUED) as Record<string, unknown>
+    const bare = JSON.stringify({
+      ...queued,
+      marketplace: { ok: true, status: "pending" },
+      review: {},
+    })
+    const { result } = await runPublish(home, [], bare)
+    expect(result.code).toBe(0)
+    expect(result.stderr).toContain(
+      "the marketplace did not report a security review for this publish",
+    )
+    expect(result.stderr).not.toContain("cannot be installed")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin install prints the next steps of a review refusal (#314)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-install-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        error:
+          "version 0.3.0 has not passed the marketplace security review (status: error)",
+        code: "security_review_not_passed",
+        reviewStatus: "error",
+        next: [
+          "ob-plugin publish <dir>: a publish is what runs the review again — fix what the review reported first",
+          "ob-plugin review totp-vault --version 0.3.0 — the review's status and findings",
+        ],
+      }),
+    )
+    const result = await run(home, ["install", "totp-vault", "--yes"], bin)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain(
+      "ob-plugin: version 0.3.0 has not passed the marketplace security review (status: error)",
+    )
+    expect(result.stderr).toContain(
+      "  ob-plugin publish <dir>: a publish is what runs the review again — fix what the review reported first",
+    )
+    expect(result.stderr).toContain(
+      "  ob-plugin review totp-vault --version 0.3.0 — the review's status and findings",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin info lists each version's review state (#314)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-info-"))
+  try {
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        plugin: {
+          id: "totp-vault",
+          name: "TOTP Vault",
+          version: "0.3.0",
+          status: "pending",
+          description: "Codes.",
+          author: "someone",
+          repo: "someone/totp-vault",
+          category: "utilities",
+          tags: [],
+          downloads: 12,
+        },
+        manifest: { id: "totp-vault", version: "0.3.0" },
+        security: { status: "error" },
+        versions: [
+          { version: "0.2.0", securityStatus: "pass" },
+          { version: "0.3.0", securityStatus: "error" },
+        ],
+      }),
+    )
+    const result = await run(home, ["info", "totp-vault"], bin)
+    expect(result.code).toBe(0)
+    const info = JSON.parse(result.stdout)
+    expect(info.versions).toEqual(["0.2.0", "0.3.0"])
+    expect(info.review).toEqual({
+      latest: "error",
+      versions: [
+        { version: "0.2.0", status: "pass" },
+        { version: "0.3.0", status: "error" },
+      ],
+    })
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

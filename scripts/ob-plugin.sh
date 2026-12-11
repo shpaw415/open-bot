@@ -19,19 +19,23 @@ Usage:
                                        (control plane unreachable) (exit 1); --json prints
                                        {valid, outcome, verdict, warnings[], errors[]} instead
   ob-plugin publish DIR [--yes]      publish the plugin to the marketplace (repo + release must
-                                      exist; --yes skips the non-TTY confirmation, so scripts
-                                      don't need `yes |`)
+                                       exist; --yes skips the non-TTY confirmation, so scripts
+                                       don't need `yes |`). Exit 0 once the security review
+                                       passes; 3 while it is still running (waitable — poll with
+                                       ob-plugin review); 1 when it failed or rejected the
+                                       version. Only a passed version installs.
   ob-plugin publish DIR --dev        staging loop for a dev-tag version: commit, push, force-move the
-                                      v<tag> tag, clobber the release, publish, then reinstall pinned
-                                      (--no-commit skips the git commit step)
+                                       v<tag> tag, clobber the release, publish, then reinstall pinned
+                                       (--no-commit skips the git commit step)
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
-                                     sources, repo + v<version> tag, UI build (8 MB cap), bun test;
-                                     warns on CONFIG.md placeholder, JavaScript, personal information
+                                      sources, repo + v<version> tag, UI build (8 MB cap), bun test;
+                                      warns on CONFIG.md placeholder, JavaScript, personal information
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
+                                      (exit 0 passed, 3 in flight, 1 failed or rejected)
    ob-plugin guard status ID          show the plugin's maintenance guard cron
   ob-plugin guard off ID             delete the plugin's maintenance guard cron (stop maintaining)
-  ob-plugin search [QUERY]           search the marketplace
-  ob-plugin info ID                  marketplace details for one plugin
+   ob-plugin search [QUERY]           search the marketplace
+   ob-plugin info ID                  marketplace details for one plugin, with each version's review state
   ob-plugin install ID [--version X] [--yes]   install a marketplace plugin (--version takes semver or a dev tag like beta-1; under the manual policy --yes is the user's confirmation — show them the permission list first)
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
   ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
@@ -203,6 +207,9 @@ fail_on_error() {
   msg=$(printf '%s' "$1" | jq -r 'if type == "object" then (.error // empty) else empty end' 2>/dev/null) || msg=""
   if [ -n "$msg" ]; then
     echo "ob-plugin: $msg" >&2
+    # A refusal may say what to do next (an install refused on its review,
+    # #314): one indented line per step, never a value the body carries.
+    printf '%s' "$1" | jq -r 'if type == "object" then ((.next // [])[] | "  " + .) else empty end' >&2 2>/dev/null || true
     exit 1
   fi  # Success responses are JSON documents — objects (the common case) or
   # arrays (e.g. GET /api/cron). Anything that does not parse as JSON (an
@@ -1226,6 +1233,9 @@ EOF
     security_status=$(printf '%s' "$out" | jq -r '.marketplace.security.status // empty')
     review_status=$(printf '%s' "$out" | jq -r '.marketplace.review.status // empty')
     poll=$(printf '%s' "$out" | jq -r '.review.poll // empty')
+    # The review's last observed status follows the publish through its
+    # receipt and decides its exit code (#314).
+    verdict=${security_status:-$review_status}
     if [ -n "$poll" ] && { [ "$security_status" = "queued" ] || [ "$security_status" = "running" ] || [ "$review_status" = "queued" ] || [ "$review_status" = "running" ]; }; then
       echo "ob-plugin: waiting for security review..." >&2
       deadline=$(( $(date +%s) + 480 ))
@@ -1234,6 +1244,7 @@ EOF
         polled=$(request GET "$poll")
         fail_on_error "$polled"
         status=$(printf '%s' "$polled" | jq -r '.security.status // .status // empty')
+        verdict=$status
         case "$status" in
           queued|running|"")
             # Name a transient failure once per attempt while it is retried.
@@ -1264,12 +1275,49 @@ EOF
       # the publish response.
       review_retry_note final "$(printf '%s' "$out" | jq '{security: .marketplace.security}')" "$plugin_id" "$version" || true
     fi
-    printf '%s' "$out" | jq '{pluginId, version, marketplace, guardCronId, review}'
-    if [ -d "$dir/.git" ]; then
-      echo "published tag v$version at $(git -C "$dir" rev-parse HEAD 2>/dev/null || echo unknown-sha)"
-    fi
+    # The exit code follows the review's verdict (#314): 0 approved, 3 still
+    # in flight (waitable), 1 failed or rejected. "published" is said only
+    # once the marketplace can install the version.
+    [ -n "$verdict" ] || verdict=not_reported
+    printf '%s' "$out" | jq --arg verdict "$verdict" '{pluginId, version, marketplace, guardCronId, review, reviewVerdict: $verdict}'
+    publish_exit=0
+    case "$verdict" in
+      pass)
+        if [ -d "$dir/.git" ]; then
+          echo "published tag v$version at $(git -C "$dir" rev-parse HEAD 2>/dev/null || echo unknown-sha)"
+        fi
+        echo "ob-plugin: security review passed — v$version is approved on the marketplace" >&2
+        ;;
+      queued|running)
+        publish_exit=3
+        echo "ob-plugin: publish submitted — the security review is still $verdict; v$version cannot be installed until it passes (exit 3 = waitable, not failed)" >&2
+        echo "  poll it with: ob-plugin review $plugin_id --version $version" >&2
+        ;;
+      concern)
+        publish_exit=1
+        echo "ob-plugin: the security review rejected v$version — fix its findings and publish a new version; the findings: ob-plugin review $plugin_id --version $version" >&2
+        ;;
+      not_reported)
+        echo "the marketplace did not report a security review for this publish" >&2
+        if [ -d "$dir/.git" ]; then
+          echo "published tag v$version at $(git -C "$dir" rev-parse HEAD 2>/dev/null || echo unknown-sha)"
+        fi
+        ;;
+      *)
+        publish_exit=1
+        echo "ob-plugin: v$version was not published for install — its security review ended as \"$verdict\"" >&2
+        if [ "$verdict" = "error" ]; then
+          republish="ob-plugin publish $dir"
+          if [ "$dev" -eq 1 ]; then republish="$republish --dev"; fi
+          echo "  a publish is what runs the review again — fix what it reported first, then: $republish" >&2
+          echo "  its status and findings: ob-plugin review $plugin_id --version $version" >&2
+        fi
+        ;;
+    esac
     echo "guard cron keeps this plugin maintained daily: ob-cron list | grep guard"
-    if [ "$dev" -eq 1 ]; then
+    # A pinned reinstall needs an approved version: it would only hit the
+    # review refusal the verdict above just explained.
+    if [ "$publish_exit" -eq 0 ] && [ "$dev" -eq 1 ]; then
       installed=$(request GET /api/plugins/installed)
       if printf '%s' "$installed" | jq -e --arg id "$plugin_id" '.plugins[] | select(.pluginId == $id and .source == "marketplace")' >/dev/null 2>&1; then
         echo "ob-plugin: reinstalling pinned v$version to pick up the republish..." >&2
@@ -1279,6 +1327,7 @@ EOF
         fail_on_error "$reout"
       fi
     fi
+    exit "$publish_exit"
     ;;
   guard)
     [ $# -eq 2 ] || { usage; exit 2; }
@@ -1528,7 +1577,7 @@ EOF
     [ $# -eq 1 ] || { usage; exit 2; }
     out=$(request GET "/api/plugins/market/$(urlencode "$1")")
     fail_on_error "$out"
-    printf '%s' "$out" | jq '{id: .plugin.id, name: .plugin.name, version: .plugin.version, status: .plugin.status, description: .plugin.description, author: .plugin.author, repo: .plugin.repo, category: .plugin.category, tags: .plugin.tags, downloads: .plugin.downloads, priceCents: .plugin.priceCents, versions: [.versions[].version | . + (if test("^[0-9]+\\.[0-9]+\\.[0-9]+$") then "" else " (dev)" end)]}'
+    printf '%s' "$out" | jq '{id: .plugin.id, name: .plugin.name, version: .plugin.version, status: .plugin.status, description: .plugin.description, author: .plugin.author, repo: .plugin.repo, category: .plugin.category, tags: .plugin.tags, downloads: .plugin.downloads, priceCents: .plugin.priceCents, versions: [.versions[].version | . + (if test("^[0-9]+\\.[0-9]+\\.[0-9]+$") then "" else " (dev)" end)], review: {latest: (.security.status // null), versions: [.versions[] | {version, status: (.securityStatus // "unreviewed")}]}}'
     ;;
   install)
     path=""

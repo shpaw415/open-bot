@@ -9,7 +9,12 @@ import * as dockerModule from "./docker"
 import * as pluginArtifactModule from "./plugin-artifact"
 import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
-import { ensureGuardCron, guardScript, handlePlugins } from "./plugins"
+import {
+  ensureGuardCron,
+  guardScript,
+  handlePlugins,
+  reviewNotPassedAnswer,
+} from "./plugins"
 import {
   applyPluginInstall,
   applyPluginUninstall,
@@ -379,6 +384,33 @@ describe("plugins router", () => {
       }
       expect(err?.status).toBe(503)
     }
+  })
+
+  test("an install refused on its review names the status and the next steps (#314)", () => {
+    const errored = reviewNotPassedAnswer("totp-vault", "0.3.0", "error")
+    expect(errored).toMatchObject({
+      code: "security_review_not_passed",
+      reviewStatus: "error",
+    })
+    expect(errored.error).toBe(
+      "version 0.3.0 has not passed the marketplace security review (status: error)",
+    )
+    expect(errored.next[0]).toContain("ob-plugin publish <dir>")
+    // Whatever the status, the last step is the command that shows it.
+    expect(errored.next.at(-1)).toBe(
+      "ob-plugin review totp-vault --version 0.3.0 — the review's status and findings",
+    )
+    expect(
+      reviewNotPassedAnswer("totp-vault", "0.3.0", "concern").next[0],
+    ).toContain("publish a new version")
+    expect(
+      reviewNotPassedAnswer("totp-vault", "0.3.0", "running").next[0],
+    ).toContain("install again once it passes")
+    // A version with no verdict reads as unreviewed, never as approved.
+    const unreviewed = reviewNotPassedAnswer("totp-vault", "beta-1", null)
+    expect(unreviewed).toMatchObject({ reviewStatus: null })
+    expect(unreviewed.error).toContain("status: unreviewed")
+    expect(unreviewed.next).toHaveLength(1)
   })
 
   test("ensureGuardCron creates and updates one daily job", () => {
