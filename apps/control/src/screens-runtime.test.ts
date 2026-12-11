@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import type { Db } from "@open-bot/db"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { isInternalPrompt } from "./internal-prompt"
 import {
   ensureThreadScreen,
   reconcileLostScreens,
@@ -341,6 +342,12 @@ test("replacing a lost screen enqueues one notice with the cause and the jobs th
   expect(f.notices).toHaveLength(1)
   const notice = f.notices[0]
   expect(notice).toContain("[screen]")
+  // The notice says when it was written, right after its first sentence
+  // (#341).
+  expect(notice).toMatch(
+    /^\[screen\] This thread's screen was re-provisioned: The desktop restarted or the screen crashed under the previous one\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. The browser is new \(about:blank/,
+  )
+  expect(isInternalPrompt(notice)).toBe(true)
   expect(notice).toContain("restarted or the screen crashed")
   expect(notice).toContain("about:blank")
   expect(notice).toContain("c12-qualification-04 (p-abcdef01)")

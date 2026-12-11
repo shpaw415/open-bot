@@ -76,6 +76,7 @@ const {
   threadTitleError,
 } = await import("./threads")
 const { clearModelVariants } = await import("./effort")
+const { isInternalPrompt } = await import("./internal-prompt")
 
 const agent = { id: "user-1", disabled: false } as unknown as User
 const db = {
@@ -2527,6 +2528,12 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     expect(queued[0]).toMatchObject({ userId: "user-1", sessionId: "u1" })
     expect(queued[0]?.text).toContain("[teammate update")
     expect(queued[0]?.text).toContain("POST /api/export")
+    // The update says when it was queued, right behind its prefix, before
+    // the worker's own words (#341).
+    expect(queued[0]?.text).toMatch(
+      /^\[teammate update from p1\] Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. Contract: POST \/api\/export accepts \{format\}$/,
+    )
+    expect(isInternalPrompt(queued[0]?.text ?? "")).toBe(true)
     expect(calls.some((call) => call.url.endsWith("/prompt_async"))).toBe(false)
     const retry = await manage(
       "/api/threads/p1/notify-parent",

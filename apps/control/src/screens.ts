@@ -3,6 +3,7 @@ import { desktopExec, endpoint, opencodeExec } from "./docker"
 import { maxThreadScreens } from "./env"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { emittedAtSentence } from "./internal-prompt"
 import { lostDesktopProcesses } from "./processes"
 import { parseSessionStatusMap } from "./session-state"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
@@ -740,8 +741,10 @@ async function notifyScreenReplaced(
         : replaced === "released"
           ? "The previous screen was released."
           : "The desktop restarted or the screen crashed under the previous one."
+    // One instant for the text's stamp and the row's provenance (#341).
+    const emittedAt = Date.now()
     const lines = [
-      `[screen] This thread's screen was re-provisioned: ${cause} The browser is new (about:blank, new tab id, session cookies gone) — navigate back with ob-chrome; the persistent profile is kept. Screen id: ${sessionId}.`,
+      `[screen] This thread's screen was re-provisioned: ${cause} ${emittedAtSentence(emittedAt)} The browser is new (about:blank, new tab id, session cookies gone) — navigate back with ob-chrome; the persistent profile is kept. Screen id: ${sessionId}.`,
     ]
     if (unknown) {
       lines.push(
@@ -760,7 +763,7 @@ async function notifyScreenReplaced(
     enqueueDelegationMessage(db, userId, sessionId, lines.join("\n"), hub, {
       kind: "notice",
       subject: sessionId,
-      emittedAt: Date.now(),
+      emittedAt,
     })
     // Announced once enqueued, not before: a failed enqueue must not
     // swallow the announcement.

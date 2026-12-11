@@ -70,7 +70,7 @@ function setup() {
       if (busy === null) return new Response("unavailable", { status: 503 })
       return Response.json(busy ? { parent: { type: "busy" } } : {})
     }
-    if (url.endsWith("/message"))
+    if (url.includes("/message"))
       return Response.json([
         { info: { role: "assistant", finish: "stop" }, parts: [] },
       ])
@@ -238,6 +238,8 @@ test("a wake whose membership moved is delivered behind a stale banner (#238)", 
   expect(sent[0]).toContain("not proof that the present members finished")
   // The original report is still delivered below the banner.
   expect(sent[0]).toContain("All 1 member finished their work. m1")
+  // It waited seconds, not thirty minutes: no late banner (#341).
+  expect(sent[0]).not.toContain("[late wake]")
 })
 
 test("an unmoved membership delivers the wake without a banner", async () => {
@@ -302,4 +304,94 @@ test("a member's completion retires its unflushed interim updates (#255)", async
     "[teammate update from m2] unrelated",
     "[council: c1] All 1 member finished their work. m1",
   ])
+})
+
+// A wake can wait a long time behind a busy, asleep or cut coordinator.
+// Past thirty minutes it is still delivered, behind a first line saying
+// how late it is (#341).
+const DAY = 24 * 60 * 60_000
+const WAKE = "[council: c1] All 1 member finished their work."
+
+test("a wake that waited more than thirty minutes is delivered behind a late banner (#341)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "member", "c1")
+  const { councilMembersHash } = await import("./delegations")
+  const emittedAt = Date.now() - (3 * DAY + 21 * 60 * 60_000)
+  enqueueDelegationMessage(db, "u1", "parent", WAKE, hub, {
+    kind: "delegation",
+    councilId: "c1",
+    membersHash: councilMembersHash(db, "u1", "c1"),
+    emittedAt,
+  })
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatch(
+    new RegExp(
+      `^\\[late wake\\] This wake was emitted at ${new Date(emittedAt).toISOString()} and waited 3 days 21 hours to reach you\\. `,
+    ),
+  )
+  expect(sent[0]).toContain("`ob-thread councils`")
+  // The wake itself is still delivered, below the banner.
+  expect(sent[0]?.endsWith(`\n\n${WAKE}`)).toBe(true)
+  expect(db.threadQueue("u1", "parent")).toHaveLength(0)
+})
+
+test("a notice is delivered without the late banner, however long it waited", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "member", "c1")
+  enqueueDelegationMessage(
+    db,
+    "u1",
+    "parent",
+    "[council: c1] Deferred relaunch delivered: member member was posted.",
+    hub,
+    {
+      kind: "notice",
+      councilId: "c1",
+      subject: "member",
+      emittedAt: Date.now() - 3 * DAY,
+    },
+  )
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toEqual([
+    "[council: c1] Deferred relaunch delivered: member member was posted.",
+  ])
+})
+
+test("a closed council drops a late wake unsent, the banner included (#239, #341)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "member", "c1")
+  enqueueDelegationMessage(db, "u1", "parent", WAKE, hub, {
+    kind: "delegation",
+    councilId: "c1",
+    membersHash: "x",
+    emittedAt: Date.now() - 3 * DAY,
+  })
+  db.deleteDelegationWatches("u1", "member")
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(false)
+  expect(sent).toHaveLength(0)
+  expect(db.threadQueue("u1", "parent")).toHaveLength(0)
+})
+
+test("a late wake whose membership moved carries the late banner first, then the stale one (#238, #341)", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "m1", "c1")
+  const { councilMembersHash } = await import("./delegations")
+  enqueueDelegationMessage(db, "u1", "parent", WAKE, hub, {
+    kind: "delegation",
+    councilId: "c1",
+    membersHash: councilMembersHash(db, "u1", "c1"),
+    emittedAt: Date.now() - 3 * DAY,
+  })
+  // A successor joins the same council after the wake was emitted.
+  recordDelegation(db, "u1", "council", "parent", "m2", "c1")
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatch(
+    /^\[late wake\] [^\n]+\n\n\[stale snapshot\] [^\n]+\n\n\[council: c1\] All 1 member finished their work\.$/,
+  )
 })

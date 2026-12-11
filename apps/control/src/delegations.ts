@@ -1,6 +1,7 @@
 import type { Db, DelegationKind, User } from "@open-bot/db"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
+import { emittedAtSentence, instantOf } from "./internal-prompt"
 import {
   fetchSessionStatusMap,
   type SessionStatusMap,
@@ -328,6 +329,29 @@ export function lastAssistantText(messages: unknown): string {
     if (text) return text.slice(-REPLY_TAIL)
   }
   return ""
+}
+
+// When the newest assistant message of a session finished, from the
+// `time.completed` it carries: a turn that was cut leaves none, and then
+// the wake says nothing about when the work stopped.
+export function lastAssistantCompletedAt(messages: unknown): number | null {
+  if (!Array.isArray(messages)) return null
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i] as {
+      info?: {
+        role?: unknown
+        summary?: unknown
+        time?: { completed?: unknown }
+      }
+    } | null
+    if (!message || typeof message !== "object") continue
+    const info = message.info
+    if (!info || info.role !== "assistant" || info.summary === true) continue
+    // Only a time `Date` can print is a finish time: a corrupt one would
+    // throw inside the wake that names it.
+    return instantOf(info.time?.completed)
+  }
+  return null
 }
 
 export type TurnEnd = {
@@ -671,13 +695,22 @@ async function deliver(
   }
 }
 
+// What a wake says of one member: its title, the tail of its last reply,
+// how its last turn ended, and when that turn finished.
+type SubjectSummary = {
+  title: string
+  reply: string
+  end: TurnEnd
+  completedAt: number | null
+}
+
 // Subject titles + last-reply tails for the wake text: the coordinator gets
 // the report even before it reads anything, and the session ids it needs for
 // `ob-thread read` are spelled out instead of assumed.
 async function subjectSummaries(
   ctx: { base: string; headers: Record<string, string> },
   subjects: string[],
-): Promise<Map<string, { title: string; reply: string; end: TurnEnd }>> {
+): Promise<Map<string, SubjectSummary>> {
   const sessions = await fetchJson<{ id?: unknown; title?: unknown }[]>(
     ctx.base,
     ctx.headers,
@@ -690,10 +723,7 @@ async function subjectSummaries(
         titles.set(item.id, item.title.replace(/^worker:/, ""))
     }
   }
-  const summaries = new Map<
-    string,
-    { title: string; reply: string; end: TurnEnd }
-  >()
+  const summaries = new Map<string, SubjectSummary>()
   for (const id of subjects) {
     const messages = await fetchJson(
       ctx.base,
@@ -704,6 +734,7 @@ async function subjectSummaries(
       title: titles.get(id) ?? "",
       reply: lastAssistantText(messages),
       end: lastTurnEnd(messages),
+      completedAt: lastAssistantCompletedAt(messages),
     })
   }
   return summaries
@@ -731,10 +762,13 @@ async function queueCreator(
     ),
   ]
   const summaries = await subjectSummaries(ctx, subjects)
-  const text = wakeText(db, userId, group, subjects, summaries)
+  // One instant for the text's stamp and the row's provenance: the flush
+  // banners a late wake by the same time the wake names (#341).
+  const emittedAt = Date.now()
+  const text = wakeText(db, userId, group, subjects, summaries, emittedAt)
   const meta: QueueMeta = {
     kind: "delegation",
-    emittedAt: Date.now(),
+    emittedAt,
     ...(group.councilId
       ? {
           councilId: group.councilId,
@@ -779,11 +813,12 @@ async function holderWake(
     // A resume re-arms the row (wokenAt reset); a row already woken this
     // cycle is a member the coordinator has heard about.
     if (row.wokenAt !== null) continue
+    const emittedAt = Date.now()
     const meta: QueueMeta = {
       kind: "holder",
       councilId,
       subject: row.subjectSessionId,
-      emittedAt: Date.now(),
+      emittedAt,
     }
     if (
       queuedMetaExists(
@@ -803,7 +838,8 @@ async function holderWake(
     const resetAt = providerResetAt(end.detail)
     const text =
       `[council: ${council.name}] Member ${row.subjectSessionId} went idle without a completion receipt ` +
-      `— its last turn ${end.detail || `ended (${end.state})`}. The council is still working, so this is not the completion wake. ` +
+      `— its last turn ${end.detail || `ended (${end.state})`}. ${emittedAtSentence(emittedAt)} ` +
+      `The council is still working, so this is not the completion wake. ` +
       `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${council.name}\`, \`ob-thread read ${row.subjectSessionId}\`) ` +
       `before resuming it` +
       (resetAt
@@ -826,7 +862,8 @@ function wakeText(
     creator: string
   },
   subjects: string[],
-  summaries: Map<string, { title: string; reply: string; end: TurnEnd }>,
+  summaries: Map<string, SubjectSummary>,
+  emittedAt: number,
 ): string {
   // A member stalled on a usage limit names the deferred relaunch instead
   // of the bare "relaunch with ob-thread post": a post before the reset
@@ -841,12 +878,14 @@ function wakeText(
   }
   if (group.kind === "persona") {
     const lines: string[] = []
-    for (const id of subjects) {
+    for (const [index, id] of subjects.entries()) {
       const summary = summaries.get(id)
       const label = summary?.title
         ? `"${summary.title}"`
         : "your delegated teammate"
-      lines.push(`Teammate ${label} (${id}) finished its current work.`)
+      lines.push(
+        `Teammate ${label} (${id}) finished its current work.${index === 0 ? ` ${emittedAtSentence(emittedAt)}` : ""}`,
+      )
       const stalled = stalledNote(id, summary?.end)
       if (stalled) lines.push(stalled)
       lines.push(
@@ -884,9 +923,22 @@ function wakeText(
       }`
     })
     .filter((item): item is string => Boolean(item))
+  // When the members' turns finished, for a wake read long after it was
+  // written (#341): a turn that was cut has no time to give.
+  const finishes = [
+    ...new Set(
+      subjects
+        .map((id) => summaries.get(id)?.completedAt)
+        .filter((at): at is number => at !== null && at !== undefined),
+    ),
+  ].sort((a, b) => a - b)
+  const finishLine =
+    finishes.length === 0
+      ? ""
+      : ` Member finish time${finishes.length === 1 ? "" : "s"}: ${finishes.map((at) => new Date(at).toISOString()).join(", ")}.`
   const stalledLine =
     stalled.length > 0
       ? ` Possibly stopped mid-work (their last turn did not end cleanly): ${stalled.join("; ")}. Verify each one's deliverables actually exist before reporting, and relaunch a member whose work is missing with \`ob-thread post <session-id> "continue: ..."\` instead of redoing it yourself.`
       : ""
-  return `[council: ${name}] All ${count} member${count === 1 ? "" : "s"} finished their work. This is an automatic wake-up, not a user reply. Member session ids: ${idList}.${stalledLine} Read what they produced — \`ob-thread council status ${name}\` prints each member's status and last reply, \`ob-thread read <session-id>\` prints a transcript, and files you asked them to write are on disk — then report the outcome to the user in this thread. Close the team with \`ob-thread council close ${name}\` once the work is delivered, and record the completed outcome: a file scope you assigned in a brief was this council's coordination, not a lasting fact — if one was saved as memory, say now that it is released.`
+  return `[council: ${name}] All ${count} member${count === 1 ? "" : "s"} finished their work. ${emittedAtSentence(emittedAt)}${finishLine} This is an automatic wake-up, not a user reply. Member session ids: ${idList}.${stalledLine} Read what they produced — \`ob-thread council status ${name}\` prints each member's status and last reply, \`ob-thread read <session-id>\` prints a transcript, and files you asked them to write are on disk — then report the outcome to the user in this thread. Close the team with \`ob-thread council close ${name}\` once the work is delivered, and record the completed outcome: a file scope you assigned in a brief was this council's coordination, not a lasting fact — if one was saved as memory, say now that it is released.`
 }

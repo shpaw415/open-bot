@@ -16,6 +16,7 @@ import {
   resolveRootSession,
   screenHeld,
 } from "./screens"
+import { staleWakeLineFor } from "./stale-wake"
 import { forkHandoverLine } from "./thread-handover"
 import { claimThreadTitle, promptText, refineThreadTitle } from "./thread-title"
 import { FILE_REPLY } from "./workspace-file"
@@ -66,6 +67,9 @@ export async function prepareDashboardPrompt(
       sessionId,
       boundPersona,
     )
+  // Started before the slower steps below, so the tail read overlaps them
+  // instead of adding to the prompt's latency.
+  const staleWake = staleWakeLineFor(base, auth, root)
   const screenLine = await provisionScreenPrompt(db, user.id, root)
   const line = [
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
@@ -73,6 +77,10 @@ export async function prepareDashboardPrompt(
     // A split conversation: a branch holding inherited delegations, or the
     // thread a branch took them from, is told where the wakes go.
     forkHandoverLine(db, user.id, root),
+    // The previous prompt was an automatic wake that was never answered —
+    // a turn cut under it, or the thread split at that message: history,
+    // not pending work (#341). Nothing when the tail cannot be read.
+    await staleWake,
     (await Promise.race([
       screenHeld(user.id, root),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),

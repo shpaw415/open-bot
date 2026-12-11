@@ -1,16 +1,27 @@
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { openDatabase, type User } from "@open-bot/db"
+import {
+  type Db,
+  openDatabase,
+  type ThreadQueueItem,
+  type User,
+} from "@open-bot/db"
+import { councilMembersHash, recordDelegation } from "./delegations"
+import * as docker from "./docker"
 import type { EventHub } from "./events"
+import * as promptSend from "./prompt-send"
 import {
   drainThreadQueues,
+  flushThreadQueue,
   handleThreadQueue,
   isTailDuplicate,
+  LATE_WAKE_MS,
   parseQueueSubmission,
   queuedPromptParts,
   queueFlushAllowed,
+  reconcileQueuedMeta,
 } from "./thread-queue"
 
 describe("parseQueueSubmission", () => {
@@ -332,5 +343,262 @@ describe("drainThreadQueues", () => {
     })
     await Promise.resolve()
     expect(calls).toEqual([])
+  })
+})
+
+describe("flushThreadQueue", () => {
+  const originalFetch = globalThis.fetch
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+  })
+
+  test("the last-turn read asks for a tail of the thread, never its whole transcript (#341)", async () => {
+    // The flush used to fetch the transcript with no limit to classify the
+    // last turn: 74 MB for one real thread, on every drain tick while the
+    // gate held. A key of its own: a flush another test left in flight
+    // holds the session's lock until it ends.
+    const db = openDatabase(":memory:")
+    db.createUser({
+      id: "u-tail",
+      email: "u1@local",
+      passwordHash: "x",
+      role: "user",
+      createdAt: 1,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    const desktop = db.desktop.bind(db)
+    db.desktop = ((id: string) =>
+      id === "u-tail"
+        ? { opencodePassword: "pw" }
+        : desktop(id)) as Db["desktop"]
+    db.enqueueThreadMessage({
+      id: "q1",
+      userId: "u-tail",
+      sessionId: "s-tail",
+      text: "[council: c1] All 1 member finished their work.",
+      files: "[]",
+      createdAt: 1,
+    })
+    const phase = spyOn(docker, "desktopPhase").mockResolvedValue("running")
+    const endpoint = spyOn(docker, "endpoint").mockResolvedValue(
+      "http://opencode:4096",
+    )
+    const send = spyOn(promptSend, "sendDashboardPrompt").mockResolvedValue(
+      true,
+    )
+    const requested: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      requested.push(url)
+      if (url.endsWith("/session/status")) return Response.json({})
+      if (url.includes("/message"))
+        return Response.json([{ info: { role: "assistant", finish: "stop" } }])
+      throw new Error(`Unexpected request: ${url}`)
+    }) as typeof fetch
+    const hub = { emit() {} } as unknown as EventHub
+    try {
+      expect(await flushThreadQueue(db, hub, "u-tail", "s-tail")).toBe(true)
+    } finally {
+      phase.mockRestore()
+      endpoint.mockRestore()
+      send.mockRestore()
+      db.close()
+    }
+    const read = requested.find((url) => url.includes("/message"))
+    expect(read).toBe("http://opencode:4096/session/s-tail/message?limit=40")
+  })
+})
+
+describe("reconcileQueuedMeta", () => {
+  // A wake can wait a long time behind a busy, asleep or cut coordinator.
+  // Past thirty minutes it is still delivered, behind a first line saying
+  // how late it is (#341).
+  const WAKE = "[council: c1] All 1 member finished their work."
+  const NOW = Date.parse("2026-12-11T02:21:06Z")
+  const MINUTE = 60_000
+  const HOUR = 60 * MINUTE
+  const DAY = 24 * HOUR
+  const iso = (at: number) => new Date(at).toISOString()
+
+  function fixture() {
+    const db = openDatabase(":memory:")
+    recordDelegation(db, "u1", "council", "parent", "m1", "c1")
+    return db
+  }
+  const row = (meta: unknown, text = WAKE): ThreadQueueItem => ({
+    id: "q1",
+    userId: "u1",
+    sessionId: "parent",
+    seq: 1,
+    text,
+    files: "[]",
+    meta: meta === null ? null : JSON.stringify(meta),
+    createdAt: 1,
+  })
+
+  test("a delegation row older than LATE_WAKE_MS is delivered behind a late banner (#341)", () => {
+    const db = fixture()
+    const emittedAt = NOW - (3 * DAY + 21 * HOUR)
+    const out = reconcileQueuedMeta(
+      db,
+      "u1",
+      row({
+        kind: "delegation",
+        councilId: "c1",
+        membersHash: councilMembersHash(db, "u1", "c1"),
+        emittedAt,
+      }),
+      NOW,
+    )
+    expect(out).toMatch(
+      new RegExp(
+        `^\\[late wake\\] This wake was emitted at ${iso(emittedAt)} and waited 3 days 21 hours to reach you\\. `,
+      ),
+    )
+    expect(out).toContain("`ob-thread councils`")
+    // The wake itself is still delivered, below the banner.
+    expect(out?.endsWith(`\n\n${WAKE}`)).toBe(true)
+    db.close()
+  })
+
+  test("the wait is named in the unit that fits it", () => {
+    const db = fixture()
+    for (const [waited, said] of [
+      [45 * MINUTE, "45 minutes"],
+      [2 * HOUR, "2 hours"],
+      [26 * HOUR, "1 day 2 hours"],
+    ] as const) {
+      const out = reconcileQueuedMeta(
+        db,
+        "u1",
+        row({ kind: "delegation", emittedAt: NOW - waited }),
+        NOW,
+      )
+      expect(out).toContain(`and waited ${said} to reach you.`)
+    }
+    db.close()
+  })
+
+  test("a fresh row is kept as it is, up to the thirty-minute line", () => {
+    const db = fixture()
+    const late = (emittedAt: number) =>
+      reconcileQueuedMeta(
+        db,
+        "u1",
+        row({ kind: "delegation", councilId: "c1", emittedAt }),
+        NOW,
+      )
+    expect(late(NOW - MINUTE)).toBe("keep")
+    expect(late(NOW - LATE_WAKE_MS)).toBe("keep")
+    expect(late(NOW - LATE_WAKE_MS - 1)).toMatch(/^\[late wake\] /)
+    db.close()
+  })
+
+  test("a notice is never bannered, however long it waited", () => {
+    const db = fixture()
+    expect(
+      reconcileQueuedMeta(
+        db,
+        "u1",
+        row({
+          kind: "notice",
+          councilId: "c1",
+          subject: "m1",
+          emittedAt: NOW - 3 * DAY,
+        }),
+        NOW,
+      ),
+    ).toBe("keep")
+    db.close()
+  })
+
+  test("holder and interim rows are bannered too, with or without a council", () => {
+    const db = fixture()
+    const holder = reconcileQueuedMeta(
+      db,
+      "u1",
+      row({
+        kind: "holder",
+        councilId: "c1",
+        subject: "m1",
+        emittedAt: NOW - DAY,
+      }),
+      NOW,
+    )
+    expect(holder).toMatch(/^\[late wake\] /)
+    // An interim update carries no council id at all.
+    const interim = reconcileQueuedMeta(
+      db,
+      "u1",
+      row(
+        { kind: "interim", subject: "m1", emittedAt: NOW - DAY },
+        "[teammate update from m1] still waiting",
+      ),
+      NOW,
+    )
+    expect(interim).toMatch(
+      /^\[late wake\] [^\n]+\n\n\[teammate update from m1\] still waiting$/,
+    )
+    db.close()
+  })
+
+  test("a row without provenance, or with an unreadable time, is kept", () => {
+    const db = fixture()
+    expect(reconcileQueuedMeta(db, "u1", row(null), NOW)).toBe("keep")
+    // A time `Date` cannot print must neither throw nor date the banner to
+    // 1970 — a word, a blank, a null, a finite number out of range — even
+    // an hour later, when a readable one would be bannered.
+    const hourLater = NOW + 60 * 60_000
+    for (const emittedAt of ["soon", "", null, -1e18, 1e18, {}, NaN]) {
+      expect(
+        reconcileQueuedMeta(
+          db,
+          "u1",
+          row({ kind: "delegation", emittedAt } as never),
+          hourLater,
+        ),
+      ).toBe("keep")
+    }
+    db.close()
+  })
+
+  test("a closed council drops the wake, late or not (#239)", () => {
+    const db = fixture()
+    db.deleteDelegationWatches("u1", "m1")
+    expect(
+      reconcileQueuedMeta(
+        db,
+        "u1",
+        row({
+          kind: "delegation",
+          councilId: "c1",
+          emittedAt: NOW - 3 * DAY,
+        }),
+        NOW,
+      ),
+    ).toBe("drop")
+    db.close()
+  })
+
+  test("a late wake with a moved membership carries the late banner, then the stale one (#238)", () => {
+    const db = fixture()
+    const atEmission = councilMembersHash(db, "u1", "c1")
+    recordDelegation(db, "u1", "council", "parent", "m2", "c1")
+    const out = reconcileQueuedMeta(
+      db,
+      "u1",
+      row({
+        kind: "delegation",
+        councilId: "c1",
+        membersHash: atEmission,
+        emittedAt: NOW - 3 * DAY,
+      }),
+      NOW,
+    )
+    expect(out).toMatch(
+      /^\[late wake\] [^\n]+\n\n\[stale snapshot\] [^\n]+\n\n\[council: c1\] All 1 member finished their work\.$/,
+    )
+    db.close()
   })
 })

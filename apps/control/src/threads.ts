@@ -35,6 +35,7 @@ import {
 } from "./effort"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { emittedAtSentence } from "./internal-prompt"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { trimDashboardMessages } from "./messages-trim"
 import { randomToken, sha256 } from "./passwords"
@@ -2235,16 +2236,20 @@ async function notifyParent(
       },
       404,
     )
+  // One instant for the text's stamp and the row's provenance (#341). The
+  // stamp follows the prefix, not the first sentence: the sentences are
+  // the worker's, and there is no telling where it ends its first one.
+  const emittedAt = Date.now()
   enqueueDelegationMessage(
     db,
     agent.id,
     creator,
-    `[teammate update from ${id}] ${body.message}`,
+    `[teammate update from ${id}] ${emittedAtSentence(emittedAt)} ${body.message}`,
     hub,
     // Interim progress is superseded (dropped, unflushed) once this
     // member's completion lands — stale approvals and progress never
     // replay after the final report (#255).
-    { kind: "interim", subject: id, emittedAt: Date.now() },
+    { kind: "interim", subject: id, emittedAt },
   )
   if (dedupeKey) deliveryMark(dedupeKey)
   return json({ id, parent: creator, notified: true, queued: true })

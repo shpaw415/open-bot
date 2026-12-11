@@ -34,6 +34,8 @@ let stuckSessions: string[] = []
 // Transcripts with message ids and times, for the split route; a session
 // without one answers the stuck fixture.
 const transcripts: Record<string, unknown[]> = {}
+// Every transcript read the daemon served, URL included.
+const reads: string[] = []
 const stamped = (id: string, role: string, created: number) => ({
   info: { id, role, time: { created } },
   parts: [],
@@ -57,7 +59,8 @@ const upstream = Bun.serve({
       return Response.json(
         Object.fromEntries(stuckSessions.map((id) => [id, { type: "busy" }])),
       )
-    if (req.method === "GET" && path.endsWith("/message"))
+    if (req.method === "GET" && path.endsWith("/message")) {
+      reads.push(req.url)
       return Response.json(
         transcripts[path.split("/")[2] ?? ""] ?? [
           {
@@ -74,6 +77,7 @@ const upstream = Bun.serve({
           },
         ],
       )
+    }
     if (req.method === "POST" && path.endsWith("/fork"))
       return Response.json({ id: "ses_fork", title: "New session (fork #1)" })
     if (req.method === "POST" && path.endsWith("/abort"))
@@ -175,6 +179,7 @@ beforeEach(() => {
   prompts.length = 0
   nudges.length = 0
   stuckSessions = []
+  reads.length = 0
   for (const key of Object.keys(transcripts)) delete transcripts[key]
 })
 
@@ -412,5 +417,58 @@ describe("a branch takes over the source's delegations through the split route",
       "A branch of this conversation (ses_fork) now coordinates",
     )
     expect(String(prompts[1]?.system)).toContain("— ses_member.")
+  })
+})
+
+describe("an unanswered wake is marked stale in the next prompt (#341)", () => {
+  const OLD = Date.parse("2026-12-08T05:13:44Z")
+  // A wake written before the stamp existed: only its message time tells.
+  const WAKE =
+    "[council: linked-notes-parity-18] All 1 member finished their work. This is an automatic wake-up, not a user reply."
+  const asked = (text: string, created: number) => ({
+    info: { role: "user", time: { created } },
+    parts: [{ type: "text", text }],
+  })
+  const replied = (finish?: string) => ({
+    info: { role: "assistant", ...(finish ? { finish } : {}) },
+    parts: [],
+  })
+  const send = (cookie: string, session: string, text: string) =>
+    call(`/api/opencode/session/${session}/message`, {
+      method: "POST",
+      cookie,
+      body: { parts: [{ type: "text", text }] },
+    })
+
+  test("a branch that ends on the wake gets the stale line; an answered wake does not", async () => {
+    // The fork: the copied history ends with the wake the split stopped at.
+    transcripts.ses_fork = [
+      asked("ship the plugin", OLD - 60_000),
+      replied("tool-calls"),
+      replied("stop"),
+      asked(WAKE, OLD),
+    ]
+    // The source thread: the turn the wake started answered it.
+    transcripts.ses_src = [asked(WAKE, OLD), replied("stop")]
+    const cookie = await login()
+    expect(
+      (await send(cookie, "ses_fork", "continue: what is left?")).status,
+    ).toBe(200)
+    expect((await send(cookie, "ses_src", "continue")).status).toBe(200)
+    expect(prompts).toHaveLength(2)
+    const inBranch = String(prompts[0]?.system)
+    expect(inBranch).toContain(
+      "Stale wake: the previous prompt in this thread is an automatic wake",
+    )
+    expect(inBranch).toContain("emitted at 2026-12-08T05:13:44.000Z")
+    expect(inBranch).toContain("Read it as history, not as pending work")
+    expect(String(prompts[1]?.system)).not.toContain("Stale wake")
+    // Each thread's tail was read from the daemon for its prompt, by limit.
+    const tails = reads.filter((url) => url.includes("/message?"))
+    expect(tails.map((url) => new URL(url).pathname).sort()).toEqual([
+      "/session/ses_fork/message",
+      "/session/ses_src/message",
+    ])
+    for (const url of tails) expect(url).toMatch(/\/message\?limit=\d+$/)
   })
 })

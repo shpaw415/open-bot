@@ -9,7 +9,9 @@ import {
 import { desktopPhase, endpoint } from "./docker"
 import { basicOpencodeAuth } from "./effort"
 import type { EventHub } from "./events"
+import { instantOf } from "./internal-prompt"
 import { sendDashboardPrompt } from "./prompt-send"
+import { TAIL_MESSAGES } from "./stale-wake"
 import { parseQueueMeta } from "./thread-queue-enqueue"
 
 // The persisted waiting list behind a running turn (T3-style queued
@@ -24,6 +26,10 @@ import { parseQueueMeta } from "./thread-queue-enqueue"
 
 export const MAX_QUEUED_MESSAGES = 10
 export const QUEUE_TEXT_LIMIT = 200_000
+// A wake sent more than this long after it was emitted is bannered as
+// late (`[late wake]`): what it names may have changed or closed since
+// (#341).
+export const LATE_WAKE_MS = 30 * 60_000
 const QUEUE_FILES_LIMIT = 5
 const QUEUE_FILE_URL_LIMIT = 6_000_000
 
@@ -253,13 +259,16 @@ export async function flushThreadQueue(
     const ctx = await opencodeContext(db, userId)
     if (!ctx) return false
     const busy = await sessionBusy(ctx, sessionId)
+    // Only the newest assistant message says how the last turn ended, so
+    // only a tail is read: the whole transcript was 74 MB for one real
+    // thread, on every drain tick while the gate held (#341).
     const end =
       busy === false
         ? lastTurnEnd(
             await fetchJson(
               ctx.base,
               ctx.headers,
-              `/session/${encodeURIComponent(sessionId)}/message`,
+              `/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
             ),
           )
         : null
@@ -318,6 +327,17 @@ export function flushThreadQueuesForUser(
  * the rewritten text to send in its place. */
 export type ReconciledQueueRow = "keep" | "drop" | string
 
+// How long a late wake waited, in the unit that fits it.
+function waitedFor(ms: number): string {
+  const minutes = Math.floor(ms / 60_000)
+  if (minutes < 60) return `${minutes} minutes`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours} hour${hours === 1 ? "" : "s"}`
+  const days = Math.floor(hours / 24)
+  const rest = hours % 24
+  return `${days} day${days === 1 ? "" : "s"}${rest ? ` ${rest} hour${rest === 1 ? "" : "s"}` : ""}`
+}
+
 /**
  * A queued internal return is a snapshot of the moment it was emitted. By
  * the time the creator is idle enough to receive it, the council may be
@@ -329,33 +349,57 @@ export type ReconciledQueueRow = "keep" | "drop" | string
  * reads it as history instead of proof that the present members finished.
  * A deferred-relaunch outcome (`notice`) is never dropped: it reports a job
  * that already ran, and a council closed since does not un-send it.
+ *
+ * A wake that waited more than LATE_WAKE_MS to be sent — its coordinator
+ * was busy, asleep or cut — is still delivered, behind a `[late wake]`
+ * first line naming when it was emitted and how long it waited, so what it
+ * names is checked before anything acts on it (#341). The drop still wins
+ * over it, the stale banner still applies under it, and a `notice` is
+ * never bannered.
  */
 export function reconcileQueuedMeta(
   db: Db,
   userId: string,
   row: ThreadQueueItem,
+  now: number = Date.now(),
 ): ReconciledQueueRow {
   const meta = parseQueueMeta(row.meta)
-  if (!meta?.councilId) return "keep"
-  if (meta.kind === "notice") return "keep"
-  if (councilClosed(db, userId, meta.councilId)) return "drop"
-  const council = db.councilById(meta.councilId, userId)
-  const watches = db.delegationWatchesByCouncil(userId, meta.councilId)
+  if (!meta || meta.kind === "notice") return "keep"
+  if (meta.councilId && councilClosed(db, userId, meta.councilId)) return "drop"
+  // A provenance record whose time cannot be read is not interpreted: the
+  // row goes as it was written, with no banner either way. The record is
+  // whoever wrote it: a blank, a null or an out-of-range number must not
+  // throw here — this runs on every drain tick.
+  const emittedAt = instantOf(meta.emittedAt)
+  if (emittedAt === null) return "keep"
+  let text = row.text
   if (
+    meta.councilId &&
     meta.kind === "delegation" &&
     meta.membersHash &&
     councilMembersHash(db, userId, meta.councilId) !== meta.membersHash
   ) {
+    const council = db.councilById(meta.councilId, userId)
+    const watches = db.delegationWatchesByCouncil(userId, meta.councilId)
     const name = council?.name ?? meta.councilId
-    const emitted = new Date(meta.emittedAt).toISOString()
-    return (
+    const emitted = new Date(emittedAt).toISOString()
+    text =
       `[stale snapshot] This wake was emitted at ${emitted} and the council's membership changed ` +
       `since (${watches.length} member${watches.length === 1 ? "" : "s"} now). Treat the list below as a historical ` +
       `snapshot, not proof that the present members finished: run \`ob-thread council status ${name}\` ` +
-      `before closing the council or resuming anyone.\n\n${row.text}`
-    )
+      `before closing the council or resuming anyone.\n\n${text}`
   }
-  return "keep"
+  // Last, so it stays the first line: the late banner reads over the wake
+  // and everything already stacked above it.
+  if (now - emittedAt > LATE_WAKE_MS) {
+    const emitted = new Date(emittedAt).toISOString()
+    text =
+      `[late wake] This wake was emitted at ${emitted} and waited ${waitedFor(now - emittedAt)} to reach you. ` +
+      "The council or teammate it names may have changed or closed since: check what still exists " +
+      "before acting on it (`ob-thread councils`).\n\n" +
+      text
+  }
+  return text === row.text ? "keep" : text
 }
 
 /**
