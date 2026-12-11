@@ -45,4 +45,4 @@ Card paths are relative to this file: `~/.config/opencode/skills/plugin-creator/
 - Never restart the OpenCode daemon to activate anything (it kills your own session) — installs hot-connect MCP and restart page servers for you.
 - Helper sessions your plugin spawns are titled `worker:` so they stay out of the dashboard thread list.
 
-The `plugin` skill remains the full reference (every manifest section, the dev loop, marketplace ops, the guard-cron maintenance pass). Fall back to it when a card does not cover your case — grep it for the section instead of loading it whole.
+The `plugin` skill is the operator's manual — finding, installing and using plugins, publishing, the guard-cron maintenance pass — and it keeps the full reference beside it: `~/.config/opencode/skills/plugin/reference/manifest-fields.md` for every manifest section and limit, `~/.config/opencode/skills/plugin/reference/dashboard-pages.md` for pages, `@mentions`, chat actions and the synced database. When a card does not cover your case, read that file's section; do not load the whole skill.

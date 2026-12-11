@@ -17,7 +17,7 @@
 //     doctor runs, what a plain publish does, and the reference plugin's
 //     guard. Each of these was wrong in prose while the code had moved.
 import { describe, expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   PLUGIN_DB_CHANGE_ROWS_MAX,
@@ -43,6 +43,10 @@ const seedSkill = (path: string) =>
   join(repoRoot, "images/opencode/seed/skills", path)
 // Prose writes the windows the way a person reads them ("1,000,000 chars").
 const readable = (value: number) => value.toLocaleString("en-US")
+// The `plugin` skill is an operator's manual; its full reference lives in
+// files beside it and is read on demand.
+const pluginPagesRef = "plugin/reference/dashboard-pages.md"
+const pluginManifestRef = "plugin/reference/manifest-fields.md"
 
 function fencedJsoncBlocks(text: string): string[] {
   const blocks: string[] = []
@@ -127,7 +131,8 @@ describe("docs drift", () => {
     )
     // The windows, in every card that states a payload or page budget.
     const windows = [
-      "plugin/SKILL.md",
+      pluginPagesRef,
+      pluginManifestRef,
       "plugin-creator/shape.md",
       "plugin-creator/pages-theme.md",
       "plugin-creator/payloads.md",
@@ -141,7 +146,7 @@ describe("docs drift", () => {
     // The bundle cap, in every card that states it — the windows must stand
     // right beside it, never the cap alone.
     for (const doc of [
-      "plugin/SKILL.md",
+      pluginPagesRef,
       "plugin-creator/pages-theme.md",
       "plugin-creator/payloads.md",
     ]) {
@@ -193,11 +198,11 @@ describe("docs drift", () => {
       join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
       "utf8",
     )
-    const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
     const card = readFileSync(seedSkill("plugin-creator/panels.md"), "utf8")
     const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
     for (const [doc, name] of [
-      [pluginSkill, "plugin/SKILL.md"],
+      [pluginPages, pluginPagesRef],
       [card, "plugin-creator/panels.md"],
       [cli, "scripts/ob-plugin.sh"],
       [mdx, "plugins.mdx"],
@@ -227,7 +232,7 @@ describe("docs drift", () => {
       "64 KB",
     ]
     for (const [doc, name] of [
-      [pluginSkill, "plugin/SKILL.md"],
+      [pluginPages, pluginPagesRef],
       [card, "plugin-creator/panels.md"],
       [mdx, "plugins.mdx"],
     ] as const) {
@@ -255,7 +260,7 @@ describe("docs drift", () => {
   // refuses the guard that is open while no owner token is configured.
   test("the chat-action surface is taught with the test an agent can run", () => {
     const card = readFileSync(seedSkill("plugin-creator/panels.md"), "utf8")
-    const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    const pluginSkill = readFileSync(seedSkill(pluginPagesRef), "utf8")
     const testing = readFileSync(seedSkill("plugin-creator/testing.md"), "utf8")
     const stress = readFileSync(seedSkill("stress-test/SKILL.md"), "utf8")
     const mdx = readFileSync(
@@ -264,7 +269,7 @@ describe("docs drift", () => {
     )
     for (const [doc, name] of [
       [card, "plugin-creator/panels.md"],
-      [pluginSkill, "plugin/SKILL.md"],
+      [pluginSkill, pluginPagesRef],
       [testing, "plugin-creator/testing.md"],
       [stress, "stress-test/SKILL.md"],
       [mdx, "plugins.mdx"],
@@ -275,7 +280,7 @@ describe("docs drift", () => {
     }
     for (const [doc, name] of [
       [card, "plugin-creator/panels.md"],
-      [pluginSkill, "plugin/SKILL.md"],
+      [pluginSkill, pluginPagesRef],
       [stress, "stress-test/SKILL.md"],
       [mdx, "plugins.mdx"],
     ] as const) {
@@ -320,7 +325,7 @@ describe("docs drift", () => {
       category: "utilities",
       tags: [],
     }
-    const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
     const json = (text: string) =>
       [...text.matchAll(/```json\n([\s\S]*?)```/g)].map(
         (match) => match[1] ?? "",
@@ -328,8 +333,8 @@ describe("docs drift", () => {
     const snippets = [
       ...json(readFileSync(seedSkill("plugin-creator/panels.md"), "utf8")),
       ...json(
-        pluginSkill.slice(
-          pluginSkill.indexOf("## Chat actions, thread context"),
+        pluginPages.slice(
+          pluginPages.indexOf("## Chat actions, thread context"),
         ),
       ),
     ]
@@ -389,7 +394,7 @@ describe("docs drift", () => {
         /never wakes a sleeping desktop|five idle minutes/,
       )
     }
-    for (const doc of ["plugin/SKILL.md", "plugin-creator/pages-theme.md"]) {
+    for (const doc of [pluginPagesRef, "plugin-creator/pages-theme.md"]) {
       const text = readFileSync(seedSkill(doc), "utf8")
       expect(text, doc).toContain("alwaysOn")
       expect(text, doc).toContain("startTimeoutSeconds")
@@ -407,6 +412,8 @@ describe("docs drift", () => {
   const control = (file: string) =>
     readFileSync(join(repoRoot, "apps/control/src", file), "utf8")
   const pluginSkill = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+  const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
+  const pluginManifest = readFileSync(seedSkill(pluginManifestRef), "utf8")
   const cliSource = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
   const obPluginMdx = readFileSync(
     join(repoRoot, "apps/doc/src/pages/docs/ob-plugin.mdx"),
@@ -450,9 +457,10 @@ describe("docs drift", () => {
       readFileSync(join(repoRoot, "apps/web/src/routes.ts"), "utf8"),
       'segments[0] === "apps" || segments[0] === "dashboards"',
     )
-    cites(pluginSkill, "the dashboard's Apps view (`/apps`")
+    cites(pluginPages, "the dashboard's Apps view (`/apps`")
     for (const doc of [
       pluginSkill,
+      pluginPages,
       readFileSync(seedSkill("plugin-creator/pages-theme.md"), "utf8"),
       readFileSync(
         join(repoRoot, "examples/stock-dashboard/README.md"),
@@ -489,7 +497,7 @@ describe("docs drift", () => {
       seedSkill("plugin-creator/tools-cron.md"),
       "utf8",
     )
-    for (const doc of [pluginSkill, toolsCron]) {
+    for (const doc of [pluginManifest, toolsCron]) {
       // The scheduler stops waiting; it does not stop the script (the
       // timeout kills the exec client only — docker.ts `proc.kill()`).
       cites(doc, "waits 2 minutes")
@@ -506,7 +514,7 @@ describe("docs drift", () => {
       control("mcp.ts"),
     )?.[1]
     expect(path).toBeTruthy()
-    cites(pluginSkill, `(\`${path}\`)`)
+    cites(pluginManifest, `(\`${path}\`)`)
   })
 
   test("doctor is described by what it runs", () => {
@@ -558,8 +566,8 @@ describe("docs drift", () => {
   })
 
   test("the webhook secret is taught header-first", () => {
-    cites(pluginSkill, "`X-Open-Bot-Webhook-Secret` header")
-    cites(pluginSkill, "`?secret=` still works but is deprecated")
+    cites(pluginPages, "`X-Open-Bot-Webhook-Secret` header")
+    cites(pluginPages, "`?secret=` still works but is deprecated")
   })
 
   test("the reference plugin and the skill's example model the page-token guard", () => {
@@ -569,7 +577,7 @@ describe("docs drift", () => {
     )
     cites(example, 'req.headers.get("x-open-bot-page-token") === expectedToken')
     cites(
-      pluginSkill,
+      pluginPages,
       'if (!authorized(req)) return new Response("unauthorized", { status: 401 })',
     )
     // The reference plugin's one wider route: its server-side database read
@@ -591,5 +599,93 @@ describe("docs drift", () => {
       readFileSync(join(repoRoot, "README.md"), "utf8"),
       '"dashboard": { "pages": { "entry": "server.ts" }',
     )
+  })
+
+  // ---- The general round trip (2026-12-11): the plugin skill is an
+  // operator's manual, and its usage half says what the CLI and the control
+  // plane do — exit contracts, pause, update, what an uninstall leaves.
+  test("the plugin skill is an operator's manual with its reference beside it", () => {
+    const index = readFileSync(seedSkill("plugin/SKILL.md"), "utf8")
+    // The body that loads with the skill stays lean; the depth is read on
+    // demand from the files beside it (the skill was 49 KB in one body).
+    expect(Buffer.byteLength(index, "utf8")).toBeLessThan(24_000)
+    for (const file of [pluginManifestRef, pluginPagesRef]) {
+      // Named relative to the skill, the way the reader resolves it.
+      expect(index).toContain(file.slice("plugin/".length))
+      expect(existsSync(seedSkill(file))).toBe(true)
+    }
+    // One build path: the plugin skill hands the build to plugin-creator and
+    // no longer carries the manifest lecture the cards own.
+    expect(index).toContain("build it with the **`plugin-creator`** skill")
+    expect(index).not.toContain("Implement: fill the manifest")
+    // The schema is read one field at a time, on both sides.
+    expect(index).toContain("never print the whole file")
+    expect(readFileSync(seedSkill(pluginManifestRef), "utf8")).toContain(
+      "never print the whole file",
+    )
+    expect(readFileSync(seedSkill("plugin/SKILL.md"), "utf8")).not.toContain(
+      "read it before writing any field",
+    )
+    // The creator's index points back at the reference.
+    const creator = readFileSync(seedSkill("plugin-creator/SKILL.md"), "utf8")
+    expect(creator).toContain("reference/manifest-fields.md")
+    expect(creator).toContain("reference/dashboard-pages.md")
+  })
+
+  test("using a plugin is taught with what the CLI and the control plane do", () => {
+    const review = cliSource.slice(
+      cliSource.indexOf("\n  review)"),
+      cliSource.indexOf("\n  search)"),
+    )
+    // install / update: 0 installed, 1 failed, 2 not done and not failed.
+    cites(cliSource, "re-run with --yes")
+    cites(cliSource, "install completion is not verified")
+    cites(pluginSkill, "**0** — installed")
+    cites(pluginSkill, "**1** — failed")
+    cites(pluginSkill, "**2** — not done and not failed")
+    cites(cliSource, "buying is a human step")
+    // review answers with its exit code: 3 is still in flight.
+    cites(review, "review still in flight")
+    expect(review).toContain("exit 3")
+    cites(pluginSkill, "0 is `pass`")
+    cites(pluginSkill, "3 still in flight")
+    // What `ob-plugin list` marks, and the pause / retry commands.
+    for (const marker of [
+      "(disabled)",
+      "(setup failed — ob-plugin setup ",
+      "(skill sync warning — re-run the install)",
+    ])
+      cites(cliSource, marker)
+    cites(pluginSkill, "`ob-plugin setup <id>` re-runs it")
+    cites(pluginSkill, "ob-plugin disable weather-pro")
+    // Disable is deep and reversible, and stops the page server; the chat's
+    // action buttons follow the enabled flag.
+    cites(
+      control("plugins-apply.ts"),
+      "pauses its cron jobs, unloads its skills from OpenViking, and drops its",
+    )
+    cites(
+      readFileSync(join(repoRoot, "apps/web/src/plugin-actions.tsx"), "utf8"),
+      "if (!plugin.enabled) continue",
+    )
+    cites(pluginSkill, "ob-plugin enable weather-pro restores it")
+    // The auto-update policy is the two values the control plane stores.
+    cites(control("plugins.ts"), 'AUTO_UPDATES = ["off", "stable"] as const')
+    cites(pluginSkill, "`off` by default, or `stable`")
+    // An uninstall reverses the install and leaves what the plugin's own
+    // server persisted — nothing in the apply engine touches that folder.
+    cites(
+      control("plugins-apply.ts"),
+      "deletePluginDatabase(user.id, row.pluginId)",
+    )
+    expect(control("plugins-apply.ts")).not.toContain("pages-data")
+    cites(pluginSkill, "~/.open-bot/pages-data/<id>/")
+    // Three report paths, each with its job: a used plugin's defect is an
+    // ob-improve report (deduped, tracked); ob-plugin issue is the direct
+    // GitHub write-up; a local checkout's findings go to ob-report.
+    cites(pluginSkill, "ob-improve add --plugin <id>")
+    cites(pluginSkill, "rate-limited, not deduped")
+    expect(pluginSkill.includes("prefer `ob-plugin issue`")).toBe(false)
+    cites(control("plugins.ts"), '"too many issues filed, try again later"')
   })
 })

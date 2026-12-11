@@ -5,7 +5,7 @@ description: Stress test a plugin you just built before calling it done. Use aft
 
 # Stress test your plugin
 
-Publishing is a maintenance commitment: what you ship must work from the user's seat, not just in your head. This pass runs right after the build flow in the `plugin` skill: the plugin is validated, published on a dev tag (`ob-plugin publish DIR --dev`) or installed from the checkout, and you are still in the same thread. It has not had a stable release yet — that comes after this pass.
+Publishing is a maintenance commitment: what you ship must work from the user's seat, not just in your head. This pass runs right after the build flow in the `plugin-creator` skill: the plugin is validated, published on a dev tag (`ob-plugin publish DIR --dev`) or installed from the checkout, and you are still in the same thread. It has not had a stable release yet — that comes after this pass.
 
 ## 1. Plan the cases first
 
