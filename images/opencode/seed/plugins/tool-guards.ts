@@ -697,22 +697,25 @@ function contentDigest(
 ): string | null {
   let fd: number | null = null
   try {
-    const size = statSync(path).size
-    if (size > maxBytes) return null
+    const stat = statSync(path)
+    // Only a regular file is hashed: opening a FIFO would block.
+    if (!stat.isFile() || stat.size > maxBytes) return null
     fd = openSync(path, "r")
-    // One byte past the size tells a file that grew over the cap between
-    // the stat and the read.
-    const buffer = Buffer.alloc(size + 1)
+    const hasher = new Bun.CryptoHasher("sha256")
+    // Fixed-size chunks: a file at the cap costs one small buffer, not an
+    // allocation of its own size.
+    const buffer = Buffer.alloc(64 * 1024)
     let read = 0
-    while (read < buffer.length) {
-      const got = readSync(fd, buffer, read, buffer.length - read, read)
+    for (;;) {
+      const got = readSync(fd, buffer, 0, buffer.length, null)
       if (got <= 0) break
       read += got
+      // More than the cap on disk tells a file that grew over it between
+      // the stat and the read.
+      if (read > maxBytes) return null
+      hasher.update(buffer.subarray(0, got))
     }
-    if (read > size) return null
-    return new Bun.CryptoHasher("sha256")
-      .update(buffer.subarray(0, read))
-      .digest("hex")
+    return hasher.digest("hex")
   } catch {
     return null
   } finally {
@@ -729,13 +732,18 @@ type SeenFile = {
   digest: string | null
 }
 
-const toolGuards = async (ctx?: {
-  directory?: string
-  // Tests swap the digest: a smaller cap, or one that counts its reads.
-  digest?: (path: string) => string | null
-}) => {
+type Digest = (path: string) => string | null
+
+// The hooks for one project directory, vouching with the given digest.
+// opencode only ever gets the factory below, with `contentDigest`: its
+// context object is upstream's, so no test seam may be read off it — a
+// key of the same name there would either throw on every file tool or
+// quietly hash the wrong thing. The tests use `createWithDigest`.
+async function guardsWith(
+  ctx: { directory?: string } | undefined,
+  digestOf: Digest,
+) {
   const base = ctx?.directory ?? process.cwd()
-  const digestOf = ctx?.digest ?? contentDigest
   // Per session: path -> the file as it was when this session last saw the
   // contents (read, wrote, or edited — edit reads internally to match
   // oldString). The entry is what turns a parallel teammate's intervening
@@ -926,6 +934,9 @@ const toolGuards = async (ctx?: {
   }
 }
 
+const toolGuards = async (ctx?: { directory?: string }) =>
+  guardsWith(ctx, contentDigest)
+
 // The module's only export (see the top): the plugin factory, with the
 // pure helpers attached for unit tests so they never become "plugins".
 export const ToolGuards = Object.assign(toolGuards, {
@@ -936,4 +947,7 @@ export const ToolGuards = Object.assign(toolGuards, {
   personaSkillScope,
   trimSkillList,
   contentDigest,
+  // For the tests only: the same hooks with a digest of their choosing.
+  createWithDigest: (digestOf: Digest, ctx?: { directory?: string }) =>
+    guardsWith(ctx, digestOf),
 })

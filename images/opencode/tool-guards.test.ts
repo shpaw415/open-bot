@@ -253,10 +253,10 @@ test("past the digest cap a file keeps the strict rule (#337)", async () => {
   const dir = mkdtempSync(join(tmpdir(), "guards-"))
   const file = join(dir, "blob.bin")
   writeFileSync(file, "x".repeat(64))
-  const hooks = (await ToolGuards({
-    directory: dir,
-    digest: (path) => ToolGuards.contentDigest(path, 32),
-  })) as unknown as Hooks
+  const hooks = (await ToolGuards.createWithDigest(
+    (path) => ToolGuards.contentDigest(path, 32),
+    { directory: dir },
+  )) as unknown as Hooks
   await sessionReads(hooks, file)
   await tick()
   const { mode, ctimeMs } = statSync(file)
@@ -270,13 +270,13 @@ test("an equal digest refreshes the stamp, so the next check reads nothing (#337
   const file = join(dir, "app.ts")
   writeFileSync(file, "export const a = 1\n")
   let digests = 0
-  const hooks = (await ToolGuards({
-    directory: dir,
-    digest: (path) => {
+  const hooks = (await ToolGuards.createWithDigest(
+    (path) => {
       digests += 1
       return ToolGuards.contentDigest(path)
     },
-  })) as unknown as Hooks
+    { directory: dir },
+  )) as unknown as Hooks
   await sessionReads(hooks, file)
   expect(digests).toBe(1)
   await tick()
@@ -301,6 +301,52 @@ test("contentDigest vouches for the bytes of a file up to the cap", () => {
   // Past the cap, or unreadable: nothing is vouched for.
   expect(ToolGuards.contentDigest(file, 8)).toBeNull()
   expect(ToolGuards.contentDigest(join(dir, "missing.txt"))).toBeNull()
+  // The cap is inclusive and an empty file is content: both are vouched
+  // for, one byte past is not. A directory is not hashed either.
+  writeFileSync(file, "x".repeat(8))
+  expect(ToolGuards.contentDigest(file, 8)).toMatch(/^[0-9a-f]{64}$/)
+  expect(ToolGuards.contentDigest(file, 7)).toBeNull()
+  writeFileSync(file, "")
+  expect(ToolGuards.contentDigest(file)).toMatch(/^[0-9a-f]{64}$/)
+  expect(ToolGuards.contentDigest(dir)).toBeNull()
+})
+
+test("the factory never reads a digest off opencode's context (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  // Upstream owns this object: a key named `digest` there is not ours.
+  const hooks = (await ToolGuards({
+    directory: dir,
+    digest: 7,
+  } as never)) as unknown as Hooks
+  await sessionReads(hooks, file)
+  await tick()
+  await expect(sessionEdits(hooks, file, "c2")).resolves.toBeUndefined()
+})
+
+test("a file that will not hold still while it is digested keeps the strict rule (#337)", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guards-"))
+  const file = join(dir, "app.ts")
+  writeFileSync(file, "export const a = 1\n")
+  // The digest moves the stamp every time it is asked: stat, read, stat
+  // never agree, so nothing is vouched for.
+  const hooks = (await ToolGuards.createWithDigest(
+    (path) => {
+      const { atime } = statSync(path)
+      utimesSync(path, atime, new Date())
+      return ToolGuards.contentDigest(path)
+    },
+    { directory: dir },
+  )) as unknown as Hooks
+  await sessionReads(hooks, file)
+  await tick()
+  // Nothing was vouched for, so a stamp that moves with the bytes intact
+  // is a change again: the strict rule a file past the cap keeps.
+  const { mode, ctimeMs } = statSync(file)
+  chmodSync(file, mode)
+  expect(statSync(file).ctimeMs).not.toBe(ctimeMs)
+  await expect(sessionEdits(hooks, file, "c2")).rejects.toThrow(CHANGED)
 })
 
 test("grep with a file path is rewritten onto that one file", async () => {

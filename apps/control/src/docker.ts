@@ -2541,7 +2541,11 @@ export async function runPluginInitCommands(
       // that are not already agent:agent are touched: a chown rewrites the
       // ctime of every file it visits, and the file guards on the desktop
       // compare ctime, so a blanket `chown -R` made every file in both trees
-      // look changed to the sessions editing them (#337).
+      // look changed to the sessions editing them (#337). `-h` keeps what
+      // `chown -R` did with a symlink: it changes the link, never its
+      // target. Without it a link left by a root setup script would be
+      // followed — to a system file, or nowhere: a dangling one fails the
+      // command.
       sh(
         [
           "docker",
@@ -2561,6 +2565,7 @@ export async function runPluginInitCommands(
           ")",
           "-exec",
           "chown",
+          "-h",
           "agent:agent",
           "{}",
           "+",

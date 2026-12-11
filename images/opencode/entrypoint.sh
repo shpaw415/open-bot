@@ -108,7 +108,9 @@ chown agent:agent \
   /home/agent/.local/share
 # Only entries that are not already agent:agent are touched: a chown rewrites
 # the ctime of every file it visits, and the file guards on the desktop
-# compare ctime (#337).
+# compare ctime (#337). `-h` changes a symlink itself and never its target,
+# as `chown -R` did: under `set -e` a dangling link would otherwise stop
+# the boot here.
 find \
   /home/agent/.open-bot \
   /home/agent/.local/bin \
@@ -119,7 +121,7 @@ find \
   /home/agent/.local/share/opencode \
   /home/agent/plugins-create \
   '(' ! -user agent -o ! -group agent ')' \
-  -exec chown agent:agent {} +
+  -exec chown -h agent:agent {} +
 chmod 1777 /tmp/.X11-unix
 # Package restore can download for minutes on a slow mirror; run it in the
 # background so the desktop reports ready first. The delay lets plugin setup

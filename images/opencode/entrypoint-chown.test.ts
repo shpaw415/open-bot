@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
 import {
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -46,6 +49,7 @@ const NARROWED = [
   "')'",
   "-exec",
   "chown",
+  "-h",
   "agent:agent",
   "{}",
   "+",
@@ -59,22 +63,29 @@ function narrowedCommand(): string[] {
 }
 
 // Whoever runs the test, as chown spells it: uid:gid.
-const self = `${process.getuid?.()}:${process.getgid?.()}`
+const uid = process.getuid?.()
+const gid = process.getgid?.()
+const self = `${uid}:${gid}`
+
+// An owner no entry of the test has, so find selects everything. Root (0)
+// is a real owner on a machine that runs the suite as root.
+const OTHER = uid === 0 ? 65534 : 0
 
 // The command as argv, run without root: its roots move onto temp trees
 // (round-robin) and its owner onto whoever runs the test. `user` is the
-// owner it selects by, so the test can pretend the files are someone else's.
+// owner it selects by (`-group` keeps the runner's group), so the test can
+// pretend the files are someone else's.
 function localArgv(
   command: string[],
   roots: string[],
-  user = process.getuid?.(),
+  user: number | undefined = uid,
 ) {
   let next = 0
-  return command.map((token) =>
+  return command.map((token, index) =>
     token.startsWith("/home/agent/")
       ? roots[next++ % roots.length]
       : token === "agent"
-        ? String(user)
+        ? String(command[index - 1] === "-group" ? gid : user)
         : token === "agent:agent"
           ? self
           : token.replace(/^'|'$/g, ""),
@@ -112,33 +123,56 @@ describe("the chown passes of the entrypoint (#337)", () => {
     const owned = join(roots[0], "pkg", "index.ts")
     writeFileSync(owned, "export {}\n")
     writeFileSync(join(roots[1], "pkg", "index.ts"), "export {}\n")
+    // A dangling link and a link to a file outside both trees, where a
+    // root setup script can leave one.
+    const outside = join(home, "outside.txt")
+    writeFileSync(outside, "outside\n")
+    const dangling = join(roots[1], "pkg", "dangling")
+    const outward = join(roots[1], "pkg", "outward")
+    symlinkSync(join(roots[1], "pkg", "gone"), dangling)
+    symlinkSync(outside, outward)
 
-    await Bun.sleep(20)
-    const before = statSync(owned).ctimeMs
-    const kept = Bun.spawnSync(localArgv(command, roots), {
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    expect([kept.exitCode, String(kept.stderr)]).toEqual([0, ""])
-    expect(statSync(owned).ctimeMs).toBe(before)
+    try {
+      await Bun.sleep(20)
+      const before = statSync(owned).ctimeMs
+      const kept = Bun.spawnSync(localArgv(command, roots), {
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      expect([kept.exitCode, String(kept.stderr)]).toEqual([0, ""])
+      expect(statSync(owned).ctimeMs).toBe(before)
 
-    // Not vacuous. What the command replaced — the same owner, chowned
-    // wholesale — moves the ctime although nothing changes hands.
-    await Bun.sleep(20)
-    const old = spawnSync("chown", ["-R", self, ...roots])
-    expect(old.status).toBe(0)
-    expect(statSync(owned).ctimeMs).not.toBe(before)
+      // Not vacuous. What the command replaced — the same owner, chowned
+      // wholesale — moves the ctime although nothing changes hands.
+      await Bun.sleep(20)
+      const old = spawnSync("chown", ["-R", self, ...roots])
+      expect(old.status).toBe(0)
+      expect(statSync(owned).ctimeMs).not.toBe(before)
 
-    // And the predicate still reaches an entry whose owner differs: with
-    // another owner named, every file is selected and chowned (to the same
-    // owner, so it needs no root) — and its ctime moves.
-    await Bun.sleep(20)
-    const settled = statSync(owned).ctimeMs
-    const selecting = Bun.spawnSync(localArgv(command, roots, 0), {
-      stdout: "pipe",
-      stderr: "pipe",
-    })
-    expect([selecting.exitCode, String(selecting.stderr)]).toEqual([0, ""])
-    expect(statSync(owned).ctimeMs).not.toBe(settled)
+      // And the predicate still reaches an entry whose owner differs: with
+      // another owner named, every file is selected and chowned (to the
+      // same owner, so it needs no root) — and its ctime moves.
+      await Bun.sleep(20)
+      const settled = statSync(owned).ctimeMs
+      const link = lstatSync(outward).ctimeMs
+      const target = statSync(outside).ctimeMs
+      const selecting = Bun.spawnSync(localArgv(command, roots, OTHER), {
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      expect([selecting.exitCode, String(selecting.stderr)]).toEqual([0, ""])
+      expect(statSync(owned).ctimeMs).not.toBe(settled)
+
+      // The links were selected too, and `-h` changed them and nothing
+      // else: under the script's `set -e` the dangling one must not stop
+      // the boot, and the file outside the trees is left alone. Without
+      // `-h` the dangling link fails the command and the other link's
+      // target is chowned.
+      expect(lstatSync(outward).ctimeMs).not.toBe(link)
+      expect(statSync(outside).ctimeMs).toBe(target)
+      expect(lstatSync(dangling).isSymbolicLink()).toBe(true)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
   })
 })
