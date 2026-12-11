@@ -17,6 +17,7 @@ import {
   terminalReviewError,
 } from "./review-store"
 import {
+  CONCERN,
   EXHAUSTED,
   fakeAi,
   MANIFEST,
@@ -373,6 +374,7 @@ describe("vendored payload files in the stored review", () => {
       {
         name: "katex.mjs",
         source: "vendor/katex.mjs",
+        exec: false,
         vendored: { name: "katex", version: "0.19.1", path: "dist/katex.mjs" },
       },
     ],
@@ -391,7 +393,7 @@ describe("vendored payload files in the stored review", () => {
     return { pluginId: manifest.id, version: manifest.version, enqueuedAt }
   }
 
-  test("what a pass exempted is stored with its findings, and the pass stays a pass", async () => {
+  test("what a pass exempted is stored as a note apart from the findings, and the pass stays a pass", async () => {
     const { env } = openEnv({
       security_verdict: [PASS],
       privacy_verdict: [PASS],
@@ -404,26 +406,52 @@ describe("vendored payload files in the stored review", () => {
     const row = await version(env)
     expect(row).toMatchObject({ security_status: "pass", security_error: null })
     // The stored detail is where the listing reads it: the exempted file
-    // with its package, version, path and digest, and no severity.
+    // with its package, version, path, publication date and digest — a
+    // note, not a finding, and with no severity.
     const view = reviewViewFromRow(row)
     expect(view.status).toBe("pass")
     expect(view.severity).toBeNull()
-    expect(view.findings).toMatchObject([
+    expect(view.findings).toEqual([])
+    expect(view.notes).toMatchObject([
       {
-        title:
-          "Vendored file verified against the npm registry — bytes not reviewed",
-        severity: "low",
+        title: "Vendored file not read: verified against the npm registry",
         path: "vendor/katex.mjs",
       },
     ])
-    expect(view.findings[0]?.detail).toContain(
-      `katex@0.19.1 dist/katex.mjs, sha256 ${await sha256Hex(renderer)}`,
+    expect(view.notes[0]?.detail).toContain(
+      `katex@0.19.1 dist/katex.mjs, published ${new Date(Date.now() - 40 * 86_400_000).toISOString().slice(0, 10)}, sha256 ${await sha256Hex(renderer)}`,
     )
     expect(await getPluginRow(env.DB, manifest.id)).toMatchObject({
       status: "approved",
       security_status: "pass",
       latest_version: manifest.version,
     })
+  })
+
+  test("a note never reaches the rejection comment", async () => {
+    const { env } = openEnv({
+      security_verdict: [CONCERN],
+      privacy_verdict: [PASS],
+    })
+    await withNetwork(routes, async () =>
+      processSecurityReview(env, await queuedVendored(env), { attempt: 1 }),
+    )
+    const view = reviewViewFromRow(await version(env))
+    expect(view.status).toBe("concern")
+    // The finding is the model's; the note is the review's own record, and
+    // the listing reads them apart.
+    expect(view.findings.map((finding) => finding.title)).toEqual(["curl|bash"])
+    expect(view.notes.map((note) => note.title)).toEqual([
+      "Vendored file not read: verified against the npm registry",
+    ])
+    const comment = await env.DB.prepare(
+      "SELECT body FROM plugin_comments WHERE plugin_id = ?1 AND author = 'security-bot' ORDER BY created_at DESC LIMIT 1",
+    )
+      .bind(manifest.id)
+      .first<{ body: string }>()
+    expect(comment?.body).toContain("Security review rejected this publish:")
+    expect(comment?.body).toContain("curl|bash")
+    expect(comment?.body).not.toContain("Vendored file")
   })
 
   test("a registry outage is retried like a model failure, and the redelivery passes", async () => {

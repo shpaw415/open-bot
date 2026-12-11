@@ -577,12 +577,20 @@ function SecurityPanel({
   status,
   analyzedAt,
   findings,
+  notes = [],
 }: {
   status: string | null
   analyzedAt: number | null
   findings: {
     title: string
     severity: string
+    detail: string
+    path: string | null
+  }[]
+  // What the review kept beside its findings — a file it did not read, and
+  // why. Shown as a note: it says nothing against the plugin.
+  notes?: {
+    title: string
     detail: string
     path: string | null
   }[]
@@ -624,6 +632,26 @@ function SecurityPanel({
                         {finding.detail}
                       </span>
                     ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {notes.length > 0 ? (
+              <ul aria-label="Review notes" className="mt-3 space-y-2">
+                {notes.map((note) => (
+                  <li
+                    key={`${note.path ?? ""}:${note.title}`}
+                    className="rounded-[10px] border border-line bg-sunken p-3 text-[13px] leading-5"
+                  >
+                    <span className="font-medium text-ink">{note.title}</span>
+                    {note.path ? (
+                      <span className="mt-0.5 block break-all font-mono text-[11.5px] text-ink-2">
+                        {note.path}
+                      </span>
+                    ) : null}
+                    <span className="mt-1 block text-[12.5px] text-ink-2">
+                      {note.detail}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -981,6 +1009,7 @@ export default function PluginDetail() {
             status={security.status}
             analyzedAt={security.analyzedAt}
             findings={security.findings}
+            notes={security.notes}
           />
           {paid ? <GiftCard pluginId={plugin.id} /> : null}
         </div>

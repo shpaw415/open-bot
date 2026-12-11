@@ -39,12 +39,17 @@ in `open-bot-marketplace-review` (Pages cannot consume queues):
    `v<version>`, and a bounded sample of script files.
 2. Fetches the release tarball from codeload (25 MB cap) and hashes it
    (SHA-256). Every declared payload file is read in full within the review
-   windows, except one declared `vendored: {name, version, path}`: its bytes
-   are proven against the npm registry (`verifyVendoredNpmFile`), and a file
-   equal to the published one is exempt — listed in the prompt by identity,
-   never read by the model. Anything else fails closed: a changed byte, a
-   version or path the registry does not have is a review error, a registry
-   outage is retried like a model failure.
+   windows, except one declared `vendored: {name, version, path}`: a file
+   whose npm version is at least 14 days old is proven against the
+   npm registry (`verifyVendoredPackage`, one streamed tarball per package
+   version), and one equal to the published file is exempt — listed in the
+   prompt by identity, never read by the model. A changed byte is a review
+   error naming both digests. A file the registry does not vouch for (too
+   young, not listed, past a cap) is an ordinary payload under the ordinary
+   windows, and the review keeps a note saying so. A registry outage is
+   retried like a model failure. The notes live beside the findings in
+   `security_findings`, tagged `kind: "note"`, and never reach the
+   `security-bot` comment.
 3. Asks Inkling 2 Small (`@cf/thinkingmachines/inkling-2-small`) for a
    strict-JSON verdict.
 4. **pass** → plugin `approved` (public) and `latest_version` moves, tarball

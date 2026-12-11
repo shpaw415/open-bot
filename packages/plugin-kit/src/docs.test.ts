@@ -37,6 +37,7 @@ import {
   UI_BUNDLE_MAX_BYTES,
   validatePluginManifest,
 } from "./manifest"
+import { VENDORED_MIN_AGE_DAYS } from "./vendored-npm"
 
 const repoRoot = join(import.meta.dir, "../../..")
 const seedSkill = (path: string) =>
@@ -182,6 +183,14 @@ describe("docs drift", () => {
     const surfaces: [string, string][] = [
       [card, "plugin-creator/payloads.md"],
       [
+        readFileSync(seedSkill("plugin-creator/shape.md"), "utf8"),
+        "plugin-creator/shape.md",
+      ],
+      [
+        readFileSync(seedSkill("plugin-creator/pages-theme.md"), "utf8"),
+        "plugin-creator/pages-theme.md",
+      ],
+      [
         readFileSync(seedSkill("plugin-creator/manifest.md"), "utf8"),
         "plugin-creator/manifest.md",
       ],
@@ -212,21 +221,53 @@ describe("docs drift", () => {
       expect(card).toContain(`\`${state}\``)
     expect(card).toContain("no `vendored` in the answer")
     expect(card).toContain("not counted (vendored katex@0.19.1 dist/katex.mjs")
-    expect(cli).toContain('"not counted" "(vendored $v_name@$v_version $v_path')
+    expect(cli).toContain('"not counted"')
+    expect(cli).toContain(
+      "(vendored $(v_field '.name')@$(v_field '.version') $(v_field '.path'), sha256 $(short_digest",
+    )
     expect(card).toContain("remove `vendored` or restore the published file")
     expect(cli).toContain(
       'remove \\"vendored\\" from the entry or restore the published file',
     )
-    // The note the review keeps is the same in the card and in the review.
-    const note = review.match(/title:\s*"(Vendored file verified[^"]+)"/)?.[1]
-    expect(note).toBeDefined()
-    expect(card).toContain(`\`${note}\``)
-    // Fail closed is stated, not implied: an outage is retried, anything
-    // else about the declaration is the author's to fix.
-    expect(card).toContain("A registry outage is retried")
-    expect(card).toContain("fails the review closed")
+    // The trust floor is the verifier's constant, in the card and in the
+    // prompt the model reads.
+    expect(card).toContain(
+      `version must be at least ${VENDORED_MIN_AGE_DAYS} days old`,
+    )
+    expect(card).toContain(
+      "A package published yesterday can be your own upload",
+    )
+    // The prompt interpolates the same constant the card states.
+    expect(review).toContain(
+      "published version at least $" + "{VENDORED_MIN_AGE_DAYS} days old",
+    )
+    expect(review).toContain(
+      "it says nothing about whether the code is harmless",
+    )
+    // What may be vendored is the card's first rule.
+    expect(card).toContain("`exec: false`")
+    expect(card).toContain("`CONFIG.md`")
+    expect(card).toContain("each `source` is declared once")
+    // The notes the review keeps are the same in the card and in the review.
+    for (const title of [
+      "Vendored file not read: verified against the npm registry",
+      "Vendored file not exempt: reviewed as an ordinary payload",
+    ]) {
+      expect(review).toContain(`title: "${title}"`)
+      expect(card).toContain(`\`${title}\``)
+    }
+    // The card says what the code does for each of the three outcomes: an
+    // unvouched file is an ordinary payload, not an error; an outage is
+    // retried; a changed byte fails.
+    expect(card).toContain("**Not vouched for**")
+    expect(card).toContain("ordinary payload")
+    expect(card).toContain("A registry that cannot be reached is retried")
+    expect(card).toContain("**A changed byte**")
     expect(review).toContain('| "registry"')
     expect(marketplaceReadme).toContain("never read by the model")
+    expect(marketplaceReadme).toContain(
+      "is an ordinary payload under the ordinary",
+    )
   })
 
   // #297: validate's verdict is its last line only. Every surface that tells

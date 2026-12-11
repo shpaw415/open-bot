@@ -130,11 +130,19 @@ export async function sha256Hex(text: string): Promise<string> {
     .join("")
 }
 
-// What the npm registry serves for one version, in a review test: its
-// tarball (files under package/), or a refusal.
+// What the npm registry serves for one version (katex 0.19.1), in a review
+// test: its packument — the version, its tarball (files under package/) and
+// when it was published — or a refusal.
 export type RegistryRoute =
-  | { tarball: [string, string][] }
-  // The metadata document answers this status (404: no such version).
+  | {
+      tarball: [string, string][]
+      // When the version was published, in days before now; forty unless
+      // said, past the publication floor.
+      days?: number
+      // The packument lists the digest of other bytes.
+      integrity?: "wrong"
+    }
+  // The packument answers this status (404: no such version).
   | { status: number }
   // The registry is unreachable.
   | { down: true }
@@ -142,6 +150,11 @@ export type RegistryRoute =
 export type NetworkRoutes = {
   // What codeload serves for the tag, by path relative to the repository.
   release: [string, string][]
+  // What GitHub lists in the repository tree at the tag; absent, the tree
+  // answers 404 and nothing is sampled from the repository.
+  tree?: { path: string; size: number }[]
+  // What raw.githubusercontent serves for a file of the tree.
+  raw?: Record<string, string>
   // Absent: the registry answers 404, as it would for a plugin that
   // declares nothing vendored.
   registry?: RegistryRoute
@@ -177,12 +190,45 @@ export async function withNetwork<T>(
           ]),
         ),
       )
+    if (url.startsWith("https://api.github.com/") && routes.tree)
+      return Response.json({
+        tree: routes.tree.map((entry) => ({ ...entry, type: "blob" })),
+      })
+    if (url.startsWith("https://raw.githubusercontent.com/")) {
+      const path = url.split("/").slice(6).join("/")
+      const body = routes.raw?.[path]
+      return body === undefined
+        ? new Response("not found", { status: 404 })
+        : new Response(body)
+    }
     if (url.startsWith("https://registry.npmjs.org/") && routes.registry) {
       if ("down" in routes.registry) throw new Error("connect ECONNREFUSED")
       if ("status" in routes.registry)
         return new Response("not found", { status: routes.registry.status })
-      if (url.endsWith("/katex/0.19.1")) {
-        integrity ??= npmTarball(routes.registry.tarball)
+      if (url === "https://registry.npmjs.org/katex/0.19.1") {
+        // The abbreviated document: it names the version and its tarball,
+        // and carries no publication time.
+        const route = routes.registry
+        return Response.json({
+          name: "katex",
+          version: "0.19.1",
+          dist: {
+            tarball: NPM_TARBALL,
+            integrity: await npmTarball(route.tarball).then((buffer) =>
+              crypto.subtle.digest("SHA-512", buffer),
+            ).then((hash) =>
+              btoa(
+                Array.from(new Uint8Array(hash), (byte) =>
+                  String.fromCharCode(byte),
+                ).join(""),
+              ),
+            ).then((base64) => `sha512-${base64}`),
+          },
+        })
+      }
+      if (url === "https://registry.npmjs.org/katex") {
+        const route = routes.registry
+        integrity ??= npmTarball(route.tarball)
           .then((buffer) => crypto.subtle.digest("SHA-512", buffer))
           .then((hash) =>
             btoa(
@@ -191,9 +237,26 @@ export async function withNetwork<T>(
               ).join(""),
             ),
           )
-          .then((base64) => `sha512-${base64}`)
+          .then((base64) =>
+            route.integrity === "wrong"
+              ? `sha512-${btoa(String.fromCharCode(7).repeat(64))}`
+              : `sha512-${base64}`,
+          )
+        // The full document, as `accept: application/json` asks for it:
+        // the publication time lives here and nowhere briefer.
         return Response.json({
-          dist: { tarball: NPM_TARBALL, integrity: await integrity },
+          name: "katex",
+          versions: {
+            "0.19.1": {
+              dist: { tarball: NPM_TARBALL, integrity: await integrity },
+            },
+          },
+          time: {
+            created: "2026-10-23T20:41:36.255Z",
+            "0.19.1": new Date(
+              Date.now() - (route.days ?? 40) * 86_400_000,
+            ).toISOString(),
+          },
         })
       }
       if (url === NPM_TARBALL)

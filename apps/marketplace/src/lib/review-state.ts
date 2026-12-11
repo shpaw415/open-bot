@@ -1,6 +1,7 @@
 import type {
   ReviewFailureDetail,
   SecurityFinding,
+  SecurityNote,
   SecuritySeverity,
 } from "./security"
 
@@ -27,6 +28,8 @@ export type ReviewView = {
   status: ReviewPhase
   severity: SecuritySeverity | null
   findings: SecurityFinding[]
+  // What the review kept beside its findings; never a finding itself.
+  notes: SecurityNote[]
   issueUrl: string | null
   artifactKey: string | null
   artifactSha256: string | null
@@ -96,6 +99,7 @@ export function emptyReview(status: "queued" | "running"): ReviewView {
     status,
     severity: null,
     findings: [],
+    notes: [],
     issueUrl: null,
     artifactKey: null,
     artifactSha256: null,

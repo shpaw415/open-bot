@@ -28,21 +28,23 @@ The rules that make it work:
 
 ## The third way: a published npm file, declared `vendored`
 
-A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file is exempt from both windows once its bytes are proven equal to the published file's:
+A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file leaves both windows once its bytes are proven equal to the published file's:
 
 ```json
 {
   "name": "katex.mjs",
   "source": "vendor/katex.mjs",
   "exec": false,
-  "vendored": { "name": "katex", "version": "0.19.1", "path": "dist/katex.mjs" }
+  "vendored": { "name": "katex", version: "0.19.1", "path": "dist/katex.mjs" }
 }
 ```
 
 - `name` is the npm package (lowercase, optionally scoped), `version` one exact version — never a range or a tag — and `path` the file inside the package.
+- **The version must be at least 14 days old.** A package published yesterday can be your own upload, arranged so that its bytes are "a published package's". The review reads the version's publication date from the npm registry; a younger one is not exempt, and the answer names its age and the minimum.
+- **Only a plain payload asset may be declared.** The entry must have `exec: false`; the page server entry, the dashboard UI entry and `CONFIG.md` are reviewed whatever their bytes say; and each `source` is declared once in `files[]`. The validator refuses the rest.
 - **The bytes must be exactly the published file.** Copy it out of the package (`npm pack katex@0.19.1`, or `node_modules/`) and never touch it: not a byte stripped, not a header moved, not a minifier run over it. One changed byte and the declaration is false.
-- What it buys: the file leaves both windows and the security review does not read it — the reviewer is told what it is and judges how your page loads and uses it. It is installed and runs on the desktop like any other payload, so the wrapper you write around it is reviewed as always.
-- A file the registry cannot vouch for is an ordinary payload under the ordinary windows. Nothing you wrote can be declared `vendored`.
+- What it buys: the file leaves both windows and the security review does not read it — the reviewer is told what it is (the file, the npm package, version, path, digest and publication date) and judges how your page loads and uses it. Provenance says the bytes are a published version's; it says nothing about whether that code is harmless, so the wrapper you write around it is reviewed as always. It is installed and runs on the desktop like any other payload.
+- Nothing you wrote can be declared `vendored`: a file the registry does not vouch for is an ordinary payload under the ordinary windows.
 
 **What `ob-plugin validate` reports** — it sends each declared file's sha256 with the manifest check and the control plane proves it against the registry:
 
@@ -50,12 +52,18 @@ A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a dia
 | --- | --- | --- |
 | `verified` | `not counted (vendored katex@0.19.1 dist/katex.mjs, sha256 5f0c3749f8b28ce…)` | nothing — the file is out of both windows |
 | `mismatch` | an ordinary payload's row, plus the two digests | `rejected for publish`: the bytes differ from the published file — remove `vendored` or restore the published file |
-| `unavailable` | an ordinary payload's row | `valid with warnings`: the registry's reason — the publish counts this file |
+| `unavailable` | an ordinary payload's row | `valid with warnings`: the registry's reason (too young, not listed, past a cap…) — the publish counts this file |
 | no `vendored` in the answer | an ordinary payload's row | `valid with warnings`: this control plane is older than the CLI — update it, then validate again |
 
-`doctor` proves nothing: there a declared file always counts. `--json` carries the answers in `budget.vendored[]`.
+A `sha256sum` failure and a malformed declaration are errors that name the entry. `doctor` proves nothing: there a declared file always counts. `--json` carries the answers in `budget.vendored[]`.
 
-**What the publish does**: the marketplace proves each declared file again, on the release tarball. A `verified` file leaves the review windows and the prompt, is named there by its identity, and is kept with the review's findings as a low note (`Vendored file verified against the npm registry — bytes not reviewed`) so the listing shows what was not read. A changed byte, a version the registry does not list, or a path the package lacks fails the review closed with a message naming the file — fix the declaration and publish again. A registry outage is retried by the queue, like a model failure.
+**What the publish does**: the marketplace proves each declared file again, on the release tarball, once per package version. Three things can happen, and the review's record says which:
+
+- **Verified** — the file leaves the review windows and the prompt. The listing keeps a note for it (`Vendored file not read: verified against the npm registry`) with the package, version, path, publication date and digest, so a reader sees what the model was not shown.
+- **Not vouched for** — a version too young, a version or path the registry does not list, a tarball past its cap: the file is an **ordinary payload**. It is read and reviewed like any other, and if it fits the windows the publish goes on; if it does not, the review fails on the window as it would for any payload. The listing keeps a note saying why it was not exempt (`Vendored file not exempt: reviewed as an ordinary payload`).
+- **A changed byte** — the review fails with both digests: the declaration claims unmodified bytes. Restore the published file or remove the declaration, then publish again.
+
+A registry that cannot be reached is retried by the queue, like a model failure. A vendored file that fits under the per-file window anyway needs none of this: ship it as an ordinary payload.
 
 ## Tested example
 
