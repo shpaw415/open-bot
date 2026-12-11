@@ -1,4 +1,11 @@
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import type { StreamEvent } from "./chat-view"
 import { persistConversationEvent } from "./conversation-store"
 import { readUnread, subscribeUnread } from "./notify"
@@ -41,15 +48,18 @@ export function isNarrowPane(width: number, max = NARROW_PANE_MAX): boolean {
  * (which `useMobile` reads). Returns the ref to attach and the width
  * in px (0 until measured). `clientWidth` includes padding, so an
  * inner padding change at the breakpoint cannot feed back into the
- * measured width and oscillate.
+ * measured width and oscillate. The first measurement lands before the
+ * browser paints, so a pane that starts narrow never flashes the wide
+ * layout; `initial` stands in for that unmeasured first render — pass a
+ * width already known from props (a pane's styled width) and the layout
+ * is right even there.
  */
-export function useElementWidth<T extends HTMLElement>(): [
-  RefObject<T | null>,
-  number,
-] {
+export function useElementWidth<T extends HTMLElement>(
+  initial = 0,
+): [RefObject<T | null>, number] {
   const ref = useRef<T | null>(null)
-  const [width, setWidth] = useState(0)
-  useEffect(() => {
+  const [width, setWidth] = useState(initial)
+  useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const update = () =>
@@ -66,6 +76,27 @@ export function useElementWidth<T extends HTMLElement>(): [
     return () => observer.disconnect()
   }, [])
   return [ref, width]
+}
+
+/** Gap between the chat and the side panes sharing its row (`gap: 1` on
+ * the pane row in Workspace.tsx). It belongs to neither side. */
+export const PANE_ROW_GAP = 8
+
+/**
+ * Width the chat column keeps when side panes (council, preview, file,
+ * screen) share its row: the row minus what the panes occupy. The
+ * workspace's own width says nothing about it — a wide window with the
+ * council pane dragged large leaves the chat phone-narrow — so the
+ * chat's format keys on this number (`isNarrowPane`), exactly like a
+ * narrow split pane does. 0 means "not measured yet".
+ */
+export function chatColumnWidth(
+  rowWidth: number,
+  sidePanesWidth: number,
+): number {
+  if (rowWidth <= 0) return 0
+  if (sidePanesWidth <= 0) return rowWidth
+  return Math.max(0, rowWidth - sidePanesWidth - PANE_ROW_GAP)
 }
 
 export function useUnreadThreads(): ReadonlySet<string> {

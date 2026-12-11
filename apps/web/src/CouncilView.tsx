@@ -22,6 +22,7 @@ import {
   visibleMessages,
 } from "./chat-view"
 import { useConversations } from "./conversations"
+import { isNarrowPane, useElementWidth } from "./hooks"
 import {
   CheckCircleIcon,
   ChevronDownIcon,
@@ -958,10 +959,11 @@ function councilBody(
   subscribe: (listener: (event: StreamEvent) => void) => () => void,
   live: boolean,
   reconnects: number,
-  mobile: boolean,
+  compact: boolean,
   // Council group switcher, shown over the member group when the thread
   // runs several councils (null when there is nothing to switch between).
   switcher: React.ReactNode = null,
+  bodyRef?: React.RefObject<HTMLDivElement | null>,
 ) {
   const member =
     data.members.find((item) => item.sessionId === selectedId) ??
@@ -980,34 +982,32 @@ function councilBody(
       Select a member to see what it is doing.
     </Typography>
   )
-  if (mobile) {
-    return (
-      <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
-        {switcher}
-        <CouncilStrip
-          data={data}
-          selectedId={selectedId}
-          statusOf={statusOf}
-          onSelect={onSelect}
-        />
-        {transcript}
-      </Stack>
-    )
-  }
+  // One tree for both formats: only the roster slot changes (rail or chip
+  // strip) and the transcript keeps its place, so a resize across the
+  // breakpoint never remounts it — that would drop its loaded pages.
   return (
-    <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }}>
+    <Stack spacing={1} sx={{ flex: 1, minHeight: 0 }} ref={bodyRef}>
       {switcher}
       <Stack
-        direction="row"
+        direction={compact ? "column" : "row"}
         spacing={1}
         sx={{ flex: 1, minHeight: 0, alignItems: "stretch" }}
       >
-        <CouncilRail
-          data={data}
-          selectedId={selectedId}
-          statusOf={statusOf}
-          onSelect={onSelect}
-        />
+        {compact ? (
+          <CouncilStrip
+            data={data}
+            selectedId={selectedId}
+            statusOf={statusOf}
+            onSelect={onSelect}
+          />
+        ) : (
+          <CouncilRail
+            data={data}
+            selectedId={selectedId}
+            statusOf={statusOf}
+            onSelect={onSelect}
+          />
+        )}
         {transcript}
       </Stack>
     </Stack>
@@ -1054,10 +1054,23 @@ export function CouncilPane({
   onStop?: () => Promise<void>
 }) {
   const runningCount = councilRunningIds(data, statusOf).length
+  // The pane's format follows the pane's own width, like any split pane:
+  // dragged small it folds its member rail into the chip strip. Seeded
+  // with the styled width so the first render is already right; the live
+  // measurement takes over from there (and covers fullscreen, where the
+  // styled width no longer applies).
+  const [bodyRef, paneWidth] = useElementWidth<HTMLDivElement>(width)
+  const compact = mobile || isNarrowPane(paneWidth)
   return (
     <>
       <div className="ob-preview-split" onPointerDown={onDrag} />
-      <div ref={paneRef} className="ob-preview-pane" style={{ width }}>
+      <div
+        ref={paneRef}
+        className={
+          compact ? "ob-preview-pane ob-council-narrow" : "ob-preview-pane"
+        }
+        style={{ width }}
+      >
         <Stack
           direction="row"
           spacing={1}
@@ -1086,7 +1099,7 @@ export function CouncilPane({
           subscribe,
           live,
           reconnects,
-          mobile,
+          compact,
           onSelectCouncil ? (
             <CouncilGroupSwitcher
               councils={councils ?? []}
@@ -1094,6 +1107,7 @@ export function CouncilPane({
               onSelect={onSelectCouncil}
             />
           ) : null,
+          bodyRef,
         )}
       </div>
     </>

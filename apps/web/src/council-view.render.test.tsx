@@ -1,7 +1,13 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+if (!GlobalRegistrator.isRegistered)
+  GlobalRegistrator.register({ url: "http://localhost/" })
+;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+
 import { describe, expect, test } from "bun:test"
+import { act, type ReactNode } from "react"
+import { createRoot, type Root } from "react-dom/client"
 import { renderToStaticMarkup as renderMarkup } from "react-dom/server"
-import type { ReactNode } from "react"
-import { ConversationsProvider } from "./conversations"
 import { patchSearch, searchParam } from "./back-nav"
 import {
   type CouncilData,
@@ -14,10 +20,12 @@ import {
   memberMetaText,
 } from "./CouncilView"
 import type { ChatMessage, ChatPart, StreamEvent } from "./chat-view"
+import { ConversationsProvider } from "./conversations"
 
-const renderToStaticMarkup = (node: ReactNode) => renderMarkup(
-  <ConversationsProvider identity="test-user">{node}</ConversationsProvider>,
-)
+const renderToStaticMarkup = (node: ReactNode) =>
+  renderMarkup(
+    <ConversationsProvider identity="test-user">{node}</ConversationsProvider>,
+  )
 
 const data: CouncilData = {
   id: "c1",
@@ -145,7 +153,7 @@ describe("CouncilOverlay — render", () => {
       <CouncilPane
         {...baseProps}
         mobile={false}
-        width={420}
+        width={1200}
         paneRef={() => {}}
         onFullscreen={() => {}}
         onDrag={() => {}}
@@ -355,5 +363,158 @@ describe("CouncilTimeline — main-thread parity", () => {
       />,
     )
     expect(html).toContain("data:image/png;base64")
+  })
+})
+
+const paneProps = {
+  ...baseProps,
+  paneRef: () => {},
+  onFullscreen: () => {},
+  onDrag: () => {},
+}
+
+const renderPane = (width: number, mobile = false) =>
+  renderToStaticMarkup(
+    <CouncilPane {...paneProps} mobile={mobile} width={width} />,
+  )
+
+describe("CouncilPane — its format follows its own width", () => {
+  test("a phone-narrow pane is in the strip format from the first render", () => {
+    // The styled width seeds the measurement: nothing has been measured
+    // yet (static markup runs no effect), exactly like the paint that
+    // opens the pane — and the strip is already there.
+    const html = renderPane(420)
+    expect(html).toContain("ob-council-strip")
+    expect(html).toContain("ob-council-narrow")
+    expect(html).not.toContain("ob-council-rail")
+  })
+
+  test("the boundary is the mobile breakpoint, inclusive", () => {
+    expect(renderPane(899)).toContain("ob-council-strip")
+    expect(renderPane(899)).not.toContain("ob-council-rail")
+    const wide = renderPane(900)
+    expect(wide).toContain("ob-council-rail")
+    expect(wide).not.toContain("ob-council-strip")
+    expect(wide).not.toContain("ob-council-narrow")
+  })
+
+  test("a small-screen workspace forces the strip whatever the width", () => {
+    const html = renderPane(1600, true)
+    expect(html).toContain("ob-council-strip")
+    expect(html).toContain("ob-council-narrow")
+  })
+})
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+async function flush(ms = 20) {
+  await act(async () => {
+    await sleep(ms)
+  })
+}
+
+type RoCallback = (entries: unknown[], observer: unknown) => void
+
+class FakeResizeObserver {
+  static callbacks = new Set<RoCallback>()
+  #cb: RoCallback
+  constructor(cb: RoCallback) {
+    this.#cb = cb
+    FakeResizeObserver.callbacks.add(cb)
+  }
+  observe() {}
+  unobserve() {}
+  disconnect() {
+    FakeResizeObserver.callbacks.delete(this.#cb)
+  }
+  static fire() {
+    for (const cb of [...FakeResizeObserver.callbacks]) cb([], {})
+  }
+}
+
+/** Script every element's clientWidth and the ResizeObserver. Restores. */
+function stubPaneWidth(getWidth: () => number): () => void {
+  const proto = window.HTMLElement.prototype
+  const originalDescriptor = Object.getOwnPropertyDescriptor(
+    proto,
+    "clientWidth",
+  )
+  const originalRo = (globalThis as any).ResizeObserver
+  Object.defineProperty(proto, "clientWidth", {
+    configurable: true,
+    get: getWidth,
+  })
+  ;(globalThis as any).ResizeObserver = FakeResizeObserver
+  return () => {
+    if (originalDescriptor)
+      Object.defineProperty(proto, "clientWidth", originalDescriptor)
+    else delete (proto as any).clientWidth
+    ;(globalThis as any).ResizeObserver = originalRo
+  }
+}
+
+/** The text-only element carrying exactly this text, if any. */
+function leafWithText(root: ParentNode, text: string): Element | null {
+  for (const el of root.querySelectorAll("*")) {
+    if (el.children.length === 0 && el.textContent?.trim() === text) return el
+  }
+  return null
+}
+
+describe("CouncilPane — resizing the split", () => {
+  test("crossing the breakpoint swaps the rail for the strip without remounting the transcript", async () => {
+    const placeholder = "Select a member to see what it is doing."
+    let paneWidth = 1200
+    const restore = stubPaneWidth(() => paneWidth)
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    let root: Root | null = null
+    await act(async () => {
+      root = createRoot(container)
+      root.render(
+        <ConversationsProvider identity="test-user">
+          <CouncilPane
+            {...paneProps}
+            selectedId="nobody"
+            mobile={false}
+            width={1200}
+          />
+        </ConversationsProvider>,
+      )
+    })
+    await flush()
+    const resize = async (width: number) => {
+      paneWidth = width
+      await act(async () => {
+        FakeResizeObserver.fire()
+      })
+      await flush()
+    }
+    try {
+      expect(container.querySelector(".ob-council-rail")).not.toBeNull()
+      const transcript = leafWithText(container, placeholder)
+      if (!transcript) throw new Error("the pane shows no transcript slot")
+
+      // Dragged small while the window stays wide: strip format, and the
+      // transcript keeps its node (a remount would drop loaded pages).
+      await resize(420)
+      expect(container.querySelector(".ob-council-rail")).toBeNull()
+      expect(container.querySelector(".ob-council-strip")).not.toBeNull()
+      expect(container.querySelector(".ob-preview-pane")?.className).toContain(
+        "ob-council-narrow",
+      )
+      expect(transcript.isConnected).toBe(true)
+      expect(leafWithText(container, placeholder)).toBe(transcript)
+
+      // Dragged wide again: the rail returns around the same transcript.
+      await resize(1300)
+      expect(container.querySelector(".ob-council-rail")).not.toBeNull()
+      expect(container.querySelector(".ob-council-strip")).toBeNull()
+      expect(leafWithText(container, placeholder)).toBe(transcript)
+    } finally {
+      await act(async () => root?.unmount())
+      container.remove()
+      restore()
+    }
   })
 })
