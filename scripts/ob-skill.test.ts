@@ -11,17 +11,23 @@ import { join } from "node:path"
 
 const script = join(import.meta.dir, "ob-skill.sh")
 
+// Every fake ends each answer with the status line the real curl adds through
+// `--write-out '\n%{http_code}'`: the script reads the status off that line,
+// so a fake printing the body alone exercises a wire format curl never
+// produces (#317 — every verb failed on a healthy control plane, and no test
+// saw it).
 function fakeCurl(
   home: string,
   responses: Record<string, string> = {},
   dirsJson = '{"dirs":[{"id":"dir_1","kind":"skill","label":"Research","position":0}],"items":[]}',
+  statuses: Record<string, number> = {},
 ) {
   const bin = join(home, "bin")
   mkdirSync(bin)
   const cases = Object.entries(responses)
     .map(
       ([key, value]) =>
-        `  ${JSON.stringify(key)}) printf '%s\\n' '${value.replace(/'/g, "'\\''")}'; exit 0 ;;`,
+        `  ${JSON.stringify(key)}) printf '%s\\n' '${value.replace(/'/g, "'\\''")}'; printf '%s\\n' '${statuses[key] ?? 200}'; exit 0 ;;`,
     )
     .join("\n")
   writeFileSync(
@@ -37,6 +43,7 @@ for arg in "$@"; do
 done
 if [ "$method" = "GET" ] && printf '%s' "$@" | grep -q "kind=skill"; then
   printf '%s\\n' '${dirsJson.replace(/'/g, "'\\''")}'
+  printf '%s\\n' 200
   exit 0
 fi
 key="$method $(printf '%s' "$@" | grep -o '/api/[a-z/?:=&A-Z-]*' | head -n 1)"
@@ -44,6 +51,7 @@ case "$key" in
 ${cases}
 esac
 printf '%s\\n' '{"ok":true}'
+printf '%s\\n' 200
 `,
   )
   chmodSync(join(bin, "curl"), 0o755)
@@ -270,9 +278,12 @@ test(
 test(
   "API errors surface on stderr with exit 1",
   withHome(async (home) => {
-    fakeCurl(home, {
-      "PUT /api/skills": '{"error":"name is a built-in skill"}',
-    })
+    fakeCurl(
+      home,
+      { "PUT /api/skills": '{"error":"name is a built-in skill"}' },
+      undefined,
+      { "PUT /api/skills": 400 },
+    )
     const result = await run(home, [
       "save",
       "cron",
@@ -327,9 +338,12 @@ test(
 test(
   "get on a missing skill hints at indexing right after a save",
   withHome(async (home) => {
-    fakeCurl(home, {
-      "GET /api/skills?name=logo": '{"error":"skill not found"}',
-    })
+    fakeCurl(
+      home,
+      { "GET /api/skills?name=logo": '{"error":"skill not found"}' },
+      undefined,
+      { "GET /api/skills?name=logo": 404 },
+    )
     const result = await run(home, ["get", "logo"])
     expect(result.code).toBe(1)
     expect(result.stderr).toContain("skill not found")
@@ -370,19 +384,21 @@ if [ "$n" -le ${failures} ]; then
   exit ${code}
 fi
 printf '%s\\n' '${ok.replace(/'/g, "'\\''")}'
+printf '%s\\n' 200
 `,
   )
   chmodSync(join(bin, "curl"), 0o755)
 }
 
 // Replaces the fake curl with one fixed JSON answer for every request.
-function answerWith(home: string, json: string) {
+function answerWith(home: string, json: string, status = 200) {
   const bin = join(home, "bin")
   mkdirSync(bin, { recursive: true })
   writeFileSync(
     join(bin, "curl"),
     `#!/bin/sh
 printf '%s\\n' '${json.replace(/'/g, "'\\''")}'
+printf '%s\\n' '${status}'
 `,
   )
   chmodSync(join(bin, "curl"), 0o755)
@@ -490,16 +506,20 @@ test(
 test(
   "get on a stale-index entry names it and never suggests a blind re-save (#179)",
   withHome(async (home) => {
-    fakeCurl(home, {
-      "GET /api/skills?name=ghost": JSON.stringify({
-        error:
-          "OpenViking lists ghost but returns no body for it: its index is stale or a replace is still settling.",
-        code: "skill_stale_index",
-        staleIndex: true,
-        retryable: true,
-        httpStatus: 404,
-      }),
-    })
+    fakeCurl(
+      home,
+      {
+        "GET /api/skills?name=ghost": JSON.stringify({
+          error:
+            "OpenViking lists ghost but returns no body for it: its index is stale or a replace is still settling.",
+          code: "skill_stale_index",
+          staleIndex: true,
+          retryable: true,
+        }),
+      },
+      undefined,
+      { "GET /api/skills?name=ghost": 404 },
+    )
     const read = await run(home, ["get", "ghost"])
     expect(read.code).toBe(1)
     expect(read.stderr).toContain("ob-skill: stale index")
@@ -620,5 +640,103 @@ test(
     ])
     expect(committed.stdout).toContain("state=synced")
     expect(committed.stdout).not.toContain("pending sync")
+  }),
+)
+
+// --- the status line decides success (#317) ----------------------------------
+
+test(
+  "a healthy 200 answer never gains an error, on every verb (#317)",
+  withHome(async (home) => {
+    fakeCurl(home, {
+      "GET /api/skills":
+        '{"skills":[{"name":"logo","description":"Cut logos"}]}',
+      "GET /api/skills?name=logo":
+        '{"name":"logo","description":"Cut logos","body":"# Logo"}',
+    })
+    const list = await run(home, ["list"])
+    expect(list.code).toBe(0)
+    expect(list.stdout).toContain("logo — Cut logos")
+    expect(list.stderr).not.toContain("without an error body")
+
+    const get = await run(home, ["get", "logo"])
+    expect(get.code).toBe(0)
+    expect(get.stdout).toContain("# Logo")
+
+    const save = await run(home, [
+      "save",
+      "logo",
+      "--description",
+      "Cut logos",
+      "--body",
+      "# Logo",
+    ])
+    expect(save.code).toBe(0)
+    expect(save.stdout).toContain("saved logo")
+
+    const renamed = await run(home, ["rename", "logo", "logo-two"])
+    expect(renamed.code).toBe(0)
+    expect(renamed.stdout).toContain("renamed logo to logo-two")
+
+    const grouped = await run(home, ["group", "logo", "--label", "Research"])
+    expect(grouped.code).toBe(0)
+    expect(grouped.stdout).toContain("moved logo to group Research")
+
+    const deleted = await run(home, ["delete", "logo"])
+    expect(deleted.code).toBe(0)
+    expect(deleted.stdout).toContain("deleted logo")
+  }),
+)
+
+test(
+  "a 2xx status passes the answer through and any other status is an error naming it",
+  withHome(async (home) => {
+    const body = '{"name":"x","description":"d","body":"b"}'
+    for (const status of [200, 201, 202, 204]) {
+      answerWith(home, body, status)
+      const ok = await run(home, ["get", "x"])
+      expect(ok.code).toBe(0)
+      expect(ok.stdout).toContain("# x — d")
+      expect(ok.stderr).not.toContain("ob-skill:")
+    }
+    for (const status of [301, 400, 401, 403, 404, 409, 429, 500, 502, 503]) {
+      answerWith(home, body, status)
+      const refused = await run(home, ["get", "x", "--json"])
+      expect(refused.code).toBe(1)
+      expect(refused.stderr).toContain(`HTTP ${status} without an error body`)
+      expect(JSON.parse(refused.stdout)).toMatchObject({
+        httpStatus: status,
+        code: "http_error",
+      })
+    }
+  }),
+)
+
+test(
+  "a non-2xx JSON answer without an error names its status and its keys, never a value",
+  withHome(async (home) => {
+    answerWith(
+      home,
+      '{"code":"password_change_required","retryAfter":9,"token":"secret-value"}',
+      403,
+    )
+    const refused = await run(home, ["get", "x"])
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain(
+      "ob-skill: control plane answered HTTP 403 without an error body (keys: code, retryAfter, token)",
+    )
+    expect(refused.stderr).not.toContain("secret-value")
+  }),
+)
+
+test(
+  "an empty answer on a non-2xx status is named as empty, not as non-JSON",
+  withHome(async (home) => {
+    answerWith(home, "", 404)
+    const refused = await run(home, ["get", "x"])
+    expect(refused.code).toBe(1)
+    expect(refused.stderr).toContain(
+      "ob-skill: control plane answered HTTP 404 with an empty body",
+    )
   }),
 )
