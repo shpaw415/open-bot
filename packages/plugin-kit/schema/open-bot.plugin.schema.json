@@ -288,7 +288,7 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["name", "version", "path"],
-            "description": "Declares that this file's bytes are an unmodified file of a published npm package version. The declaration is only a claim: the bytes are provenance-checked against the registry's tarball and integrity wherever the payload windows apply, and a file that does not match is an ordinary payload.",
+            "description": "Declares that this file's bytes are an unmodified file of a published npm package version. Only a plain payload asset may declare it: exec must be false, and the page server entry, the dashboard UI entry and CONFIG.md never qualify. The declaration is only a claim: the bytes are proven against the npm registry's tarball, integrity and publication time (the version must be 14 days old) wherever the payload windows apply, and a file that is not proven is an ordinary payload. Each source is declared once in files[].",
             "properties": {
               "name": {
                 "type": "string",
@@ -306,12 +306,14 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 200,
-                "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\\\\\u0000-\\u001f\\u007f]{1,200}$",
+                "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\\\\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]{1,200}$",
                 "description": "The file inside the package (under its package/ folder), as the tarball names it: no leading /, no .. segment, no backslash."
               }
             }
           }
-        }
+        },
+        "if": { "required": ["vendored"] },
+        "then": { "properties": { "exec": { "const": false } } }
       }
     },
     "configs": {

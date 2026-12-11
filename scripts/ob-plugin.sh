@@ -395,6 +395,7 @@ payload_scan() {
   : > "$work/budget"
   : > "$work/vendored"
   : > "$work/vendored.sent"
+  declared_count=0
   jq -r '[(.files // [])[] | .source] | .[]' "$file" > "$work/sources" 2>/dev/null || : > "$work/sources"
   while IFS= read -r source; do
     [ -n "$source" ] || continue
@@ -423,14 +424,18 @@ payload_scan() {
     declared=0
     if [ "$source" != "CONFIG.md" ]; then
       counted=1
+      # Whatever the entry declares — an object or not: a malformed
+      # declaration is still a claim, and is named as one.
       vendored=$(jq -c --arg s "$source" \
-        '[(.files // [])[] | select(.source == $s) | .vendored] | map(select(. != null)) | .[0] // empty' \
+        '[(.files // [])[] | select(.source == $s) | .vendored | select(. != null)]
+         | if length == 0 then empty else .[0] end' \
         "$file" 2>/dev/null || true)
       if [ -n "$vendored" ]; then
         # Counted until the control plane proves it: the per-file check and
         # the totals wait for that answer.
         declared=1
-        vendored_record "$dir" "$source" "$vendored" "$bytes" "$chars"
+        vendored_record "$dir" "$source" "$vendored" "$bytes" "$chars" "$declared_count"
+        declared_count=$((declared_count + 1))
       else
         payload_count "$source" "$chars"
       fi
@@ -470,32 +475,43 @@ payload_total_check() {
   fi
 }
 
-# One declared source as sent to the control plane ($work/vendored.sent):
-# source, name, version, path, the file's sha256, bytes, chars —
-# tab-separated. The digest is empty when this machine could not compute it;
-# such an entry is not sent and counts as an ordinary payload.
+# One declared source as it stands ($work/vendored.sent, one JSON object per
+# line): where it sits in the request (`index`), its declaration, the digest
+# this machine measured, and `problem` when the entry itself is wrong — a
+# declaration that is not an object with string name, version and path, or
+# a file whose sha256 could not be computed. Such an entry is not sent: it
+# is an error that names it, and the file is counted with its measured
+# chars. JSON, not tab-separated: an empty field must not move the others.
 vendored_record() {
-  vr_dir="$1"
   vr_source="$2"
   vr_declaration="$3"
-  vr_digest=$(sha256sum "$vr_dir/$vr_source" 2>/dev/null | cut -d ' ' -f1 || true)
-  printf '%s' "$vr_digest" | grep -Eq '^[0-9a-f]{64}$' || vr_digest=""
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$vr_source" \
-    "$(printf '%s' "$vr_declaration" | jq -r '.name // ""')" \
-    "$(printf '%s' "$vr_declaration" | jq -r '.version // ""')" \
-    "$(printf '%s' "$vr_declaration" | jq -r '.path // ""')" \
-    "$vr_digest" "$4" "$5" >> "$work/vendored.sent"
+  vr_problem=""
+  if ! printf '%s' "$vr_declaration" |
+    jq -e 'type == "object" and (.name | type == "string") and (.version | type == "string") and (.path | type == "string")' >/dev/null 2>&1; then
+    vr_problem="the vendored declaration is not an object with a string name, version and path"
+    vr_declaration='{"name":"","version":"","path":""}'
+  fi
+  vr_digest=$(sha256sum -- < "$1/$vr_source" 2>/dev/null | cut -d ' ' -f1 || true)
+  printf '%s' "$vr_digest" | grep -Eq '^[0-9a-f]{64}$' || {
+    vr_digest=""
+    [ -n "$vr_problem" ] || vr_problem="its sha256 could not be computed on this machine (sha256sum)"
+  }
+  jq -nc --arg source "$vr_source" --argjson declaration "$vr_declaration" \
+    --arg sha256 "$vr_digest" --arg problem "$vr_problem" \
+    --argjson bytes "$4" --argjson chars "$5" --argjson index "$6" \
+    '{ source: $source, name: $declaration.name, version: $declaration.version, path: $declaration.path,
+       sha256: (if $sha256 == "" then null else $sha256 end),
+       problem: (if $problem == "" then null else $problem end),
+       bytes: $bytes, chars: $chars, index: $index }' >> "$work/vendored.sent"
 }
 
 # The proofs the control plane is asked for: one per declared file whose
-# digest this machine computed.
+# digest this machine computed, each at the position it will be read back
+# at. A verdict is matched to its file by that index and by its digest,
+# never by the declaration alone: two files may declare one published file.
 vendored_requests() {
-  jq -Rn '
-    [ inputs
-      | split("\t")
-      | select(.[4] != "")
-      | { name: .[1], version: .[2], path: .[3], sha256: .[4] } ]' \
-    "$work/vendored.sent" 2>/dev/null || echo "[]"
+  jq -s '[ .[] | select(.sha256 != null and .problem == null)
+    | { index, name, version, path, sha256 } ]' "$work/vendored.sent" 2>/dev/null || echo "[]"
 }
 
 # The first 16 hex characters of a digest: enough to recognize a file,
@@ -511,43 +527,68 @@ budget_uncount() {
 }
 
 # Applies the control plane's verdicts to the files that declare `vendored`
-# (#292). Only `verified` takes a file out of both windows. Anything else
-# counts it as the ordinary payload it then is — a `mismatch` is an error, a
-# proof that could not be made a warning — with the per-file check an
-# undeclared payload gets. $1 is the control plane's answer file, or "" when
-# there is none; $2, when given, replaces the reason of an unproven entry
-# (doctor proves nothing and says so). One record per declared source lands
-# in $work/vendored (source, name, version, path, sha256, state, published
-# sha256, detail — tab-separated).
+# (#292). Only `verified` proves a file, and only when the answer sits at the
+# entry's own index, names its declaration, and carries the digest that was
+# sent: anything else counts the file as the ordinary payload it then is — a
+# `mismatch` is an error, a proof that could not be made a warning — with the
+# per-file check an undeclared payload gets. $1 is the control plane's
+# answer file, or "" when there is none; $2, when given, replaces the reason
+# of an unproven entry (doctor proves nothing and says so). One JSON object
+# per declared source lands in $work/vendored.
 vendored_resolve() {
   vendored_answer="$1"
   vendored_unproven="${2:-}"
   [ -s "$work/vendored.sent" ] || return 0
   : > "$work/vendored"
-  tab="$(printf '\t')"
-  while IFS="$tab" read -r v_source v_name v_version v_path v_sha256 v_bytes v_chars; do
+  jq -c '.' "$work/vendored.sent" > "$work/vendored.each" 2>/dev/null || : > "$work/vendored.each"
+  while IFS= read -r v_entry; do
+    v_field() { printf '%s' "$v_entry" | jq -r "$1"; }
+    v_source=$(v_field '.source')
+    v_name=$(v_field '.name')
+    v_version=$(v_field '.version')
+    v_path=$(v_field '.path')
+    v_sha256=$(v_field '.sha256 // ""')
+    v_problem=$(v_field '.problem // ""')
+    v_chars=$(v_field '.chars')
+    v_index=$(v_field '.index')
     v_state="unproven"
     v_published=""
+    v_published_at=""
     v_detail="$vendored_unproven"
-    if [ -z "$v_sha256" ]; then
-      v_detail="its sha256 could not be computed on this machine (sha256sum)"
-    elif [ -z "$vendored_answer" ] || ! jq -e 'type == "object"' "$vendored_answer" > /dev/null 2>&1; then
-      v_detail="${v_detail:-the control plane gave no answer to prove it with}"
-    else
-      verdict=$(jq -c --arg name "$v_name" --arg version "$v_version" --arg path "$v_path" \
-        '[.vendored[]? | select(.name == $name and .version == $version and .path == $path)] | .[0] // empty' \
+    verdict=""
+    if [ -n "$v_problem" ]; then
+      v_detail="$v_problem"
+    elif [ -n "$vendored_answer" ] && jq -e 'type == "object"' "$vendored_answer" > /dev/null 2>&1; then
+      # Read back by the index the entry was sent at.
+      verdict=$(jq -c --argjson index "$v_index" \
+        'if (.vendored | type) == "array" then (.vendored[$index] // empty) else empty end' \
         "$vendored_answer" 2>/dev/null || true)
       if [ -n "$verdict" ]; then
-        v_state=$(printf '%s' "$verdict" | jq -r '.state // "unavailable"')
+        v_field() { printf '%s' "$verdict" | jq -r "$1"; }
+        v_state=$(v_field '.state // "unavailable"')
         # A state this CLI does not know is never read as a pass.
         case "$v_state" in
           verified|mismatch|unavailable) ;;
           *) v_state="unavailable" ;;
         esac
-        v_published=$(printf '%s' "$verdict" | jq -r '.sha256 // ""')
-        # The record is tab-separated: a reason is one line of it.
-        v_detail=$(printf '%s' "$verdict" | jq -r '(.detail // "") | gsub("[\\t\\r\\n]+"; " ")')
-        if [ -z "$v_detail" ] && [ "$v_state" != "verified" ]; then
+        v_published=$(v_field '.sha256 // ""')
+        v_published_at=$(v_field '.publishedAt // ""')
+        # The record is one line of JSON: a reason is one line of it.
+        v_detail=$(v_field '(.detail // "") | gsub("[\\t\\r\\n]+"; " ")')
+        if [ "$(v_field '.name')" != "$v_name" ] || [ "$(v_field '.version')" != "$v_version" ] || [ "$(v_field '.path')" != "$v_path" ]; then
+          v_state="unavailable"
+          v_published=""
+          v_detail="the control plane's answer at index $v_index is about another declaration"
+        elif { [ "$v_state" = "verified" ] || [ "$v_state" = "mismatch" ]; } && [ -z "$v_published" ]; then
+          v_state="unavailable"
+          v_detail="the control plane's answer named no digest"
+        elif [ "$v_state" = "verified" ] && [ "$v_published" != "$v_sha256" ]; then
+          # A pass for another digest than the one sent proves nothing here.
+          v_state="unavailable"
+          v_published=""
+          v_detail="the control plane verified a different digest than the one this file has"
+        fi
+        if [ "$v_state" != "verified" ] && [ -z "$v_detail" ]; then
           v_detail="the registry did not say why"
         fi
       elif jq -e '.ok == true' "$vendored_answer" > /dev/null 2>&1; then
@@ -555,11 +596,19 @@ vendored_resolve() {
       else
         v_detail="the control plane's manifest check did not pass, so it was not proved"
       fi
+    elif [ -n "$vendored_unproven" ]; then
+      v_detail="$vendored_unproven"
+    elif [ -z "$vendored_answer" ] || ! jq -e 'type == "object"' "$vendored_answer" > /dev/null 2>&1; then
+      v_detail="the control plane gave no answer to prove it with"
     fi
     v_claim="files[] \"$v_source\" declares vendored $v_name@$v_version $v_path"
+    # A malformed declaration has no package, version or path to name.
+    [ -n "$v_name" ] || v_claim="files[] \"$v_source\" declares vendored"
+    v_counted=1
     case "$v_state" in
       verified)
         budget_uncount "$v_source"
+        v_counted=0
         ;;
       mismatch)
         add_error "$v_claim, but its bytes differ from the published file (sha256 $(short_digest "$v_sha256") here, $(short_digest "$v_published") published) — the declaration claims unmodified bytes: remove \"vendored\" from the entry or restore the published file"
@@ -570,13 +619,54 @@ vendored_resolve() {
         add_warning "$v_claim, which could not be verified ($v_detail) — the publish counts this file against the security-review windows"
         ;;
       *)
-        payload_count "$v_source" "$v_chars"
-        add_warning "$v_claim, which was not proved ($v_detail) — the publish counts this file against the security-review windows"
+        # The cause leads; the window the file then breaks follows it.
+        if [ -n "$v_problem" ]; then
+          add_error "$v_claim, but $v_detail — the declaration cannot be proved, and the publish counts this file against the security-review windows"
+          payload_count "$v_source" "$v_chars"
+        else
+          payload_count "$v_source" "$v_chars"
+          add_warning "$v_claim, which was not proved ($v_detail) — the publish counts this file against the security-review windows"
+        fi
         ;;
     esac
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$v_source" "$v_name" "$v_version" "$v_path" \
-      "$v_sha256" "$v_state" "$v_published" "$v_detail" >> "$work/vendored"
-  done < "$work/vendored.sent"
+    jq -nc --arg source "$v_source" --arg name "$v_name" --arg version "$v_version" \
+      --arg path "$v_path" --arg sha256 "$v_sha256" --arg state "$v_state" \
+      --arg published "$v_published" --arg publishedAt "$v_published_at" \
+      --arg detail "$v_detail" --argjson counted "$v_counted" \
+      '{ source: $source, name: $name, version: $version, path: $path,
+         sha256: (if $sha256 == "" then null else $sha256 end), state: $state,
+         publishedSha256: (if $published == "" then null else $published end),
+         publishedAt: (if $publishedAt == "" then null else $publishedAt end),
+         detail: (if $detail == "" then null else $detail end), counted: ($counted == 1) }' \
+      >> "$work/vendored"
+  done < "$work/vendored.each"
+}
+
+# The budget row of a source that declares `vendored`: the claim and its
+# digest when the control plane verified it, an ordinary payload's row with
+# the reason it still counts when it did not.
+vendored_row() {
+  vr_source="$1"
+  vr_chars="$2"
+  vr_counted="$3"
+  v_entry=$(jq -c --arg source "$vr_source" 'select(.source == $source)' "$work/vendored" 2>/dev/null | head -n 1)
+  if [ -z "$v_entry" ]; then
+    budget_row "$vr_source" "$vr_chars" "$REVIEW_PAYLOAD_FILE_CHARS"
+    return 0
+  fi
+  v_field() { printf '%s' "$v_entry" | jq -r "$1"; }
+  if [ "$vr_counted" = "0" ]; then
+    printf '  %-46s %10s  %12s  %s\n' "$vr_source" "$vr_chars" "not counted" \
+      "(vendored $(v_field '.name')@$(v_field '.version') $(v_field '.path'), sha256 $(short_digest "$(v_field '.sha256 // ""')")…)"
+    return 0
+  fi
+  budget_row "$vr_source" "$vr_chars" "$REVIEW_PAYLOAD_FILE_CHARS"
+  case "$(v_field '.state')" in
+    mismatch) v_reason="the bytes differ from the published file (sha256 $(short_digest "$(v_field '.sha256 // ""')") here, $(short_digest "$(v_field '.publishedSha256 // ""')") published)" ;;
+    *) v_reason="not verified: $(v_field '.detail // "the registry did not say why"')" ;;
+  esac
+  printf '  %-46s %10s  %12s  %s\n' "" "" "counted" \
+    "(declared vendored $(v_field '.name')@$(v_field '.version') $(v_field '.path') — $v_reason)"
 }
 
 # One row of the size budget: label, measured chars, the window it is held
@@ -590,31 +680,6 @@ budget_row() {
     row_room="over by $((-row_room))"
   fi
   printf '  %-46s %10s  %12s  %12s\n' "$row_label" "$row_chars" "/ $row_window" "$row_room"
-}
-
-# The budget row of a source that declares `vendored`: the claim and its
-# digest when the control plane verified it, an ordinary payload's row with
-# the reason it still counts when it did not.
-vendored_row() {
-  vr_source="$1"
-  vr_chars="$2"
-  vr_counted="$3"
-  tab="$(printf '\t')"
-  while IFS="$tab" read -r v_source v_name v_version v_path v_sha256 v_state v_published v_detail; do
-    [ "$v_source" = "$vr_source" ] || continue
-    if [ "$vr_counted" = "0" ]; then
-      printf '  %-46s %10s  %12s  %s\n' "$vr_source" "$vr_chars" "not counted" "(vendored $v_name@$v_version $v_path, sha256 $(short_digest "$v_sha256")…)"
-    else
-      budget_row "$vr_source" "$vr_chars" "$REVIEW_PAYLOAD_FILE_CHARS"
-      case "$v_state" in
-        mismatch) v_reason="the bytes differ from the published file (sha256 $(short_digest "$v_sha256") here, $(short_digest "$v_published") published)" ;;
-        *) v_reason="not verified: $v_detail" ;;
-      esac
-      printf '  %-46s %10s  %12s  %s\n' "" "" "counted" "(declared vendored $v_name@$v_version $v_path — $v_reason)"
-    fi
-    return 0
-  done < "$work/vendored"
-  budget_row "$vr_source" "$vr_chars" "$REVIEW_PAYLOAD_FILE_CHARS"
 }
 
 # The size budget, measured on disk before anything is built: each declared
@@ -663,21 +728,8 @@ budget_json() {
         } ]' "$work/budget" > "$work/budget.files.json" 2>/dev/null \
     || echo "[]" > "$work/budget.files.json"
   # What the control plane answered for each declared file, and whether the
-  # file counts: only `verified` leaves the windows.
-  jq -Rn '
-    [ inputs
-      | split("\t")
-      | {
-          source: .[0],
-          name: .[1],
-          version: .[2],
-          path: .[3],
-          sha256: (.[4] | if . == "" then null else . end),
-          state: .[5],
-          publishedSha256: (.[6] | if . == "" then null else . end),
-          detail: (.[7] | if . == "" then null else . end),
-          counted: (.[5] != "verified"),
-        } ]' "$work/vendored" > "$work/budget.vendored.json" 2>/dev/null \
+  # file counts: only a `verified` that matched the digest sent does.
+  jq -s '.' "$work/vendored" > "$work/budget.vendored.json" 2>/dev/null \
     || echo "[]" > "$work/budget.vendored.json"
   jq -n \
     --slurpfile files "$work/budget.files.json" \
@@ -1130,6 +1182,7 @@ EOF
     # (2) Control-plane manifest validation — it validates JSON only and never
     # sees the checkout. The request itself is a read (it mutates nothing).
     manifest_state="invalid-json"
+    unverified_reason=""
     if jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
       manifest_state="unverified"
       # A vendored declaration rides along as a list of digests; the control
@@ -1137,6 +1190,7 @@ EOF
       # manifest check needed and far less than the default 300s.
       body=$(jq -n --slurpfile m "$file" --argjson v "$(vendored_requests)" \
         '{manifest: $m[0]} + (if $v == [] then {} else {vendored: $v} end)')
+      unverified_reason=""
       if request POST /api/plugins/validate "$body" 45 > "$work/validate.json"; then
         if jq -e 'type == "object" and .ok == true' "$work/validate.json" >/dev/null 2>&1; then
           manifest_state="ok"
@@ -1158,7 +1212,8 @@ EOF
           add_error "the control plane refused the manifest check: $reason"
         fi
       else
-        add_error "the control plane did not answer the manifest check — the local checks ran, the manifest itself is unverified; retry when the control plane is reachable"
+        unverified_reason="the control plane did not answer the manifest check — the local checks ran, the manifest itself is unverified; retry when the control plane is reachable"
+        add_error "$unverified_reason"
       fi
       # What the control plane answered decides each vendored file: exempt
       # when verified, an ordinary payload otherwise. The total window is
@@ -1204,12 +1259,23 @@ EOF
     reason=""
     if [ "$error_count" -gt 0 ]; then
       reason=$(head -n 1 "$errors")
-      # An unreachable control plane leaves the manifest unverified — a
-      # different fact from a rejection, and only the whole story when
-      # nothing else is wrong.
-      if [ "$manifest_state" = "unverified" ] && [ "$error_count" -eq 1 ]; then
+      if [ "$manifest_state" = "unverified" ]; then
+        # The manifest check itself could not run: that is the outcome
+        # whatever else was found. The other problems are listed above, and
+        # nothing is called rejected that the control plane never saw.
         verdict="unverified"
+        # errors[0] is `reason`: the unanswered check leads the list.
+        { grep -Fxv -- "$unverified_reason" "$errors" || true; } > "$errors.rest"
+        { printf '%s\n' "$unverified_reason"; cat "$errors.rest"; } > "$errors"
+        reason="$unverified_reason"
         outcome="unverified: $reason"
+        if [ "$error_count" -gt 1 ]; then
+          if [ "$json" -eq 1 ]; then
+            outcome="unverified: $unverified_reason (+$((error_count - 1)) more problem(s), see errors[])"
+          else
+            outcome="unverified: $unverified_reason (+$((error_count - 1)) more problem(s) listed above)"
+          fi
+        fi
       else
         verdict="rejected for publish"
         outcome="rejected for publish: $reason"

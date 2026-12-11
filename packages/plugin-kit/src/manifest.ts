@@ -6,7 +6,12 @@ import {
   validatePluginDatabase,
 } from "./database"
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
-import { type VendoredNpmFile, vendoredDeclarationError } from "./vendored-npm"
+import {
+  duplicateFileSourceError,
+  type VendoredNpmFile,
+  vendoredDeclarationError,
+  vendoredEntryError,
+} from "./vendored-npm"
 
 export const MANIFEST_FILE = "open-bot.plugin.json"
 
@@ -1238,6 +1243,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     issues.push({ path: "files", message: "files must be a list (max 32)" })
   } else {
     const seenFiles = new Set<string>()
+    const seenSources = new Set<unknown>()
     for (const [index, file] of files.entries()) {
       const path = `files[${index}]`
       const fileName = str(file?.name)
@@ -1259,13 +1265,25 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
           message:
             "file.source must be a repo-relative path inside the release tarball (no leading /, no ..)",
         })
+      } else if (seenSources.has(source)) {
+        // Two entries on one source install as one file.
+        issues.push({
+          path: `${path}.source`,
+          message:
+            duplicateFileSourceError([...seenSources, source]) ??
+            "file.source is declared twice",
+        })
+      } else {
+        seenSources.add(source)
       }
       if (file?.exec !== undefined && typeof file.exec !== "boolean") {
         issues.push({ path, message: "file.exec must be a boolean" })
       }
       if (file?.vendored !== undefined) {
-        const error = vendoredDeclarationError(file.vendored)
-        if (error) issues.push({ path: `${path}.vendored`, message: error })
+        const shape = vendoredDeclarationError(file.vendored)
+        const entry = vendoredEntryError(file, input)
+        if (shape) issues.push({ path: `${path}.vendored`, message: shape })
+        if (entry) issues.push({ path: `${path}.vendored`, message: entry })
       }
     }
   }
