@@ -1391,7 +1391,10 @@ export async function reviewPublish(
       return { status: "error", ...base, error: proof.error }
     exempt = proof.exempt
     notExempt.push(...proof.notExempt)
-    if ([...candidates].some((index) => !exempt.has(index)))
+    if (
+      !payloads.refused &&
+      [...candidates].some((index) => !exempt.has(index))
+    )
       payloads = await readRelease(
         tarball.buffer,
         releaseWanted(manifest, new Set(exempt.keys())),
