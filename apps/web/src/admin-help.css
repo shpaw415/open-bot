@@ -1,0 +1,164 @@
+.ob-admin,
+.ob-guide {
+  container-type: inline-size;
+  min-width: 0;
+  min-height: 0;
+  flex: 1;
+  color: var(--ob-text);
+  overflow-wrap: anywhere;
+}
+.ob-admin-inner,
+.ob-guide-inner {
+  width: 100%;
+  max-width: 1160px;
+  margin-inline: auto;
+  box-sizing: border-box;
+  padding: clamp(12px, 3cqi, 28px);
+  padding-bottom: calc(32px + env(safe-area-inset-bottom));
+}
+.ob-admin-heading,
+.ob-guide-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: var(--ob-text-2);
+  font-size: 0.875rem;
+}
+.ob-admin-heading {
+  justify-content: space-between;
+}
+.ob-admin-heading h1,
+.ob-guide h1 {
+  margin: 0;
+  color: var(--ob-text);
+  font-size: 1.4rem;
+  letter-spacing: -0.025em;
+}
+.ob-admin-inner > nav {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--ob-surface);
+  padding: 4px;
+  border-radius: 12px;
+  gap: 4px;
+  border: 1px solid var(--ob-border);
+}
+.ob-guide button,
+.ob-admin-inner > nav button {
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: 8px;
+  min-height: 44px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ob-text-2);
+  font-size: 0.875rem;
+}
+.ob-admin-inner > nav button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+.ob-guide button:hover,
+.ob-admin-inner > nav button:hover,
+.ob-guide summary:hover {
+  background: var(--ob-elevated);
+}
+.ob-guide-actions button:first-of-type,
+.ob-admin-inner > nav button[aria-current] {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+}
+@container (width < 640px) {
+  .ob-admin-inner > nav {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@container (width < 390px) {
+  .ob-admin-inner > nav button svg {
+    display: none;
+  }
+}
+.ob-guide-inner {
+  max-width: 800px;
+}
+.ob-guide p {
+  line-height: 1.6;
+  color: var(--ob-text-2);
+  font-size: 0.94rem;
+  margin: 8px 0 18px;
+}
+.ob-guide input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--ob-surface);
+  color: inherit;
+  font: inherit;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  padding: 14px;
+}
+.ob-guide input::placeholder {
+  color: var(--ob-text-2);
+}
+.ob-guide-actions {
+  margin-top: 12px;
+}
+.ob-guide-actions output:empty {
+  display: none;
+}
+.ob-guide-actions button {
+  border: 1px solid var(--ob-border);
+  padding-inline: 14px;
+}
+.ob-guide section {
+  margin-block: 24px;
+}
+.ob-guide h2 {
+  font-size: 1rem;
+  margin: 0 0 10px;
+}
+.ob-guide details {
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+}
+.ob-guide details:first-of-type {
+  border-radius: 12px 12px 0 0;
+}
+.ob-guide details:last-of-type {
+  border-radius: 0 0 12px 12px;
+}
+.ob-guide details:only-of-type {
+  border-radius: 12px;
+}
+.ob-guide details + details {
+  border-top: 0;
+}
+.ob-guide summary {
+  padding: 15px;
+  font-size: 0.94rem;
+  font-weight: 600;
+  cursor: pointer;
+  border-radius: inherit;
+}
+.ob-guide summary::marker,
+.ob-guide details button {
+  color: var(--ob-accent);
+}
+.ob-guide details p {
+  margin: 0 18px;
+}
+.ob-guide details button {
+  margin: 4px 8px 10px;
+}
+.ob-guide :focus-visible,
+.ob-admin-inner > nav button:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 1px;
+}
