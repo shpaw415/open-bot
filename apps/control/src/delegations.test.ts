@@ -81,6 +81,10 @@ function fakeDb() {
       watches.filter(
         (row) => row.userId === userId && row.subjectSessionId === sessionId,
       ),
+    delegationWatchesByCreator: (userId: string, creator: string) =>
+      watches.filter(
+        (row) => row.userId === userId && row.creatorSessionId === creator,
+      ),
     delegationWatchesByCouncil: (userId: string, councilId: string) =>
       watches.filter(
         (row) => row.userId === userId && row.councilId === councilId,
@@ -561,7 +565,56 @@ describe("dispatchDelegationWakes", () => {
     expect(store.watches[0]?.wokenAt).not.toBeNull()
   })
 
-  test("activity on a member re-arms a delivered wake", async () => {
+  test("a nested review wakes only its author until final delivery (#369)", async () => {
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "a", creator: "chat", subject: "author", councilId: "team" },
+      { id: "b", creator: "chat", subject: "mate", councilId: "team" },
+      {
+        id: "r",
+        creator: "author",
+        subject: "reviewer",
+        councilId: "plugin-review:1",
+      },
+    ])
+    const idle = (id: string) => handleDelegationIdle(store.db, "user-1", id)
+    statusMap = {
+      author: { type: "idle" },
+      mate: { type: "idle" },
+      reviewer: { type: "busy" },
+    }
+    messages.mate = messages.author = [
+      { info: { role: "assistant", finish: "stop" } },
+    ]
+    await idle("author")
+    await idle("mate")
+    expect(store.queue).toHaveLength(0)
+    statusMap.reviewer.type = "idle"
+    await idle("reviewer")
+    await idle("author")
+    expect(store.queue.map((item) => item.sessionId)).toEqual(["author"])
+    expect(store.watches[0].wokenAt).toBeNull()
+
+    store.watches.pop() // closing the review removes its reviewer watch
+    await idle("author")
+    for (const type of [
+      "session.updated",
+      "message.part.updated",
+      "session.status",
+    ]) {
+      dispatchDelegationWakes(store.db, "user-1", {
+        type,
+        properties: { sessionID: "author", status: { type: "idle" } },
+      })
+      await idle("author")
+    }
+    expect(store.queue.map((item) => item.sessionId)).toEqual([
+      "author",
+      "chat",
+    ])
+  })
+
+  test("a new busy turn on a member re-arms a delivered wake", async () => {
     const store = fakeDb()
     seedCouncil(store, [
       { id: "w1", creator: "chat1", subject: "m1", councilId: "c1" },
@@ -571,8 +624,8 @@ describe("dispatchDelegationWakes", () => {
     expect(store.watches[0]?.wokenAt).not.toBeNull()
 
     dispatchDelegationWakes(store.db, "user-1", {
-      type: "message.part.updated",
-      properties: { sessionID: "m1" },
+      type: "session.status",
+      properties: { sessionID: "m1", status: { type: "busy" } },
     })
     expect(store.watches[0]?.wokenAt).toBeNull()
 
