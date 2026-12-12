@@ -846,6 +846,13 @@ describe("built-in roster", () => {
     expect(builtins[1]?.instruction).toContain("plugin-creator skill")
     expect(builtins[1]?.instruction).toContain("never as repeated agent steps")
     expect(builtins[1]?.instruction).toContain("script-first")
+    expect(builtins[1]?.instruction).toContain("review council")
+    expect(builtins[1]?.instruction).toContain("Security")
+    expect(builtins[1]?.instruction).toContain("Good practices")
+    expect(builtins[1]?.instruction).toContain("dashboard — UI/UX")
+    expect(builtins[1]?.instruction).toContain(
+      "Before installing the plugin for use or publishing",
+    )
     expect((builtins[1]?.instruction ?? "").length).toBeLessThan(2000)
   })
 

@@ -864,4 +864,50 @@ describe("docs drift", () => {
     expect(pluginSkill.includes("prefer `ob-plugin issue`")).toBe(false)
     cites(control("plugins.ts"), '"too many issues filed, try again later"')
   })
+
+  test("the plugin creator persona and skill require a review council before using or publishing", () => {
+    const personas = control("personas.ts")
+    const creatorIndex = readFileSync(
+      seedSkill("plugin-creator/SKILL.md"),
+      "utf8",
+    )
+    const review = readFileSync(seedSkill("plugin-creator/review.md"), "utf8")
+    const testing = readFileSync(seedSkill("plugin-creator/testing.md"), "utf8")
+    const publish = readFileSync(seedSkill("plugin-creator/publish.md"), "utf8")
+    const stress = readFileSync(seedSkill("stress-test/SKILL.md"), "utf8")
+    cites(personas, "review council")
+    cites(personas, "review.md")
+    cites(personas, "Before installing the plugin for use or publishing")
+    cites(
+      personas,
+      "Security, Good practices, and — whenever the plugin has a dashboard — UI/UX",
+    )
+    for (const [doc, name] of [
+      [creatorIndex, "plugin-creator/SKILL.md"],
+      [review, "plugin-creator/review.md"],
+      [testing, "plugin-creator/testing.md"],
+      [publish, "plugin-creator/publish.md"],
+      [pluginSkill, "plugin/SKILL.md"],
+    ] as const) {
+      if (name !== "plugin-creator/review.md")
+        expect(doc, name).toContain("review.md")
+      expect(doc, name).toContain("Security")
+      expect(doc, name).toContain("Good practices")
+      expect(doc, name).toContain("UI/UX")
+      expect(doc, name).toContain("dashboard")
+    }
+    cites(stress, "review.md")
+    cites(review, "ob-thread start --council")
+    cites(review, "ob-process start")
+    cites(review, "ob-process stop")
+    cites(review, "ob-chrome --session")
+    cites(review, "ob-page --session")
+    cites(review, "ob-vnc --session")
+    cites(review, "ob-thread council close")
+    cites(review, "expectedOwner !==")
+    cites(review, "verdict: approve")
+    cites(review, "Self-review never substitutes")
+    cites(review, "user explicitly waives it")
+    cites(review, "follow the `watchdog` skill")
+  })
 })

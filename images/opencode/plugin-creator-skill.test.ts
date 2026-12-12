@@ -9,7 +9,10 @@ const CARDS = [
   "manifest.md",
   "tools-cron.md",
   "pages-theme.md",
+  "panels.md",
+  "payloads.md",
   "testing.md",
+  "review.md",
   "publish.md",
 ]
 
@@ -49,6 +52,23 @@ describe("plugin-creator seed skill", () => {
     expect(read("pages-theme.md")).toContain("--surface")
     expect(read("pages-theme.md")).toContain("prefers-color-scheme: dark")
     expect(read("pages-theme.md")).toContain("x-open-bot-page-token")
+    // review council: security, good practices, conditional UI/UX before using or publishing
+    const review = read("review.md")
+    expect(review).toContain("before installing it onto the desktop for use")
+    expect(review).toContain('--role "Security"')
+    expect(review).toContain('--role "Good practices"')
+    expect(review).toContain('--role "UI/UX"')
+    expect(review).toContain("Whenever the plugin has a dashboard")
+    expect(review).toContain("read-only")
+    expect(review).toContain("verdict: approve | changes-requested")
+    expect(review).toContain("Self-review never substitutes for the council")
+    expect(review).toContain("never retry or evade a watchdog stop")
+    expect(review).toContain("ob-thread council close")
+    expect(review).toContain(
+      "![council: <review-name>](open-bot://council/<review-name>)",
+    )
+    expect(read("testing.md")).toContain("review.md")
+    expect(read("publish.md")).toContain("review.md")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")
   })
