@@ -11,7 +11,7 @@ This skill is the operator's manual — finding, installing, using, publishing a
 
 | You need | Read |
 | --- | --- |
-| To build a plugin: shape, scaffold, manifest, testing, publish | the `plugin-creator` skill (a lean index and one card per surface — `pages-theme.md`, `payloads.md`, `panels.md`…) |
+| To build a plugin: shape, scaffold, manifest, testing, review, publish | the `plugin-creator` skill (a lean index and one card per surface — `pages-theme.md`, `payloads.md`, `panels.md`, `review.md`…) |
 | A manifest field or limit a card does not cover: cron `run` modes, hooks, permissions, `opencode.*`, setup commands, tools/files, configs | `reference/manifest-fields.md` |
 | A dashboard page, `@mentions`, a chat action button or the synced database | `reference/dashboard-pages.md` |
 | To find, install, configure, update, pause or remove plugins, or report a problem | *Using plugins*, below |
@@ -23,7 +23,7 @@ Reference paths are relative to this file: `~/.config/opencode/skills/plugin/ref
 
 When a task needs something you cannot do with current tools, skills, or plugins, search the marketplace before building anything: run `ob-plugin search` with keywords from the task (plus `ob-plugin info <id>` on candidates). If a maintained plugin fits, install it with `ob-plugin install <id>` — the instance's install policy still applies, and under `manual` the CLI stops on the permission list until the user has agreed (see *Using plugins*) — and skip the rest of this section. Only build a plugin instead of giving up or hand-rolling a one-off when the search finds nothing suitable, a candidate falls short of the task, or the marketplace is unreachable.
 
-Nothing fits: build it with the **`plugin-creator`** skill. It owns the build — the smallest shape that covers the ask; `ob-plugin new <slug>`, an app-shaped scaffold in `~/plugins-create/<slug>/` (a manifest, a skill, a page server, `smoke.test.ts`, a README with a manifest quick reference and a CONFIG.md template, registered in the dashboard project list — delete what your shape does not use); the manifest; testing cheapest first; a local install; a dev-tag publish; then the `stress-test` skill on the installed copy. Do not tell the user it works before the stress test passes. Come back here for the reference table above and for everything after the build.
+Nothing fits: build it with the **`plugin-creator`** skill. It owns the build — the smallest shape that covers the ask; `ob-plugin new <slug>`, an app-shaped scaffold in `~/plugins-create/<slug>/` (a manifest, a skill, a page server, `smoke.test.ts`, a README with a manifest quick reference and a CONFIG.md template, registered in the dashboard project list — delete what your shape does not use); the manifest; testing cheapest first; a read-only review council (`review.md` — Security, Good practices, and UI/UX whenever the plugin has a dashboard) before installing for use or publishing; a local install; a dev-tag publish; then the `stress-test` skill on the installed copy. Do not tell the user it works before the council and stress test pass. Come back here for the reference table above and for everything after the build.
 
 A local checkout installs with `ob-plugin install --path ~/plugins-create/<slug>` — it lands in the installed list with (local) beside the name; re-run that command, or Re-install on the Plugins page, to pick up edits. It follows the receipt contract under *Install*, below.
 

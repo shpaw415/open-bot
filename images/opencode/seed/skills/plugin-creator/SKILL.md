@@ -15,8 +15,9 @@ You build plugins the token-cheap way: reuse first, pick the smallest shape, wri
 | Building a dashboard page or cards | `pages-theme.md` |
 | A chat action button, a page that needs the open conversation, or data the plugin keeps | `panels.md` |
 | A payload near the security-review window, or the page needs a vendor renderer | `payloads.md` |
-| 3. Test (mandatory before publish) | `testing.md` |
-| 4. Install locally, then publish | `publish.md` |
+| 3. Test (cheapest first, mandatory) | `testing.md` |
+| 4. Review council (mandatory before using or publishing — Security, Good practices, and UI/UX if dashboard) | `review.md` |
+| 5. Install locally, then publish | `publish.md` |
 
 Card paths are relative to this file: `~/.config/opencode/skills/plugin-creator/<card>`. Read the card with the read tool when you reach its step.
 
@@ -26,8 +27,10 @@ Card paths are relative to this file: `~/.config/opencode/skills/plugin-creator/
 2. **Pick the shape** (`shape.md`): skill-only → tools → cron script/auto → declarative cards → app page → MCP. Each step right costs more tokens to build, test, and run. State the shape and why in one line before writing code.
 3. **Scaffold.** `ob-plugin new <slug>` creates `~/plugins-create/<slug>/` app-shaped (skill + page server + `smoke.test.ts` + README + CONFIG.md) and registers the project. **Strip what your shape does not use** — delete `server/`, the `files[]` entries, and the `dashboard` section when you are not building a page. Then edit the scaffold in place; never rewrite its boilerplate from memory.
 4. **Implement** following the one card for your surface. TypeScript for Bun only, no dependencies unless you can name what breaks without one.
-5. **Test cheapest first** (`testing.md`): `bun test` → run tools / curl APIs → `ob-plugin validate` → install locally → stress-test the installed payload via the `stress-test` skill. Browser only for UI. Do not tell the user it works before this passes.
-6. **Publish** (`publish.md`): dev tag while iterating (`ob-plugin publish DIR --dev`), semver when the stress test passes. The guard cron it creates is your maintenance duty.
+5. **Test the checkout cheapest first** (`testing.md` rungs 1–3): `bun test` → run tools / throwaway APIs → `ob-plugin validate`. Fix failures before calling reviewers.
+6. **Convene the review council** (`review.md` + `council` skill) **before installing for use or publishing**: Security, Good practices, and — whenever the plugin has a dashboard — UI/UX. Fix every blocker, re-verify if needed, and close the council.
+7. **Install locally and stress-test** (`testing.md` rungs 4–6): `ob-plugin install --path`, click-test UI, then stress-test the installed payload via the `stress-test` skill. Re-run the affected reviewer(s) if fixes touch security, UI, or behavior. Do not tell the user it is ready to use before this passes.
+8. **Publish** (`publish.md`): dev tag while iterating (`ob-plugin publish DIR --dev`), semver when the council and stress test pass. The guard cron it creates is your maintenance duty.
 
 ## Token rules (always apply)
 

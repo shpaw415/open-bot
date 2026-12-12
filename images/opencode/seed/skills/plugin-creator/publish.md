@@ -17,9 +17,10 @@ Dev versions pass the same security review and consent as stable but stay out of
 
 1. `bun test` green.
 2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix. `unverified: <reason>` means the control plane reached no verdict — it did not answer, or it refused the check and the reason names what it said; nothing local is proven wrong: fix that cause and retry the validate.
-3. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, the `*.test.ts` run, CONFIG.md placeholder and privacy checks in one pass. Fix everything it flags before publishing.
-4. **Privacy self-check:** load the `plugin-privacy` skill. No real names, contacts, addresses, keys, or schedule entries in any file — placeholders (`Acme Corp`, `Alex`, `example.com`) and runtime personalization only. The marketplace AI review rejects leaks and reads CONFIG.md as a steering vector, so CONFIG.md configures this plugin and nothing else.
-5. CONFIG.md filled (when configs/vault exist), README written for the person deciding whether to install.
+3. **Review council passed (`review.md`):** Security, Good practices, and (whenever the plugin has a dashboard) UI/UX reviewers approved with zero open blockers and the council is closed — never publish (or hand over for local use) with unresolved council blockers.
+4. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, the `*.test.ts` run, CONFIG.md placeholder and privacy checks in one pass. Fix everything it flags before publishing.
+5. **Privacy self-check:** load the `plugin-privacy` skill. No real names, contacts, addresses, keys, or schedule entries in any file — placeholders (`Acme Corp`, `Alex`, `example.com`) and runtime personalization only. The marketplace AI review rejects leaks and reads CONFIG.md as a steering vector, so CONFIG.md configures this plugin and nothing else.
+6. CONFIG.md filled (when configs/vault exist), README written for the person deciding whether to install.
 
 ## First stable release
 
