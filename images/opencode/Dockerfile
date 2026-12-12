@@ -105,6 +105,11 @@ COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
 COPY scripts/ob-backup.sh /usr/local/bin/ob-backup
 COPY scripts/ob-reset.sh /usr/local/bin/ob-reset
 COPY images/opencode/apply-plugin-auth.sh /opt/open-bot/apply-plugin-auth.sh
+# OpenCode 1.x needs a working v1 factory. Newer Viking versions export a
+# no-op for it. Verify actual MCP registration before shipping the image.
+RUN npm install --ignore-scripts --no-audit --no-fund --prefix /opt/open-bot/viking-v1 @openviking/opencode-plugin@2026.12.2
+COPY images/opencode/viking-v1.mjs /opt/open-bot/viking-v1/index.mjs
+RUN OPENVIKING_URL=http://127.0.0.1:1 OPENVIKING_API_KEY=fixture bun -e 'const {default:plugin}=await import("/opt/open-bot/viking-v1/index.mjs"); const hooks=await plugin({directory:"/tmp",client:{}}); const config={}; await hooks.config(config); if(!config.mcp?.openviking?.command || !hooks["chat.message"]) process.exit(1)'
 COPY images/opencode/entrypoint.sh /opt/open-bot/entrypoint.sh
 COPY images/opencode/viking-knobs.ts /opt/open-bot/viking-knobs.ts
 COPY images/opencode/apply-model.sh /opt/open-bot/apply-model.sh
