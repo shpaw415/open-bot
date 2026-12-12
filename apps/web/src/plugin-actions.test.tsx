@@ -82,6 +82,61 @@ const tabsOf = (plugins: InstalledPluginInfo[]): PluginTab[] =>
   pluginTabs(plugins)
 
 describe("plugin chat actions", () => {
+  test("a starred overflow action stays in the first four for its account", () => {
+    const plugins = [
+      plugin({
+        actions: Array.from("ABCDE", (label) => ({
+          id: label,
+          label,
+          tab: "board",
+        })),
+      }),
+    ]
+    const actions = pluginActionsOf(plugins, tabsOf(plugins))
+    const host = document.createElement("div")
+    const root = createRoot(host)
+    const opened: string[] = []
+    function render(userId: string, count = 5) {
+      act(() =>
+        root.render(
+          <PluginActionRow
+            key={userId}
+            userId={userId}
+            actions={actions.slice(0, count)}
+            threadId=""
+            onOpen={(url) => opened.push(url)}
+          />,
+        ),
+      )
+    }
+    function click(selector: string) {
+      const button = host.querySelector<HTMLButtonElement>(selector)
+      if (!button) throw Error(selector)
+      act(() => button.click())
+    }
+    const main = () =>
+      Array.from(
+        host.querySelectorAll(".ob-plugin-strip .ob-plugin-action-label"),
+        (el) => el.textContent,
+      ).join("")
+    render("first", 4)
+    expect(host.querySelector("[aria-expanded]")).toBeNull()
+    render("first")
+    expect(main()).toBe("ABCD")
+    click("[aria-expanded]")
+    click(".ob-plugin-star")
+    expect(main()).toBe("EABC")
+    expect(opened).toEqual([])
+    click(".ob-plugin-dropdown .ob-plugin-action")
+    expect(opened).toEqual(["/notes-pro:board?obaction=E"])
+    render("second")
+    expect(main()).toBe("ABCD")
+    render("first")
+    expect(main()).toBe("EABC")
+    act(() => root.unmount())
+    localStorage.removeItem("ob-plugin-action-favorites:first")
+  })
+
   test("come from enabled plugins, and only for a tab the pane can render", () => {
     const actions = pluginActionsOf([plugin({})], tabsOf([plugin({})]))
     expect(actions).toEqual([
@@ -159,6 +214,7 @@ describe("plugin chat actions", () => {
       act(() => {
         root.render(
           <PluginActionRow
+            userId="test"
             actions={actions}
             threadId={threadId}
             onOpen={(url, width) => opened.push([url, width])}
@@ -200,7 +256,12 @@ describe("plugin chat actions", () => {
     const emptyRoot = createRoot(empty)
     act(() => {
       emptyRoot.render(
-        <PluginActionRow actions={[]} threadId="" onOpen={() => {}} />,
+        <PluginActionRow
+          userId="test"
+          actions={[]}
+          threadId=""
+          onOpen={() => {}}
+        />,
       )
     })
     expect(empty.childNodes).toHaveLength(0)

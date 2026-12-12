@@ -4,6 +4,7 @@ import TextField from "@shpaw415/mui-lite/TextField"
 import { useState } from "react"
 import {
   BoltIcon,
+  CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -11,6 +12,54 @@ import {
 } from "./icons"
 import { THREADS_UI } from "./texts"
 import { formatWorkDuration, type TurnWork } from "./timeline"
+
+// Automatic council prompts use the user role. Match the generated wording
+// as well as the header so a mention or quoted example stays readable.
+export function councilReceipt(text: string) {
+  const body = text
+    .trimStart()
+    .replace(
+      /^(?:\[(?:late wake|stale snapshot)\] This wake was emitted at [^\n]+\n\n){1,2}/,
+      "",
+    )
+  const match =
+    /^\[council: ([a-z0-9-]+)\] All (\d+) members? finished their work\./.exec(
+      body,
+    )
+  if (
+    !match ||
+    !/This is an automatic wake-up, not a user reply|Automatic plugin review wake, not a user reply/.test(
+      body,
+    )
+  )
+    return null
+  const [, name, count] = match
+  const warning = text.includes("[stale snapshot]")
+    ? "Composition modifiée"
+    : body.includes("Possibly stopped mid-work")
+      ? "Résultats à vérifier"
+      : null
+  return (
+    <div
+      className="ob-council-receipt"
+      data-warning={warning ? "true" : undefined}
+    >
+      {warning ? (
+        <b aria-hidden="true">!</b>
+      ) : (
+        <CheckCircleIcon width={15} height={15} />
+      )}
+      <strong title={name}>{name}</strong>
+      <span>
+        ·{" "}
+        {warning ??
+          (count === "1"
+            ? "1 membre a terminé"
+            : `${count} membres ont terminé`)}
+      </span>
+    </div>
+  )
+}
 
 // Presentational rows of the derived thread timeline (see timeline.ts):
 // the per-turn work summary line and the persisted queue dock that sits
@@ -124,6 +173,7 @@ export function QueueDock({
       <ol className="ob-queue-list">
         {visible.map((item, position) => {
           const editing = editingId === item.id
+          const receipt = !item.files.length && councilReceipt(item.text)
           return (
             <li
               key={item.id}
@@ -186,9 +236,10 @@ export function QueueDock({
                         )}
                       </span>
                     ) : null}
-                    {item.text.trim() ? (
-                      <p className="ob-queue-text">{item.text}</p>
-                    ) : null}
+                    {receipt ||
+                      (item.text.trim() ? (
+                        <p className="ob-queue-text">{item.text}</p>
+                      ) : null)}
                   </>
                 )}
               </div>
@@ -222,15 +273,17 @@ export function QueueDock({
                     >
                       {THREADS_UI.sendNow}
                     </Button>
-                    <IconButton
-                      size="small"
-                      title={THREADS_UI.editQueued}
-                      aria-label={THREADS_UI.editQueued}
-                      disabled={busyId !== ""}
-                      onClick={() => startEdit(item)}
-                    >
-                      <EditIcon width={15} height={15} />
-                    </IconButton>
+                    {!receipt && (
+                      <IconButton
+                        size="small"
+                        title={THREADS_UI.editQueued}
+                        aria-label={THREADS_UI.editQueued}
+                        disabled={busyId !== ""}
+                        onClick={() => startEdit(item)}
+                      >
+                        <EditIcon width={15} height={15} />
+                      </IconButton>
+                    )}
                     <IconButton
                       size="small"
                       title={THREADS_UI.removeQueued}

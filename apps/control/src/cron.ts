@@ -25,7 +25,11 @@ import {
   resolvePersona,
   type ScopeRule,
 } from "./personas"
-import { ensureThreadScreen, stopThreadScreen } from "./screens"
+import {
+  ensureThreadScreen,
+  screenPromptContext,
+  stopThreadScreen,
+} from "./screens"
 import { parseSessionStatusMap } from "./session-state"
 import {
   DEFERRED_POST_MESSAGE_LIMIT,
@@ -919,7 +923,11 @@ async function resumeCronRun(
     : null
   const body = {
     parts: [{ type: "text", text: continuation(q) }],
-    system: [screen.system, ASK_GUIDE, personaLine]
+    system: [
+      screenPromptContext(db, userId, q.threadId, screen.system),
+      ASK_GUIDE,
+      personaLine,
+    ]
       .filter(Boolean)
       .join("\n\n"),
     ...(providerId && modelId
@@ -1352,7 +1360,12 @@ export async function fireCronJob(
           : job.message,
         providerId: job.providerId,
         modelId: job.modelId,
-        screenSystem: screen.system,
+        screenSystem: screenPromptContext(
+          db,
+          job.userId,
+          rootSessionId,
+          screen.system,
+        ),
         personaLine,
         scriptOutput,
         scriptExit,

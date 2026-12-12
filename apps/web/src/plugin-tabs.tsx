@@ -3,7 +3,12 @@ import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import AccessibleDialog, {
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import {
   type AppRecent,
@@ -16,15 +21,18 @@ import {
   writeFavorites,
   writeRecents,
 } from "./apps-grid"
-import { usePaneNav } from "./back-nav"
+import { useBackLayer, usePaneNav } from "./back-nav"
 import { HomeScreen } from "./home-screen"
-import { useEventStream, useMobile } from "./hooks"
+import { useEventStream } from "./hooks"
 import {
   AddIcon,
   AppTileIcon,
   ArrowBackIcon,
   CloseIcon,
+  FolderIcon,
+  MoreVertIcon,
   SearchIcon,
+  SettingsIcon,
   StarBorderIcon,
   StarIcon,
   tileHue,
@@ -441,14 +449,17 @@ const FRAME_SKELETON_MAX_MS = 8_000
 // by a page server while no event could be delivered.
 const PLUGIN_DB_POLL_MS = 30_000
 
-function AppTabSkeleton() {
+function AppTabSkeleton({ tab }: { tab: PluginTab }) {
   return (
     <Box
       sx={{ height: "100%", width: "100%", p: 2, boxSizing: "border-box" }}
       aria-busy="true"
     >
       <Stack spacing={1.5}>
-        <Box className="ob-skeleton" sx={{ height: 28, width: 200 }} />
+        <div className="ob-library-row">
+          <AppTileIcon icon={tab.icon} name={tab.title} size={24} />
+          Ouverture de {tab.title}…
+        </div>
         <Box
           className="ob-skeleton"
           sx={{ height: "70%", minHeight: 260, borderRadius: "12px" }}
@@ -1220,7 +1231,7 @@ function AppTab({
       for (const id of [...midiBridges.current.keys()]) releaseMidi(id)
     }
   }, [])
-  if (phase === "minting") return <AppTabSkeleton />
+  if (phase === "minting") return <AppTabSkeleton tab={tab} />
   if (phase === "error" || !src)
     return (
       <AppTabError
@@ -1427,7 +1438,7 @@ function AppTab({
             bgcolor: "rgb(var(--bg-surface, 24, 27, 34))",
           }}
         >
-          <AppTabSkeleton />
+          <AppTabSkeleton tab={tab} />
         </Box>
       ) : null}
     </Box>
@@ -1559,18 +1570,35 @@ function tileGradient(key: string): string {
 
 function AppTileButton({
   tab,
+  onDetails,
+  description,
   favorite,
   onOpen,
   onToggleFavorite,
 }: {
   tab: PluginTab
+  onDetails?: (tab: PluginTab) => void
+  description?: string
   favorite: boolean
   onOpen: (tab: PluginTab) => void
   onToggleFavorite: (tab: PluginTab) => void
 }) {
   return (
     <div className="ob-app-tile-wrap">
-      <button type="button" className="ob-app-tile" onClick={() => onOpen(tab)}>
+      <button
+        type="button"
+        className="ob-app-tile"
+        title={`${tab.title} · ${tab.pluginName}`}
+        onContextMenu={
+          onDetails
+            ? (e) => {
+                e.preventDefault()
+                onDetails(tab)
+              }
+            : undefined
+        }
+        onClick={() => onOpen(tab)}
+      >
         <Box
           sx={{
             width: 44,
@@ -1582,64 +1610,31 @@ function AppTileButton({
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
-            boxShadow: "0 2px 6px rgba(0,0,0,.25)",
+            boxShadow: "0 2px 4px rgba(0,0,0,.12)",
           }}
         >
           <AppTileIcon icon={tab.icon} name={tab.title} size={22} />
         </Box>
-        <Typography
-          variant="subtitle2"
-          component="span"
-          sx={{
-            display: "block",
-            maxWidth: "100%",
-            lineHeight: 1.25,
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
-          {tab.title}
-        </Typography>
-        <Typography
-          variant="caption"
-          component="span"
-          color="textSecondary"
-          sx={{
-            display: "block",
-            maxWidth: "100%",
-            whiteSpace: "nowrap",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-          }}
-        >
-          {tab.pluginName}
-        </Typography>
-        {tab.pluginDescription ? (
-          <Typography
-            variant="caption"
-            component="span"
-            color="textSecondary"
-            sx={{
-              display: "-webkit-box",
-              overflow: "hidden",
-              WebkitLineClamp: 2,
-              WebkitBoxOrient: "vertical",
-              lineHeight: 1.35,
-            }}
-          >
-            {tab.pluginDescription}
-          </Typography>
-        ) : null}
-        <Typography
-          variant="caption"
-          component="span"
-          color="textSecondary"
-          sx={{ display: "block", mt: "auto" }}
-        >
-          {kindLabel(tab)}
-        </Typography>
+        <span className="ob-app-name">
+          <strong>{tab.title}</strong>
+          <small>
+            {tab.pluginName === tab.title ? kindLabel(tab) : tab.pluginName}
+          </small>
+        </span>
+        {description && (
+          <span className="ob-app-description">{description}</span>
+        )}
       </button>
+      {onDetails && (
+        <button
+          type="button"
+          className="ob-app-fav ob-app-more"
+          aria-label={`Options de ${tab.title}`}
+          onClick={() => onDetails(tab)}
+        >
+          <MoreVertIcon width={18} height={18} />
+        </button>
+      )}
       <button
         type="button"
         className="ob-app-fav"
@@ -1691,7 +1686,7 @@ function LauncherSection({
       >
         {title}
       </Typography>
-      <div className="ob-app-grid" style={{ marginTop: 8 }}>
+      <div className="ob-app-grid ob-shortcuts" style={{ marginTop: 8 }}>
         {tabs.map((tab) => (
           <AppTileButton
             key={tab.key}
@@ -1707,12 +1702,13 @@ function LauncherSection({
 }
 
 /**
- * Desktop front door for /apps: search, favorites, recents, then every app
+ * Shared front door for /apps: search, favorites, recents, then every app
  * in one grid. Nothing opens until a tile is picked — the old layout
  * silently opened the first app, so there was never an overview to scan.
  */
 function AppsLauncher({
   tabs,
+  onSplit,
   status,
   favorites,
   recents,
@@ -1725,13 +1721,29 @@ function AppsLauncher({
   status: PluginsViewStatus
   favorites: string[]
   recents: AppRecent[]
+  onSplit?: (tab: PluginTab) => void
   onOpen: (tab: PluginTab) => void
   onToggleFavorite: (tab: PluginTab) => void
   onAddPlugin: () => void
   onManagePlugins: () => void
 }) {
   const [query, setQuery] = useState("")
-  const shown = useMemo(() => filterTabs(tabs, query), [tabs, query])
+  const [folderId, setFolderId] = useState<string | null>(null)
+  const [details, setDetails] = useState<PluginTab | null>(null)
+  const titleId = useId()
+  useBackLayer(folderId !== null, () => setFolderId(null), { name: "folder" })
+  const [order, setOrder] = useState("custom")
+  const [list, setList] = useState(() => {
+    try {
+      return localStorage.getItem("ob-apps-view") === "list"
+    } catch {
+      return false
+    }
+  })
+  const byKey = new Map(tabs.map((tab) => [tab.key, tab]))
+  const counts = new Map<string, number>()
+  for (const tab of tabs)
+    counts.set(tab.pluginId, (counts.get(tab.pluginId) ?? 0) + 1)
   const searching = query.trim().length > 0
   const favoritesShown = useMemo(
     () => favoriteTabs(tabs, favorites),
@@ -1739,116 +1751,311 @@ function AppsLauncher({
   )
   const recentsShown = useMemo(() => recentTabs(tabs, recents), [tabs, recents])
   return (
-    <Box className="ob-scroll" sx={{ height: "100%", minHeight: 0 }}>
-      <Stack
-        spacing={2.5}
-        sx={{ p: 3, maxWidth: 1160, mx: "auto", width: "100%" }}
-      >
-        <AppsStaleBanner status={status} />
-        <Stack
-          direction="row"
-          spacing={1}
-          alignItems="center"
-          sx={{ flexWrap: "wrap", rowGap: 1 }}
-        >
-          <Typography variant="h5" component="h1">
-            Applications
-          </Typography>
-          <Typography variant="caption" color="textSecondary">
-            {searching ? `${shown.length} / ${tabs.length}` : tabs.length}
-          </Typography>
-          <Box sx={{ flex: 1 }} />
-          <Button
-            variant="contained"
-            startIcon={<AddIcon width={18} height={18} />}
-            onClick={() => onAddPlugin()}
-          >
-            {APPS_UI.addApp}
-          </Button>
-          <Button variant="outlined" onClick={() => onManagePlugins()}>
-            {APPS_UI.manageExtensions}
-          </Button>
-        </Stack>
-        {/* Native field like the threads filter: mui-lite hides
+    <HomeScreen
+      tabs={tabs}
+      onOpen={(key) => {
+        const tab = byKey.get(key)
+        if (tab) onOpen(tab)
+      }}
+    >
+      {(items, organize) => {
+        const folder = items.find(
+          (item) => item.type === "folder" && item.id === folderId,
+        )
+        const current = folder?.type === "folder" ? folder : null
+        const entries = searching
+          ? filterTabs(tabs, query).map((tab) => ({
+              type: "app" as const,
+              key: tab.key,
+            }))
+          : [...(current?.items ?? items)]
+        const label = (item: (typeof entries)[number]) =>
+          item.type === "app"
+            ? (byKey.get(item.key)?.title ?? "")
+            : item.name || "Dossier"
+        if (order === "name")
+          entries.sort((a, b) =>
+            label(a).localeCompare(label(b), "fr", { numeric: true }),
+          )
+        if (order === "recent") {
+          const dates = new Map(recents.map((r) => [r.key, r.at]))
+          const time = (item: (typeof entries)[number]) =>
+            item.type === "app"
+              ? (dates.get(item.key) ?? 0)
+              : Math.max(0, ...item.items.map((i) => dates.get(i.key) ?? 0))
+          entries.sort((a, b) => time(b) - time(a))
+        }
+        const first = entries[0]
+        const edit = organize
+          ? () => {
+              setOrder("custom")
+              setFolderId(null)
+              setQuery("")
+              organize()
+            }
+          : undefined
+        return (
+          <div className="ob-scroll ob-library">
+            <div className="ob-library-body" data-view={list ? "list" : "grid"}>
+              <AppsStaleBanner status={status} />
+              <div className="ob-library-row">
+                <h1>Applications</h1>
+                <span className="ob-library-count">
+                  {searching ? `${entries.length}/${tabs.length}` : tabs.length}
+                </span>
+                <button
+                  type="button"
+                  className="ob-library-manage"
+                  title={APPS_UI.manageExtensions}
+                  aria-label={APPS_UI.manageExtensions}
+                  onClick={onManagePlugins}
+                >
+                  <SettingsIcon width={20} height={20} />
+                  <span>{APPS_UI.manageExtensions}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ob-library-add"
+                  aria-label={APPS_UI.addApp}
+                  onClick={onAddPlugin}
+                >
+                  <AddIcon width={20} height={20} />
+                  <span>{APPS_UI.addApp}</span>
+                </button>
+              </div>
+              <div className="ob-library-row">
+                {/* Native field like the threads filter: mui-lite hides
             ::placeholder, so a label-less TextField shows nothing. Enter
             opens the first match. */}
-        <label className="ob-filter-field">
-          <SearchIcon width={16} height={16} />
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" && shown[0]) onOpen(shown[0])
-              if (event.key === "Escape") setQuery("")
-            }}
-            placeholder={APPS_UI.filter}
-            aria-label={APPS_UI.filter}
-            type="search"
-          />
-          {query ? (
-            <button
-              type="button"
-              className="ob-filter-clear"
-              aria-label={APPS_UI.clearFilter}
-              onClick={() => setQuery("")}
-            >
-              <CloseIcon width={13} height={13} />
-            </button>
-          ) : null}
-        </label>
-        {searching ? (
-          shown.length === 0 ? (
-            <Typography variant="body2" color="textSecondary">
-              {APPS_UI.noMatch(query.trim())}
-            </Typography>
-          ) : (
-            <div className="ob-app-grid">
-              {shown.map((tab) => (
-                <AppTileButton
-                  key={tab.key}
-                  tab={tab}
-                  favorite={favorites.includes(tab.key)}
-                  onOpen={onOpen}
-                  onToggleFavorite={onToggleFavorite}
-                />
-              ))}
+                <label className="ob-filter-field">
+                  <SearchIcon width={16} height={16} />
+                  <input
+                    value={query}
+                    onChange={(event) => setQuery(event.currentTarget.value)}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        first &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        if (first.type === "folder") setFolderId(first.id)
+                        else {
+                          const tab = byKey.get(first.key)
+                          if (tab) onOpen(tab)
+                        }
+                      }
+                      if (event.key === "Escape") setQuery("")
+                    }}
+                    placeholder={APPS_UI.filter}
+                    aria-label={APPS_UI.filter}
+                    type="search"
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="ob-filter-clear"
+                      aria-label={APPS_UI.clearFilter}
+                      onClick={() => setQuery("")}
+                    >
+                      <CloseIcon width={13} height={13} />
+                    </button>
+                  ) : null}
+                </label>
+                <select
+                  aria-label="Trier les applications"
+                  value={order}
+                  onChange={(e) => setOrder(e.target.value)}
+                >
+                  <option value="custom">Mon ordre</option>
+                  <option value="name">Nom A–Z</option>
+                  <option value="recent">Récentes</option>
+                </select>
+                <button
+                  type="button"
+                  aria-pressed={list}
+                  onClick={() => {
+                    setList(!list)
+                    try {
+                      localStorage.setItem(
+                        "ob-apps-view",
+                        list ? "grid" : "list",
+                      )
+                    } catch {}
+                  }}
+                >
+                  Liste
+                </button>
+                <button type="button" disabled={!edit} onClick={edit}>
+                  Organiser
+                </button>
+              </div>
+              {searching && entries.length === 0 && (
+                <Typography variant="body2" color="textSecondary">
+                  {APPS_UI.noMatch(query.trim())}
+                </Typography>
+              )}
+              {!searching && !current && (
+                <>
+                  <LauncherSection
+                    title={APPS_UI.favorites}
+                    tabs={favoritesShown}
+                    favorites={favorites}
+                    onOpen={onOpen}
+                    onToggleFavorite={onToggleFavorite}
+                  />
+                  <LauncherSection
+                    title={APPS_UI.recents}
+                    tabs={recentsShown.filter(
+                      (t) => !favorites.includes(t.key),
+                    )}
+                    favorites={favorites}
+                    onOpen={onOpen}
+                    onToggleFavorite={onToggleFavorite}
+                  />
+                </>
+              )}
+              <section>
+                {!searching && (
+                  <div className="ob-library-row">
+                    {current && (
+                      <button
+                        type="button"
+                        aria-label={APPS_UI.backToApps}
+                        onClick={() => setFolderId(null)}
+                      >
+                        <ArrowBackIcon width={20} height={20} />
+                      </button>
+                    )}
+                    <h2>
+                      {current ? current.name || "Dossier" : APPS_UI.allApps}
+                    </h2>
+                  </div>
+                )}
+                <div className="ob-app-grid">
+                  {entries.map((item) => {
+                    if (item.type === "folder")
+                      return (
+                        <button
+                          type="button"
+                          className="ob-app-tile"
+                          key={`folder-${item.id}`}
+                          onClick={() => setFolderId(item.id)}
+                        >
+                          <FolderIcon width={44} height={44} />
+                          <span className="ob-app-name">
+                            <strong>{label(item)}</strong>
+                            <small>{item.items.length} applications</small>
+                          </span>
+                        </button>
+                      )
+                    const tab = byKey.get(item.key)
+                    return (
+                      tab && (
+                        <AppTileButton
+                          key={tab.key}
+                          tab={tab}
+                          description={
+                            counts.get(tab.pluginId) === 1
+                              ? tab.pluginDescription
+                              : undefined
+                          }
+                          favorite={favorites.includes(tab.key)}
+                          onOpen={onOpen}
+                          onDetails={setDetails}
+                          onToggleFavorite={onToggleFavorite}
+                        />
+                      )
+                    )
+                  })}
+                  {!searching && !current && (
+                    <button
+                      type="button"
+                      className="ob-app-tile ob-add-tile"
+                      onClick={onAddPlugin}
+                    >
+                      <AddIcon width={32} height={32} />
+                      Ajouter
+                    </button>
+                  )}
+                </div>
+              </section>
+              {details && (
+                <AccessibleDialog
+                  open
+                  onClose={() => setDetails(null)}
+                  aria-labelledby={titleId}
+                >
+                  <DialogTitle id={titleId}>{details.title}</DialogTitle>
+                  <DialogContent>
+                    <div className="ob-library-options">
+                      <strong>
+                        {details.pluginName} · {kindLabel(details)}
+                      </strong>
+                      {details.pluginDescription}
+                      <Button
+                        variant="contained"
+                        onClick={() => {
+                          setDetails(null)
+                          onOpen(details)
+                        }}
+                      >
+                        Ouvrir
+                      </Button>
+                      {onSplit && (
+                        <Button
+                          onClick={() => {
+                            setDetails(null)
+                            onSplit(details)
+                          }}
+                        >
+                          Ouvrir en écran partagé
+                        </Button>
+                      )}
+                      <Button
+                        onClick={() => {
+                          onToggleFavorite(details)
+                          setDetails(null)
+                        }}
+                      >
+                        {favorites.includes(details.key)
+                          ? "Retirer des favoris"
+                          : "Ajouter aux favoris"}
+                      </Button>
+                      {edit && (
+                        <Button
+                          onClick={() => {
+                            setDetails(null)
+                            edit()
+                          }}
+                        >
+                          Organiser les dossiers
+                        </Button>
+                      )}
+                      <Button
+                        onClick={() => {
+                          setDetails(null)
+                          onManagePlugins()
+                        }}
+                      >
+                        {APPS_UI.manageExtensions}
+                      </Button>
+                    </div>
+                  </DialogContent>
+                  <DialogActions>
+                    <Button onClick={() => setDetails(null)}>Fermer</Button>
+                  </DialogActions>
+                </AccessibleDialog>
+              )}
+              {status.refreshing ? (
+                <Typography variant="caption" color="textSecondary">
+                  Actualisation…
+                </Typography>
+              ) : null}
             </div>
-          )
-        ) : (
-          <>
-            <LauncherSection
-              title={APPS_UI.favorites}
-              tabs={favoritesShown}
-              favorites={favorites}
-              onOpen={onOpen}
-              onToggleFavorite={onToggleFavorite}
-            />
-            <LauncherSection
-              title={APPS_UI.recents}
-              tabs={recentsShown}
-              favorites={favorites}
-              onOpen={onOpen}
-              onToggleFavorite={onToggleFavorite}
-            />
-            {/* One grid for everything: most plugins ship a single tab,
-                so a section per plugin degenerated into a vertical list
-                of lone tiles. The tile itself names its plugin. */}
-            <LauncherSection
-              title={APPS_UI.allApps}
-              tabs={tabs}
-              favorites={favorites}
-              onOpen={onOpen}
-              onToggleFavorite={onToggleFavorite}
-            />
-          </>
-        )}
-        {status.refreshing ? (
-          <Typography variant="caption" color="textSecondary">
-            Actualisation…
-          </Typography>
-        ) : null}
-      </Stack>
-    </Box>
+          </div>
+        )
+      }}
+    </HomeScreen>
   )
 }
 
@@ -1950,6 +2157,7 @@ export function PluginAppsView({
   tabs,
   status,
   selectedKey,
+  onSplit,
   onOpen,
   onClose,
   onAddPlugin,
@@ -1962,6 +2170,7 @@ export function PluginAppsView({
   status: PluginsViewStatus
   /** Key of the route-selected tab ("" when none — the /apps route). */
   selectedKey: string
+  onSplit?: (tab: PluginTab) => void
   onOpen: (tab: PluginTab) => void
   onClose: () => void
   /** Where "Ajouter une application" leads (the extensions manager). */
@@ -1974,7 +2183,6 @@ export function PluginAppsView({
   /** Resize the split around this pane (a page asked for a share). */
   onPaneWidth?: (share: number) => void
 }) {
-  const mobile = useMobile()
   const [favorites, setFavorites] = useState<string[]>(() => readFavorites())
   const [recents, setRecents] = useState<AppRecent[]>(() => readRecents())
   const active = useMemo(
@@ -2104,27 +2312,10 @@ export function PluginAppsView({
         </Box>
       </>
     ) : null
-  if (mobile) {
-    if (shown) {
-      return (
-        <Stack sx={{ height: "100%", minHeight: 0 }}>{openApp(shown)}</Stack>
-      )
-    }
-    return (
-      <HomeScreen
-        tabs={tabs}
-        onOpen={(key) => {
-          const found = tabs.find((entry) => entry.key === key)
-          if (found) onOpen(found)
-        }}
-        onAddPlugin={onAddPlugin}
-        onManagePlugins={onManagePlugins}
-      />
-    )
-  }
   if (!active) {
     return (
       <AppsLauncher
+        onSplit={onSplit}
         tabs={tabs}
         status={status}
         favorites={favorites}

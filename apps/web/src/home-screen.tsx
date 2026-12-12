@@ -27,7 +27,7 @@ type LayoutFolder = {
   name: string
   items: LayoutApp[]
 }
-type LayoutItem = LayoutApp | LayoutFolder
+export type LayoutItem = LayoutApp | LayoutFolder
 
 const LONG_PRESS_MS = 420
 const MOVE_SLOP = 10
@@ -182,14 +182,14 @@ function FolderFace({
 export function HomeScreen({
   tabs,
   onOpen,
-  onAddPlugin,
-  onManagePlugins,
+  children,
 }: {
   tabs: PluginTab[]
   onOpen: (key: string) => void
-  /** Add/manage stay reachable with apps installed, on phones too. */
-  onAddPlugin?: () => void
-  onManagePlugins?: () => void
+  children: (
+    items: LayoutItem[],
+    organize: (() => void) | undefined,
+  ) => ReactNode
 }) {
   const tabFor = useMemo(
     () => new Map(tabs.map((tab) => [tab.key, tab])),
@@ -218,7 +218,7 @@ export function HomeScreen({
   const capacityRef = useRef(8)
 
   const mobile = size.w > 0 && size.w < 560
-  const cols = mobile ? 4 : 7
+  const cols = Math.max(1, Math.min(mobile ? 4 : 7, Math.floor(size.w / 84)))
   const cellH = mobile ? 92 : 100
   const tileSize = mobile ? 56 : 60
   const rows = clamp(Math.floor((size.h - DOTS_SPACE) / cellH), 1, MAX_ROWS)
@@ -227,6 +227,7 @@ export function HomeScreen({
 
   // Measure the pane so pages chunk to the visible capacity.
   useEffect(() => {
+    if (!edit && !openFolder) return
     const el = containerRef.current
     if (!el) return
     const observer = new ResizeObserver((entries) => {
@@ -235,7 +236,7 @@ export function HomeScreen({
     })
     observer.observe(el)
     return () => observer.disconnect()
-  }, [])
+  }, [edit, openFolder])
 
   // Load the saved layout once; unknown/stale keys are dropped at load and
   // tabs missing from the layout are appended in manifest order.
@@ -294,11 +295,11 @@ export function HomeScreen({
           items.push(...defaults().filter((item) => !seen.has(item.key)))
           setFlat(items)
         } catch {
-          setFlat(defaults())
+          setFlat(null)
         }
       })
       .catch(() => {
-        if (alive) setFlat(defaults())
+        if (alive) setFlat(null)
       })
     return () => {
       alive = false
@@ -554,6 +555,13 @@ export function HomeScreen({
     const elapsed = Date.now() - state.startT
     if (state.mode === "drag") {
       drop()
+      const target = state.slot === null ? null : items[state.slot]
+      if (
+        target?.type === "folder" &&
+        Math.hypot(dx, dy) < MOVE_SLOP &&
+        event.type === "pointerup"
+      )
+        setOpenFolder(target.id)
       return
     }
     if (state.mode === "swipe") {
@@ -650,6 +658,16 @@ export function HomeScreen({
     el.addEventListener("pointercancel", cleanup)
   }
 
+  if (!edit && !folder)
+    return children(
+      items,
+      flat
+        ? () => {
+            setPage(0)
+            setEdit(true)
+          }
+        : undefined,
+    )
   const dragItem = dragging !== null ? items[dragging] : undefined
   const dragTab =
     dragItem?.type === "app"
@@ -659,79 +677,93 @@ export function HomeScreen({
         : undefined
 
   return (
-    <Box
-      ref={containerRef}
-      sx={{
-        position: "relative",
-        height: "100%",
-        overflow: "hidden",
-        touchAction: "none",
-        userSelect: "none",
-        bgcolor: "background.default",
-        backgroundImage:
-          "radial-gradient(circle at 20% 10%, rgba(103,80,164,.16), transparent 42%), radial-gradient(circle at 85% 85%, rgba(4,80,123,.14), transparent 46%)",
-      }}
-    >
-      {flat === null ? null : (
-        <Box
-          sx={{
-            position: "absolute",
-            top: 6,
-            right: 8,
-            zIndex: 3,
+    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <div className="ob-organize">
+        Faites glisser une application sur une autre pour créer un dossier.
+        <Button
+          variant="contained"
+          onClick={() => {
+            setOpenFolder(null)
+            setEdit(false)
           }}
         >
-          {edit ? (
-            <Button
-              size="small"
-              variant="contained"
-              color="primary"
-              onClick={() => setEdit(false)}
-              sx={{ minWidth: 0, borderRadius: 999, px: 1.5, py: 0.1 }}
-            >
-              Done
-            </Button>
-          ) : null}
-        </Box>
-      )}
+          Terminé
+        </Button>
+      </div>
       <Box
-        ref={trackRef}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endGesture}
-        onPointerCancel={endGesture}
-        style={{
-          display: "flex",
-          height: "100%",
-          willChange: "transform",
+        ref={containerRef}
+        sx={{
+          position: "relative",
+          flex: 1,
+          minHeight: 0,
+          overflow: "hidden",
+          touchAction: "none",
+          userSelect: "none",
+          bgcolor: "background.default",
         }}
       >
-        {pages.map((pageItems, pageIndex) => (
-          <Box
-            // biome-ignore lint/suspicious/noArrayIndexKey: pages are positional chunks of one ordered list
-            key={pageIndex}
-            sx={{
-              width: size.w || "100%",
-              flexShrink: 0,
-              display: "grid",
-              gridTemplateColumns: `repeat(${cols}, 1fr)`,
-              gridAutoRows: `${cellH}px`,
-              justifyItems: "center",
-              alignContent: "start",
-              pt: 2,
-              px: 1,
-            }}
-          >
-            {pageItems.map((item) => {
-              const slot = items.indexOf(item)
-              const isDragged = dragging === slot
-              const highlighted =
-                overSlot === slot && dragging !== null && dragging !== slot
-              if (item.type === "app") {
-                const tab = tabFor.get(item.key)
+        <Box
+          ref={trackRef}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endGesture}
+          onPointerCancel={endGesture}
+          style={{
+            display: "flex",
+            height: "100%",
+            willChange: "transform",
+          }}
+        >
+          {pages.map((pageItems, pageIndex) => (
+            <Box
+              // biome-ignore lint/suspicious/noArrayIndexKey: pages are positional chunks of one ordered list
+              key={pageIndex}
+              sx={{
+                width: size.w || "100%",
+                flexShrink: 0,
+                display: "grid",
+                gridTemplateColumns: `repeat(${cols}, 1fr)`,
+                gridAutoRows: `${cellH}px`,
+                justifyItems: "center",
+                alignContent: "start",
+                pt: 2,
+                px: 1,
+              }}
+            >
+              {pageItems.map((item) => {
+                const slot = items.indexOf(item)
+                const isDragged = dragging === slot
+                const highlighted =
+                  overSlot === slot && dragging !== null && dragging !== slot
+                if (item.type === "app") {
+                  const tab = tabFor.get(item.key)
+                  return (
+                    <Box
+                      key={item.key}
+                      data-slot={slot}
+                      sx={{
+                        position: "relative",
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        cursor: edit ? "grab" : "pointer",
+                        opacity: isDragged ? 0.3 : 1,
+                        outline: highlighted
+                          ? "2px dashed rgba(255,255,255,.65)"
+                          : "none",
+                        outlineOffset: 4,
+                        borderRadius: 2,
+                      }}
+                    >
+                      <Box className={edit ? "ob-tile-jiggle" : undefined}>
+                        {tab ? <AppTile tab={tab} tileSize={tileSize} /> : null}
+                      </Box>
+                    </Box>
+                  )
+                }
                 return (
                   <Box
-                    key={item.key}
+                    key={item.id}
                     data-slot={slot}
                     sx={{
                       position: "relative",
@@ -748,284 +780,233 @@ export function HomeScreen({
                     }}
                   >
                     <Box className={edit ? "ob-tile-jiggle" : undefined}>
-                      {tab ? <AppTile tab={tab} tileSize={tileSize} /> : null}
-                    </Box>
-                  </Box>
-                )
-              }
-              return (
-                <Box
-                  key={item.id}
-                  data-slot={slot}
-                  sx={{
-                    position: "relative",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    cursor: edit ? "grab" : "pointer",
-                    opacity: isDragged ? 0.3 : 1,
-                    outline: highlighted
-                      ? "2px dashed rgba(255,255,255,.65)"
-                      : "none",
-                    outlineOffset: 4,
-                    borderRadius: 2,
-                  }}
-                >
-                  <Box className={edit ? "ob-tile-jiggle" : undefined}>
-                    <Box
-                      sx={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                      }}
-                    >
-                      <FolderFace
-                        folder={item}
-                        tabFor={tabFor}
-                        tileSize={tileSize}
-                      />
                       <Box
                         sx={{
-                          mt: 0.5,
-                          maxWidth: tileSize + 22,
-                          fontSize: 11.5,
-                          textAlign: "center",
-                          color: "text.primary",
-                          overflow: "hidden",
-                          whiteSpace: "nowrap",
-                          textOverflow: "ellipsis",
-                          textShadow: "0 1px 2px rgba(0,0,0,.35)",
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
                         }}
                       >
-                        {item.name || "Folder"}
+                        <FolderFace
+                          folder={item}
+                          tabFor={tabFor}
+                          tileSize={tileSize}
+                        />
+                        <Box
+                          sx={{
+                            mt: 0.5,
+                            maxWidth: tileSize + 22,
+                            fontSize: 11.5,
+                            textAlign: "center",
+                            color: "text.primary",
+                            overflow: "hidden",
+                            whiteSpace: "nowrap",
+                            textOverflow: "ellipsis",
+                            textShadow: "0 1px 2px rgba(0,0,0,.35)",
+                          }}
+                        >
+                          {item.name || "Dossier"}
+                        </Box>
                       </Box>
                     </Box>
                   </Box>
-                </Box>
-              )
-            })}
-          </Box>
-        ))}
-      </Box>
-
-      {pages.length > 1 ? (
-        <Box
-          onPointerDown={(event) => event.stopPropagation()}
-          sx={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 8,
-            display: "flex",
-            justifyContent: "center",
-            gap: 0.75,
-          }}
-        >
-          {pages.map((_, index) => (
-            <Box
-              // biome-ignore lint/suspicious/noArrayIndexKey: page dots are positional
-              key={index}
-              onClick={() => setPage(index)}
-              sx={{
-                width: 7,
-                height: 7,
-                borderRadius: "50%",
-                bgcolor:
-                  index === page ? "common.white" : "rgba(255,255,255,.38)",
-                border: "1px solid rgba(0,0,0,.25)",
-                cursor: "pointer",
-              }}
-            />
+                )
+              })}
+            </Box>
           ))}
         </Box>
-      ) : null}
 
-      {/* Add/manage stay reachable with apps installed, on phones too. */}
-      {!edit && (onAddPlugin || onManagePlugins) ? (
+        {pages.length > 1 ? (
+          <Box
+            onPointerDown={(event) => event.stopPropagation()}
+            sx={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: 8,
+              display: "flex",
+              justifyContent: "center",
+              gap: 0.75,
+            }}
+          >
+            {pages.map((_, index) => (
+              <Box
+                // biome-ignore lint/suspicious/noArrayIndexKey: page dots are positional
+                key={index}
+                onClick={() => setPage(index)}
+                sx={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: "50%",
+                  bgcolor:
+                    index === page ? "common.white" : "rgba(255,255,255,.38)",
+                  border: "1px solid rgba(0,0,0,.25)",
+                  cursor: "pointer",
+                }}
+              />
+            ))}
+          </Box>
+        ) : null}
+
+        {/* Drag ghost (positioned directly via ref, never re-renders) */}
         <Box
-          onPointerDown={(event) => event.stopPropagation()}
+          ref={ghostRef}
           sx={{
-            position: "absolute",
+            position: "fixed",
             left: 0,
-            right: 0,
-            bottom: pages.length > 1 ? 28 : 8,
-            px: 1.5,
-            display: "flex",
-            justifyContent: "center",
-            gap: 1,
+            top: 0,
+            zIndex: 60,
+            pointerEvents: "none",
+            display: dragging !== null ? "flex" : "none",
+            filter: "drop-shadow(0 10px 14px rgba(0,0,0,.45))",
+            transformOrigin: "center",
+            scale: "1.08",
           }}
         >
-          {onAddPlugin ? (
-            <Button size="small" variant="outlined" onClick={onAddPlugin}>
-              Ajouter une application
-            </Button>
-          ) : null}
-          {onManagePlugins ? (
-            <Button size="small" variant="text" onClick={onManagePlugins}>
-              Gérer
-            </Button>
+          {dragItem?.type === "folder" ? (
+            <FolderFace folder={dragItem} tabFor={tabFor} tileSize={tileSize} />
+          ) : dragTab ? (
+            <AppTile tab={dragTab} tileSize={tileSize} label={false} />
           ) : null}
         </Box>
-      ) : null}
 
-      {/* Drag ghost (positioned directly via ref, never re-renders) */}
-      <Box
-        ref={ghostRef}
-        sx={{
-          position: "fixed",
-          left: 0,
-          top: 0,
-          zIndex: 60,
-          pointerEvents: "none",
-          display: dragging !== null ? "flex" : "none",
-          filter: "drop-shadow(0 10px 14px rgba(0,0,0,.45))",
-          transformOrigin: "center",
-          scale: "1.08",
-        }}
-      >
-        {dragItem?.type === "folder" ? (
-          <FolderFace folder={dragItem} tabFor={tabFor} tileSize={tileSize} />
-        ) : dragTab ? (
-          <AppTile tab={dragTab} tileSize={tileSize} label={false} />
-        ) : null}
-      </Box>
-
-      {/* Folder overlay */}
-      {folder ? (
-        <Box
-          onPointerDown={(event) => {
-            const target = event.target as Element
-            if (
-              target.closest?.("[data-folder-item]") ||
-              target.closest?.("[data-folder-head]")
-            )
-              return
-            // Editing: first background tap leaves edit mode; then it closes.
-            if (edit) setEdit(false)
-            else setOpenFolder(null)
-          }}
-          sx={{
-            position: "absolute",
-            inset: 0,
-            zIndex: 40,
-            bgcolor: "rgba(10,10,16,.72)",
-            backdropFilter: "blur(14px)",
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            pt: 3,
-            px: 2,
-            overflowY: "auto",
-          }}
-        >
+        {/* Folder overlay */}
+        {folder ? (
           <Box
-            data-folder-head
+            onPointerDown={(event) => {
+              const target = event.target as Element
+              if (
+                target.closest?.("[data-folder-item]") ||
+                target.closest?.("[data-folder-head]")
+              )
+                return
+              // Editing: first background tap leaves edit mode; then it closes.
+              if (edit) setEdit(false)
+              else setOpenFolder(null)
+            }}
             sx={{
-              width: "100%",
+              position: "absolute",
+              inset: 0,
+              zIndex: 40,
+              bgcolor: "rgba(10,10,16,.72)",
+              backdropFilter: "blur(14px)",
               display: "flex",
+              flexDirection: "column",
               alignItems: "center",
-              gap: 1,
-              justifyContent: "center",
-              mb: 2,
+              pt: 3,
+              px: 2,
+              overflowY: "auto",
             }}
           >
             <Box
-              onClick={() => setOpenFolder(null)}
-              sx={{ cursor: "pointer", color: "text.primary" }}
-            >
-              <ArrowBackIcon />
-            </Box>
-            <TextField
-              autoFocus
-              value={folder.name}
-              placeholder="Folder name"
-              onChange={(event) => renameFolder(event.currentTarget.value)}
+              data-folder-head
               sx={{
-                width: 240,
-                "& input": { textAlign: "center", fontWeight: 600 },
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                gap: 1,
+                justifyContent: "center",
+                mb: 2,
               }}
-            />
-            {edit ? (
-              <Button
-                variant="contained"
-                color="primary"
-                onClick={() => setEdit(false)}
-                sx={{
-                  minWidth: 0,
-                  borderRadius: 999,
-                  px: 1.5,
-                  py: 0.2,
-                  fontSize: 13,
-                }}
+            >
+              <Box
+                onClick={() => setOpenFolder(null)}
+                sx={{ cursor: "pointer", color: "text.primary" }}
               >
-                Done
-              </Button>
-            ) : null}
-          </Box>
-          <Box
-            sx={{
-              display: "grid",
-              gridTemplateColumns: `repeat(4, 1fr)`,
-              gap: 2,
-              justifyItems: "center",
-              width: "100%",
-              maxWidth: 420,
-            }}
-          >
-            {folder.items.map((entry) => {
-              const tab = tabFor.get(entry.key)
-              if (!tab) return null
-              return (
-                <Box
-                  key={entry.key}
-                  data-folder-item
+                <ArrowBackIcon />
+              </Box>
+              <TextField
+                autoFocus
+                value={folder.name}
+                placeholder="Nom du dossier"
+                onChange={(event) => renameFolder(event.currentTarget.value)}
+                sx={{
+                  width: 240,
+                  "& input": { textAlign: "center", fontWeight: 600 },
+                }}
+              />
+              {edit ? (
+                <Button
+                  variant="contained"
+                  color="primary"
+                  onClick={() => setEdit(false)}
                   sx={{
-                    position: "relative",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "center",
-                    cursor: edit ? "grab" : "pointer",
-                  }}
-                  onPointerDown={folderItemDown}
-                  onClick={() => {
-                    if (!edit) onOpen(tab.key)
+                    minWidth: 0,
+                    borderRadius: 999,
+                    px: 1.5,
+                    py: 0.2,
+                    fontSize: 13,
                   }}
                 >
-                  <Box className={edit ? "ob-tile-jiggle" : undefined}>
-                    <AppTile tab={tab} tileSize={58} />
-                  </Box>
-                  {edit ? (
-                    <Box
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        removeFromFolder(tab.key)
-                      }}
-                      sx={{
-                        position: "absolute",
-                        top: -6,
-                        left: -6,
-                        width: 22,
-                        height: 22,
-                        borderRadius: "50%",
-                        bgcolor: "grey.700",
-                        color: "#fff",
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        fontSize: 15,
-                        lineHeight: 1,
-                        boxShadow: "0 1px 4px rgba(0,0,0,.5)",
-                      }}
-                    >
-                      –
+                  Terminé
+                </Button>
+              ) : null}
+            </Box>
+            <Box
+              sx={{
+                display: "grid",
+                gridTemplateColumns: `repeat(4, 1fr)`,
+                gap: 2,
+                justifyItems: "center",
+                width: "100%",
+                maxWidth: 420,
+              }}
+            >
+              {folder.items.map((entry) => {
+                const tab = tabFor.get(entry.key)
+                if (!tab) return null
+                return (
+                  <Box
+                    key={entry.key}
+                    data-folder-item
+                    sx={{
+                      position: "relative",
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      cursor: edit ? "grab" : "pointer",
+                    }}
+                    onPointerDown={folderItemDown}
+                    onClick={() => {
+                      if (!edit) onOpen(tab.key)
+                    }}
+                  >
+                    <Box className={edit ? "ob-tile-jiggle" : undefined}>
+                      <AppTile tab={tab} tileSize={58} />
                     </Box>
-                  ) : null}
-                </Box>
-              )
-            })}
+                    {edit ? (
+                      <Box
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          removeFromFolder(tab.key)
+                        }}
+                        sx={{
+                          position: "absolute",
+                          top: -6,
+                          left: -6,
+                          width: 22,
+                          height: 22,
+                          borderRadius: "50%",
+                          bgcolor: "grey.700",
+                          color: "#fff",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          fontSize: 15,
+                          lineHeight: 1,
+                          boxShadow: "0 1px 4px rgba(0,0,0,.5)",
+                        }}
+                      >
+                        –
+                      </Box>
+                    ) : null}
+                  </Box>
+                )
+              })}
+            </Box>
           </Box>
-        </Box>
-      ) : null}
-    </Box>
+        ) : null}
+      </Box>
+    </div>
   )
 }

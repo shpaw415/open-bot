@@ -6,7 +6,6 @@ import { HttpError } from "./http-error"
 import { emittedAtSentence } from "./internal-prompt"
 import { lostDesktopProcesses } from "./processes"
 import { parseSessionStatusMap } from "./session-state"
-import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 
 // A replacement the thread has not been told about yet: owed from the loss
 // itself, delivered by whichever allocation finally replaces the screen.
@@ -223,7 +222,12 @@ export async function provisionScreenPrompt(
         timer = setTimeout(() => resolve(null), budgetMs)
       }),
     ])
-    return screen?.system ?? screenProvisionLine(userId, sessionId)
+    return screenPromptContext(
+      db,
+      userId,
+      sessionId,
+      screen?.system ?? screenProvisionLine(userId, sessionId),
+    )
   } finally {
     clearTimeout(timer)
   }
@@ -696,20 +700,38 @@ async function ensureInner(
     : view(sessionId, display)
 }
 
-/**
- * One `[screen]` notice when an allocation replaced a lost screen (#288):
- * what happened to the browser, and which background jobs died with it,
- * each with the command that re-runs it. Best-effort — it must never fail
- * the ensure — and enqueued on the shared queue so it reaches the thread
- * the same way council wakes do.
- */
-async function notifyScreenReplaced(
+// Screen-only operations must never start a turn. Keep one pending update
+// per thread across control restarts, independent of the allocation's lifetime.
+function screenNotices(db: Db, userId: string): Map<string, string> {
+  const raw = db.getSetting(`screen_notices:${userId}`)
+  return new Map(raw ? JSON.parse(raw) : [])
+}
+
+export function screenPromptContext(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  system: string,
+) {
+  try {
+    const pending = screenNotices(db, userId)
+    const notice = pending.get(sessionId)
+    if (!notice) return system
+    pending.delete(sessionId)
+    db.setSetting(`screen_notices:${userId}`, JSON.stringify([...pending]))
+    return `${system}\n${notice}`
+  } catch (caught) {
+    console.error("screen context unavailable", caught)
+    return system
+  }
+}
+
+async function rememberScreenReplacement(
   db: Db,
   userId: string,
   sessionId: string,
   replaced: NonNullable<EnsuredScreen["replaced"]>,
   runtime: ScreenRuntime,
-  hub?: EventHub,
 ) {
   // Only the job list is best-effort: a desktop that cannot answer must
   // not cost the thread its notice. Jobs are attached to a restart only:
@@ -741,10 +763,9 @@ async function notifyScreenReplaced(
         : replaced === "released"
           ? "The previous screen was released."
           : "The desktop restarted or the screen crashed under the previous one."
-    // One instant for the text's stamp and the row's provenance (#341).
     const emittedAt = Date.now()
     const lines = [
-      `[screen] This thread's screen was re-provisioned: ${cause} ${emittedAtSentence(emittedAt)} The browser is new (about:blank, new tab id, session cookies gone) — navigate back with ob-chrome; the persistent profile is kept. Screen id: ${sessionId}.`,
+      `[screen] This thread's screen was re-provisioned: ${cause} ${emittedAtSentence(emittedAt)} Ignore this browser reset unless the task needs Chrome. It reopened at about:blank with a new tab id and no session cookies; the persistent profile is kept.`,
     ]
     if (unknown) {
       lines.push(
@@ -760,16 +781,21 @@ async function notifyScreenReplaced(
           `- ${job.name} (${job.id})${job.lastPhase ? `, last phase: ${job.lastPhase}` : ""} — resume with \`${job.relaunch}\``,
         )
     }
-    enqueueDelegationMessage(db, userId, sessionId, lines.join("\n"), hub, {
-      kind: "notice",
-      subject: sessionId,
-      emittedAt,
-    })
-    // Announced once enqueued, not before: a failed enqueue must not
-    // swallow the announcement.
+    const pending = screenNotices(db, userId)
+    // Replace stale browser information but retain earlier job losses.
+    const previous = pending.get(sessionId)?.split("\n").slice(1) ?? []
+    pending.delete(sessionId)
+    pending.set(
+      sessionId,
+      [...new Set([...lines, ...previous])].join("\n").slice(0, 8192),
+    )
+    db.setSetting(
+      `screen_notices:${userId}`,
+      JSON.stringify([...pending].slice(-256)),
+    )
     for (const job of lost) announcedLost.set(job.id, Date.now())
   } catch (caught) {
-    console.error("screen replacement notice not enqueued", caught)
+    console.error("screen replacement context not saved", caught)
   }
 }
 
@@ -902,7 +928,7 @@ export function ensureThreadScreen(
   userId: string,
   sessionId: string,
   runtime = screenRuntime,
-  hub?: EventHub,
+  _hub?: EventHub,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
@@ -994,7 +1020,7 @@ export function ensureThreadScreen(
         updatedAt: Date.now(),
       })
       if (view.replaced)
-        await notifyScreenReplaced(db, userId, id, view.replaced, runtime, hub)
+        await rememberScreenReplacement(db, userId, id, view.replaced, runtime)
       const { replaced: _replaced, ...plain } = view
       return plain
     } catch (error) {

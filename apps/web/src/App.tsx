@@ -1194,6 +1194,7 @@ function Shell({
           status={pluginsViewStatus}
           selectedKey={route.view === "plugin" ? route.tab.key : ""}
           onOpen={(tab) => paneGo(pluginPath(tab))}
+          onSplit={(tab) => openPluginPane(pluginPath(tab), null, pane)}
           onClose={() => paneGo("/apps")}
           onAddPlugin={() => paneGo("/config/plugins")}
           onManagePlugins={() => paneGo("/config/plugins")}

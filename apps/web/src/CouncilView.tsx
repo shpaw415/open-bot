@@ -44,7 +44,7 @@ import { clampPreviewWidth } from "./PreviewView"
 import { PARAM_COUNCIL, PARAM_MEMBER } from "./routes"
 import Stack from "./stack"
 import { THREADS_UI } from "./texts"
-import { WorkLine } from "./thread-timeline"
+import { councilReceipt, WorkLine } from "./thread-timeline"
 import { formatWhen } from "./time"
 import { type TimelineRow, timelineRows } from "./timeline"
 
@@ -191,6 +191,10 @@ function CouncilBubble({ entry }: { entry: TranscriptEntry }) {
     },
     [],
   )
+  if (mine && !message.images.length) {
+    const receipt = councilReceipt(message.text)
+    if (receipt) return receipt
+  }
   const copyMessage = () => {
     navigator.clipboard
       ?.writeText(message.text)

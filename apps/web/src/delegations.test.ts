@@ -43,6 +43,51 @@ describe("parseDelegationWatches", () => {
   })
 })
 
+describe("nested councils", () => {
+  const watches = parseDelegationWatches({
+    watches: [
+      { creator: "reviewer", subject: "check", councilId: "checks" },
+      { creator: "author", subject: "reviewer", councilId: "review" },
+      { creator: "chat", subject: "author", councilId: "build" },
+      { creator: "other", subject: "peer", councilId: "unrelated" },
+    ],
+  })
+  const isBusy = (id: string) => id === "check"
+
+  test("a busy leaf reaches the nearest visible thread through idle members", () => {
+    const visible = new Set(["chat", "other"])
+    const busy = delegatedBusyIds(watches, isBusy, visible)
+    expect(busy.has("chat")).toBe(true)
+    expect(busy.has("other")).toBe(false)
+    visible.add("author")
+    expect(delegatedBusyIds(watches, isBusy, visible).has("chat")).toBe(false)
+    expect(delegatedBusyIds(watches, () => false, visible).size).toBe(0)
+  })
+
+  test("the switcher lists descendants once with their own activity", () => {
+    const input = {
+      watches,
+      creatorId: "chat",
+      markerNames: ["review"],
+      isBusy,
+      councils: ["build", "review", "checks", "unrelated"].map((id) => ({
+        id,
+        name: id,
+        members: 1,
+        createdAt: 0,
+      })),
+    }
+    const rows = threadCouncils(input)
+    expect(rows.map((row) => [row.name, row.running])).toEqual([
+      ["build", 0],
+      ["review", 0],
+      ["checks", 1],
+    ])
+    input.councils.splice(1, 1)
+    expect(threadCouncils(input).map((row) => row.name)).toEqual(["build"])
+  })
+})
+
 describe("delegatedBusyIds", () => {
   const watches = [
     {

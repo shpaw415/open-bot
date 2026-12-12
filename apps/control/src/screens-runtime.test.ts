@@ -10,6 +10,7 @@ import {
   SCREEN_LOST_GRACE_MS,
   type ScreenProvisionState,
   type ScreenRuntime,
+  screenPromptContext,
   screenProvisionLine,
   screenProvisionState,
   threadScreenCap,
@@ -24,7 +25,8 @@ function fixture() {
   let alive: { sessionId: string; display: number; held?: boolean }[] = []
   const calls: string[] = []
   const receipts: ScreenProvisionState[] = []
-  const notices: string[] = []
+  const settings = new Map<string, string>()
+  const queued: string[] = []
   const lost: {
     id: string
     name: string
@@ -42,9 +44,11 @@ function fixture() {
     }) => rows.set(row.sessionId, row),
     clearThreadScreen: (_: string, id: string) => rows.delete(id),
     enqueueThreadMessage: (row: { text: string }) => {
-      notices.push(row.text)
+      queued.push(row.text)
       return row
     },
+    getSetting: (key: string) => settings.get(key) ?? null,
+    setSetting: (key: string, value: string) => settings.set(key, value),
   } as unknown as Db
   const runtime: ScreenRuntime = {
     async run(_user, _role, script, args) {
@@ -84,7 +88,12 @@ function fixture() {
     rows,
     calls,
     receipts,
-    notices,
+    queued,
+    get notices(): string[] {
+      return JSON.parse(settings.get(`screen_notices:${user}`) ?? "[]").map(
+        ([, text]: [string, string]) => text,
+      )
+    },
     lost,
     runtime,
     setAlive: (value: typeof alive) => {
@@ -200,7 +209,7 @@ function fullDesktop() {
       lastActiveAt: (index + 1) * 1000,
     })
   }
-  return { ...f, cap, alive }
+  return Object.assign(f, { cap, alive })
 }
 
 test("an LRU eviction persists the evicted session's downgrade and clears its row (#289)", async () => {
@@ -324,7 +333,7 @@ test("a healthy screen stays ready while it is re-ensured (#288)", async () => {
   expect(f.notices).toHaveLength(0)
 })
 
-test("replacing a lost screen enqueues one notice with the cause and the jobs that died with it (#288)", async () => {
+test("replacing a lost screen saves the cause and lost jobs for the next prompt (#288)", async () => {
   const f = fixture()
   await ensureThreadScreen(f.db, f.user, "ses_gone", f.runtime)
   expect(f.notices).toHaveLength(0)
@@ -345,7 +354,7 @@ test("replacing a lost screen enqueues one notice with the cause and the jobs th
   // The notice says when it was written, right after its first sentence
   // (#341).
   expect(notice).toMatch(
-    /^\[screen\] This thread's screen was re-provisioned: The desktop restarted or the screen crashed under the previous one\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\. The browser is new \(about:blank/,
+    /^\[screen\] This thread's screen was re-provisioned: The desktop restarted or the screen crashed under the previous one\. Emitted at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\./,
   )
   expect(isInternalPrompt(notice)).toBe(true)
   expect(notice).toContain("restarted or the screen crashed")
@@ -416,7 +425,7 @@ test("a screen that read ready while dead reads allocating while it is replaced"
   expect(screenProvisionState(f.user, "ses_dead").state).toBe("ready")
 })
 
-test("jobs are attached to a restart only, and the notice wakes the queue through the hub", async () => {
+test("only restarts list jobs; screen changes silently enrich one matching prompt", async () => {
   // Eviction and release stop the screen's processes, not the user's jobs:
   // an old restart tombstone must not read as "died with it".
   const f = fullDesktop()
@@ -432,7 +441,6 @@ test("jobs are attached to a restart only, and the notice wakes the queue throug
   expect(f.notices.at(-1)).toContain("evicted to free capacity")
   expect(f.notices.at(-1)).not.toContain("old-restart-job")
 
-  // With a hub, the queue is told at once (no waiting for the drain).
   const g = fixture()
   const emitted: { type: string }[] = []
   const hub = {
@@ -444,7 +452,12 @@ test("jobs are attached to a restart only, and the notice wakes the queue throug
   g.setAlive([])
   await ensureThreadScreen(g.db, g.user, "ses_hub", g.runtime, hub)
   expect(g.notices).toHaveLength(1)
-  expect(emitted.map((event) => event.type)).toContain("queue.changed")
+  expect(g.queued).toEqual([])
+  expect(emitted.map((event) => event.type)).not.toContain("queue.changed")
+  const prompt = (id: string) => screenPromptContext(g.db, g.user, id, "base")
+  expect(prompt("ses_other")).toBe("base")
+  expect(prompt("ses_hub")).toContain("base\n[screen]")
+  expect(prompt("ses_hub")).toBe("base")
 })
 
 test("an evicted screen names its cause in the notice", async () => {
@@ -495,8 +508,8 @@ test("a desktop that cannot say which jobs died is said so, and the notice still
   f.setAlive([])
   f.runtime.lost = async () => null
   await ensureThreadScreen(f.db, f.user, "ses_busydesk", f.runtime)
-  expect(f.notices).toHaveLength(2)
-  expect(f.notices[1]).toContain("could not be read")
+  expect(f.notices).toHaveLength(1)
+  expect(f.notices[0]).toContain("could not be read")
 })
 
 test("the notice is owed through a capacity refusal, to the allocation that finally replaces (#288)", async () => {
@@ -549,11 +562,12 @@ test("a tombstone is named with the restart that killed it, not with the next on
   })
   await ensureThreadScreen(f.db, f.user, "ses_twice", f.runtime)
   expect(f.notices.at(-1)).toContain("job-of-restart-one")
+  screenPromptContext(f.db, f.user, "ses_twice", "base")
   // The desktop restarts again; the first restart's tombstone is still
   // on disk and must not read as a job this restart killed.
   f.setAlive([])
   await ensureThreadScreen(f.db, f.user, "ses_twice", f.runtime)
-  expect(f.notices).toHaveLength(2)
-  expect(f.notices[1]).toContain("restarted or the screen crashed")
-  expect(f.notices[1]).not.toContain("job-of-restart-one")
+  expect(f.notices).toHaveLength(1)
+  expect(f.notices[0]).toContain("restarted or the screen crashed")
+  expect(f.notices[0]).not.toContain("job-of-restart-one")
 })

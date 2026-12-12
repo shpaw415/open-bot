@@ -76,8 +76,8 @@ export type ThreadCouncil = {
 }
 
 /**
- * The open thread's councils: teams it created (delegation watches whose
- * creator is this thread) union teams its replies announced (council
+ * The open thread's councils: teams it or its council members created
+ * union teams its replies announced (council
  * markers) — the second source still lists a council whose wake never
  * armed. Several councils can belong to one thread at once; order is
  * creation order (watches first, then marker-only councils in reply
@@ -100,13 +100,25 @@ export function threadCouncils(input: {
   const byName = new Map(summaries.map((row) => [row.name.toLowerCase(), row]))
   const out: ThreadCouncil[] = []
   const seen = new Set<string>()
-  const subjects = new Map<string, string[]>()
+  const byCreator = new Map<string, DelegationWatch[]>()
   for (const watch of input.watches) {
     if (watch.kind !== "council" || !watch.councilId) continue
-    if (watch.creator !== input.creatorId) continue
-    const list = subjects.get(watch.councilId) ?? []
-    list.push(watch.subject)
-    subjects.set(watch.councilId, list)
+    if (loaded && !byId.has(watch.councilId)) continue
+    const list = byCreator.get(watch.creator) ?? []
+    list.push(watch)
+    byCreator.set(watch.creator, list)
+  }
+  // Set iteration visits newly added creators once, even for cyclic watches.
+  const creators = new Set([input.creatorId])
+  const subjects = new Map<string, Set<string>>()
+  for (const creator of creators) {
+    for (const { councilId, subject } of byCreator.get(creator) ?? []) {
+      if (!councilId) continue
+      creators.add(subject)
+      const members = subjects.get(councilId) ?? new Set<string>()
+      members.add(subject)
+      subjects.set(councilId, members)
+    }
   }
   const push = (row: ThreadCouncil, key: string) => {
     if (seen.has(key)) return
@@ -115,13 +127,12 @@ export function threadCouncils(input: {
   }
   for (const [councilId, memberIds] of subjects) {
     const summary = byId.get(councilId)
-    if (!summary && loaded) continue
     push(
       {
         id: councilId,
         name: summary?.name ?? councilId,
-        members: summary?.members ?? memberIds.length,
-        running: memberIds.filter((id) => input.isBusy(id)).length,
+        members: summary?.members ?? memberIds.size,
+        running: [...memberIds].filter((id) => input.isBusy(id)).length,
       },
       councilId,
     )
@@ -159,10 +170,18 @@ export function delegatedBusyIds(
   visibleIds: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const busy = new Set<string>()
+  const parents = new Map<string, string[]>()
   for (const watch of watches) {
     if (visibleIds.has(watch.subject)) continue
-    if (!isBusy(watch.subject)) continue
-    busy.add(watch.creator)
+    const list = parents.get(watch.subject) ?? []
+    list.push(watch.creator)
+    parents.set(watch.subject, list)
+    if (isBusy(watch.subject)) busy.add(watch.creator)
+  }
+  // Idle workers can themselves be coordinators. Visible rows have no
+  // outgoing edge in this reverse index, so propagation stops there.
+  for (const id of busy) {
+    for (const parent of parents.get(id) ?? []) busy.add(parent)
   }
   return busy
 }

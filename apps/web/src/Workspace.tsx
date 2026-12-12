@@ -263,6 +263,7 @@ import { expandFolder, parseCollapsedFolders } from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
 import { dropQueueItem, isQueueItemGone } from "./thread-queue"
 import {
+  councilReceipt,
   QueueDock,
   type ThreadQueueFileView,
   type ThreadQueueItemView,
@@ -796,6 +797,10 @@ const MessageBubble = memo(function MessageBubble({
   })
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  if (mine && !message.images.length && !entry.pendingId) {
+    const receipt = councilReceipt(message.text)
+    if (receipt) return receipt
+  }
   const copyMessage = () => {
     navigator.clipboard
       ?.writeText(message.text)
@@ -6589,6 +6594,8 @@ export function Workspace({
           ) : null}
           {tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
             <PluginActionRow
+              key={me.id}
+              userId={me.id}
               actions={pluginActions}
               threadId={sessionId}
               onOpen={onOpenPluginPanel}
