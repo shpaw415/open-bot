@@ -26,6 +26,10 @@ import {
   vaultCapMb,
 } from "./media-vault"
 import { model3dProviderById, model3dProviderPublic } from "./model3d-providers"
+import {
+  getTeamOpenAiOauth,
+  teamOpenAiOauthPublic,
+} from "./openai-oauth-broker"
 import { randomToken } from "./passwords"
 import { deleteUserPluginDatabases } from "./plugin-db"
 import { destroyUserSandboxes } from "./sandbox"
@@ -41,14 +45,23 @@ import {
   type TeamConfig,
   type TeamProviderOverlay,
   teamOpencodeAuthPublic,
+  vikingOverlayFromProvider,
 } from "./team"
 import {
   applyTeamChange,
+  disconnectTeamOpenAiOauth,
+  ingestAdminOpenAiOauth,
   refreshTeamOpencodeAuth,
+  stripBrokerOpenAiEntries,
   teamKeysPublic,
 } from "./team-apply"
 import { dayLabel, fillDays, usageDays, utcDay } from "./usage"
 import { videoProviderById, videoProviderPublic } from "./video-providers"
+import {
+  vikingEmbedCatalogPublic,
+  vikingEmbedVaultSlug,
+} from "./viking-embedding-catalog"
+import { supportedVlmProviderIds } from "./viking-models"
 import { voiceProviderForKind, voiceProvidersPublic } from "./voice-catalog"
 import {
   watchdogProviderById,
@@ -170,6 +183,12 @@ function providerOverlayFromUser(db: Db, userId: string): TeamProviderOverlay {
       model: watchdog.model,
       baseUrl: watchdog.baseUrl,
     }
+  }
+  const viking = db.getRawVikingProvider(userId) ?? db.getVikingProvider(userId)
+  if (viking) {
+    const slug = vikingEmbedVaultSlug(viking.embedProvider)
+    const vault = slug ? db.getUserKey(userId, slug) : null
+    overlay.viking = vikingOverlayFromProvider(viking, vault)
   }
   return overlay
 }
@@ -349,16 +368,23 @@ export async function handleAdmin(
         system1: system1ProviderPublic(),
         watchdog: watchdogProviderPublic(),
       },
+      vikingEmbedProviders: vikingEmbedCatalogPublic(),
+      vikingVlmProviders: supportedVlmProviderIds(),
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
+      openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
     })
+  }
+  if (
+    url.pathname === "/api/admin/team/openai-oauth" &&
+    req.method === "DELETE"
+  ) {
+    return json(await disconnectTeamOpenAiOauth(db, hub))
   }
   if (
     url.pathname === "/api/admin/team/opencode-auth/sync" &&
     req.method === "POST"
   ) {
-    // Recapture the admin desktop's provider auth and fan it out. The admin
-    // desktop must be running — the auth file lives only there.
     const refreshed = await refreshTeamOpencodeAuth(db, actor.id, hub)
     if (!refreshed) {
       return json(
@@ -369,7 +395,10 @@ export async function handleAdmin(
         409,
       )
     }
-    return json({ opencodeAuth: refreshed })
+    return json({
+      opencodeAuth: refreshed,
+      openaiOauth: refreshed.openaiOauth,
+    })
   }
   if (url.pathname === "/api/admin/team" && req.method === "PUT") {
     const body = (await readJson(req)) as Partial<TeamConfig>
@@ -432,10 +461,15 @@ export async function handleAdmin(
       const { userId: _userId, ...fields } = key
       db.setTeamKey(spec.id, fields)
     }
-    // The importing admin's OpenCode provider auth rides along: team mode
-    // shares it like the keys. Best effort — the desktop may be asleep.
     const capturedAuth = await captureOpencodeAuth(actor.id).catch(() => null)
-    if (capturedAuth) setTeamOpencodeAuth(db, capturedAuth)
+    if (capturedAuth) {
+      const adminDesktop = db.desktop(actor.id)
+      ingestAdminOpenAiOauth(db, capturedAuth, adminDesktop?.llmToken)
+      setTeamOpencodeAuth(
+        db,
+        stripBrokerOpenAiEntries(db, capturedAuth, adminDesktop?.llmToken),
+      )
+    }
     const saved = saveTeamConfig(db, {
       mode: "team",
       providers: providerOverlayFromUser(db, actor.id),
@@ -447,6 +481,7 @@ export async function handleAdmin(
       secrets,
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
+      openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
     })
   }
   if (url.pathname === "/api/admin/team/quotas" && req.method === "GET") {

@@ -23,6 +23,7 @@ export type VikingEmbedId =
 export type VikingEmbedSpec = {
   id: VikingEmbedId
   label: string
+  vaultSlug?: string | null
   defaultBase: string
   baseMode: EmbedFieldMode
   keyMode: EmbedFieldMode
@@ -45,6 +46,7 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
   {
     id: "cloudflare-workers-ai",
     label: "Cloudflare Workers AI",
+    vaultSlug: "cloudflare",
     defaultBase: "",
     baseMode: "hidden",
     keyMode: "required",
@@ -60,6 +62,7 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
   {
     id: "openai",
     label: "OpenAI",
+    vaultSlug: "openai",
     defaultBase: "https://api.openai.com/v1",
     baseMode: "optional",
     keyMode: "required",
@@ -70,6 +73,7 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
   {
     id: "voyage",
     label: "Voyage AI",
+    vaultSlug: null,
     defaultBase: "https://api.voyageai.com/v1",
     baseMode: "optional",
     keyMode: "required",
@@ -80,6 +84,7 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
   {
     id: "cohere",
     label: "Cohere",
+    vaultSlug: null,
     defaultBase: "https://api.cohere.com",
     baseMode: "optional",
     keyMode: "required",
@@ -90,6 +95,7 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
   {
     id: "jina",
     label: "Jina AI",
+    vaultSlug: null,
     defaultBase: "https://api.jina.ai/v1",
     baseMode: "optional",
     keyMode: "required",
@@ -100,6 +106,7 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
   {
     id: "gemini",
     label: "Google Gemini",
+    vaultSlug: "google",
     defaultBase: "",
     baseMode: "hidden",
     keyMode: "required",

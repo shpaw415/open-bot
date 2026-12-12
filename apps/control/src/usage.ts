@@ -13,18 +13,24 @@ function num(value: unknown) {
 
 export function readUsage(value: unknown): TokenUsage | null {
   if (!value || typeof value !== "object") return null
-  const usage = (value as { usage?: unknown }).usage
+  const container = value as { usage?: unknown; response?: unknown }
+  const direct = container.usage
+  const nested =
+    !direct && container.response && typeof container.response === "object"
+      ? (container.response as { usage?: unknown }).usage
+      : undefined
+  const usage = direct ?? nested
   if (!usage || typeof usage !== "object") return null
   const row = usage as Record<string, unknown>
-  if (
-    row.prompt_tokens === undefined &&
-    row.completion_tokens === undefined &&
-    row.total_tokens === undefined
-  ) {
-    return null
-  }
-  const promptTokens = num(row.prompt_tokens)
-  const completionTokens = num(row.completion_tokens)
+  const hasChat =
+    row.prompt_tokens !== undefined ||
+    row.completion_tokens !== undefined ||
+    row.total_tokens !== undefined
+  const hasResponses =
+    row.input_tokens !== undefined || row.output_tokens !== undefined
+  if (!hasChat && !hasResponses) return null
+  const promptTokens = num(row.prompt_tokens ?? row.input_tokens)
+  const completionTokens = num(row.completion_tokens ?? row.output_tokens)
   const totalTokens = num(row.total_tokens) || promptTokens + completionTokens
   return { promptTokens, completionTokens, totalTokens }
 }

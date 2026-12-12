@@ -11,9 +11,13 @@ import {
 } from "./docker"
 import { dataDir, names } from "./env"
 import { stopFileWatch } from "./file-watch"
-import { resolveDesktopProviders } from "./key-vault"
+import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { reapplyPluginSetup } from "./plugins-apply"
 import { fetchSessionStatusMap } from "./session-state"
+import {
+  captureAdminOpenAiOauthIfNeeded,
+  pushTeamOpencodeAuth,
+} from "./team-apply"
 
 if (!existsSync("/.dockerenv") && process.env.OPEN_BOT_IN_DOCKER !== "1") {
   console.error("recycle runs inside the open-bot container")
@@ -21,6 +25,12 @@ if (!existsSync("/.dockerenv") && process.env.OPEN_BOT_IN_DOCKER !== "1") {
 }
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+ensureTeamVikingOverlay(db)
+for (const admin of db
+  .listUsers()
+  .filter((user) => user.role === "admin" && !user.disabled)) {
+  if (await captureAdminOpenAiOauthIfNeeded(db, admin.id)) break
+}
 onDesktopReady((userId) => reapplyPluginSetup(db, userId))
 // --force restarts busy desktops too: in-flight runs die with the container,
 // sessions survive on the volume. For updates that must land now.
@@ -76,7 +86,9 @@ for (const userId of db.desktopUserIds()) {
       auth.video,
       auth.model3d,
       auth.chatKeys,
+      auth.teamOpencodeAuth,
     )
+    await pushTeamOpencodeAuth(db, userId).catch(() => null)
     db.touchDesktop(userId)
     restartedIds.push(userId)
     restarted += 1

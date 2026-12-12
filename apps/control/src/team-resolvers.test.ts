@@ -5,13 +5,15 @@ import { join } from "node:path"
 import type { AiConfig } from "@open-bot/ai"
 import { openDatabase } from "@open-bot/db"
 import {
+  ensureTeamVikingOverlay,
   resolveChatKeys,
   resolveDesktopProviders,
   resolveImageProvider,
   resolveSystem1,
+  resolveVikingProvider,
 } from "./key-vault"
 import { handleLlm } from "./llm"
-import { saveTeamConfig } from "./team"
+import { getTeamConfig, saveTeamConfig, setTeamOpencodeAuth } from "./team"
 import {
   applyVoicePatch,
   resolveVoiceConfig,
@@ -581,4 +583,210 @@ test("handleLlm exempts admins and clean users from quota", async () => {
     db,
   )
   expect(unlimited.status).toBe(200)
+})
+
+test("resolveVikingProvider stays per-user with vault fallback in personal mode", () => {
+  const db = freshDb()
+  db.setUserVikingProvider("a", {
+    baseURL: "",
+    apiKey: "",
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: 1024,
+    vlmModel: "@cf/thinkingmachines/inkling-2-small",
+    vlmSource: "custom",
+    vlmProvider: "",
+  })
+  db.setUserKey("a", "cloudflare", {
+    ...KEY,
+    apiKey: "user-cf-token",
+    accountId: "user-cf-acct",
+  })
+  const resolved = resolveVikingProvider(db, "a")
+  expect(resolved?.keySource).toBe("vault")
+  expect(resolved?.value.apiKey).toBe("user-cf-token")
+  expect(resolved?.value.embedAccountId).toBe("user-cf-acct")
+})
+
+test("resolveVikingProvider in team mode ignores personal and legacy global rows and uses team overlay + team keys", () => {
+  const db = freshDb()
+  db.setVikingProvider({
+    baseURL: "https://api.cloudflare.com/client/v4/accounts/stale/ai/v1",
+    apiKey: "revoked-legacy-key",
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "stale",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: 1024,
+    vlmModel: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    vlmSource: "custom",
+    vlmProvider: "",
+  })
+  db.setUserKey("a", "cloudflare", {
+    ...KEY,
+    apiKey: "user-cf-token",
+    accountId: "user-cf-acct",
+  })
+  saveTeamConfig(db, { mode: "team" })
+  expect(resolveVikingProvider(db, "a")).toBeNull()
+
+  saveTeamConfig(db, {
+    providers: {
+      viking: {
+        embedProvider: "cloudflare-workers-ai",
+        embedAccountId: null,
+        baseURL: null,
+        apiKey: null,
+        embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+        embedDimension: "1024",
+        vlmSource: "custom",
+        vlmProvider: null,
+        vlmModel: "@cf/thinkingmachines/inkling-2-small",
+      },
+    },
+  })
+  const withoutTeamKey = resolveVikingProvider(db, "a")
+  expect(withoutTeamKey?.value.apiKey).toBe("")
+  expect(withoutTeamKey?.value.embedAccountId).toBe("")
+  expect(withoutTeamKey?.keySource).toBeNull()
+
+  db.setTeamKey("cloudflare", {
+    ...KEY,
+    apiKey: "team-cf-token",
+    accountId: "team-cf-acct",
+  })
+  setTeamOpencodeAuth(db, {
+    "zai-coding-plan": { type: "api", key: "team-zai-key" },
+  })
+  const desktop = resolveDesktopProviders(db, "a")
+  expect(desktop.viking).toEqual({
+    baseURL: "",
+    apiKey: "team-cf-token",
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "team-cf-acct",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: 1024,
+    vlmModel: "@cf/thinkingmachines/inkling-2-small",
+    vlmSource: "custom",
+    vlmProvider: "",
+  })
+  expect(desktop.teamOpencodeAuth).toEqual({
+    "zai-coding-plan": { type: "api", key: "team-zai-key" },
+  })
+})
+
+test("ensureTeamVikingOverlay backfills an upgraded team host once from the admin's own row and respects clears", () => {
+  const db = freshDb()
+  db.createUser({
+    id: "admin-no-viking",
+    email: "admin0@localhost",
+    passwordHash: "hash",
+    role: "admin",
+    createdAt: 0,
+    mustChangePassword: false,
+    disabled: false,
+  })
+  db.ensureDesktop({
+    userId: "admin-no-viking",
+    llmToken: "tok-admin0",
+    opencodePassword: "p",
+    vikingKey: "v",
+    selectedProvider: null,
+    selectedModel: null,
+    thinkingEffort: null,
+    lastActiveAt: 1,
+  })
+  db.setVikingProvider({
+    baseURL: "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1",
+    apiKey: "revoked-legacy-key",
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "acct-1",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: 1024,
+    vlmModel: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    vlmSource: "custom",
+    vlmProvider: "",
+  })
+  db.setUserVikingProvider("admin", {
+    baseURL: "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1",
+    apiKey: "live-cf-key",
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "acct-1",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: 1024,
+    vlmModel: "@cf/thinkingmachines/inkling-2-small",
+    vlmSource: "custom",
+    vlmProvider: "",
+  })
+  db.setTeamKey("cloudflare", {
+    ...KEY,
+    apiKey: "live-cf-key",
+    accountId: "acct-1",
+  })
+
+  expect(ensureTeamVikingOverlay(db)).toBe(false)
+
+  saveTeamConfig(db, { mode: "team" })
+  expect(ensureTeamVikingOverlay(db)).toBe(true)
+
+  const seeded = getTeamConfig(db).providers.viking
+  expect(seeded).toEqual({
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: null,
+    baseURL: null,
+    apiKey: null,
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: "1024",
+    vlmSource: "custom",
+    vlmProvider: null,
+    vlmModel: "@cf/thinkingmachines/inkling-2-small",
+  })
+  expect(resolveVikingProvider(db, "a")?.value.apiKey).toBe("live-cf-key")
+  expect(resolveVikingProvider(db, "a")?.value.vlmModel).toBe(
+    "@cf/thinkingmachines/inkling-2-small",
+  )
+
+  expect(ensureTeamVikingOverlay(db)).toBe(false)
+
+  saveTeamConfig(db, {
+    providers: {
+      viking: {
+        embedProvider: null,
+        embedAccountId: null,
+        baseURL: null,
+        apiKey: null,
+        embedModel: null,
+        embedDimension: null,
+        vlmSource: null,
+        vlmProvider: null,
+        vlmModel: null,
+      },
+    },
+  })
+  expect(getTeamConfig(db).providers.viking).toBeUndefined()
+  expect(ensureTeamVikingOverlay(db)).toBe(false)
+})
+
+test("ensureTeamVikingOverlay prefers team_keys over a stale legacy row when no admin has an own row", () => {
+  const db = freshDb()
+  db.setVikingProvider({
+    baseURL: "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1",
+    apiKey: "revoked-legacy-key",
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "acct-1",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: 1024,
+    vlmModel: "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    vlmSource: "custom",
+    vlmProvider: "",
+  })
+  db.setTeamKey("cloudflare", {
+    ...KEY,
+    apiKey: "live-team-key",
+    accountId: "acct-1",
+  })
+  saveTeamConfig(db, { mode: "team" })
+  expect(ensureTeamVikingOverlay(db)).toBe(true)
+  expect(resolveVikingProvider(db, "a")?.value.apiKey).toBe("live-team-key")
+  expect(resolveVikingProvider(db, "a")?.keySource).toBe("vault")
 })

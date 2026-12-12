@@ -1403,47 +1403,52 @@ export function openDatabase(path: string) {
         .where(eq(desktops.userId, userId))
         .run()
     },
+    getRawVikingProvider(userId: string): VikingProvider | null {
+      const own = orm
+        .select({
+          baseURL: desktops.vikingBaseUrl,
+          apiKey: desktops.vikingApiKey,
+          embedProvider: desktops.vikingEmbedProvider,
+          embedAccountId: desktops.vikingEmbedAccountId,
+          embedModel: desktops.vikingEmbedModel,
+          embedDimension: desktops.vikingEmbedDimension,
+          vlmModel: desktops.vikingVlmModel,
+          vlmSource: desktops.vikingVlmSource,
+          vlmProvider: desktops.vikingVlmProvider,
+        })
+        .from(desktops)
+        .where(eq(desktops.userId, userId))
+        .get()
+      if (!own || !(own.baseURL || own.embedProvider || own.embedModel)) {
+        return null
+      }
+      const baseURL = own.baseURL ?? ""
+      const embedModel = own.embedModel ?? ""
+      const embedProvider = normalizeVikingEmbedProvider(
+        own.embedProvider,
+        baseURL,
+        embedModel,
+      )
+      return {
+        baseURL,
+        apiKey: own.apiKey ?? "",
+        embedProvider,
+        embedAccountId:
+          own.embedAccountId ??
+          (embedProvider === "cloudflare-workers-ai"
+            ? cloudflareAccountIdFromBaseURL(baseURL)
+            : ""),
+        embedModel,
+        embedDimension: own.embedDimension ?? 1536,
+        vlmModel: own.vlmModel ?? "",
+        vlmSource: own.vlmSource === "opencode" ? "opencode" : "custom",
+        vlmProvider: own.vlmProvider ?? "",
+      }
+    },
     getVikingProvider(userId?: string): VikingProvider | null {
       if (userId) {
-        const own = orm
-          .select({
-            baseURL: desktops.vikingBaseUrl,
-            apiKey: desktops.vikingApiKey,
-            embedProvider: desktops.vikingEmbedProvider,
-            embedAccountId: desktops.vikingEmbedAccountId,
-            embedModel: desktops.vikingEmbedModel,
-            embedDimension: desktops.vikingEmbedDimension,
-            vlmModel: desktops.vikingVlmModel,
-            vlmSource: desktops.vikingVlmSource,
-            vlmProvider: desktops.vikingVlmProvider,
-          })
-          .from(desktops)
-          .where(eq(desktops.userId, userId))
-          .get()
-        if (own && (own.baseURL || own.embedProvider || own.embedModel)) {
-          const baseURL = own.baseURL ?? ""
-          const embedModel = own.embedModel ?? ""
-          const embedProvider = normalizeVikingEmbedProvider(
-            own.embedProvider,
-            baseURL,
-            embedModel,
-          )
-          return {
-            baseURL,
-            apiKey: own.apiKey ?? "",
-            embedProvider,
-            embedAccountId:
-              own.embedAccountId ??
-              (embedProvider === "cloudflare-workers-ai"
-                ? cloudflareAccountIdFromBaseURL(baseURL)
-                : ""),
-            embedModel,
-            embedDimension: own.embedDimension ?? 1536,
-            vlmModel: own.vlmModel ?? "",
-            vlmSource: own.vlmSource === "opencode" ? "opencode" : "custom",
-            vlmProvider: own.vlmProvider ?? "",
-          }
-        }
+        const own = this.getRawVikingProvider(userId)
+        if (own) return own
       }
       const row = orm
         .select()

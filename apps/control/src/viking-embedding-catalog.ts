@@ -13,13 +13,11 @@ export type EmbedFieldMode = "required" | "optional" | "hidden"
 export type VikingEmbedCatalogEntry = {
   id: VikingEmbedProvider
   label: string
-  // OpenViking embedding.dense.provider runtime name.
   runtime: string
-  // Endpoint used when no base URL override is stored ("" = none).
+  vaultSlug: string | null
   defaultBase: string
   baseMode: EmbedFieldMode
   keyMode: EmbedFieldMode
-  // Only Cloudflare asks for an account id (the endpoint is derived).
   accountMode: EmbedFieldMode
   exampleModels: string[]
   defaultDimension: number
@@ -39,6 +37,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "cloudflare-workers-ai",
     label: "Cloudflare Workers AI",
     runtime: "openai",
+    vaultSlug: "cloudflare",
     defaultBase: "",
     baseMode: "hidden",
     keyMode: "required",
@@ -55,6 +54,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "openai",
     label: "OpenAI",
     runtime: "openai",
+    vaultSlug: "openai",
     defaultBase: "https://api.openai.com/v1",
     baseMode: "optional",
     keyMode: "required",
@@ -66,6 +66,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "voyage",
     label: "Voyage AI",
     runtime: "voyage",
+    vaultSlug: null,
     defaultBase: "https://api.voyageai.com/v1",
     baseMode: "optional",
     keyMode: "required",
@@ -77,6 +78,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "cohere",
     label: "Cohere",
     runtime: "cohere",
+    vaultSlug: null,
     defaultBase: "https://api.cohere.com",
     baseMode: "optional",
     keyMode: "required",
@@ -88,6 +90,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "jina",
     label: "Jina AI",
     runtime: "jina",
+    vaultSlug: null,
     defaultBase: "https://api.jina.ai/v1",
     baseMode: "optional",
     keyMode: "required",
@@ -99,6 +102,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "gemini",
     label: "Google Gemini",
     runtime: "gemini",
+    vaultSlug: "google",
     defaultBase: "",
     baseMode: "hidden",
     keyMode: "required",
@@ -111,6 +115,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "dashscope",
     label: "Alibaba DashScope",
     runtime: "dashscope",
+    vaultSlug: null,
     defaultBase: "https://dashscope.aliyuncs.com",
     baseMode: "optional",
     keyMode: "required",
@@ -122,6 +127,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "minimax",
     label: "MiniMax",
     runtime: "minimax",
+    vaultSlug: null,
     defaultBase: "https://api.minimax.chat/v1/embeddings",
     baseMode: "optional",
     keyMode: "required",
@@ -133,6 +139,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "volcengine",
     label: "Volcengine Ark",
     runtime: "volcengine",
+    vaultSlug: null,
     defaultBase: "https://ark.cn-beijing.volces.com/api/v3",
     baseMode: "optional",
     keyMode: "required",
@@ -144,6 +151,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "ollama",
     label: "Ollama (local server)",
     runtime: "ollama",
+    vaultSlug: null,
     defaultBase: "",
     baseMode: "required",
     keyMode: "optional",
@@ -156,6 +164,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "litellm",
     label: "LiteLLM proxy",
     runtime: "litellm",
+    vaultSlug: null,
     defaultBase: "",
     baseMode: "required",
     keyMode: "optional",
@@ -168,6 +177,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "local",
     label: "Local model (in-container)",
     runtime: "local",
+    vaultSlug: null,
     defaultBase: "",
     baseMode: "hidden",
     keyMode: "hidden",
@@ -180,6 +190,7 @@ export const VIKING_EMBED_CATALOG: readonly VikingEmbedCatalogEntry[] = [
     id: "custom-openai-compatible",
     label: "Custom OpenAI-compatible",
     runtime: "openai",
+    vaultSlug: null,
     defaultBase: "",
     baseMode: "required",
     keyMode: "optional",
@@ -220,10 +231,14 @@ export function embedSupportsCustomVlm(id: string): boolean {
   return CUSTOM_VLM_EMBEDDERS.includes(id as VikingEmbedProvider)
 }
 
-// What the Config form needs per provider (no runtime internals).
+export function vikingEmbedVaultSlug(id: string): string {
+  return embedCatalogById(id)?.vaultSlug ?? ""
+}
+
 export type VikingEmbedPublicEntry = {
   id: string
   label: string
+  vaultSlug: string | null
   defaultBase: string
   baseMode: EmbedFieldMode
   keyMode: EmbedFieldMode
@@ -237,6 +252,7 @@ export function vikingEmbedCatalogPublic(): VikingEmbedPublicEntry[] {
   return VIKING_EMBED_CATALOG.map((entry) => ({
     id: entry.id,
     label: entry.label,
+    vaultSlug: entry.vaultSlug,
     defaultBase: entry.defaultBase,
     baseMode: entry.baseMode,
     keyMode: entry.keyMode,
@@ -255,11 +271,6 @@ export type ResolvedVikingEmbedding = {
   dimension: number
 }
 
-// Derive the embedding.dense block for OpenViking's config from the saved
-// provider form: native embedders map to their runtime name with the
-// catalog's endpoint default when no override is stored, Cloudflare
-// derives its OpenAI-compatible base from the account id, and everything
-// OpenAI-shaped routes through provider "openai".
 export function resolveVikingEmbedding(
   viking: VikingProvider,
 ): ResolvedVikingEmbedding {
@@ -282,7 +293,7 @@ export function resolveVikingEmbedding(
       provider: "openai",
       model,
       apiKey,
-      apiBase: override || cloudflareEmbedBase(viking.embedAccountId),
+      apiBase: cloudflareEmbedBase(viking.embedAccountId) || override,
       dimension,
     }
   }

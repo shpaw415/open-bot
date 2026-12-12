@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto"
 import { type AiConfig, AiError, resolvePublicModel } from "@open-bot/ai"
 import type { Db, UsageKind } from "@open-bot/db"
+import {
+  handleOpenAiBroker,
+  type OpenAiBrokerOptions,
+} from "./openai-oauth-broker"
 import { sandboxBrokerCall } from "./sandbox-broker"
 import { resolveQuota } from "./team"
 import { readUsage, type TokenUsage, teeUsage } from "./usage"
@@ -18,7 +22,13 @@ export function sandboxFromBrokerToken(db: Db, token: string) {
   return row
 }
 
-export async function handleLlm(req: Request, url: URL, ai: AiConfig, db: Db) {
+export async function handleLlm(
+  req: Request,
+  url: URL,
+  ai: AiConfig,
+  db: Db,
+  brokerOptions?: OpenAiBrokerOptions,
+) {
   const token = (req.headers.get("authorization") ?? "").replace(
     /^Bearer\s+/i,
     "",
@@ -85,6 +95,15 @@ export async function handleLlm(req: Request, url: URL, ai: AiConfig, db: Db) {
 
   if (req.method !== "POST")
     return Response.json({ error: "not found" }, { status: 404 })
+  if (url.pathname === "/llm/openai/v1/responses") {
+    return handleOpenAiBroker(
+      req,
+      db,
+      quotaWarn,
+      (usage) => record("chat", usage),
+      brokerOptions,
+    )
+  }
   const body = (await req.json()) as Record<string, unknown>
   const which = resolvePublicModel(
     typeof body.model === "string" ? body.model : undefined,

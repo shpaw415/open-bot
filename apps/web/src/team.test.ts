@@ -140,6 +140,17 @@ test("team keys payload omits blank secrets and sends other blanks", () => {
 test("overlay sections cover the contract fields exactly", () => {
   const contract: Record<string, string[]> = {
     chat: ["provider", "model"],
+    viking: [
+      "embedProvider",
+      "embedAccountId",
+      "baseURL",
+      "apiKey",
+      "embedModel",
+      "embedDimension",
+      "vlmSource",
+      "vlmProvider",
+      "vlmModel",
+    ],
     image: ["provider", "accountId", "apiKey", "model"],
     video: ["provider", "accountId", "apiKey", "model"],
     model3d: ["provider", "accountId", "apiKey", "model"],
@@ -260,4 +271,32 @@ test("overlay draft canonicalizes legacy voice provider ids", () => {
   expect(draft.voice?.sttProvider).toBe("cloudflare-stt")
   expect(draft.voice?.ttsProvider).toBe("cloudflare-tts")
   expect(draft.voice?.sttModel).toBe("@cf/deepgram/nova-3")
+})
+
+test("viking overlay patch omits blank apiKey and clears other blanks", () => {
+  const patch = overlayPatch(
+    overlayDraft({
+      viking: {
+        embedProvider: "cloudflare-workers-ai",
+        embedAccountId: null,
+        baseURL: null,
+        apiKey: null,
+        embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+        embedDimension: "1024",
+        vlmSource: "custom",
+        vlmProvider: null,
+        vlmModel: "@cf/thinkingmachines/inkling-2-small",
+      },
+    }),
+  )
+  expect(patch.viking).toEqual({
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: null,
+    baseURL: null,
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: "1024",
+    vlmSource: "custom",
+    vlmProvider: null,
+    vlmModel: "@cf/thinkingmachines/inkling-2-small",
+  })
 })

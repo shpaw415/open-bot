@@ -6,6 +6,7 @@ import type {
   VideoProviderId,
   WatchdogProviderId,
 } from "./provider-catalog"
+import type { VikingEmbedId, VikingEmbedSpec } from "./viking-embed-catalog"
 import type { SttProviderId, TtsProviderId, VoiceSpec } from "./voice-catalog"
 
 export type Me = {
@@ -163,6 +164,17 @@ export type TeamProviderOverlay = {
   // Chat providers are the desktop's live opencode ids, not a static
   // catalog — that one stays a plain string by design.
   chat?: { provider?: string | null; model?: string | null }
+  viking?: {
+    embedProvider?: VikingEmbedId | null
+    embedAccountId?: string | null
+    baseURL?: string | null
+    apiKey?: string | null
+    embedModel?: string | null
+    embedDimension?: string | null
+    vlmSource?: "custom" | "opencode" | null
+    vlmProvider?: string | null
+    vlmModel?: string | null
+  }
   image?: {
     provider?: ImageProviderId | null
     accountId?: string | null
@@ -273,13 +285,23 @@ export type TeamAdminBody = {
   catalog: TeamCatalogEntry[]
   voiceProviders: VoiceSpec[]
   providerCatalogs: Record<string, PublicCatalogSpec[]>
+  vikingEmbedProviders?: VikingEmbedSpec[]
+  vikingVlmProviders?: string[]
   keys: TeamKeyState[]
   opencodeAuth?: TeamOpencodeAuthState
+  openaiOauth?: TeamOpenAiOauthState
 }
 
 export type TeamOpencodeAuthState = {
   hasAuth: boolean
   providers: string[]
+  capturedAt: number | null
+}
+
+export type TeamOpenAiOauthState = {
+  connected: boolean
+  accountId: string | null
+  expiresAt: number | null
   capturedAt: number | null
 }
 
@@ -323,11 +345,15 @@ export function importTeamAdmin(): Promise<{
   config: TeamAdminConfig
   secrets: TeamSecretMarkers
   keys: TeamKeyState[]
+  opencodeAuth?: TeamOpencodeAuthState
+  openaiOauth?: TeamOpenAiOauthState
 }> {
   return api<{
     config: TeamAdminConfig
     secrets: TeamSecretMarkers
     keys: TeamKeyState[]
+    opencodeAuth?: TeamOpencodeAuthState
+    openaiOauth?: TeamOpenAiOauthState
   }>("/api/admin/team/import", { method: "POST" })
 }
 
@@ -337,10 +363,24 @@ export function fetchTeamQuotas(): Promise<TeamQuotasBody> {
 
 export function syncTeamOpencodeAuth(): Promise<{
   opencodeAuth: TeamOpencodeAuthState & { applied: number; failed: number }
+  openaiOauth?: TeamOpenAiOauthState
 }> {
   return api<{
     opencodeAuth: TeamOpencodeAuthState & { applied: number; failed: number }
+    openaiOauth?: TeamOpenAiOauthState
   }>("/api/admin/team/opencode-auth/sync", { method: "POST" })
+}
+
+export function disconnectTeamOpenAiOauth(): Promise<{
+  openaiOauth: TeamOpenAiOauthState
+  applied: number
+  failed: number
+}> {
+  return api<{
+    openaiOauth: TeamOpenAiOauthState
+    applied: number
+    failed: number
+  }>("/api/admin/team/openai-oauth", { method: "DELETE" })
 }
 
 export function saveTeamUserQuota(

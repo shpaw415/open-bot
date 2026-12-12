@@ -1,4 +1,11 @@
-import type { Db, Role, TeamKey } from "@open-bot/db"
+import type {
+  Db,
+  Role,
+  TeamKey,
+  VikingEmbedProvider,
+  VikingProvider,
+  VikingVlmSource,
+} from "@open-bot/db"
 import { isCliProviderId } from "./cli-bridge/providers"
 import { type ImageProviderId, imageProviders } from "./image-providers"
 import { type Model3dProviderId, model3dProviders } from "./model3d-providers"
@@ -10,6 +17,12 @@ import {
 } from "./provider-catalog"
 import { type System1ProviderId, system1Providers } from "./system1"
 import { type VideoProviderId, videoProviders } from "./video-providers"
+import {
+  embedCatalogById,
+  embedSupportsCustomVlm,
+  isVikingEmbedProviderId,
+} from "./viking-embedding-catalog"
+import { supportedVlmProviderIds } from "./viking-models"
 import {
   normalizeVoiceModel,
   type SttProviderId,
@@ -29,6 +42,17 @@ export type TeamProviderOverlay = {
   chat?: {
     provider?: string | null
     model?: string | null
+  }
+  viking?: {
+    embedProvider?: VikingEmbedProvider | null
+    embedAccountId?: string | null
+    baseURL?: string | null
+    apiKey?: string | null
+    embedModel?: string | null
+    embedDimension?: string | null
+    vlmSource?: VikingVlmSource | null
+    vlmProvider?: string | null
+    vlmModel?: string | null
   }
   image?: {
     provider?: ImageProviderId | null
@@ -97,6 +121,17 @@ const DEFAULT_CONFIG: TeamConfig = {
 
 const PROVIDER_SECTIONS: Record<string, readonly string[]> = {
   chat: ["provider", "model"],
+  viking: [
+    "embedProvider",
+    "embedAccountId",
+    "baseURL",
+    "apiKey",
+    "embedModel",
+    "embedDimension",
+    "vlmSource",
+    "vlmProvider",
+    "vlmModel",
+  ],
   image: ["provider", "accountId", "apiKey", "model"],
   video: ["provider", "accountId", "apiKey", "model"],
   model3d: ["provider", "accountId", "apiKey", "model"],
@@ -154,6 +189,15 @@ function parseProviders(
     for (const [field, fieldValue] of Object.entries(raw)) {
       if (!fields.includes(field)) {
         if (strict) throw new Error(`invalid providers.${section}.${field}`)
+        continue
+      }
+      if (
+        section === "viking" &&
+        field === "embedDimension" &&
+        typeof fieldValue === "number" &&
+        Number.isFinite(fieldValue)
+      ) {
+        cleaned[field] = String(fieldValue)
         continue
       }
       if (fieldValue !== null && typeof fieldValue !== "string") {
@@ -327,6 +371,97 @@ function normalizeVoiceOverlay(
   }
 }
 
+export const TEAM_VIKING_SEEDED_KEY = "team_viking_seeded"
+
+export function vikingOverlayFromProvider(
+  viking: VikingProvider,
+  vault: Pick<TeamKey, "apiKey" | "accountId"> | null,
+  preferVaultKey = false,
+): NonNullable<TeamProviderOverlay["viking"]> {
+  const entry = embedCatalogById(viking.embedProvider)
+  const keyMatchesVault =
+    Boolean(vault?.apiKey) &&
+    (preferVaultKey || viking.apiKey === vault?.apiKey)
+  const accountMatchesVault =
+    viking.embedProvider === "cloudflare-workers-ai" &&
+    Boolean(vault?.accountId) &&
+    (preferVaultKey || viking.embedAccountId === vault?.accountId)
+  return {
+    embedProvider: viking.embedProvider,
+    embedAccountId:
+      entry?.accountMode === "hidden" || accountMatchesVault
+        ? null
+        : viking.embedAccountId || null,
+    baseURL: entry?.baseMode === "hidden" ? null : viking.baseURL || null,
+    apiKey:
+      entry?.keyMode === "hidden" || keyMatchesVault
+        ? null
+        : viking.apiKey || null,
+    embedModel: viking.embedModel || null,
+    embedDimension:
+      Number.isInteger(viking.embedDimension) && viking.embedDimension > 0
+        ? String(viking.embedDimension)
+        : null,
+    vlmSource: viking.vlmSource,
+    vlmProvider:
+      viking.vlmSource === "opencode" ? viking.vlmProvider || null : null,
+    vlmModel: viking.vlmModel || null,
+  }
+}
+
+function normalizeVikingOverlay(
+  providers: Record<string, Record<string, string | null>>,
+): void {
+  const viking = providers.viking
+  if (!viking) return
+  const rawProvider = viking.embedProvider?.trim() ?? ""
+  const spec = rawProvider ? embedCatalogById(rawProvider) : undefined
+  if (rawProvider && (!isVikingEmbedProviderId(rawProvider) || !spec)) {
+    throw new Error(`unsupported viking embedding provider: ${rawProvider}`)
+  }
+  if (spec) {
+    viking.embedProvider = spec.id
+    if (spec.baseMode === "hidden") viking.baseURL = null
+    if (spec.accountMode === "hidden") viking.embedAccountId = null
+    if (spec.keyMode === "hidden") viking.apiKey = null
+  }
+  const rawDim = viking.embedDimension?.trim() ?? ""
+  if (rawDim) {
+    const dim = Number(rawDim)
+    if (!Number.isInteger(dim) || dim <= 0) {
+      throw new Error("invalid viking embedDimension")
+    }
+    viking.embedDimension = String(dim)
+  } else if (spec) {
+    viking.embedDimension = String(spec.defaultDimension)
+  }
+  const rawSource = viking.vlmSource?.trim() ?? ""
+  if (rawSource && rawSource !== "custom" && rawSource !== "opencode") {
+    throw new Error(`invalid viking vlmSource: ${rawSource}`)
+  }
+  const vlmSource =
+    rawSource ||
+    (spec ? (embedSupportsCustomVlm(spec.id) ? "custom" : "opencode") : "")
+  if (vlmSource) viking.vlmSource = vlmSource
+  if (spec && vlmSource === "custom" && !embedSupportsCustomVlm(spec.id)) {
+    throw new Error(
+      `${spec.label} cannot serve a custom VLM — set vlmSource to opencode`,
+    )
+  }
+  if (vlmSource === "opencode") {
+    const rawVlmProvider = viking.vlmProvider?.trim() ?? ""
+    if (rawVlmProvider && !supportedVlmProviderIds().includes(rawVlmProvider)) {
+      throw new Error(`unsupported viking VLM provider: ${rawVlmProvider}`)
+    }
+    if (rawVlmProvider) viking.vlmProvider = rawVlmProvider
+  } else if (vlmSource === "custom") {
+    viking.vlmProvider = null
+  }
+  if (Object.values(viking).every((value) => value === null)) {
+    delete providers.viking
+  }
+}
+
 export function saveTeamConfig(db: Db, patch: Partial<TeamConfig>): TeamConfig {
   const current = getTeamConfig(db)
   const next: TeamConfig = { ...current, providers: { ...current.providers } }
@@ -387,9 +522,13 @@ export function saveTeamConfig(db: Db, patch: Partial<TeamConfig>): TeamConfig {
     }
     normalizeCatalogOverlay(merged)
     normalizeVoiceOverlay(merged)
+    normalizeVikingOverlay(merged)
     next.providers = merged as TeamProviderOverlay
   }
   db.setSetting("team_config", JSON.stringify(next))
+  if (patch.providers && "viking" in patch.providers) {
+    db.setSetting(TEAM_VIKING_SEEDED_KEY, "1")
+  }
   return next
 }
 

@@ -12,7 +12,7 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { opencodePatchProgram } from "./docker"
+import { mergeOpencodeAuth, opencodePatchProgram } from "./docker"
 
 const jq = spawnSync("jq", ["--version"])
 const hasJq = jq.status === 0
@@ -366,4 +366,33 @@ describe("the chown after a plugin setup run (#337)", () => {
       rmSync(home, { recursive: true, force: true })
     }
   }, 30_000)
+})
+
+describe("mergeOpencodeAuth", () => {
+  test("merges shared team API keys over desktop volume auth while keeping per-desktop OAuth", () => {
+    expect(mergeOpencodeAuth(null, null)).toBeNull()
+    expect(
+      mergeOpencodeAuth(
+        {
+          openai: { type: "oauth", refresh: "rt-own" },
+          "zai-coding-plan": { type: "api", key: "stale-key" },
+        },
+        {
+          "zai-coding-plan": { type: "api", key: "team-key" },
+          xai: { type: "api", key: "team-xai" },
+        },
+      ),
+    ).toEqual({
+      openai: { type: "oauth", refresh: "rt-own" },
+      "zai-coding-plan": { type: "api", key: "team-key" },
+      xai: { type: "api", key: "team-xai" },
+    })
+    expect(
+      mergeOpencodeAuth(null, {
+        "zai-coding-plan": { type: "api", key: "team-key" },
+      }),
+    ).toEqual({
+      "zai-coding-plan": { type: "api", key: "team-key" },
+    })
+  })
 })
