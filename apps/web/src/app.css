@@ -861,6 +861,24 @@ body,
 [data-view="list"] section .ob-app-fav {
   top: 12px;
 }
+@media (max-width: 899px) {
+  .ob-library-row h1 {
+    flex: 1;
+    font-size: 22px;
+  }
+  .ob-library-row h1 ~ button {
+    background: transparent;
+    border: 0;
+    width: 44px;
+    height: 44px;
+  }
+  [data-quiet="true"] section .ob-app-fav {
+    display: none;
+  }
+  [data-quiet="true"] section .ob-app-grid {
+    margin-top: 0;
+  }
+}
 @container (max-width: 680px) {
   .ob-library-body {
     padding: 14px 12px calc(20px + env(safe-area-inset-bottom));

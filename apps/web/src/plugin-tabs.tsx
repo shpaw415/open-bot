@@ -23,7 +23,7 @@ import {
 } from "./apps-grid"
 import { useBackLayer, usePaneNav } from "./back-nav"
 import { HomeScreen } from "./home-screen"
-import { useEventStream } from "./hooks"
+import { useEventStream, useMobile } from "./hooks"
 import {
   AddIcon,
   AppTileIcon,
@@ -1733,6 +1733,19 @@ function AppsLauncher({
   const titleId = useId()
   useBackLayer(folderId !== null, () => setFolderId(null), { name: "folder" })
   const [order, setOrder] = useState("custom")
+  const mobile = useMobile()
+  const [panel, setPanel] = useState<"search" | "options" | null>(null)
+  const field = useRef<HTMLInputElement>(null)
+  const closePanel = () => {
+    setPanel(null)
+    setQuery("")
+  }
+  useBackLayer(mobile && panel !== null, closePanel, { name: "launcher-tools" })
+  const tools = !mobile || panel === "options"
+  const showSearch = !mobile || panel === "search" || query.length > 0
+  useEffect(() => {
+    if (mobile && panel === "search") field.current?.focus()
+  }, [mobile, panel])
   const [list, setList] = useState(() => {
     try {
       return localStorage.getItem("ob-apps-view") === "list"
@@ -1789,6 +1802,7 @@ function AppsLauncher({
         const edit = organize
           ? () => {
               setOrder("custom")
+              setPanel(null)
               setFolderId(null)
               setQuery("")
               organize()
@@ -1796,105 +1810,161 @@ function AppsLauncher({
           : undefined
         return (
           <div className="ob-scroll ob-library">
-            <div className="ob-library-body" data-view={list ? "list" : "grid"}>
+            <div
+              className="ob-library-body"
+              data-quiet={mobile && !tools && !list}
+              data-view={list ? "list" : "grid"}
+            >
               <AppsStaleBanner status={status} />
               <div className="ob-library-row">
                 <h1>Applications</h1>
-                <span className="ob-library-count">
-                  {searching ? `${entries.length}/${tabs.length}` : tabs.length}
-                </span>
-                <button
-                  type="button"
-                  className="ob-library-manage"
-                  title={APPS_UI.manageExtensions}
-                  aria-label={APPS_UI.manageExtensions}
-                  onClick={onManagePlugins}
-                >
-                  <SettingsIcon width={20} height={20} />
-                  <span>{APPS_UI.manageExtensions}</span>
-                </button>
-                <button
-                  type="button"
-                  className="ob-library-add"
-                  aria-label={APPS_UI.addApp}
-                  onClick={onAddPlugin}
-                >
-                  <AddIcon width={20} height={20} />
-                  <span>{APPS_UI.addApp}</span>
-                </button>
-              </div>
-              <div className="ob-library-row">
-                {/* Native field like the threads filter: mui-lite hides
-            ::placeholder, so a label-less TextField shows nothing. Enter
-            opens the first match. */}
-                <label className="ob-filter-field">
-                  <SearchIcon width={16} height={16} />
-                  <input
-                    value={query}
-                    onChange={(event) => setQuery(event.currentTarget.value)}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === "Enter" &&
-                        first &&
-                        !event.nativeEvent.isComposing
-                      ) {
-                        if (first.type === "folder") setFolderId(first.id)
-                        else {
-                          const tab = byKey.get(first.key)
-                          if (tab) onOpen(tab)
-                        }
-                      }
-                      if (event.key === "Escape") setQuery("")
-                    }}
-                    placeholder={APPS_UI.filter}
-                    aria-label={APPS_UI.filter}
-                    type="search"
-                  />
-                  {query ? (
+                {mobile ? (
+                  <>
                     <button
                       type="button"
-                      className="ob-filter-clear"
-                      aria-label={APPS_UI.clearFilter}
-                      onClick={() => setQuery("")}
+                      aria-label={
+                        showSearch ? "Fermer la recherche" : APPS_UI.filter
+                      }
+                      aria-expanded={showSearch}
+                      onClick={() =>
+                        showSearch ? closePanel() : setPanel("search")
+                      }
                     >
-                      <CloseIcon width={13} height={13} />
+                      {showSearch ? (
+                        <CloseIcon width={21} height={21} />
+                      ) : (
+                        <SearchIcon width={21} height={21} />
+                      )}
                     </button>
-                  ) : null}
-                </label>
-                <select
-                  aria-label="Trier les applications"
-                  value={order}
-                  onChange={(e) => setOrder(e.target.value)}
-                >
-                  <option value="custom">Mon ordre</option>
-                  <option value="name">Nom A–Z</option>
-                  <option value="recent">Récentes</option>
-                </select>
-                <button
-                  type="button"
-                  aria-pressed={list}
-                  onClick={() => {
-                    setList(!list)
-                    try {
-                      localStorage.setItem(
-                        "ob-apps-view",
-                        list ? "grid" : "list",
-                      )
-                    } catch {}
-                  }}
-                >
-                  Liste
-                </button>
-                <button type="button" disabled={!edit} onClick={edit}>
-                  Organiser
-                </button>
+                    <button
+                      type="button"
+                      aria-label="Options des applications"
+                      aria-expanded={tools}
+                      onClick={() => {
+                        setQuery("")
+                        setPanel(tools ? null : "options")
+                      }}
+                    >
+                      <MoreVertIcon width={22} height={22} />
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="ob-library-count">
+                      {searching
+                        ? `${entries.length}/${tabs.length}`
+                        : tabs.length}
+                    </span>
+                    <button
+                      type="button"
+                      className="ob-library-manage"
+                      title={APPS_UI.manageExtensions}
+                      aria-label={APPS_UI.manageExtensions}
+                      onClick={onManagePlugins}
+                    >
+                      <SettingsIcon width={20} height={20} />
+                      <span>{APPS_UI.manageExtensions}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="ob-library-add"
+                      aria-label={APPS_UI.addApp}
+                      onClick={onAddPlugin}
+                    >
+                      <AddIcon width={20} height={20} />
+                      <span>{APPS_UI.addApp}</span>
+                    </button>
+                  </>
+                )}
               </div>
+              {(showSearch || tools) && (
+                <div className="ob-library-row">
+                  {/* Native field like the threads filter: mui-lite hides
+            ::placeholder, so a label-less TextField shows nothing. Enter
+            opens the first match. */}
+                  {showSearch && (
+                    <label className="ob-filter-field">
+                      <SearchIcon width={16} height={16} />
+                      <input
+                        ref={field}
+                        value={query}
+                        onChange={(event) =>
+                          setQuery(event.currentTarget.value)
+                        }
+                        onKeyDown={(event) => {
+                          if (
+                            event.key === "Enter" &&
+                            first &&
+                            !event.nativeEvent.isComposing
+                          ) {
+                            if (first.type === "folder") setFolderId(first.id)
+                            else {
+                              const tab = byKey.get(first.key)
+                              if (tab) onOpen(tab)
+                            }
+                          }
+                          if (event.key === "Escape") closePanel()
+                        }}
+                        placeholder={APPS_UI.filter}
+                        aria-label={APPS_UI.filter}
+                        type="search"
+                      />
+                      {query ? (
+                        <button
+                          type="button"
+                          className="ob-filter-clear"
+                          aria-label={APPS_UI.clearFilter}
+                          onClick={() => setQuery("")}
+                        >
+                          <CloseIcon width={13} height={13} />
+                        </button>
+                      ) : null}
+                    </label>
+                  )}
+                  {tools && (
+                    <>
+                      <select
+                        aria-label="Trier les applications"
+                        value={order}
+                        onChange={(e) => setOrder(e.target.value)}
+                      >
+                        <option value="custom">Mon ordre</option>
+                        <option value="name">Nom A–Z</option>
+                        <option value="recent">Récentes</option>
+                      </select>
+                      <button
+                        type="button"
+                        aria-pressed={list}
+                        onClick={() => {
+                          setList(!list)
+                          try {
+                            localStorage.setItem(
+                              "ob-apps-view",
+                              list ? "grid" : "list",
+                            )
+                          } catch {}
+                        }}
+                      >
+                        Liste
+                      </button>
+                      <button type="button" disabled={!edit} onClick={edit}>
+                        Organiser
+                      </button>
+                      {mobile && (
+                        <button type="button" onClick={onManagePlugins}>
+                          {APPS_UI.manageExtensions}
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
               {searching && entries.length === 0 && (
                 <Typography variant="body2" color="textSecondary">
                   {APPS_UI.noMatch(query.trim())}
                 </Typography>
               )}
-              {!searching && !current && (
+              {tools && !searching && !current && (
                 <>
                   <LauncherSection
                     title={APPS_UI.favorites}
@@ -1915,7 +1985,7 @@ function AppsLauncher({
                 </>
               )}
               <section>
-                {!searching && (
+                {!searching && (tools || current) && (
                   <div className="ob-library-row">
                     {current && (
                       <button
@@ -1939,7 +2009,10 @@ function AppsLauncher({
                           type="button"
                           className="ob-app-tile"
                           key={`folder-${item.id}`}
-                          onClick={() => setFolderId(item.id)}
+                          onClick={() => {
+                            setPanel(null)
+                            setFolderId(item.id)
+                          }}
                         >
                           <FolderIcon width={44} height={44} />
                           <span className="ob-app-name">
