@@ -275,10 +275,16 @@ export function CronView({
     () => new Set(notices.filter((n) => !n.viewedAt).map((n) => n.jobId)),
     [notices],
   )
-  const matchedJobs = useMemo(
+  const [category, setCategory] = useState<"all" | "regular" | "guards">("all")
+  const searchResults = useMemo(
     () => filterCronJobs(jobs, deferredJobQuery),
     [jobs, deferredJobQuery],
   )
+  const categories = useMemo(
+    () => ({ all: searchResults, ...partitionGuardJobs(searchResults) }),
+    [searchResults],
+  )
+  const matchedJobs = categories[category]
   const groups = useMemo(
     () => ({
       all: matchedJobs,
@@ -306,7 +312,8 @@ export function CronView({
       )
     return rows
   }, [groups, status, order])
-  const searchingJobs = deferredJobQuery.trim() !== "" || status !== "all"
+  const searchingJobs =
+    deferredJobQuery.trim() !== "" || status !== "all" || category !== "all"
   // Plugin guards (one machine job per published plugin) leave the main
   // list for a single collapsible after the user's own automations.
   const { regular: regularJobs, guards: guardJobs } = useMemo(
@@ -1103,6 +1110,32 @@ export function CronView({
               ) : null}
             </Stack>
             <div className="automation-tools">
+              <select
+                aria-label="Catégorie d’automatisation"
+                value={category}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  if (
+                    value === "all" ||
+                    value === "regular" ||
+                    value === "guards"
+                  )
+                    setCategory(value)
+                  setHideMatches(false)
+                }}
+              >
+                <option value="all">
+                  Toutes les catégories · {categories.all.length}
+                </option>
+                <option value="regular">
+                  Hors gardes · {categories.regular.length}
+                </option>
+                <option value="guards">
+                  Garde des plugins · {categories.guards.length}
+                </option>
+              </select>
+            </div>
+            <div className="automation-tools">
               {statusKeys.map((key) => (
                 <button
                   type="button"
@@ -1188,6 +1221,7 @@ export function CronView({
                 onClick={() => {
                   setJobQuery("")
                   setStatus("all")
+                  setCategory("all")
                 }}
               >
                 Effacer les filtres
@@ -1196,7 +1230,9 @@ export function CronView({
           ) : (
             <>
               {regularJobs.map((job) => renderJobCard(job))}
-              {guardJobs.length > 0 ? (
+              {category === "guards" ? (
+                guardJobs.map(renderJobCard)
+              ) : guardJobs.length > 0 ? (
                 <Box
                   role="region"
                   aria-label="Garde des plugins"
