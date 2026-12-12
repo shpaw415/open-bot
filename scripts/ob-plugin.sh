@@ -1921,11 +1921,17 @@ EOF
     if command -v bun >/dev/null 2>&1 && ls "$dir"/*.test.ts >/dev/null 2>&1; then
       review_check "$dir"
       test_log=$(mktemp)
-      if (cd "$dir" && ob-sandbox check && ob-sandbox run --copy -- bun test) > "$test_log" 2>&1; then
-        echo "tests: ok"
+      if ! (cd "$dir" && ob-sandbox check --loopback); then
+        echo "tests: skipped — private loopback sandbox check failed" >&2
+        problems=1
+      elif (cd "$dir" && ob-sandbox run --loopback --copy -- bun test) > "$test_log" 2>&1; then
+        echo "tests: ok (private loopback)"
       else
-        echo "tests: FAILED — tail of bun test output:" >&2
-        tail -12 "$test_log" | sed 's/^/  /' >&2
+        echo "tests: FAILED — first error and summary (private loopback):" >&2
+        {
+          grep -aim1 -A6 'error:' "$test_log" || head -8 "$test_log"
+          tail -12 "$test_log"
+        } | cut -c1-500 | sed 's/^/  /' >&2
         problems=1
       fi
       rm -f "$test_log"

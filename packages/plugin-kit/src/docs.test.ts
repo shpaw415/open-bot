@@ -698,7 +698,8 @@ describe("docs drift", () => {
       cliSource.indexOf("\n  doctor)"),
       cliSource.indexOf("\n  search)"),
     )
-    cites(doctor, "ob-sandbox check && ob-sandbox run --copy -- bun test")
+    cites(doctor, "ob-sandbox check --loopback")
+    cites(doctor, "ob-sandbox run --loopback --copy -- bun test")
     cites(doctor, "possible personal information in plugin files")
     cites(doctor, "bun build --compile --target=browser")
     cites(pluginSkill, "the plugin's own `bun test`")

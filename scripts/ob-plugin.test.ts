@@ -290,6 +290,46 @@ function doctorFixture(home: string) {
   return dir
 }
 
+test("doctor requires private loopback verification and preserves the first Bun error", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-doctor-"))
+  try {
+    const dir = doctorFixture(home)
+    writeFileSync(join(dir, "http.test.ts"), "")
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({ ok: true, approved: true, revision: "a".repeat(64) }),
+    )
+    const sandbox = join(bin, "ob-sandbox")
+    writeFileSync(
+      sandbox,
+      `#!/bin/sh
+case "$*" in
+  'check --loopback') test -f "$HOME/verified" ;;
+  'run --loopback --copy -- bun test')
+    touch "$HOME/ran"
+    seq 30
+    echo 'TypeError: first cause' >&2
+    seq 30
+    echo '68 fail'
+    exit 1 ;;
+  *) exit 2 ;;
+esac
+`,
+    )
+    chmodSync(sandbox, 0o755)
+    const refused = await run(home, ["doctor", dir], bin)
+    expect(refused.code).toBe(1)
+    expect(existsSync(join(home, "ran"))).toBe(false)
+    writeFileSync(join(home, "verified"), "")
+    const failed = await run(home, ["doctor", dir], bin)
+    expect(failed.code).toBe(1)
+    expect(failed.stderr).toContain("TypeError: first cause")
+    expect(failed.stderr).toContain("68 fail")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("ob-plugin doctor falls back to gh/git when raw.githubusercontent 404s", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-doctor-"))
   try {
