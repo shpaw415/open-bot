@@ -7601,6 +7601,7 @@ export function Workspace({
           >
             {mountedTabs.has("media") ? (
               <MediaVault
+                visible={tab === "media"}
                 subscribe={subscribe}
                 onOpenChat={() => onTab("chat")}
               />

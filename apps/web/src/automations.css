@@ -1,0 +1,88 @@
+.automation-page {
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.automation-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.automation-tools > span {
+  flex: 1 1 230px;
+  color: var(--ob-text-2);
+  font-size: 0.875rem;
+}
+.automation-filter,
+.automation-tools select {
+  font: inherit;
+  font-size: 0.875rem;
+  cursor: pointer;
+  color: var(--ob-text);
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  padding: 8px 12px;
+  border-radius: 10px;
+  min-height: 44px;
+  max-width: 100%;
+}
+.automation-filter:hover {
+  background: var(--ob-elevated);
+}
+.automation-filter[aria-pressed="true"] {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+  border-color: transparent;
+}
+.automation-tools select {
+  margin-left: auto;
+}
+.automation-tools :focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+.automation-page .ob-cron-list {
+  overflow: visible;
+  gap: 12px;
+}
+.automation-page .ob-filter-field {
+  min-height: 44px;
+}
+.automation-card {
+  min-width: 0;
+  border-radius: 14px;
+}
+.automation-state {
+  color: var(--ob-text-2);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.automation-state[data-active="true"] {
+  color: var(--ob-success);
+}
+.automation-page > output {
+  color: var(--ob-text);
+  border-left: 3px solid var(--ob-accent);
+  padding: 10px 14px;
+  background: var(--ob-surface);
+  border-radius: 6px;
+}
+.automation-placeholder {
+  height: 144px;
+  border-radius: 14px;
+}
+@container (width < 600px) {
+  .automation-tools select {
+    width: 100%;
+  }
+  .automation-page button {
+    min-height: 44px;
+  }
+  .automation-page .automation-filter {
+    flex: auto;
+  }
+  .automation-page .ob-filter-field input {
+    font-size: 1rem;
+  }
+}
