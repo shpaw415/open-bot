@@ -180,6 +180,7 @@ test("notes are scoped to the conversation and survive a switch", async () => {
    const notesAuthorized = (req: Request) =>
      authorized(req) ||
      (expectedOwner !== "" &&
+       expectedOwner !== "dev-preview" &&
        req.headers.get("x-open-bot-owner-token") === expectedOwner)
    ```
 3. **The button is the user's click.** You cannot press it. After 1 and 2, end with one line asking the person to click the button in their chat (it stays disabled until a conversation is open when it declares `context`) and say what should happen — or state plainly that the pane is unverified. Never report the pane as tested.

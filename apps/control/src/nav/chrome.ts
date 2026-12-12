@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto"
 import { unlinkSync } from "node:fs"
+import { requestMedia } from "./media"
 import {
   boundCdpPort,
   type CdpSocket,
@@ -2121,7 +2122,23 @@ async function main() {
   // viewport parses its own argv tail: its bare flags (--landscape,
   // --desktop) must not swallow a following preset the way the generic
   // flag parser would.
-  else if (verb === "viewport")
+  else if (verb === "emulate") {
+    if (
+      !session ||
+      argv.length !== 3 ||
+      argv[1] !== "color-scheme" ||
+      !["light", "dark", "auto"].includes(argv[2] ?? "")
+    )
+      throw new Error("emulate color-scheme light|dark|auto")
+    const scheme = argv[2] ?? ""
+    state = await onScreen(async () => {
+      const target = await resolveTarget(port, session)
+      const epoch = await fetchBrowserEpoch(port)
+      if (!epoch) throw new Error("browser identity unavailable")
+      ensureRecorder(session)
+      return requestMedia(eventsDir(session), target.id, epoch, scheme)
+    })
+  } else if (verb === "viewport")
     state = await onScreen(() => viewportCmd(port, session, argv.slice(1)))
   else throw new Error(USAGE)
   // eval --raw: the JSON value alone on the line, no {url, value} envelope.

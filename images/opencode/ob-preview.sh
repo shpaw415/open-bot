@@ -38,13 +38,14 @@ allowed_path() {
 # answered. An observation only: it never fails the caller. The route is
 # $2 ("/" by default) and reaches the script through argv, never its text.
 http_probe() {
-  bun -e '
+  OB_LOCAL_PAGE="${reg_page:-}" OB_LOCAL_OWNER="${reg_owner:-}" bun -e '
     const port = process.argv[1]
     const route = process.argv[2] ?? "/"
     const started = performance.now()
     const ms = () => Math.round(performance.now() - started)
     try {
       const res = await fetch(`http://127.0.0.1:${port}${route}`, {
+        headers:process.env.OB_LOCAL_PAGE ? {"x-open-bot-page-token":process.env.OB_LOCAL_PAGE,"x-open-bot-owner-token":process.env.OB_LOCAL_OWNER??""}:undefined,
         redirect: "manual",
         signal: AbortSignal.timeout(2000),
       })
@@ -373,6 +374,8 @@ read_reg() {
   reg_pid=$(sed -n '3p' "$file" 2>/dev/null || true)
   reg_kind=$(sed -n '4p' "$file" 2>/dev/null || true)
   reg_entry=$(sed -n '5p' "$file" 2>/dev/null || true)
+  reg_page=$(sed -n '6p' "$file" 2>/dev/null || true)
+  reg_owner=$(sed -n '7p' "$file" 2>/dev/null || true)
   # One to five digits — no digit string can overflow the shell's integers
   # — and inside the range; a pid is a number above 1.
   case "$reg_port" in
@@ -391,7 +394,7 @@ read_reg() {
 
 write_reg() {
   tmp="$1.tmp"
-  printf '%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$5" "${6:-}" >"$tmp"
+  (umask 077; printf '%s\n%s\n%s\n%s\n%s\n%s\n%s\n' "$2" "$3" "$4" "$5" "${6:-}" "${page_token:-}" "${owner_token:-}" >"$tmp")
   mv "$tmp" "$1"
 }
 
@@ -835,8 +838,15 @@ if ! port=$(pick_port "$prefer"); then
 fi
 
 : >"$log"
+page_token= owner_token=
 if [ "$kind" = "entry" ]; then
+  case "$entry" in
+    /home/agent/plugins-create/*)
+      page_token=$(bun -e 'console.log(crypto.randomUUID())')
+      owner_token=$(bun -e 'console.log(crypto.randomUUID())') ;;
+  esac
   pid=$(OB_PREVIEW_SESSION="$session" HOST=0.0.0.0 PORT="$port" \
+    OPEN_BOT_PAGE_TOKEN="$page_token" OPEN_BOT_PAGE_OWNER_TOKEN="$owner_token" \
     bun "$SPAWN" "$log" "$entry" "$root")
 else
   pid=$(OB_PREVIEW_SESSION="$session" HOST=0.0.0.0 PORT="$port" PREVIEW_DIR="$root" \

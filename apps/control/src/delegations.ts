@@ -283,6 +283,77 @@ export function dispatchDelegationWakes(
 
 type StatusMap = SessionStatusMap
 
+// Recovery is only for an attempted launch predating this boot. Never replay
+// a brief, and never infer completion from an empty or unreadable transcript.
+export async function recoverMissingBriefs(
+  db: Db,
+  userId: string,
+  boot: number,
+  hub?: EventHub,
+) {
+  const candidates = db
+    .allCouncilMembers(userId)
+    .filter((row) => row.briefAt && row.briefAt <= boot)
+  if (!candidates.length) return true
+  const ctx = await opencodeContext(db, userId)
+  if (!ctx) return false
+  const map = await fetchSessionStatusMap(ctx.base, ctx.headers)
+  if (!map) return false
+  let verified = true
+  for (const member of candidates) {
+    const id = member.sessionId
+    if (
+      !db.delegationWatchesBySubject(userId, id).some((w) => w.wokenAt === null)
+    )
+      continue
+    const messages = await fetchJson(
+      ctx.base,
+      ctx.headers,
+      `/session/${encodeURIComponent(id)}/message?limit=1`,
+    )
+    if (!Array.isArray(messages)) verified = false
+    const state = sessionObservation(map, id, messages, member.briefAt)
+    if (!state.relaunch || db.postJobsForTarget(userId, id).length) continue
+    // Re-read the current coordinator after the network calls (fork/close).
+    const council = db.councilById(member.councilId, userId)
+    if (!council) continue
+    for (const watch of db.delegationWatchesBySubject(userId, id)) {
+      if (
+        watch.councilId !== member.councilId ||
+        watch.wokenAt !== null ||
+        watch.pending
+      )
+        continue
+      const emittedAt = Date.now()
+      const creator = watch.creatorSessionId
+      if (
+        !queuedMetaExists(
+          db,
+          userId,
+          creator,
+          (m) => m.kind === "holder" && m.subject === id,
+        )
+      ) {
+        enqueueDelegationMessage(
+          db,
+          userId,
+          creator,
+          `[council: ${council.name}] Member ${id} never started. ${emittedAtSentence(emittedAt)} No brief was found after restart. Check council status before relaunching: ${state.relaunch}`,
+          hub,
+          {
+            kind: "holder",
+            councilId: member.councilId,
+            subject: id,
+            emittedAt,
+          },
+        )
+      }
+      db.markDelegationsWoken(userId, [watch.id], emittedAt)
+    }
+  }
+  return verified
+}
+
 export async function handleDelegationIdle(
   db: Db,
   userId: string,

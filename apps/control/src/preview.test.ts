@@ -422,6 +422,74 @@ describe("preview tokens", () => {
 })
 
 describe("preview proxy hops", () => {
+  test("preview upgrades carry only launch credentials", async () => {
+    const page = crypto.randomUUID(),
+      owner = crypto.randomUUID()
+    const upstream = previewUpstream()
+    fakes.endpoint = () => upstream.base
+    fakes.opencodeExec = () => ({
+      code: 0,
+      stdout: `${REGISTRY_ENTRY.replaceAll("workspace", "plugins-create")}\n${page}\n${owner}\n`,
+      stderr: "",
+    })
+    const { req, url } = mintedRequest("user", "ses_ws", {
+      upgrade: "websocket",
+      "x-open-bot-page-token": "forged",
+    })
+    let captured: unknown
+    await proxyPreview(
+      req,
+      url,
+      fakeServer((_req, options) => {
+        captured = options
+        return true
+      }),
+    )
+    expect(captured).toMatchObject({
+      data: {
+        previewHeaders: {
+          "x-open-bot-page-token": page,
+          "x-open-bot-owner-token": owner,
+        },
+      },
+    })
+  })
+  test("only plugin entries receive launch credentials; forged copies are stripped", async () => {
+    const page = crypto.randomUUID(),
+      owner = crypto.randomUUID()
+    const seen: unknown[] = []
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        seen.push([
+          req.headers.get("x-open-bot-page-token"),
+          req.headers.get("x-open-bot-owner-token"),
+        ])
+        return new Response("ok")
+      },
+    })
+    servers.push(server)
+    fakes.endpoint = () => `http://127.0.0.1:${server.port}`
+    for (const root of ["plugins-create", "workspace"]) {
+      fakes.opencodeExec = () => ({
+        code: 0,
+        stdout: `${REGISTRY_ENTRY.replaceAll("workspace", root)}\n${page}\n${owner}\n`,
+        stderr: "",
+      })
+      const { req, url } = mintedRequest("user", `ses_${seen.length}`, {
+        "x-open-bot-page-token": "forged",
+        "x-open-bot-owner-token": "forged",
+      })
+      expect(await (await proxyPreview(req, url, fakeServer()))?.text()).toBe(
+        "ok",
+      )
+    }
+    expect(seen).toEqual([
+      [page, owner],
+      [null, null],
+    ])
+  })
   test("proxies a live upstream and keeps 401/404 as they were", async () => {
     const upstream = previewUpstream()
     fakes.opencodeExec = () => ({ code: 0, stdout: REGISTRY_ENTRY, stderr: "" })
@@ -2021,4 +2089,18 @@ describe("POST /api/preview/frame over HTTP", () => {
     const ready = (await agentPreviewDaemon(httpDb, alice)) as { base: string }
     expect(ready.base).toBe(daemonA.base)
   })
+})
+test("nested plugin frames keep sibling API and asset URLs under the tool", () => {
+  const prefix = "/api/pages/_frame/fixture"
+  const url = `https://example.org${prefix}/tools/demo/ui`
+  const html = rewritePreviewHtml(
+    '<head></head><img src="/logo">',
+    prefix,
+    true,
+    "",
+    true,
+  )
+  const base = new URL(html.match(/<base href="([^"]+)"/)?.[1] ?? url, url)
+  expect(new URL("api", base).pathname).toBe(`${prefix}/tools/demo/api`)
+  expect(html).toContain(`src="${prefix}/logo"`)
 })

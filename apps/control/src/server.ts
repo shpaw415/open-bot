@@ -348,6 +348,7 @@ import {
 import { workspaceVideoPath, workspaceVideoResponse } from "./workspace-video"
 
 type ProxySocket = {
+  previewHeaders?: Record<string, string>
   kind: "proxy"
   target: string
   upstream: WebSocket | null
@@ -1405,7 +1406,16 @@ export function createServer(
           return
         }
         const data = ws.data
-        const upstream = new WebSocket(data.target)
+        // Bun's client accepts request headers in addition to the DOM overload.
+        const Socket = WebSocket as typeof WebSocket & {
+          new (
+            url: string,
+            options: { headers: Record<string, string> },
+          ): WebSocket
+        }
+        const upstream = data.previewHeaders
+          ? new Socket(data.target, { headers: data.previewHeaders })
+          : new WebSocket(data.target)
         upstream.binaryType = "arraybuffer"
         data.upstream = upstream
         upstream.addEventListener("open", () => {

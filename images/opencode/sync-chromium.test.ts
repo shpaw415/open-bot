@@ -81,3 +81,18 @@ test("writes a stopped thread back to the desktop profile", async () => {
     readFileSync(join(root, ".config/chromium/SingletonLock")),
   ).toThrow()
 })
+test("simultaneous screen starts share one canonical refresh", async () => {
+  const root = mkdtempSync(join(tmpdir(), "chrome-sync-"))
+  const source = profile(root, "previous")
+  writeFileSync(join(source, "Default/Preferences"), "previous")
+  const sessions = ["first", "second", "third", "fourth"]
+  const results = await Promise.all(
+    sessions.map((id) => run(root, ["pull", id])),
+  )
+  for (const result of results) expect(result).toEqual({ code: 0, stderr: "" })
+  for (const id of [...sessions, "canonical"]) {
+    expect(
+      readFileSync(join(profile(root, id), "Default/Preferences"), "utf8"),
+    ).toBe("previous")
+  }
+})

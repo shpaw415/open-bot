@@ -44,6 +44,8 @@ ob-record --session SESSION list
 
 ## Devtools
 
+Use `ob-chrome --session SESSION emulate color-scheme light` or `dark` on the selected tab to check native `prefers-color-scheme` styling. Compare `observed` in the JSON receipt before capturing. `emulate color-scheme auto` restores the system preference. A browser restart clears the override.
+
 The screen keeps a DevTools recorder running, so when a page misbehaves, read the browser's own data before guessing:
 
 ```sh

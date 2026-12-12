@@ -850,6 +850,25 @@ async function guardsWith(
   }
 
   return {
+    // Runs after the upstream plugin registers its local proxy. Its 15s
+    // client timeout would otherwise abort wait=true before indexing finishes.
+    config: async (config: {
+      mcp?: {
+        openviking?: {
+          command?: string[]
+          timeout?: number
+          environment?: Record<string, string>
+        }
+      }
+    }) => {
+      const server = config.mcp?.openviking
+      if (!server?.command?.[1]?.endsWith("/servers/mcp-proxy.mjs")) return
+      server.timeout = Math.max(server.timeout ?? 0, 270_000)
+      server.environment = {
+        OPENVIKING_TIMEOUT_MS: "255000",
+        ...server.environment,
+      }
+    },
     "tool.execute.before": async (input: BeforeInput, output: BeforeOutput) => {
       const args = output?.args
       if (!args || typeof args !== "object") return

@@ -1,22 +1,45 @@
 import {
+  processVendor,
+  wakeVendorWaiters,
+} from "../../../marketplace/src/lib/vendor-review"
+import {
   REVIEW_MAX_ATTEMPTS,
   type SecurityReviewMessage,
 } from "../../../marketplace/src/lib/review-state"
 import {
   failSecurityReview,
+  expireReviews,
   processSecurityReview,
   terminalReviewError,
 } from "../../../marketplace/src/lib/review-store"
 
 export default {
+  async scheduled(_event: ScheduledController, env: Env) {
+    // Branch previews have no queue producer and must never reconcile the
+    // production D1 database bound for build compatibility.
+    if (!env.SECURITY_REVIEW) return
+    await expireReviews(env)
+    await wakeVendorWaiters(env)
+  },
   async queue(batch: MessageBatch<SecurityReviewMessage>, env: Env) {
     for (const message of batch.messages) {
+      if (message.body.vendorId) {
+        await processVendor(
+          env,
+          message.body.vendorId,
+          message.attempts >= REVIEW_MAX_ATTEMPTS,
+        )
+        await wakeVendorWaiters(env)
+        message.ack()
+        continue
+      }
+      const attemptId = crypto.randomUUID()
       try {
         await processSecurityReview(
           env,
           message.body,
           // The recorded failure detail names the real delivery attempt.
-          { attempt: message.attempts },
+          { attempt: message.attempts, attemptId },
         )
         message.ack()
       } catch (error) {
@@ -29,9 +52,8 @@ export default {
             env,
             message.body,
             terminalReviewError(error, message.attempts),
-          ).catch((recordError: unknown) => {
-            console.error("could not record review failure", recordError)
-          })
+            attemptId,
+          )
           message.ack()
         } else {
           message.retry()

@@ -158,6 +158,8 @@ export type FetchLike = (
 ) => Promise<Response>
 
 export type VerifyVendoredOptions = {
+  // Package review only: one bounded file, delivered after integrity checks.
+  onPublishedFile?: (bytes: Uint8Array) => void
   fetch?: FetchLike
   registry?: string
   timeoutMs?: number
@@ -941,15 +943,21 @@ export async function verifyVendoredPackage(
       new Map<string, TarWanted>(
         claims.flatMap((claim, index) =>
           digests.has(index)
-            ? [[`package/${claim.path}`, "digest"] as const]
+            ? [
+                [
+                  `package/${claim.path}`,
+                  options.onPublishedFile && claims.length === 1
+                    ? "bytes"
+                    : "digest",
+                ] as const,
+              ]
             : [],
         ),
       ),
       {
         maxUnpackedBytes: maxUnpacked,
         tooLarge: `the package's tarball unpacks to more than the ${limit(maxUnpacked)} limit`,
-        // Nothing of an npm tarball is kept but digests.
-        maxEntryBytes: 0,
+        maxEntryBytes: options.onPublishedFile ? 4_000_000 : 0,
       },
     )
   } catch (error) {
@@ -981,14 +989,20 @@ export async function verifyVendoredPackage(
       )
       continue
     }
-    if (!entry || !("sha256" in entry)) {
+    if (!entry || "oversize" in entry) {
       verdicts.set(
         index,
-        unavailable(`${claim.path} is not a file in ${named}`),
+        unavailable(
+          entry
+            ? `${claim.path} exceeds the 4 MB package review limit`
+            : `${claim.path} is not a file in ${named}`,
+        ),
       )
       continue
     }
-    const expectedSha256 = entry.sha256
+    const expectedSha256 =
+      "bytes" in entry ? sha256Hex(entry.bytes) : entry.sha256
+    if ("bytes" in entry) options.onPublishedFile?.(entry.bytes)
     const actualSha256 = digests.get(index) ?? ""
     verdicts.set(
       index,

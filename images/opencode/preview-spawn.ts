@@ -78,10 +78,8 @@ if (import.meta.main) {
       // mirroring them here runs the exact production server.ts on the preview
       // port, unchanged.
       OPEN_BOT_PAGE_PORT: process.env.PORT ?? "",
-      OPEN_BOT_PAGE_TOKEN: "dev-preview",
-      // Preview is the owner's own dev surface: owner routes stay reachable
-      // with the same dev-preview convention as the page token.
-      OPEN_BOT_PAGE_OWNER_TOKEN: "dev-preview",
+      OPEN_BOT_PAGE_TOKEN: process.env.OPEN_BOT_PAGE_TOKEN ?? "",
+      OPEN_BOT_PAGE_OWNER_TOKEN: process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? "",
       OPEN_BOT_PLUGIN_ID: resolvePluginId(cwd, entry),
     },
   })

@@ -60,11 +60,10 @@ Minimal stock-list example (the working version lives in the `ob-plugin new` sca
 
 ```ts
 // server/server.ts — API routes + the ui route above; no HTML strings.
-// Open when no token is configured (a plain `bun run`) or under ob-preview's
-// fixed dev token; otherwise an exact header match — the scaffold's pattern.
+// Require an exact match, including in the authenticated preview.
 const expected = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
 const authorized = (req: Request) =>
-  expected === "" || expected === "dev-preview" ||
+  expected !== "" && expected !== "dev-preview" &&
   req.headers.get("x-open-bot-page-token") === expected
 Bun.serve({ port, routes, async fetch(req) {
   const url = new URL(req.url)
@@ -112,7 +111,7 @@ Developing a dashboard page (the dev loop):
 1. `ob-plugin page <id>` prints the server's status: `{pluginId, enabled, running, starting, alwaysOn, port, pid}` — `starting` while a cold start is under way, `alwaysOn` when the server is kept running — plus a loopback URL hint on stderr. The port is 4740-4759 inside this container — the server runs here next to you.
 2. Click-test the real page: `ob-chrome navigate http://127.0.0.1:<port>/` opens it on this thread's screen (the managed browser shares the server's container, so loopback works; the dashboard itself at port 4096 stays unreachable — the proxied copy lives in the user's browser). Use `ob-page` to read and interact. Plain `curl` and a headless bun DOM (happy-dom) remain the fallback for JSON and scripted assertions. A page that uses `window.openbot` (a chat action's) has no bridge there — the dashboard injects it — so that page is tested as its own section says.
 3. Local installs run the checkout copy with `bun --hot` — edit `~/plugins-create/<slug>/...` and the running server picks it up, no restart. Marketplace installs serve the frozen payload copy: changes land on the next `ob-plugin install` (which restarts the server when it is running) or on the next start after an idle stop. To bounce a server that is wedged or failed to boot (the install response warns), `ob-plugin restart <id>` — note the server may simply be idle-stopped; any dashboard visit restarts it. A server that is `alwaysOn` or still starting is not yours to relaunch: it comes up by itself (`ob-plugin page <id>` says which), and a start that failed tells you why in the log — fix the cause first, since every further attempt waits out its backoff.
-4. Show the user the page in-thread: `ob-preview up --entry ~/plugins-create/<slug>/server/server.ts` and end with the `![title](open-bot://preview)` line. The preview runtime exports the same env a production start does (`OPEN_BOT_PAGE_PORT` is the preview port), so the server code runs unchanged and hot-reloads between edits. One difference: requests relayed through the preview embed carry no `x-open-bot-page-token` header, and the dev token env is the fixed value `dev-preview` — so write the check as "open when `OPEN_BOT_PAGE_TOKEN` is unset or `dev-preview`, otherwise require an exact header match". Never accept `dev-preview` as an incoming header value while a real token is set: that is a backdoor (any local process knows the literal), the marketplace security review flags it as a concern, and production surfaces (dashboard proxy, public `/hooks`) always inject the real token.
+4. Show the user the page in-thread: `ob-preview up --entry ~/plugins-create/<slug>/server/server.ts` and end with `![title](open-bot://preview)`. The relay injects fresh page and owner credentials for plugin entries under `~/plugins-create/`. Require exact matches and fail closed on missing, empty or placeholder credentials. Never add a `dev-preview` bypass: it fails marketplace review. Restart the preview after updating an older desktop. Preview credentials do not authorize installed database calls.
 
 Owner-route verification without the user's browser: `ob-plugin owner-token <id>` prints `{port, base, header, ownerToken}` for the running server — call owner-only routes directly with `curl -H "x-open-bot-owner-token: <ownerToken>" http://127.0.0.1:<port>/...`. The token is owner-equivalent on this desktop's page server only (never a dashboard session); `ob-plugin owner-token <id> --rotate` revokes it and mints a fresh one.
 

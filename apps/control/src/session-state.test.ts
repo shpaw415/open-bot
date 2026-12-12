@@ -38,3 +38,18 @@ test("unavailable status cannot turn pending work into idle or busy", () => {
     running: null,
   })
 })
+test("only a verified inactive member with an overdue missing brief needs relaunch", () => {
+  const at = Date.now() - 600001
+  expect(sessionObservation({}, "m", [], at)).toMatchObject({
+    state: "never_started",
+    running: false,
+    relaunch: 'ob-thread post m "<the brief>"',
+  })
+  expect(sessionObservation({}, "m", [], 0).state).toBe("starting")
+  expect(sessionObservation({}, "m", [], Date.now()).state).toBe("starting")
+  expect(sessionObservation(null, "m", [], at).state).toBe("unknown")
+  expect(sessionObservation({}, "m", null, at).state).toBe("unknown")
+  expect(sessionObservation({ m: { type: "busy" } }, "m", [], at).state).toBe(
+    "busy",
+  )
+})

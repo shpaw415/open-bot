@@ -1471,6 +1471,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
       userId: agent.id,
       sessionId,
       role,
+      briefAt: message.trim() ? Date.now() : 0,
       createdAt: Date.now(),
     })
   }
@@ -1912,7 +1913,20 @@ async function threadStatus(id: string, db: Db, agent: User) {
     }).catch(() => null),
   ])
   const messages = list?.ok ? await list.json().catch(() => null) : null
-  const observed = sessionObservation(statusMap, id, messages)
+  const member =
+    Array.isArray(messages) && !messages.length
+      ? db.councilMemberBySession(agent.id, id)
+      : null
+  const observed = sessionObservation(
+    statusMap,
+    id,
+    messages,
+    member && db.postJobsForTarget?.(agent.id, id).length
+      ? 0
+      : (member?.briefAt ?? member?.createdAt),
+  )
+  if (observed.state === "never_started")
+    return json({ id, ...observed, ...stepCap })
   if (observed.state === "unknown")
     return json({
       id,

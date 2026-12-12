@@ -193,7 +193,7 @@ function installFetch() {
     if (url.endsWith("/session/status")) return Response.json(statusMap)
     if (url.endsWith("/session") && !url.includes("/session/"))
       return Response.json(sessions)
-    const message = url.match(/\/session\/([^/]+)\/message$/)
+    const message = url.match(/\/session\/([^/]+)\/message(?:\?limit=1)?$/)
     if (message) return Response.json(messages[message[1]] ?? [])
     if (url.endsWith("/prompt_async") && init?.method === "POST") {
       prompts.push({
@@ -230,6 +230,30 @@ function idleEvent(sessionId: string) {
 }
 
 describe("dispatchDelegationWakes", () => {
+  test("recovery tells the current coordinator once and skips deferred starts", async () => {
+    const { recoverMissingBriefs } = await import("./delegations")
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "missing", creator: "branch", subject: "m1", councilId: "c1" },
+    ])
+    store.councils.push({ id: "c1", userId: "user-1", name: "example" })
+    const boot = Date.now() - 601000
+    let deferred = true
+    Object.assign(store.db, {
+      allCouncilMembers: () => [
+        { sessionId: "m1", councilId: "c1", briefAt: boot - 10 },
+      ],
+      postJobsForTarget: () => (deferred ? [{}] : []),
+    })
+    await recoverMissingBriefs(store.db, "user-1", boot)
+    expect(store.queue).toHaveLength(0)
+    deferred = false
+    await recoverMissingBriefs(store.db, "user-1", boot)
+    await recoverMissingBriefs(store.db, "user-1", boot)
+    expect(store.queue).toHaveLength(1)
+    expect(store.queue[0]?.text).toContain('ob-thread post m1 "<the brief>"')
+    expect(store.queue[0]?.sessionId).toBe("branch")
+  })
   test("a council wakes its creator only when every member is idle", async () => {
     const store = fakeDb()
     seedCouncil(store, [

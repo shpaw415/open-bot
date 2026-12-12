@@ -3,6 +3,7 @@ set -eu
 if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
   echo "usage: ob-chrome --session SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [N] | metrics | dom | eval [--raw] [--timeout SEC] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]" >&2
   echo "SESSION is the screen id in the system instructions. Every call prints one JSON line; on a typed receipt exit 1 is a definite refusal, 2 sent-but-unverified, 3 waitable (usage and connection errors exit 1 with no JSON line)." >&2
+  echo "       ob-chrome --session SESSION emulate color-scheme light|dark|auto" >&2
   exit 1
 fi
 session=$2

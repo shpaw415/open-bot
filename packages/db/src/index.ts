@@ -716,6 +716,7 @@ export type Council = {
 }
 
 export type CouncilMember = {
+  briefAt?: number | null
   councilId: string
   userId: string
   sessionId: string

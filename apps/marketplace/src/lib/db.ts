@@ -31,6 +31,11 @@ export type VersionRow = {
   artifact_sha256: string | null
   analyzed_at: number | null
   review_enqueued_at: number | null
+  review_attempt?: string | null
+  review_requester?: string | null
+  vendor_wait?: string | null
+  vendor_artifact?: string | null
+  review_started_at?: number | null
   security_error: string | null
   issue_url: string | null
   created_at: number

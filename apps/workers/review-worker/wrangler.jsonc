@@ -2,6 +2,7 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "open-bot-marketplace-review",
   "main": "src/review-consumer.ts",
+  "triggers": { "crons": ["*/5 * * * *"] },
   "compatibility_date": "2026-02-17",
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
@@ -30,11 +31,8 @@
       "bucket_name": "open-bot-marketplace-releases"
     }
   ],
-  // Worker Previews (branch builds) cannot consume queues and this
-  // worker has no fetch/scheduled handler, so a Preview can never be
-  // invoked; sharing the production bindings is inert. The block only
-  // exists so `wrangler preview` (the Workers Builds preview command)
-  // can build branch previews at all.
+  // Previews cannot consume queues. Keep the producer out of this block:
+  // the scheduled reconciler checks for it before accessing D1.
   "previews": {
     "kv_namespaces": [
       {
@@ -60,6 +58,7 @@
     }
   },
   "queues": {
+    "producers": [{"binding":"SECURITY_REVIEW","queue":"open-bot-marketplace-security"}],
     "consumers": [
       {
         "queue": "open-bot-marketplace-security",

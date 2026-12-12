@@ -165,6 +165,12 @@ test("the wake rule drops a prompt that is only a council or teammate wake", () 
     pattern.test("[council: auth-review] All 2 members finished their work."),
   ).toBe(true)
   expect(pattern.test("[teammate] finished: the report is on disk")).toBe(true)
+  expect(pattern.test("[teammate update from ses_a] progress")).toBe(true)
+  expect(
+    pattern.test(
+      "[late wake] delayed\n[stale snapshot] changed\n[council: a] finished",
+    ),
+  ).toBe(true)
   // A user's words, a cron run, and a reply that merely mentions a wake keep
   // their recall.
   for (const kept of [

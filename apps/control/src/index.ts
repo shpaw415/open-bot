@@ -4,7 +4,7 @@ import { type AiConfigInput, defineAi } from "@open-bot/ai"
 import { openDatabase } from "@open-bot/db"
 import { applyPendingRestore, startBackupScheduler } from "./backup"
 import { startCronScheduler } from "./cron"
-import { dispatchDelegationWakes } from "./delegations"
+import { dispatchDelegationWakes, recoverMissingBriefs } from "./delegations"
 import {
   containerExists,
   currentStart,
@@ -118,8 +118,20 @@ const hub = new EventHub(
     dispatchPermissionAsks(db, hub, userId, event)
   },
 )
+function scheduleBriefRecovery(userId: string) {
+  const boot = Date.now()
+  const attempt = async (remaining: number) => {
+    if (await recoverMissingBriefs(db, userId, boot, hub).catch(() => false))
+      return
+    if (remaining > 0)
+      setTimeout(() => void attempt(remaining - 1), 60_000).unref()
+    else console.warn("Council launch check unavailable")
+  }
+  setTimeout(() => void attempt(2), 600_000).unref()
+}
 onDesktopReady((userId) => {
   hub.ensurePump(userId)
+  scheduleBriefRecovery(userId)
   flushThreadQueuesForUser(db, hub, userId)
   // The boot re-apply rewrites setup state and the applied init log; a finished
   // run refreshes any Plugins page watching this desktop.
@@ -209,7 +221,10 @@ onDesktopUp(async (userId) => {
 })
 // Background pumps for already-running desktops so plugin hooks, media
 // capture, and other event observers work with no dashboard attached.
-for (const row of db.activeDesktops(0)) hub.ensurePump(row.userId)
+for (const row of db.activeDesktops(0)) {
+  hub.ensurePump(row.userId)
+  scheduleBriefRecovery(row.userId)
+}
 // Page-server lifecycle: the lazy idle sweep and the always-on supervisor,
 // which also adopts the servers a control-plane restart left running.
 startPluginPageSupervisor(db, hub)

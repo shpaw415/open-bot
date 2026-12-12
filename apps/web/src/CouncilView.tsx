@@ -51,6 +51,7 @@ import { type TimelineRow, timelineRows } from "./timeline"
 export type CouncilMemberInfo = {
   sessionId: string
   role: string
+  briefAt?: number
   title: string
   createdAt: number
   // Creation picks (optional so an older control plane still renders).
@@ -311,7 +312,9 @@ function MemberTranscript({
   live,
   reconnects,
   running,
+  briefAt,
 }: {
+  briefAt?: number
   sessionId: string
   subscribe: (listener: (event: StreamEvent) => void) => () => void
   live: boolean
@@ -624,7 +627,15 @@ function MemberTranscript({
         ) : null}
         {rows.length === 0 && !pageMetaState.hasMore ? (
           <Typography variant="body2" color="textSecondary">
-            No messages yet.
+            {briefAt &&
+            live &&
+            !running &&
+            !loading &&
+            !error &&
+            !messages.length &&
+            Date.now() - briefAt >= 600_000
+              ? `Never started. No brief found. Relaunch: ob-thread post ${sessionId} "<the brief>"`
+              : "No messages yet."}
           </Typography>
         ) : rows.length === 0 ? null : (
           <CouncilRows rows={rows} />
@@ -976,6 +987,9 @@ function councilBody(
       live={live}
       reconnects={reconnects}
       running={councilRunning(statusOf(member.sessionId))}
+      briefAt={
+        "role" in member ? (member.briefAt ?? member.createdAt) : undefined
+      }
     />
   ) : (
     <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>

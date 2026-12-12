@@ -35,8 +35,8 @@ const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740)
 // a fixed literal as a credential while a real token is set.
 const expectedToken = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
 const authorized = (req: Request) =>
-  expectedToken === "" ||
-  expectedToken === "dev-preview" ||
+  expectedToken !== "" &&
+  expectedToken !== "dev-preview" &&
   req.headers.get("x-open-bot-page-token") === expectedToken
 
 // The owner proof, for /api/notes only: the dashboard proxies inject
@@ -50,6 +50,7 @@ const expectedOwner = process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? ""
 const notesAuthorized = (req: Request) =>
   authorized(req) ||
   (expectedOwner !== "" &&
+    expectedOwner !== "dev-preview" &&
     req.headers.get("x-open-bot-owner-token") === expectedOwner)
 
 // The plugin's synced database (dashboard.database), from the page server:

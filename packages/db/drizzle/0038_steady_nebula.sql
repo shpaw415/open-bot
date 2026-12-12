@@ -1,0 +1,1 @@
+ALTER TABLE `council_members` ADD `brief_at` integer;

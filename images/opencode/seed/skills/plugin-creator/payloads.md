@@ -28,6 +28,8 @@ The rules that make it work:
 
 ## The third way: a published npm file, declared `vendored`
 
+Registry proof alone no longer grants an exemption. `ob-plugin vendored request NAME@VERSION --path FILE` requests the shared review of one published file. Nonempty UTF-8 text only, up to 4,000,000 bytes; both review passes read every overlapping chunk. `ob-plugin vendored info NAME@VERSION` reports the digest, status and reason. A pending entry delays publication, a blocked entry prevents it, and approval is reused for that exact path and digest only. A new request requires a marketplace account key (default 10 distinct new versions per UTC month).
+
 A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file leaves both windows once its bytes are proven equal to the published file's:
 
 ```json
@@ -120,8 +122,7 @@ import { existsSync } from "node:fs"
 const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740)
 const expectedToken = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
 const authorized = (req: Request) =>
-  expectedToken === "" ||
-  expectedToken === "dev-preview" ||
+  expectedToken !== "" && expectedToken !== "dev-preview" &&
   req.headers.get("x-open-bot-page-token") === expectedToken
 
 // A declared files[] payload sits next to this server in both install modes:

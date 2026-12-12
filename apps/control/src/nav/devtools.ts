@@ -13,6 +13,7 @@
 // exits on its own after 2 minutes of an unreachable CDP endpoint (stopped
 // screen), so lazy spawns cannot leak.
 
+import { syncMedia } from "./media"
 import {
   appendFileSync,
   mkdirSync,
@@ -1176,6 +1177,7 @@ export async function record(session: string): Promise<void> {
   // Emulation in effect on the live socket; a fresh socket has none, so
   // every (re)attach resets it and syncViewport re-applies the desired file.
   let appliedViewport = "off"
+  let mediaRequest = ""
   let deadSince = 0
   let lastSweep = 0
   let poll = 0
@@ -1193,6 +1195,7 @@ export async function record(session: string): Promise<void> {
         socket = null
         domainsReady = false
         appliedViewport = "off"
+        mediaRequest = ""
         try {
           const binding = {
             targetId: target.id,
@@ -1297,6 +1300,15 @@ export async function record(session: string): Promise<void> {
         return appliedViewport
       })
       appliedViewport = await syncViewport(socket, dir, appliedViewport, bound)
+      if (dialog?.browserEpoch) {
+        mediaRequest = await syncMedia(
+          socket,
+          dir,
+          bound,
+          dialog.browserEpoch,
+          mediaRequest,
+        ).catch(() => mediaRequest)
+      }
       await serveBodyRequest(socket, dir, snapshots)
     }
     poll += 1

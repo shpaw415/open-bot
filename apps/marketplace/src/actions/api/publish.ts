@@ -101,6 +101,7 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
     readme,
     notes,
     existing ? null : writer.userId,
+    writer.userId,
   )
   const queue = shouldQueueReview(
     Boolean(context.env.SECURITY_REVIEW),
@@ -131,7 +132,12 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
   } else {
     // No queue consumer on this host: the review runs inline, with the same
     // single stricter retry and the same structured failure detail.
-    const review = await runInlineReview(context.env, manifest, readme)
+    const review = await runInlineReview(
+      context.env,
+      manifest,
+      readme,
+      writer.userId,
+    )
     await applySecurityReview(
       context.env,
       manifest,

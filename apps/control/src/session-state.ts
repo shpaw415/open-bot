@@ -66,8 +66,24 @@ export function sessionObservation(
   map: SessionStatusMap | null,
   id: string,
   messages: unknown,
+  briefAt?: number | null,
 ) {
   const live = map?.[id]?.type
+  if (
+    map &&
+    (!live || live === "idle") &&
+    Array.isArray(messages) &&
+    messages.length === 0 &&
+    briefAt &&
+    Date.now() - briefAt >= 600_000
+  ) {
+    return {
+      state: "never_started",
+      running: false,
+      source: "messages" as const,
+      relaunch: `ob-thread post ${id} "<the brief>"`,
+    }
+  }
   if (live)
     return { state: live, running: live !== "idle", source: "live" as const }
   const derived = turnStateFromMessages(messages)

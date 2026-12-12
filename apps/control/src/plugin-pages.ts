@@ -1905,6 +1905,7 @@ async function rewritePageBody(
   prefix: string,
   storageShim = false,
   extraHead = "",
+  documentRelative = false,
 ): Promise<Response> {
   const type = upstream.headers.get("content-type") ?? ""
   const html = type.includes("text/html")
@@ -1917,7 +1918,7 @@ async function rewritePageBody(
   if (bytes.byteLength > 8_000_000) return upstream
   const text = new TextDecoder().decode(bytes)
   const body = html
-    ? rewritePreviewHtml(text, prefix, storageShim, extraHead)
+    ? rewritePreviewHtml(text, prefix, storageShim, extraHead, documentRelative)
     : rewritePreviewCss(text, prefix)
   const headers = new Headers(upstream.headers)
   headers.delete("content-length")
@@ -2381,6 +2382,9 @@ export async function proxyPluginPageFrame(
     // Then `window.openbot`: context, the synced database and the pane.
     true,
     pluginFrameBridge({ db: pluginDeclaresDatabase(row.manifest) }),
+    url.pathname
+      .slice(`/api/pages/_frame/${parsed.token}/`.length)
+      .includes("/"),
   )
   return pageFrameCors(req, rewritten)
 }
