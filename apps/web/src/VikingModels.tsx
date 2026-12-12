@@ -4,9 +4,11 @@ import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
-import { api } from "./api"
+import { api, isTeamLockedError } from "./api"
 import { MemoryIcon } from "./icons"
 import Stack from "./stack"
+import { useTeamMode } from "./team"
+import { useVaultOverride, VaultOverrideButton } from "./vault-lock"
 import {
   embedSupportsCustomVlm,
   VIKING_EMBED_SPECS,
@@ -16,6 +18,7 @@ import {
 type VikingForm = {
   baseURL?: string
   hasKey?: boolean
+  keySource?: "setup" | "vault" | null
   embedProvider?: string
   embedAccountId?: string
   embedModel?: string
@@ -34,15 +37,23 @@ type OpencodeModel = {
 
 type VlmSource = "custom" | "opencode"
 
-// A saved-but-unknown provider id (older control plane) falls back to the
-// custom OpenAI-compatible shape so the form still renders.
 const FALLBACK_PROVIDER = "custom-openai-compatible"
 
-export function VikingModels({ endpoint }: { endpoint: string }) {
+export function VikingModels({
+  endpoint,
+  isAdmin = false,
+}: {
+  endpoint: string
+  isAdmin?: boolean
+}) {
+  const team = useTeamMode()
+  const shared = team.mode === "team"
   const [error, setError] = useState("")
   const [saved, setSaved] = useState("")
   const [busy, setBusy] = useState(false)
   const [hasKey, setHasKey] = useState(false)
+  const [keySource, setKeySource] = useState<"setup" | "vault" | null>(null)
+  const [savedProvider, setSavedProvider] = useState(FALLBACK_PROVIDER)
   const [supported, setSupported] = useState<string[]>([])
   const [embedProvider, setEmbedProvider] = useState(FALLBACK_PROVIDER)
   const [baseURL, setBaseURL] = useState("https://api.openai.com/v1")
@@ -61,13 +72,18 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
   const keyMode = spec?.keyMode ?? "optional"
   const accountMode = spec?.accountMode ?? "hidden"
   const vlmCustomOk = embedSupportsCustomVlm(embedProvider)
+  const vault = useVaultOverride(keySource)
+  const vaultLocked = !shared && vault.locked && embedProvider === savedProvider
 
   useEffect(() => {
     void api<VikingForm>(endpoint)
       .then((body) => {
-        setEmbedProvider(body.embedProvider || FALLBACK_PROVIDER)
+        const loadedProvider = body.embedProvider || FALLBACK_PROVIDER
+        setEmbedProvider(loadedProvider)
+        setSavedProvider(loadedProvider)
         setBaseURL(body.baseURL ?? "")
         setHasKey(Boolean(body.hasKey))
+        setKeySource(body.keySource ?? null)
         setEmbedAccountId(body.embedAccountId ?? "")
         setEmbedModel(body.embedModel ?? "")
         setEmbedDimension(String(body.embedDimension || 1536))
@@ -81,11 +97,8 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
       )
   }, [endpoint])
 
-  // The model list comes from the desktop's live OpenCode setup — fetch it
-  // only once the OpenCode source is in play (it starts a sleeping desktop,
-  // exactly like the chat model picker).
   useEffect(() => {
-    if (vlmSource !== "opencode" || models !== null) return
+    if (shared || vlmSource !== "opencode" || models !== null) return
     let alive = true
     setModelsError("")
     void api<{ models?: OpencodeModel[] }>("/api/models")
@@ -103,7 +116,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
     return () => {
       alive = false
     }
-  }, [vlmSource, models])
+  }, [shared, vlmSource, models])
 
   const supportedModels = (models ?? []).filter((model) =>
     supported.includes(model.providerID),
@@ -118,15 +131,13 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
     const next = vikingEmbedSpec(id)
     if (next) {
       setEmbedDimension(String(next.defaultDimension))
-      // Drop a model that belongs to the previous provider's examples;
-      // custom model names are kept.
+      if (next.baseMode === "hidden") setBaseURL("")
+      if (next.accountMode === "hidden") setEmbedAccountId("")
       const known = VIKING_EMBED_SPECS.some((entry) =>
         entry.exampleModels.includes(embedModel),
       )
       if (known && !next.exampleModels.includes(embedModel)) setEmbedModel("")
     }
-    // A native embedder (Voyage, Cohere, …) cannot double as the VLM
-    // endpoint, so the VLM has to come from OpenCode.
     if (!embedSupportsCustomVlm(id)) setVlmSource("opencode")
   }
 
@@ -135,7 +146,10 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
     setSaved("")
     setBusy(true)
     try {
-      await api(endpoint, {
+      const body = await api<{
+        applied?: boolean
+        keySource?: "setup" | "vault" | null
+      }>(endpoint, {
         method: "PUT",
         body: JSON.stringify({
           baseURL,
@@ -150,25 +164,38 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         }),
       })
       if (apiKey) setHasKey(true)
+      setSavedProvider(embedProvider)
+      if (body.keySource !== undefined) setKeySource(body.keySource)
       setApiKey("")
-      setSaved("Saved. Restart a running desktop to apply.")
+      setSaved(
+        body.applied
+          ? "Saved and applied to your running OpenViking instance."
+          : "Saved. Restart a running desktop to apply.",
+      )
     } catch (caught: unknown) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      setError(
+        isTeamLockedError(caught)
+          ? "Managed by your admin — this host is in team mode."
+          : caught instanceof Error
+            ? caught.message
+            : "save failed",
+      )
     } finally {
       setBusy(false)
     }
   }
 
-  const missingKey = keyMode === "required" && !hasKey && !apiKey.trim()
+  const keyKept = hasKey && embedProvider === savedProvider
+  const vaultReady = keySource === "vault" && embedProvider === savedProvider
+  const missingKey =
+    keyMode === "required" && !keyKept && !apiKey.trim() && !vaultReady
   const saveDisabled =
     busy ||
     missingKey ||
-    (accountMode === "required" && !embedAccountId.trim()) ||
+    (accountMode === "required" && !embedAccountId.trim() && !vaultReady) ||
     (baseMode === "required" && !baseURL.trim()) ||
     !embedModel.trim() ||
     (vlmSource === "opencode" && (!vlmProvider || !vlmModel.trim())) ||
-    // A native embedding provider has no VLM endpoint; the VLM must come
-    // from OpenCode instead.
     (vlmSource === "custom" && !vlmCustomOk)
 
   return (
@@ -184,6 +211,13 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         custom endpoint for the VLM or a model already connected in OpenCode
         (including a Codex subscription, xAI, or Z.AI) with its existing login.
       </Typography>
+      {shared ? (
+        <Alert severity="info">
+          {isAdmin
+            ? "This host is in team mode — edit the shared OpenViking models on the Admin page (Team tab)."
+            : "Managed by your admin — the team's shared OpenViking models apply to everyone."}
+        </Alert>
+      ) : null}
       {error ? <Alert severity="error">{error}</Alert> : null}
       {saved ? <Alert severity="success">{saved}</Alert> : null}
       <Typography variant="subtitle2">Embedding</Typography>
@@ -191,6 +225,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         name="viking-embed-provider"
         label="Embedding provider"
         value={embedProvider}
+        disabled={shared}
         onSelect={pickEmbedProvider}
       >
         {VIKING_EMBED_SPECS.map((entry) => (
@@ -206,8 +241,13 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
       ) : null}
       {accountMode !== "hidden" ? (
         <TextField
-          label="Cloudflare account id"
+          label={
+            vaultLocked
+              ? "Cloudflare account id (from vault)"
+              : "Cloudflare account id"
+          }
           value={embedAccountId}
+          disabled={shared || vaultLocked}
           onChange={(event) => setEmbedAccountId(event.currentTarget.value)}
           placeholder="1234…abcdef"
         />
@@ -220,6 +260,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
               : "Base URL (optional override)"
           }
           value={baseURL}
+          disabled={shared}
           onChange={(event) => setBaseURL(event.currentTarget.value)}
           placeholder={
             spec?.defaultBase || "http://host.docker.internal:11434/v1"
@@ -227,24 +268,34 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         />
       ) : null}
       {keyMode !== "hidden" ? (
-        <TextField
-          label={
-            keyMode === "required"
-              ? hasKey
-                ? "API key (blank keeps the saved key)"
-                : "API key"
-              : hasKey
-                ? "API key — optional (blank keeps the saved key)"
-                : "API key — optional"
-          }
-          type="password"
-          value={apiKey}
-          onChange={(event) => setApiKey(event.currentTarget.value)}
-        />
+        <Stack direction="row" spacing={1} alignItems="center">
+          <TextField
+            label={
+              vaultLocked
+                ? "Using the vault key"
+                : keyMode === "required"
+                  ? keyKept
+                    ? "API key (blank keeps the saved key)"
+                    : "API key"
+                  : keyKept
+                    ? "API key — optional (blank keeps the saved key)"
+                    : "API key — optional"
+            }
+            type="password"
+            value={apiKey}
+            disabled={shared || vaultLocked}
+            onChange={(event) => setApiKey(event.currentTarget.value)}
+            sx={{ flex: 1 }}
+          />
+          {vaultLocked ? (
+            <VaultOverrideButton onClick={vault.override} />
+          ) : null}
+        </Stack>
       ) : null}
       <TextField
         label="Embed model"
         value={embedModel}
+        disabled={shared}
         onChange={(event) => setEmbedModel(event.currentTarget.value)}
         placeholder={spec?.exampleModels[0] ?? "text-embedding-3-small"}
       />
@@ -252,6 +303,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         label="Embed dimension"
         type="number"
         value={embedDimension}
+        disabled={shared}
         onChange={(event) => setEmbedDimension(event.currentTarget.value)}
       />
       <Typography variant="subtitle2">VLM</Typography>
@@ -259,6 +311,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         name="viking-vlm-source"
         label="VLM source"
         value={vlmSource}
+        disabled={shared}
         onSelect={(value) =>
           setVlmSource(value === "opencode" ? "opencode" : "custom")
         }
@@ -284,6 +337,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
         <TextField
           label="VLM model"
           value={vlmModel}
+          disabled={shared}
           onChange={(event) => setVlmModel(event.currentTarget.value)}
         />
       ) : (
@@ -293,7 +347,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
             name="viking-vlm-provider"
             label="OpenCode provider"
             value={vlmProvider}
-            disabled={models === null}
+            disabled={shared || models === null}
             onSelect={(value) => {
               setVlmProvider(value)
               const first = supportedModels.find(
@@ -306,7 +360,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
               ...(vlmProvider && !providerIds.includes(vlmProvider)
                 ? [
                     <option key={vlmProvider} value={vlmProvider}>
-                      {`${vlmProvider} (not connected)`}
+                      {shared ? vlmProvider : `${vlmProvider} (not connected)`}
                     </option>,
                   ]
                 : []),
@@ -321,7 +375,7 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
             name="viking-vlm-model"
             label="VLM model"
             value={vlmModel}
-            disabled={models === null || !vlmProvider}
+            disabled={shared || models === null || !vlmProvider}
             onSelect={setVlmModel}
           >
             {[
@@ -329,7 +383,9 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
               !providerModels.some((model) => model.modelID === vlmModel)
                 ? [
                     <option key={vlmModel} value={vlmModel}>
-                      {`${vlmModel} (not in OpenCode setup)`}
+                      {shared
+                        ? vlmModel
+                        : `${vlmModel} (not in OpenCode setup)`}
                     </option>,
                   ]
                 : []),
@@ -342,21 +398,25 @@ export function VikingModels({ endpoint }: { endpoint: string }) {
               )),
             ]}
           </Select>
-          <Typography variant="caption" color="textSecondary">
-            {models === null
-              ? "Loading the desktop's OpenCode models — this starts the desktop if it is asleep."
-              : "Credentials come from the desktop's existing OpenCode login for that provider — nothing to paste. A Codex subscription keeps refreshing through OpenCode."}
-          </Typography>
+          {shared ? null : (
+            <Typography variant="caption" color="textSecondary">
+              {models === null
+                ? "Loading the desktop's OpenCode models — this starts the desktop if it is asleep."
+                : "Credentials come from the desktop's existing OpenCode login for that provider — nothing to paste. A Codex subscription keeps refreshing through OpenCode."}
+            </Typography>
+          )}
         </>
       )}
-      <Button
-        variant="contained"
-        disabled={saveDisabled}
-        onClick={() => void save()}
-        sx={{ alignSelf: "flex-start" }}
-      >
-        Save OpenViking models
-      </Button>
+      {shared ? null : (
+        <Button
+          variant="contained"
+          disabled={saveDisabled}
+          onClick={() => void save()}
+          sx={{ alignSelf: "flex-start" }}
+        >
+          Save OpenViking models
+        </Button>
+      )}
     </Stack>
   )
 }

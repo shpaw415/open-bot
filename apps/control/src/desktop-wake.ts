@@ -21,6 +21,7 @@ export async function wakeDesktop(db: Db, userId: string): Promise<boolean> {
     auth.video,
     auth.model3d,
     auth.chatKeys,
+    auth.teamOpencodeAuth,
   )
   db.touchDesktop(userId)
   return true

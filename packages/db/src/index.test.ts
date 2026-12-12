@@ -431,6 +431,7 @@ describe("usage ledger", () => {
       vlmSource: "custom",
       vlmProvider: "",
     })
+    expect(db.getRawVikingProvider("a")).toBeNull()
     expect(db.getVikingProvider("a")).toEqual({
       baseURL: "https://default.test/v1",
       apiKey: "default-key",
@@ -453,6 +454,17 @@ describe("usage ledger", () => {
       vlmSource: "opencode",
       vlmProvider: "openai",
     })
+    expect(db.getRawVikingProvider("a")).toEqual({
+      baseURL: "",
+      apiKey: "own-key",
+      embedProvider: "cloudflare-workers-ai",
+      embedAccountId: "acct-own",
+      embedModel: "embed-own",
+      embedDimension: 768,
+      vlmModel: "gpt-5-codex",
+      vlmSource: "opencode",
+      vlmProvider: "openai",
+    })
     expect(db.getVikingProvider("a")).toEqual({
       baseURL: "",
       apiKey: "own-key",
@@ -464,6 +476,7 @@ describe("usage ledger", () => {
       vlmSource: "opencode",
       vlmProvider: "openai",
     })
+    expect(db.getRawVikingProvider("b")).toBeNull()
     expect(db.getVikingProvider("b")?.baseURL).toBe("https://default.test/v1")
   })
 

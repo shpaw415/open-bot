@@ -644,7 +644,7 @@ function renderSection(
       return (
         <>
           <VikingHealth />
-          <VikingModels endpoint="/api/viking" />
+          <VikingModels endpoint="/api/viking" isAdmin={me.role === "admin"} />
         </>
       )
     case "nav":

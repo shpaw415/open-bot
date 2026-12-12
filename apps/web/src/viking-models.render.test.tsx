@@ -7,6 +7,7 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
+import { resetTeamModeCache } from "./team"
 import { VikingModels } from "./VikingModels"
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
@@ -17,36 +18,48 @@ async function flush(ms = 40) {
   })
 }
 
-function installFetch(viking: unknown) {
+function installFetch(
+  viking: unknown,
+  options: { teamMode?: "personal" | "team"; onModels?: () => void } = {},
+) {
   const realFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
+    if (path === "/api/models") options.onModels?.()
     const body =
       path === "/api/viking"
         ? viking
-        : path === "/api/models"
+        : path === "/api/keys"
           ? {
-              models: [
-                {
-                  providerID: "openai",
-                  modelID: "gpt-5-codex",
-                  name: "GPT-5 Codex",
-                },
-                { providerID: "xai", modelID: "grok-4.5", name: "Grok 4.5" },
-                {
-                  providerID: "zai-coding-plan",
-                  modelID: "glm-4.6v",
-                  name: "GLM 4.6V",
-                },
-                {
-                  providerID: "claude-code",
-                  modelID: "opus",
-                  name: "CLI Opus",
-                },
-              ],
-              connected: ["openai", "xai", "zai-coding-plan", "claude-code"],
+              team: {
+                mode: options.teamMode ?? "personal",
+                lockModelPicker: false,
+                lockWatchdog: false,
+              },
             }
-          : {}
+          : path === "/api/models"
+            ? {
+                models: [
+                  {
+                    providerID: "openai",
+                    modelID: "gpt-5-codex",
+                    name: "GPT-5 Codex",
+                  },
+                  { providerID: "xai", modelID: "grok-4.5", name: "Grok 4.5" },
+                  {
+                    providerID: "zai-coding-plan",
+                    modelID: "glm-4.6v",
+                    name: "GLM 4.6V",
+                  },
+                  {
+                    providerID: "claude-code",
+                    modelID: "opus",
+                    name: "CLI Opus",
+                  },
+                ],
+                connected: ["openai", "xai", "zai-coding-plan", "claude-code"],
+              }
+            : {}
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   }) as typeof fetch
   return () => {
@@ -54,15 +67,23 @@ function installFetch(viking: unknown) {
   }
 }
 
-async function renderViking(viking: unknown) {
-  const restore = installFetch(viking)
+async function renderViking(
+  viking: unknown,
+  options: {
+    teamMode?: "personal" | "team"
+    isAdmin?: boolean
+    onModels?: () => void
+  } = {},
+) {
+  resetTeamModeCache()
+  const restore = installFetch(viking, options)
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
   act(() => {
     root.render(
       <StrictMode>
-        <VikingModels endpoint="/api/viking" />
+        <VikingModels endpoint="/api/viking" isAdmin={options.isAdmin} />
       </StrictMode>,
     )
   })
@@ -73,6 +94,7 @@ async function renderViking(viking: unknown) {
       act(() => root.unmount())
       container.remove()
       restore()
+      resetTeamModeCache()
       await flush(5)
     },
   }
@@ -241,6 +263,65 @@ describe("VikingModels — embedding provider select", () => {
     } finally {
       globalThis.fetch = putFetch
       await cleanup()
+    }
+  })
+
+  test("team mode locks the form for members and points admins to the Team tab without waking OpenCode", async () => {
+    let modelFetches = 0
+    const memberView = await renderViking(
+      {
+        ...SAVED,
+        embedProvider: "cloudflare-workers-ai",
+        embedAccountId: "acct-team",
+        embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+        embedDimension: 1024,
+        vlmSource: "opencode",
+        vlmProvider: "openai",
+        vlmModel: "gpt-5-codex",
+      },
+      {
+        teamMode: "team",
+        isAdmin: false,
+        onModels: () => {
+          modelFetches += 1
+        },
+      },
+    )
+    try {
+      expect(memberView.container.textContent ?? "").toContain(
+        "Managed by your admin",
+      )
+      const saveButtons = [
+        ...memberView.container.querySelectorAll("button"),
+      ].filter((btn) => (btn.textContent ?? "").includes("Save"))
+      expect(saveButtons).toHaveLength(0)
+      expect(modelFetches).toBe(0)
+    } finally {
+      await memberView.cleanup()
+    }
+
+    const adminView = await renderViking(
+      {
+        ...SAVED,
+        embedProvider: "cloudflare-workers-ai",
+        embedAccountId: "acct-team",
+        embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+        embedDimension: 1024,
+        vlmSource: "custom",
+        vlmModel: "@cf/thinkingmachines/inkling-2-small",
+      },
+      { teamMode: "team", isAdmin: true },
+    )
+    try {
+      expect(adminView.container.textContent ?? "").toContain(
+        "Admin page (Team tab)",
+      )
+      const saveButtons = [
+        ...adminView.container.querySelectorAll("button"),
+      ].filter((btn) => (btn.textContent ?? "").includes("Save"))
+      expect(saveButtons).toHaveLength(0)
+    } finally {
+      await adminView.cleanup()
     }
   })
 })

@@ -346,6 +346,96 @@ test("saveTeamConfig canonicalizes and validates the voice overlay", () => {
   expect(getTeamConfig(db).providers.voice?.sttProvider).toBe("cloudflare-stt")
 })
 
+test("saveTeamConfig validates, normalizes, and redacts the viking overlay", () => {
+  const db = freshDb()
+  saveTeamConfig(db, {
+    providers: {
+      viking: {
+        embedProvider: "cloudflare-workers-ai",
+        embedAccountId: "acct-cf",
+        baseURL: "https://stale.example/v1",
+        apiKey: "cf-secret-token",
+        embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+        embedDimension: null,
+        vlmSource: null,
+        vlmProvider: "openai",
+        vlmModel: "@cf/thinkingmachines/inkling-2-small",
+      },
+    },
+  })
+  const saved = getTeamConfig(db)
+  expect(saved.providers.viking).toEqual({
+    embedProvider: "cloudflare-workers-ai",
+    embedAccountId: "acct-cf",
+    baseURL: null,
+    apiKey: "cf-secret-token",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: "1024",
+    vlmSource: "custom",
+    vlmProvider: null,
+    vlmModel: "@cf/thinkingmachines/inkling-2-small",
+  })
+  const { config, secrets } = redactTeamConfig(saved)
+  expect(config.providers.viking?.apiKey).toBeNull()
+  expect(secrets.viking).toEqual({ hasKey: true, fields: { apiKey: true } })
+  expect(JSON.stringify(config)).not.toContain("cf-secret-token")
+
+  saveTeamConfig(
+    db,
+    rawPatch({
+      providers: {
+        viking: {
+          embedProvider: "voyage",
+          embedDimension: 1024,
+          vlmSource: "opencode",
+          vlmProvider: "openai",
+          vlmModel: "gpt-5-codex",
+        },
+      },
+    }),
+  )
+  expect(getTeamConfig(db).providers.viking).toEqual({
+    embedProvider: "voyage",
+    embedAccountId: null,
+    baseURL: null,
+    apiKey: "cf-secret-token",
+    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    embedDimension: "1024",
+    vlmSource: "opencode",
+    vlmProvider: "openai",
+    vlmModel: "gpt-5-codex",
+  })
+
+  expect(() =>
+    saveTeamConfig(
+      db,
+      rawPatch({ providers: { viking: { embedProvider: "nope" } } }),
+    ),
+  ).toThrow(/unsupported viking embedding provider/)
+  expect(() =>
+    saveTeamConfig(
+      db,
+      rawPatch({ providers: { viking: { embedDimension: "0" } } }),
+    ),
+  ).toThrow(/invalid viking embedDimension/)
+  expect(() =>
+    saveTeamConfig(
+      db,
+      rawPatch({ providers: { viking: { vlmSource: "custom" } } }),
+    ),
+  ).toThrow(/cannot serve a custom VLM/)
+  expect(() =>
+    saveTeamConfig(
+      db,
+      rawPatch({
+        providers: {
+          viking: { vlmSource: "opencode", vlmProvider: "claude-code" },
+        },
+      }),
+    ),
+  ).toThrow(/unsupported viking VLM provider/)
+})
+
 test("teamWriteLocked only binds non-admins in team mode", () => {
   const db = freshDb()
   expect(teamWriteLocked(db, "user")).toBe(false)

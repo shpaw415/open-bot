@@ -2,13 +2,17 @@ import type { Db } from "@open-bot/db"
 import {
   type ChatKeyEntry,
   captureOpencodeAuth,
+  removeBrokerOpenAiAuth,
   restartOpencode,
+  restoreOpenAiOauthAuth,
   syncChatAuth,
   syncImageAuth,
   syncModel3dAuth,
+  syncOpenAiBrokerConfig,
   syncOpencodeAuth,
   syncSystem1,
   syncVideoAuth,
+  syncViking,
   syncWatchdogConfig,
 } from "./docker"
 import { basicOpencodeAuth as basic } from "./effort"
@@ -18,13 +22,24 @@ import {
   imageVaultSlug,
   model3dVaultSlug,
   resolveChatKeys,
+  resolveDesktopProviders,
   resolveImageProvider,
   resolveModel3dProvider,
   resolveSystem1,
   resolveVideoProvider,
+  resolveVikingProvider,
   system1VaultSlug,
   videoVaultSlug,
 } from "./key-vault"
+import {
+  clearTeamOpenAiOauth,
+  extractOpenAiOauthEntry,
+  getTeamOpenAiOauth,
+  hasDirectTeamOpenAiKey,
+  openaiOauthBrokerActive,
+  setTeamOpenAiOauth,
+  teamOpenAiOauthPublic,
+} from "./openai-oauth-broker"
 import { system1ProviderById } from "./system1"
 import {
   getTeamOpencodeAuth,
@@ -32,6 +47,8 @@ import {
   teamMode,
   teamOpencodeAuthPublic,
 } from "./team"
+import { vikingEmbedVaultSlug } from "./viking-embedding-catalog"
+import { OPENCODE_VLM_PROVIDERS } from "./viking-models"
 import {
   resolveWatchdogConfig,
   watchdogContainerPayload,
@@ -192,7 +209,7 @@ async function applyTeamChangeForUser(
       }
     }
   }
-  if (all || pushOpencodeAuth) {
+  if (all || pushOpencodeAuth || touches("openai")) {
     try {
       const appliedAuth = await pushTeamOpencodeAuth(db, userId, hub)
       if (appliedAuth) applied.opencodeAuth = appliedAuth
@@ -203,16 +220,136 @@ async function applyTeamChangeForUser(
         console.error(`team apply opencode auth ${userId}: ${message}`)
       }
     }
+    if (!openaiOauthBrokerActive(db)) {
+      try {
+        const cleaned = await cleanupOpenAiBrokerForUser(db, userId, hub)
+        if (cleaned) applied.openaiBrokerCleaned = true
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ""
+        applied.openaiBrokerError = message
+        console.error(`team apply openai broker cleanup ${userId}: ${message}`)
+      }
+    }
+  }
+  const viking = resolveVikingProvider(db, userId)
+  const vikingSlugs = viking
+    ? [
+        vikingEmbedVaultSlug(viking.value.embedProvider),
+        viking.value.vlmSource === "opencode"
+          ? (OPENCODE_VLM_PROVIDERS[viking.value.vlmProvider.trim()]
+              ?.vaultSlug ?? "")
+          : "",
+      ].filter(Boolean)
+    : []
+  if (
+    viking &&
+    (all ||
+      (pushOpencodeAuth && viking.value.vlmSource === "opencode") ||
+      vikingSlugs.some((slug) => touches(slug)))
+  ) {
+    const desktop = db.desktop(userId)
+    if (desktop) {
+      try {
+        const auth = resolveDesktopProviders(db, userId)
+        applied.viking = await syncViking(
+          userId,
+          desktop,
+          auth.viking,
+          auth.chatKeys,
+          auth.teamOpencodeAuth,
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ""
+        applied.vikingError = message
+        console.error(`team apply viking ${userId}: ${message}`)
+      }
+    }
   }
   return applied
 }
 
-/**
- * Merge the shared OpenCode auth snapshot into one desktop (team mode only).
- * Restarts opencode when something changed. Returns null when there is
- * nothing to push (personal mode, empty snapshot) — callers treat that as
- * "skipped", and push errors surface to the applied log like every surface.
- */
+function isBrokerOpenAiEntry(
+  db: Db,
+  entry: unknown,
+  adminLlmToken?: string,
+): boolean {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return false
+  const record = entry as { type?: unknown; key?: unknown }
+  if (record.type !== "api" || typeof record.key !== "string" || !record.key) {
+    return false
+  }
+  if (adminLlmToken && record.key === adminLlmToken) return true
+  return (
+    typeof db.userIdByLlmToken === "function" &&
+    db.userIdByLlmToken(record.key) !== null
+  )
+}
+
+export function stripBrokerOpenAiEntries(
+  db: Db,
+  captured: Record<string, unknown>,
+  adminLlmToken?: string,
+): Record<string, unknown> {
+  if (!isBrokerOpenAiEntry(db, captured.openai, adminLlmToken)) return captured
+  const copy = { ...captured }
+  delete copy.openai
+  return copy
+}
+
+export function ingestAdminOpenAiOauth(
+  db: Db,
+  captured: Record<string, unknown>,
+  adminLlmToken?: string,
+): void {
+  const oauth = extractOpenAiOauthEntry(captured)
+  if (oauth) {
+    setTeamOpenAiOauth(db, oauth)
+    return
+  }
+  if (isBrokerOpenAiEntry(db, captured.openai, adminLlmToken)) {
+    return
+  }
+  if (getTeamOpenAiOauth(db)) {
+    clearTeamOpenAiOauth(db)
+  }
+}
+
+export async function cleanupOpenAiBrokerForUser(
+  db: Db,
+  userId: string,
+  hub?: EventHub,
+): Promise<boolean> {
+  const desktop = db.desktop(userId)
+  const configChanged = await syncOpenAiBrokerConfig(userId, false)
+  let authChanged = false
+  if (desktop?.llmToken) {
+    const account = db.userById?.(userId)
+    const savedOauth =
+      teamMode(db) === "personal" && account?.role === "admin"
+        ? getTeamOpenAiOauth(db)
+        : null
+    if (savedOauth) {
+      const restored = await restoreOpenAiOauthAuth(
+        userId,
+        savedOauth,
+        desktop.llmToken,
+      )
+      if (restored) {
+        clearTeamOpenAiOauth(db)
+        authChanged = true
+      } else {
+        authChanged = await removeBrokerOpenAiAuth(userId, desktop.llmToken)
+      }
+    } else {
+      authChanged = await removeBrokerOpenAiAuth(userId, desktop.llmToken)
+    }
+  }
+  if ((configChanged || authChanged) && desktop) {
+    await restartOpencode(userId, { db, desktop, hub })
+  }
+  return configChanged || authChanged
+}
+
 export async function pushTeamOpencodeAuth(
   db: Db,
   userId: string,
@@ -220,20 +357,50 @@ export async function pushTeamOpencodeAuth(
 ): Promise<Record<string, unknown> | null> {
   if (teamMode(db) !== "team") return null
   const snapshot = getTeamOpencodeAuth(db)
-  if (!snapshot || Object.keys(snapshot.entries).length === 0) return null
-  const result = await syncOpencodeAuth(userId, snapshot.entries)
-  if (result.changed.length > 0) {
-    const desktop = db.desktop(userId)
+  const entries: Record<string, unknown> = { ...(snapshot?.entries ?? {}) }
+  const brokerActive = openaiOauthBrokerActive(db)
+  const desktop = db.desktop(userId)
+  if (brokerActive && desktop?.llmToken) {
+    entries.openai = { type: "api", key: desktop.llmToken }
+  }
+  if (Object.keys(entries).length === 0) return null
+  let configChanged = false
+  if (brokerActive) {
+    configChanged = await syncOpenAiBrokerConfig(userId, true)
+  } else if (hasDirectTeamOpenAiKey(db)) {
+    configChanged = await syncOpenAiBrokerConfig(userId, false)
+  }
+  const result = await syncOpencodeAuth(userId, entries)
+  if (result.changed.length > 0 || configChanged) {
     if (desktop) await restartOpencode(userId, { db, desktop, hub })
   }
-  return result
+  return configChanged ? { ...result, brokerConfigChanged: true } : result
 }
 
-/**
- * Capture the admin desktop's current provider auth, store it as the shared
- * snapshot, and fan it out. Returns null when the admin desktop is down or
- * the auth file is unreadable — the caller decides how to surface that.
- */
+export async function captureAdminOpenAiOauthIfNeeded(
+  db: Db,
+  adminUserId: string,
+): Promise<boolean> {
+  if (teamMode(db) !== "team") return false
+  if (getTeamOpenAiOauth(db) || hasDirectTeamOpenAiKey(db)) return false
+  const captured = await captureOpencodeAuth(adminUserId).catch(() => null)
+  if (!captured) return false
+  const oauth = extractOpenAiOauthEntry(captured)
+  if (!oauth) return false
+  setTeamOpenAiOauth(db, oauth)
+  return true
+}
+
+export async function disconnectTeamOpenAiOauth(db: Db, hub?: EventHub) {
+  clearTeamOpenAiOauth(db)
+  const results = await applyTeamChange(db, hub, { opencodeAuth: true })
+  return {
+    openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
+    applied: results.filter((result) => result.ok).length,
+    failed: results.filter((result) => !result.ok).length,
+  }
+}
+
 export async function refreshTeamOpencodeAuth(
   db: Db,
   adminUserId: string,
@@ -242,10 +409,14 @@ export async function refreshTeamOpencodeAuth(
   if (teamMode(db) !== "team") return null
   const captured = await captureOpencodeAuth(adminUserId)
   if (!captured) return null
-  const snapshot = setTeamOpencodeAuth(db, captured)
+  const adminDesktop = db.desktop(adminUserId)
+  ingestAdminOpenAiOauth(db, captured, adminDesktop?.llmToken)
+  const cleaned = stripBrokerOpenAiEntries(db, captured, adminDesktop?.llmToken)
+  const snapshot = setTeamOpencodeAuth(db, cleaned)
   const results = await applyTeamChange(db, hub, { opencodeAuth: true })
   return {
     ...teamOpencodeAuthPublic(snapshot),
+    openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
     applied: results.filter((result) => result.ok).length,
     failed: results.filter((result) => !result.ok).length,
   }

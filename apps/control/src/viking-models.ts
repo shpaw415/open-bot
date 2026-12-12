@@ -1,5 +1,6 @@
 import type { VikingProvider } from "@open-bot/db"
 import {
+  cloudflareEmbedBase,
   embedSupportsCustomVlm,
   vikingEmbedLabel,
 } from "./viking-embedding-catalog"
@@ -142,9 +143,11 @@ export function resolveVikingVlm(
       }
     }
     const customBase =
-      viking.embedProvider === "openai" && !viking.baseURL.trim()
-        ? "https://api.openai.com/v1"
-        : viking.baseURL.trim()
+      viking.embedProvider === "cloudflare-workers-ai"
+        ? cloudflareEmbedBase(viking.embedAccountId) || viking.baseURL.trim()
+        : viking.embedProvider === "openai" && !viking.baseURL.trim()
+          ? "https://api.openai.com/v1"
+          : viking.baseURL.trim()
     return {
       vlm: {
         backend: "openai",

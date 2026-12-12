@@ -25,6 +25,7 @@ import AccessibleDialog, {
 } from "../AccessibleDialog"
 import {
   api,
+  disconnectTeamOpenAiOauth,
   fetchTeamAdmin,
   fetchTeamQuotas,
   importTeamAdmin,
@@ -54,6 +55,7 @@ import {
 } from "../team"
 import { TeamChatFields } from "./TeamChatFields"
 import { TeamProviderFields } from "./TeamProviderFields"
+import { TeamVikingFields } from "./TeamVikingFields"
 import { TeamVoiceFields } from "./TeamVoiceFields"
 
 function modeLabel(mode: TeamMode) {
@@ -451,6 +453,8 @@ export function TeamTab({
               config: body.config,
               secrets: body.secrets,
               keys: body.keys,
+              ...(body.opencodeAuth ? { opencodeAuth: body.opencodeAuth } : {}),
+              ...(body.openaiOauth ? { openaiOauth: body.openaiOauth } : {}),
             }
           : prev,
       )
@@ -600,6 +604,7 @@ export function TeamTab({
   const catalog = data?.catalog ?? []
   const keys = data?.keys ?? []
   const opencodeAuth = data?.opencodeAuth ?? null
+  const openaiOauth = data?.openaiOauth ?? null
 
   async function syncOpencodeAuth() {
     setError("")
@@ -608,8 +613,11 @@ export function TeamTab({
     try {
       const body = await syncTeamOpencodeAuth()
       await load()
+      const total =
+        body.opencodeAuth.providers.length +
+        (body.openaiOauth?.connected ? 1 : 0)
       setNotice(
-        `Fournisseurs OpenCode partagés (${body.opencodeAuth.providers.length}) — ${body.opencodeAuth.applied} desktop(s) synchronisé(s)${body.opencodeAuth.failed > 0 ? `, ${body.opencodeAuth.failed} en échec` : ""}.`,
+        `Fournisseurs OpenCode partagés (${total}) — ${body.opencodeAuth.applied} desktop(s) synchronisé(s)${body.opencodeAuth.failed > 0 ? `, ${body.opencodeAuth.failed} en échec` : ""}.`,
       )
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "synchronize failed")
@@ -618,8 +626,27 @@ export function TeamTab({
     }
   }
 
+  async function disconnectOpenAiOauth() {
+    setError("")
+    setNotice("")
+    setBusy(true)
+    try {
+      const body = await disconnectTeamOpenAiOauth()
+      await load()
+      setNotice(
+        `OpenAI OAuth déconnecté pour l'équipe (${body.applied} desktop(s) mis à jour${body.failed > 0 ? `, ${body.failed} en échec` : ""}).`,
+      )
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "disconnect failed")
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const voiceProviders = data?.voiceProviders ?? []
   const providerCatalogs = data?.providerCatalogs ?? {}
+  const vikingEmbedProviders = data?.vikingEmbedProviders ?? []
+  const vikingVlmProviders = data?.vikingVlmProviders ?? []
 
   return (
     <>
@@ -801,12 +828,11 @@ export function TeamTab({
         <Typography variant="subtitle1">OpenCode providers</Typography>
         <Typography variant="caption" color="textSecondary">
           Shared with every desktop in team mode: the API-key providers from
-          your own Providers page. OAuth logins (ChatGPT/OpenAI, Copilot, …)
-          stay per-desktop — their refresh tokens rotate, so shared copies go
-          stale and get revoked. Merged per provider — user logins for other
-          providers stay. Synchronize re-reads your desktop and fans the
-          snapshot out; every admin login/logout also refreshes it
-          automatically.
+          your own Providers page, plus your OpenAI (ChatGPT Pro/Plus) OAuth
+          login brokered centrally through the control plane so one refresher
+          serves every team desktop without token reuse. Other OAuth logins stay
+          per-desktop. Synchronize re-reads your desktop and fans the snapshot
+          out; every admin login/logout also refreshes it automatically.
         </Typography>
         <Stack spacing={1.5} sx={{ mt: 1 }}>
           <Stack
@@ -815,12 +841,19 @@ export function TeamTab({
             alignItems="center"
             flexWrap="wrap"
           >
-            {opencodeAuth?.hasAuth ? (
-              opencodeAuth.providers.map((id) => (
-                <Chip key={id} size="small" color="success">
-                  {id}
-                </Chip>
-              ))
+            {opencodeAuth?.hasAuth || openaiOauth?.connected ? (
+              <>
+                {(opencodeAuth?.providers ?? []).map((id) => (
+                  <Chip key={id} size="small" color="success">
+                    {id}
+                  </Chip>
+                ))}
+                {openaiOauth?.connected ? (
+                  <Chip key="openai-oauth" size="small" color="success">
+                    openai (ChatGPT OAuth — brokered)
+                  </Chip>
+                ) : null}
+              </>
             ) : (
               <Chip size="small">Not captured</Chip>
             )}
@@ -838,10 +871,25 @@ export function TeamTab({
             >
               Synchronize
             </Button>
-            {opencodeAuth?.capturedAt ? (
+            {openaiOauth?.connected ? (
+              <Button
+                variant="outlined"
+                color="error"
+                disabled={busy}
+                onClick={() => void disconnectOpenAiOauth()}
+              >
+                Disconnect OpenAI OAuth
+              </Button>
+            ) : null}
+            {opencodeAuth?.capturedAt || openaiOauth?.capturedAt ? (
               <Typography variant="caption" color="textSecondary">
                 Captured{" "}
-                {new Date(opencodeAuth.capturedAt).toLocaleString("fr-CA")}
+                {new Date(
+                  Math.max(
+                    opencodeAuth?.capturedAt ?? 0,
+                    openaiOauth?.capturedAt ?? 0,
+                  ),
+                ).toLocaleString("fr-CA")}
               </Typography>
             ) : null}
           </Stack>
@@ -884,6 +932,17 @@ export function TeamTab({
                     values={overlay.chat ?? {}}
                     onChange={(field, value) =>
                       setOverlayValue("chat", field, value)
+                    }
+                  />
+                ) : section.section === "viking" ? (
+                  <TeamVikingFields
+                    embedProviders={vikingEmbedProviders}
+                    supportedVlmProviders={vikingVlmProviders}
+                    values={overlay.viking ?? {}}
+                    secrets={markers?.fields}
+                    keys={keys}
+                    onChange={(field, value) =>
+                      setOverlayValue("viking", field, value)
                     }
                   />
                 ) : section.section === "voice" ? (
@@ -1137,9 +1196,9 @@ export function TeamTab({
         <DialogTitle>Import your keys as the shared set?</DialogTitle>
         <DialogContent>
           <Typography variant="body2" sx={{ mt: 0.5 }}>
-            Copies your personal provider keys and provider setups (chat, image,
-            video, 3D, System 1, voice, watchdog) into the shared team set. Your
-            personal keys stay.
+            Copies your personal provider keys and provider setups (chat,
+            OpenViking, image, video, 3D, System 1, voice, watchdog) into the
+            shared team set. Your personal keys stay.
           </Typography>
         </DialogContent>
         <DialogActions>

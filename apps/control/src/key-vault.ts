@@ -1,16 +1,34 @@
-import type {
-  Db,
-  ImageProvider,
-  Model3dProvider,
-  System1Provider,
-  UserKey,
-  VideoProvider,
+import {
+  cloudflareAccountIdFromBaseURL,
+  type Db,
+  type ImageProvider,
+  inferVikingEmbedProvider,
+  type Model3dProvider,
+  type System1Provider,
+  type UserKey,
+  type VideoProvider,
+  type VikingProvider,
+  vikingProviderReady,
 } from "@open-bot/db"
 import { imageProviderById } from "./image-providers"
 import { model3dProviderById } from "./model3d-providers"
 import { system1FieldError, system1ProviderById } from "./system1"
-import { effectiveUserKey, getTeamConfig } from "./team"
+import {
+  effectiveUserKey,
+  getTeamConfig,
+  getTeamOpencodeAuth,
+  saveTeamConfig,
+  TEAM_VIKING_SEEDED_KEY,
+  teamMode,
+  vikingOverlayFromProvider,
+} from "./team"
 import { videoProviderById } from "./video-providers"
+import {
+  embedCatalogById,
+  isVikingEmbedProviderId,
+  vikingEmbedVaultSlug,
+} from "./viking-embedding-catalog"
+import type { OpencodeAuthEntry } from "./viking-models"
 
 type VaultFill = Pick<
   UserKey,
@@ -148,6 +166,7 @@ export const keyVault: KeyVaultSpec[] = [
       },
     ],
     usedBy: [
+      "OpenViking memory",
       "Image · Cloudflare Workers AI",
       "Image & video · xAI (Cloudflare Gateway)",
       "Desktop navigation · Cloudflare Jev / Clef",
@@ -159,7 +178,7 @@ export const keyVault: KeyVaultSpec[] = [
     description: "OpenAI API key for chat and media models.",
     chatProvider: true,
     fields: [apiKeyField("API key", "OpenAI API key")],
-    usedBy: ["Chat models", "Image & video · OpenAI"],
+    usedBy: ["Chat models", "OpenViking memory", "Image & video · OpenAI"],
   },
   {
     id: "google",
@@ -167,7 +186,7 @@ export const keyVault: KeyVaultSpec[] = [
     description: "Gemini API key for chat and media models.",
     chatProvider: true,
     fields: [apiKeyField("API key", "Gemini API key")],
-    usedBy: ["Chat models", "Image & video · Google"],
+    usedBy: ["Chat models", "OpenViking memory", "Image & video · Google"],
   },
   {
     id: "xai",
@@ -447,14 +466,143 @@ export function resolveChatKeys(
     .filter((item) => item.key !== "")
 }
 
-export function resolveDesktopProviders(db: Db, userId: string) {
+export function fillVikingFromVault(
+  value: VikingProvider,
+  vault: Pick<UserKey, "apiKey" | "accountId"> | null,
+): VikingProvider {
+  const entry = embedCatalogById(value.embedProvider)
+  const embedAccountId =
+    value.embedProvider === "cloudflare-workers-ai"
+      ? value.embedAccountId || vault?.accountId || ""
+      : value.embedAccountId
+  const apiKey =
+    entry?.keyMode === "hidden" ? "" : value.apiKey || vault?.apiKey || ""
   return {
-    viking: db.getVikingProvider(userId),
+    ...value,
+    apiKey,
+    embedAccountId,
+  }
+}
+
+export function resolveVikingProvider(
+  db: Db,
+  userId: string,
+): Resolved<VikingProvider> | null {
+  const config = getTeamConfig(db)
+  if (config.mode === "team") {
+    const overlay = config.providers.viking
+    if (
+      !overlay ||
+      !(overlay.embedProvider || overlay.embedModel || overlay.baseURL)
+    ) {
+      return null
+    }
+    const baseURL = overlay.baseURL ?? ""
+    const embedModel = overlay.embedModel ?? ""
+    const embedProvider =
+      overlay.embedProvider && isVikingEmbedProviderId(overlay.embedProvider)
+        ? overlay.embedProvider
+        : inferVikingEmbedProvider(baseURL, embedModel)
+    const entry = embedCatalogById(embedProvider)
+    const parsedDim = Number(overlay.embedDimension ?? "")
+    const embedDimension =
+      Number.isInteger(parsedDim) && parsedDim > 0
+        ? parsedDim
+        : (entry?.defaultDimension ?? 1536)
+    const vlmSource = overlay.vlmSource === "opencode" ? "opencode" : "custom"
+    const base: VikingProvider = {
+      baseURL,
+      apiKey: overlay.apiKey ?? "",
+      embedProvider,
+      embedAccountId:
+        overlay.embedAccountId ??
+        (embedProvider === "cloudflare-workers-ai"
+          ? cloudflareAccountIdFromBaseURL(baseURL)
+          : ""),
+      embedModel,
+      embedDimension,
+      vlmModel: overlay.vlmModel ?? "",
+      vlmSource,
+      vlmProvider: vlmSource === "opencode" ? (overlay.vlmProvider ?? "") : "",
+    }
+    const slug = vikingEmbedVaultSlug(base.embedProvider)
+    const vault = slug ? effectiveUserKey(db, userId, slug) : null
+    const filled = fillVikingFromVault(base, vault)
+    return {
+      value: filled,
+      keySource:
+        entry?.keyMode === "hidden" ? null : keySourceOf(base.apiKey, vault),
+    }
+  }
+  const raw = db.getVikingProvider(userId)
+  if (!raw) return null
+  const entry = embedCatalogById(raw.embedProvider)
+  const slug = vikingEmbedVaultSlug(raw.embedProvider)
+  const vault = slug ? effectiveUserKey(db, userId, slug) : null
+  const filled = fillVikingFromVault(raw, vault)
+  return {
+    value: filled,
+    keySource:
+      entry?.keyMode === "hidden" ? null : keySourceOf(raw.apiKey, vault),
+  }
+}
+
+export function ensureTeamVikingOverlay(db: Db): boolean {
+  const config = getTeamConfig(db)
+  if (config.mode !== "team") return false
+  if (config.providers.viking !== undefined) return false
+  if (db.getSetting(TEAM_VIKING_SEEDED_KEY) === "1") return false
+  const admins = db
+    .listUsers()
+    .filter((u) => u.role === "admin" && !u.disabled)
+    .sort((a, b) => a.createdAt - b.createdAt)
+  let source: VikingProvider | null = null
+  let fromLegacy = false
+  for (const admin of admins) {
+    const own = db.getRawVikingProvider(admin.id)
+    if (!own) continue
+    const slug = vikingEmbedVaultSlug(own.embedProvider)
+    const teamVault = slug ? db.getTeamKey(slug) : null
+    if (vikingProviderReady(fillVikingFromVault(own, teamVault))) {
+      source = own
+      break
+    }
+  }
+  if (!source) {
+    const legacy = db.getVikingProvider()
+    if (legacy) {
+      const slug = vikingEmbedVaultSlug(legacy.embedProvider)
+      const teamVault = slug ? db.getTeamKey(slug) : null
+      if (vikingProviderReady(fillVikingFromVault(legacy, teamVault))) {
+        source = legacy
+        fromLegacy = true
+      }
+    }
+  }
+  db.setSetting(TEAM_VIKING_SEEDED_KEY, "1")
+  if (!source) return false
+  const slug = vikingEmbedVaultSlug(source.embedProvider)
+  const teamVault = slug ? db.getTeamKey(slug) : null
+  const viking = vikingOverlayFromProvider(source, teamVault, fromLegacy)
+  saveTeamConfig(db, { providers: { viking } })
+  return true
+}
+
+export function resolveDesktopProviders(db: Db, userId: string) {
+  const teamAuth =
+    teamMode(db) === "team"
+      ? ((getTeamOpencodeAuth(db)?.entries as
+          | Record<string, OpencodeAuthEntry>
+          | undefined) ?? null)
+      : null
+  return {
+    viking: resolveVikingProvider(db, userId)?.value ?? null,
     image: resolveImageProvider(db, userId)?.value ?? null,
     system1: resolveSystem1(db, userId)?.value ?? null,
     video: resolveVideoProvider(db, userId)?.value ?? null,
     model3d: resolveModel3dProvider(db, userId)?.value ?? null,
     chatKeys: resolveChatKeys(db, userId),
+    teamOpencodeAuth: teamAuth,
   }
 }
 

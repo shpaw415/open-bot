@@ -33,8 +33,9 @@ import {
 } from "./env"
 import { EventHub } from "./events"
 import { setFileWatchSink } from "./file-watch"
-import { resolveDesktopProviders } from "./key-vault"
+import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { startModelCatalogRefresh } from "./model-refresh"
+import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks } from "./plugin-hooks"
@@ -55,7 +56,12 @@ import { reconcileSandboxes, startSandboxSweeper } from "./sandbox"
 import { createServer, eventTarget } from "./server"
 import { startStatsSampler } from "./stats"
 import { startStuckWatch } from "./stuck"
-import { pushTeamOpencodeAuth } from "./team-apply"
+import {
+  applyTeamChange,
+  captureAdminOpenAiOauthIfNeeded,
+  cleanupOpenAiBrokerForUser,
+  pushTeamOpencodeAuth,
+} from "./team-apply"
 import {
   dispatchThreadQueueFlush,
   drainThreadQueues,
@@ -72,6 +78,7 @@ if (!loaded.default) {
 }
 const ai = defineAi(loaded.default as AiConfigInput)
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+ensureTeamVikingOverlay(db)
 
 const defaultEmail = "admin@localhost"
 if (db.userCount() === 0) {
@@ -168,7 +175,18 @@ onDesktopUp(async (userId) => {
   // Team mode: the shared OpenCode provider auth rides every (re)create, so
   // a merged provider is usable the moment the desktop is back.
   try {
-    await pushTeamOpencodeAuth(db, userId, hub)
+    const account = db.userById(userId)
+    if (
+      account?.role === "admin" &&
+      (await captureAdminOpenAiOauthIfNeeded(db, userId))
+    ) {
+      await applyTeamChange(db, hub, { opencodeAuth: true })
+    } else {
+      await pushTeamOpencodeAuth(db, userId, hub)
+      if (!openaiOauthBrokerActive(db)) {
+        await cleanupOpenAiBrokerForUser(db, userId, hub)
+      }
+    }
   } catch (error: unknown) {
     console.error(
       `opencode auth sync failed for ${userId}: ${
@@ -288,6 +306,7 @@ setInterval(() => {
           auth.video,
           auth.model3d,
           auth.chatKeys,
+          auth.teamOpencodeAuth,
         ).catch((error: unknown) => {
           console.error(
             `desktop restart failed: ${

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import type { VikingProvider } from "@open-bot/db"
-import { resolveVikingEmbedding } from "./viking-embedding-catalog"
+import {
+  resolveVikingEmbedding,
+  vikingEmbedVaultSlug,
+} from "./viking-embedding-catalog"
 import {
   codexBootstrapFromOpencodeAuth,
   resolveVikingVlm,
@@ -232,11 +235,11 @@ describe("codexBootstrapFromOpencodeAuth", () => {
 })
 
 describe("resolveVikingEmbedding", () => {
-  test("Cloudflare derives the Workers AI endpoint from the account id", () => {
+  test("Cloudflare derives the Workers AI endpoint from the account id even if a stale baseURL is present", () => {
     expect(
       resolveVikingEmbedding({
         ...base,
-        baseURL: "",
+        baseURL: "https://api.openai.com/v1",
         apiKey: "cf-token",
         embedProvider: "cloudflare-workers-ai",
         embedAccountId: "acct-123",
@@ -250,6 +253,36 @@ describe("resolveVikingEmbedding", () => {
       apiBase: "https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1",
       dimension: 768,
     })
+    expect(
+      resolveVikingVlm(
+        {
+          ...base,
+          baseURL: "",
+          apiKey: "cf-token",
+          embedProvider: "cloudflare-workers-ai",
+          embedAccountId: "acct-123",
+          vlmSource: "custom",
+          vlmModel: "@cf/thinkingmachines/inkling-2-small",
+        },
+        null,
+        noVault,
+      ),
+    ).toEqual({
+      vlm: {
+        backend: "openai",
+        model: "@cf/thinkingmachines/inkling-2-small",
+        apiKey: "cf-token",
+        apiBase: "https://api.cloudflare.com/client/v4/accounts/acct-123/ai/v1",
+      },
+    })
+  })
+
+  test("vikingEmbedVaultSlug maps built-in vault providers only", () => {
+    expect(vikingEmbedVaultSlug("cloudflare-workers-ai")).toBe("cloudflare")
+    expect(vikingEmbedVaultSlug("openai")).toBe("openai")
+    expect(vikingEmbedVaultSlug("gemini")).toBe("google")
+    expect(vikingEmbedVaultSlug("voyage")).toBe("")
+    expect(vikingEmbedVaultSlug("local")).toBe("")
   })
 
   test("native providers map to their OpenViking runtime names", () => {

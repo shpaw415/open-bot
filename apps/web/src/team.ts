@@ -169,6 +169,23 @@ export const TEAM_OVERLAY_SECTIONS: TeamOverlaySection[] = [
     ],
   },
   {
+    section: "viking",
+    title: "OpenViking (memory)",
+    description:
+      "Shared embedding and VLM models for every user's OpenViking memory instance. Cloudflare, OpenAI, and Gemini reuse their Shared Keys entry when no key is entered here.",
+    fields: [
+      { field: "embedProvider", label: "Embedding provider" },
+      { field: "embedAccountId", label: "Cloudflare account ID" },
+      { field: "baseURL", label: "Base URL" },
+      { field: "apiKey", label: "API key" },
+      { field: "embedModel", label: "Embed model" },
+      { field: "embedDimension", label: "Embed dimension" },
+      { field: "vlmSource", label: "VLM source" },
+      { field: "vlmProvider", label: "VLM provider" },
+      { field: "vlmModel", label: "VLM model" },
+    ],
+  },
+  {
     section: "image",
     title: "Image generation",
     description: "Shared image provider setup.",

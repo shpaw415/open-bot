@@ -899,6 +899,7 @@ async function settleCronNotice(
         auth.video,
         auth.model3d,
         auth.chatKeys,
+        auth.teamOpencodeAuth,
       )
       desktopUp = true
       await readRun()
@@ -1019,6 +1020,7 @@ export async function fireCronJob(
       auth.video,
       auth.model3d,
       auth.chatKeys,
+      auth.teamOpencodeAuth,
     )
     db.touchDesktop(job.userId)
     const headers = {

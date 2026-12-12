@@ -110,6 +110,7 @@ export async function resetDesktop(
         auth.video,
         auth.model3d,
         auth.chatKeys,
+        auth.teamOpencodeAuth,
       ).catch(() => {})
     }
   }
@@ -160,6 +161,7 @@ export async function restoreDesktopVolumes(
         auth.video,
         auth.model3d,
         auth.chatKeys,
+        auth.teamOpencodeAuth,
       ).catch(() => {})
     }
   }

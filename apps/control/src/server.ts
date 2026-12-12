@@ -71,8 +71,10 @@ import {
   syncCliAuth,
   syncImageAuth,
   syncModel3dAuth,
+  syncOpenAiBrokerConfig,
   syncSystem1,
   syncVideoAuth,
+  syncViking,
   syncVikingCodexAuth,
   syncWatchdogConfig,
   writeProjectFile,
@@ -102,6 +104,7 @@ import {
   fillModel3dFromVault,
   fillSystem1FromVault,
   fillVideoFromVault,
+  fillVikingFromVault,
   imageVaultSlug,
   keyVaultFieldError,
   keyVaultPublic,
@@ -112,6 +115,7 @@ import {
   resolveModel3dProvider,
   resolveSystem1,
   resolveVideoProvider,
+  resolveVikingProvider,
   system1VaultSlug,
   videoVaultSlug,
 } from "./key-vault"
@@ -137,6 +141,11 @@ import {
   model3dProviderPublic,
   model3dProviders,
 } from "./model3d-providers"
+import {
+  clearTeamOpenAiOauth,
+  isCodexOauthModel,
+  openaiOauthBrokerActive,
+} from "./openai-oauth-broker"
 import { effectiveProto, insecureRedirect } from "./origin-guard"
 import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
@@ -269,6 +278,7 @@ import {
   embedCatalogById,
   isVikingEmbedProviderId,
   vikingEmbedCatalogPublic,
+  vikingEmbedVaultSlug,
 } from "./viking-embedding-catalog"
 import {
   failureDetail,
@@ -284,7 +294,11 @@ const vikingHealthAgentAnswers = new Map<
   { at: number; body: ReturnType<typeof vikingHealthSummary> }
 >()
 
-import { supportedVlmProviderIds, vikingBackendNames } from "./viking-models"
+import {
+  OPENCODE_VLM_PROVIDERS,
+  supportedVlmProviderIds,
+  vikingBackendNames,
+} from "./viking-models"
 import { createVikingSkills } from "./viking-skills"
 import { vikingUserKey } from "./viking-user"
 import {
@@ -469,7 +483,9 @@ async function vikingHealthAnswer(
 ): Promise<VikingHealth> {
   const checkedAt = Date.now()
   // Which upstream credential a search needs — names only, never a key.
-  const backends = vikingBackendNames(db.getVikingProvider(userId))
+  const backends = vikingBackendNames(
+    resolveVikingProvider(db, userId)?.value ?? null,
+  )
   const backendFields: Partial<VikingHealth> = backends
     ? {
         embeddingProvider: backends.embeddingProvider,
@@ -999,6 +1015,34 @@ async function applyVaultChange(
       }
     }
   }
+  const viking = resolveVikingProvider(db, user.id)
+  const vikingSlugs = viking
+    ? [
+        vikingEmbedVaultSlug(viking.value.embedProvider),
+        viking.value.vlmSource === "opencode"
+          ? (OPENCODE_VLM_PROVIDERS[viking.value.vlmProvider.trim()]
+              ?.vaultSlug ?? "")
+          : "",
+      ].filter(Boolean)
+    : []
+  if (viking && vikingSlugs.includes(changed.slug)) {
+    const desktop = db.desktop(user.id)
+    if (desktop) {
+      try {
+        const auth = resolveDesktopProviders(db, user.id)
+        applied.viking = await syncViking(
+          user.id,
+          desktop,
+          auth.viking,
+          auth.chatKeys,
+          auth.teamOpencodeAuth,
+        )
+      } catch (error) {
+        const message = error instanceof Error ? error.message : ""
+        applied.vikingError = message
+      }
+    }
+  }
   const failedVaultResync = await resyncPluginsForVaultSlug(
     db,
     user,
@@ -1154,6 +1198,7 @@ async function ensure(user: User, db: Db) {
     auth.video,
     auth.model3d,
     auth.chatKeys,
+    auth.teamOpencodeAuth,
   )
   opencodeBases.delete(user.id)
   db.touchDesktop(user.id)
@@ -1244,8 +1289,10 @@ export function createServer(
     async fetch(req, server) {
       const url = new URL(req.url)
       try {
-        if (url.pathname.startsWith("/llm/"))
+        if (url.pathname.startsWith("/llm/")) {
+          server.timeout(req, 0)
           return await handleLlm(req, url, ai, db)
+        }
         if (
           req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname === "/api/events"
@@ -2117,6 +2164,7 @@ async function api(
         auth.video,
         auth.model3d,
         auth.chatKeys,
+        auth.teamOpencodeAuth,
       ).catch(() => {})
       db.touchDesktop(user.id)
     }
@@ -2359,6 +2407,7 @@ async function api(
         lockWatchdog: team.lockWatchdog,
       },
       sources: {
+        viking: resolveVikingProvider(db, user.id)?.keySource ?? null,
         image: resolveImageProvider(db, user.id)?.keySource ?? null,
         video: resolveVideoProvider(db, user.id)?.keySource ?? null,
         model3d: resolveModel3dProvider(db, user.id)?.keySource ?? null,
@@ -2469,24 +2518,32 @@ async function api(
     return json(await vikingHealthAnswer(db, user.id))
   }
   if (url.pathname === "/api/viking" && req.method === "GET") {
+    const shared = teamMode(db) === "team"
     const saved = db.getVikingProvider(user.id)
+    const resolved = resolveVikingProvider(db, user.id)
+    const shown = shared ? resolved?.value : saved
+    const vaulted = resolved?.keySource === "vault"
     return json({
-      baseURL: saved?.baseURL ?? "",
-      hasKey: Boolean(saved?.apiKey),
-      embedProvider: saved?.embedProvider ?? "",
-      embedAccountId: saved?.embedAccountId ?? "",
-      embedModel: saved?.embedModel ?? "",
-      embedDimension: saved?.embedDimension || 1536,
-      vlmModel: saved?.vlmModel ?? "",
-      vlmSource: saved?.vlmSource ?? "custom",
-      vlmProvider: saved?.vlmProvider ?? "",
-      // OpenCode provider ids the VLM picker may offer; the models
-      // themselves come from /api/models (the desktop's live setup).
+      baseURL: shown?.baseURL ?? "",
+      hasKey: hasKey(shared, saved?.apiKey ?? "", resolved?.value.apiKey ?? ""),
+      keySource: resolved?.keySource ?? null,
+      embedProvider: shown?.embedProvider ?? "",
+      embedAccountId: vaulted
+        ? (resolved?.value.embedAccountId ?? "")
+        : (shown?.embedAccountId ?? ""),
+      embedModel: shown?.embedModel ?? "",
+      embedDimension: shown?.embedDimension || 1536,
+      vlmModel: shown?.vlmModel ?? "",
+      vlmSource: shown?.vlmSource ?? "custom",
+      vlmProvider: shown?.vlmProvider ?? "",
       supportedVlmProviders: supportedVlmProviderIds(),
       embedProviders: vikingEmbedCatalogPublic(),
     })
   }
   if (url.pathname === "/api/viking" && req.method === "PUT") {
+    if (teamMode(db) === "team") {
+      return json({ error: "team_locked" }, 403)
+    }
     const body = await readJson(req)
     const current = db.getVikingProvider(user.id)
     const typedKey = String(body.apiKey ?? "").trim()
@@ -2512,31 +2569,40 @@ async function api(
         400,
       )
     }
+    const entry = embedCatalogById(embedProvider)
     const next: VikingProvider = {
-      baseURL: String(body.baseURL ?? "").trim(),
-      apiKey: typedKey || current?.apiKey || "",
+      baseURL:
+        entry?.baseMode === "hidden" ? "" : String(body.baseURL ?? "").trim(),
+      apiKey:
+        entry?.keyMode === "hidden"
+          ? ""
+          : typedKey ||
+            (current?.embedProvider === embedProvider ? current.apiKey : ""),
       embedProvider,
-      embedAccountId: String(body.embedAccountId ?? "").trim(),
+      embedAccountId:
+        entry?.accountMode === "hidden"
+          ? ""
+          : String(body.embedAccountId ?? "").trim(),
       embedModel: String(body.embedModel ?? "").trim(),
       embedDimension: Number(body.embedDimension),
       vlmModel: String(body.vlmModel ?? "").trim(),
       vlmSource,
       vlmProvider: vlmSource === "opencode" ? vlmProvider : "",
     }
-    // Typed boolean (not a narrowing alias): vikingProviderReady is a
-    // type predicate, and an aliased negation would narrow the
-    // already-typed `next` to never inside the error branch.
-    const ready: boolean = vikingProviderReady(next)
+    const slug = vikingEmbedVaultSlug(embedProvider)
+    const vault = slug ? effectiveUserKey(db, user.id, slug) : null
+    const effective = fillVikingFromVault(next, vault)
+    const ready: boolean = vikingProviderReady(effective)
     if (!ready) {
-      const entry = embedCatalogById(embedProvider)
       const missing: string[] = []
-      if (entry?.accountMode === "required" && !next.embedAccountId)
+      if (entry?.accountMode === "required" && !effective.embedAccountId)
         missing.push("account id")
-      if (entry?.keyMode === "required" && !next.apiKey) missing.push("API key")
-      if (entry?.baseMode === "required" && !next.baseURL)
+      if (entry?.keyMode === "required" && !effective.apiKey)
+        missing.push("API key")
+      if (entry?.baseMode === "required" && !effective.baseURL)
         missing.push("base URL")
-      if (!next.embedModel) missing.push("embed model")
-      if (!next.vlmModel)
+      if (!effective.embedModel) missing.push("embed model")
+      if (!effective.vlmModel)
         missing.push(
           vlmSource === "opencode" ? "VLM provider and model" : "VLM model",
         )
@@ -2548,13 +2614,27 @@ async function api(
       )
     }
     db.setUserVikingProvider(user.id, next)
-    // Best effort: if this save switches to a Codex subscription VLM on a
-    // running desktop, push the current OpenCode tokens over now (the
-    // provider choice itself still applies on the next desktop start).
-    if (vlmSource === "opencode" && vlmProvider === "openai") {
+    const resolved = resolveVikingProvider(db, user.id)
+    const desktop = db.desktop(user.id)
+    let applied = false
+    if (desktop) {
+      try {
+        const auth = resolveDesktopProviders(db, user.id)
+        applied = await syncViking(
+          user.id,
+          desktop,
+          auth.viking,
+          auth.chatKeys,
+          auth.teamOpencodeAuth,
+        )
+      } catch {
+        applied = false
+      }
+    }
+    if (!applied && vlmSource === "opencode" && vlmProvider === "openai") {
       void syncVikingCodexAuth(user.id).catch(() => false)
     }
-    return json({ ok: true })
+    return json({ ok: true, applied, keySource: resolved?.keySource ?? null })
   }
   if (url.pathname === "/api/image" && req.method === "GET") {
     const saved = db.getImageProvider(user.id)
@@ -3369,6 +3449,9 @@ async function api(
     // excluded by the daemon; re-enable it so this login can proceed.
     if (typeof body.provider === "string" && !isCliProviderId(body.provider)) {
       await enableOpencodeProvider(user.id, body.provider).catch(() => false)
+      if (body.provider === "openai" && teamMode(db) === "team") {
+        await syncOpenAiBrokerConfig(user.id, false).catch(() => false)
+      }
     }
     const id = crypto.randomUUID()
     const session: LoginSession = {
@@ -3520,9 +3603,7 @@ async function api(
     }
     let note: string | undefined
     if (user.role === "admin" && teamMode(db) === "team") {
-      // The admin just removed a provider: refresh the shared snapshot
-      // before the restart below so the deleted entry cannot ride the
-      // stale snapshot back at the next boot.
+      if (providerId === "openai") clearTeamOpenAiOauth(db)
       await refreshTeamOpencodeAuth(db, user.id, hub).catch(
         (error: unknown) => {
           console.error(
@@ -4218,7 +4299,17 @@ async function connectedModels(user: User, db: Db) {
   const body = (await response.json()) as {
     all?: {
       id?: string
-      models?: Record<string, { name?: string; variants?: unknown }> | undefined
+      models?:
+        | Record<
+            string,
+            {
+              name?: string
+              variants?: unknown
+              api?: { id?: string }
+              options?: { reasoningMode?: string }
+            }
+          >
+        | undefined
     }[]
     connected?: unknown
   }
@@ -4226,6 +4317,7 @@ async function connectedModels(user: User, db: Db) {
     ? body.connected.filter((id): id is string => typeof id === "string")
     : []
   const connectedSet = new Set(connected)
+  const brokeredOpenAi = openaiOauthBrokerActive(db)
   const models: {
     providerID: string
     modelID: string
@@ -4235,6 +4327,16 @@ async function connectedModels(user: User, db: Db) {
   for (const provider of body.all ?? []) {
     if (!provider.id || !connectedSet.has(provider.id)) continue
     for (const [modelID, info] of Object.entries(provider.models ?? {})) {
+      if (
+        brokeredOpenAi &&
+        provider.id === "openai" &&
+        !isCodexOauthModel(
+          info?.api?.id || modelID,
+          info?.options?.reasoningMode,
+        )
+      ) {
+        continue
+      }
       const variants =
         info?.variants && typeof info.variants === "object"
           ? Object.keys(info.variants)

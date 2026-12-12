@@ -527,6 +527,139 @@ async function removeAndRunDetached(name: string, args: string[]) {
   }
 }
 
+function vikingContainerArgs(
+  n: ReturnType<typeof names>,
+  desktop: Desktop,
+  viking: VikingProvider,
+  vlm: ResolvedVikingVlm,
+): string[] {
+  return [
+    "--name",
+    n.viking,
+    "--network",
+    n.network,
+    "--network-alias",
+    "viking",
+    "--label",
+    "open-bot-role=viking",
+    "--label",
+    `open-bot-user=${n.key}`,
+    "--memory",
+    "1.5g",
+    "--cpus",
+    "1",
+    "-e",
+    `OPENVIKING_CONF_CONTENT=${JSON.stringify(vikingConfig(desktop, viking, vlm))}`,
+    ...(vlm.backend === "openai-codex"
+      ? [
+          "-e",
+          `OPENVIKING_CODEX_BOOTSTRAP_PATH=${VIKING_CODEX_BOOTSTRAP_PATH}`,
+          "-e",
+          `OPENVIKING_CODEX_AUTH_PATH=${VIKING_CODEX_AUTH_PATH}`,
+        ]
+      : []),
+    "-v",
+    `${n.vikingData}:/data`,
+    vikingImage,
+  ]
+}
+
+export function mergeOpencodeAuth(
+  volumeAuth: Record<string, OpencodeAuthEntry> | null,
+  teamAuth: Record<string, OpencodeAuthEntry> | null,
+  brokerToken?: string,
+): Record<string, OpencodeAuthEntry> | null {
+  if (!volumeAuth && !teamAuth) return null
+  const merged = { ...(volumeAuth ?? {}), ...(teamAuth ?? {}) }
+  if (
+    brokerToken &&
+    merged.openai?.type === "api" &&
+    merged.openai.key === brokerToken
+  ) {
+    delete merged.openai
+  }
+  return merged
+}
+
+async function currentVikingConf(name: string): Promise<string | null> {
+  const result = await sh(
+    ["docker", "inspect", "--format", "{{json .Config.Env}}", name],
+    undefined,
+    15_000,
+  )
+  if (result.code !== 0) return null
+  try {
+    const env = JSON.parse(result.stdout) as unknown
+    if (!Array.isArray(env)) return null
+    const prefix = "OPENVIKING_CONF_CONTENT="
+    const match = env.find(
+      (item): item is string =>
+        typeof item === "string" && item.startsWith(prefix),
+    )
+    return match ? match.slice(prefix.length) : null
+  } catch {
+    return null
+  }
+}
+
+export async function syncViking(
+  userId: string,
+  desktop: Desktop,
+  viking: VikingProvider | null,
+  chatKeys: ChatKeyEntry[] = [],
+  teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
+): Promise<boolean> {
+  if (!vikingProviderReady(viking)) return false
+  const n = names(userId)
+  if (!(await isRunning(n.viking))) return false
+  return withLifecycle(userId, async () => {
+    if (!(await isRunning(n.viking))) return false
+    const auth =
+      viking.vlmSource === "opencode"
+        ? mergeOpencodeAuth(
+            ((await captureOpencodeAuth(userId).catch(() => null)) as Record<
+              string,
+              OpencodeAuthEntry
+            > | null) ?? (await readOpencodeAuthFromVolume(userId)),
+            teamOpencodeAuth,
+            desktop.llmToken,
+          )
+        : null
+    const resolution = resolveVikingVlm(
+      viking,
+      auth,
+      (slug) => chatKeys.find((entry) => entry.slug === slug)?.key ?? "",
+    )
+    if ("error" in resolution) throw new Error(resolution.error)
+    const desired = JSON.stringify(
+      vikingConfig(desktop, viking, resolution.vlm),
+    )
+    const current = await currentVikingConf(n.viking)
+    if (current === desired) {
+      if (resolution.vlm.backend === "openai-codex") {
+        await syncVikingCodexAuth(userId).catch(() => false)
+      }
+      return false
+    }
+    const args = vikingContainerArgs(n, desktop, viking, resolution.vlm)
+    await removeAndRunDetached(n.viking, args)
+    const ready = await waitReadyWithHeal(
+      n.viking,
+      n.network,
+      1933,
+      "/health",
+      undefined,
+      180_000,
+      args,
+    )
+    if (resolution.vlm.backend === "openai-codex") {
+      await syncVikingCodexAuth(userId).catch(() => false)
+    }
+    await ensureVikingUser(`http://${ready.ip}:1933`, desktop.vikingKey)
+    return true
+  })
+}
+
 export async function startDesktop(
   userId: string,
   desktop: Desktop,
@@ -536,14 +669,11 @@ export async function startDesktop(
   video: VideoProvider | null = null,
   model3d: Model3dProvider | null = null,
   chatKeys: ChatKeyEntry[] = [],
+  teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
   if (await desktopAlreadyUp(userId)) {
-    // A desktop that is up is not failing to start: an earlier error is
-    // obsolete. The IDE's file watcher is otherwise started by the
-    // ladder's last step; a desktop that outlived a control-plane restart
-    // still needs it.
     startErrors.delete(userId)
     startFileWatch(userId)
     desktopUpRetry(userId)
@@ -552,8 +682,6 @@ export async function startDesktop(
   startErrors.delete(userId)
   const container = names(userId).opencode
   const seen = seenRunning.get(container)
-  // Seen running a moment ago: an ensure on a live desktop. The optimistic
-  // flag closes the gap until the job's own inspect answers.
   if (seen?.value && Date.now() - seen.at < SEEN_RUNNING_TTL_MS)
     startingWarm.add(userId)
   const job = withLifecycle(userId, async () => {
@@ -568,6 +696,7 @@ export async function startDesktop(
       video,
       model3d,
       chatKeys,
+      teamOpencodeAuth,
     )
   })
     .catch((error: unknown) => {
@@ -674,6 +803,7 @@ async function startDesktopInner(
   video: VideoProvider | null,
   model3d: Model3dProvider | null,
   chatKeys: ChatKeyEntry[],
+  teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null,
 ) {
   const n = names(userId)
   if (
@@ -734,7 +864,11 @@ async function startDesktopInner(
       }
       const auth =
         viking.vlmSource === "opencode"
-          ? await readOpencodeAuthFromVolume(userId)
+          ? mergeOpencodeAuth(
+              await readOpencodeAuthFromVolume(userId),
+              teamOpencodeAuth,
+              desktop.llmToken,
+            )
           : null
       const resolution = resolveVikingVlm(
         viking,
@@ -745,35 +879,7 @@ async function startDesktopInner(
         throw new HttpError(503, resolution.error, "viking_vlm_unresolved")
       }
       resolvedVlm.current = resolution.vlm
-      return [
-        "--name",
-        n.viking,
-        "--network",
-        n.network,
-        "--network-alias",
-        "viking",
-        "--label",
-        "open-bot-role=viking",
-        "--label",
-        `open-bot-user=${n.key}`,
-        "--memory",
-        "1.5g",
-        "--cpus",
-        "1",
-        "-e",
-        `OPENVIKING_CONF_CONTENT=${JSON.stringify(vikingConfig(desktop, viking, resolution.vlm))}`,
-        ...(resolution.vlm.backend === "openai-codex"
-          ? [
-              "-e",
-              `OPENVIKING_CODEX_BOOTSTRAP_PATH=${VIKING_CODEX_BOOTSTRAP_PATH}`,
-              "-e",
-              `OPENVIKING_CODEX_AUTH_PATH=${VIKING_CODEX_AUTH_PATH}`,
-            ]
-          : []),
-        "-v",
-        `${n.vikingData}:/data`,
-        vikingImage,
-      ]
+      return vikingContainerArgs(n, desktop, viking, resolution.vlm)
     })()
     return vikingArgsPromise
   }
@@ -1909,6 +2015,174 @@ export async function enableOpencodeProvider(
   const config = await readOpencodeConfig(userId)
   if (!config || !applyProviderEnable(config, providerId)) return false
   return writeOpencodeConfig(userId, config)
+}
+
+export const OPENAI_BROKER_BASE_URL = [
+  "$",
+  "{OPEN_BOT_CONTROL_URL}/llm/openai/v1",
+].join("")
+
+export function applyOpenAiBrokerToOpencodeConfig(
+  config: OpencodeConfig,
+  active: boolean,
+): boolean {
+  let changed = false
+  if (active) {
+    if (applyProviderEnable(config, "openai")) changed = true
+    const providers =
+      config.provider &&
+      typeof config.provider === "object" &&
+      !Array.isArray(config.provider)
+        ? (config.provider as Record<string, unknown>)
+        : {}
+    const existing =
+      providers.openai &&
+      typeof providers.openai === "object" &&
+      !Array.isArray(providers.openai)
+        ? (providers.openai as Record<string, unknown>)
+        : {}
+    const options =
+      existing.options &&
+      typeof existing.options === "object" &&
+      !Array.isArray(existing.options)
+        ? (existing.options as Record<string, unknown>)
+        : {}
+    if (options.baseURL !== OPENAI_BROKER_BASE_URL) {
+      config.provider = {
+        ...providers,
+        openai: {
+          ...existing,
+          options: {
+            ...options,
+            baseURL: OPENAI_BROKER_BASE_URL,
+          },
+        },
+      }
+      changed = true
+    }
+    return changed
+  }
+  const providers =
+    config.provider &&
+    typeof config.provider === "object" &&
+    !Array.isArray(config.provider)
+      ? (config.provider as Record<string, unknown>)
+      : null
+  const existing =
+    providers?.openai &&
+    typeof providers.openai === "object" &&
+    !Array.isArray(providers.openai)
+      ? (providers.openai as Record<string, unknown>)
+      : null
+  const options =
+    existing?.options &&
+    typeof existing.options === "object" &&
+    !Array.isArray(existing.options)
+      ? (existing.options as Record<string, unknown>)
+      : null
+  if (!options || options.baseURL !== OPENAI_BROKER_BASE_URL) return false
+  const nextOptions = { ...options }
+  delete nextOptions.baseURL
+  const nextOpenAi = { ...existing }
+  if (Object.keys(nextOptions).length === 0) delete nextOpenAi.options
+  else nextOpenAi.options = nextOptions
+  const nextProviders = { ...providers }
+  if (Object.keys(nextOpenAi).length === 0) delete nextProviders.openai
+  else nextProviders.openai = nextOpenAi
+  if (Object.keys(nextProviders).length === 0) delete config.provider
+  else config.provider = nextProviders
+  return true
+}
+
+export async function syncOpenAiBrokerConfig(
+  userId: string,
+  active: boolean,
+): Promise<boolean> {
+  const config = await readOpencodeConfig(userId)
+  if (!config || !applyOpenAiBrokerToOpencodeConfig(config, active)) {
+    return false
+  }
+  return writeOpencodeConfig(userId, config)
+}
+
+async function writeOpencodeAuthFile(
+  userId: string,
+  auth: Record<string, unknown>,
+): Promise<boolean> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return false
+  const result = await sh(
+    [
+      "docker",
+      "exec",
+      "-i",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "sh",
+      "-c",
+      'mkdir -p "$HOME/.local/share/opencode" && tmp="$HOME/.local/share/opencode/auth.json.tmp" && cat > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$HOME/.local/share/opencode/auth.json"',
+    ],
+    JSON.stringify(auth, null, 2),
+    15_000,
+  )
+  return result.code === 0
+}
+
+export async function removeBrokerOpenAiAuth(
+  userId: string,
+  brokerToken: string,
+): Promise<boolean> {
+  const auth = await captureOpencodeAuth(userId)
+  if (!auth) return false
+  const entry = auth.openai
+  if (
+    !entry ||
+    typeof entry !== "object" ||
+    Array.isArray(entry) ||
+    (entry as { type?: unknown }).type !== "api" ||
+    (entry as { key?: unknown }).key !== brokerToken
+  ) {
+    return false
+  }
+  const next = { ...auth }
+  delete next.openai
+  return writeOpencodeAuthFile(userId, next)
+}
+
+export async function restoreOpenAiOauthAuth(
+  userId: string,
+  oauth: {
+    refresh: string
+    access: string
+    expires: number
+    accountId?: string
+  },
+  brokerToken: string,
+): Promise<boolean> {
+  const auth = await captureOpencodeAuth(userId)
+  if (!auth) return false
+  const entry = auth.openai
+  const isBroker =
+    entry &&
+    typeof entry === "object" &&
+    !Array.isArray(entry) &&
+    (entry as { type?: unknown }).type === "api" &&
+    (entry as { key?: unknown }).key === brokerToken
+  if (entry !== undefined && !isBroker) return false
+  const next = {
+    ...auth,
+    openai: {
+      type: "oauth",
+      refresh: oauth.refresh,
+      access: oauth.access,
+      expires: oauth.expires,
+      ...(oauth.accountId ? { accountId: oauth.accountId } : {}),
+    },
+  }
+  return writeOpencodeAuthFile(userId, next)
 }
 
 export async function opencodeDisabledProviders(
