@@ -1,13 +1,15 @@
 import Alert from "@shpaw415/mui-lite/Alert"
-import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
-import Divider from "@shpaw415/mui-lite/Divider"
-import IconButton from "@shpaw415/mui-lite/IconButton"
-import { CircularProgress } from "@shpaw415/mui-lite/Progress"
-import Skeleton from "@shpaw415/mui-lite/Skeleton"
-import TextField from "@shpaw415/mui-lite/TextField"
-import Typography from "@shpaw415/mui-lite/Typography"
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react"
+import {
+  type ReactNode,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -15,434 +17,249 @@ import AccessibleDialog, {
 } from "../AccessibleDialog"
 import { api } from "../api"
 import { patchSearch, searchParam, usePaneNav } from "../back-nav"
-import { Chip } from "../chip"
 import type { EventStream } from "../hooks"
-import { useMobile } from "../hooks"
 import {
   AddIcon,
-  ChevronRightIcon,
-  DeleteIcon,
+  ContentCopyIcon,
+  EditIcon,
   FolderIcon,
   RefreshIcon,
 } from "../icons"
 import { OPEN_PROJECT_EVENT, takePendingProject } from "../open-project"
 import { PARAM_FILE, PARAM_PROJECT, workspacePath } from "../routes"
-import Stack from "../stack"
-import { Tip } from "../Tip"
+import { normalizeSearchText } from "../search"
 import { Ide } from "./Ide"
 import { groupProjects } from "./project-groups"
 import type { ProjectInfo } from "./types"
+import "./projects.css"
 
-const EASE = "cubic-bezier(0.2, 0, 0, 1)"
-const SKELETON_ROWS = ["a", "b", "c", "d", "e", "f"]
-const ROW_SHADOW =
-  "0 1px 2px rgba(0, 0, 0, 0.10), 0 2px 8px rgba(0, 0, 0, 0.08)"
-const BORDER_REST = "rgba(var(--text-main), 0.14)"
-const META = "rgba(var(--text-main), 0.62)"
-const META_FADED = "rgba(var(--text-main), 0.45)"
+type Action =
+  | { kind: "create" | "link" }
+  | { kind: "rename" | "remove"; project: ProjectInfo }
+const labels = {
+  create: "Nouveau projet",
+  link: "Lier un dossier",
+  rename: "Renommer le projet",
+  remove: "Retirer de la liste",
+}
+const categories = { all: "Tous", general: "Généraux", plugins: "Extensions" }
+const collator = new Intl.Collator("fr", { numeric: true, sensitivity: "base" })
+const date = new Intl.DateTimeFormat("fr", { dateStyle: "medium" })
 
-const NARROW = "@media (max-width: 419.95px)"
-const REDUCED = "@media (prefers-reduced-motion: reduce)"
-
-function slugify(name: string): string {
-  return name
+// Mirror the control plane's projectName, slugifyName and resolveCustomProjectPath.
+export function projectDraft(name: string, folder: string) {
+  const path = folder
     .trim()
+    .replace(/^~\//, "/home/agent/")
+    .replace(/\/+$/g, "")
+  const display = name.trim().replace(/\s+/g, " ")
+  const effective = display || path.split("/").pop() || ""
+  const slug = effective
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
+    .slice(0, 64)
+    .replace(/-+$/g, "")
+  const invalid =
+    folder.trim() &&
+    (!path.startsWith("/home/agent/") ||
+      path.length > 256 ||
+      path.includes("\\") ||
+      path.includes("\0") ||
+      path
+        .slice(12)
+        .split("/")
+        .some((part) => !part || part === "." || part === ".."))
+  return {
+    name: display,
+    path,
+    slug,
+    error: invalid
+      ? "Indiquez un dossier sous /home/agent, par exemple ~/workspace/site."
+      : effective.length > 80
+        ? "Choisissez un nom de 80 caractères maximum."
+        : effective && !slug
+          ? "Le nom doit contenir une lettre de A à Z ou un chiffre."
+          : "",
+  }
 }
 
-function createdLabel(ms: number): string {
-  const date = new Date(ms)
-  return date.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year:
-      date.getFullYear() === new Date().getFullYear() ? undefined : "numeric",
-  })
-}
-
-function initials(name: string): string {
-  const words = name.trim().split(/\s+/).filter(Boolean)
-  if (words.length === 0) return "•"
-  return words
-    .slice(0, 2)
-    .map((word) => word[0])
-    .join("")
-    .toUpperCase()
-}
-
-const tint = {
-  general: {
-    background: "rgba(var(--bg-primary-main), 0.14)",
-    border: "rgba(var(--bg-primary-main), 0.30)",
-    color: "rgb(var(--bg-primary-main))",
-  },
-  plugin: {
-    background: "rgba(var(--bg-secondary-main), 0.16)",
-    border: "rgba(var(--bg-secondary-main), 0.30)",
-    color: "rgb(var(--bg-secondary-main))",
-  },
-} as const
-
-function ProjectCard({
-  project,
-  plugin,
-  onOpen,
-  onRemove,
-}: {
-  project: ProjectInfo
-  plugin: boolean
-  onOpen: (project: ProjectInfo) => void
-  onRemove: (project: ProjectInfo) => void
-}) {
-  const palette = plugin ? tint.plugin : tint.general
-  const narrow = useMobile(419.95)
-  return (
-    <Box
-      role="button"
-      tabIndex={0}
-      aria-label={`Ouvrir ${project.name}`}
-      onClick={() => onOpen(project)}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault()
-          onOpen(project)
-        }
-      }}
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        gap: 1.5,
-        minHeight: narrow ? 68 : 64,
-        p: narrow ? "10px 12px" : "12px 12px 12px 14px",
-        borderRadius: "16px",
-        borderStyle: "solid",
-        borderWidth: "1px",
-        borderColor: BORDER_REST,
-        backgroundColor: "background.paper",
-        cursor: "pointer",
-        transition: `border-color 150ms ${EASE}, background-color 150ms ${EASE}, transform 180ms ${EASE}, box-shadow 180ms ${EASE}`,
-        "&:hover": {
-          borderColor: "rgba(var(--bg-primary-main), 0.55) !important",
-          backgroundColor: "action.hover !important",
-          transform: "translateY(-1px)",
-          boxShadow: ROW_SHADOW,
-          "& .proj-chevron": { opacity: 1 },
-        },
-        "&:active": { transform: "scale(0.99)" },
-        "&:focus-visible": {
-          outline: "2px solid",
-          outlineColor: "primary.main",
-          outlineOffset: "2px",
-          backgroundColor: "action.hover !important",
-        },
-        [REDUCED]: {
-          transition: "none",
-          "&:hover, &:active": { transform: "none", boxShadow: "none" },
-        },
-      }}
-    >
-      <Box
-        sx={{
-          width: narrow ? 36 : 40,
-          height: narrow ? 36 : 40,
-          borderRadius: narrow ? "10px" : "12px",
-          borderStyle: "solid",
-          borderWidth: "1px",
-          borderColor: palette.border,
-          backgroundColor: palette.background,
-          color: palette.color,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          flexShrink: 0,
-          position: "relative",
-          userSelect: "none",
-        }}
-      >
-        <Typography
-          sx={{
-            fontSize: 15,
-            fontWeight: 700,
-            lineHeight: 1,
-            letterSpacing: "0.02em",
-          }}
-        >
-          {initials(project.name)}
-        </Typography>
-        {plugin ? (
-          <Box
-            sx={{
-              position: "absolute",
-              top: -3,
-              right: -3,
-              width: 10,
-              height: 10,
-              borderRadius: "50%",
-              backgroundColor: tint.plugin.color,
-              border: "2px solid",
-              borderColor: "background.paper",
-              boxSizing: "content-box",
-            }}
-          />
-        ) : null}
-      </Box>
-      <Stack spacing={0.25} sx={{ flex: 1, minWidth: 0 }}>
-        <Tip title={project.name}>
-          <Typography
-            sx={{
-              fontSize: 15,
-              fontWeight: 600,
-              lineHeight: "22px",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {project.name}
-          </Typography>
-        </Tip>
-        <Tip title={project.path}>
-          <Typography
-            sx={{
-              fontSize: 12,
-              lineHeight: "18px",
-              color: META,
-              fontFamily:
-                "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {project.path}
-          </Typography>
-        </Tip>
-      </Stack>
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        sx={{ flexShrink: 0 }}
-      >
-        <Typography
-          variant="caption"
-          sx={{
-            color: META,
-            fontWeight: 500,
-            fontVariantNumeric: "tabular-nums",
-            whiteSpace: "nowrap",
-            userSelect: "none",
-          }}
-        >
-          {createdLabel(project.createdAt)}
-        </Typography>
-        <Box
-          className="proj-divider"
-          sx={{
-            width: 1,
-            height: 20,
-            backgroundColor: "divider",
-            [NARROW]: { display: "none" },
-          }}
-        />
-        <Box
-          className="proj-chevron"
-          sx={{
-            display: "flex",
-            color: META_FADED,
-            opacity: 0.7,
-            transition: `opacity 150ms ${EASE}`,
-            [NARROW]: { display: "none" },
-          }}
-        >
-          <ChevronRightIcon width={18} height={18} />
-        </Box>
-        <Box
-          className="proj-del"
-          sx={{
-            display: "flex",
-            "& svg": { color: META },
-            "& button:hover": {
-              backgroundColor: "rgba(var(--bg-error-main), 0.10) !important",
-            },
-            "& button:hover svg": {
-              color: "rgb(var(--bg-error-main))",
-            },
-          }}
-        >
-          <Tip title="Retirer le lien du projet">
-            <IconButton
-              size="small"
-              aria-label={`Retirer ${project.name}`}
-              onClick={(event) => {
-                event.stopPropagation()
-                onRemove(project)
-              }}
-            >
-              <DeleteIcon width={18} height={18} />
-            </IconButton>
-          </Tip>
-        </Box>
-      </Stack>
-    </Box>
-  )
-}
-
-function SectionHeader({
-  label,
-  count,
-  hint,
-  palette,
-}: {
-  label: string
-  count: number
-  hint?: string
-  palette: (typeof tint)["general"] | (typeof tint)["plugin"]
-}) {
-  return (
-    <Stack
-      direction="row"
-      spacing={1}
-      alignItems="center"
-      component="h3"
-      sx={{ m: 0, mt: 2.5, mb: 1, px: 0.25 }}
-    >
-      <Typography
-        variant="caption"
-        sx={{
-          color: "text.secondary",
-          fontWeight: 700,
-          fontSize: 11,
-          textTransform: "uppercase",
-          letterSpacing: "0.08em",
-          lineHeight: "20px",
-        }}
-      >
-        {label}
-      </Typography>
-      <Chip
-        size="small"
-        sx={{
-          height: 20,
-          borderRadius: "8px",
-          bgcolor: palette.background,
-          color: palette.color,
-          "& .MUI_Chip_Content": {
-            padding: 0,
-            paddingRight: "8px",
-            paddingLeft: "8px",
-            fontSize: 12,
-            fontWeight: 600,
-            lineHeight: "20px",
-          },
-        }}
-      >
-        {count}
-      </Chip>
-      {hint ? (
-        <Typography
-          variant="caption"
-          sx={{
-            color: META_FADED,
-            ml: "auto",
-            fontFamily:
-              "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
-            display: { xs: "none", md: "block" },
-          }}
-        >
-          {hint}
-        </Typography>
-      ) : null}
-    </Stack>
-  )
-}
-
-function SkeletonRow() {
-  return (
-    <Box
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        gap: 1.5,
-        minHeight: 64,
-        p: "12px 12px 12px 14px",
-        borderRadius: "16px",
-        borderStyle: "solid",
-        borderWidth: "1px",
-        borderColor: BORDER_REST,
-        backgroundColor: "background.paper",
-      }}
-    >
-      <Skeleton variant="rounded" width={40} height={40} />
-      <Stack spacing={1} sx={{ flex: 1 }}>
-        <Skeleton variant="text" width="55%" height={15} />
-        <Skeleton variant="text" width="85%" height={12} />
-      </Stack>
-      <Skeleton variant="rounded" width={48} height={14} />
-    </Box>
-  )
-}
-
-function StatePanel({
-  glyph,
-  title,
-  body,
+function ProjectDialog({
   action,
+  projects,
+  close,
+  commit,
 }: {
-  glyph: ReactNode
-  title: string
-  body: string
-  action?: ReactNode
+  action: Action
+  projects: ProjectInfo[]
+  close: () => void
+  commit: (project: ProjectInfo, action: Action) => void
 }) {
+  const target = "project" in action ? action.project : null
+  const link = action.kind === "link"
+  const remove = action.kind === "remove"
+  const [name, setName] = useState(target?.name ?? "")
+  const [folder, setFolder] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const heading = useId()
+  const draft = projectDraft(name, folder)
+  const path =
+    target?.path ??
+    (link
+      ? draft.path
+      : draft.slug
+        ? `/home/agent/workspace/${draft.slug}`
+        : "")
+  const stale =
+    target &&
+    !projects.some(
+      (p) =>
+        p.id === target.id && p.name === target.name && p.path === target.path,
+    )
+  const problem = stale
+    ? "Ce projet a changé. Fermez cette fenêtre et vérifiez la liste."
+    : remove
+      ? ""
+      : draft.error ||
+        (projects.some((p) => p.id !== target?.id && p.path === path)
+          ? "Ce dossier est déjà lié."
+          : projects.some((p) => p.id !== target?.id && p.name === draft.name)
+            ? "Ce nom est déjà utilisé."
+            : "")
+  const disabled =
+    busy ||
+    !!problem ||
+    (!remove &&
+      (!draft.slug || (link && !draft.path) || draft.name === target?.name))
+  async function submit() {
+    if (disabled) return
+    setError("")
+    setBusy(true)
+    try {
+      const endpoint = target
+        ? `/api/projects/${encodeURIComponent(target.id)}`
+        : "/api/projects"
+      if (remove && target) {
+        await api(endpoint, { method: "DELETE" })
+        commit(target, action)
+      } else {
+        const { project } = await api<{ project: ProjectInfo }>(endpoint, {
+          method: target ? "PATCH" : "POST",
+          body: JSON.stringify({
+            name: draft.name,
+            ...(link ? { path: draft.path } : {}),
+          }),
+        })
+        commit(project, action)
+      }
+    } catch (e) {
+      setError(
+        e instanceof Error
+          ? e.message
+          : "Opération non confirmée. Vérifiez la liste avant de réessayer.",
+      )
+      setBusy(false)
+    }
+  }
   return (
-    <Stack
-      alignItems="center"
-      spacing={1.5}
-      sx={{ py: 8, px: 3, maxWidth: 420, mx: "auto", textAlign: "center" }}
+    <AccessibleDialog
+      open
+      aria-labelledby={heading}
+      suspendEscape={busy}
+      onClose={() => !busy && close()}
     >
-      <Box
-        sx={{
-          position: "relative",
-          width: 120,
-          height: 120,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "center",
-          mb: 0.5,
-        }}
-      >
-        <Box
-          sx={{
-            position: "absolute",
-            inset: 0,
-            borderRadius: "50%",
-            border: "1px dashed",
-            borderColor: "divider",
-          }}
-        />
-        <Box
-          sx={{
-            width: 96,
-            height: 96,
-            borderRadius: "50%",
-            backgroundColor: "action.hover",
-            color: "text.secondary",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
+      <DialogTitle id={heading}>{labels[action.kind]}</DialogTitle>
+      <DialogContent>
+        <form
+          className="project-fields"
+          onSubmit={(e) => {
+            e.preventDefault()
+            void submit()
           }}
         >
-          {glyph}
-        </Box>
-      </Box>
-      <Typography sx={{ fontSize: 16, fontWeight: 600 }}>{title}</Typography>
-      <Typography variant="body2" sx={{ color: "text.secondary" }}>
-        {body}
-      </Typography>
-      {action}
-    </Stack>
+          {link && (
+            <label>
+              Dossier existant sur le bureau Open-bot
+              <input
+                required
+                disabled={busy}
+                value={folder}
+                placeholder="~/workspace/mon-site"
+                onChange={(e) => {
+                  setFolder(e.currentTarget.value)
+                  setError("")
+                }}
+              />
+            </label>
+          )}
+          {!remove && (
+            <label>
+              {link ? "Nom du projet (facultatif)" : "Nom du projet"}
+              <input
+                required={!link}
+                disabled={busy}
+                value={name}
+                placeholder={
+                  link
+                    ? draft.path.split("/").pop() || "Nom du dossier"
+                    : "Mon application"
+                }
+                onChange={(e) => {
+                  setName(e.currentTarget.value)
+                  setError("")
+                }}
+              />
+            </label>
+          )}
+          {remove ? (
+            <p>
+              « {target?.name} » disparaîtra de la liste et des mentions
+              @projects. Les fichiers restent dans ce dossier. Vous pourrez le
+              lier à nouveau.
+            </p>
+          ) : (
+            <p>
+              {target
+                ? "Seul le nom affiché change. Le dossier reste à son emplacement actuel."
+                : link
+                  ? "Le dossier doit déjà exister sous /home/agent. Sans nom, le projet reprend celui du dossier."
+                  : "Open-bot crée ce dossier sur le bureau ou utilise son contenu s’il existe déjà."}
+            </p>
+          )}
+          {!remove && (
+            <button hidden type="submit" disabled={disabled}>
+              Enregistrer
+            </button>
+          )}
+          {path && <code>{path}</code>}
+          {(problem || error) && (
+            <Alert severity="error">{problem || error}</Alert>
+          )}
+        </form>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={busy} onClick={close}>
+          Annuler
+        </Button>
+        <Button
+          disabled={disabled}
+          variant="contained"
+          color={remove ? "error" : "primary"}
+          onClick={() => void submit()}
+        >
+          {busy
+            ? "En cours…"
+            : remove
+              ? labels.remove
+              : target
+                ? "Enregistrer"
+                : link
+                  ? "Lier et ouvrir"
+                  : "Créer et ouvrir"}
+        </Button>
+      </DialogActions>
+    </AccessibleDialog>
   )
 }
 
@@ -455,407 +272,338 @@ export function Projects({
   threadBar?: ReactNode
   onThreadDock?: (el: HTMLDivElement | null) => void
 }) {
-  const mobile = useMobile()
+  const nav = usePaneNav()
+  const { pushSearch, active, pathname } = nav
+  const visible = pathname === workspacePath("projects")
+  const id = visible ? searchParam(nav.search, PARAM_PROJECT) : ""
   const [projects, setProjects] = useState<ProjectInfo[] | null>(null)
-  const [error, setError] = useState("")
-  const [loadError, setLoadError] = useState("")
-  const [selected, setSelected] = useState<ProjectInfo | null>(null)
-  const [createOpen, setCreateOpen] = useState(false)
-  const [name, setName] = useState("")
-  const [folder, setFolder] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [removing, setRemoving] = useState<ProjectInfo | null>(null)
-
-  const load = useCallback(() => {
-    api<{ projects: ProjectInfo[] }>("/api/projects")
-      .then((body) => {
-        setProjects(body.projects ?? [])
-        setLoadError("")
-      })
-      .catch((caught) =>
-        setLoadError(caught instanceof Error ? caught.message : "load failed"),
-      )
+  const [failed, setFailed] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [notice, setNotice] = useState("")
+  const [action, setAction] = useState<Action | null>(null)
+  useEffect(() => {
+    if (!visible || id) setAction(null)
+  }, [visible, id])
+  const [query, setQuery] = useState("")
+  const [category, setCategory] = useState<keyof typeof categories>("all")
+  const [sort, setSort] = useState("recent")
+  const generation = useRef(0)
+  const latest = useRef(nav)
+  latest.current = nav
+  const load = useCallback(async () => {
+    const request = ++generation.current
+    setLoading(true)
+    try {
+      const body = await api<{ projects: ProjectInfo[] }>("/api/projects")
+      if (request !== generation.current) return
+      if (!Array.isArray(body.projects)) throw new Error("Invalid project list")
+      setProjects(body.projects)
+      setFailed(false)
+    } catch {
+      if (request === generation.current) setFailed(true)
+    } finally {
+      if (request === generation.current) setLoading(false)
+    }
   }, [])
-
   useEffect(() => {
-    load()
-  }, [load])
-
-  useEffect(() => {
-    if (!subscribe) return
-    return subscribe((event) => {
-      if (event.type === "projects.changed") load()
+    if (!visible) return
+    void load()
+    const unsubscribe = subscribe?.((event) => {
+      if (event.type === "projects.changed") void load()
     })
-  }, [subscribe, load])
-
-  // "Open this project" pipeline (search results, future links): an event
-  // for the mounted view, plus a pending slot for the race where the pick
-  // navigated to /projects and this view mounts after the event fired.
-  // The open project rides ?id= (and its file ?file=): Back returns to
-  // the list, Forward/reload reopen the IDE where the user left it.
-  const paneNav = usePaneNav()
-  const { pushSearch, backOr } = paneNav
-  const paneNavRef = useRef(paneNav)
-  paneNavRef.current = paneNav
-  const locationSearch = paneNav.search
-  const projectParam = searchParam(locationSearch, PARAM_PROJECT)
-  const appliedProjectRef = useRef(projectParam)
-  const [pendingOpen, setPendingOpen] = useState("")
-
-  function openProject(project: ProjectInfo) {
-    appliedProjectRef.current = project.id
-    setSelected(project)
-    pushSearch({ [PARAM_PROJECT]: project.id, [PARAM_FILE]: null })
-  }
-
-  useEffect(() => {
-    if (appliedProjectRef.current === projectParam) return
-    appliedProjectRef.current = projectParam
-    if (!projectParam) {
-      if (selected) {
-        setSelected(null)
-        load()
-      }
-      return
+    return () => {
+      generation.current++
+      unsubscribe?.()
     }
-    if (selected?.id !== projectParam) setPendingOpen(projectParam)
-  }, [projectParam, selected, load])
+  }, [load, subscribe, visible])
+  const open = useCallback(
+    (projectId: string) =>
+      pushSearch({ [PARAM_PROJECT]: projectId, [PARAM_FILE]: null }),
+    [pushSearch],
+  )
   useEffect(() => {
-    const onOpen = (event: Event) => {
-      // Split panes each mount this view; only the active pane answers
-      // the global open-project event.
-      if (!paneNavRef.current.active) return
-      const id = (event as CustomEvent<{ projectId?: string }>).detail
-        ?.projectId
-      if (!id) return
-      setPendingOpen(id)
+    if (!visible || !active) return
+    function consume() {
+      const pending = takePendingProject()
+      if (pending) open(pending)
     }
-    window.addEventListener(OPEN_PROJECT_EVENT, onOpen)
-    return () => window.removeEventListener(OPEN_PROJECT_EVENT, onOpen)
-  }, [])
-  useEffect(() => {
-    const raced = takePendingProject()
-    if (raced) {
-      setPendingOpen(raced)
-      return
-    }
-    // URL restore: /projects?id=X selects that project through the same
-    // pipeline — no second mechanism. Back/Forward and reload then land on
-    // the same project; an unknown or removed id just stays on the list.
-    const fromUrl = new URLSearchParams(paneNavRef.current.search).get("id")
-    if (fromUrl) setPendingOpen(fromUrl)
-  }, [])
-  useEffect(() => {
-    if (!pendingOpen || !projects) return
-    const found = projects.find((project) => project.id === pendingOpen)
-    if (!found) return
-    setSelected(found)
-    setPendingOpen("")
-    appliedProjectRef.current = found.id
-    // Event-driven opens (search pick) join the history stack; deep
-    // links and traversals already carry the param.
-    if (searchParam(paneNavRef.current.search, PARAM_PROJECT) !== found.id)
-      pushSearch({ [PARAM_PROJECT]: found.id })
-  }, [pendingOpen, projects, pushSearch])
+    consume()
+    window.addEventListener(OPEN_PROJECT_EVENT, consume)
+    return () => window.removeEventListener(OPEN_PROJECT_EVENT, consume)
+  }, [active, visible, open])
 
-  async function create() {
-    const trimmed = name.trim()
-    if (busy) return
-    const folderPath = folder.trim()
-    if (!trimmed && !folderPath) return
-    setBusy(true)
-    setError("")
-    try {
-      const body = await api<{ project: ProjectInfo }>("/api/projects", {
-        method: "POST",
-        body: JSON.stringify({
-          name: trimmed,
-          ...(folderPath ? { path: folderPath } : {}),
-        }),
-      })
-      setProjects((current) => [...(current ?? []), body.project])
-      setCreateOpen(false)
-      setName("")
-      setFolder("")
-      openProject(body.project)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "create failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function remove() {
-    if (!removing || busy) return
-    setBusy(true)
-    setError("")
-    try {
-      await api(`/api/projects/${removing.id}`, { method: "DELETE" })
-      setProjects((current) =>
-        (current ?? []).filter((project) => project.id !== removing.id),
+  // Keep an open editor alive if the registration disappears during a refresh.
+  const selected = projects?.find((p) => p.id === id)
+  const last = useRef<ProjectInfo | null>(null)
+  useEffect(() => {
+    if (selected) last.current = selected
+    else if (last.current?.id !== id) last.current = null
+  }, [id, selected])
+  const editor = selected ?? (last.current?.id === id ? last.current : null)
+  const deferred = useDeferredValue(query)
+  const groups = useMemo(() => {
+    const words = normalizeSearchText(deferred.trim()).split(/\s+/)
+    const filtered = (projects ?? []).filter((p) => {
+      const text = normalizeSearchText(
+        `${p.name} ${p.path} ${p.path.replace(/^\/home\/agent\//, "~/")}`,
       )
-      setRemoving(null)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "delete failed")
-    } finally {
-      setBusy(false)
+      return words.every((w) => text.includes(w))
+    })
+    filtered.sort((a, b) =>
+      sort === "name"
+        ? collator.compare(a.name, b.name)
+        : (a.createdAt - b.createdAt) * (sort === "recent" ? -1 : 1),
+    )
+    return groupProjects(filtered)
+  }, [projects, sort, deferred])
+  const count = groups.general.length + groups.plugins.length
+  function commit(project: ProjectInfo, change: Action) {
+    generation.current++
+    setProjects((old) => {
+      const rest = (old ?? []).filter((p) => p.id !== project.id)
+      return change.kind === "remove" ? rest : [...rest, project]
+    })
+    setAction(null)
+    void load()
+    if (change.kind === "remove")
+      setNotice(
+        `« ${project.name} » retiré. Fichiers conservés dans ${project.path}.`,
+      )
+    else if (change.kind === "rename")
+      setNotice(`Projet renommé : ${project.name}.`)
+    else if (
+      latest.current.pathname === workspacePath("projects") &&
+      latest.current.search === nav.search
+    )
+      open(project.id)
+  }
+  async function copy(project: ProjectInfo) {
+    try {
+      await navigator.clipboard.writeText(project.path)
+      setNotice(`Chemin de « ${project.name} » copié.`)
+    } catch {
+      setNotice(`Chemin à copier : ${project.path}`)
     }
   }
-
-  if (selected) {
+  if (editor)
     return (
-      <Box
-        sx={{
-          height: "100%",
-          minHeight: 0,
-          position: "relative",
-        }}
-      >
+      <div style={{ height: "100%", minHeight: 0, position: "relative" }}>
         <Ide
-          project={selected}
+          key={editor.id}
+          project={editor}
           subscribe={subscribe}
           threadBar={threadBar}
           onThreadDock={onThreadDock}
           onBack={() => {
-            appliedProjectRef.current = ""
-            setSelected(null)
-            load()
-            // Traverse to the entry the user came from; on a fresh deep
-            // link, navigate to the bare list (Forward returns here).
-            backOr(
+            void load()
+            nav.backOr(
               workspacePath("projects") +
-                patchSearch(paneNav.search, {
+                patchSearch(nav.search, {
                   [PARAM_PROJECT]: null,
                   [PARAM_FILE]: null,
                 }),
             )
           }}
         />
-      </Box>
+      </div>
     )
-  }
-
-  const slug = slugify(name)
-  const grouped = projects ? groupProjects(projects) : null
-  const total = projects?.length ?? 0
-  const loading = projects === null && !loadError
-
   return (
-    <Box
-      sx={{
-        height: "100%",
-        minHeight: 0,
-        display: "flex",
-        flexDirection: "column",
-        p: mobile ? 2 : 2.5,
-      }}
-    >
-      <Stack
-        sx={{ width: "100%", maxWidth: 880, mx: "auto", minHeight: 0, flex: 1 }}
-      >
-        <Stack
-          direction="row"
-          alignItems="flex-end"
-          spacing={2}
-          sx={{ flexWrap: "wrap", rowGap: 1 }}
-        >
-          <Stack spacing={0.25} sx={{ flex: 1, minWidth: 0 }}>
-            <Typography variant="h6" component="h1">
-              Projets
-            </Typography>
-            <Typography variant="caption" sx={{ color: META }}>
-              {loading
-                ? "Chargement des espaces de travail…"
-                : `Un projet regroupe des fichiers dans l’espace Open-bot — ${total} espace${total === 1 ? "" : "s"}`}
-            </Typography>
-          </Stack>
-          <Button
-            variant="contained"
-            startIcon={<AddIcon width={18} height={18} />}
-            onClick={() => setCreateOpen(true)}
+    <div className="ob-scroll project-shelf" lang="fr">
+      <div className="project-inner">
+        <header>
+          <h1>Projets</h1>
+          <button type="button" onClick={() => setAction({ kind: "link" })}>
+            Lier un dossier
+          </button>
+          <button
+            type="button"
+            className="project-primary"
+            onClick={() => setAction({ kind: "create" })}
           >
-            Nouveau projet
-          </Button>
-        </Stack>
-        {mobile ? null : <Divider sx={{ mt: 2, mb: 0.5 }} />}
-        {error ? (
-          <Alert severity="error" onClose={() => setError("")} sx={{ mt: 1.5 }}>
-            {error}
+            <AddIcon /> Nouveau projet
+          </button>
+        </header>
+        <p>
+          Ouvrez un dossier dans l’éditeur ou tapez <code>@projects/</code> dans
+          une conversation pour le joindre au contexte.
+        </p>
+        {notice && (
+          <Alert severity="info" onClose={() => setNotice("")}>
+            {notice}
           </Alert>
-        ) : null}
-        {loading ? (
-          <Stack
-            spacing={1.25}
-            sx={{ overflowY: "auto", mt: 2 }}
-            aria-busy="true"
-          >
-            {SKELETON_ROWS.map((row) => (
-              <SkeletonRow key={row} />
-            ))}
-          </Stack>
-        ) : loadError ? (
-          <StatePanel
-            glyph={<RefreshIcon width={40} height={40} />}
-            title="Impossible de charger les projets"
-            body="Vérifiez la connexion et réessayez."
+        )}
+        {failed && (
+          <Alert
+            severity="error"
             action={
-              <Button
-                variant="outlined"
-                startIcon={<RefreshIcon width={18} height={18} />}
-                onClick={load}
-              >
+              <Button disabled={loading} onClick={load}>
                 Réessayer
               </Button>
             }
-          />
-        ) : total === 0 ? (
-          <StatePanel
-            glyph={
-              <FolderIcon width={44} height={44} style={{ opacity: 0.7 }} />
-            }
-            title="Aucun projet"
-            body="Créez un dossier de travail pour l’ouvrir dans l’éditeur et le référencer avec @projects dans une conversation. Les espaces des extensions sont regroupés sous Extensions. Retirer un projet ne supprime jamais ses fichiers."
-            action={
-              <Button
-                variant="outlined"
-                startIcon={<AddIcon width={18} height={18} />}
-                onClick={() => setCreateOpen(true)}
-              >
-                Nouveau projet
-              </Button>
-            }
-          />
-        ) : (
-          <Stack
-            spacing={1.25}
-            sx={{ overflowY: "auto", minHeight: 0, mt: 1, pb: 1 }}
           >
-            {grouped && grouped.plugins.length > 0 ? (
-              <>
-                <SectionHeader
-                  label="Extensions"
-                  count={grouped.plugins.length}
-                  hint="~/plugins-create"
-                  palette={tint.plugin}
-                />
-                {grouped.plugins.map((project) => (
-                  <ProjectCard
-                    key={project.id}
-                    project={project}
-                    plugin
-                    onOpen={openProject}
-                    onRemove={setRemoving}
-                  />
-                ))}
-              </>
-            ) : null}
-            {grouped && grouped.general.length > 0 ? (
-              <>
-                <SectionHeader
-                  label="Généraux"
-                  count={grouped.general.length}
-                  palette={tint.general}
-                />
-                {grouped.general.map((project) => (
-                  <ProjectCard
-                    key={project.id}
-                    project={project}
-                    plugin={false}
-                    onOpen={openProject}
-                    onRemove={setRemoving}
-                  />
-                ))}
-              </>
-            ) : null}
-          </Stack>
+            Impossible de charger les projets.{" "}
+            {projects ? "Dernière liste connue." : ""}
+          </Alert>
         )}
-      </Stack>
-
-      <AccessibleDialog
-        open={createOpen}
-        onClose={() => !busy && setCreateOpen(false)}
-      >
-        <DialogTitle>Nouveau projet</DialogTitle>
-        <DialogContent>
-          <Stack spacing={1.5} sx={{ pt: 0.5 }}>
-            <TextField
-              label="Nom du projet"
-              value={name}
-              autoFocus
-              sx={{ width: "100%" }}
-              disabled={busy}
-              placeholder="Mon application"
-              onChange={(event) => setName(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") void create()
-              }}
-              helpText={
-                folder.trim()
-                  ? "Enregistre ce dossier existant"
-                  : slug
-                    ? `Les fichiers vivent dans /home/agent/workspace/${slug} sur le desktop`
-                    : "Lettres, chiffres et tirets"
-              }
-            />
-            <TextField
-              label="Dossier existant (facultatif)"
-              value={folder}
-              sx={{ width: "100%" }}
-              disabled={busy}
-              placeholder="/home/agent/plugins-create/my-plugin"
-              onChange={(event) => setFolder(event.currentTarget.value)}
-              helpText="Désigne un dossier qui existe déjà sur le desktop"
-            />
-            <Typography variant="caption" sx={{ color: "text.secondary" }}>
-              {folder.trim()
-                ? "Le dossier doit exister sous /home/agent; le nom reprend par défaut son dernier segment."
-                : "Le dossier est créé sur le desktop s’il n’existe pas encore."}{" "}
-              Mentionnez le projet dans une conversation avec{" "}
-              <Box Element="code">@projects/{slug || "nom"}</Box> (le nom du
-              projet; le slug fonctionne aussi).
-            </Typography>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button disabled={busy} onClick={() => setCreateOpen(false)}>
-            Annuler
-          </Button>
-          <Button
-            variant="contained"
-            disabled={busy || (!slug && !folder.trim())}
-            startIcon={busy ? <CircularProgress size={1.1} /> : undefined}
-            onClick={() => void create()}
+        {id && projects && !failed && !loading && (
+          <Alert
+            severity="warning"
+            onClose={() =>
+              pushSearch(
+                { [PARAM_PROJECT]: null, [PARAM_FILE]: null },
+                { replace: true },
+              )
+            }
           >
-            Créer le projet
-          </Button>
-        </DialogActions>
-      </AccessibleDialog>
-
-      <AccessibleDialog
-        open={removing !== null}
-        onClose={() => !busy && setRemoving(null)}
-      >
-        <DialogTitle>Retirer « {removing?.name} » ?</DialogTitle>
-        <DialogContent>
-          <Typography>
-            {removing?.name} ne sera plus listé ici ni dans @projects. Les
-            fichiers du desktop restent en place dans {removing?.path}.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button disabled={busy} onClick={() => setRemoving(null)}>
-            Cancel
-          </Button>
-          <Button
-            color="error"
-            variant="contained"
-            disabled={busy}
-            onClick={() => void remove()}
-          >
-            Retirer
-          </Button>
-        </DialogActions>
-      </AccessibleDialog>
-    </Box>
+            Ce projet ne figure plus dans la liste.
+          </Alert>
+        )}
+        {!projects && !failed && (
+          <>
+            <output className="ob-sr-status">Chargement des projets</output>
+            {[1, 2, 3].map((i) => (
+              <div className="ob-skeleton project-placeholder" key={i} />
+            ))}
+          </>
+        )}
+        {projects?.length === 0 && (
+          <div className="project-empty">
+            <FolderIcon width={40} height={40} />
+            <h2>Aucun projet</h2>Créez un espace de travail ou liez un dossier
+            existant du bureau Open-bot.
+          </div>
+        )}
+        {!!projects?.length && (
+          <>
+            <div className="project-tools">
+              <input
+                type="search"
+                aria-label="Rechercher un projet"
+                placeholder="Nom ou chemin du dossier…"
+                value={query}
+                onChange={(e) => setQuery(e.currentTarget.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    e.stopPropagation()
+                    setQuery("")
+                  }
+                }}
+              />
+              <select
+                aria-label="Trier les projets"
+                value={sort}
+                onChange={(e) => setSort(e.currentTarget.value)}
+              >
+                <option value="recent">Plus récents</option>
+                <option value="old">Plus anciens</option>
+                <option value="name">Nom A–Z</option>
+              </select>
+              <button
+                type="button"
+                disabled={loading}
+                aria-label="Actualiser les projets"
+                onClick={load}
+              >
+                <RefreshIcon />
+              </button>
+            </div>
+            <div className="project-tools">
+              {(["all", "general", "plugins"] as const).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  aria-pressed={category === key}
+                  onClick={() => setCategory(key)}
+                >
+                  {categories[key]} ·{" "}
+                  {key === "all" ? count : groups[key].length}
+                </button>
+              ))}
+            </div>
+            {!(category === "all" ? count : groups[category].length) && (
+              <div className="project-empty">
+                Aucun résultat.{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery("")
+                    setCategory("all")
+                  }}
+                >
+                  Effacer les filtres
+                </button>
+              </div>
+            )}
+            {(["general", "plugins"] as const).map(
+              (key) =>
+                (category === "all" || category === key) &&
+                groups[key].length > 0 && (
+                  <section key={key}>
+                    <h2>
+                      {categories[key]} <small>{groups[key].length}</small>
+                    </h2>
+                    {groups[key].map((p) => (
+                      <article key={p.id}>
+                        <button
+                          type="button"
+                          className="project-open"
+                          aria-label={`Ouvrir ${p.name}`}
+                          onClick={() => open(p.id)}
+                        >
+                          <span aria-hidden="true">
+                            {p.name.slice(0, 2).toUpperCase()}
+                          </span>
+                          <span>
+                            <strong>{p.name}</strong>
+                            <code>{p.path}</code>
+                          </span>
+                        </button>
+                        <small>Créé le {date.format(p.createdAt)}</small>
+                        <div className="project-actions">
+                          <button
+                            type="button"
+                            title="Copier le chemin"
+                            aria-label={`Copier le chemin de ${p.name}`}
+                            onClick={() => void copy(p)}
+                          >
+                            <ContentCopyIcon />
+                          </button>
+                          <button
+                            type="button"
+                            title="Renommer"
+                            aria-label={`Renommer ${p.name}`}
+                            onClick={() =>
+                              setAction({ kind: "rename", project: p })
+                            }
+                          >
+                            <EditIcon />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={`Retirer ${p.name} de la liste`}
+                            onClick={() =>
+                              setAction({ kind: "remove", project: p })
+                            }
+                          >
+                            Retirer
+                          </button>
+                        </div>
+                      </article>
+                    ))}
+                  </section>
+                ),
+            )}
+          </>
+        )}
+      </div>
+      {action && visible && (
+        <ProjectDialog
+          action={action}
+          projects={projects ?? []}
+          close={() => setAction(null)}
+          commit={commit}
+        />
+      )}
+    </div>
   )
 }

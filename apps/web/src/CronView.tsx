@@ -61,6 +61,7 @@ import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { Tip } from "./Tip"
 import { useThemeMode } from "./theme"
+import "./automations.css"
 
 export type CronJobInfo = JobLike & {
   message: string
@@ -80,6 +81,17 @@ export type CronJobInfo = JobLike & {
 }
 
 type CronNotice = CronResult & { viewedAt: number | null }
+
+const statuses = {
+  all: "Toutes",
+  active: "Actives",
+  paused: "En pause",
+  failed: "En échec",
+  unread: "Résultats non lus",
+}
+type Status = keyof typeof statuses
+const statusKeys = Object.keys(statuses) as Status[]
+const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
 /** Simple schedule picker values; cron stays available under Advanced. */
 type ScheduleKind = "once" | "interval" | "cron"
@@ -256,11 +268,52 @@ export function CronView({
   // Deferred like the threads filter: typing stays live, the list
   // recomputes off the critical path.
   const deferredJobQuery = useDeferredValue(jobQuery)
-  const shownJobs = useMemo(
+  const [notices, setNotices] = useState<CronNotice[]>([])
+  const [status, setStatus] = useState<Status>("all")
+  const [order, setOrder] = useState("default")
+  const unread = useMemo(
+    () => new Set(notices.filter((n) => !n.viewedAt).map((n) => n.jobId)),
+    [notices],
+  )
+  const [category, setCategory] = useState<"all" | "regular" | "guards">("all")
+  const searchResults = useMemo(
     () => filterCronJobs(jobs, deferredJobQuery),
     [jobs, deferredJobQuery],
   )
-  const searchingJobs = deferredJobQuery.trim() !== ""
+  const categories = useMemo(
+    () => ({ all: searchResults, ...partitionGuardJobs(searchResults) }),
+    [searchResults],
+  )
+  const matchedJobs = categories[category]
+  const groups = useMemo(
+    () => ({
+      all: matchedJobs,
+      active: matchedJobs.filter((j) => j.enabled),
+      paused: matchedJobs.filter((j) => !j.enabled),
+      failed: matchedJobs.filter((j) => j.lastError),
+      unread: matchedJobs.filter((j) => unread.has(j.id)),
+    }),
+    [matchedJobs, unread],
+  )
+  const shownJobs = useMemo(() => {
+    const rows = groups[status].slice()
+    const next = (job: CronJobInfo) =>
+      job.enabled && job.nextRunAt != null
+        ? job.nextRunAt
+        : Number.MAX_SAFE_INTEGER
+    if (order === "next") rows.sort((a, b) => next(a) - next(b))
+    if (order === "last")
+      rows.sort((a, b) => (b.lastRunAt ?? 0) - (a.lastRunAt ?? 0))
+    if (order === "name")
+      rows.sort((a, b) =>
+        cronDisplayName(a).localeCompare(cronDisplayName(b), "fr", {
+          numeric: true,
+        }),
+      )
+    return rows
+  }, [groups, status, order])
+  const searchingJobs =
+    deferredJobQuery.trim() !== "" || status !== "all" || category !== "all"
   // Plugin guards (one machine job per published plugin) leave the main
   // list for a single collapsible after the user's own automations.
   const { regular: regularJobs, guards: guardJobs } = useMemo(
@@ -277,8 +330,14 @@ export function CronView({
     }
   })
   const guardsRegionId = useId()
+  const [hideMatches, setHideMatches] = useState(false)
+  const expanded = searchingJobs ? !hideMatches : guardsOpen
 
   function toggleGuards() {
+    if (searchingJobs) {
+      setHideMatches(!hideMatches)
+      return
+    }
     setGuardsOpen((open) => {
       try {
         localStorage.setItem(GUARDS_OPEN_KEY, open ? "0" : "1")
@@ -289,7 +348,11 @@ export function CronView({
     })
   }
 
-  const [notices, setNotices] = useState<CronNotice[]>([])
+  const [feedback, setFeedback] = useState("")
+  const [running, setRunning] = useState("")
+  const [loading, setLoading] = useState(true)
+  const jobsRequest = useRef(0)
+  const noticesRequest = useRef(0)
   const [loadError, setLoadError] = useState("")
   const [noticesError, setNoticesError] = useState("")
   const [busyId, setBusyId] = useState("")
@@ -335,29 +398,38 @@ export function CronView({
   addOpenRef.current = addOpen
 
   const loadJobs = useCallback(async () => {
+    const request = ++jobsRequest.current
+    setLoading(true)
     try {
       // A 200 with a wrong shape is a contract error with Retry — never a
       // silent "no automations".
       const body = await api<unknown>("/api/cron")
+      if (request !== jobsRequest.current) return
       setJobs(parseJobs(body) as CronJobInfo[])
       jobsLoadedRef.current = true
       setLoadError("")
     } catch (caught) {
+      if (request !== jobsRequest.current) return
       // A failed load keeps the last good list and says so — never a fake
       // "no automations".
       setLoadError(
         caught instanceof Error ? caught.message : "chargement impossible",
       )
+    } finally {
+      if (request === jobsRequest.current) setLoading(false)
     }
   }, [])
 
   const loadNotices = useCallback(async () => {
+    const request = ++noticesRequest.current
     try {
       const body = await api<unknown>("/api/cron/notices")
+      if (request !== noticesRequest.current) return
       if (!Array.isArray(body)) throw new Error("unexpected response shape")
       setNotices(body.filter((item) => item?.summary?.trim()))
       setNoticesError("")
     } catch (caught) {
+      if (request !== noticesRequest.current) return
       setNoticesError(
         caught instanceof Error ? caught.message : "chargement impossible",
       )
@@ -543,7 +615,9 @@ export function CronView({
   }
 
   function openJobResult(job: CronJobInfo) {
-    const notice = notices.find((item) => item.jobId === job.id)
+    const notice =
+      notices.find((item) => item.jobId === job.id && !item.viewedAt) ??
+      notices.find((item) => item.jobId === job.id)
     if (notice) openNotice(notice)
   }
 
@@ -589,7 +663,7 @@ export function CronView({
       const ts = localInputToMs(at)
       if (ts == null) return "Date invalide."
       if (ts <= Date.now()) return "La date choisie est dans le passé."
-      return `Une seule exécution, le ${formatFrFull(ts)} (heure de votre environnement).`
+      return `Une seule exécution, le ${formatFrFull(ts)} (${localZone}).`
     }
     if (kind === "interval") {
       const picked = everySecondsFrom(everyValue, everyUnit)
@@ -636,9 +710,10 @@ export function CronView({
 
     // Schedule validation happens near the field, before the request.
     let schedule: Record<string, unknown>
-    if (kind === "once") {
+    if (editId && scheduleUnchanged()) schedule = {}
+    else if (kind === "once") {
       const ts = localInputToMs(at)
-      if (!at || ts == null) {
+      if (!at || ts == null || atMsToLocalInput(ts) !== at) {
         setFormError("Choisissez une date et une heure valides.")
         return
       }
@@ -680,9 +755,7 @@ export function CronView({
         // goes through with the same contract as before.
         await api(`/api/cron/${editId}`, {
           method: "PATCH",
-          body: JSON.stringify(
-            scheduleUnchanged() ? fields : { ...fields, ...schedule },
-          ),
+          body: JSON.stringify({ ...fields, ...schedule }),
         })
       } else {
         await api("/api/cron", {
@@ -690,6 +763,10 @@ export function CronView({
           body: JSON.stringify({ ...fields, ...schedule }),
         })
       }
+      setFeedback(
+        `« ${name.trim()} » : automatisation ${editId ? "mise à jour" : "créée"}.`,
+      )
+      setError("")
       setPristine(null)
       closeForm()
       await loadJobs()
@@ -708,12 +785,17 @@ export function CronView({
 
   async function toggleJob(job: CronJobInfo) {
     if (busyId) return
+    setError("")
+    setFeedback("")
     setBusyId(job.id)
     try {
       await api(`/api/cron/${job.id}`, {
         method: "PATCH",
         body: JSON.stringify({ enabled: !job.enabled }),
       })
+      setFeedback(
+        `« ${cronDisplayName(job)} » : ${job.enabled ? "mise en pause" : "réactivation"} enregistrée.`,
+      )
       await loadJobs()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "échec")
@@ -724,14 +806,23 @@ export function CronView({
 
   async function runJob(job: CronJobInfo) {
     if (busyId) return
+    setFeedback("")
+    setRunning(job.id)
     setError("")
     setBusyId(job.id)
     try {
-      await api(`/api/cron/${job.id}/run`, { method: "POST" })
-      await loadJobs()
+      const response = await api<{ ok: boolean }>(`/api/cron/${job.id}/run`, {
+        method: "POST",
+      })
+      if (!response?.ok) throw new Error("Réponse inattendue du serveur.")
+      setFeedback(`« ${cronDisplayName(job)} » : demande d’exécution acceptée.`)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "échec")
+      setError(
+        `« ${cronDisplayName(job)} » : ${caught instanceof Error ? caught.message : "exécution non confirmée"}. Vérifiez les résultats avant de relancer.`,
+      )
     } finally {
+      setRunning("")
+      await Promise.all([loadJobs(), loadNotices()])
       setBusyId("")
     }
   }
@@ -739,11 +830,14 @@ export function CronView({
   async function removeJob() {
     const target = deleteTarget
     if (!target || busyId) return
+    setError("")
+    setFeedback("")
     setBusyId(target.id)
     try {
       await api(`/api/cron/${target.id}`, { method: "DELETE" })
       setDeleteTarget(null)
-      await loadJobs()
+      setFeedback(`« ${cronDisplayName(target)} » supprimée.`)
+      await Promise.all([loadJobs(), loadNotices()])
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "échec")
     } finally {
@@ -754,26 +848,33 @@ export function CronView({
   /** One automation card — shared by the main list and the guards section. */
   function renderJobCard(job: CronJobInfo) {
     return (
-      <Paper key={job.id} variant="outlined" sx={{ p: 1.5 }}>
+      <Paper
+        key={job.id}
+        className="automation-card"
+        variant="outlined"
+        sx={{ p: 1.5 }}
+      >
         <Stack direction="row" spacing={1} alignItems="center">
           <Typography
             variant="subtitle2"
             sx={{
               flex: 1,
               minWidth: 0,
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
+              overflowWrap: "anywhere",
             }}
           >
             {cronDisplayName(job)}
           </Typography>
+          <span className="automation-state" data-active={job.enabled}>
+            {job.enabled ? "Active" : "En pause"}
+          </span>
           {busyId === job.id ? (
             <CircularProgress size={1.2} />
           ) : (
             <Switch
               size="small"
               checked={job.enabled}
+              disabled={!!busyId}
               aria-label={
                 job.enabled
                   ? `Mettre en pause ${job.name}`
@@ -792,9 +893,7 @@ export function CronView({
           {job.plugin ? (
             <PluginBadge plugin={job.plugin} maxWidth={120} />
           ) : null}
-          {notices.some(
-            (notice) => notice.jobId === job.id && !notice.viewedAt,
-          ) ? (
+          {unread.has(job.id) ? (
             <Chip size="small" color="primary">
               nouveau résultat
             </Chip>
@@ -824,19 +923,14 @@ export function CronView({
         <Typography
           variant="caption"
           color="textSecondary"
-          sx={{
-            mt: 0.5,
-            overflow: "hidden",
-            display: "-webkit-box",
-            WebkitLineClamp: 2,
-            WebkitBoxOrient: "vertical",
-          }}
+          sx={{ mt: 1, display: "block" }}
         >
-          {job.enabled
-            ? `Prochaine exécution ${formatFrWhen(job.nextRunAt)}`
-            : "En pause — ne s’exécute pas"}{" "}
-          • {cronModelLabel(job, models)} •{" "}
-          {personaName(job.personaId ?? undefined)}
+          {job.enabled && job.nextRunAt
+            ? `Prochaine exécution : ${formatFrWhen(job.nextRunAt)}`
+            : "Aucune exécution planifiée"}
+          {job.runKind !== "script" &&
+            ` · ${cronModelLabel(job, models)} · ${personaName(job.personaId ?? undefined)}`}
+          {` · ${job.runCount} exécution${job.runCount === 1 ? "" : "s"}`}
         </Typography>
         <Stack
           direction="row"
@@ -846,10 +940,6 @@ export function CronView({
             mt: 1,
             flexWrap: "wrap",
             rowGap: 1,
-            "@media (max-width:400px)": {
-              flexWrap: "nowrap",
-              overflowX: "auto",
-            },
           }}
         >
           <Chip
@@ -883,7 +973,7 @@ export function CronView({
               disabled={Boolean(busyId)}
               onClick={() => void runJob(job)}
             >
-              {busyId === job.id ? "Exécution…" : "Exécuter maintenant"}
+              {running === job.id ? "Exécution…" : "Exécuter maintenant"}
             </Button>
           </Tip>
           {notices.some((notice) => notice.jobId === job.id) ? (
@@ -911,7 +1001,10 @@ export function CronView({
             size="small"
             aria-label={`Supprimer ${job.name}`}
             disabled={Boolean(busyId)}
-            onClick={() => setDeleteTarget(job)}
+            onClick={() => {
+              setError("")
+              setDeleteTarget(job)
+            }}
           >
             <DeleteIcon width={18} height={18} />
           </IconButton>
@@ -931,8 +1024,13 @@ export function CronView({
 
   return (
     <>
-      <Stack spacing={1.5}>
-        {error ? <Alert severity="error">{error}</Alert> : null}
+      <Stack spacing={1.5} className="automation-page">
+        {feedback && <output>{feedback}</output>}
+        {error && !deleteTarget ? (
+          <Alert severity="error" onClose={() => setError("")}>
+            {error}
+          </Alert>
+        ) : null}
         {loadError ? (
           <Alert severity="error">
             <Typography variant="body2">
@@ -943,12 +1041,8 @@ export function CronView({
             </Button>
           </Alert>
         ) : null}
-        <Stack direction="row" spacing={1} alignItems="center">
-          <Typography variant="caption" color="textSecondary" sx={{ flex: 1 }}>
-            Une instruction fait travailler l’assistant. Un script exécute une
-            commande; « script puis instruction » donne son résultat à
-            l’assistant.
-          </Typography>
+        <div className="automation-tools">
+          <span>Heure locale : {localZone} · Expressions cron en UTC</span>
           <Button
             size="small"
             variant="contained"
@@ -961,52 +1055,113 @@ export function CronView({
             <IconButton
               size="small"
               aria-label="Recharger les automatisations"
-              onClick={() => void loadJobs()}
+              disabled={loading}
+              onClick={() => {
+                void loadJobs()
+                void loadNotices()
+              }}
             >
               <RefreshIcon />
             </IconButton>
           </Tip>
-        </Stack>
+        </div>
         {jobs.length > 0 ? (
-          <Stack direction="row" spacing={1} alignItems="center">
-            {/* Native field like the threads/apps filters: real
+          <>
+            <Stack direction="row" spacing={1} alignItems="center">
+              {/* Native field like the threads/apps filters: real
                 placeholder + aria-label, Escape or ✕ clears. It filters
                 the jobs already loaded; it is not a server search. */}
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <label className="ob-filter-field">
-                <SearchIcon width={14} height={14} />
-                <input
-                  value={jobQuery}
-                  onChange={(event) => setJobQuery(event.currentTarget.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") setJobQuery("")
-                  }}
-                  placeholder="Filtrer les automatisations"
-                  aria-label="Filtrer les automatisations"
-                  type="search"
-                />
-                {jobQuery ? (
-                  <button
-                    type="button"
-                    className="ob-filter-clear"
-                    aria-label="Effacer le filtre d’automatisations"
-                    onClick={() => setJobQuery("")}
-                  >
-                    <CloseIcon width={13} height={13} />
-                  </button>
-                ) : null}
-              </label>
-            </Box>
-            {searchingJobs ? (
-              <Typography
-                variant="caption"
-                color="textSecondary"
-                sx={{ flexShrink: 0 }}
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <div className="ob-filter-field">
+                  <SearchIcon width={14} height={14} />
+                  <input
+                    value={jobQuery}
+                    onChange={(event) => {
+                      setHideMatches(false)
+                      setJobQuery(event.currentTarget.value)
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") setJobQuery("")
+                    }}
+                    placeholder="Filtrer les automatisations"
+                    aria-label="Filtrer les automatisations"
+                    type="search"
+                  />
+                  {jobQuery ? (
+                    <button
+                      type="button"
+                      className="ob-filter-clear"
+                      aria-label="Effacer le filtre d’automatisations"
+                      onClick={() => setJobQuery("")}
+                    >
+                      <CloseIcon width={13} height={13} />
+                    </button>
+                  ) : null}
+                </div>
+              </Box>
+              {searchingJobs ? (
+                <Typography
+                  variant="caption"
+                  color="textSecondary"
+                  sx={{ flexShrink: 0 }}
+                >
+                  {shownJobs.length} / {jobs.length}
+                </Typography>
+              ) : null}
+            </Stack>
+            <div className="automation-tools">
+              <select
+                aria-label="Catégorie d’automatisation"
+                value={category}
+                onChange={(event) => {
+                  const value = event.currentTarget.value
+                  if (
+                    value === "all" ||
+                    value === "regular" ||
+                    value === "guards"
+                  )
+                    setCategory(value)
+                  setHideMatches(false)
+                }}
               >
-                {shownJobs.length} / {jobs.length}
-              </Typography>
-            ) : null}
-          </Stack>
+                <option value="all">
+                  Toutes les catégories · {categories.all.length}
+                </option>
+                <option value="regular">
+                  Hors gardes · {categories.regular.length}
+                </option>
+                <option value="guards">
+                  Garde des plugins · {categories.guards.length}
+                </option>
+              </select>
+            </div>
+            <div className="automation-tools">
+              {statusKeys.map((key) => (
+                <button
+                  type="button"
+                  className="automation-filter"
+                  key={key}
+                  aria-pressed={status === key}
+                  onClick={() => {
+                    setStatus(key)
+                    setHideMatches(false)
+                  }}
+                >
+                  {statuses[key]} · {groups[key].length}
+                </button>
+              ))}
+              <select
+                aria-label="Trier les automatisations"
+                value={order}
+                onChange={(event) => setOrder(event.currentTarget.value)}
+              >
+                <option value="default">Ordre par défaut</option>
+                <option value="next">Prochaine exécution</option>
+                <option value="last">Dernière exécution</option>
+                <option value="name">Nom A–Z</option>
+              </select>
+            </div>
+          </>
         ) : null}
         <Box className="ob-cron-list">
           {questions.pending.length > 0 && (
@@ -1023,13 +1178,25 @@ export function CronView({
                   type="button"
                   onClick={() => openNotice(notice)}
                 >
-                  <span>{notice.jobName}</span>
+                  <span>
+                    {!notice.viewedAt ? "Non lu · " : ""}
+                    {notice.jobName}
+                  </span>
                   <small>{formatFrWhen(notice.createdAt)}</small>
                 </button>
               ))}
             </details>
           ) : null}
-          {jobs.length === 0 && !loadError ? (
+          {loading && !jobs.length ? (
+            <>
+              <output className="ob-sr-status">
+                Chargement des automatisations
+              </output>
+              {[1, 2, 3].map((i) => (
+                <div key={i} className="ob-skeleton automation-placeholder" />
+              ))}
+            </>
+          ) : jobs.length === 0 && !loadError ? (
             <Stack
               alignItems="center"
               justifyContent="center"
@@ -1043,19 +1210,29 @@ export function CronView({
                 de programmer une tâche récurrente.
               </Typography>
             </Stack>
-          ) : searchingJobs && shownJobs.length === 0 ? (
+          ) : jobs.length > 0 && searchingJobs && shownJobs.length === 0 ? (
             <Typography
               variant="body2"
               color="textSecondary"
               sx={{ p: 1.5, textAlign: "center" }}
             >
-              Aucune automatisation ne correspond à « {deferredJobQuery.trim()}{" "}
-              ».
+              Aucune automatisation ne correspond à ces filtres.{" "}
+              <Button
+                onClick={() => {
+                  setJobQuery("")
+                  setStatus("all")
+                  setCategory("all")
+                }}
+              >
+                Effacer les filtres
+              </Button>
             </Typography>
           ) : (
             <>
               {regularJobs.map((job) => renderJobCard(job))}
-              {guardJobs.length > 0 ? (
+              {category === "guards" ? (
+                guardJobs.map(renderJobCard)
+              ) : guardJobs.length > 0 ? (
                 <Box
                   role="region"
                   aria-label="Garde des plugins"
@@ -1070,7 +1247,7 @@ export function CronView({
                     <Button
                       variant="text"
                       onClick={toggleGuards}
-                      aria-expanded={guardsOpen}
+                      aria-expanded={expanded}
                       aria-controls={guardsRegionId}
                       sx={{
                         flex: 1,
@@ -1085,7 +1262,7 @@ export function CronView({
                         "@media (pointer: coarse)": { minHeight: 44 },
                       }}
                     >
-                      {guardsOpen ? (
+                      {expanded ? (
                         <ChevronDownIcon width={16} height={16} aria-hidden />
                       ) : (
                         <ChevronRightIcon width={16} height={16} aria-hidden />
@@ -1128,7 +1305,7 @@ export function CronView({
                       ) : null}
                     </Button>
                   </Stack>
-                  {guardsOpen ? (
+                  {expanded ? (
                     <Stack spacing={1} sx={{ mt: 0.5 }}>
                       {guardJobs.map((job) => renderJobCard(job))}
                     </Stack>
@@ -1225,7 +1402,12 @@ export function CronView({
                 />
               )}
               <Typography variant="caption" color="textSecondary">
-                {scheduleSummary}
+                {editId &&
+                kind === "once" &&
+                scheduleUnchanged() &&
+                (localInputToMs(at) ?? Infinity) <= Date.now()
+                  ? "Date passée conservée. Choisissez une nouvelle date pour reprogrammer cette tâche."
+                  : scheduleSummary}
               </Typography>
               <Button
                 size="small"
@@ -1383,7 +1565,8 @@ export function CronView({
       {deleteTarget ? (
         <AccessibleDialog
           open
-          onClose={() => setDeleteTarget(null)}
+          suspendEscape={!!busyId}
+          onClose={() => !busyId && setDeleteTarget(null)}
           aria-labelledby={deleteTitleId}
         >
           <DialogTitle id={deleteTitleId}>
@@ -1391,12 +1574,18 @@ export function CronView({
           </DialogTitle>
           <DialogContent>
             <Typography variant="body2">
-              Supprime « {deleteTarget?.name ?? ""} » et ses résultats passés.
-              Elle ne s’exécutera plus jamais. Cette action est irréversible.
+              Supprimer définitivement « {deleteTarget.name} » (
+              {cronScheduleLabel(deleteTarget)}) et ses résultats ? Pour
+              conserver cette automatisation, mettez-la en pause.
             </Typography>
+            {error && <Alert severity="error">{error}</Alert>}
           </DialogContent>
           <DialogActions>
-            <Button variant="text" onClick={() => setDeleteTarget(null)}>
+            <Button
+              variant="text"
+              disabled={!!busyId}
+              onClick={() => setDeleteTarget(null)}
+            >
               Annuler
             </Button>
             <Button

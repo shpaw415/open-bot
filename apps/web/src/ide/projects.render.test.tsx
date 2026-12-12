@@ -1,0 +1,101 @@
+import { afterAll, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { act } from "react"
+import {
+  projectDir,
+  projectName,
+  resolveCustomProjectPath,
+  slugifyName,
+} from "../../../control/src/projects"
+import { PaneNavContext } from "../back-nav"
+import { Projects, projectDraft } from "./Projects"
+
+const ownsDom = !GlobalRegistrator.isRegistered
+if (ownsDom) GlobalRegistrator.register({ url: "http://localhost/" })
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+const { createRoot } = await import("react-dom/client")
+afterAll(async () => {
+  if (ownsDom) await GlobalRegistrator.unregister()
+})
+
+test("folder preview follows server slug limits and rejects invalid existing paths", () => {
+  const name = `${"a".repeat(63)}  test`
+  const draft = projectDraft(name, "")
+  expect(`/home/agent/workspace/${draft.slug}`).toBe(
+    projectDir(slugifyName(projectName(name) ?? "") ?? ""),
+  )
+  expect(projectDraft("", "~/workspace/demo/").path).toBe(
+    "/home/agent/workspace/demo",
+  )
+  for (const path of [
+    "/home/agent/../test",
+    "/home/agent",
+    "/tmp/test",
+    "/home/agent/a//b",
+    "/home/agent/plugins-create/site",
+  ])
+    expect(!projectDraft("", path).error).toBe(!!resolveCustomProjectPath(path))
+})
+
+test("refresh wins over slow list and opening a project clears the previous file", async () => {
+  const old = globalThis.fetch
+  const slow = Promise.withResolvers<Response>()
+  let first = true
+  const changes: unknown[] = []
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const result = () =>
+    Response.json({
+      projects: [
+        {
+          id: "demo",
+          name: "Demo",
+          path: "/home/agent/workspace/demo",
+          createdAt: 5,
+        },
+      ],
+    })
+  globalThis.fetch = (async (_input: RequestInfo | URL) => {
+    if (first) {
+      first = false
+      return slow.promise
+    }
+    return result()
+  }) as typeof fetch
+  const render = async (pathname: string) =>
+    act(async () =>
+      root.render(
+        <PaneNavContext.Provider
+          value={{
+            pathname,
+            active: true,
+            search: "?file=old.ts",
+            backOr: () => {},
+            pushSearch: (patch) => {
+              changes.push(patch)
+              return true
+            },
+          }}
+        >
+          <Projects />
+        </PaneNavContext.Provider>,
+      ),
+    )
+  try {
+    await render("/projects")
+    await render("/chat")
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await render("/projects")
+    await act(async () => slow.resolve(Response.json({ projects: [] })))
+    const button = host.querySelector<HTMLButtonElement>(
+      '[aria-label="Ouvrir Demo"]',
+    )
+    expect(button).toBeTruthy()
+    await act(async () => button?.click())
+    expect(changes).toEqual([{ id: "demo", file: null }])
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    globalThis.fetch = old
+  }
+})
