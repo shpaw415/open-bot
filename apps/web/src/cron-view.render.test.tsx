@@ -261,6 +261,51 @@ test("only the foreground dashboard requests output and live results join the sa
 })
 
 describe("CronView — search field (rendered)", () => {
+  test("failed filter reveals matching guards and editing a past job preserves its schedule", async () => {
+    const socket = globalThis.WebSocket
+    globalThis.WebSocket = class {
+      close() {}
+    } as unknown as typeof WebSocket
+    const restore = installFetch({
+      jobs: [
+        oneShotJob,
+        {
+          ...oneShotJob,
+          id: "past",
+          name: "plugin:demo:guard",
+          enabled: false,
+          atMs: Date.now() - HOUR,
+          lastError: "Erreur de synchronisation",
+        },
+      ],
+    })
+    const host = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(host)
+    try {
+      await act(async () => root.render(<CronView me={me} />))
+      await flush(60)
+      const click = async (text: string) =>
+        act(async () =>
+          must(
+            buttons(host).find((b) => b.textContent?.startsWith(text)),
+          ).click(),
+        )
+      await click("En échec")
+      expect(host.textContent).toContain("Erreur de synchronisation")
+      expect(host.textContent).not.toContain("Rappel facture")
+      await click("Modifier")
+      requests.length = 0
+      await click("Enregistrer")
+      const patch = must(requests.find((r) => r.method === "PATCH"))
+      expect(patch.path).toBe("/api/cron/past")
+      expect(JSON.parse(patch.body).atMs).toBeUndefined()
+    } finally {
+      await act(async () => root.unmount())
+      host.remove()
+      restore()
+      globalThis.WebSocket = socket
+    }
+  })
   test("loaded jobs come with a search field above the list", async () => {
     const RealSocket = (globalThis as any).WebSocket
     ;(globalThis as any).WebSocket = class {
