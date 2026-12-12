@@ -27,6 +27,7 @@ const PASSWORD = "correct horse battery"
 // provider list carries one model with effort variants. The dashboard's
 // prompts and the stuck sweep's wrap-up nudges are recorded as forwarded.
 let created = 0
+let withOpenAi = false
 const prompts: Record<string, unknown>[] = []
 const nudges: Record<string, unknown>[] = []
 // Sessions the daemon reports busy with a tool that hung an hour ago.
@@ -96,11 +97,27 @@ const upstream = Bun.serve({
     }
     if (path === "/provider")
       return Response.json({
-        connected: ["prov"],
+        connected: withOpenAi ? ["prov", "openai"] : ["prov"],
         all: [
           {
             id: "prov",
             models: { m: { name: "M", variants: { low: {}, high: {} } } },
+          },
+          {
+            id: "openai",
+            models: {
+              "gpt-5.5": { variants: { high: {} } },
+              "gpt-5.5-fast": {
+                api: { id: "gpt-5.5" },
+                variants: { high: {} },
+              },
+              "gpt-6-sol": { variants: { high: {}, xhigh: {} } },
+              "gpt-6-sol-pro": {
+                api: { id: "gpt-6-sol" },
+                options: { reasoningMode: "pro" },
+              },
+              "gpt-6-luna": {},
+            },
           },
         ],
       })
@@ -471,4 +488,125 @@ describe("an unanswered wake is marked stale in the next prompt (#341)", () => {
     ])
     for (const url of tails) expect(url).toMatch(/\/message\?limit=\d+$/)
   })
+})
+
+test("#361: the agent model list and council start agree on the active Codex account", async () => {
+  const { setTeamOpenAiOauth, clearTeamOpenAiOauth } = await import(
+    "./openai-oauth-broker"
+  )
+  const { clearModelVariants } = await import("./effort")
+  const { saveTeamConfig } = await import("./team")
+  await login()
+  const desktop = db.desktop(user.id)
+  if (!desktop) throw new Error("fixture desktop missing")
+  const headers = {
+    authorization: `Bearer ${desktop.llmToken}`,
+    "content-type": "application/json",
+  }
+  const original = globalThis.fetch
+  const requests: string[] = []
+  const connect = (accountId: string) =>
+    setTeamOpenAiOauth(db, {
+      access: "fixture",
+      refresh: "fixture",
+      accountId,
+      expires: Date.now() + 3600_000,
+    })
+  const list = async () => {
+    const res = await original(`${base}/api/cron/models`, { headers })
+    expect(res.status).toBe(200)
+    return (await res.json()).models.map(
+      (m: { modelID: string; variants: string[] }) => [m.modelID, m.variants],
+    )
+  }
+  const start = (model?: string, effort?: string) =>
+    original(`${base}/api/threads`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        title: "test",
+        council: "eligibility",
+        from: "ses_parent",
+        model,
+        effort,
+        message: "work",
+      }),
+    })
+  try {
+    withOpenAi = true
+    clearModelVariants(user.id)
+    saveTeamConfig(db, { mode: "team" })
+    connect("first")
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      if (
+        !String(input).startsWith(
+          "https://chatgpt.com/backend-api/codex/models?",
+        )
+      )
+        return original(input, init)
+      const account = new Headers(init?.headers).get("ChatGPT-Account-Id") ?? ""
+      requests.push(account)
+      if (account === "offline") return new Response("offline", { status: 503 })
+      return Response.json({
+        models: [
+          {
+            slug: account === "first" ? "gpt-6-sol" : "gpt-5.5",
+            visibility: "list",
+            supported_reasoning_levels: [{ effort: "high" }],
+          },
+          { slug: "gpt-6-luna", visibility: "hide" },
+        ],
+      })
+    }) as typeof fetch
+    const before = created
+    const watches = db.delegationWatchesAll(user.id)
+    expect(await list()).toEqual([
+      ["gpt-6-sol", ["high"]],
+      ["m", ["low", "high"]],
+    ])
+    for (const id of ["openai/gpt-5.5", "openai/gpt-5.5-fast"]) {
+      const res = await start(id, "high")
+      expect(res.status).toBe(400)
+      expect((await res.json()).error).toMatch(
+        /ChatGPT.*openai\/gpt-6-sol.*ob-thread models/,
+      )
+    }
+    expect((await start("openai/gpt-6-sol", "xhigh")).status).toBe(400)
+    db.setModel(user.id, "openai", "gpt-5.5")
+    expect((await start()).status).toBe(400)
+    expect((await start(undefined, "high")).status).toBe(400)
+    expect(requests).toEqual(["first"])
+    connect("offline")
+    expect((await start("openai/gpt-5.5")).status).toBe(400)
+    expect(await list()).toEqual([["m", ["low", "high"]]])
+    expect(created).toBe(before)
+    expect(nudges).toHaveLength(0)
+    expect(db.delegationWatchesAll(user.id)).toEqual(watches)
+    expect(db.councilByName(user.id, "eligibility")).toBeNull()
+    connect("second")
+    expect(await list()).toContainEqual(["gpt-5.5", ["high"]])
+    db.setThinkingEffort(user.id, "xhigh")
+    expect((await start("openai/gpt-5.5")).status).toBe(201)
+    expect(nudges[0]).not.toHaveProperty("variant")
+    expect((await start("openai/gpt-5.5", "high")).status).toBe(201)
+    expect(created).toBe(before + 2)
+    expect(nudges[1]).toMatchObject({
+      model: { providerID: "openai", modelID: "gpt-5.5" },
+      variant: "high",
+    })
+    clearTeamOpenAiOauth(db)
+    expect(await list()).toContainEqual(["gpt-6-sol", ["high", "xhigh"]])
+  } finally {
+    globalThis.fetch = original
+    withOpenAi = false
+    clearModelVariants(user.id)
+    clearTeamOpenAiOauth(db)
+    saveTeamConfig(db, { mode: "personal" })
+    db.setThinkingEffort(user.id, desktop.thinkingEffort)
+    if (desktop.selectedProvider && desktop.selectedModel)
+      db.setModel(user.id, desktop.selectedProvider, desktop.selectedModel)
+  }
 })

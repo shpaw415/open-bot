@@ -1,5 +1,11 @@
 import { type Db, DEFAULT_AGENT_STEP_CAP, type Desktop } from "@open-bot/db"
 import { endpoint } from "./docker"
+import {
+  codexCatalog,
+  modelEfforts,
+  openaiOauthBrokerActive,
+  type ProviderModel,
+} from "./openai-oauth-broker"
 
 export type VariantsByModel = Map<string, string[]>
 
@@ -16,7 +22,14 @@ export const UNLIMITED_STEPS_AGENT = "build-unlimited"
 // Prompt-time lookups reuse a short-lived cache so chat messages never pay an
 // extra /provider round-trip. Saves clear it to re-validate immediately.
 const VARIANTS_TTL_MS = 5 * 60 * 1000
-const variantsCache = new Map<string, { at: number; map: VariantsByModel }>()
+const variantsCache = new Map<
+  string,
+  {
+    at: number
+    map: VariantsByModel
+    openai: Map<string, ProviderModel>
+  }
+>()
 
 export function clearModelVariants(userId: string) {
   variantsCache.delete(userId)
@@ -28,13 +41,11 @@ export function basicOpencodeAuth(password: string) {
   }
 }
 
-/** Variant ids per connected model, keyed "providerID/modelID". Cache-first. */
-export async function fetchModelVariants(
-  userId: string,
-  desktop: Desktop,
-): Promise<VariantsByModel> {
+// Cache the desktop's capabilities separately from the short-lived account
+// catalog so switching auth never reuses another account's eligibility.
+async function desktopVariants(userId: string, desktop: Desktop) {
   const cached = variantsCache.get(userId)
-  if (cached && Date.now() - cached.at < VARIANTS_TTL_MS) return cached.map
+  if (cached && Date.now() - cached.at < VARIANTS_TTL_MS) return cached
   const base = await endpoint(userId, "opencode", 4096)
   const response = await fetch(`${base}/provider`, {
     headers: basicOpencodeAuth(desktop.opencodePassword),
@@ -44,7 +55,7 @@ export async function fetchModelVariants(
   const body = (await response.json()) as {
     all?: {
       id?: string
-      models?: Record<string, { variants?: unknown } | undefined>
+      models?: Record<string, ProviderModel | undefined>
     }[]
     connected?: unknown
   }
@@ -59,20 +70,45 @@ export async function fetchModelVariants(
       )
     : null
   const map: VariantsByModel = new Map()
+  const openai = new Map<string, ProviderModel>()
   for (const provider of body.all ?? []) {
     if (!provider.id) continue
     if (connected && connected.size > 0 && !connected.has(provider.id)) continue
     for (const [modelID, info] of Object.entries(provider.models ?? {})) {
-      const variants =
-        info?.variants && typeof info.variants === "object"
-          ? Object.keys(info.variants).filter(
-              (key): key is string => typeof key === "string" && key !== "",
-            )
-          : []
-      map.set(`${provider.id}/${modelID}`, variants)
+      if (provider.id === "openai") {
+        // Keep only the alias mapping and effort names, not provider options.
+        openai.set(modelID, {
+          api: { id: info?.api?.id },
+          options: { reasoningMode: info?.options?.reasoningMode },
+          variants: info?.variants,
+        })
+      }
+      map.set(`${provider.id}/${modelID}`, modelEfforts(modelID, info) ?? [])
     }
   }
-  variantsCache.set(userId, { at: Date.now(), map })
+  const entry = { at: Date.now(), map, openai }
+  variantsCache.set(userId, entry)
+  return entry
+}
+
+export async function fetchModelVariants(
+  userId: string,
+  desktop: Desktop,
+): Promise<VariantsByModel> {
+  return (await desktopVariants(userId, desktop)).map
+}
+
+async function codexVariants(db: Db, userId: string, desktop: Desktop) {
+  const [catalog, { openai }] = await Promise.all([
+    codexCatalog(db),
+    desktopVariants(userId, desktop),
+  ])
+  if (!catalog) return null
+  const map: VariantsByModel = new Map()
+  for (const [id, info] of openai) {
+    const levels = modelEfforts(id, info, catalog)
+    if (levels) map.set(`openai/${id}`, levels)
+  }
   return map
 }
 
@@ -125,11 +161,9 @@ export function stepsAgent(steps: ThreadStepsChoice): string {
 
 /**
  * Checks an explicit pick against the desktop's connected models. Returns an
- * agent-facing error string, or null when the pick is usable. An unreadable
- * provider list is not an error — the pick goes out unvalidated rather than
- * blocking thread creation on a booting desktop (same fail-open rule as
- * applyThinkingEffort); a provably unknown model or effort level is refused
- * so the caller can fix the flag instead of watching a dead first prompt.
+ * agent-facing error string, or null when usable. Brokered OpenAI needs a
+ * verified account catalog. Other providers keep the boot-time fail-open
+ * behavior when the desktop cannot serve its list yet.
  */
 export async function validateModelChoice(
   db: Db,
@@ -139,37 +173,49 @@ export async function validateModelChoice(
   if (!choice || (!choice.providerID && !choice.effort)) return null
   const desktop = db.desktop(userId)
   if (!desktop) return null
-  let map: VariantsByModel
-  try {
-    map = await fetchModelVariants(userId, desktop)
-  } catch {
-    return null
-  }
-  if (map.size === 0) return null
   const picked =
     choice.providerID && choice.modelID
       ? { providerID: choice.providerID, modelID: choice.modelID }
       : null
+  const effective =
+    picked ??
+    (desktop.selectedProvider && desktop.selectedModel
+      ? { providerID: desktop.selectedProvider, modelID: desktop.selectedModel }
+      : null)
+  let map: VariantsByModel
+  if (effective?.providerID === "openai" && openaiOauthBrokerActive(db)) {
+    const available = await codexVariants(db, userId, desktop).catch(() => null)
+    if (!available)
+      return "Could not verify the ChatGPT account's Codex models. Retry `ob-thread models` or choose another provider."
+    map = available
+    const ref = `openai/${effective.modelID}`
+    if (!map.has(ref)) {
+      const alternatives = [...map]
+        .filter(
+          ([, levels]) => !choice.effort || levels.includes(choice.effort),
+        )
+        .slice(0, 3)
+        .map(([name]) => name)
+      return `${ref} is unavailable for Codex on this ChatGPT account. ${alternatives.length ? `Try ${alternatives.join(", ")} or run` : "Run"} \`ob-thread models\` for available choices.`
+    }
+  } else {
+    try {
+      map = await fetchModelVariants(userId, desktop)
+    } catch {
+      return null
+    }
+    if (map.size === 0) return null
+  }
   if (picked && !map.has(`${picked.providerID}/${picked.modelID}`))
     return `unknown model "${picked.providerID}/${picked.modelID}" — run \`ob-thread models\` to list connected models`
-  if (choice.effort) {
-    const effective =
-      picked ??
-      (desktop.selectedProvider && desktop.selectedModel
-        ? {
-            providerID: desktop.selectedProvider,
-            modelID: desktop.selectedModel,
-          }
-        : null)
-    if (effective) {
-      const variants =
-        map.get(`${effective.providerID}/${effective.modelID}`) ?? null
-      if (variants && !variants.includes(choice.effort)) {
-        const ref = `${effective.providerID}/${effective.modelID}`
-        return variants.length > 0
-          ? `effort "${choice.effort}" is not available on ${ref} — levels: ${variants.join(", ")}`
-          : `effort "${choice.effort}" is not available on ${ref} — that model has no reasoning effort levels`
-      }
+  if (choice.effort && effective) {
+    const variants =
+      map.get(`${effective.providerID}/${effective.modelID}`) ?? null
+    if (variants && !variants.includes(choice.effort)) {
+      const ref = `${effective.providerID}/${effective.modelID}`
+      return variants.length > 0
+        ? `effort "${choice.effort}" is not available on ${ref} — levels: ${variants.join(", ")}`
+        : `effort "${choice.effort}" is not available on ${ref} — that model has no reasoning effort levels`
     }
   }
   return null
@@ -377,7 +423,11 @@ export async function applyThinkingEffort(
           }
         : null)
     if (!model) return
-    const map = await fetchModelVariants(userId, desktop)
+    const map =
+      model.providerID === "openai" && openaiOauthBrokerActive(db)
+        ? await codexVariants(db, userId, desktop)
+        : await fetchModelVariants(userId, desktop)
+    if (!map) return
     if (!supportsEffort(map, model.providerID, model.modelID, effort)) return
     body.variant = effort
   } catch {

@@ -193,11 +193,13 @@ export function setTeamOpenAiOauth(
       : {}),
   }
   db.setSetting(OPENAI_OAUTH_KEY, JSON.stringify(stored))
+  catalogs.delete(db)
   return stored
 }
 
 export function clearTeamOpenAiOauth(db: Db): void {
   db.setSetting(OPENAI_OAUTH_KEY, "")
+  catalogs.delete(db)
 }
 
 export function teamOpenAiOauthPublic(
@@ -231,6 +233,117 @@ export function openaiOauthBrokerActive(db: Db): boolean {
   if (teamMode(db) !== "team") return false
   if (hasDirectTeamOpenAiKey(db)) return false
   return getTeamOpenAiOauth(db) !== null
+}
+
+// OpenCode's /provider describes the client, not the ChatGPT subscription.
+// Cache only capability metadata, scoped to this broker and grant. Concurrent
+// council starts share the same read. A failed read is not an empty catalog.
+type CodexCatalog = Map<string, Set<string> | null>
+const catalogs = new WeakMap<
+  Db,
+  {
+    grant: string
+    expires: number
+    pending: Promise<CodexCatalog | null>
+  }
+>()
+
+async function loadCodexCatalog(db: Db): Promise<CodexCatalog> {
+  const signal = AbortSignal.timeout(5000)
+  // Refresh is shared with live prompts. Bound our wait, never cancel a
+  // rotating refresh token exchange on behalf of a catalog reader.
+  const token = await Promise.race([
+    getFreshOpenAiAccess(db),
+    new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      })
+    }),
+  ])
+  const headers = buildUpstreamHeaders(new Headers(), token)
+  headers.set("accept", "application/json")
+  // Match the OpenCode client version: the service omits newer models for
+  // older clients, including the standalone Codex CLI on the same desktop.
+  const response = await fetch(
+    "https://chatgpt.com/backend-api/codex/models?client_version=1.19.6",
+    {
+      headers,
+      signal,
+      redirect: "error",
+    },
+  )
+  if (!response.ok) throw new Error("Codex catalog unavailable")
+  const body: unknown = await response.json()
+  if (!isObject(body) || !Array.isArray(body.models))
+    throw new Error("Invalid Codex catalog")
+  const catalog: CodexCatalog = new Map()
+  for (const model of body.models) {
+    if (!isObject(model) || typeof model.slug !== "string" || !model.slug)
+      throw new Error("Invalid Codex model")
+    if (model.visibility !== "list" || model.supported_in_api === false)
+      continue
+    const levels = model.supported_reasoning_levels
+    catalog.set(
+      model.slug,
+      Array.isArray(levels)
+        ? new Set(
+            levels.flatMap((level) =>
+              isObject(level) && typeof level.effort === "string"
+                ? [level.effort]
+                : [],
+            ),
+          )
+        : null,
+    )
+  }
+  return catalog
+}
+
+export function codexCatalog(db: Db): Promise<CodexCatalog | null> {
+  const token = getTeamOpenAiOauth(db)
+  if (!token) return Promise.resolve(null)
+  const grant = JSON.stringify([
+    token.accountId,
+    token.capturedAt,
+    token.refreshedAt,
+  ])
+  const cached = catalogs.get(db)
+  if (cached?.grant === grant && Date.now() < cached.expires)
+    return cached.pending
+  const pending = loadCodexCatalog(db).catch(() => {
+    if (catalogs.get(db)?.pending === pending) catalogs.delete(db)
+    return null
+  })
+  catalogs.set(db, { grant, expires: Date.now() + 60_000, pending })
+  return pending
+}
+
+export type ProviderModel = {
+  name?: string
+  variants?: unknown
+  api?: { id?: string }
+  options?: { reasoningMode?: string }
+}
+
+/** null excludes a model; [] is a valid model without effort choices. */
+export function modelEfforts(
+  modelID: string,
+  info: ProviderModel | undefined,
+  catalog?: CodexCatalog | null,
+): string[] | null {
+  const variants =
+    info?.variants && typeof info.variants === "object"
+      ? Object.keys(info.variants).filter(Boolean)
+      : []
+  if (catalog === undefined) return variants
+  const apiID = info?.api?.id || modelID
+  if (
+    !catalog?.has(apiID) ||
+    !isCodexOauthModel(apiID, info?.options?.reasoningMode)
+  )
+    return null
+  const levels = catalog.get(apiID)
+  return levels ? variants.filter((level) => levels.has(level)) : variants
 }
 
 let inflightRefresh: Promise<TeamOpenAiOauth> | null = null

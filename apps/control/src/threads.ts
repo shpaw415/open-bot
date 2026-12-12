@@ -38,6 +38,7 @@ import { HttpError } from "./http-error"
 import { emittedAtSentence } from "./internal-prompt"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { trimDashboardMessages } from "./messages-trim"
+import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { randomToken, sha256 } from "./passwords"
 import {
   ASSISTANT_ID,
@@ -1390,7 +1391,7 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
 
   // Refuse a provably wrong model/effort before creating anything, so the
   // caller fixes the flag instead of getting a thread whose first prompt
-  // can never run. Unverifiable picks (provider list unreadable) pass.
+  // can never run. Brokered Codex picks require verified account access.
   const modelError = await validateModelChoice(db, agent.id, modelChoice)
   if (modelError) return json({ error: modelError }, 400)
 
@@ -1431,6 +1432,23 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
     }
   }
 
+  // An absent or invalid inherited pick falls back to the desktop. Its
+  // saved model may have left the account catalog since it was selected.
+  if (!effectiveChoice) {
+    const desktop = db.desktop(agent.id)
+    if (
+      desktop?.selectedProvider === "openai" &&
+      desktop.selectedModel &&
+      openaiOauthBrokerActive(db)
+    ) {
+      const error = await validateModelChoice(db, agent.id, {
+        providerID: "openai",
+        modelID: desktop.selectedModel,
+        effort: null,
+      })
+      if (error) return json({ error }, 400)
+    }
+  }
   const effectiveTitle = effectiveVisible ? title : hiddenThreadTitle(title)
   // Overlap guard (best effort): two workers with the same title on the same
   // files corrupt each other's edits, and nothing else warns about it. Never

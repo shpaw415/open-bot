@@ -143,8 +143,10 @@ import {
 } from "./model3d-providers"
 import {
   clearTeamOpenAiOauth,
-  isCodexOauthModel,
+  codexCatalog,
+  modelEfforts,
   openaiOauthBrokerActive,
+  type ProviderModel,
 } from "./openai-oauth-broker"
 import { effectiveProto, insecureRedirect } from "./origin-guard"
 import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
@@ -4309,17 +4311,7 @@ async function connectedModels(user: User, db: Db) {
   const body = (await response.json()) as {
     all?: {
       id?: string
-      models?:
-        | Record<
-            string,
-            {
-              name?: string
-              variants?: unknown
-              api?: { id?: string }
-              options?: { reasoningMode?: string }
-            }
-          >
-        | undefined
+      models?: Record<string, ProviderModel>
     }[]
     connected?: unknown
   }
@@ -4327,7 +4319,10 @@ async function connectedModels(user: User, db: Db) {
     ? body.connected.filter((id): id is string => typeof id === "string")
     : []
   const connectedSet = new Set(connected)
-  const brokeredOpenAi = openaiOauthBrokerActive(db)
+  const catalog =
+    connectedSet.has("openai") && openaiOauthBrokerActive(db)
+      ? await codexCatalog(db)
+      : undefined
   const models: {
     providerID: string
     modelID: string
@@ -4337,20 +4332,12 @@ async function connectedModels(user: User, db: Db) {
   for (const provider of body.all ?? []) {
     if (!provider.id || !connectedSet.has(provider.id)) continue
     for (const [modelID, info] of Object.entries(provider.models ?? {})) {
-      if (
-        brokeredOpenAi &&
-        provider.id === "openai" &&
-        !isCodexOauthModel(
-          info?.api?.id || modelID,
-          info?.options?.reasoningMode,
-        )
-      ) {
-        continue
-      }
-      const variants =
-        info?.variants && typeof info.variants === "object"
-          ? Object.keys(info.variants)
-          : []
+      const variants = modelEfforts(
+        modelID,
+        info,
+        provider.id === "openai" ? catalog : undefined,
+      )
+      if (!variants) continue
       models.push({
         providerID: provider.id,
         modelID,
