@@ -23,14 +23,14 @@ import {
 // pump feeds every forwarded event here; `session.idle` for a watched subject
 // triggers a wake once every sibling subject of the same delegation is idle,
 // appended to the creator's persisted message queue, behind existing user
-// messages. The shared queue waits for the creator to be idle. Any other
-// event for a subject re-arms its rows
+// messages. The shared queue waits for the creator to be idle. A busy
+// status for a subject re-arms its rows
 // so follow-up work (`ob-thread post`, dashboard prompts) wakes again.
 
 const REPLY_TAIL = 400
 
 const inFlight = new Set<string>()
-// Subjects already holder-woken since their last activity. Any other event
+// Subjects already holder-woken since their last activity. A busy event
 // for the subject re-arms it (dispatchDelegationWakes), so a resumed member
 // that stalls again wakes the coordinator once more — but a quiet stalled
 // holder never re-wakes on every idle event it emits.
@@ -275,13 +275,22 @@ export function dispatchDelegationWakes(
     void handleDelegationIdle(db, userId, sessionId, hub).catch(console.error)
     return
   }
-  // Any other activity from a watched subject (a follow-up prompt, streamed
-  // message parts) re-arms its rows so the next idle wakes again.
+  // Idle status, metadata and late message updates can repeat after delivery.
+  const props = event.properties as { status?: { type?: unknown } } | undefined
+  if (type !== "session.status" || props?.status?.type !== "busy") return
   holderWoken.delete(`${userId}\0${sessionId}`)
   db.rearmDelegation(userId, sessionId)
 }
 
 type StatusMap = SessionStatusMap
+
+// Reviewer watches survive their wake until the author closes the review.
+// A queued verdict still needs the author's follow-up turn (#369).
+function awaitingReview(db: Db, userId: string, sessionId: string): boolean {
+  return db
+    .delegationWatchesByCreator(userId, sessionId)
+    .some((row) => row.councilId?.startsWith("plugin-review:"))
+}
 
 // Recovery is only for an attempted launch predating this boot. Never replay
 // a brief, and never infer completion from an empty or unreadable transcript.
@@ -671,6 +680,7 @@ async function deliver(
 ): Promise<void> {
   const idleProofs = new Map<string, Promise<boolean>>()
   const knownIdle = (sessionId: string) => {
+    if (awaitingReview(db, userId, sessionId)) return false
     let proof = idleProofs.get(sessionId)
     if (!proof) {
       proof = (async () => {
@@ -753,13 +763,6 @@ async function deliver(
     inFlight.add(flightKey)
     try {
       await queueCreator(db, userId, ctx, group, rows2Wake, hub)
-      // Woken now means durably accepted into the queue. Subsequent idle
-      // events must not enqueue it again, even while the parent is busy.
-      db.markDelegationsWoken(
-        userId,
-        rows2Wake.map((row) => row.id),
-        Date.now(),
-      )
     } finally {
       inFlight.delete(flightKey)
     }
@@ -833,6 +836,22 @@ async function queueCreator(
     ),
   ]
   const summaries = await subjectSummaries(ctx, subjects)
+  // Another idle handler may have delivered while we were reading, or a
+  // sibling may have opened a review. Recheck before the synchronous writes.
+  if (subjects.some((id) => awaitingReview(db, userId, id))) return
+  if (
+    !rowsToWake.every((row) =>
+      db
+        .delegationWatchesBySubject(userId, row.subjectSessionId)
+        .some(
+          (live) =>
+            live.id === row.id &&
+            live.creatorSessionId === group.creator &&
+            live.wokenAt === null,
+        ),
+    )
+  )
+    return
   // One instant for the text's stamp and the row's provenance: the flush
   // banners a late wake by the same time the wake names (#341).
   const emittedAt = Date.now()
@@ -851,6 +870,11 @@ async function queueCreator(
       : {}),
   }
   enqueueDelegationMessage(db, userId, group.creator, text, hub, meta)
+  db.markDelegationsWoken(
+    userId,
+    rowsToWake.map((row) => row.id),
+    emittedAt,
+  )
 }
 
 // A member that went idle without a clean completion while its siblings
