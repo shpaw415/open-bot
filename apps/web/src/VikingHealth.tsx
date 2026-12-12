@@ -253,7 +253,7 @@ function BackendLines({ health }: { health: VikingHealthBody }) {
 
 export function VikingHealth() {
   const [health, setHealth] = useState<VikingHealthBody | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState("")
   const alive = useRef(true)
   const themeRef = useRef<HTMLDivElement>(null)
@@ -261,6 +261,7 @@ export function VikingHealth() {
 
   const check = useCallback(async () => {
     setLoading(true)
+    setHealth(null)
     setError("")
     try {
       // Normalize at the boundary: a partial body (older control plane,
@@ -283,11 +284,10 @@ export function VikingHealth() {
 
   useEffect(() => {
     alive.current = true
-    void check()
     return () => {
       alive.current = false
     }
-  }, [check])
+  }, [])
 
   // Chart text color follows the page theme, exactly like Hardware's chart
   // (probed once at mount — the hidden div's color is theme-driven, not
@@ -331,7 +331,7 @@ export function VikingHealth() {
     <ConfigSection
       icon={<MemoryIcon fontSize="small" />}
       title="OpenViking health"
-      description="Live status of this user's OpenViking memory instance — a passive check that never wakes a sleeping desktop. openviking_find / openviking_search need the upstream embedding (and VLM) credential; ob-skill get/save do not — a 401 from the search tools is that upstream credential, not this desktop's key."
+      description="Checks your running OpenViking instance without waking a sleeping desktop. Each check runs a semantic search and may incur an embedding provider charge. An empty collection can pass without testing the provider credential."
       status={
         loading && !health
           ? null
@@ -402,7 +402,13 @@ export function VikingHealth() {
             onClick={() => void check()}
             startIcon={<RefreshIcon />}
           >
-            {loading ? "Checking…" : "Check again"}
+            {loading
+              ? "Checking…"
+              : error
+                ? "Retry"
+                : health
+                  ? "Check again"
+                  : "Check health"}
           </Button>
           {health ? (
             <Typography variant="caption" color="textSecondary">

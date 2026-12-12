@@ -49,6 +49,7 @@ export async function fetchPluginArtifact(
   pluginId: string,
   version: string,
   userId?: string,
+  expectedSha?: string,
 ): Promise<{ tarballPath: string; sha256: string }> {
   const token = artifactToken(db, userId)
   if (marketplaceUrl === "" || token === "") {
@@ -59,14 +60,22 @@ export async function fetchPluginArtifact(
     )
   }
   const safeVersion = version.replace(/[^\w.-]/g, "")
-  const cached = join(CACHE_DIR, `${pluginId}-${safeVersion}.tgz`)
+  // A concurrent dev install must not overwrite an already verified archive.
+  const cached = join(
+    CACHE_DIR,
+    expectedSha
+      ? `${createHash("sha256").update(expectedSha).digest("hex")}.tgz`
+      : `${pluginId}-${safeVersion}.tgz`,
+  )
   const cachedSha = `${cached}.sha256`
   // Dev tags are mutable (republish overwrites the marketplace tarball), so
   // they bypass the cache and always re-download; stable versions are cached.
   if (!isDevVersion(version) && existsSync(cached) && existsSync(cachedSha)) {
     return {
       tarballPath: cached,
-      sha256: readFileSync(cachedSha, "utf8").trim(),
+      sha256: expectedSha
+        ? createHash("sha256").update(readFileSync(cached)).digest("hex")
+        : readFileSync(cachedSha, "utf8").trim(),
     }
   }
   let response: Response
@@ -123,6 +132,12 @@ export async function fetchPluginArtifact(
       "artifact_hash",
     )
   }
+  if (expectedSha && expectedSha !== sha256)
+    throw new HttpError(
+      409,
+      "Release changed. Review this version again.",
+      "plugin_review_changed",
+    )
   mkdirSync(CACHE_DIR, { recursive: true })
   writeFileSync(cached, Buffer.from(buffer))
   writeFileSync(cachedSha, `${sha256}\n`)

@@ -69,6 +69,9 @@ type ManifestBody = {
   }
 }
 
+const exclusions =
+  "Backups exclude synced plugin databases and media vault files. Save those separately."
+
 function formatBytes(value: number) {
   if (value >= 1_073_741_824) return `${(value / 1_073_741_824).toFixed(1)} GB`
   if (value >= 1_048_576) return `${(value / 1_048_576).toFixed(1)} MB`
@@ -166,7 +169,7 @@ function AdminConfig({
     <ConfigSection
       icon={<BackupIcon />}
       title="Backup destination and schedule"
-      description="Backups always land locally on the control plane volume. Add an S3-compatible bucket (AWS S3, Cloudflare R2, Backblaze B2, MinIO, Wasabi) to push every backup to the cloud too."
+      description="Scheduled backups include all desktops and the control database. An optional S3-compatible bucket receives every backup. Protect access: archives can contain credentials. Only local copies appear here."
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
@@ -180,6 +183,7 @@ function AdminConfig({
             </Alert>
           )
         ) : null}
+        <Alert severity="warning">{exclusions}</Alert>
         <FormControlLabel
           control={
             <CheckBox
@@ -315,7 +319,7 @@ function RestoreDialog({
   backupId: string
   me: Me
   onClose: () => void
-  onStarted: () => void
+  onStarted: (controlDb: boolean) => void
 }) {
   const titleId = useId()
   const admin = me.role === "admin"
@@ -325,39 +329,48 @@ function RestoreDialog({
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
   const [preBackup, setPreBackup] = useState(true)
-  const [controlDb, setControlDb] = useState(false)
-  const [selected, setSelected] = useState<Record<string, boolean>>({})
+  // Control restore exits the server; desktop safety backups must run separately.
+  const [target, setTarget] = useState<string | null>(null)
+  const controlDb =
+    admin && target === "control" && Boolean(manifest?.controlDb)
+  const desktop = manifest?.users.find(
+    (user) => user.userId === target && user.volumes.length,
+  )
 
   useEffect(() => {
-    api<ManifestBody>(`/api/backup/${encodeURIComponent(backupId)}`)
+    api<ManifestBody | { run: { manifest: ManifestBody["manifest"] | null } }>(
+      `/api/backup/${encodeURIComponent(backupId)}`,
+    )
       .then((body) => {
-        setManifest(body.manifest)
-        const next: Record<string, boolean> = {}
-        for (const user of body.manifest.users) next[user.userId] = true
-        setSelected(next)
+        const snapshot = "run" in body ? body.run.manifest : body.manifest
+        if (!snapshot)
+          throw new Error("Backup unavailable. Check its status and try again.")
+        const users = snapshot.users.filter(
+          (user) => admin || user.userId === me.id,
+        )
+        setManifest({ ...snapshot, users })
+        if (!admin) setTarget(me.id)
       })
       .catch((caught: unknown) =>
         setError(caught instanceof Error ? caught.message : "failed"),
       )
-  }, [backupId])
+  }, [backupId, admin, me.id])
 
   async function restore() {
-    if (!manifest) return
+    if (!manifest || (!controlDb && !desktop)) return
     setError("")
     setBusy(true)
     try {
-      const body: Record<string, unknown> = { backup: preBackup }
-      if (admin) {
-        body.controlDb = controlDb
-        body.userIds = manifest.users
-          .filter((user) => selected[user.userId])
-          .map((user) => user.userId)
+      const body = {
+        backup: !controlDb && preBackup,
+        controlDb,
+        userIds: controlDb ? [] : [target],
       }
       await api(`/api/backup/${encodeURIComponent(backupId)}/restore`, {
         method: "POST",
         body: JSON.stringify(body),
       })
-      onStarted()
+      onStarted(controlDb)
       onClose()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "restore failed")
@@ -377,64 +390,80 @@ function RestoreDialog({
               <Typography variant="body2">
                 {formatDate(manifest.startedAt)} ·{" "}
                 {formatBytes(manifest.totalBytes)}
-                {manifest.controlDb ? " · includes control database" : ""}
+                {admin
+                  ? " · Choose one target at a time."
+                  : " · Your desktop only"}
               </Typography>
               {manifest.users.map((user) => (
-                <Stack
-                  key={user.userId}
-                  direction="row"
-                  spacing={1}
-                  alignItems="center"
-                >
+                <label key={user.userId} htmlFor={`${titleId}-${user.userId}`}>
                   {admin ? (
-                    <CheckBox
-                      checked={Boolean(selected[user.userId])}
-                      onChange={(event) => {
-                        // currentTarget is nulled after dispatch; the
-                        // updater runs at render time, so capture first.
-                        const checked = event.currentTarget.checked
-                        setSelected((prev) => ({
-                          ...prev,
-                          [user.userId]: checked,
-                        }))
-                      }}
+                    <input
+                      type="radio"
+                      id={`${titleId}-${user.userId}`}
+                      name={titleId}
+                      disabled={busy || !user.volumes.length}
+                      checked={target === user.userId}
+                      onChange={() => setTarget(user.userId)}
                     />
                   ) : null}
-                  <Typography variant="body2">
-                    {user.email} — {user.volumes.length} volumes
-                  </Typography>
-                </Stack>
+                  {user.email} —{" "}
+                  {user.volumes.map((volume) => volume.file).join(", ") ||
+                    "No volumes available"}
+                </label>
               ))}
               {admin && manifest.controlDb ? (
-                <FormControlLabel
-                  control={
-                    <CheckBox
-                      checked={controlDb}
-                      onChange={(event) =>
-                        setControlDb(event.currentTarget.checked)
-                      }
-                    />
-                  }
-                  label="Also restore the control database (restarts open-bot)"
-                />
-              ) : null}
-              <FormControlLabel
-                control={
-                  <CheckBox
-                    checked={preBackup}
-                    onChange={(event) =>
-                      setPreBackup(event.currentTarget.checked)
-                    }
+                <label>
+                  <input
+                    type="radio"
+                    name={titleId}
+                    disabled={busy}
+                    checked={controlDb}
+                    onChange={() => setTarget("control")}
                   />
-                }
-                label="Back up current state first (recommended)"
-              />
-              <Typography variant="caption" color="textSecondary">
-                Restoring overwrites the selected desktops' files, packages, and
-                memory with this backup. Desktops restart afterwards.
-              </Typography>
+                  Control database only (all accounts)
+                </label>
+              ) : null}
+              <Alert severity="warning">
+                {exclusions} Restoring cannot recover them.
+              </Alert>
+              {controlDb ? (
+                <Alert severity="error">
+                  Replaces accounts, sign-in methods and settings for everyone
+                  and restarts open-bot. Desktop volumes stay unchanged. No
+                  automatic database backup is made.
+                </Alert>
+              ) : desktop ? (
+                <>
+                  <Alert severity="warning">
+                    Overwrites the listed desktop volumes. Newer changes will be
+                    lost. Running desktops stop and restart. Account settings
+                    stay unchanged.
+                  </Alert>
+                  <FormControlLabel
+                    control={
+                      <CheckBox
+                        checked={preBackup}
+                        onChange={(event) =>
+                          setPreBackup(event.currentTarget.checked)
+                        }
+                      />
+                    }
+                    label="Require a desktop backup before restoring"
+                  />
+                  {preBackup ? (
+                    <Typography variant="caption">
+                      If the backup is busy or fails, the restore stops before
+                      overwriting your desktop.
+                    </Typography>
+                  ) : (
+                    <Alert severity="error">
+                      No backup will be made before overwriting.
+                    </Alert>
+                  )}
+                </>
+              ) : null}
             </>
-          ) : (
+          ) : error ? null : (
             <Typography variant="body2" color="textSecondary">
               Loading…
             </Typography>
@@ -447,12 +476,12 @@ function RestoreDialog({
         </Button>
         <Button
           variant="contained"
-          color="primary"
+          color="error"
           startIcon={<RestoreIcon />}
-          disabled={busy || !manifest}
+          disabled={busy || (!controlDb && !desktop)}
           onClick={() => void restore()}
         >
-          Restore
+          {controlDb ? "Restore database and restart" : "Restore desktop"}
         </Button>
       </DialogActions>
     </AccessibleDialog>
@@ -472,6 +501,7 @@ function ResetDesktopDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [preBackup, setPreBackup] = useState(true)
+  const [confirmed, setConfirmed] = useState(false)
 
   async function reset() {
     setError("")
@@ -492,7 +522,7 @@ function ResetDesktopDialog({
 
   return (
     <AccessibleDialog open onClose={onClose} aria-labelledby={titleId}>
-      <DialogTitle id={titleId}>Factory reset your desktop?</DialogTitle>
+      <DialogTitle id={titleId}>Reset your desktop?</DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 0.5 }}>
           {error ? <Alert severity="error">{error}</Alert> : null}
@@ -500,8 +530,14 @@ function ResetDesktopDialog({
             This destroys every container and volume of{" "}
             <strong>{me.email}</strong>'s desktop: chat history, installed
             packages, browser logins, workspace files, and this desktop's
-            memory. The next start is a fresh desktop.
+            memory. Sandboxes and scheduled jobs are removed. Your account stays
+            active.
           </Typography>
+          <Alert severity="error">
+            Reset permanently deletes your synced plugin databases and media
+            vault files. Even a full backup cannot restore them. Save them
+            separately first.
+          </Alert>
           <FormControlLabel
             control={
               <CheckBox
@@ -509,7 +545,19 @@ function ResetDesktopDialog({
                 onChange={(event) => setPreBackup(event.currentTarget.checked)}
               />
             }
-            label="Back up this desktop first (recommended)"
+            label="Require a desktop backup before resetting"
+          />
+          {!preBackup ? (
+            <Alert severity="error">No backup will be made before reset.</Alert>
+          ) : null}
+          <FormControlLabel
+            control={
+              <CheckBox
+                checked={confirmed}
+                onChange={(event) => setConfirmed(event.currentTarget.checked)}
+              />
+            }
+            label="I understand that this reset cannot be undone."
           />
         </Stack>
       </DialogContent>
@@ -520,7 +568,7 @@ function ResetDesktopDialog({
         <Button
           variant="contained"
           color="error"
-          disabled={busy}
+          disabled={busy || !confirmed}
           onClick={() => void reset()}
         >
           Reset desktop
@@ -593,6 +641,12 @@ export function Backup({ me }: { me: Me }) {
   }
 
   async function remove(id: string) {
+    if (
+      !window.confirm(
+        `Delete backup ${id} for all users it covers? This removes the local archive and requests deletion from the configured bucket.`,
+      )
+    )
+      return
     setError("")
     setBusy(true)
     try {
@@ -626,7 +680,11 @@ export function Backup({ me }: { me: Me }) {
       <ConfigSection
         icon={<BackupIcon />}
         title="Backups"
-        description="A backup saves the control-plane database and every desktop's volumes (home, packages, memory). Restores and agent resets can pull data back from here."
+        description={
+          admin && full
+            ? "All desktops (home, packages and memory) plus the control database, including accounts and settings."
+            : "Your desktop only: available home, packages and memory volumes. Account settings are excluded."
+        }
         status={
           status?.running
             ? { label: "running…", color: "warning" }
@@ -636,6 +694,7 @@ export function Backup({ me }: { me: Me }) {
         }
       >
         <Stack spacing={1.5}>
+          <Alert severity="warning">{exclusions}</Alert>
           <Stack direction={mobile ? "column" : "row"} spacing={1}>
             <TextField
               label="Label (optional)"
@@ -649,7 +708,11 @@ export function Backup({ me }: { me: Me }) {
               disabled={busy || Boolean(status?.running)}
               onClick={() => void runBackup()}
             >
-              {status?.running ? "Backup running…" : "Back up now"}
+              {status?.running
+                ? "Backup running…"
+                : admin && full
+                  ? "Back up instance"
+                  : "Back up my desktop"}
             </Button>
           </Stack>
           {admin ? (
@@ -662,12 +725,7 @@ export function Backup({ me }: { me: Me }) {
               }
               label="Include all users and the control-plane database"
             />
-          ) : (
-            <Typography variant="caption" color="textSecondary">
-              Your backups cover this desktop only. The admin can back up
-              everything from the same tab.
-            </Typography>
-          )}
+          ) : null}
           {status?.running ? (
             <Typography variant="caption" color="textSecondary">
               Archives are being written
@@ -708,7 +766,7 @@ export function Backup({ me }: { me: Me }) {
                         {formatDate(backup.startedAt)} ·{" "}
                         {formatBytes(backup.totalBytes)}
                         {backup.label ? ` · ${backup.label}` : ""}
-                        {backup.users.length > 0
+                        {admin && backup.users.length > 0
                           ? ` · ${backup.users.map((u) => u.email).join(", ")}`
                           : ""}
                       </Typography>
@@ -718,6 +776,7 @@ export function Backup({ me }: { me: Me }) {
                         size="small"
                         variant="outlined"
                         startIcon={<RestoreIcon />}
+                        disabled={busy || Boolean(status?.running)}
                         onClick={() => setRestoreId(backup.id)}
                       >
                         Restore
@@ -747,12 +806,17 @@ export function Backup({ me }: { me: Me }) {
       ) : null}
       <ConfigSection
         icon={<FactoryIcon />}
-        title="Factory reset this desktop"
-        description="Destroys this desktop's containers and volumes and starts a fresh one. The desktop's agent can request the same reset, but it only runs after you approve it in the dashboard with your password."
+        title="Danger zone · Reset my desktop"
+        description="Start fresh on this desktop only. Your account and other desktops are kept."
       >
+        <Alert severity="error">
+          Reset deletes synced plugin databases and media vault files
+          permanently. Backups cannot recover them.
+        </Alert>
         <Button
           variant="outlined"
           color="error"
+          disabled={busy || Boolean(status?.running)}
           onClick={() => setResetOpen(true)}
         >
           Reset my desktop
@@ -763,8 +827,12 @@ export function Backup({ me }: { me: Me }) {
           backupId={restoreId}
           me={me}
           onClose={() => setRestoreId(null)}
-          onStarted={() =>
-            setNotice("Restore started. Desktops restart when it finishes.")
+          onStarted={(controlDb) =>
+            setNotice(
+              controlDb
+                ? "Database restore requested. Expect a server restart."
+                : "Desktop restore requested.",
+            )
           }
         />
       ) : null}

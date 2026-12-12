@@ -8,6 +8,7 @@ import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
 import { api } from "./api"
 import { Chip } from "./chip"
+import { useDirtyFlag } from "./dirty-form"
 import { type InstalledPluginInfo, usePlugins } from "./plugin-ui"
 import Stack from "./stack"
 
@@ -55,6 +56,7 @@ function EndpointCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [test, setTest] = useState("")
+  useDirtyFlag(!!secret || busy)
 
   useEffect(() => {
     api<WebhookState>(
@@ -64,8 +66,20 @@ function EndpointCard({
       .catch(() => setError("could not load the endpoint state"))
   }, [plugin.pluginId])
 
-  async function saveSecret(next: string) {
+  async function saveSecret(action: "save" | "remove") {
+    if (busy || !state) return
+    const next = action === "remove" ? "" : secret.trim()
+    if (action === "save" && !next) return
+    if (
+      action === "remove" &&
+      (!state.secured ||
+        !window.confirm(
+          `Remove the secret for ${plugin.pluginId}? Anyone with the URL will be able to call this endpoint without the secret.`,
+        ))
+    )
+      return
     setBusy(true)
+    setTest("")
     setError("")
     try {
       const body = await api<{ secured: boolean }>(
@@ -73,7 +87,7 @@ function EndpointCard({
         { method: "POST", body: JSON.stringify({ secret: next }) },
       )
       setState((prev) => (prev ? { ...prev, secured: body.secured } : prev))
-      setSecret("")
+      if (action === "save") setSecret("")
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "could not save")
     } finally {
@@ -90,17 +104,35 @@ function EndpointCard({
   }
 
   async function runTest(url: string) {
+    if (
+      busy ||
+      !window.confirm(
+        `Send a real GET request to ${plugin.pluginId} without a secret? This may wake the desktop and trigger plugin actions. Protected endpoints may reject it.`,
+      )
+    )
+      return
+    setBusy(true)
     setTest("")
     setError("")
     try {
-      const response = await fetch(url)
-      await response.arrayBuffer().catch(() => {})
+      const response = await fetch(url, {
+        credentials: "omit",
+        redirect: "manual",
+        cache: "no-store",
+        signal: AbortSignal.timeout(35000),
+      })
+      void response.body?.cancel().catch(() => {})
       setTest(
-        `test request answered HTTP ${response.status}` +
-          (desktop !== "running" ? " (the desktop woke up for it)" : ""),
+        response.type === "opaqueredirect"
+          ? "The endpoint redirected the request. The redirect was not followed."
+          : `Test request answered HTTP ${response.status}`,
       )
     } catch {
-      setTest("test request failed — is the desktop reachable?")
+      setTest(
+        "No response received. The plugin may still have processed the request.",
+      )
+    } finally {
+      setBusy(false)
     }
   }
 
@@ -171,7 +203,11 @@ function EndpointCard({
           sx={{ flexWrap: "wrap", gap: 1 }}
         >
           <TextField
-            label="Optional secret"
+            label={
+              state.secured
+                ? "New secret (blank keeps protection)"
+                : "Optional secret"
+            }
             value={secret}
             disabled={busy}
             type="password"
@@ -183,8 +219,8 @@ function EndpointCard({
           </Button>
           <Button
             variant="contained"
-            disabled={busy}
-            onClick={() => void saveSecret(secret)}
+            disabled={busy || !secret.trim()}
+            onClick={() => void saveSecret("save")}
           >
             {state.secured ? "Replace" : "Set"}
           </Button>
@@ -192,7 +228,7 @@ function EndpointCard({
             <Button
               disabled={busy}
               color="error"
-              onClick={() => void saveSecret("")}
+              onClick={() => void saveSecret("remove")}
             >
               Remove
             </Button>

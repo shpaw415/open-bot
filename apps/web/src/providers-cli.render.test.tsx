@@ -102,7 +102,16 @@ test("team members see shared accounts without edit actions", () =>
   render(true, async (_, host) => {
     expect(host.textContent).toContain("team administrator")
     expect(host.textContent).not.toContain("Manage")
+    expect(host.textContent).not.toContain("Choose model")
     expect(host.textContent).toContain(sub.account)
+  }))
+test("connected account can jump straight to chat model selection", () =>
+  render(false, async (click, host, requests, picked) => {
+    await click("Choose model")
+    expect(host.textContent).toContain("only to this chat")
+    await click("Use in this chat")
+    expect(picked).toEqual(["codex/chosen"])
+    expect(requests.every((r) => r.startsWith("GET"))).toBe(true)
   }))
 test("chat uses only models for the selected account without changing defaults", () =>
   render(false, async (click, host, requests, picked) => {

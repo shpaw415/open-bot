@@ -4,10 +4,10 @@ import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
-import { api, isTeamLockedError } from "./api"
+import { api } from "./api"
 import { MemoryIcon } from "./icons"
+import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
-import { useTeamMode } from "./team"
 import { useVaultOverride, VaultOverrideButton } from "./vault-lock"
 import {
   embedSupportsCustomVlm,
@@ -46,24 +46,56 @@ export function VikingModels({
   endpoint: string
   isAdmin?: boolean
 }) {
-  const team = useTeamMode()
-  const shared = team.mode === "team"
-  const [error, setError] = useState("")
-  const [saved, setSaved] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [hasKey, setHasKey] = useState(false)
-  const [keySource, setKeySource] = useState<"setup" | "vault" | null>(null)
-  const [savedProvider, setSavedProvider] = useState(FALLBACK_PROVIDER)
-  const [supported, setSupported] = useState<string[]>([])
-  const [embedProvider, setEmbedProvider] = useState(FALLBACK_PROVIDER)
-  const [baseURL, setBaseURL] = useState("https://api.openai.com/v1")
+  return (
+    <ProviderEditor<VikingForm>
+      key={endpoint}
+      path={endpoint}
+      title="OpenViking models"
+    >
+      {(editor) => (
+        <VikingDraft {...editor} endpoint={endpoint} isAdmin={isAdmin} />
+      )}
+    </ProviderEditor>
+  )
+}
+
+function VikingDraft({
+  initial,
+  shared,
+  saved,
+  cancel,
+  isAdmin,
+  endpoint,
+}: Editor<VikingForm> & { isAdmin: boolean; endpoint: string }) {
+  const { hasKey, keySource, supportedVlmProviders: supported = [] } = initial
+  const savedProvider = initial.embedProvider || FALLBACK_PROVIDER
+  const [embedProvider, setEmbedProvider] = useState(savedProvider)
+  const [baseURL, setBaseURL] = useState(initial.baseURL ?? "")
   const [apiKey, setApiKey] = useState("")
-  const [embedAccountId, setEmbedAccountId] = useState("")
-  const [embedModel, setEmbedModel] = useState("")
-  const [embedDimension, setEmbedDimension] = useState("1536")
-  const [vlmSource, setVlmSource] = useState<VlmSource>("custom")
-  const [vlmProvider, setVlmProvider] = useState("")
-  const [vlmModel, setVlmModel] = useState("")
+  const [embedAccountId, setEmbedAccountId] = useState(
+    initial.embedAccountId ?? "",
+  )
+  const [embedModel, setEmbedModel] = useState(initial.embedModel ?? "")
+  const [embedDimension, setEmbedDimension] = useState(
+    String(initial.embedDimension || 1536),
+  )
+  const [vlmSource, setVlmSource] = useState<VlmSource>(
+    initial.vlmSource ?? "custom",
+  )
+  const [vlmProvider, setVlmProvider] = useState(initial.vlmProvider ?? "")
+  const [vlmModel, setVlmModel] = useState(initial.vlmModel ?? "")
+  const { busy, error, dirty, run } = useProviderDraft({
+    embedAccountId,
+    embedModel,
+    embedDimension,
+    embedProvider,
+    baseURL,
+    apiKey,
+    vlmSource,
+    vlmProvider,
+    vlmModel,
+  })
+  const [requested, setRequested] = useState(false)
   const [models, setModels] = useState<OpencodeModel[] | null>(null)
   const [modelsError, setModelsError] = useState("")
 
@@ -72,33 +104,12 @@ export function VikingModels({
   const keyMode = spec?.keyMode ?? "optional"
   const accountMode = spec?.accountMode ?? "hidden"
   const vlmCustomOk = embedSupportsCustomVlm(embedProvider)
-  const vault = useVaultOverride(keySource)
+  const vault = useVaultOverride(keySource ?? null)
   const vaultLocked = !shared && vault.locked && embedProvider === savedProvider
 
   useEffect(() => {
-    void api<VikingForm>(endpoint)
-      .then((body) => {
-        const loadedProvider = body.embedProvider || FALLBACK_PROVIDER
-        setEmbedProvider(loadedProvider)
-        setSavedProvider(loadedProvider)
-        setBaseURL(body.baseURL ?? "")
-        setHasKey(Boolean(body.hasKey))
-        setKeySource(body.keySource ?? null)
-        setEmbedAccountId(body.embedAccountId ?? "")
-        setEmbedModel(body.embedModel ?? "")
-        setEmbedDimension(String(body.embedDimension || 1536))
-        setVlmModel(body.vlmModel ?? "")
-        setVlmSource(body.vlmSource === "opencode" ? "opencode" : "custom")
-        setVlmProvider(body.vlmProvider ?? "")
-        setSupported(body.supportedVlmProviders ?? [])
-      })
-      .catch((caught: unknown) =>
-        setError(caught instanceof Error ? caught.message : "failed"),
-      )
-  }, [endpoint])
-
-  useEffect(() => {
-    if (shared || vlmSource !== "opencode" || models !== null) return
+    if (!requested || shared || vlmSource !== "opencode" || models !== null)
+      return
     let alive = true
     setModelsError("")
     void api<{ models?: OpencodeModel[] }>("/api/models")
@@ -116,7 +127,7 @@ export function VikingModels({
     return () => {
       alive = false
     }
-  }, [shared, vlmSource, models])
+  }, [requested, shared, vlmSource, models])
 
   const supportedModels = (models ?? []).filter((model) =>
     supported.includes(model.providerID),
@@ -127,6 +138,9 @@ export function VikingModels({
   )
 
   function pickEmbedProvider(id: string) {
+    if (id === embedProvider) return
+    setApiKey("")
+    setBaseURL(id === savedProvider ? (initial.baseURL ?? "") : "")
     setEmbedProvider(id)
     const next = vikingEmbedSpec(id)
     if (next) {
@@ -142,47 +156,29 @@ export function VikingModels({
   }
 
   async function save() {
-    setError("")
-    setSaved("")
-    setBusy(true)
-    try {
-      const body = await api<{
-        applied?: boolean
-        keySource?: "setup" | "vault" | null
-      }>(endpoint, {
-        method: "PUT",
-        body: JSON.stringify({
-          baseURL,
-          apiKey,
-          embedProvider,
-          embedAccountId,
-          embedModel,
-          embedDimension: Number(embedDimension),
-          vlmModel,
-          vlmSource,
-          vlmProvider: vlmSource === "opencode" ? vlmProvider : "",
-        }),
-      })
-      if (apiKey) setHasKey(true)
-      setSavedProvider(embedProvider)
-      if (body.keySource !== undefined) setKeySource(body.keySource)
-      setApiKey("")
-      setSaved(
-        body.applied
-          ? "Saved and applied to your running OpenViking instance."
-          : "Saved. Restart a running desktop to apply.",
-      )
-    } catch (caught: unknown) {
-      setError(
-        isTeamLockedError(caught)
-          ? "Managed by your admin — this host is in team mode."
-          : caught instanceof Error
-            ? caught.message
-            : "save failed",
-      )
-    } finally {
-      setBusy(false)
-    }
+    const body = await api<{
+      applied?: boolean
+      keySource?: "setup" | "vault" | null
+    }>(endpoint, {
+      method: "PUT",
+      body: JSON.stringify({
+        baseURL,
+        apiKey,
+        embedProvider,
+        embedAccountId,
+        embedModel,
+        embedDimension: Number(embedDimension),
+        vlmModel,
+        vlmSource,
+        vlmProvider: vlmSource === "opencode" ? vlmProvider : "",
+      }),
+    })
+    saved(
+      body.applied
+        ? "Saved and applied to your running OpenViking instance."
+        : "Saved. Restart a running desktop to apply.",
+      !body.applied,
+    )
   }
 
   const keyKept = hasKey && embedProvider === savedProvider
@@ -192,6 +188,8 @@ export function VikingModels({
   const saveDisabled =
     busy ||
     missingKey ||
+    !Number.isSafeInteger(Number(embedDimension)) ||
+    Number(embedDimension) < 1 ||
     (accountMode === "required" && !embedAccountId.trim() && !vaultReady) ||
     (baseMode === "required" && !baseURL.trim()) ||
     !embedModel.trim() ||
@@ -219,203 +217,224 @@ export function VikingModels({
         </Alert>
       ) : null}
       {error ? <Alert severity="error">{error}</Alert> : null}
-      {saved ? <Alert severity="success">{saved}</Alert> : null}
-      <Typography variant="subtitle2">Embedding</Typography>
-      <Select
-        name="viking-embed-provider"
-        label="Embedding provider"
-        value={embedProvider}
-        disabled={shared}
-        onSelect={pickEmbedProvider}
-      >
-        {VIKING_EMBED_SPECS.map((entry) => (
-          <option key={entry.id} value={entry.id}>
-            {entry.label}
-          </option>
-        ))}
-      </Select>
-      {spec?.note ? (
-        <Typography variant="caption" color="textSecondary">
-          {spec.note}
-        </Typography>
-      ) : null}
-      {accountMode !== "hidden" ? (
-        <TextField
-          label={
-            vaultLocked
-              ? "Cloudflare account id (from vault)"
-              : "Cloudflare account id"
-          }
-          value={embedAccountId}
-          disabled={shared || vaultLocked}
-          onChange={(event) => setEmbedAccountId(event.currentTarget.value)}
-          placeholder="1234…abcdef"
-        />
-      ) : null}
-      {baseMode !== "hidden" ? (
-        <TextField
-          label={
-            baseMode === "required"
-              ? "Base URL"
-              : "Base URL (optional override)"
-          }
-          value={baseURL}
+      <div inert={busy} style={{ display: "contents" }}>
+        <Typography variant="subtitle2">Embedding</Typography>
+        <Select
+          name="viking-embed-provider"
+          label="Embedding provider"
+          value={embedProvider}
           disabled={shared}
-          onChange={(event) => setBaseURL(event.currentTarget.value)}
-          placeholder={
-            spec?.defaultBase || "http://host.docker.internal:11434/v1"
-          }
-        />
-      ) : null}
-      {keyMode !== "hidden" ? (
-        <Stack direction="row" spacing={1} alignItems="center">
+          onSelect={pickEmbedProvider}
+        >
+          {VIKING_EMBED_SPECS.map((entry) => (
+            <option key={entry.id} value={entry.id}>
+              {entry.label}
+            </option>
+          ))}
+        </Select>
+        {spec?.note ? (
+          <Typography variant="caption" color="textSecondary">
+            {spec.note}
+          </Typography>
+        ) : null}
+        {accountMode !== "hidden" ? (
           <TextField
             label={
               vaultLocked
-                ? "Using the vault key"
-                : keyMode === "required"
-                  ? keyKept
-                    ? "API key (blank keeps the saved key)"
-                    : "API key"
-                  : keyKept
-                    ? "API key — optional (blank keeps the saved key)"
-                    : "API key — optional"
+                ? "Cloudflare account id (from vault)"
+                : "Cloudflare account id"
             }
-            type="password"
-            value={apiKey}
+            value={embedAccountId}
             disabled={shared || vaultLocked}
-            onChange={(event) => setApiKey(event.currentTarget.value)}
-            sx={{ flex: 1 }}
+            onChange={(event) => setEmbedAccountId(event.currentTarget.value)}
+            placeholder="1234…abcdef"
           />
-          {vaultLocked ? (
-            <VaultOverrideButton onClick={vault.override} />
-          ) : null}
-        </Stack>
-      ) : null}
-      <TextField
-        label="Embed model"
-        value={embedModel}
-        disabled={shared}
-        onChange={(event) => setEmbedModel(event.currentTarget.value)}
-        placeholder={spec?.exampleModels[0] ?? "text-embedding-3-small"}
-      />
-      <TextField
-        label="Embed dimension"
-        type="number"
-        value={embedDimension}
-        disabled={shared}
-        onChange={(event) => setEmbedDimension(event.currentTarget.value)}
-      />
-      <Typography variant="subtitle2">VLM</Typography>
-      <Select
-        name="viking-vlm-source"
-        label="VLM source"
-        value={vlmSource}
-        disabled={shared}
-        onSelect={(value) =>
-          setVlmSource(value === "opencode" ? "opencode" : "custom")
-        }
-      >
-        {[
-          <option key="custom" value="custom" disabled={!vlmCustomOk}>
-            {vlmCustomOk
-              ? "Embedding endpoint (above)"
-              : "Embedding endpoint (not a VLM endpoint)"}
-          </option>,
-          <option key="opencode" value="opencode">
-            OpenCode model (desktop setup)
-          </option>,
-        ]}
-      </Select>
-      {vlmSource === "custom" && !vlmCustomOk ? (
-        <Alert severity="info">
-          This embedding provider has no VLM endpoint — pick an OpenCode model
-          for the VLM.
-        </Alert>
-      ) : null}
-      {vlmSource === "custom" ? (
+        ) : null}
+        {baseMode !== "hidden" ? (
+          <TextField
+            label={
+              baseMode === "required"
+                ? "Base URL"
+                : "Base URL (optional override)"
+            }
+            value={baseURL}
+            disabled={shared}
+            onChange={(event) => setBaseURL(event.currentTarget.value)}
+            placeholder={
+              spec?.defaultBase || "http://host.docker.internal:11434/v1"
+            }
+          />
+        ) : null}
+        {keyMode !== "hidden" ? (
+          <Stack direction="row" spacing={1} alignItems="center">
+            <TextField
+              label={
+                vaultLocked
+                  ? "Using the vault key"
+                  : keyMode === "required"
+                    ? keyKept
+                      ? "API key (blank keeps the saved key)"
+                      : "API key"
+                    : keyKept
+                      ? "API key — optional (blank keeps the saved key)"
+                      : "API key — optional"
+              }
+              type="password"
+              value={apiKey}
+              disabled={shared || vaultLocked}
+              onChange={(event) => setApiKey(event.currentTarget.value)}
+              sx={{ flex: 1 }}
+            />
+            {vaultLocked ? (
+              <VaultOverrideButton onClick={vault.override} />
+            ) : null}
+          </Stack>
+        ) : null}
         <TextField
-          label="VLM model"
-          value={vlmModel}
+          label="Embed model"
+          value={embedModel}
           disabled={shared}
-          onChange={(event) => setVlmModel(event.currentTarget.value)}
+          onChange={(event) => setEmbedModel(event.currentTarget.value)}
+          placeholder={spec?.exampleModels[0] ?? "text-embedding-3-small"}
         />
-      ) : (
-        <>
-          {modelsError ? <Alert severity="error">{modelsError}</Alert> : null}
-          <Select
-            name="viking-vlm-provider"
-            label="OpenCode provider"
-            value={vlmProvider}
-            disabled={shared || models === null}
-            onSelect={(value) => {
-              setVlmProvider(value)
-              const first = supportedModels.find(
-                (model) => model.providerID === value,
-              )
-              setVlmModel(first?.modelID ?? "")
-            }}
-          >
-            {[
-              ...(vlmProvider && !providerIds.includes(vlmProvider)
-                ? [
-                    <option key={vlmProvider} value={vlmProvider}>
-                      {shared ? vlmProvider : `${vlmProvider} (not connected)`}
-                    </option>,
-                  ]
-                : []),
-              ...providerIds.map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              )),
-            ]}
-          </Select>
-          <Select
-            name="viking-vlm-model"
+        <TextField
+          label="Embed dimension"
+          type="number"
+          value={embedDimension}
+          disabled={shared}
+          onChange={(event) => setEmbedDimension(event.currentTarget.value)}
+        />
+        <Typography variant="subtitle2">VLM</Typography>
+        <Select
+          name="viking-vlm-source"
+          label="VLM source"
+          value={vlmSource}
+          disabled={shared}
+          onSelect={(value) =>
+            setVlmSource(value === "opencode" ? "opencode" : "custom")
+          }
+        >
+          {[
+            <option key="custom" value="custom" disabled={!vlmCustomOk}>
+              {vlmCustomOk
+                ? "Embedding endpoint (above)"
+                : "Embedding endpoint (not a VLM endpoint)"}
+            </option>,
+            <option key="opencode" value="opencode">
+              OpenCode model (desktop setup)
+            </option>,
+          ]}
+        </Select>
+        {vlmSource === "custom" && !vlmCustomOk ? (
+          <Alert severity="info">
+            This embedding provider has no VLM endpoint — pick an OpenCode model
+            for the VLM.
+          </Alert>
+        ) : null}
+        {vlmSource === "custom" ? (
+          <TextField
             label="VLM model"
             value={vlmModel}
-            disabled={shared || models === null || !vlmProvider}
-            onSelect={setVlmModel}
-          >
-            {[
-              ...(vlmModel &&
-              !providerModels.some((model) => model.modelID === vlmModel)
-                ? [
-                    <option key={vlmModel} value={vlmModel}>
-                      {shared
-                        ? vlmModel
-                        : `${vlmModel} (not in OpenCode setup)`}
-                    </option>,
-                  ]
-                : []),
-              ...providerModels.map((model) => (
-                <option key={model.modelID} value={model.modelID}>
-                  {model.name
-                    ? `${model.name} (${model.modelID})`
-                    : model.modelID}
-                </option>
-              )),
-            ]}
-          </Select>
-          {shared ? null : (
-            <Typography variant="caption" color="textSecondary">
-              {models === null
-                ? "Loading the desktop's OpenCode models — this starts the desktop if it is asleep."
-                : "Credentials come from the desktop's existing OpenCode login for that provider — nothing to paste. A Codex subscription keeps refreshing through OpenCode."}
-            </Typography>
-          )}
-        </>
-      )}
+            disabled={shared}
+            onChange={(event) => setVlmModel(event.currentTarget.value)}
+          />
+        ) : (
+          <>
+            {modelsError ? <Alert severity="error">{modelsError}</Alert> : null}
+            {!shared && (!requested || models?.length === 0 || modelsError) && (
+              <Button
+                onClick={() => {
+                  setRequested(true)
+                  setModels(null)
+                }}
+              >
+                {requested ? "Retry" : "Load OpenCode models"} (wakes a sleeping
+                desktop)
+              </Button>
+            )}
+            <Select
+              name="viking-vlm-provider"
+              label="OpenCode provider"
+              value={vlmProvider}
+              disabled={shared || models === null}
+              onSelect={(value) => {
+                setVlmProvider(value)
+                const first = supportedModels.find(
+                  (model) => model.providerID === value,
+                )
+                setVlmModel(first?.modelID ?? "")
+              }}
+            >
+              {[
+                ...(vlmProvider && !providerIds.includes(vlmProvider)
+                  ? [
+                      <option key={vlmProvider} value={vlmProvider}>
+                        {shared || !models || modelsError
+                          ? vlmProvider
+                          : `${vlmProvider} (not connected)`}
+                      </option>,
+                    ]
+                  : []),
+                ...providerIds.map((id) => (
+                  <option key={id} value={id}>
+                    {id}
+                  </option>
+                )),
+              ]}
+            </Select>
+            <Select
+              name="viking-vlm-model"
+              label="VLM model"
+              value={vlmModel}
+              disabled={shared || models === null || !vlmProvider}
+              onSelect={setVlmModel}
+            >
+              {[
+                ...(vlmModel &&
+                !providerModels.some((model) => model.modelID === vlmModel)
+                  ? [
+                      <option key={vlmModel} value={vlmModel}>
+                        {shared || !models || modelsError
+                          ? vlmModel
+                          : `${vlmModel} (not in OpenCode setup)`}
+                      </option>,
+                    ]
+                  : []),
+                ...providerModels.map((model) => (
+                  <option key={model.modelID} value={model.modelID}>
+                    {model.name
+                      ? `${model.name} (${model.modelID})`
+                      : model.modelID}
+                  </option>
+                )),
+              ]}
+            </Select>
+            {shared ? null : (
+              <Typography variant="caption" color="textSecondary">
+                {requested && models === null
+                  ? "Loading the desktop's OpenCode models — this starts the desktop if it is asleep."
+                  : "Credentials come from the desktop's existing OpenCode login for that provider — nothing to paste. A Codex subscription keeps refreshing through OpenCode."}
+              </Typography>
+            )}
+          </>
+        )}
+      </div>
       {shared ? null : (
-        <Button
-          variant="contained"
-          disabled={saveDisabled}
-          onClick={() => void save()}
-          sx={{ alignSelf: "flex-start" }}
-        >
-          Save OpenViking models
-        </Button>
+        <Stack direction="row" spacing={1}>
+          <Button
+            variant="contained"
+            disabled={saveDisabled}
+            onClick={() => void run(save)}
+            sx={{ alignSelf: "flex-start" }}
+          >
+            Save OpenViking models
+          </Button>
+          {dirty && (
+            <Button disabled={busy} onClick={cancel}>
+              Cancel
+            </Button>
+          )}
+        </Stack>
       )}
     </Stack>
   )

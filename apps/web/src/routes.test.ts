@@ -145,17 +145,23 @@ describe("config tab helpers", () => {
       for (const entry of group.tabs) expect(isConfigTab(entry)).toBe(true)
     }
   })
-  test("the four groups are goal-oriented and cover the 20 sections once", () => {
+  test("the six groups cover the 20 sections and one shortcut once", () => {
     expect(CONFIG_GROUPS.map((group) => group.key)).toEqual([
+      "account",
       "assistant",
       "connexions",
-      "preferences",
+      "capabilities",
+      "plugins",
       "avance",
     ])
     const flat = CONFIG_GROUPS.flatMap((group) =>
       group.tabs.filter((entry): entry is ConfigTab => entry !== "cron"),
     )
     expect(new Set(flat).size).toBe(20)
+    expect(flat).toHaveLength(20)
+    expect(
+      CONFIG_GROUPS.flatMap((g) => g.tabs).filter((t) => t === "cron"),
+    ).toHaveLength(1)
   })
   test("configPath builds canonical URLs", () => {
     expect(configPath("chat")).toBe("/config/chat")

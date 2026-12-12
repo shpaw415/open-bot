@@ -82,6 +82,20 @@ export async function pluginRevision(
       "Review a checkout in ~/plugins-create/<slug>",
       "review_path",
     )
+  return checkoutRevision(userId, loaded, freeze)
+}
+
+// Dashboard reinstalls may also come from legacy paths outside plugins-create.
+export async function checkoutRevision(
+  userId: string,
+  loaded: Awaited<ReturnType<typeof readLocalPluginManifest>>,
+  freeze = false,
+) {
+  if (
+    snapshotRoot.startsWith(`${loaded.path}/`) ||
+    loaded.path === snapshotRoot
+  )
+    throw new HttpError(400, "Choose a plugin subdirectory", "review_path")
   const result = await opencodeExec(
     userId,
     [

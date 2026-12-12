@@ -425,13 +425,36 @@ export function pruneStaleStaging() {
   }
 }
 
-export function pruneLocalBackups(keep: number, root = backupRoot()): string[] {
+// Several desktop restores may be reading the same backup concurrently.
+const restoreReaders = new Map<string, number>()
+
+export async function withRestoreSource<T>(id: string, read: () => Promise<T>) {
+  restoreReaders.set(id, (restoreReaders.get(id) ?? 0) + 1)
+  try {
+    return await read()
+  } finally {
+    const remaining = (restoreReaders.get(id) ?? 1) - 1
+    if (remaining) restoreReaders.set(id, remaining)
+    else restoreReaders.delete(id)
+  }
+}
+
+export function pruneLocalBackups(
+  keep: number,
+  root = backupRoot(),
+  newest?: string,
+): string[] {
   if (!existsSync(root)) return []
   const ids = readdirSync(root)
-    .filter((entry) => !entry.startsWith("."))
+    .filter((entry) => !entry.startsWith(".") && !restoreReaders.has(entry))
     .sort()
     .reverse()
   const removed: string[] = []
+  // The random suffix does not order backups made in the same second.
+  if (newest && ids.includes(newest)) {
+    ids.splice(ids.indexOf(newest), 1)
+    ids.unshift(newest)
+  }
   for (const id of ids.slice(keep)) {
     try {
       rmSync(join(root, id), { recursive: true, force: true })
@@ -496,7 +519,10 @@ export function totalBytesOf(dir: string, relative: string) {
 
 async function archiveVolume(volume: string, filePath: string) {
   const inspect = await sh(["docker", "volume", "inspect", volume])
-  if (inspect.code !== 0) return 0
+  if (inspect.code !== 0) {
+    if (/no such volume/i.test(inspect.stderr)) return 0
+    throw new Error(inspect.stderr.trim() || `cannot inspect ${volume}`)
+  }
   return streamToFile(
     [
       "docker",
@@ -701,7 +727,7 @@ export async function createBackup(
       }
       renameSync(staging, join(backupRoot(), id))
       recordStatus(options.db, null)
-      pruneLocalBackups(config.keepLocal)
+      pruneLocalBackups(config.keepLocal, backupRoot(), id)
       if (config.bucket) {
         void pruneRemoteBackups(config.bucket, config.keepRemote).catch(
           () => {},
@@ -723,7 +749,12 @@ export async function createBackup(
   }
 }
 
+export function backupInUse(id: string) {
+  return restoreReaders.has(id)
+}
+
 export function deleteBackup(id: string, db?: Db): boolean {
+  if (backupInUse(id)) return false
   const dir = join(backupRoot(), id)
   if (!existsSync(dir)) return false
   rmSync(dir, { recursive: true, force: true })

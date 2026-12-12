@@ -1,9 +1,10 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
-import { type ReactNode, useEffect, useState } from "react"
-import { api, isTeamLockedError } from "./api"
+import { type ReactNode, useState } from "react"
+import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
+import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import { CatalogFields, CatalogModelSelect } from "./ProviderFields"
 import {
   hasField,
@@ -17,16 +18,6 @@ import Stack from "./stack"
 import { useVaultOverride } from "./vault-lock"
 
 export type MediaKind = "image" | "video" | "model3d"
-
-type MediaForm = {
-  providers: PublicCatalogSpec[]
-  provider: string
-  accountId: string
-  model: string
-  hasKey: boolean
-  keySource?: "setup" | "vault" | null
-}
-
 export type MediaProviderFormProps = {
   kind: MediaKind
   icon: ReactNode
@@ -37,11 +28,52 @@ export type MediaProviderFormProps = {
   savedApplied: string
   readOnly?: boolean
 }
+type Props = Omit<MediaProviderFormProps, "kind"> & {
+  kind: MediaKind | "system1"
+}
+type Setup = {
+  providers: PublicCatalogSpec[]
+  provider: string
+  model: string
+  hasKey: boolean
+  hasGatewayToken?: boolean
+  keySource?: "setup" | "vault" | null
+  accountId: string
+  gatewayId?: string
+  slug?: string
+  endpoint?: string
+}
+type Fields = Partial<Record<ProviderFieldKey, string>>
 
-// The shared per-user form behind the Image / Video / 3D Config sections —
-// they differ only in endpoint, icon and copy. Renders the selected
-// provider's catalog fields and model select, nothing else.
-export function MediaProviderForm({
+function composed(id: string, values: Fields) {
+  const account = values.accountId?.trim() ?? ""
+  const gateway = values.gatewayId?.trim() ?? ""
+  const slug = (values.slug?.trim() || "jev").replace(/^custom-/, "")
+  const valid = /^[A-Za-z0-9_-]+$/
+  if (!valid.test(account)) return ""
+  if (id === "cloudflare-clef")
+    return `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/cloudflare/clef`
+  if (id === "cloudflare-jev" && valid.test(gateway) && valid.test(slug))
+    return `https://gateway.ai.cloudflare.com/v1/${account}/${gateway}/custom-${slug}/v1/systemone`
+  return ""
+}
+
+export function MediaProviderForm(props: MediaProviderFormProps) {
+  return <DesktopProviderForm {...props} />
+}
+export function DesktopProviderForm(props: Props) {
+  return (
+    <ProviderEditor<Setup> path={`/api/${props.kind}`} title={props.title}>
+      {(editor) => <DesktopDraft {...props} {...editor} />}
+    </ProviderEditor>
+  )
+}
+
+function DesktopDraft({
+  initial,
+  shared,
+  cancel,
+  saved,
   kind,
   icon,
   title,
@@ -49,227 +81,206 @@ export function MediaProviderForm({
   saveLabel,
   noun,
   savedApplied,
-  readOnly = false,
-}: MediaProviderFormProps) {
-  const apiPath = `/api/${kind}`
-  const [error, setError] = useState("")
-  const [saved, setSaved] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [hasKey, setHasKey] = useState(false)
-  const [keySource, setKeySource] = useState<"setup" | "vault" | null>(null)
-  const [providers, setProviders] = useState<PublicCatalogSpec[]>([])
-  const [provider, setProvider] = useState("")
-  const [savedProvider, setSavedProvider] = useState("")
-  const [accountId, setAccountId] = useState("")
-  const [apiKey, setApiKey] = useState("")
-  const [model, setModel] = useState("")
-  const [modelCustom, setModelCustom] = useState(false)
-
-  const spec = specForId(providers, provider) ?? providers[0]
-  const vault = useVaultOverride(keySource)
-  const keyKept = hasKey && provider === savedProvider
-
-  useEffect(() => {
-    void api<MediaForm>(apiPath)
-      .then((body) => {
-        const catalog = body.providers ?? []
-        const selected = specForId(catalog, body.provider) ?? catalog[0]
-        const loadedModel = body.model || selected?.defaultModel || ""
-        setProviders(catalog)
-        setProvider(selected?.id ?? "")
-        setSavedProvider(selected?.id ?? "")
-        setAccountId(body.accountId)
-        setHasKey(body.hasKey)
-        setKeySource(body.keySource ?? null)
-        setModel(loadedModel)
-        setModelCustom(isCustomModel(selected, loadedModel))
-      })
-      .catch((caught: unknown) => {
-        setError(caught instanceof Error ? caught.message : "failed")
-      })
-  }, [apiPath])
-
-  function pickProvider(id: string) {
-    const next = specForId(providers, id)
-    setProvider(id)
-    setSaved("")
-    setModel(next?.defaultModel ?? "")
-    setModelCustom(false)
-    if (!hasField(next, "accountId")) setAccountId("")
-  }
-
-  function setField(key: ProviderFieldKey, value: string) {
-    if (key === "accountId") setAccountId(value)
-    else if (key === "apiKey") setApiKey(value)
-    setSaved("")
-  }
-
-  const incomplete = (() => {
-    if (!spec || vault.locked) return false
-    if (hasField(spec, "accountId")?.required && accountId.trim() === "") {
-      return true
-    }
+  readOnly,
+}: Props & Editor<Setup>) {
+  const catalog = initial.providers ?? []
+  const original = specForId(catalog, initial.provider)
+  const [provider, setProvider] = useState(original?.id ?? catalog[0]?.id ?? "")
+  const spec = specForId(catalog, provider)
+  const same = provider === initial.provider
+  const navigation = kind === "system1"
+  const [values, setValues] = useState<Fields>(() =>
+    navigation
+      ? {
+          accountId: initial.accountId,
+          gatewayId: initial.gatewayId,
+          slug: initial.slug || "jev",
+          endpoint: initial.endpoint,
+        }
+      : { accountId: initial.accountId },
+  )
+  const [model, setModel] = useState(initial.model || spec?.defaultModel || "")
+  const [custom, setCustom] = useState(isCustomModel(spec, model))
+  const vault = useVaultOverride(same ? initial.keySource : null)
+  const { busy, dirty, error, run } = useProviderDraft({
+    provider,
+    values,
+    model,
+    custom,
+  })
+  const managed = shared || readOnly
+  const disabled = busy || managed
+  const configured = navigation
+    ? Boolean(initial.endpoint)
+    : Boolean(initial.hasKey || initial.keySource)
+  const path = `/api/${kind}`
+  function change(key: ProviderFieldKey, value: string) {
+    const next = { ...values, [key]: value }
     if (
-      hasField(spec, "apiKey")?.required &&
-      apiKey.trim() === "" &&
-      !keyKept &&
-      keySource !== "vault"
-    ) {
-      return true
-    }
-    return (
-      spec.models.length > 0 &&
-      model !== "" &&
-      !modelCustom &&
-      !modelFor(spec, model)
+      navigation &&
+      key !== "endpoint" &&
+      (!values.endpoint || values.endpoint === composed(provider, values))
     )
-  })()
-
+      next.endpoint = composed(provider, next)
+    setValues(next)
+  }
+  const missing =
+    spec?.fields
+      .filter(
+        (field) =>
+          field.required &&
+          !values[field.key]?.trim() &&
+          !(
+            same &&
+            field.key === "apiKey" &&
+            (initial.hasKey || initial.keySource === "vault")
+          ) &&
+          !(vault.locked && field.key !== "endpoint"),
+      )
+      .map((field) => field.label) ?? []
+  if (
+    (custom && !model.trim()) ||
+    (spec?.models.length && !custom && !modelFor(spec, model))
+  )
+    missing.push("Model")
   async function save() {
-    setError("")
-    setSaved("")
-    setBusy(true)
-    try {
-      const body = await api<{
-        applied?: boolean
-        keySource?: "setup" | "vault" | null
-      }>(apiPath, {
-        method: "PUT",
-        body: JSON.stringify({
-          provider: spec?.id ?? provider,
-          accountId: hasField(spec, "accountId") ? accountId : "",
-          apiKey,
-          model,
-        }),
-      })
-      setHasKey(true)
-      setSavedProvider(spec?.id ?? provider)
-      setKeySource(body.keySource ?? "setup")
-      setApiKey("")
-      setSaved(
-        body.applied ? savedApplied : "Saved. Applies when the desktop starts.",
-      )
-    } catch (caught) {
-      setError(
-        isTeamLockedError(caught)
-          ? `Managed by your admin — the team's shared ${noun} provider changed since this page loaded.`
-          : caught instanceof Error
-            ? caught.message
-            : "save failed",
-      )
-    } finally {
-      setBusy(false)
-    }
+    const fields = Object.fromEntries(
+      spec?.fields.map(({ key }) => [key, values[key] ?? ""]) ?? [],
+    )
+    const result = await api<{ applied?: boolean }>(path, {
+      method: "PUT",
+      body: JSON.stringify({ provider, model, ...fields }),
+    })
+    saved(
+      result.applied
+        ? savedApplied
+        : "Saved. Desktop application was not confirmed. Start or restart the desktop to apply.",
+      !result.applied,
+    )
   }
-
   async function remove() {
-    setError("")
-    setSaved("")
-    setBusy(true)
-    try {
-      await api(apiPath, { method: "DELETE" })
-      const first = providers[0]
-      setHasKey(false)
-      setKeySource(null)
-      setAccountId("")
-      setApiKey("")
-      setProvider(first?.id ?? "")
-      setSavedProvider(first?.id ?? "")
-      setModel(first?.defaultModel ?? "")
-      setModelCustom(false)
-      setSaved("Removed.")
-    } catch (caught) {
-      setError(
-        isTeamLockedError(caught)
-          ? `Managed by your admin — the team's shared ${noun} provider cannot be removed here.`
-          : caught instanceof Error
-            ? caught.message
-            : "remove failed",
-      )
-    } finally {
-      setBusy(false)
-    }
+    await api(path, { method: "DELETE" })
+    saved(`Removed the ${noun} setup.`)
   }
-
   return (
     <ConfigSection
       icon={icon}
       title={title}
       description={description}
       status={
-        hasKey
-          ? { label: spec?.label ?? "Configured", color: "success" }
-          : keySource === "vault"
-            ? { label: "Vault key", color: "primary" }
+        managed
+          ? { label: "Team managed" }
+          : configured
+            ? { label: original?.label ?? "Configured", color: "success" }
             : { label: "Not set" }
       }
     >
       <Stack spacing={1.5}>
-        {error ? <Alert severity="error">{error}</Alert> : null}
-        {saved ? <Alert severity="success">{saved}</Alert> : null}
-        {readOnly ? (
+        {managed ? (
           <Alert severity="info">
-            Managed by your admin — the team's shared {noun} provider applies to
-            everyone.
+            Managed by your admin. Team settings override personal {noun}{" "}
+            settings. The saved values below may differ from the active setup.
           </Alert>
         ) : null}
         <Select
           name={`${kind}-provider`}
           label="Provider"
-          value={spec?.id ?? ""}
-          disabled={providers.length === 0 || readOnly}
-          onSelect={pickProvider}
+          disabled={disabled || !catalog.length}
+          value={provider}
+          onSelect={(id) => {
+            if (id === provider) return
+            const next = specForId(catalog, id)
+            setProvider(id)
+            setModel(next?.defaultModel ?? "")
+            setCustom(false)
+            setValues({
+              accountId:
+                hasField(next, "accountId") && id === initial.provider
+                  ? initial.accountId
+                  : "",
+              ...(navigation ? { slug: "jev", endpoint: "" } : {}),
+            })
+          }}
         >
-          {providers.map((item) => (
+          {catalog.map((item) => (
             <option key={item.id} value={item.id}>
               {item.label}
             </option>
           ))}
         </Select>
-        {spec ? (
+        {spec && (
           <>
             <CatalogFields
               spec={spec}
-              values={{ accountId, apiKey }}
-              onChange={setField}
-              disabled={readOnly}
+              values={values}
+              disabled={disabled}
               locked={vault.locked}
               onOverride={vault.override}
-              hasSavedSecret={keyKept}
+              onChange={change}
+              secretStored={(key) =>
+                same &&
+                (key === "gatewayToken"
+                  ? Boolean(initial.hasGatewayToken)
+                  : initial.hasKey)
+              }
             />
+            {navigation &&
+              composed(provider, values) &&
+              values.endpoint !== composed(provider, values) &&
+              !managed && (
+                <Button
+                  disabled={busy}
+                  onClick={() => change("endpoint", composed(provider, values))}
+                >
+                  Use generated endpoint
+                </Button>
+              )}
             <CatalogModelSelect
               name={`${kind}-model`}
               spec={spec}
+              disabled={disabled}
               model={model}
-              custom={modelCustom}
-              disabled={readOnly}
-              onPick={(next, custom) => {
-                setModel(next)
-                setModelCustom(custom)
-                setSaved("")
+              custom={custom}
+              onPick={(id, custom) => {
+                setModel(id)
+                setCustom(custom)
               }}
             />
           </>
-        ) : null}
-        {readOnly ? null : (
-          <Stack direction="row" spacing={1}>
-            <Button
-              variant="contained"
-              disabled={busy || !spec || incomplete}
-              onClick={() => void save()}
-            >
-              {saveLabel}
-            </Button>
-            {hasKey ? (
+        )}
+        {error && <Alert severity="error">{error}</Alert>}
+        {!managed && (
+          <>
+            {missing.length > 0 && (
+              <small>Required: {missing.join(", ")}</small>
+            )}
+            <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
               <Button
-                variant="text"
-                disabled={busy}
-                onClick={() => void remove()}
+                variant="contained"
+                disabled={busy || !spec || missing.length > 0}
+                onClick={() => void run(save)}
               >
-                Remove
+                {saveLabel}
               </Button>
-            ) : null}
-          </Stack>
+              {dirty && (
+                <Button disabled={busy} onClick={cancel}>
+                  Cancel
+                </Button>
+              )}
+              {configured && (
+                <Button
+                  color="error"
+                  disabled={busy || dirty}
+                  onClick={() => {
+                    if (window.confirm(`Remove the saved ${noun} provider?`))
+                      void run(remove)
+                  }}
+                >
+                  Remove
+                </Button>
+              )}
+            </Stack>
+          </>
         )}
       </Stack>
     </ConfigSection>

@@ -179,6 +179,21 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     setLogin("")
     setModels([])
   }
+  const saving = busy && step !== "check"
+  function cancel() {
+    if (saving) return
+    if (
+      step === "waiting" &&
+      !window.confirm(
+        t(
+          "Leave sign-in? You may need to start again.",
+          "Quitter la connexion ? Vous devrez peut-être recommencer.",
+        ),
+      )
+    )
+      return
+    back()
+  }
   function begin(account: Account, method?: string) {
     if (locked || busy) return
     void run(async (current) => {
@@ -203,6 +218,10 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
           const next = await api<Catalog>("/api/providers")
           if (!current()) return
           setData(next)
+          if (next.team?.lockedAuth) {
+            back()
+            return
+          }
           if (!accounts(next).some((a) => a.id === account.id && a.connected))
             continue
           const result = await api<{ models: Model[] }>("/api/models")
@@ -250,7 +269,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         if (!current()) return
         onChanged?.()
         back()
-        if (start) onChat?.()
+        if (start && onChat) onChat()
         else refresh()
       },
       t(
@@ -329,6 +348,18 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   : t("API key", "Clé API")}
           </Typography>
         </div>
+        {connected && !locked && (
+          <Button
+            variant="contained"
+            disabled={busy}
+            onClick={() => {
+              setTarget(account)
+              check(account)
+            }}
+          >
+            {t("Choose model", "Choisir un modèle")}
+          </Button>
+        )}
         {!locked && (
           <Button
             disabled={busy}
@@ -372,6 +403,20 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         data && (
           <>
             {locked && <Alert severity="info">{managed}</Alert>}
+            {!locked && (
+              <Typography variant="body2">
+                {t(
+                  "1. Connect an account → 2. Choose a model → 3. Chat",
+                  "1. Connecter un compte → 2. Choisir un modèle → 3. Discuter",
+                )}
+              </Typography>
+            )}
+            {data.selected?.selectedProvider && data.selected.selectedModel && (
+              <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
+                {t("Default model: ", "Modèle par défaut : ")}
+                {data.selected.selectedProvider}/{data.selected.selectedModel}
+              </Typography>
+            )}
             {connected.map(row)}
             {!locked && (
               <>
@@ -579,6 +624,17 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   "Compte connecté. Vos modèles sont disponibles.",
                 )}
               </Alert>
+              <Typography variant="body2">
+                {onPick
+                  ? t(
+                      "This choice applies only to this chat.",
+                      "Ce choix s’applique uniquement à cette discussion.",
+                    )
+                  : t(
+                      "Chats without a pinned model use this default.",
+                      "Les discussions sans modèle épinglé utilisent ce choix par défaut.",
+                    )}
+              </Typography>
               <label>
                 {t("Chat model", "Modèle de discussion")}
                 <select
@@ -589,23 +645,27 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                 >
                   {models.map((m) => (
                     <option key={m.modelID} value={m.modelID}>
-                      {m.name || m.modelID}
+                      {m.name && m.name !== m.modelID
+                        ? `${m.name} · ${m.modelID}`
+                        : m.modelID}
                     </option>
                   ))}
                 </select>
               </label>
-              <Button
-                variant="contained"
-                disabled={busy}
-                onClick={() => save(target, true)}
-              >
-                {onPick
-                  ? t("Use in this chat", "Utiliser dans cette discussion")
-                  : t(
-                      "Set as default and start chatting",
-                      "Définir par défaut et discuter",
-                    )}
-              </Button>
+              {(onPick || onChat) && (
+                <Button
+                  variant="contained"
+                  disabled={busy}
+                  onClick={() => save(target, true)}
+                >
+                  {onPick
+                    ? t("Use in this chat", "Utiliser dans cette discussion")
+                    : t(
+                        "Set as default and start chatting",
+                        "Définir par défaut et discuter",
+                      )}
+                </Button>
+              )}
               {!onPick && (
                 <Button disabled={busy} onClick={() => save(target, false)}>
                   {t("Set as default", "Définir par défaut")}
@@ -622,7 +682,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
       <Stack spacing={2}>
         <Typography variant="h6">{title}</Typography>
         {content}
-        <Button onClick={back}>
+        <Button disabled={saving} onClick={cancel}>
           {t("Back to accounts", "Retour aux comptes")}
         </Button>
       </Stack>
@@ -633,12 +693,19 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     <>
       {list}
       {target && (
-        <AccessibleDialog open onClose={back} aria-label={title}>
+        <AccessibleDialog
+          open
+          suspendEscape={saving}
+          onClose={cancel}
+          aria-label={title}
+        >
           <DialogTitle>{title}</DialogTitle>
           <DialogContent>{content}</DialogContent>
           <DialogActions>
-            <Button onClick={back}>
-              {step === "ready" ? t("Done", "Terminé") : t("Cancel", "Annuler")}
+            <Button disabled={saving} onClick={cancel}>
+              {step === "ready"
+                ? t("Close without saving", "Fermer sans enregistrer")
+                : t("Cancel", "Annuler")}
             </Button>
           </DialogActions>
         </AccessibleDialog>

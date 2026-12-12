@@ -111,11 +111,11 @@ const PROVIDERS = [
   },
 ]
 
-function installFetch(voice: unknown) {
+function installFetch(voice: unknown, mode: string) {
   const realFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
-    const body = path === "/api/voice" ? voice : {}
+    const body = path === "/api/voice" ? voice : { team: { mode } }
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   }) as typeof fetch
   return () => {
@@ -123,8 +123,8 @@ function installFetch(voice: unknown) {
   }
 }
 
-async function renderVoice(voice: unknown) {
-  const restore = installFetch(voice)
+async function renderVoice(voice: unknown, mode = "personal") {
+  const restore = installFetch(voice, mode)
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -150,6 +150,105 @@ async function renderVoice(voice: unknown) {
 const count = (text: string, needle: string) => text.split(needle).length - 1
 
 describe("VoiceProvider — only the selected provider's fields render", () => {
+  test("unknown scope blocks edits until a retry verifies team mode", async () => {
+    const { container, cleanup } = await renderVoice({}, "unknown")
+    try {
+      expect(container.textContent).not.toContain("Save voice")
+      installFetch({ providers: PROVIDERS, stt: { hasKey: true } }, "team")
+      act(() => container.querySelector("button")?.click())
+      await flush()
+      expect(container.textContent).toContain("Managed by your admin")
+      expect(container.textContent).toContain("Test microphone")
+      expect(container.textContent).not.toContain("Remove")
+    } finally {
+      await cleanup()
+    }
+  })
+  test("canceling during microphone permission releases late tracks without uploading", async () => {
+    const { container, cleanup } = await renderVoice({
+      providers: PROVIDERS,
+      stt: { provider: "cloudflare-stt", hasKey: true },
+    })
+    const devices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices")
+    const recorder = Object.getOwnPropertyDescriptor(
+      globalThis,
+      "MediaRecorder",
+    )
+    const permission = Promise.withResolvers<unknown>()
+    let stopped = false
+    let uploads = 0
+    try {
+      globalThis.fetch = (async (_input: RequestInfo | URL) => {
+        uploads++
+        return Response.json({})
+      }) as typeof fetch
+      Object.defineProperty(navigator, "mediaDevices", {
+        configurable: true,
+        value: { getUserMedia: () => permission.promise },
+      })
+      Object.defineProperty(globalThis, "MediaRecorder", {
+        configurable: true,
+        value: class {},
+      })
+      const click = (label: string) =>
+        act(() =>
+          Array.from(container.querySelectorAll("button"))
+            .find((b) => b.textContent === label)
+            ?.click(),
+        )
+      click("Test microphone")
+      expect(container.textContent).toContain(
+        "Waiting for microphone permission",
+      )
+      click("Cancel test")
+      permission.resolve({
+        getTracks: () => [
+          {
+            stop: () => {
+              stopped = true
+            },
+          },
+        ],
+      })
+      await flush()
+      expect(stopped).toBe(true)
+      expect(uploads).toBe(0)
+      expect(container.textContent).toContain("Test canceled")
+    } finally {
+      if (devices) Object.defineProperty(navigator, "mediaDevices", devices)
+      else Reflect.deleteProperty(navigator, "mediaDevices")
+      if (recorder) Object.defineProperty(globalThis, "MediaRecorder", recorder)
+      else Reflect.deleteProperty(globalThis, "MediaRecorder")
+      await cleanup()
+    }
+  })
+  test("voice tests disclose charges and request playback only on click", async () => {
+    const { container, cleanup } = await renderVoice({
+      providers: PROVIDERS,
+      stt: { provider: "cloudflare-stt", hasKey: true },
+      tts: { provider: "xai-tts", hasKey: true },
+    })
+    try {
+      const requests: string[] = []
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        requests.push(String(input))
+        return new Response("", { status: 503 })
+      }) as typeof fetch
+      expect(container.textContent).toContain("provider charges")
+      expect(container.textContent).toContain("Test microphone")
+      expect(container.querySelector("audio")).toBeNull()
+      act(() =>
+        Array.from(container.querySelectorAll("button"))
+          .find((b) => b.textContent === "Test playback")
+          ?.click(),
+      )
+      await flush()
+      expect(requests).toEqual(["/api/tts"])
+      expect(container.textContent).toContain("Speech generation failed (503)")
+    } finally {
+      await cleanup()
+    }
+  })
   test("cloudflare STT shows account + token + model; xai TTS shows key + voice only", async () => {
     const { container, cleanup } = await renderVoice({
       providers: PROVIDERS,

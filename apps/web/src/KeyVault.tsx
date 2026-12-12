@@ -5,10 +5,17 @@ import Divider from "@shpaw415/mui-lite/Divider"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
+import AccessibleDialog, {
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from "./AccessibleDialog"
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
+import { useDirtyFlag } from "./dirty-form"
 import { ExtensionIcon, VpnKeyIcon } from "./icons"
+import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { useTeamMode } from "./team"
 
@@ -67,20 +74,54 @@ function fieldSaved(entry: VaultEntry | undefined, field: string) {
   return false
 }
 
-export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
+export function VaultShortcut({
+  language = "en",
+  isAdmin = false,
+}: {
+  language?: string
+  isAdmin?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button
+        type="button"
+        startIcon={<VpnKeyIcon />}
+        onClick={() => setOpen(true)}
+      >
+        {language === "fr" ? "Gérer les clés API" : "Manage API keys"}
+      </Button>
+      {open && <KeyVault isAdmin={isAdmin} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+export function KeyVault({
+  isAdmin = false,
+  onClose,
+}: {
+  isAdmin?: boolean
+  onClose?: () => void
+}) {
   const [catalog, setCatalog] = useState<VaultSpec[]>([])
   const [entries, setEntries] = useState<VaultEntry[]>([])
   const [sources, setSources] = useState<Record<string, string | null>>({})
   const [values, setValues] = useState<Record<string, string>>({})
+  const [baseline, setBaseline] = useState<Record<string, string>>({})
+  const [query, setQuery] = useState("")
+  const [removing, setRemoving] = useState("")
   const [error, setError] = useState("")
   const [saved, setSaved] = useState("")
   const [busy, setBusy] = useState("")
+  const dirty = Object.keys(values).length > 0
+  useDirtyFlag(dirty || !!busy)
   const team = useTeamMode()
   const shared = team.mode === "team"
   const adminNote =
     "Team mode is on — shared keys are managed on the Admin page's Team section."
 
   const load = useCallback(() => {
+    setError("")
     return api<KeyVaultForm>("/api/keys")
       .then((body) => {
         setCatalog(body.catalog ?? [])
@@ -98,7 +139,7 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
             if (value) next[`${entry.slug}:${field}`] = value
           }
         }
-        setValues(next)
+        setBaseline(next)
       })
       .catch((caught: unknown) => {
         setError(caught instanceof Error ? caught.message : "failed")
@@ -109,32 +150,60 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
     void load()
   }, [load])
 
-  const providerSpecs = catalog.filter((spec) => !spec.plugin)
-  const pluginSpecs = catalog.filter((spec) => spec.plugin)
+  const needle = normalizeSearchText(query.trim())
+  const visible = catalog.filter((spec) =>
+    normalizeSearchText(
+      [
+        spec.id,
+        spec.label,
+        spec.description,
+        ...spec.usedBy,
+        ...(spec.pluginIds ?? []),
+        ...spec.fields.map((f) => f.label),
+      ].join(" "),
+    ).includes(needle),
+  )
+  const providerSpecs = visible.filter((spec) => !spec.plugin)
+  const pluginSpecs = visible.filter((spec) => spec.plugin)
 
   function fieldValue(slug: string, field: string) {
-    return values[`${slug}:${field}`] ?? ""
+    return values[`${slug}:${field}`] ?? baseline[`${slug}:${field}`] ?? ""
   }
 
   function setFieldValue(slug: string, field: string, value: string) {
-    setValues((prev) => ({ ...prev, [`${slug}:${field}`]: value }))
+    setRemoving("")
+    setSaved("")
+    const key = `${slug}:${field}`
+    setValues((prev) => {
+      const next = { ...prev }
+      if (value === (baseline[key] ?? "")) delete next[key]
+      else next[key] = value
+      return next
+    })
+  }
+
+  function resetDraft(spec: VaultSpec) {
+    setRemoving("")
+    setValues((prev) => {
+      const next = { ...prev }
+      for (const field of spec.fields) delete next[`${spec.id}:${field.id}`]
+      return next
+    })
   }
 
   async function saveEntry(spec: VaultSpec) {
+    setRemoving("")
     setError("")
     setSaved("")
     setBusy(spec.id)
     try {
       const body: Record<string, string> = { slug: spec.id }
       for (const field of spec.fields) {
-        body[field.id] = fieldValue(spec.id, field.id)
+        const draft = values[`${spec.id}:${field.id}`]?.trim()
+        if (draft) body[field.id] = draft
       }
       await api("/api/keys", { method: "PUT", body: JSON.stringify(body) })
-      setValues((prev) => {
-        const next = { ...prev }
-        for (const field of spec.fields) delete next[`${spec.id}:${field.id}`]
-        return next
-      })
+      resetDraft(spec)
       await load()
       setSaved(
         spec.plugin
@@ -151,6 +220,7 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
   }
 
   async function removeEntry(spec: VaultSpec) {
+    setRemoving("")
     setError("")
     setSaved("")
     setBusy(spec.id)
@@ -158,11 +228,7 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
       await api(`/api/keys?slug=${encodeURIComponent(spec.id)}`, {
         method: "DELETE",
       })
-      setValues((prev) => {
-        const next = { ...prev }
-        for (const field of spec.fields) delete next[`${spec.id}:${field.id}`]
-        return next
-      })
+      resetDraft(spec)
       await load()
       setSaved(`Removed the ${spec.label} entry.`)
     } catch (caught) {
@@ -179,6 +245,12 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
   function renderEntry(spec: VaultSpec, index: number) {
     const entry = entries.find((item) => item.slug === spec.id)
     const anySaved = spec.fields.some((field) => fieldSaved(entry, field.id))
+    const changed = spec.fields.some(
+      (field) => values[`${spec.id}:${field.id}`] !== undefined,
+    )
+    const savable = spec.fields.some((field) =>
+      values[`${spec.id}:${field.id}`]?.trim(),
+    )
     // Team mode locks the shared provider keys only — plugin-declared keys
     // stay per-user, so their owner keeps editing them.
     const locked = shared && !spec.plugin
@@ -198,6 +270,11 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
             >
               {spec.label}
             </Typography>
+            {changed && (
+              <Chip size="small" color="warning">
+                Unsaved
+              </Chip>
+            )}
             {spec.plugin ? (
               <Chip
                 size="small"
@@ -231,7 +308,7 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
           <Typography variant="body2" color="textSecondary">
             {spec.description}
             {spec.usedBy.length > 0
-              ? ` Used by: ${spec.usedBy.join(", ")}.`
+              ? ` Can be used by: ${spec.usedBy.join(", ")}.`
               : ""}
           </Typography>
           {spec.fields.map((field) => {
@@ -246,6 +323,7 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
             return (
               <TextField
                 key={field.id}
+                disabled={busy === spec.id}
                 label={
                   hasSaved && isSecretField(field)
                     ? `${field.label} (blank keeps the saved key)`
@@ -261,31 +339,54 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
             )
           })}
           {locked ? null : (
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" spacing={1} flexWrap="wrap">
               <Button
                 variant="contained"
-                disabled={busy === spec.id}
+                disabled={!!busy || !savable}
                 onClick={() => void saveEntry(spec)}
               >
                 Save
               </Button>
-              {anySaved ? (
+              {changed && (
+                <Button disabled={!!busy} onClick={() => resetDraft(spec)}>
+                  Reset draft
+                </Button>
+              )}
+              {anySaved && removing !== spec.id ? (
                 <Button
                   variant="text"
-                  disabled={busy === spec.id}
-                  onClick={() => void removeEntry(spec)}
+                  disabled={!!busy}
+                  onClick={() => setRemoving(spec.id)}
                 >
                   Remove
                 </Button>
               ) : null}
             </Stack>
           )}
+          {!locked && removing === spec.id && (
+            <Alert severity="warning">
+              Remove all saved fields and drafts for {spec.label}?{" "}
+              {spec.usedBy.join(", ") || "Services"} and plugins relying on this
+              entry may stop working. This does not revoke the key at its
+              issuer.
+              <Stack direction="row" flexWrap="wrap">
+                <Button onClick={() => setRemoving("")}>Cancel</Button>
+                <Button
+                  color="error"
+                  disabled={!!busy}
+                  onClick={() => void removeEntry(spec)}
+                >
+                  Confirm removal
+                </Button>
+              </Stack>
+            </Alert>
+          )}
         </Stack>
       </Box>
     )
   }
 
-  return (
+  const content = (
     <Stack spacing={3}>
       <ConfigSection
         icon={<VpnKeyIcon />}
@@ -295,7 +396,7 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
             ? isAdmin
               ? adminNote
               : "Managed by your admin — this host runs in team mode on one shared key set, so these entries are read-only here."
-            : "Shared API keys for this account. Provider setups below use these when their own key is blank; a key typed into a provider setup always wins. Keys that installed plugins declare are merged into this page too."
+            : "A setup’s own key takes priority over the vault. Blank fields keep saved values. Your desktop agent can read vault keys."
         }
         status={
           shared
@@ -313,13 +414,41 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
                 : "Managed by your admin — key changes are handled on the host, not here."}
             </Alert>
           ) : null}
-          {error ? <Alert severity="error">{error}</Alert> : null}
+          <TextField
+            label="Search by provider, plugin or feature"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.currentTarget.value)
+              setRemoving("")
+            }}
+          />
+          {needle && (
+            <Button onClick={() => setQuery("")}>
+              Clear search ({visible.length}/{catalog.length})
+            </Button>
+          )}
+          {needle && !visible.length && (
+            <Typography>No matching keys</Typography>
+          )}
+          {error ? (
+            <Alert
+              severity="error"
+              action={<Button onClick={() => void load()}>Refresh</Button>}
+            >
+              {error}
+            </Alert>
+          ) : null}
           {saved ? <Alert severity="success">{saved}</Alert> : null}
-          {vaultUsers.length > 0 ? (
+          {Object.values(sources).some(Boolean) ? (
             <Stack direction="row" spacing={0.5} flexWrap="wrap">
-              {vaultUsers.map(([kind]) => (
-                <Chip key={kind} size="small">{`${kind}: vault key`}</Chip>
-              ))}
+              {Object.entries(sources)
+                .filter(([, source]) => source)
+                .map(([kind, source]) => (
+                  <Chip
+                    key={kind}
+                    size="small"
+                  >{`${kind}: ${source} key`}</Chip>
+                ))}
             </Stack>
           ) : null}
           {providerSpecs.map((spec, index) => renderEntry(spec, index))}
@@ -341,5 +470,26 @@ export function KeyVault({ isAdmin = false }: { isAdmin?: boolean }) {
         </ConfigSection>
       ) : null}
     </Stack>
+  )
+  if (!onClose) return content
+  function close() {
+    if (!busy && (!dirty || window.confirm("Discard unsaved key changes?")))
+      onClose?.()
+  }
+  return (
+    <AccessibleDialog
+      open
+      onClose={close}
+      suspendEscape={!!busy}
+      aria-label="API keys"
+    >
+      <DialogTitle>API keys</DialogTitle>
+      <DialogContent>{content}</DialogContent>
+      <DialogActions>
+        <Button disabled={!!busy} onClick={close}>
+          Return to setup
+        </Button>
+      </DialogActions>
+    </AccessibleDialog>
   )
 }

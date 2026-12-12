@@ -124,6 +124,10 @@ async function renderHealth(body: unknown) {
     )
   })
   await flush()
+  expect(container.textContent).toContain("embedding provider charge")
+  expect(container.textContent).toContain("Check health")
+  act(() => container.querySelector("button")?.click())
+  await flush()
   return {
     container,
     root,
@@ -291,8 +295,12 @@ describe("VikingHealth", () => {
       )
     })
     await flush()
+    expect(container.textContent).not.toContain("control plane hiccups")
+    act(() => container.querySelector("button")?.click())
+    await flush()
     const text = container.textContent ?? ""
     expect(text).toContain("control plane hiccups")
+    expect(text).toContain("Retry")
     act(() => root.unmount())
     globalThis.fetch = realFetch
   })

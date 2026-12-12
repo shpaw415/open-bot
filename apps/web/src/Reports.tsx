@@ -17,6 +17,7 @@ import {
   ContentCopyIcon,
   RefreshIcon,
 } from "./icons"
+import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 
 type ReportStatus = "open" | "done" | "wontfix"
@@ -66,6 +67,9 @@ export function Reports({
   const [plugins, setPlugins] = useState<ReportSummary[]>([])
   const [statusFilter, setStatusFilter] = useState<ReportStatus | "all">("open")
   const [pluginFilter, setPluginFilter] = useState("")
+  const [kind, setKind] = useState("")
+  const [query, setQuery] = useState("")
+  const needle = normalizeSearchText(query.trim())
   const [expandedId, setExpandedId] = useState("")
   const [error, setError] = useState("")
   const [busyId, setBusyId] = useState("")
@@ -82,6 +86,7 @@ export function Reports({
     )
       .then((body) => {
         setReports(body.reports ?? [])
+        setError("")
         setPlugins(body.plugins ?? [])
       })
       .catch((caught) =>
@@ -105,9 +110,20 @@ export function Reports({
       (reports ?? []).filter(
         (report) =>
           (statusFilter === "all" || report.status === statusFilter) &&
-          (!pluginFilter || report.plugin === pluginFilter),
+          (!pluginFilter || report.plugin === pluginFilter) &&
+          (!kind || report.kind === kind) &&
+          (!needle ||
+            normalizeSearchText(
+              [
+                report.plugin,
+                report.title,
+                report.detail,
+                report.note,
+                report.session,
+              ].join(" "),
+            ).includes(needle)),
       ),
-    [reports, statusFilter, pluginFilter],
+    [reports, statusFilter, pluginFilter, kind, needle],
   )
 
   async function setStatus(report: PluginReport, status: ReportStatus) {
@@ -191,10 +207,48 @@ export function Reports({
           </Select>
         ) : null}
       </Stack>
-      {reports === null ? (
+      {!!reports?.length && (
+        <Stack
+          direction="row"
+          alignItems="center"
+          sx={{ flexWrap: "wrap", gap: 1 }}
+        >
+          <input
+            type="search"
+            className="ob-filter-field"
+            aria-label="Search reports"
+            placeholder="Search reports"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+          <Select name="kind" value={kind} onSelect={setKind}>
+            <option value="">All kinds</option>
+            <option value="bug">Bug</option>
+            <option value="friction">Friction</option>
+            <option value="feature">Feature</option>
+          </Select>
+          <Typography variant="caption">
+            {shown.length} / {reports.length}
+          </Typography>
+          <Button
+            size="small"
+            onClick={() => {
+              setStatusFilter("all")
+              setPluginFilter("")
+              setKind("")
+              setQuery("")
+            }}
+          >
+            Clear filters
+          </Button>
+        </Stack>
+      )}
+      {reports === null && error ? null : reports === null ? (
         <Box sx={{ p: 2, display: "flex", justifyContent: "center" }}>
           <CircularProgress size={1.5} />
         </Box>
+      ) : !shown.length && reports.length ? (
+        <Typography variant="body2">No reports match these filters.</Typography>
       ) : shown.length === 0 ? (
         <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
           No plugin reports here yet. When the agent finds a defect while

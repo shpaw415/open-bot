@@ -5,7 +5,13 @@ import IconButton from "@shpaw415/mui-lite/IconButton"
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useState } from "react"
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react"
 import { api, type Me } from "./api"
 import { Backup } from "./Backup"
 import { ConfigSection } from "./ConfigSection"
@@ -15,7 +21,9 @@ import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { Endpoints } from "./Endpoints"
 import { Hardware } from "./Hardware"
-import { useMobile } from "./hooks"
+import type { AnyConfigTab } from "./routes"
+import { normalizeSearchText } from "./search"
+import "./settings.css"
 import { ImageProvider } from "./ImageProvider"
 import {
   ArrowBackIcon,
@@ -41,7 +49,7 @@ import {
   TranslateIcon,
   VpnKeyIcon,
 } from "./icons"
-import { KeyVault } from "./KeyVault"
+import { KeyVault, VaultShortcut } from "./KeyVault"
 import { McpView } from "./McpView"
 import { Model3dProvider } from "./Model3dProvider"
 import { ModelSelect } from "./ModelSelect"
@@ -71,7 +79,8 @@ type Model = {
   variants?: string[]
 }
 
-const TAB_ICONS: Record<ConfigTab, React.ReactNode> = {
+const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
+  cron: <ScheduleIcon />,
   providers: <VpnKeyIcon />,
   keys: <KeyIcon />,
   chat: <ChatIcon />,
@@ -95,7 +104,8 @@ const TAB_ICONS: Record<ConfigTab, React.ReactNode> = {
 }
 
 /** One short line per section — what it decides, not an app inventory. */
-const TAB_DESCRIPTIONS: Record<ConfigTab, string> = {
+const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
+  cron: "Ouvrir les tâches planifiées et leurs résultats.",
   providers: "Connectez un compte IA pour discuter avec Open-bot.",
   keys: "Clés partagées des services et clés des extensions.",
   chat: "Modèle par défaut et profondeur de réflexion de chaque réponse.",
@@ -103,8 +113,7 @@ const TAB_DESCRIPTIONS: Record<ConfigTab, string> = {
   nav: "Le modèle de décision rapide qui guide le navigateur.",
   media: "Services de génération d’images, vidéos et modèles 3D.",
   voice: "Dictée vocale et lecture à voix haute dans les conversations.",
-  language:
-    "La langue des extensions installées — le tableau de bord la suivra aussi.",
+  language: "Langue des pages, outils et mentions pour toute l’instance.",
   personas: "Personnalités avec lesquelles les conversations démarrent.",
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
@@ -127,17 +136,12 @@ function DefaultModelSection({
   locked,
 }: {
   me: Me
-  onChanged: () => void
+  onChanged: (profile?: Me) => void
   locked: boolean
 }) {
   const [models, setModels] = useState<Model[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
-  const [selected, setSelected] = useState(
-    me.model?.providerID && me.model.modelID
-      ? `${me.model.providerID}/${me.model.modelID}`
-      : "",
-  )
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   // Dirty = differs from the last saved value. Toggling back to the saved
@@ -148,7 +152,31 @@ function DefaultModelSection({
     me.model?.providerID && me.model.modelID
       ? `${me.model.providerID}/${me.model.modelID}`
       : ""
-  const dirty = !loading && selected !== savedSelection
+  const savedEffort = me.model?.thinkingEffort ?? ""
+  // A clean editor follows shared profile changes, including the other pane.
+  const [draft, setDraft] = useState<{
+    base: string
+    selected: string
+    effort: string
+  } | null>(null)
+  const baseline = JSON.stringify([savedSelection, savedEffort])
+  const selected = draft?.selected ?? savedSelection
+  const effort = draft?.effort ?? savedEffort
+  const conflict = draft !== null && draft.base !== baseline
+  function edit(next: string, level: string) {
+    setDraft(
+      next === savedSelection && level === savedEffort
+        ? null
+        : { base: draft?.base ?? baseline, selected: next, effort: level },
+    )
+    setSaved(false)
+    setError("")
+  }
+  const variants =
+    models.find((item) => `${item.providerID}/${item.modelID}` === selected)
+      ?.variants ?? []
+  const options = effortOptions(variants, effort)
+  const dirty = draft !== null
   useDirtyFlag(dirty)
 
   const loadModels = useCallback(async () => {
@@ -185,12 +213,29 @@ function DefaultModelSection({
     }
     setSaving(true)
     try {
-      await api("/api/model", {
+      const changedModel = selected !== savedSelection
+      await api(changedModel ? "/api/model" : "/api/thinking", {
         method: "PUT",
-        body: JSON.stringify({ providerID, modelID }),
+        body: JSON.stringify(
+          changedModel
+            ? { providerID, modelID, thinkingEffort: effort }
+            : { effort },
+        ),
       })
+      const profile = await api<Me>("/api/me")
+      onChanged(profile)
+      if (
+        profile.model?.providerID !== providerID ||
+        profile.model.modelID !== modelID ||
+        (profile.model.thinkingEffort ?? "") !== effort
+      ) {
+        setError(
+          "Le modèle ou le niveau de réflexion enregistré diffère du choix demandé. Vérifiez les options disponibles.",
+        )
+        return
+      }
+      setDraft(null)
       setSaved(true)
-      onChanged()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "save failed")
     } finally {
@@ -219,7 +264,13 @@ function DefaultModelSection({
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
-        {saved ? (
+        {conflict && (
+          <Alert severity="warning">
+            Le choix enregistré a changé dans un autre volet. Annulez ce
+            brouillon pour utiliser les nouvelles valeurs.
+          </Alert>
+        )}
+        {saved && !dirty ? (
           <Alert severity="success">{CONFIG_CHAT.savedModel}</Alert>
         ) : null}
         {loading && models.length === 0 ? (
@@ -235,11 +286,13 @@ function DefaultModelSection({
             label={CONFIG_CHAT.modelLabel}
             models={models}
             value={selected}
-            disabled={models.length === 0 || locked}
+            disabled={saving || loading || models.length === 0 || locked}
             userId={me.id}
             onSelect={(value) => {
-              setSelected(value)
-              setSaved(false)
+              const next = models.find(
+                (item) => `${item.providerID}/${item.modelID}` === value,
+              )
+              edit(value, next?.variants?.includes(effort) ? effort : "")
             }}
           />
         )}
@@ -247,153 +300,28 @@ function DefaultModelSection({
           <Typography variant="caption" color="textSecondary">
             {CONFIG_CHAT.modelLockedHint}
           </Typography>
-        ) : (
-          <Stack direction="row" spacing={1}>
-            <Button
-              variant="contained"
-              disabled={saving || !selected}
-              onClick={() => void save()}
-            >
-              {saving ? CONFIG_CHAT.saving : CONFIG_CHAT.saveModel}
-            </Button>
-            {dirty && !saving ? (
-              <Chip size="small" variant="outlined" color="warning">
-                {CONFIG_CHAT.unsaved}
-              </Chip>
-            ) : null}
-            <Button
-              variant="text"
-              disabled={loading}
-              onClick={() => void loadModels()}
-            >
-              {CONFIG_CHAT.reloadList}
-            </Button>
-          </Stack>
-        )}
+        ) : null}
         {!selected && models.length > 0 ? (
           <Typography variant="caption" color="textSecondary">
             {CONFIG_CHAT.noDefaultYet}
           </Typography>
         ) : null}
-      </Stack>
-    </ConfigSection>
-  )
-}
-
-function ThinkingEffortSection({
-  me,
-  onChanged,
-}: {
-  me: Me
-  onChanged: () => void
-}) {
-  const [models, setModels] = useState<Model[]>([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState("")
-  const [effort, setEffort] = useState(me.model?.thinkingEffort ?? "")
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  // Same compare-with-saved rule as the model section; the shell registry
-  // (internal nav + beforeunload) picks this up via useDirtyFlag.
-  const savedEffort = me.model?.thinkingEffort ?? ""
-  const effortDirty = !loading && effort !== savedEffort
-  useDirtyFlag(effortDirty)
-  const loadModels = useCallback(async () => {
-    setError("")
-    setLoading(true)
-    try {
-      const body = await api<{ models?: Model[] }>("/api/models")
-      setModels(
-        (body.models ?? []).filter((item) => item.providerID && item.modelID),
-      )
-    } catch (caught) {
-      setModels([])
-      setError(
-        caught instanceof Error ? caught.message : "failed to load models",
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadModels()
-  }, [loadModels])
-
-  // A default-model change can drop an effort the new model does not support;
-  // follow the server value when it moves.
-  useEffect(() => {
-    setEffort(me.model?.thinkingEffort ?? "")
-  }, [me.model?.thinkingEffort])
-
-  const selectedKey =
-    me.model?.providerID && me.model.modelID
-      ? `${me.model.providerID}/${me.model.modelID}`
-      : ""
-  const variants =
-    models.find((item) => `${item.providerID}/${item.modelID}` === selectedKey)
-      ?.variants ?? []
-  const options = effortOptions(variants, effort)
-
-  async function save() {
-    setError("")
-    setSaved(false)
-    setSaving(true)
-    try {
-      await api("/api/thinking", {
-        method: "PUT",
-        body: JSON.stringify({ effort }),
-      })
-      setSaved(true)
-      onChanged()
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  return (
-    <ConfigSection
-      icon={<PsychologyIcon />}
-      title={CONFIG_CHAT.effortTitle}
-      description={CONFIG_CHAT.effortDescription}
-      status={
-        effort
-          ? { label: effortLabel(effort), color: "primary" }
-          : variants.length > 0
-            ? { label: CONFIG_CHAT.effortModelDefault }
-            : null
-      }
-    >
-      <Stack spacing={1.5}>
-        {error ? <Alert severity="error">{error}</Alert> : null}
-        {saved ? (
-          <Alert severity="success">{CONFIG_CHAT.savedEffort}</Alert>
-        ) : null}
-        {!selectedKey ? (
+        {!selected ? (
           <Typography variant="body2" color="textSecondary">
             {CONFIG_CHAT.effortPickModelFirst}
           </Typography>
-        ) : loading && models.length === 0 ? (
-          <Stack spacing={1} aria-busy="true">
-            <Box className="ob-skeleton" sx={{ height: 40 }} />
-            <output className="ob-sr-status">
-              {CONFIG_CHAT.loadingModels}
-            </output>
-          </Stack>
-        ) : options.length === 0 ? (
+        ) : loading || !models.length ? null : options.length === 0 ? (
           <Typography variant="body2" color="textSecondary">
             {CONFIG_CHAT.effortNoVariants}
           </Typography>
         ) : (
           <Select
             name="thinking-effort"
+            disabled={saving}
             label={CONFIG_CHAT.effortTitle}
             value={effort}
             onSelect={(value: string) => {
-              setEffort(value)
-              setSaved(false)
+              edit(selected, value)
             }}
           >
             {options.map((variant) => (
@@ -405,22 +333,42 @@ function ThinkingEffortSection({
             ))}
           </Select>
         )}
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
           <Button
             variant="contained"
-            disabled={saving || !selectedKey || options.length === 0}
+            disabled={
+              saving ||
+              loading ||
+              !dirty ||
+              conflict ||
+              !selected ||
+              !models.length ||
+              (locked && selected !== savedSelection)
+            }
             onClick={() => void save()}
           >
-            {saving ? CONFIG_CHAT.saving : CONFIG_CHAT.saveEffort}
+            {saving ? CONFIG_CHAT.saving : "Enregistrer"}
           </Button>
-          {effortDirty && !saving ? (
+          {dirty && (
+            <Button
+              disabled={saving}
+              onClick={() => {
+                setDraft(null)
+                setError("")
+                setSaved(false)
+              }}
+            >
+              Annuler
+            </Button>
+          )}
+          {dirty && !saving ? (
             <Chip size="small" variant="outlined" color="warning">
               {CONFIG_CHAT.unsaved}
             </Chip>
           ) : null}
           <Button
             variant="text"
-            disabled={loading}
+            disabled={loading || saving}
             onClick={() => void loadModels()}
           >
             {CONFIG_CHAT.reloadList}
@@ -431,19 +379,33 @@ function ThinkingEffortSection({
   )
 }
 
+function useSettingDraft(source: string) {
+  const [draft, setDraft] = useState<{ base: string; value: string } | null>(
+    null,
+  )
+  const dirty = draft !== null && draft.value !== source
+  useDirtyFlag(dirty)
+  useEffect(() => {
+    if (draft?.value === source) setDraft(null)
+  }, [source, draft])
+  return {
+    value: draft?.value ?? source,
+    dirty,
+    conflict: dirty && draft?.base !== source,
+    edit: (value: string) =>
+      setDraft(
+        value === source ? null : { base: draft?.base ?? source, value },
+      ),
+  }
+}
+
 function StepCapSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
   const defaultCap = me.agentStepCapDefault ?? 512
   const savedValue = me.agentStepCap != null ? String(me.agentStepCap) : ""
-  const [value, setValue] = useState(savedValue)
+  const { value, edit: setValue, dirty, conflict } = useSettingDraft(savedValue)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState("")
-  const dirty = value.trim() !== savedValue
-  useDirtyFlag(dirty)
-
-  useEffect(() => {
-    setValue(me.agentStepCap != null ? String(me.agentStepCap) : "")
-  }, [me.agentStepCap])
 
   async function save() {
     setError("")
@@ -464,6 +426,7 @@ function StepCapSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
         method: "PUT",
         body: JSON.stringify({ stepCap }),
       })
+      setValue(stepCap === null ? "" : String(stepCap))
       setSaved(true)
       onChanged()
     } catch (caught) {
@@ -485,11 +448,17 @@ function StepCapSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
-        {saved ? (
+        {conflict && (
+          <Alert severity="warning">
+            La limite a changé. Annulez pour charger la nouvelle valeur.
+          </Alert>
+        )}
+        {saved && !dirty ? (
           <Alert severity="success">{CONFIG_CHAT.stepCapSaved}</Alert>
         ) : null}
         <TextField
           label={CONFIG_CHAT.stepCapLabel}
+          disabled={saving}
           type="number"
           value={value}
           placeholder={CONFIG_CHAT.stepCapPlaceholder}
@@ -502,11 +471,22 @@ function StepCapSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
         <Stack direction="row" spacing={1}>
           <Button
             variant="contained"
-            disabled={saving || !dirty}
+            disabled={saving || !dirty || conflict}
             onClick={() => void save()}
           >
             {saving ? CONFIG_CHAT.saving : CONFIG_CHAT.saveStepCap}
           </Button>
+          {dirty && (
+            <Button
+              disabled={saving}
+              onClick={() => {
+                setValue(savedValue)
+                setError("")
+              }}
+            >
+              Annuler
+            </Button>
+          )}
           {dirty && !saving ? (
             <Chip size="small" variant="outlined" color="warning">
               {CONFIG_CHAT.unsaved}
@@ -527,23 +507,27 @@ const LANGUAGE_OPTIONS = [
 ]
 
 function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
-  const [selected, setSelected] = useState(me.language)
+  const [pending, setPending] = useState(false)
+  const {
+    value: selected,
+    edit: setSelected,
+    dirty,
+    conflict,
+  } = useSettingDraft(me.language)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState("")
-  // Dirty = differs from the last saved value; toggling back goes clean.
-  const dirty = selected !== me.language
-  useDirtyFlag(dirty)
 
   async function save() {
     setError("")
     setSaved(false)
     setSaving(true)
     try {
-      await api("/api/language", {
+      const result = await api<{ configSync?: string }>("/api/language", {
         method: "PUT",
         body: JSON.stringify({ language: selected }),
       })
+      setPending(Boolean(result.configSync))
       setSaved(true)
       onChanged()
     } catch (caught) {
@@ -556,8 +540,8 @@ function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
   return (
     <ConfigSection
       icon={<TranslateIcon />}
-      title="Langue"
-      description="Appliquée aux extensions installées — leurs pages, outils et mentions. Le tableau de bord utilisera la même langue."
+      title="Toute l’instance"
+      description="Ce choix modifie les pages, les outils et les mentions des extensions pour tous les utilisateurs. La langue du tableau de bord reste inchangée."
       status={{
         label:
           LANGUAGE_OPTIONS.find((option) => option.value === selected)?.label ??
@@ -567,14 +551,21 @@ function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
-        {saved ? (
-          <Alert severity="success">
-            Langue enregistrée. Les extensions la reçoivent à la prochaine
-            synchronisation.
+        {conflict && (
+          <Alert severity="warning">
+            La langue a changé. Annulez pour charger la nouvelle valeur.
+          </Alert>
+        )}
+        {saved && !dirty ? (
+          <Alert severity={pending ? "warning" : "success"}>
+            {pending
+              ? "Langue enregistrée. Certaines extensions attendent encore la synchronisation."
+              : "Langue des extensions enregistrée."}
           </Alert>
         ) : null}
         <Select
           name="instance-language"
+          disabled={saving}
           label="Langue"
           value={selected}
           onSelect={(value: string) => {
@@ -591,11 +582,22 @@ function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
         <Stack direction="row" spacing={1}>
           <Button
             variant="contained"
-            disabled={saving || !dirty}
+            disabled={saving || !dirty || conflict}
             onClick={() => void save()}
           >
             {saving ? "Enregistrement…" : "Enregistrer"}
           </Button>
+          {dirty && (
+            <Button
+              disabled={saving}
+              onClick={() => {
+                setSelected(me.language)
+                setError("")
+              }}
+            >
+              Annuler
+            </Button>
+          )}
           {dirty && !saving ? (
             <Chip size="small" variant="outlined" color="warning">
               non enregistré
@@ -614,7 +616,7 @@ function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
 function renderSection(
   tab: ConfigTab,
   me: Me,
-  onChanged: () => void,
+  onChanged: (profile?: Me) => void,
   readOnly: boolean,
   lockedModel: boolean,
   onChat?: () => void,
@@ -624,7 +626,7 @@ function renderSection(
       return (
         <Providers
           language={me.language}
-          onChanged={onChanged}
+          onChanged={() => onChanged()}
           onChat={onChat}
         />
       )
@@ -643,8 +645,10 @@ function renderSection(
             onChanged={onChanged}
             locked={lockedModel}
           />
-          <ThinkingEffortSection me={me} onChanged={onChanged} />
-          <StepCapSection me={me} onChanged={onChanged} />
+          <details>
+            <summary>Paramètres avancés · Limite d’étapes</summary>
+            <StepCapSection me={me} onChanged={onChanged} />
+          </details>
         </>
       )
     case "memory":
@@ -695,6 +699,49 @@ function renderSection(
   }
 }
 
+const aliases: Record<AnyConfigTab, string> = {
+  account:
+    "2fa totp password security login recovery codes passkey mot de passe",
+  language: "language english french français anglais",
+  chat: "steps limite étapes model thinking effort reasoning default",
+  providers: "token login provider fournisseur oauth abonnement subscription",
+  keys: "token vault credentials api key secret coffre",
+  skills: "skills instructions",
+  personas: "personas agents personalities",
+  memory: "openviking embedding vlm semantic search health",
+  media: "images videos 3d generation",
+  voice: "speech voice microphone stt tts audio",
+  nav: "system1 clef jev browser navigation",
+  plugins: "plugins marketplace update mises à jour",
+  endpoints: "webhook url endpoints",
+  hardware: "hardware cpu ram disk storage",
+  processes: "processes tasks logs",
+  security: "watchdog security protection",
+  backup: "backup restore reset réinitialisation",
+  sandbox: "sandbox isolation permissions",
+  reports: "reports bugs diagnostic",
+  mcp: "mcp tools remote outils",
+  cron: "cron automations schedule",
+}
+
+export function matchingSettings(query: string) {
+  const words = normalizeSearchText(query.trim()).split(/\s+/)
+  return CONFIG_GROUPS.map((group) => ({
+    ...group,
+    tabs: group.tabs.filter((tab) => {
+      const text = normalizeSearchText(
+        [
+          group.label,
+          CONFIG_TAB_LABELS[tab],
+          TAB_DESCRIPTIONS[tab],
+          aliases[tab],
+        ].join(" "),
+      )
+      return words.every((word) => text.includes(word))
+    }),
+  })).filter((group) => group.tabs.length)
+}
+
 export function Config({
   me,
   tab,
@@ -703,128 +750,171 @@ export function Config({
   onChanged,
 }: {
   me: Me
-  /** Active section from the URL; "" only on the mobile group list. */
+  /** Empty on the overview; cron is a shortcut to Automations. */
   tab: ConfigTab | ""
-  onTab: (next: ConfigTab | "") => void
+  onTab: (next: AnyConfigTab | "") => void
   onChat?: () => void
-  onChanged: () => void
+  onChanged: (profile?: Me) => void
 }) {
-  const mobile = useMobile()
   const team = useTeamMode()
   const readOnly = team.mode === "team" && me.role !== "admin"
-  const [group, setGroup] = useState<string>(CONFIG_GROUPS[0]?.key ?? "ai")
+  const locked = readOnly && team.lockModelPicker
+  const [query, setQuery] = useState("")
+  const root = useRef<HTMLDivElement>(null)
+  const scroll = useRef(0)
+  const previous = useRef(tab)
+  useLayoutEffect(() => {
+    if (previous.current === tab || !root.current) return
+    previous.current = tab
+    root.current.scrollTop = tab ? 0 : scroll.current
+    root.current
+      .querySelector<HTMLElement>("h1")
+      ?.focus({ preventScroll: true })
+  }, [tab])
 
   if (!tab) {
-    // The goal-oriented summary on every screen size: pick a group, then a
-    // section — 16 flat entries never help anyone choose. Direct section
-    // URLs keep working and the desktop sidebar mirrors these groups.
+    const groups = matchingSettings(query)
+    const results = groups.flatMap((g) => g.tabs)
+    const model =
+      me.model?.providerID && me.model.modelID
+        ? `${me.model.providerID}/${me.model.modelID}`
+        : ""
+    const status: Partial<Record<AnyConfigTab, string>> = {
+      language: me.language === "fr" ? "Français" : "English",
+      chat: locked ? "Modèle géré par l’équipe" : model,
+      providers: readOnly ? "Géré par l’équipe" : "",
+      memory: team.mode === "team" ? "Gérée par l’équipe" : "",
+    }
     return (
-      <Box className="ob-scroll ob-view-enter">
-        <Stack
-          spacing={1.5}
-          sx={{ p: 1.5, maxWidth: 640, width: "100%", mx: "auto" }}
-        >
-          <Stack spacing={0.25}>
-            <Typography variant="h6" component="h1">
-              Paramètres
-            </Typography>
-            <Typography variant="body2" color="textSecondary">
-              Choisissez un groupe, puis une section.
-            </Typography>
-          </Stack>
-          <Select
-            name="config-group"
-            label="Groupe"
-            value={group}
-            onSelect={(value: string) => setGroup(value)}
-          >
-            {CONFIG_GROUPS.map((entry) => (
-              <option key={entry.key} value={entry.key}>
-                {entry.label}
-              </option>
-            ))}
-          </Select>
-          {(CONFIG_GROUPS.find((entry) => entry.key === group)?.tabs ?? []).map(
-            (entry) =>
-              entry === "cron" ? (
-                <Button
-                  key={entry}
-                  variant="outlined"
-                  startIcon={<ScheduleIcon />}
-                  onClick={() => onTab("cron" as ConfigTab)}
-                  sx={{ justifyContent: "flex-start" }}
-                >
-                  {CONFIG_TAB_LABELS[entry]}
-                </Button>
+      <div
+        ref={root}
+        className="ob-scroll ob-view-enter ob-settings"
+        onScroll={(e) => {
+          scroll.current = e.currentTarget.scrollTop
+        }}
+      >
+        <div className="ob-settings-inner">
+          <h1 tabIndex={-1}>Paramètres</h1>
+          <input
+            type="search"
+            aria-label="Rechercher un paramètre"
+            placeholder="Rechercher un paramètre…"
+            value={query}
+            onChange={(e) => setQuery(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation()
+                setQuery("")
+              }
+              if (e.key === "Enter" && !e.nativeEvent.isComposing && results[0])
+                onTab(results[0])
+            }}
+          />
+          <output>
+            {query.trim()
+              ? results.length
+                ? `${results.length} résultat${results.length > 1 ? "s" : ""}`
+                : "Aucun résultat. Essayez un autre terme."
+              : ""}
+          </output>
+          {!query.trim() && !model && (
+            <aside>
+              <strong>Choisir un modèle par défaut</strong>
+              {locked ? (
+                <p>
+                  Demandez à votre administrateur de définir le modèle de
+                  l’équipe.
+                </p>
               ) : (
-                <Button
-                  key={entry}
-                  variant="outlined"
-                  startIcon={TAB_ICONS[entry]}
-                  onClick={() => onTab(entry)}
-                  sx={{ justifyContent: "flex-start" }}
-                >
-                  <Stack sx={{ alignItems: "flex-start" }}>
-                    <Typography variant="subtitle2" component="span">
-                      {CONFIG_TAB_LABELS[entry]}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      color="textSecondary"
-                      component="span"
-                      sx={{ whiteSpace: "normal", textAlign: "left" }}
-                    >
-                      {TAB_DESCRIPTIONS[entry]}
-                    </Typography>
-                  </Stack>
-                </Button>
-              ),
+                <>
+                  <p>
+                    {readOnly
+                      ? "Sélectionnez un modèle proposé par votre équipe."
+                      : "Connectez un service si nécessaire, puis choisissez un modèle pour les nouvelles conversations."}
+                  </p>
+                  {!readOnly && (
+                    <Button onClick={() => onTab("providers")}>
+                      Connecter un service
+                    </Button>
+                  )}
+                  <Button variant="contained" onClick={() => onTab("chat")}>
+                    Choisir un modèle
+                  </Button>
+                </>
+              )}
+            </aside>
           )}
-        </Stack>
-      </Box>
+          <div className="ob-settings-grid">
+            {groups.map((group) => (
+              <section key={group.key}>
+                <h2>{group.label}</h2>
+                <div>
+                  {group.tabs.map((entry) => (
+                    <button
+                      key={entry}
+                      type="button"
+                      onClick={() => onTab(entry)}
+                    >
+                      <span aria-hidden="true">{TAB_ICONS[entry]}</span>
+                      <span>
+                        <strong>{CONFIG_TAB_LABELS[entry]}</strong>
+                        <small>{TAB_DESCRIPTIONS[entry]}</small>
+                        {status[entry] && (
+                          <small className="ob-setting-note">
+                            {status[entry]}
+                          </small>
+                        )}
+                      </span>
+                      <span aria-hidden="true">›</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        </div>
+      </div>
     )
   }
 
-  const activeTab: ConfigTab = (tab || "chat") as ConfigTab
+  const activeTab = tab
 
   return (
-    <Box className="ob-scroll ob-view-enter">
+    <div ref={root} className="ob-scroll ob-view-enter ob-settings">
       <Stack
         spacing={2}
-        sx={{ p: mobile ? 1.5 : 2, maxWidth: 1024, mx: "auto", width: "100%" }}
+        className="ob-settings-inner"
+        sx={{
+          maxWidth: ["chat", "language", "voice", "nav", "account"].includes(
+            tab,
+          )
+            ? 760
+            : 1120,
+        }}
       >
         <Stack direction="row" spacing={1} alignItems="center">
-          {mobile ? (
-            <IconButton
-              size="small"
-              aria-label="Retour aux sections des paramètres"
-              onClick={() => onTab("")}
-            >
-              <ArrowBackIcon />
-            </IconButton>
-          ) : null}
+          <IconButton
+            sx={{ minWidth: 44, minHeight: 44 }}
+            aria-label="Retour aux sections des paramètres"
+            onClick={() => onTab("")}
+          >
+            <ArrowBackIcon />
+          </IconButton>
           <Stack spacing={0.25} sx={{ minWidth: 0 }}>
-            <Typography
-              variant="h6"
-              component="h1"
-              sx={{ whiteSpace: "nowrap" }}
-            >
-              {CONFIG_TAB_LABELS[activeTab]}
-            </Typography>
-            <Typography variant="body2" color="textSecondary">
-              {TAB_DESCRIPTIONS[activeTab]}
-            </Typography>
+            <h1 tabIndex={-1}>{CONFIG_TAB_LABELS[activeTab]}</h1>
           </Stack>
         </Stack>
-        {renderSection(
-          activeTab,
-          me,
-          onChanged,
-          readOnly,
-          team.lockModelPicker,
-          onChat,
-        )}
+        {!readOnly &&
+          ["voice", "media", "memory", "nav", "providers", "security"].includes(
+            tab,
+          ) && (
+            <VaultShortcut
+              language={me.language}
+              isAdmin={me.role === "admin"}
+            />
+          )}
+        {renderSection(activeTab, me, onChanged, readOnly, locked, onChat)}
       </Stack>
-    </Box>
+    </div>
   )
 }

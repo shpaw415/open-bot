@@ -274,8 +274,19 @@ function ConfigCategories({
     <Box
       className="ob-side-context"
       role="navigation"
-      aria-label="Settings sections"
+      aria-label="Sections des paramètres"
     >
+      <a
+        href="/config"
+        className={`ob-side-link${!active ? " ob-nav-active" : ""}`}
+        aria-current={!active ? "page" : undefined}
+        onClick={(event) => {
+          event.preventDefault()
+          onGo("/config")
+        }}
+      >
+        Vue d’ensemble
+      </a>
       {CONFIG_GROUPS.map((group) => (
         <Box key={group.key} className="ob-side-group">
           <Typography className="ob-side-group-label" variant="caption">
@@ -283,8 +294,7 @@ function ConfigCategories({
           </Typography>
           {group.tabs.map((tab) => {
             const href = tab === "cron" ? "/automations" : configPath(tab)
-            const isActive =
-              tab === "cron" ? active === ("cron" as ConfigTab) : active === tab
+            const isActive = active === tab
             return (
               <a
                 key={tab}
@@ -1020,7 +1030,13 @@ function Shell({
       firstPathRef.current = false
       return
     }
-    document.getElementById("ob-main")?.focus({ preventScroll: true })
+    const main = document.getElementById("ob-main")
+    if (
+      document.activeElement?.matches(".ob-settings h1") &&
+      main?.contains(document.activeElement)
+    )
+      return
+    main?.focus({ preventScroll: true })
   }, [path])
 
   const sidebar = (railMode: boolean) => (
@@ -1257,9 +1273,12 @@ function Shell({
         <Config
           me={me}
           tab={route.tab}
-          onTab={(next) => paneGo(configPath(next))}
+          onTab={(next) =>
+            paneGo(next === "cron" ? "/automations" : configPath(next))
+          }
           onChat={paneOpenNewThread}
-          onChanged={() => {
+          onChanged={(profile) => {
+            if (profile) return setMe(profile)
             void api<Me>("/api/me")
               .then(setMe)
               .catch(() => {})

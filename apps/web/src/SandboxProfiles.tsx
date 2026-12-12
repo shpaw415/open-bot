@@ -7,31 +7,27 @@ import Switch from "@shpaw415/mui-lite/Switch"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { api } from "./api"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { Chip } from "./chip"
-import { Tip } from "./Tip"
+import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
+import { Chip } from "./chip"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
-import {
-  ScopePicker,
-  type ScopeEntry,
-  type ScopeGroup,
-} from "./Personalities"
+import { type ScopeEntry, type ScopeGroup, ScopePicker } from "./Personalities"
 import {
   emptySandboxProfile,
   SANDBOX_EDIT_CAPS,
   SANDBOX_TOOL_LABELS,
-  sandboxModelLabel,
-  sandboxProfileSummary,
   type SandboxProfile,
   type SandboxProfileEntry,
+  sandboxModelLabel,
+  sandboxProfileSummary,
 } from "./sandbox"
 import Stack from "./stack"
+import { Tip } from "./Tip"
 
 // Sandbox profile editor (docs/sandbox-threads-spec.md phase 2): the
 // capability grant a sandbox thread launches with — model, skills, MCP
@@ -150,12 +146,17 @@ export function SandboxProfiles() {
     [],
   )
 
-  function openEditor(entry: SandboxProfileEntry | null) {
+  function openEditor(
+    entry: SandboxProfileEntry | null,
+    preset?: SandboxProfile,
+  ) {
     setError("")
     setNotice("")
     const profile = entry
       ? structuredClone(entry.profile)
-      : emptySandboxProfile()
+      : preset
+        ? { ...structuredClone(preset), name: "" }
+        : emptySandboxProfile()
     setDraft(profile)
     setDraftId(entry && !entry.builtin ? entry.id : null)
     setDraftBuiltin(Boolean(entry?.builtin))
@@ -304,7 +305,7 @@ export function SandboxProfiles() {
   return (
     <ConfigSection
       title="Bac à sable"
-      description="Un profil lance un fil dans un conteneur jetable : aucune clé, aucun fichier du bureau — tout est détruit à la fin. Les invites non fiables tournent ainsi sans risque."
+      description="Un profil lance un fil dans un conteneur jetable. Vérifiez l’accès au réseau et aux secrets MCP avant de lancer le fil."
     >
       <Stack spacing={2}>
         {error && !draft ? <Alert severity="error">{error}</Alert> : null}
@@ -315,10 +316,7 @@ export function SandboxProfiles() {
           </Typography>
         ) : (
           <>
-            <Stack spacing={1.5}>
-              {[...builtins, ...customs].map(renderCard)}
-            </Stack>
-            <Stack direction="row" spacing={1}>
+            <Stack direction="row" sx={{ flexWrap: "wrap", gap: 1 }}>
               <Button
                 variant="outlined"
                 disabled={busy || draft !== null}
@@ -326,10 +324,22 @@ export function SandboxProfiles() {
               >
                 Nouveau profil
               </Button>
+              {builtins.map((entry) => (
+                <Button
+                  key={entry.id}
+                  disabled={busy || !!draft}
+                  onClick={() => openEditor(null, entry.profile)}
+                >
+                  Créer à partir de {entry.name}
+                </Button>
+              ))}
+            </Stack>
+            <Stack spacing={1.5}>
+              {[...builtins, ...customs].map(renderCard)}
             </Stack>
             <Typography variant="caption" color="textSecondary">
-              Lancez un fil bac à sable depuis le composeur (menu « Bac à
-              sable ») ou depuis l'agent avec ob-thread start --sandbox PROFIL.
+              Lancez un fil bac à sable depuis le composeur (menu « Bac à sable
+              ») ou depuis l'agent avec ob-thread start --sandbox PROFIL.
             </Typography>
           </>
         )}
@@ -393,8 +403,9 @@ function SandboxProfileForm({
 
   const modelChoice = sandboxModelChoice(draft.model)
   const brokered = modelChoice === "broker"
-  const brokeredValue =
-    isBrokeredModelRef(draft.model) ? (draft.model ?? "") : ""
+  const brokeredValue = isBrokeredModelRef(draft.model)
+    ? (draft.model ?? "")
+    : ""
 
   function toggleSkill(name: string) {
     if (draft.skills.includes(name))
@@ -449,8 +460,7 @@ function SandboxProfileForm({
   }
 
   function addManual(kind: "skills" | "mcp") {
-    const raw =
-      kind === "skills" ? manualSkill.trim() : manualMcp.trim()
+    const raw = kind === "skills" ? manualSkill.trim() : manualMcp.trim()
     if (!raw) return
     const name = raw.toLowerCase()
     if (kind === "skills") {
@@ -467,7 +477,8 @@ function SandboxProfileForm({
     !viewOnly &&
     draft.name.trim().length > 0 &&
     draft.name.trim().length <= SANDBOX_EDIT_CAPS.nameMax &&
-    (!brokered || /^[a-z0-9._-]+\/\S+$/.test(brokeredValue.trim().toLowerCase()))
+    (!brokered ||
+      /^[a-z0-9._-]+\/\S+$/.test(brokeredValue.trim().toLowerCase()))
 
   return (
     <>
@@ -479,12 +490,44 @@ function SandboxProfileForm({
             : "Nouveau profil de bac à sable"}
       </DialogTitle>
       <DialogContent>
+        <Paper
+          variant="outlined"
+          sx={{ p: 1.5, mb: 2, overflowWrap: "anywhere" }}
+        >
+          <Typography variant="subtitle2">
+            Accès du profil · {sandboxModelLabel(draft.model)}
+          </Typography>
+          <Typography variant="body2">
+            {sandboxProfileSummary(draft)} ·{" "}
+            {draft.mcpSecrets && draft.mcp.length
+              ? "secrets MCP autorisés"
+              : "sans secrets MCP"}
+            <br />
+            Outils :{" "}
+            {SANDBOX_TOOL_LABELS.filter(
+              ({ key }) =>
+                key !== "task" &&
+                draft.tools[key] &&
+                (key !== "webfetch" || draft.network === "on"),
+            )
+              .map(({ key }) => key)
+              .join(", ") || "aucun"}
+            <br />
+            {draft.ttlMinutes} min maximum · {draft.idleMinutes} min
+            d’inactivité · {draft.limits.memoryMb} Mo · {draft.limits.cpus} CPU
+            · {draft.limits.pids} processus · {draft.limits.steps} étapes
+          </Typography>
+          <Typography variant="caption">
+            Une personnalité peut restreindre ces accès. Hors ligne, les
+            serveurs MCP distants sont indisponibles.
+          </Typography>
+        </Paper>
         <Stack spacing={2} sx={{ mt: 1 }}>
           {error ? <Alert severity="error">{error}</Alert> : null}
           {viewOnly ? (
             <Alert severity="info">
-              Les profils intégrés se lisent seulement — « Nouveau profil »
-              part de zéro pour en adapter un.
+              Les profils intégrés se lisent seulement — « Nouveau profil » part
+              de zéro pour en adapter un.
             </Alert>
           ) : null}
           <TextField
@@ -500,7 +543,8 @@ function SandboxProfileForm({
             value={modelChoice}
             disabled={busy || viewOnly}
             onSelect={(value) => {
-              if (value === "chat" || value === "small") onPatch({ model: value })
+              if (value === "chat" || value === "small")
+                onPatch({ model: value })
               else onPatch({ model: "" })
             }}
           >

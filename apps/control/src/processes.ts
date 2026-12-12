@@ -29,7 +29,8 @@ async function runObProcess(
     timeoutMs,
   )
   if (result.code !== 0) {
-    const detail = result.stderr.trim() || result.stdout.trim()
+    // stdout can be partial log output or a private launch record.
+    const detail = result.stderr.trim()
     if (/not found|No such file/i.test(detail)) {
       throw new HttpError(
         502,
@@ -39,7 +40,7 @@ async function runObProcess(
     }
     throw new HttpError(
       502,
-      detail || "the desktop process command failed",
+      noticePhase(detail) || "the desktop process command failed",
       "process_command",
     )
   }
@@ -95,9 +96,9 @@ export function parseProcessList(text: string): DesktopProcess[] {
         : null
     processes.push({
       id,
-      name: name.slice(0, 64),
+      name: noticePhase(name)?.slice(0, 64) || id,
       session: session.slice(0, 128),
-      cmd: cmd.slice(0, 256),
+      cmd: redactSecrets(stripAnsi(cmd)).slice(0, 256),
       pid,
       startedAt,
       uptimeSeconds,
@@ -122,8 +123,7 @@ export async function desktopProcesses(
  * The same listing, judged: null when what came back is not the JSON array
  * `ob-process list --json` prints (an older image's text, a truncated
  * answer) — "the jobs could not be read", which a receipt must not turn
- * into "none running". The dashboard's route stays tolerant; a status
- * receipt that vouches for a member does not.
+ * into "none running". The dashboard uses the same check.
  */
 export async function desktopProcessesOrUnknown(
   userId: string,
@@ -136,17 +136,87 @@ export async function desktopProcessesOrUnknown(
   } catch {
     return null
   }
-  return Array.isArray(raw) ? parseProcessList(text) : null
+  if (!Array.isArray(raw)) return null
+  const rows = parseProcessList(text)
+  return raw.length && !rows.length ? null : rows
+}
+
+function checkProcessId(id: string) {
+  if (!PROCESS_ID_PATTERN.test(id))
+    throw new HttpError(400, "bad process id", "bad_process_id")
+}
+
+function processJson(text: string) {
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw new HttpError(502, "Unreadable process response", "process_command")
+  }
+}
+
+export async function desktopProcessHistory(userId: string) {
+  const rows = processJson(
+    await runObProcess(userId, ["history", "--limit", "30", "--json"], 8000),
+  )
+  if (!Array.isArray(rows))
+    throw new HttpError(502, "Process history unavailable", "process_command")
+  // Markers also contain the original argv, cwd and log path. Never forward them.
+  return rows.slice(0, 30).flatMap((row) => {
+    if (typeof row?.id !== "string" || !PROCESS_ID_PATTERN.test(row.id))
+      return []
+    return [
+      {
+        id: row.id,
+        name: noticePhase(row.name) || row.id,
+        finishedAt:
+          Number.isSafeInteger(row.finishedAt) && row.finishedAt > 0
+            ? row.finishedAt
+            : null,
+        estimated: row.estimated === true,
+        lost: row.killedBy === "desktop_restart",
+        signal: noticePhase(row.signal),
+        exitCode: Number.isInteger(row.exitCode) ? row.exitCode : null,
+      },
+    ]
+  })
+}
+
+export async function desktopProcessLog(userId: string, id: string) {
+  checkProcessId(id)
+  const text = await runObProcess(userId, ["log", id, "--tail", "100"], 8000)
+  const clean = redactSecrets(stripAnsi(text))
+  return { log: clean.slice(-32768), truncated: clean.length > 32768 }
+}
+
+export async function stopDesktopProcess(userId: string, id: string) {
+  checkProcessId(id)
+  const row = processJson(
+    await runObProcess(userId, ["stop", id, "--grace", "10"], 20000),
+  )
+  if (
+    row?.id !== id ||
+    row.ok !== true ||
+    typeof row.stopped !== "boolean" ||
+    typeof row.escalated !== "boolean" ||
+    (row.state !== "exited" && row.state !== "lost") ||
+    (row.escalated && !row.stopped) ||
+    (row.state === "lost" && row.stopped)
+  )
+    throw new HttpError(502, "Process stop unconfirmed", "process_command")
+  return {
+    ok: true,
+    stopped: row.stopped,
+    escalated: row.escalated,
+    lost: row.state === "lost",
+  }
 }
 
 export async function killDesktopProcess(
   userId: string,
   id: string,
 ): Promise<void> {
-  if (!PROCESS_ID_PATTERN.test(id)) {
-    throw new HttpError(400, "bad process id", "bad_process_id")
-  }
-  await runObProcess(userId, ["kill", id])
+  checkProcessId(id)
+  await runObProcess(userId, ["kill", id], 8000)
 }
 
 export type LostProcess = {

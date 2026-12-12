@@ -25,6 +25,7 @@ import {
   DirectorySection,
   useCollapsedDirs,
 } from "./directory-sections"
+import { useDirtyFlag } from "./dirty-form"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
 import { useEventStream } from "./hooks"
 import { HubIcon } from "./icons"
@@ -121,6 +122,13 @@ export function McpView() {
     label: string
   } | null>(null)
   const [moveServer, setMoveServer] = useState<string | null>(null)
+  const groupDirty =
+    !!groupDraft &&
+    groupDraft.label !== (dirs.find((d) => d.id === groupDraft.id)?.label ?? "")
+  useDirtyFlag(groupDirty || snapshotDirty(pristine, draft))
+  function closeGroup() {
+    if (!busy && (!groupDirty || confirmDiscard())) setGroupDraft(null)
+  }
   const [collapsed, toggleCollapsed] = useCollapsedDirs("ob.dirs.collapsed.mcp")
 
   const loadDirs = useCallback(async () => {
@@ -142,6 +150,7 @@ export function McpView() {
   const load = useCallback(async () => {
     if (reloading.current) return
     reloading.current = true
+    setLoading(true)
     try {
       const body = await api<{ servers?: McpServer[]; live?: boolean }>(
         "/api/mcp",
@@ -150,6 +159,7 @@ export function McpView() {
       setLive(body.live !== false)
       setError("")
     } catch (caught) {
+      setLive(false)
       setServers([])
       setError(
         caught instanceof Error ? caught.message : "failed to load MCP servers",
@@ -227,18 +237,28 @@ export function McpView() {
       let environment: Record<string, string> | undefined
       let headers: Record<string, string> | undefined
       try {
-        environment = parseStringMap(draft.environment, "Environment")
-        headers = parseStringMap(draft.headers, "Headers")
+        if (draft.type === "local")
+          environment = parseStringMap(draft.environment, "Environment")
+        else headers = parseStringMap(draft.headers, "Headers")
       } catch (caught) {
         throw new Error(
           caught instanceof Error ? caught.message : "invalid JSON",
         )
       }
+      const name = draft.name.trim()
+      const existing = servers.find((entry) => entry.name === name)
+      if (existing && !draft.previousName)
+        throw new Error(
+          "This name is in use. Edit the existing server instead.",
+        )
       const server =
         draft.type === "local"
           ? {
               type: "local",
-              command: draft.command.trim().split(/\s+/).filter(Boolean),
+              command:
+                existing?.command && draft.command === pristine?.command
+                  ? existing.command
+                  : draft.command.trim().split(/\s+/).filter(Boolean),
               environment: Object.keys(environment ?? {}).length
                 ? environment
                 : undefined,
@@ -248,9 +268,12 @@ export function McpView() {
               url: draft.url.trim(),
               headers: Object.keys(headers ?? {}).length ? headers : undefined,
             }
-      await api(`/api/mcp/${encodeURIComponent(draft.name.trim())}`, {
+      await api("/api/mcp", {
         method: "PUT",
-        body: JSON.stringify(server),
+        body: JSON.stringify({
+          name,
+          server: { ...server, enabled: existing?.enabled ?? true },
+        }),
       })
       setDraft(null)
       setPristine(null)
@@ -496,7 +519,15 @@ export function McpView() {
   )
 
   const serverCard = (server: McpServer) => {
-    const meta = STATUS_META[server.status]
+    const meta = STATUS_META[server.status] ?? STATUS_META.unknown
+    const guidance = {
+      failed: "Check the target and credentials, then refresh status.",
+      needs_auth: "Sign in with the server provider, then refresh status.",
+      needs_client_registration: "Register an OAuth client with the provider.",
+      unknown: "Connection not verified. Refresh status to check again.",
+      connected: "",
+      disabled: "Enable to make tools available.",
+    }[server.status]
     const managed = Boolean(server.plugin)
     return (
       <ConfigItemCard
@@ -521,7 +552,14 @@ export function McpView() {
             {server.plugin ? <PluginBadge plugin={server.plugin} /> : null}
           </Stack>
         }
-        description={`${server.type === "remote" ? "Remote" : "Local"} · ${server.target || "(no target)"}`}
+        description={[
+          server.type === "remote" ? "Remote" : "Local",
+          server.target || "(no target)",
+          guidance,
+          managed && "Manage in Plugins",
+        ]
+          .filter(Boolean)
+          .join(" · ")}
         pluginOwned={managed}
         actions={
           <>
@@ -587,12 +625,25 @@ export function McpView() {
       title="MCP servers"
       description="Model Context Protocol servers the desktop agent can call. Changes update opencode.json and restart OpenCode; plugins manage their own entries."
       status={
-        !loading && servers.length > 0 ? { label: `${servers.length}` } : null
+        !loading && live && servers.length > 0
+          ? {
+              label: `${servers.filter((s) => s.status === "connected").length} / ${servers.length} connected`,
+            }
+          : null
       }
     >
       <Stack spacing={1.5}>
         {error && !draft ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
+        <Button disabled={busy || loading} onClick={() => void load()}>
+          Refresh status
+        </Button>
+        {!live && !error && (
+          <Alert severity="warning">
+            Live status is unavailable. Wait for the desktop to start, then
+            refresh status.
+          </Alert>
+        )}
         {loading && servers.length === 0 ? (
           <>
             <Alert severity="info">
@@ -600,7 +651,7 @@ export function McpView() {
             </Alert>
             <GhostCards />
           </>
-        ) : servers.length === 0 ? (
+        ) : servers.length === 0 && !live ? null : servers.length === 0 ? (
           <EmptyState
             icon={<HubIcon width={24} height={24} />}
             title="No MCP servers"
@@ -643,12 +694,6 @@ export function McpView() {
             })}
           </Stack>
         )}
-        {!live && servers.length > 0 ? (
-          <Typography variant="caption" color="textSecondary">
-            Live status is unavailable right now — the desktop agent is still
-            starting or restarting.
-          </Typography>
-        ) : null}
         {draft ? (
           <AccessibleDialog
             open
@@ -666,6 +711,13 @@ export function McpView() {
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
+                <Typography variant="body2">
+                  {draft.type === "local"
+                    ? "Local runs on your desktop. Separate arguments with spaces; shell quoting is not supported."
+                    : "Remote connects to the provider’s HTTP(S) MCP endpoint. Use HTTPS for credentials."}{" "}
+                  Optional settings take a JSON object with string values.
+                  Values are stored in opencode.json.
+                </Typography>
                 <TextField
                   label="Name"
                   value={draft.name}
@@ -765,7 +817,7 @@ export function McpView() {
           <AccessibleDialog
             open
             aria-labelledby={groupTitleId}
-            onClose={() => setGroupDraft(null)}
+            onClose={closeGroup}
           >
             <DialogTitle id={groupTitleId}>
               {groupDraft.id ? "Rename group" : "New group"}
@@ -798,11 +850,7 @@ export function McpView() {
               </Stack>
             </DialogContent>
             <DialogActions>
-              <Button
-                variant="text"
-                disabled={busy}
-                onClick={() => setGroupDraft(null)}
-              >
+              <Button variant="text" disabled={busy} onClick={closeGroup}>
                 Cancel
               </Button>
               <Button
@@ -858,7 +906,7 @@ export function McpView() {
         <Stack direction="row" spacing={1}>
           <Button
             variant="contained"
-            disabled={busy || loading}
+            disabled={busy || loading || !live}
             onClick={openNew}
           >
             Add MCP server

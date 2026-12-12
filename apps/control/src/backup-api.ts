@@ -4,6 +4,7 @@ import {
   type BackupRunState,
   backupIdOk,
   backupInFlight,
+  backupInUse,
   backupStatus,
   deleteBackup,
   listBackups,
@@ -25,6 +26,7 @@ import {
   startFactoryReset,
   startReset,
   startRestore,
+  startRestoreBatch,
 } from "./reset"
 import {
   type ApprovalAction,
@@ -185,6 +187,14 @@ export async function handleBackupApi(
     if (scope !== "admin") return json({ error: "admin only" }, 403)
     const id = decodeURIComponent(backupIdMatch[1] ?? "")
     if (!backupIdOk(id)) return json({ error: "not found" }, 404)
+    if (backupInUse(id))
+      return json(
+        {
+          error:
+            "This backup is being restored. Try again after restoration finishes.",
+        },
+        409,
+      )
     if (!deleteBackup(id, db)) return json({ error: "not found" }, 404)
     return json({ ok: true })
   }
@@ -207,6 +217,14 @@ export async function handleBackupApi(
       const opIds: string[] = []
       if (scope === "admin") {
         if (body.controlDb) {
+          if (!Array.isArray(body.userIds) || body.userIds.length)
+            return json(
+              {
+                error:
+                  "Restore desktops separately before the control database. Specify userIds: [] for the database alone.",
+              },
+              400,
+            )
           if (!manifest.controlDb)
             return json({ error: "backup has no control database" }, 400)
           opIds.push(startControlDbRestore(hub, actor.id, backupId).id)
@@ -214,10 +232,10 @@ export async function handleBackupApi(
         const requested = Array.isArray(body.userIds)
           ? (body.userIds as unknown[]).map(String)
           : manifest.users.map((user) => user.userId)
-        for (const userId of requested) {
-          if (!manifest.users.some((user) => user.userId === userId)) continue
-          opIds.push(startRestore(db, hub, userId, backupId, options).id)
-        }
+        const targets = requested.filter((userId) =>
+          manifest.users.some((user) => user.userId === userId),
+        )
+        opIds.push(...startRestoreBatch(db, hub, targets, backupId, options))
       } else {
         if (!manifest.users.some((user) => user.userId === actor.id))
           return json({ error: "backup has no volumes for this user" }, 404)

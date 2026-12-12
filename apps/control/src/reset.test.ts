@@ -1,0 +1,94 @@
+import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+// Isolate the module-level DATA_DIR and use only a stand-in Docker CLI.
+function fixture(script: string) {
+  const dir = mkdtempSync(join(tmpdir(), "reset-test-"))
+  try {
+    writeFileSync(
+      join(dir, "docker"),
+      `#!/bin/sh
+case "$1 $2" in
+  'volume inspect')
+    if [ -f "$DATA_DIR/fail" ]; then echo unavailable >&2; exit 1; fi ;;
+  'run --rm')
+    if [ "$3" = -i ]; then /bin/cat >> "$DATA_DIR/restored"; else echo archive; fi ;;
+  *) echo "$*" >> "$DATA_DIR/actions" ;;
+esac`,
+      { mode: 0o755 },
+    )
+    const result = Bun.spawnSync(
+      [
+        process.execPath,
+        "-e",
+        `
+      import assert from 'node:assert/strict'
+      import {existsSync, readFileSync, readdirSync} from 'node:fs'
+      import {backupRoot, createBackup, pruneLocalBackups, deleteBackup, withRestoreSource} from './backup'
+      import {restoreDesktopVolumes, resetDesktop, startFactoryReset} from './reset'
+      const db = {
+        getSetting: () => JSON.stringify({keepLocal:1}), setSetting() {},
+        userById: () => ({email:'test@example.org'}), desktopUserIds: () => ['test'],
+        close() {throw Error('unexpected close')}
+      }
+      const opts = {db, trigger:'manual', userIds:['test'], includeControlDb:false}
+      const source = '20200101T000000Z-aaaa'
+      const dir = process.env.DATA_DIR
+      ${script}
+      console.log('passed')
+    `,
+      ],
+      {
+        cwd: import.meta.dir,
+        env: { DATA_DIR: dir, PATH: dir },
+        timeout: 4000,
+      },
+    )
+    expect(result.stderr.toString()).toBe("")
+    expect(result.exitCode).toBe(0)
+    expect(result.stdout.toString().trim()).toBe("passed")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+test("keepLocal=1 retains source through extraction and releases it afterward", () => {
+  fixture(`
+    await createBackup({...opts,id:source})
+    await withRestoreSource(source,async()=>{
+      assert.equal(deleteBackup(source),false)
+    })
+    await restoreDesktopVolumes(db,'test',source,{backup:true})
+    assert.match(readFileSync(dir+'/restored','utf8'), /archive/)
+    assert.equal(readdirSync(backupRoot()).length,2)
+    assert.deepEqual(pruneLocalBackups(1),[source])
+  `)
+})
+
+test("busy backup blocks reset, factory reset and restore before desktop actions", () => {
+  fixture(`
+    const pending = createBackup({...opts,id:source})
+    const op = startFactoryReset(db,{emit(){}},'test',{backup:true})
+    await Promise.all([
+      assert.rejects(resetDesktop(db,'test',{backup:true}), /already running/),
+      assert.rejects(restoreDesktopVolumes(db,'test',source,{backup:true}), /already running/),
+      pending
+    ])
+    assert.equal(op.state,'failed')
+    assert.match(op.error,/already running/)
+    assert(!existsSync(dir+'/actions'))
+  `)
+})
+
+test("failed volume inspection aborts the requested backup before mutation", () => {
+  fixture(`
+    await createBackup({...opts,id:source})
+    await Bun.write(dir+'/fail','yes')
+    await assert.rejects(restoreDesktopVolumes(db,'test',source,{backup:true}), /unavailable/)
+    await assert.rejects(resetDesktop(db,'test',{backup:true}), /unavailable/)
+    assert(!existsSync(dir+'/actions'))
+    assert.deepEqual(pruneLocalBackups(0),[source])
+  `)
+})

@@ -70,7 +70,7 @@ function installFetch(image: unknown) {
   const realFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
-    const body = path === "/api/image" ? image : {}
+    const body = path === "/api/image" ? image : { team: { mode: "personal" } }
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   }) as typeof fetch
   return () => {

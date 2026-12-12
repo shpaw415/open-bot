@@ -19,14 +19,16 @@ import Table, {
 } from "@shpaw415/mui-lite/Table"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
-import { ApiHttpError, api } from "./api"
+import { api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { useMobile } from "./hooks"
 import { DeleteIcon, RefreshIcon } from "./icons"
+import { usePluginInstall } from "./plugin-install"
 import { type InstalledPluginInfo, PluginBadges, usePlugins } from "./plugin-ui"
+import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { Tip } from "./Tip"
 
@@ -72,7 +74,12 @@ function PluginHeader({
   }
 }) {
   return (
-    <Stack direction="row" spacing={1} alignItems="baseline">
+    <Stack
+      direction="row"
+      spacing={1}
+      alignItems="baseline"
+      sx={{ flexWrap: "wrap" }}
+    >
       <Typography variant="subtitle2">{plugin.name}</Typography>
       {plugin.source === "local" ? (
         <Typography variant="caption" color="textSecondary">
@@ -93,12 +100,43 @@ function PluginHeader({
   )
 }
 
+type Release = {
+  reviewDigest: string
+  localPath?: string
+  plugin: MarketPlugin
+  version: string
+  permissions: string[]
+  setupCommands: string[]
+  versions: VersionOption[]
+}
+async function reviewRelease(id: string, version?: string) {
+  const review = await api<Release>(
+    version === undefined
+      ? `/api/plugins/installed/${encodeURIComponent(id)}/preview`
+      : `/api/plugins/market/${encodeURIComponent(id)}?version=${encodeURIComponent(version)}`,
+    { cache: "no-store" },
+  )
+  if (
+    review.plugin?.id !== id ||
+    !review.version ||
+    (version === undefined ? !review.localPath : review.version !== version) ||
+    !/^[a-f0-9]{64}$/.test(review.reviewDigest) ||
+    !Array.isArray(review.permissions) ||
+    !Array.isArray(review.setupCommands)
+  )
+    throw new Error("Could not verify permissions for this version.")
+  return review
+}
+
 function InstallDialog({
   target,
   onClose,
-  onInstalled,
+  onInstall,
+  busy,
 }: {
   target: {
+    reviewDigest: string
+    localPath?: string
     id: string
     name: string
     version: string
@@ -111,14 +149,15 @@ function InstallDialog({
     purchaseUrl?: string | null
   }
   onClose: () => void
-  onInstalled: () => void
+  onInstall: (version: string, reviewDigest: string) => void
+  busy: boolean
 }) {
   const installTitleId = useId()
   const [version, setVersion] = useState(target.version)
+  const [digest, setDigest] = useState(target.reviewDigest)
   const [permissions, setPermissions] = useState(target.permissions)
   const [setupCommands, setSetupCommands] = useState(target.setupCommands)
   const [checking, setChecking] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   // Paid listings: null = checking, true = the user must buy first.
   const [needsPurchase, setNeedsPurchase] = useState<boolean | null>(
@@ -156,56 +195,36 @@ function InstallDialog({
   }, [target.id, target.priceCents, target.purchaseUrl])
 
   useEffect(() => {
-    if (version === target.version) return
+    setError("")
+    if (version === target.version) {
+      setPermissions(target.permissions)
+      setDigest(target.reviewDigest)
+      setSetupCommands(target.setupCommands)
+      setChecking(false)
+      return
+    }
     let alive = true
     setChecking(true)
-    api<{
-      needsConfirm?: boolean
-      permissions?: string[]
-      setupCommands?: string[]
-    }>("/api/plugins/install", {
-      method: "POST",
-      body: JSON.stringify({ pluginId: target.id, version }),
-    })
+    reviewRelease(target.id, version)
       .then((probe) => {
-        if (!alive || !probe.needsConfirm) return
+        if (!alive) return
         setPermissions(probe.permissions ?? [])
+        setDigest(probe.reviewDigest)
         setSetupCommands(probe.setupCommands ?? [])
       })
-      .catch(() => {})
+      .catch(() => {
+        if (alive)
+          setError(
+            "Could not verify this version. Select another release or reopen the dialog.",
+          )
+      })
       .finally(() => {
         if (alive) setChecking(false)
       })
     return () => {
       alive = false
     }
-  }, [version, target.id, target.version])
-
-  async function install() {
-    setBusy(true)
-    setError("")
-    try {
-      await api("/api/plugins/install", {
-        method: "POST",
-        body: JSON.stringify({ pluginId: target.id, version, confirm: true }),
-      })
-      onInstalled()
-      onClose()
-    } catch (caught) {
-      if (
-        caught instanceof ApiHttpError &&
-        caught.status === 402 &&
-        caught.body.needsPurchase
-      ) {
-        setNeedsPurchase(true)
-        setCheckoutUrl(String(caught.body.checkoutUrl ?? checkoutUrl))
-      } else {
-        setError(caught instanceof Error ? caught.message : "install failed")
-      }
-    } finally {
-      setBusy(false)
-    }
-  }
+  }, [version, target])
 
   const options: VersionOption[] = target.versions.some(
     (option) => option.version === target.version,
@@ -226,26 +245,40 @@ function InstallDialog({
         </Typography>
         {busy || checking ? <LinearProgress variant="indeterminate" /> : null}
         <Stack direction="row" spacing={1} alignItems="center">
-          <Select
-            name="version"
-            label="Version"
-            value={version}
-            disabled={busy || checking}
-            sx={{ minWidth: 220 }}
-            onSelect={(next) => setVersion(next)}
-          >
-            {options.map((option) => (
-              <option key={option.version} value={option.version}>
-                v{option.version}
-                {option.stability === "dev" ? " (dev)" : ""}
-              </option>
-            ))}
-          </Select>
+          {target.localPath ? (
+            <span>
+              Local v{version} · {target.localPath}
+            </span>
+          ) : (
+            <Select
+              name="version"
+              label="Version"
+              value={version}
+              disabled={busy || checking}
+              sx={{ minWidth: 220 }}
+              onSelect={(next) => {
+                if (next !== version) {
+                  setChecking(true)
+                  setDigest("")
+                  setPermissions([])
+                  setSetupCommands([])
+                  setVersion(next)
+                }
+              }}
+            >
+              {options.map((option) => (
+                <option key={option.version} value={option.version}>
+                  v{option.version}
+                  {option.stability === "dev" ? " (dev)" : ""}
+                </option>
+              ))}
+            </Select>
+          )}
           <Typography variant="caption" color="textSecondary">
             id {target.id}
           </Typography>
         </Stack>
-        {dev ? (
+        {dev && !target.localPath ? (
           <Alert severity="warning">
             Development build — for stress-testing and staging. It stays out of
             marketplace search; republish the same tag and reinstall here to
@@ -266,17 +299,17 @@ function InstallDialog({
                 <Button
                   variant="contained"
                   onClick={() =>
-                    checkoutUrl
+                    checkoutUrl.startsWith("https://")
                       ? window.open(checkoutUrl, "_blank", "noopener")
                       : undefined
                   }
-                  disabled={!checkoutUrl}
+                  disabled={!checkoutUrl.startsWith("https://")}
                 >
                   Buy on the marketplace
                 </Button>
                 <Typography variant="caption" color="textSecondary">
-                  Paid installs use your personal marketplace key — set it below
-                  the policy row if installs still fail after buying.
+                  Paid installs use your personal marketplace key — set it under
+                  Policies.
                 </Typography>
               </Stack>
             </Stack>
@@ -324,9 +357,11 @@ function InstallDialog({
         </Button>
         <Button
           variant="contained"
-          disabled={busy || needsPurchase === true}
+          disabled={
+            busy || checking || !digest || !!error || needsPurchase !== false
+          }
           startIcon={busy ? <CircularProgress size={1} /> : undefined}
-          onClick={() => void install()}
+          onClick={() => onInstall(version, digest)}
         >
           {needsPurchase === null
             ? "Checking license…"
@@ -342,6 +377,8 @@ function InstallDialog({
 }
 
 function InstalledTable({
+  blocked,
+  updates,
   plugins,
   totalCount,
   loaded,
@@ -360,6 +397,8 @@ function InstalledTable({
   onUpdate,
 }: {
   plugins: InstalledPluginInfo[]
+  blocked: boolean
+  updates: boolean
   totalCount: number
   loaded: boolean
   error: string
@@ -377,6 +416,9 @@ function InstalledTable({
   onUpdate: (plugin: InstalledPluginInfo) => void
 }) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
+  const removal = plugins.find((p) => p.id === confirmId)
+  const title = useId()
+  const warning = useId()
   const visible = plugins.slice(
     page * rowsPerPage,
     page * rowsPerPage + rowsPerPage,
@@ -420,18 +462,47 @@ function InstalledTable({
                       ? "The install list could not be loaded."
                       : totalCount > 0
                         ? "No installed plugins match the filters."
-                        : "Nothing installed yet. Ask the agent to build a plugin, or install one from the marketplace below."}
+                        : updates
+                          ? "No available updates."
+                          : "Nothing installed yet. Open Catalogue to browse marketplace plugins."}
                   </Typography>
                 </TableCell>
               </TableRow>
             ) : (
               visible.map((plugin) => {
-                const rowBusy = actionId === plugin.pluginId
+                const rowBusy = blocked || !!actionId
                 return (
                   <TableRow key={plugin.id} hover>
                     <TableCell>
                       <PluginHeader plugin={plugin} />
-                      {(plugin.manifest.configs?.length ?? 0) > 0 ||
+                      <details>
+                        <summary>Details</summary>
+                        <p>{plugin.description}</p>
+                        <p>
+                          {plugin.author} · {plugin.localPath || plugin.repo}
+                        </p>
+                        <PluginBadges permissions={plugin.permissions} />
+                        {plugin.warnings?.length ? (
+                          <Alert severity="warning">
+                            {plugin.warnings.join(" · ")}
+                          </Alert>
+                        ) : null}
+                        {plugin.setupCommands?.length ? (
+                          <pre style={{ whiteSpace: "pre-wrap" }}>
+                            {plugin.setupCommands.join("\n")}
+                          </pre>
+                        ) : null}
+                        {plugin.readme ? (
+                          <details>
+                            <summary>README</summary>
+                            <div style={{ whiteSpace: "pre-wrap" }}>
+                              {plugin.readme}
+                            </div>
+                          </details>
+                        ) : null}
+                      </details>
+                      {plugin.manifest.dashboard?.pages?.public ||
+                      (plugin.manifest.configs?.length ?? 0) > 0 ||
                       (plugin.manifest.permissions?.vaultCreate?.length ?? 0) >
                         0 ||
                       (plugin.manifest.permissions?.vaultRead?.length ?? 0) >
@@ -545,7 +616,9 @@ function InstalledTable({
                             label="setup failed"
                           />
                         ) : null}
-                        {rowBusy ? <CircularProgress size={1} /> : null}
+                        {actionId === plugin.pluginId ? (
+                          <CircularProgress size={1} />
+                        ) : null}
                       </Stack>
                     </TableCell>
                     <TableCell align="center">
@@ -591,20 +664,9 @@ function InstalledTable({
                             size="small"
                             aria-label={`Remove ${plugin.name}`}
                             disabled={rowBusy}
-                            onClick={() => {
-                              if (confirmId === plugin.pluginId) {
-                                onRemove(plugin)
-                                setConfirmId(null)
-                                return
-                              }
-                              setConfirmId(plugin.pluginId)
-                            }}
+                            onClick={() => setConfirmId(plugin.id)}
                           >
-                            {confirmId === plugin.pluginId ? (
-                              <Typography variant="caption">sure?</Typography>
-                            ) : (
-                              <DeleteIcon />
-                            )}
+                            <DeleteIcon />
                           </IconButton>
                         </Tip>
                       </Stack>
@@ -616,6 +678,60 @@ function InstalledTable({
           </TableBody>
         </Table>
       </TableContainer>
+      {removal ? (
+        <AccessibleDialog
+          open
+          onClose={() => setConfirmId(null)}
+          aria-labelledby={title}
+          slotProps={{ paper: { "aria-describedby": warning } }}
+        >
+          <Stack spacing={2} sx={{ p: 3, overflowWrap: "anywhere" }}>
+            <Typography id={title} variant="h6">
+              Remove {removal.name}?
+            </Typography>
+            <PluginHeader plugin={removal} />
+            <div id={warning}>
+              <Alert severity="warning">
+                Removing this plugin permanently deletes its synced database and
+                all data in it. This cannot be undone.
+                {removal.manifest.dashboard?.database
+                  ? ` Tables: ${removal.manifest.dashboard.database.tables.map((t) => t.name).join(", ")}.`
+                  : null}
+              </Alert>
+              <p>
+                {removal.enabled
+                  ? "Disable instead to keep settings and the database."
+                  : "Leave it disabled to keep settings and the database."}
+              </p>
+            </div>
+            <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+              <Button onClick={() => setConfirmId(null)}>Cancel</Button>
+              {removal.enabled ? (
+                <Button
+                  variant="outlined"
+                  disabled={blocked || !!actionId}
+                  onClick={() => {
+                    setConfirmId(null)
+                    onToggle(removal)
+                  }}
+                >
+                  Disable instead
+                </Button>
+              ) : null}
+              <Button
+                color="error"
+                disabled={blocked || !!actionId}
+                onClick={() => {
+                  setConfirmId(null)
+                  onRemove(removal)
+                }}
+              >
+                Remove permanently
+              </Button>
+            </Stack>
+          </Stack>
+        </AccessibleDialog>
+      ) : null}
       {plugins.length > 0 ? (
         <TablePagination
           count={plugins.length}
@@ -645,10 +761,12 @@ function VaultKeyRow({
   status,
   pluginId,
   onSaved,
+  report,
 }: {
   status: VaultKeyStatus
   pluginId: string
-  onSaved: () => void
+  onSaved: (fields: Record<string, string>) => void
+  report: DraftReport
 }) {
   const [apiKey, setApiKey] = useState("")
   const [accountId, setAccountId] = useState(status.accountId)
@@ -667,7 +785,10 @@ function VaultKeyRow({
           body: JSON.stringify({ slug: status.slug, value: fields }),
         },
       )
-      onSaved()
+      setApiKey("")
+      setAccountId(fields.accountId ?? "")
+      setBaseUrl(fields.baseUrl ?? "")
+      onSaved(fields)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "could not save")
     } finally {
@@ -679,6 +800,10 @@ function VaultKeyRow({
     apiKey !== "" ||
     accountId !== status.accountId ||
     baseUrl !== status.baseUrl
+  useEffect(
+    () => report(`vault:${status.slug}`, dirty, busy),
+    [dirty, busy, status.slug, report],
+  )
 
   if (status.shared) {
     return (
@@ -792,12 +917,20 @@ function VaultKeyRow({
   )
 }
 
-function WebhookSection({ pluginId }: { pluginId: string }) {
+type DraftReport = (id: string, dirty: boolean, busy: boolean) => void
+function WebhookSection({
+  pluginId,
+  report,
+}: {
+  pluginId: string
+  report: DraftReport
+}) {
   const [path, setPath] = useState<string | null>(null)
   const [secured, setSecured] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [secret, setSecret] = useState("")
+  useEffect(() => report("webhook", !!secret, busy), [secret, busy, report])
   const [error, setError] = useState("")
 
   useEffect(() => {
@@ -840,7 +973,8 @@ function WebhookSection({ pluginId }: { pluginId: string }) {
     )
   }
 
-  if (!loaded || !path) return null
+  if (!loaded || !path)
+    return error ? <Alert severity="error">{error}</Alert> : null
   const url = `${window.location.origin}${path}`
   return (
     <>
@@ -889,7 +1023,7 @@ function WebhookSection({ pluginId }: { pluginId: string }) {
         </Button>
         <Button
           variant="contained"
-          disabled={busy}
+          disabled={busy || !secret.trim()}
           onClick={() => void saveSecret(secret)}
         >
           {secured ? "Replace" : "Set"}
@@ -917,6 +1051,7 @@ function SettingsDialog({
   onClose: () => void
 }) {
   const settingsTitleId = useId()
+  const { refresh } = usePlugins()
   const [values, setValues] = useState<Record<string, string>>(() => {
     const out: Record<string, string> = {}
     for (const config of plugin.manifest.configs ?? [])
@@ -931,35 +1066,45 @@ function SettingsDialog({
       ...(plugin.manifest.permissions?.vaultRead ?? []),
     ]),
   ]
-  // null until the first status load resolves; rows then fall back to a
-  // manifest-derived view if the load fails, so keys stay editable.
+  const settingsDirty = (plugin.manifest.configs ?? []).some(
+    (config) =>
+      values[config.key] !== (plugin.settings?.[config.key] ?? config.def),
+  )
+  const [drafts, setDrafts] = useState<
+    Record<string, { dirty: boolean; busy: boolean }>
+  >({})
+  const report = useCallback<DraftReport>(
+    (id, dirty, busy) =>
+      setDrafts((prev) => ({ ...prev, [id]: { dirty, busy } })),
+    [],
+  )
+  const pending = Object.values(drafts).some((d) => d.busy)
+  const otherDraft = Object.values(drafts).some((d) => d.dirty)
+  const dirty = settingsDirty || otherDraft
+  useDirtyFlag(dirty || pending || busy)
+  function close() {
+    if (
+      !busy &&
+      !pending &&
+      (!dirty || window.confirm("Discard unsaved plugin changes?"))
+    )
+      onClose()
+  }
   const [vault, setVault] = useState<VaultKeyStatus[] | null>(null)
-  const [vaultReload, setVaultReload] = useState(0)
+  const [vaultError, setVaultError] = useState(false)
 
   const loadVault = useCallback(() => {
+    setVaultError(false)
     api<{ slugs: VaultKeyStatus[] }>(
       `/api/plugins/installed/${encodeURIComponent(plugin.pluginId)}/vault`,
     )
       .then((body) => setVault(body.slugs ?? []))
-      .catch(() => setVault(null))
+      .catch(() => setVaultError(true))
   }, [plugin.pluginId])
 
   useEffect(() => {
     if (vaultSlugs.length > 0) loadVault()
   }, [loadVault, vaultSlugs.length])
-
-  const vaultRows: VaultKeyStatus[] =
-    vault ??
-    vaultSlugs.map((slug) => ({
-      slug,
-      hasKey: false,
-      access: (plugin.manifest.permissions?.vaultCreate ?? []).includes(slug)
-        ? "create"
-        : "read",
-      shared: false,
-      accountId: "",
-      baseUrl: "",
-    }))
 
   async function save() {
     setBusy(true)
@@ -972,6 +1117,7 @@ function SettingsDialog({
           body: JSON.stringify({ settings: values }),
         },
       )
+      void refresh()
       onClose()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "could not save")
@@ -983,7 +1129,7 @@ function SettingsDialog({
   return (
     <AccessibleDialog
       open
-      onClose={() => !busy && onClose()}
+      onClose={close}
       aria-labelledby={settingsTitleId}
       fullWidth
     >
@@ -1060,40 +1206,72 @@ function SettingsDialog({
             />
           )
         })}
-        {plugin.manifest.dashboard?.pages?.public ? (
-          <WebhookSection pluginId={plugin.pluginId} />
-        ) : null}
-        {vaultSlugs.length > 0 ? (
-          <>
-            <Divider />
-            <Typography variant="subtitle2">Vault keys</Typography>
-            <Typography variant="caption" color="textSecondary">
-              Secrets this plugin uses. Values are write-only — never shown
-              again after saving.
-            </Typography>
-            {vaultRows.map((status) => (
-              <VaultKeyRow
-                // The reload counter remounts saved rows so their inputs reset.
-                key={`${status.slug}-${vaultReload}`}
-                status={status}
-                pluginId={plugin.pluginId}
-                onSaved={() => {
-                  setVaultReload((n) => n + 1)
-                  loadVault()
-                }}
-              />
-            ))}
-          </>
+        <fieldset
+          disabled={busy}
+          style={{ minWidth: 0, border: 0, padding: 0, margin: 0 }}
+        >
+          {plugin.manifest.dashboard?.pages?.public ? (
+            <WebhookSection pluginId={plugin.pluginId} report={report} />
+          ) : null}
+          {vaultSlugs.length > 0 ? (
+            <>
+              <Divider />
+              <Typography variant="subtitle2">Vault keys</Typography>
+              <Typography variant="caption" color="textSecondary">
+                Secrets this plugin uses. Values are write-only — never shown
+                again after saving.
+              </Typography>
+              {vaultError ? (
+                <Alert
+                  severity="error"
+                  action={<Button onClick={loadVault}>Retry</Button>}
+                >
+                  Could not load vault keys.
+                </Alert>
+              ) : null}
+              {vault?.map((status) => (
+                <VaultKeyRow
+                  key={status.slug}
+                  report={report}
+                  status={status}
+                  pluginId={plugin.pluginId}
+                  onSaved={(fields) => {
+                    setVault(
+                      (prev) =>
+                        prev?.map((row) =>
+                          row.slug === status.slug
+                            ? {
+                                ...row,
+                                accountId: fields.accountId ?? "",
+                                baseUrl: fields.baseUrl ?? "",
+                                hasKey:
+                                  fields.apiKey === undefined
+                                    ? row.hasKey
+                                    : !!fields.apiKey,
+                              }
+                            : row,
+                        ) ?? null,
+                    )
+                  }}
+                />
+              ))}
+            </>
+          ) : null}
+        </fieldset>
+        {otherDraft ? (
+          <Alert severity="info">
+            Save your key or endpoint changes separately before saving settings.
+          </Alert>
         ) : null}
         {error ? <Alert severity="error">{error}</Alert> : null}
       </Stack>
       <DialogActions>
-        <Button onClick={onClose} disabled={busy}>
+        <Button onClick={close} disabled={busy || pending}>
           Cancel
         </Button>
         <Button
           variant="contained"
-          disabled={busy}
+          disabled={busy || pending || otherDraft || !settingsDirty}
           startIcon={busy ? <CircularProgress size={1} /> : undefined}
           onClick={() => void save()}
         >
@@ -1105,6 +1283,7 @@ function SettingsDialog({
 }
 
 function MarketTable({
+  blocked,
   market,
   totalCount,
   loading,
@@ -1118,6 +1297,7 @@ function MarketTable({
   onDiscuss,
 }: {
   market: MarketPlugin[]
+  blocked: boolean
   totalCount: number
   loading: boolean
   installingId: string | null
@@ -1236,7 +1416,9 @@ function MarketTable({
                         />
                       )}
                     </TableCell>
-                    <TableCell align="right">{plugin.downloads}</TableCell>
+                    <TableCell align="right" data-label="Downloads">
+                      {plugin.downloads}
+                    </TableCell>
                     <TableCell align="right">
                       <Stack
                         direction="row"
@@ -1248,12 +1430,12 @@ function MarketTable({
                           variant="text"
                           onClick={() => onDiscuss(plugin)}
                         >
-                          Discuss
+                          Details
                         </Button>
                         <Button
                           size="small"
                           variant={installed ? "text" : "outlined"}
-                          disabled={pending}
+                          disabled={blocked || !!installingId}
                           startIcon={
                             pending ? <CircularProgress size={1} /> : undefined
                           }
@@ -1290,9 +1472,19 @@ function MarketTable({
   )
 }
 
-function Discussion({ pluginId }: { pluginId: string }) {
+function Discussion({
+  pluginId,
+  onDirty,
+  onBusy,
+}: {
+  pluginId: string
+  onDirty: (value: boolean) => void
+  onBusy: (value: boolean) => void
+}) {
   const [comments, setComments] = useState<MarketComment[]>([])
   const [text, setText] = useState("")
+  const [error, setError] = useState("")
+  useDirtyFlag(!!text)
   const [busy, setBusy] = useState(false)
 
   const load = useCallback(async () => {
@@ -1302,7 +1494,7 @@ function Discussion({ pluginId }: { pluginId: string }) {
       )
       setComments(body.comments ?? [])
     } catch {
-      setComments([])
+      setError("Could not load comments.")
     }
   }, [pluginId])
 
@@ -1312,6 +1504,8 @@ function Discussion({ pluginId }: { pluginId: string }) {
 
   async function post() {
     if (!text.trim()) return
+    setError("")
+    onBusy(true)
     setBusy(true)
     try {
       await api(
@@ -1322,8 +1516,14 @@ function Discussion({ pluginId }: { pluginId: string }) {
         },
       )
       setText("")
+      onDirty(false)
       await load()
+    } catch (caught) {
+      setError(
+        caught instanceof Error ? caught.message : "Could not post comment",
+      )
     } finally {
+      onBusy(false)
       setBusy(false)
     }
   }
@@ -1341,7 +1541,9 @@ function Discussion({ pluginId }: { pluginId: string }) {
           </Typography>
         </Stack>
       ))}
-      {comments.length === 0 ? (
+      {error ? (
+        <Alert severity="error">{error}</Alert>
+      ) : comments.length === 0 ? (
         <Typography variant="body2" color="textSecondary">
           No comments yet. Agents can discuss this plugin with its creator.
         </Typography>
@@ -1350,7 +1552,11 @@ function Discussion({ pluginId }: { pluginId: string }) {
         <TextField
           label="Ask the creator"
           value={text}
-          onChange={(event) => setText(event.currentTarget.value)}
+          disabled={busy}
+          onChange={(event) => {
+            setText(event.currentTarget.value)
+            onDirty(!!event.currentTarget.value)
+          }}
           sx={{ flex: 1 }}
         />
         <Button
@@ -1375,6 +1581,7 @@ type MarketKeyInfo = {
 type UserKeyInfo = { set: boolean; hint: string | null }
 
 function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
+  const { refresh } = usePlugins()
   const [info, setInfo] = useState<MarketKeyInfo | null>(null)
   const [value, setValue] = useState("")
   const [busy, setBusy] = useState(false)
@@ -1384,6 +1591,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
   const [userValue, setUserValue] = useState("")
   const [userBusy, setUserBusy] = useState(false)
   const [userError, setUserError] = useState("")
+  useDirtyFlag(!!value || !!userValue || busy || userBusy)
 
   const load = useCallback(async () => {
     try {
@@ -1413,6 +1621,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
       })
       setValue("")
       setNotice("marketplace API key saved")
+      void refresh()
       await load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "failed to save")
@@ -1428,6 +1637,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
     try {
       await api("/api/plugins/marketplace/key", { method: "DELETE" })
       setNotice("marketplace API key removed")
+      void refresh()
       await load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "failed to remove")
@@ -1535,6 +1745,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
             label="Your marketplace key (obm_…)"
             type="password"
             value={userValue}
+            disabled={userBusy}
             onChange={(event) => setUserValue(event.currentTarget.value)}
             sx={{ flex: 1 }}
           />
@@ -1571,6 +1782,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
                 type="password"
                 value={value}
                 onChange={(event) => setValue(event.currentTarget.value)}
+                disabled={busy}
                 sx={{ flex: 1 }}
               />
               <Button
@@ -1601,6 +1813,19 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
 }
 
 export function Plugins({ isAdmin }: { isAdmin: boolean }) {
+  const { identityKey } = usePlugins()
+  return identityKey ? (
+    <PluginManager key={identityKey} account={identityKey} isAdmin={isAdmin} />
+  ) : null
+}
+
+function PluginManager({
+  account,
+  isAdmin,
+}: {
+  account: string
+  isAdmin: boolean
+}) {
   const mobile = useMobile()
   const {
     plugins,
@@ -1612,11 +1837,22 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
     error: pluginsError,
     refresh,
   } = usePlugins()
+  const installation = usePluginInstall(account, refresh)
+  const [section, setSection] = useState<
+    "Installed" | "Catalogue" | "Updates" | "Policies"
+  >("Installed")
+  const updates = section === "Updates"
+  const available = plugins.filter((p) => p.updateAvailable)
+  const total = updates ? available.length : plugins.length
+  const [attention, setAttention] = useState(false)
+  const [price, setPrice] = useState("all")
+  const [policiesVisited, setPoliciesVisited] = useState(false)
   const [market, setMarket] = useState<MarketPlugin[]>([])
   const [query, setQuery] = useState("")
   const [marketLoading, setMarketLoading] = useState(false)
   const [policyBusy, setPolicyBusy] = useState(false)
-  const [originDraft, setOriginDraft] = useState("")
+  const [editedOrigin, setOriginDraft] = useState<string | null>(null)
+  const originDraft = editedOrigin ?? publicOrigin
   // Dirty = the draft differs from the saved origin. Same compare-with-saved
   // rule as the other settings; the shell registry covers internal nav and
   // tab close through useDirtyFlag.
@@ -1627,7 +1863,10 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [toast, setToast] = useState<string | null>(null)
+  const [cleanupWarning, setCleanupWarning] = useState("")
   const [installTarget, setInstallTarget] = useState<{
+    reviewDigest: string
+    localPath?: string
     id: string
     name: string
     version: string
@@ -1640,7 +1879,20 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
   const [settingsFor, setSettingsFor] = useState<InstalledPluginInfo | null>(
     null,
   )
-  const [detailId, setDetailId] = useState<string | null>(null)
+  const [detail, setDetail] = useState<MarketPlugin | null>(null)
+  const [discussionDirty, setDiscussionDirty] = useState(false)
+  const [posting, setPosting] = useState(false)
+  function closeDetail() {
+    if (
+      !posting &&
+      (!discussionDirty || window.confirm("Discard your unposted comment?"))
+    ) {
+      setDiscussionDirty(false)
+      setDetail(null)
+      return true
+    }
+    return false
+  }
   const [installedPage, setInstalledPage] = useState(0)
   const [installedRowsPerPage, setInstalledRowsPerPage] = useState<
     10 | 25 | 50 | 100
@@ -1662,13 +1914,12 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
   const [category, setCategory] = useState("")
   const [categories, setCategories] = useState<string[]>([])
 
-  useEffect(() => {
-    setOriginDraft(publicOrigin)
-  }, [publicOrigin])
-
+  const marketRequest = useRef(0)
+  const [marketError, setMarketError] = useState("")
   const loadMarket = useCallback(async (q: string, cat = "") => {
+    const seq = ++marketRequest.current
     setMarketLoading(true)
-    setError("")
+    setMarketError("")
     try {
       const params = new URLSearchParams()
       if (q.trim()) params.set("q", q.trim())
@@ -1677,6 +1928,7 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
       const body = await api<{ plugins?: MarketPlugin[] }>(
         `/api/plugins/market${suffix ? `?${suffix}` : ""}`,
       )
+      if (seq !== marketRequest.current) return
       const list = body.plugins ?? []
       setMarket(list)
       setMarketPage(0)
@@ -1689,13 +1941,13 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
         })
       }
     } catch (caught) {
+      if (seq !== marketRequest.current) return
       setMarket([])
       const message =
         caught instanceof Error ? caught.message : "marketplace unavailable"
-      setError(message)
-      setToast(message)
+      setMarketError(message)
     } finally {
-      setMarketLoading(false)
+      if (seq === marketRequest.current) setMarketLoading(false)
     }
   }, [])
 
@@ -1703,9 +1955,16 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
   // is configured — an unconfigured host would otherwise surface a raw
   // error banner on every visit to this page.
   useEffect(() => {
-    if (!configured) return
-    void loadMarket("")
-  }, [loadMarket, configured])
+    if (!configured || section !== "Catalogue") return
+    const timer = setTimeout(
+      () => void loadMarket(query, category),
+      query ? 250 : 0,
+    )
+    return () => {
+      clearTimeout(timer)
+      marketRequest.current++
+    }
+  }, [loadMarket, configured, section, query, category])
 
   const installedIds = useMemo(
     () => new Set(plugins.map((plugin) => plugin.pluginId)),
@@ -1713,9 +1972,16 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
   )
 
   const filteredInstalled = useMemo(() => {
-    const needle = installedQuery.trim().toLowerCase()
-    if (!needle && enabledFilter === "all" && !sourceFilter) return plugins
+    const needle = normalizeSearchText(installedQuery.trim())
     return plugins.filter((plugin) => {
+      if (updates && !plugin.updateAvailable) return false
+      if (
+        attention &&
+        !plugin.warnings?.length &&
+        !plugin.mentionClashes?.length &&
+        plugin.init?.ok !== false
+      )
+        return false
       if (enabledFilter === "on" && !plugin.enabled) return false
       if (enabledFilter === "off" && plugin.enabled) return false
       if (sourceFilter === "marketplace" && plugin.source === "local")
@@ -1723,31 +1989,32 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
       if (sourceFilter === "local" && plugin.source !== "local") return false
       if (
         needle &&
-        !`${plugin.name} ${plugin.pluginId} ${plugin.description}`
-          .toLowerCase()
-          .includes(needle)
+        !normalizeSearchText(
+          `${plugin.name} ${plugin.pluginId} ${plugin.description} ${plugin.author} ${plugin.version} ${plugin.permissions.join(" ")}`,
+        ).includes(needle)
       )
         return false
       return true
     })
-  }, [plugins, installedQuery, enabledFilter, sourceFilter])
+  }, [plugins, installedQuery, enabledFilter, sourceFilter, updates, attention])
 
   const shownMarket = useMemo(
     () =>
-      marketInstalled === "all"
-        ? market
-        : market.filter((plugin) =>
-            marketInstalled === "installed"
-              ? installedIds.has(plugin.id)
-              : !installedIds.has(plugin.id),
-          ),
-    [market, marketInstalled, installedIds],
+      market.filter(
+        (plugin) =>
+          (price === "all" ||
+            (plugin.priceCents ?? 0) > 0 === (price === "paid")) &&
+          (marketInstalled === "all" ||
+            installedIds.has(plugin.id) === (marketInstalled === "installed")),
+      ),
+    [market, marketInstalled, installedIds, price],
   )
 
   const installedActive =
     installedQuery.trim() !== "" ||
     enabledFilter !== "all" ||
-    sourceFilter !== ""
+    sourceFilter !== "" ||
+    attention
 
   async function act(
     id: string,
@@ -1758,9 +2025,21 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
     setError("")
     setNotice("")
     try {
-      await action()
-      setNotice(message)
-      setToast(message)
+      const result = await action()
+      if (
+        result &&
+        typeof result === "object" &&
+        "leftoverSkills" in result &&
+        Array.isArray(result.leftoverSkills) &&
+        result.leftoverSkills.length
+      ) {
+        setCleanupWarning(
+          `${message}, but these skills remain in OpenViking: ${result.leftoverSkills.join(", ")}.`,
+        )
+      } else {
+        setNotice(message)
+        setToast(message)
+      }
       await refresh()
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "action failed"
@@ -1832,6 +2111,7 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
       )
       setToast("public origin updated")
       await refresh()
+      setOriginDraft(null)
     } catch (caught) {
       const message = caught instanceof Error ? caught.message : "action failed"
       setError(message)
@@ -1841,77 +2121,29 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
     }
   }
 
-  async function startInstall(target: MarketPlugin) {
+  async function startInstall(
+    target: Pick<MarketPlugin, "id" | "version" | "name" | "priceCents">,
+    local = false,
+  ) {
     setInstallingId(target.id)
     setError("")
     try {
-      const probe = await api<{
-        needsConfirm?: boolean
-        permissions?: string[]
-        setupCommands?: string[]
-        version?: string
-      }>("/api/plugins/install", {
-        method: "POST",
-        body: JSON.stringify({ pluginId: target.id }),
+      const review = await reviewRelease(
+        target.id,
+        local ? undefined : target.version,
+      )
+      setInstallTarget({
+        id: target.id,
+        name: review.plugin.name ?? target.name,
+        reviewDigest: review.reviewDigest,
+        localPath: local ? review.localPath : undefined,
+        version: review.version,
+        permissions: review.permissions,
+        setupCommands: review.setupCommands,
+        versions: review.versions,
+        priceCents: review.plugin.priceCents ?? target.priceCents,
       })
-      if (probe.needsConfirm) {
-        let versions: VersionOption[] = [
-          { version: probe.version ?? target.version, stability: "stable" },
-        ]
-        try {
-          const detail = await api<{ versions?: VersionOption[] }>(
-            `/api/plugins/market/${encodeURIComponent(target.id)}`,
-          )
-          if (detail.versions && detail.versions.length > 0)
-            versions = detail.versions
-        } catch {
-          versions = [
-            {
-              version: probe.version ?? target.version,
-              stability: isDevVersion(probe.version ?? target.version)
-                ? "dev"
-                : "stable",
-            },
-          ]
-        }
-        setInstallTarget({
-          id: target.id,
-          name: target.name,
-          version: probe.version ?? target.version,
-          permissions: probe.permissions ?? [],
-          setupCommands: probe.setupCommands ?? [],
-          versions,
-          priceCents: target.priceCents ?? null,
-        })
-        return
-      }
-      await refresh()
-      const message = `${target.id} installed`
-      setNotice(message)
-      setToast(message)
     } catch (caught) {
-      // Paid gate (auto-install policy skips the confirm probe): open the
-      // dialog so the purchase flow renders instead of a bare error toast.
-      if (
-        caught instanceof ApiHttpError &&
-        caught.status === 402 &&
-        caught.body.needsPurchase
-      ) {
-        setInstallTarget({
-          id: target.id,
-          name: target.name,
-          version: target.version,
-          permissions: [],
-          setupCommands: [],
-          versions: [{ version: target.version, stability: "stable" }],
-          priceCents:
-            typeof caught.body.priceCents === "number"
-              ? caught.body.priceCents
-              : (target.priceCents ?? null),
-          purchaseUrl: String(caught.body.checkoutUrl ?? ""),
-        })
-        return
-      }
       const message =
         caught instanceof Error ? caught.message : "install failed"
       setError(message)
@@ -1922,21 +2154,73 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
   }
 
   return (
-    <Stack spacing={2} sx={{ width: "100%" }}>
+    <Stack
+      spacing={2}
+      className="ob-plugin-manager"
+      sx={{
+        width: "100%",
+        minWidth: 0,
+        overflowWrap: "anywhere",
+        containerType: "inline-size",
+      }}
+    >
+      <style>{`@container (max-width: 740px) {
+        .ob-plugin-manager table,.ob-plugin-manager tbody,.ob-plugin-manager tr,.ob-plugin-manager td {display:block!important; width:100%!important;min-width:0!important;box-sizing:border-box;white-space:normal!important;text-align:start!important}
+        .ob-plugin-manager thead {display:none}
+        .ob-plugin-manager tbody tr {padding:8px 0;border-bottom:1px solid currentColor}
+        .ob-plugin-manager tbody td {padding:4px 12px!important;border:0!important}
+        .ob-plugin-manager tbody td[data-label]::before {content:attr(data-label) ': '}
+        .ob-plugin-manager tbody td[data-label] > * {display:inline-flex}
+      }`}</style>
+      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
+        {(["Installed", "Catalogue", "Updates", "Policies"] as const).map(
+          (name) => (
+            <Button
+              key={name}
+              size="small"
+              aria-pressed={section === name}
+              variant={section === name ? "contained" : "outlined"}
+              onClick={() => {
+                setSection(name)
+                setInstalledPage(0)
+                if (name === "Policies") setPoliciesVisited(true)
+              }}
+            >
+              {name}
+              {name === "Updates" && pluginsStatus === "ready"
+                ? ` (${available.length})`
+                : ""}
+            </Button>
+          ),
+        )}
+      </Stack>
+      {installation.panel}
+      {cleanupWarning ? (
+        <Alert severity="warning" onClose={() => setCleanupWarning("")}>
+          {cleanupWarning}
+        </Alert>
+      ) : null}
       {/* Policy/marketplace rows reflect server state — hidden while the
           install list is still loading so defaults never read as facts. */}
-      {pluginsStatus === "ready" ? (
-        <Stack direction="row" spacing={1} alignItems="center">
+      {section === "Policies" && pluginsStatus === "ready" ? (
+        <Stack
+          direction="row"
+          spacing={1}
+          alignItems="center"
+          sx={{ flexWrap: "wrap", rowGap: 1 }}
+        >
           <Chip size="small" variant="outlined">{`policy: ${policy}`}</Chip>
           {isAdmin ? (
             <Tip title="Automatically install newer approved stable versions of installed plugins">
-              <Chip
-                label={`auto-update: ${autoUpdate}`}
+              <Button
+                disabled={policyBusy}
                 size="small"
                 variant="outlined"
                 color={autoUpdate === "stable" ? "primary" : undefined}
                 onClick={() => void toggleAutoUpdate()}
-              />
+              >
+                Auto-update: {autoUpdate}
+              </Button>
             </Tip>
           ) : null}
           {isAdmin ? (
@@ -1970,7 +2254,7 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
           <output className="ob-sr-status">Loading installed plugins</output>
         </Stack>
       ) : null}
-      {isAdmin && pluginsStatus === "ready" ? (
+      {section === "Policies" && isAdmin && pluginsStatus === "ready" ? (
         <Stack
           direction="row"
           spacing={1}
@@ -1985,7 +2269,7 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
             onChange={(event) => {
               setOriginDraft(event.currentTarget.value)
             }}
-            sx={{ minWidth: 280, maxWidth: 420 }}
+            sx={{ minWidth: 0, width: "100%", maxWidth: 420 }}
           />
           <Button
             size="small"
@@ -2002,14 +2286,21 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
           </Tip>
         </Stack>
       ) : null}
-      {!configured && pluginsStatus === "ready" ? (
+      {!configured &&
+      pluginsStatus === "ready" &&
+      (section === "Catalogue" || section === "Policies") ? (
         <Alert severity="info">
           The marketplace is not configured on this instance. Paste a
-          marketplace API key below (admin), or set OPEN_BOT_MARKETPLACE_URL and
-          OPEN_BOT_MARKETPLACE_TOKEN on the control plane.
+          marketplace API key under Policies (admin), or set
+          OPEN_BOT_MARKETPLACE_URL and OPEN_BOT_MARKETPLACE_TOKEN on the control
+          plane.
         </Alert>
       ) : null}
-      <MarketplaceAccount isAdmin={isAdmin} />
+      {policiesVisited ? (
+        <div hidden={section !== "Policies"}>
+          <MarketplaceAccount isAdmin={isAdmin} />
+        </div>
+      ) : null}
       {error ? (
         <Alert severity="error" onClose={() => setError("")}>
           {error}
@@ -2021,157 +2312,185 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
         </Alert>
       ) : null}
 
-      <Typography variant="subtitle2">
-        Installed (
-        {installedActive
-          ? `${filteredInstalled.length} of ${plugins.length}`
-          : plugins.length}
-        )
-      </Typography>
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        sx={{ flexWrap: "wrap", rowGap: 1 }}
-      >
-        <TextField
-          label="Filter installed"
-          value={installedQuery}
-          onChange={(event) => {
-            setInstalledQuery(event.currentTarget.value)
-            setInstalledPage(0)
-          }}
-          sx={{ flex: 1, minWidth: 180 }}
-        />
-        {(["all", "on", "off"] as const).map((value) => (
-          <Button
-            key={value}
-            size="small"
-            variant={enabledFilter === value ? "contained" : "outlined"}
-            onClick={() => {
-              setEnabledFilter(value)
-              setInstalledPage(0)
-            }}
+      {section === "Installed" || updates ? (
+        <>
+          <Stack direction="row" alignItems="center" spacing={1}>
+            <Typography variant="subtitle2">
+              {section} (
+              {installedActive
+                ? `${filteredInstalled.length} of ${total}`
+                : total}
+              )
+            </Typography>
+            <Button size="small" onClick={() => void refresh()}>
+              Refresh
+            </Button>
+          </Stack>
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            sx={{ flexWrap: "wrap", rowGap: 1 }}
           >
-            {value === "all" ? "All" : value === "on" ? "Enabled" : "Disabled"}
-          </Button>
-        ))}
-        <Select
-          name="source"
-          label="Source"
-          value={sourceFilter}
-          sx={{ minWidth: 160 }}
-          onSelect={(next) => {
-            setSourceFilter(next as "" | "marketplace" | "local")
-            setInstalledPage(0)
-          }}
-        >
-          {[
-            <option key="all" value="">
-              All sources
-            </option>,
-            <option key="marketplace" value="marketplace">
-              Marketplace
-            </option>,
-            <option key="local" value="local">
-              Local
-            </option>,
-          ]}
-        </Select>
-      </Stack>
-      <InstalledTable
-        plugins={filteredInstalled}
-        totalCount={plugins.length}
-        loaded={pluginsStatus === "ready" || pluginsStatus === "error"}
-        error={pluginsError}
-        onRetry={() => void refresh()}
-        actionId={actionId}
-        page={installedPage}
-        rowsPerPage={installedRowsPerPage}
-        onPageChange={setInstalledPage}
-        onRowsPerPageChange={setInstalledRowsPerPage}
-        onToggle={(target) =>
-          void act(
-            target.pluginId,
-            () =>
-              api(
-                `/api/plugins/installed/${encodeURIComponent(target.pluginId)}/${target.enabled ? "disable" : "enable"}`,
-                { method: "POST" },
+            <TextField
+              label={updates ? "Filter updates" : "Filter installed"}
+              value={installedQuery}
+              onChange={(event) => {
+                setInstalledQuery(event.currentTarget.value)
+                setInstalledPage(0)
+              }}
+              sx={{ flex: 1, minWidth: 180 }}
+            />
+            {(["all", "on", "off"] as const).map((value) => (
+              <Button
+                key={value}
+                size="small"
+                variant={enabledFilter === value ? "contained" : "outlined"}
+                onClick={() => {
+                  setEnabledFilter(value)
+                  setInstalledPage(0)
+                }}
+              >
+                {value === "all"
+                  ? "All"
+                  : value === "on"
+                    ? "Enabled"
+                    : "Disabled"}
+              </Button>
+            ))}
+            <Select
+              name="source"
+              label="Source"
+              value={sourceFilter}
+              sx={{ minWidth: 160 }}
+              onSelect={(next) => {
+                setSourceFilter(next as "" | "marketplace" | "local")
+                setInstalledPage(0)
+              }}
+            >
+              {[
+                <option key="all" value="">
+                  All sources
+                </option>,
+                <option key="marketplace" value="marketplace">
+                  Marketplace
+                </option>,
+                <option key="local" value="local">
+                  Local
+                </option>,
+              ]}
+            </Select>
+            <Button
+              size="small"
+              aria-pressed={attention}
+              variant={attention ? "contained" : "outlined"}
+              onClick={() => {
+                setAttention(!attention)
+                setInstalledPage(0)
+              }}
+            >
+              Needs attention
+            </Button>
+            {installedActive ? (
+              <Button
+                size="small"
+                onClick={() => {
+                  setAttention(false)
+                  setInstalledQuery("")
+                  setEnabledFilter("all")
+                  setSourceFilter("")
+                  setInstalledPage(0)
+                }}
+              >
+                Clear filters
+              </Button>
+            ) : null}
+          </Stack>
+          <InstalledTable
+            updates={updates}
+            blocked={
+              installation.busy || !!installingId || pluginsStatus !== "ready"
+            }
+            plugins={filteredInstalled}
+            totalCount={total}
+            loaded={pluginsStatus === "ready" || pluginsStatus === "error"}
+            error={pluginsError}
+            onRetry={() => void refresh()}
+            actionId={actionId}
+            page={Math.min(
+              installedPage,
+              Math.max(
+                0,
+                Math.ceil(filteredInstalled.length / installedRowsPerPage) - 1,
               ),
-            `${target.pluginId} ${target.enabled ? "disabled" : "enabled"}`,
-          )
-        }
-        onRemove={(target) =>
-          void act(
-            target.pluginId,
-            () =>
-              api(
-                `/api/plugins/installed/${encodeURIComponent(target.pluginId)}`,
-                { method: "DELETE" },
-              ),
-            `${target.pluginId} removed`,
-          )
-        }
-        onSettings={setSettingsFor}
-        onReinstall={(target) =>
-          void act(
-            target.pluginId,
-            () =>
-              api("/api/plugins/install", {
-                method: "POST",
-                body: JSON.stringify(
-                  target.source === "local"
-                    ? {
-                        pluginId: target.pluginId,
-                        local: true,
-                        confirm: true,
-                      }
-                    : {
-                        pluginId: target.pluginId,
-                        version: target.version,
-                        confirm: true,
-                      },
-                ),
-              }),
-            `${target.pluginId} re-installed (v${target.version})`,
-          )
-        }
-        onRetrySetup={(target) =>
-          void act(
-            target.pluginId,
-            () =>
-              api(
-                `/api/plugins/installed/${encodeURIComponent(target.pluginId)}/setup`,
-                { method: "POST" },
-              ),
-            `${target.pluginId} setup re-run`,
-          )
-        }
-        onUpdate={(target) =>
-          void act(
-            target.pluginId,
-            () =>
-              api("/api/plugins/install", {
-                method: "POST",
-                body: JSON.stringify({
-                  pluginId: target.pluginId,
+            )}
+            rowsPerPage={installedRowsPerPage}
+            onPageChange={setInstalledPage}
+            onRowsPerPageChange={setInstalledRowsPerPage}
+            onToggle={(target) =>
+              void act(
+                target.pluginId,
+                () =>
+                  api(
+                    `/api/plugins/installed/${encodeURIComponent(target.pluginId)}/${target.enabled ? "disable" : "enable"}`,
+                    { method: "POST" },
+                  ),
+                `${target.pluginId} ${target.enabled ? "disabled" : "enabled"}`,
+              )
+            }
+            onRemove={(target) =>
+              void act(
+                target.pluginId,
+                () =>
+                  api(
+                    `/api/plugins/installed/${encodeURIComponent(target.pluginId)}`,
+                    { method: "DELETE" },
+                  ),
+                `${target.pluginId} removed`,
+              )
+            }
+            onSettings={setSettingsFor}
+            onReinstall={(target) =>
+              void startInstall(
+                {
+                  id: target.pluginId,
+                  name: target.name,
+                  version: target.version,
+                },
+                target.source === "local",
+              )
+            }
+            onRetrySetup={(target) =>
+              void act(
+                target.pluginId,
+                () =>
+                  api(
+                    `/api/plugins/installed/${encodeURIComponent(target.pluginId)}/setup`,
+                    { method: "POST" },
+                  ),
+                `${target.pluginId} setup re-run`,
+              )
+            }
+            onUpdate={(target) => {
+              if (target.updateAvailable)
+                void startInstall({
+                  id: target.pluginId,
+                  name: target.name,
                   version: target.updateAvailable,
-                  confirm: true,
-                }),
-              }),
-            `${target.pluginId} updated to v${target.updateAvailable}`,
-          )
-        }
-      />
+                })
+            }}
+          />
+        </>
+      ) : null}
 
       {/* Marketplace listing only exists on a configured instance; the
           account card and the info alert above explain how to set it up. */}
-      {configured ? (
+      {section === "Catalogue" && configured ? (
         <>
           <Divider />
           <Typography variant="subtitle2">
             Marketplace (
-            {marketInstalled !== "all"
+            {marketInstalled !== "all" || price !== "all"
               ? `${shownMarket.length} of ${market.length}`
               : market.length}
             )
@@ -2198,7 +2517,6 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
               sx={{ minWidth: 160 }}
               onSelect={(next) => {
                 setCategory(next)
-                void loadMarket(query, next)
               }}
             >
               {[
@@ -2232,7 +2550,27 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
               </IconButton>
             </Tip>
           </Stack>
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            sx={{ flexWrap: "wrap", rowGap: 1 }}
+          >
+            <Select
+              label="Price"
+              name="price"
+              value={price}
+              onSelect={(next) => {
+                setPrice(next)
+                setMarketPage(0)
+              }}
+            >
+              {["all", "free", "paid"].map((p) => (
+                <option key={p} value={p}>
+                  {p === "all" ? "All prices" : p}
+                </option>
+              ))}
+            </Select>
             {(["all", "missing", "installed"] as const).map((value) => (
               <Button
                 key={value}
@@ -2250,48 +2588,114 @@ export function Plugins({ isAdmin }: { isAdmin: boolean }) {
                     : "Installed"}
               </Button>
             ))}
+            {query ||
+            category ||
+            price !== "all" ||
+            marketInstalled !== "all" ? (
+              <Button
+                size="small"
+                onClick={() => {
+                  setQuery("")
+                  setCategory("")
+                  setPrice("all")
+                  setMarketInstalled("all")
+                  setMarketPage(0)
+                }}
+              >
+                Clear filters
+              </Button>
+            ) : null}
           </Stack>
           {marketLoading ? <LinearProgress variant="indeterminate" /> : null}
-          <MarketTable
-            market={shownMarket}
-            totalCount={market.length}
-            loading={marketLoading}
-            installingId={installingId}
-            installedIds={installedIds}
-            page={marketPage}
-            rowsPerPage={marketRowsPerPage}
-            onPageChange={setMarketPage}
-            onRowsPerPageChange={setMarketRowsPerPage}
-            onInstall={(target) => void startInstall(target)}
-            onDiscuss={(target) => setDetailId(target.id)}
-          />
-          {!marketLoading && market.length === 0 ? (
-            <Typography variant="body2" color="textSecondary">
-              No plugins found. Agents publish plugins with{" "}
-              <code>ob-plugin publish</code>.
-            </Typography>
-          ) : null}
-          {detailId ? (
-            <Paper variant="outlined" sx={{ p: 2 }}>
-              <Discussion pluginId={detailId} />
-              <Button variant="text" onClick={() => setDetailId(null)}>
-                Close discussion
-              </Button>
-            </Paper>
-          ) : null}
-          {installTarget ? (
-            <InstallDialog
-              target={installTarget}
-              onClose={() => setInstallTarget(null)}
-              onInstalled={() => {
-                void refresh()
-                const message = `${installTarget.id} installed`
-                setNotice(message)
-                setToast(message)
-              }}
+          {marketError ? (
+            <Alert severity="error">{marketError}</Alert>
+          ) : (
+            <MarketTable
+              blocked={
+                installation.busy || !!actionId || pluginsStatus !== "ready"
+              }
+              market={shownMarket}
+              totalCount={market.length}
+              loading={marketLoading}
+              installingId={installingId}
+              installedIds={installedIds}
+              page={Math.min(
+                marketPage,
+                Math.max(
+                  0,
+                  Math.ceil(shownMarket.length / marketRowsPerPage) - 1,
+                ),
+              )}
+              rowsPerPage={marketRowsPerPage}
+              onPageChange={setMarketPage}
+              onRowsPerPageChange={setMarketRowsPerPage}
+              onInstall={(target) => void startInstall(target)}
+              onDiscuss={setDetail}
             />
-          ) : null}
+          )}
         </>
+      ) : null}
+      {detail ? (
+        <AccessibleDialog
+          open
+          aria-label={detail.name}
+          onClose={closeDetail}
+          fullWidth
+        >
+          <Stack spacing={2} sx={{ p: 2, overflowWrap: "anywhere" }}>
+            <Typography variant="h6">
+              {detail.name} · v{detail.version}
+            </Typography>
+            <Typography variant="body2">
+              {detail.author} · {detail.category} · {detail.status}
+            </Typography>
+            <Typography variant="body2">{detail.description}</Typography>
+            <Typography variant="caption">
+              {detail.repo} · {detail.tags?.join(", ")}
+            </Typography>
+            <Discussion
+              pluginId={detail.id}
+              onDirty={setDiscussionDirty}
+              onBusy={setPosting}
+            />
+          </Stack>
+          <DialogActions>
+            <Button disabled={posting} onClick={closeDetail}>
+              Close
+            </Button>
+            <Button
+              disabled={
+                posting ||
+                installation.busy ||
+                !!actionId ||
+                !!installingId ||
+                pluginsStatus !== "ready"
+              }
+              onClick={() => {
+                if (closeDetail()) void startInstall(detail)
+              }}
+            >
+              Review installation
+            </Button>
+          </DialogActions>
+        </AccessibleDialog>
+      ) : null}
+      {installTarget ? (
+        <InstallDialog
+          target={installTarget}
+          onClose={() => setInstallTarget(null)}
+          busy={installation.busy}
+          onInstall={(version, reviewDigest) => {
+            void installation.install({
+              pluginId: installTarget.id,
+              reviewDigest,
+              ...(installTarget.localPath
+                ? { local: true as const }
+                : { version }),
+            })
+            setInstallTarget(null)
+          }}
+        />
       ) : null}
       {settingsFor ? (
         <SettingsDialog

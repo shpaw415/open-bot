@@ -2,10 +2,10 @@ import { rmSync } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import {
-  backupInFlight,
   createBackup,
   restoreControlDbSnapshot,
   restoreUserVolumes,
+  withRestoreSource,
 } from "./backup"
 import {
   desktopPhase,
@@ -77,7 +77,7 @@ export async function resetDesktop(
   userId: string,
   options: { backup: boolean },
 ): Promise<string> {
-  if (options.backup && backupInFlight() === false) {
+  if (options.backup) {
     await createBackup({
       db,
       trigger: "pre-reset",
@@ -135,37 +135,61 @@ export async function restoreDesktopVolumes(
   backupId: string,
   options: { backup: boolean },
 ) {
-  if (options.backup && backupInFlight() === false) {
-    await createBackup({
-      db,
-      trigger: "manual",
-      label: `pre-restore ${backupId}`,
-      userIds: [userId],
-      includeControlDb: false,
-    })
-  }
-  const wasRunning = (await desktopPhase(userId)) === "running"
-  await stopDesktop(userId)
-  const restored = await restoreUserVolumes(backupId, userId)
-  if (restored.length === 0) throw new Error("nothing was restored")
-  if (wasRunning) {
-    const desktop = db.desktop(userId)
-    const auth = resolveDesktopProviders(db, userId)
-    if (desktop) {
-      await startDesktop(
-        userId,
-        desktop,
-        auth.viking,
-        auth.image,
-        auth.system1,
-        auth.video,
-        auth.model3d,
-        auth.chatKeys,
-        auth.teamOpencodeAuth,
-      ).catch(() => {})
+  return withRestoreSource(backupId, async () => {
+    if (options.backup) {
+      await createBackup({
+        db,
+        trigger: "manual",
+        label: `pre-restore ${backupId}`,
+        userIds: [userId],
+        includeControlDb: false,
+      })
     }
-  }
-  return `restored ${restored.join(", ")}`
+    const wasRunning = (await desktopPhase(userId)) === "running"
+    await stopDesktop(userId)
+    const restored = await restoreUserVolumes(backupId, userId)
+    if (restored.length === 0) throw new Error("nothing was restored")
+    if (wasRunning) {
+      const desktop = db.desktop(userId)
+      const auth = resolveDesktopProviders(db, userId)
+      if (desktop) {
+        await startDesktop(
+          userId,
+          desktop,
+          auth.viking,
+          auth.image,
+          auth.system1,
+          auth.video,
+          auth.model3d,
+          auth.chatKeys,
+          auth.teamOpencodeAuth,
+        ).catch(() => {})
+      }
+    }
+    return `restored ${restored.join(", ")}`
+  })
+}
+
+// A batch shares one backup writer. Keep the source pinned between desktops.
+export function startRestoreBatch(
+  db: Db,
+  hub: EventHub,
+  userIds: string[],
+  backupId: string,
+  options: { backup: boolean },
+) {
+  const batch = Array.from(new Set(userIds), (userId) => ({
+    userId,
+    op: newOp("restore", userId),
+  }))
+  void withRestoreSource(backupId, async () => {
+    for (const { userId, op } of batch) {
+      await runOp(hub, op, () =>
+        restoreDesktopVolumes(db, userId, backupId, options),
+      )
+    }
+  })
+  return batch.map(({ op }) => op.id)
 }
 
 export function startRestore(
@@ -222,8 +246,9 @@ export function startFactoryReset(
   options: { backup: boolean },
 ): ControlOp {
   const op = newOp("factory-reset", adminUserId)
+  let resetStarted = false
   void runOp(hub, op, async () => {
-    if (options.backup && backupInFlight() === false) {
+    if (options.backup) {
       await createBackup({
         db,
         trigger: "manual",
@@ -232,9 +257,11 @@ export function startFactoryReset(
         includeControlDb: true,
       })
     }
+    resetStarted = true
     await factoryResetControl(db)
     return "factory reset complete"
   }).finally(() => {
+    if (!resetStarted) return
     // Give the response time to reach the dashboard before the process dies.
     setTimeout(() => process.exit(op.state === "failed" ? 1 : 0), 1500)
   })
