@@ -195,7 +195,7 @@ function WatchdogConfigSection({
   return (
     <ConfigSection
       icon={<SecurityIcon />}
-      title="Watchdog"
+      title="Watchdog policy"
       description="Monitors model exchanges inside your desktop for prompt injections, secret leaks, and dangerous commands. Rules run always; an LLM provider adds a second opinion. High-severity findings stop the running turn when the toggle below is on."
       status={statusLabel(config)}
     >
@@ -490,14 +490,20 @@ function FindingsSection({
 }
 
 export function Watchdog() {
+  const [policy, setPolicy] = useState(false)
   const [state, setState] = useState<WatchdogState | null>(null)
   const [error, setError] = useState("")
   const { subscribe } = useEventStream(true)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (eventsOnly = false) => {
     try {
       const body = await api<WatchdogState>("/api/watchdog")
-      setState(body)
+      // A live finding must not reset an unsaved policy draft.
+      setState((previous) =>
+        eventsOnly && previous
+          ? { ...previous, findings: body.findings }
+          : body,
+      )
       setError("")
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "failed to load")
@@ -510,7 +516,7 @@ export function Watchdog() {
 
   useEffect(() => {
     return subscribe((event) => {
-      if (event.type === "security.notice") void load()
+      if (event.type === "security.notice") void load(true)
     })
   }, [subscribe, load])
 
@@ -532,8 +538,36 @@ export function Watchdog() {
   }
   return (
     <>
-      <WatchdogConfigSection state={state} onChanged={() => void load()} />
-      <FindingsSection state={state} onChanged={() => void load()} />
+      <Stack
+        direction="row"
+        alignItems="center"
+        sx={{ gap: 1, flexWrap: "wrap" }}
+      >
+        <Button
+          aria-pressed={!policy}
+          variant={policy ? "outlined" : "contained"}
+          onClick={() => setPolicy(false)}
+        >
+          Events · {state.findings.filter((f) => f.status === "new").length} new
+        </Button>
+        <Button
+          aria-pressed={policy}
+          variant={policy ? "contained" : "outlined"}
+          onClick={() => setPolicy(true)}
+        >
+          Policy
+        </Button>
+        <Typography variant="caption">
+          Watchdog · {statusLabel(state.config).label}
+        </Typography>
+      </Stack>
+      {error && <Alert severity="error">{error}</Alert>}
+      <div hidden={policy}>
+        <FindingsSection state={state} onChanged={() => void load(true)} />
+      </div>
+      <div hidden={!policy}>
+        <WatchdogConfigSection state={state} onChanged={() => void load()} />
+      </div>
     </>
   )
 }

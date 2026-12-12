@@ -3,10 +3,11 @@ import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { renderSVG } from "uqr"
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
+import { useDirtyFlag } from "./dirty-form"
 import { KeyIcon, LockIcon, LockResetIcon } from "./icons"
 import Stack from "./stack"
 import { browserSupportsWebAuthn, startPasskeyRegistration } from "./webauthn"
@@ -34,21 +35,27 @@ function errorText(caught: unknown, fallback: string): string {
   return caught instanceof Error ? caught.message : fallback
 }
 
-function RecoveryCodes({
+export function RecoveryCodes({
   codes,
   onDone,
 }: {
   codes: string[]
   onDone: () => void
 }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<boolean | null>(null)
+  const [saved, setSaved] = useState(false)
+  const heading = useRef<HTMLHeadingElement>(null)
+  useDirtyFlag(true)
+  useEffect(() => heading.current?.focus(), [])
   return (
     <Stack spacing={1}>
+      <h3 ref={heading} tabIndex={-1}>
+        Enregistrez vos codes de récupération
+      </h3>
       <Alert severity="warning">
-        Notez ces codes de récupération et gardez-les en lieu sûr. Ils
-        remplacent le code à six chiffres si vous perdez l’accès à votre
-        application ou à vos clés — chacun ne sert qu’une fois, et ils ne seront
-        plus jamais affichés.
+        Ces codes ne seront affichés qu’une seule fois. Conservez-les en lieu
+        sûr, hors de cet appareil. Après votre mot de passe, chaque code peut
+        remplacer une seule fois l’application ou la clé d’accès.
       </Alert>
       <Box
         Element="pre"
@@ -65,21 +72,41 @@ function RecoveryCodes({
       >
         {codes.join("\n")}
       </Box>
-      <Stack direction="row" spacing={1}>
+      {copied === false ? (
+        <Alert severity="error">
+          Copie impossible. Sélectionnez les codes et copiez-les manuellement.
+        </Alert>
+      ) : null}
+      <label>
+        <input
+          type="checkbox"
+          checked={saved}
+          onChange={(event) => setSaved(event.currentTarget.checked)}
+        />{" "}
+        J’ai conservé mes codes en lieu sûr.
+      </label>
+      <Stack direction="row" spacing={1} flexWrap="wrap">
         <Button
           size="small"
           variant="outlined"
-          onClick={() => {
-            void navigator.clipboard
-              ?.writeText(codes.join("\n"))
-              .then(() => setCopied(true))
-              .catch(() => setCopied(false))
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(codes.join("\n"))
+              setCopied(true)
+            } catch {
+              setCopied(false)
+            }
           }}
         >
           {copied ? "Copiés" : "Copier les codes"}
         </Button>
-        <Button size="small" variant="contained" onClick={onDone}>
-          Je les ai notés
+        <Button
+          size="small"
+          variant="contained"
+          disabled={!saved}
+          onClick={onDone}
+        >
+          Masquer et terminer
         </Button>
       </Stack>
     </Stack>
@@ -109,6 +136,8 @@ export function TwoFactor() {
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState("")
   const [busy, setBusy] = useState(false)
+  // Regeneration invalidates the previous codes before the response arrives.
+  useDirtyFlag(busy)
   const [recoveryCodes, setRecoveryCodes] = useState<string[] | null>(null)
 
   // TOTP card state
@@ -242,6 +271,15 @@ export function TwoFactor() {
     })
   }
 
+  if (recoveryCodes) {
+    return (
+      <RecoveryCodes
+        codes={recoveryCodes}
+        onDone={() => setRecoveryCodes(null)}
+      />
+    )
+  }
+
   if (!status) {
     return (
       <Stack spacing={2}>
@@ -259,12 +297,6 @@ export function TwoFactor() {
         <Alert severity="error" role="alert">
           {error}
         </Alert>
-      ) : null}
-      {recoveryCodes ? (
-        <RecoveryCodes
-          codes={recoveryCodes}
-          onDone={() => setRecoveryCodes(null)}
-        />
       ) : null}
 
       <ConfigSection
@@ -308,7 +340,8 @@ export function TwoFactor() {
               <Typography variant="body2">
                 Scannez ce code QR avec votre application, ou saisissez la clé
                 manuellement, puis entrez le code à six chiffres affiché pour
-                terminer.
+                terminer. La confirmation remplace tous les anciens codes de
+                récupération. Enregistrez les nouveaux dès leur affichage.
               </Typography>
               {/* uqr renders a self-contained SVG; an <img> data URI keeps
                   it inert (no scripting) without inline HTML. */}
@@ -471,7 +504,7 @@ export function TwoFactor() {
       <ConfigSection
         icon={<LockResetIcon />}
         title="Codes de récupération"
-        description="Dix codes à usage unique qui remplacent le second facteur en cas de perte. En régénérer invalide les anciens."
+        description="Dix codes à usage unique remplacent le second facteur en cas de perte. Si vous perdez tous vos moyens de connexion et vos codes, vous ne pourrez plus accéder au compte."
         status={{
           label: status.enabled
             ? `${status.recoveryCodesRemaining} restant${status.recoveryCodesRemaining > 1 ? "s" : ""}`
@@ -492,6 +525,10 @@ export function TwoFactor() {
                   jeu de codes maintenant.
                 </Alert>
               ) : null}
+              <Alert severity="warning">
+                Régénérer les codes invalide immédiatement tous les anciens. Les
+                nouveaux ne seront affichés qu’une seule fois.
+              </Alert>
               <PasswordField
                 value={recoveryPassword}
                 onChange={setRecoveryPassword}

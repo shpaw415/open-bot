@@ -74,16 +74,20 @@ export function CatalogFields({
         ) : (
           <TextField
             key={field.key}
-            label={locked ? `${field.label} (from vault)` : field.label}
+            label={
+              locked && field.key !== "endpoint"
+                ? `${field.label} (from vault)`
+                : field.label
+            }
             value={values[field.key] ?? ""}
             placeholder={field.placeholder}
             helpText={field.hint}
-            disabled={disabled || locked}
+            disabled={disabled || (locked && field.key !== "endpoint")}
             sx={sx}
             onChange={(event) => onChange(field.key, event.currentTarget.value)}
           />
         )
-        return locked && onOverride ? (
+        return locked && field.key === "apiKey" && !disabled && onOverride ? (
           <Stack
             key={field.key}
             direction="row"

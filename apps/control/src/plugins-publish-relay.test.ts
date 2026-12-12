@@ -53,6 +53,96 @@ describe.skipIf(!run)("publish relay", () => {
     globalThis.fetch = originalFetch
   })
 
+  test("version review reads the exact release under automatic policy; a mismatched version cannot be confirmed", async () => {
+    db.setSetting("plugin_install_policy", "auto")
+    let selected = "beta-1"
+    let artifactSha256 = "a".repeat(64)
+    let command = "true"
+    const calls: string[] = []
+    globalThis.fetch = (async (
+      input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      calls.push(`${init?.method ?? "GET"} ${String(input)}`)
+      return Response.json({
+        plugin: manifest,
+        manifest: {
+          ...manifest,
+          version: selected,
+          setup: { commands: [command] },
+        },
+        versions: [{ version: "beta-1", artifactSha256 }],
+        readme: "details",
+      })
+    }) as typeof fetch
+    const url = new URL(
+      "http://control.test/api/plugins/market/weather-pro?version=beta-1",
+    )
+    const get = () =>
+      handlePlugins(new Request(url), url, db, user(), { emit: () => {} })
+    const response = await get()
+    const review = (await response?.json()) as { reviewDigest: string }
+    expect(review).toMatchObject({
+      version: "beta-1",
+      permissions: expect.any(Array),
+      setupCommands: ["true"],
+      readme: "details",
+      plugin: manifest,
+    })
+    expect(calls).toEqual([
+      `GET ${marketplaceUrl}/api/plugins/weather-pro?version=beta-1`,
+    ])
+    const confirm = async () => {
+      const install = new URL("http://control.test/api/plugins/install")
+      const result = await handlePlugins(
+        new Request(install, {
+          method: "POST",
+          body: JSON.stringify({
+            pluginId: manifest.id,
+            version: selected,
+            confirm: true,
+            reviewDigest: review.reviewDigest,
+          }),
+        }),
+        install,
+        db,
+        user(),
+        { emit: () => {} },
+      )
+      expect(result?.status).toBe(409)
+      expect(await result?.json()).toMatchObject({
+        code: "plugin_review_changed",
+      })
+    }
+    artifactSha256 = "b".repeat(64)
+    await confirm()
+    artifactSha256 = "a".repeat(64)
+    command = "false"
+    await confirm()
+    selected = "1.0.0"
+    await expect(get()).rejects.toMatchObject({
+      code: "plugin_version_mismatch",
+    })
+    const install = new URL("http://control.test/api/plugins/install")
+    await expect(
+      handlePlugins(
+        new Request(install, {
+          method: "POST",
+          body: JSON.stringify({
+            pluginId: manifest.id,
+            version: "beta-1",
+            confirm: true,
+          }),
+        }),
+        install,
+        db,
+        user(),
+        { emit: () => {} },
+      ),
+    ).rejects.toMatchObject({ code: "plugin_version_mismatch" })
+    expect(db.installedPlugin(user().id, manifest.id)).toBeFalsy()
+  })
+
   const publish = () =>
     handlePlugins(
       new Request("http://control.test/api/plugins/publish", {

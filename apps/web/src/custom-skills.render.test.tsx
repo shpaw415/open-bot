@@ -7,7 +7,43 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
-import { CustomSkills } from "./CustomSkills"
+import { CustomSkills, filterSkills, skillStatus } from "./CustomSkills"
+
+test("pending receipts never imply a confirmed upstream save", () => {
+  expect(skillStatus({ state: "accepted" })).toContain("pending")
+  for (const status of [
+    "blocked",
+    "retrying",
+    "awaiting_confirmation",
+    "in_progress",
+  ]) {
+    const label = skillStatus({
+      state: "accepted",
+      sync: { status, attempts: 2, lastError: "timeout" },
+    })
+    expect(label).toContain(status.replaceAll("_", " "))
+    expect(label).toContain("Last attempt: timeout")
+    expect(label).not.toContain("Synced")
+  }
+  expect(skillStatus({ state: "synced" })).toContain("Synced")
+})
+
+test("owner and text filters intersect", () => {
+  const custom = { name: "draft", description: "Mémo", pending: true }
+  const plugin = {
+    name: "other",
+    description: "",
+    plugin: { id: "memo", name: "Notes" },
+  }
+  const skills = [
+    custom,
+    plugin,
+    { name: "desktop", description: "", seed: true },
+  ]
+  expect(filterSkills(skills, "memo", "custom")).toEqual([custom])
+  expect(filterSkills(skills, "memo", "plugin")).toEqual([plugin])
+  expect(filterSkills(skills, "memo", "builtin")).toEqual([])
+})
 
 /**
  * Rendered contract for the skills search field: once skills load, the
@@ -33,9 +69,19 @@ function installFetch() {
       ? { dirs: [], items: [] }
       : path === "/api/skills"
         ? {
+            partial: true,
+            note: "Catalog offline",
             skills: [
-              { name: "mémo-vocal", description: "Dicter des notes" },
-              { name: "web-research", description: "Deep web research" },
+              {
+                name: "mémo-vocal",
+                description: "Dicter des notes",
+                pending: true,
+              },
+              {
+                name: "web-research",
+                description: "Deep web research",
+                pending: true,
+              },
             ],
           }
         : {}
@@ -67,6 +113,8 @@ describe("CustomSkills — search field (rendered)", () => {
       await flush(80)
       expect(container.textContent).toContain("mémo-vocal")
       expect(container.textContent).toContain("web-research")
+      expect(container.textContent).toContain("Catalog offline")
+      expect(container.textContent).toContain("Pending sync")
       const field = container.querySelector(
         'input[type="search"]',
       ) as HTMLInputElement | null

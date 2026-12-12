@@ -4,12 +4,12 @@ import Divider from "@shpaw415/mui-lite/Divider"
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
-import { api, isTeamLockedError } from "./api"
+import { useEffect, useRef, useState } from "react"
+import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { MicIcon } from "./icons"
+import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
-import { useTeamMode } from "./team"
 import { useVaultOverride, VaultOverrideButton } from "./vault-lock"
 import {
   defaultVoiceFor,
@@ -163,36 +163,30 @@ function loadedSide(
 }
 
 export function VoiceProvider() {
-  const [error, setError] = useState("")
-  const [saved, setSaved] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [providers, setProviders] = useState<VoiceSpec[]>([])
-  const [stt, setStt] = useState<SideState>(emptySide)
-  const [tts, setTts] = useState<SideState>(emptySide)
-  const [language, setLanguage] = useState("auto")
+  return (
+    <ProviderEditor<VoiceForm> path="/api/voice" title="Voice">
+      {(editor) => <VoiceDraft {...editor} />}
+    </ProviderEditor>
+  )
+}
+
+function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
+  const providers = initial.providers ?? []
+  const [stt, setStt] = useState(() =>
+    loadedSide(providers, "stt", initial.stt),
+  )
+  const [tts, setTts] = useState(() =>
+    loadedSide(providers, "tts", initial.tts),
+  )
+  const [language, setLanguage] = useState(initial.language || "auto")
+  const { error, busy, dirty, run } = useProviderDraft({ stt, tts, language })
   const sttVault = useVaultOverride(stt.keySource)
   const ttsVault = useVaultOverride(tts.keySource)
-  const team = useTeamMode()
-  const shared = team.mode === "team"
 
   const sttSpec = specFor(providers, "stt", stt.provider)
   const ttsSpec = specFor(providers, "tts", tts.provider)
   const sttLocked = sttVault.locked
   const ttsLocked = ttsVault.locked
-
-  useEffect(() => {
-    void api<VoiceForm>("/api/voice")
-      .then((body) => {
-        const catalog = body.providers ?? []
-        setProviders(catalog)
-        setStt(loadedSide(catalog, "stt", body.stt))
-        setTts(loadedSide(catalog, "tts", body.tts))
-        setLanguage(body.language || "auto")
-      })
-      .catch((caught: unknown) => {
-        setError(caught instanceof Error ? caught.message : "failed")
-      })
-  }, [])
 
   function pickProvider(
     kind: VoiceKind,
@@ -200,16 +194,20 @@ export function VoiceProvider() {
     state: SideState,
     set: (next: SideState) => void,
   ) {
+    if (state.provider === id) return
+    if (id === state.savedProvider) {
+      set(loadedSide(providers, kind, initial[kind]))
+      return
+    }
     const spec = specFor(providers, kind, id)
     set({
-      ...state,
+      ...emptySide,
+      savedProvider: state.savedProvider,
       provider: id,
       model: spec?.defaultModel ?? "",
       voice: spec ? defaultVoiceFor(spec, spec.defaultModel) : "",
       voiceCustom: false,
-      accountId: hasField(spec, "accountId") ? state.accountId : "",
     })
-    setSaved("")
   }
 
   function pickModel(
@@ -226,87 +224,38 @@ export function VoiceProvider() {
       voice: voiceForModel(spec, id, state.voice),
       voiceCustom: Boolean(voices?.allowCustom && state.voiceCustom),
     })
-    setSaved("")
   }
 
   async function save() {
-    setError("")
-    setSaved("")
-    setBusy(true)
-    try {
-      const body = await api<{
-        sttKeySource?: "setup" | "vault" | null
-        ttsKeySource?: "setup" | "vault" | null
-      }>("/api/voice", {
-        method: "PUT",
-        body: JSON.stringify(
-          shared
-            ? { tts: { voice: tts.voice }, language }
-            : {
-                stt: {
-                  provider: stt.provider,
-                  accountId: hasField(sttSpec, "accountId")
-                    ? stt.accountId
-                    : "",
-                  apiKey: stt.apiKey,
-                  model: sttSpec?.models.length ? stt.model : "",
-                },
-                tts: {
-                  provider: tts.provider,
-                  accountId: hasField(ttsSpec, "accountId")
-                    ? tts.accountId
-                    : "",
-                  apiKey: tts.apiKey,
-                  model: ttsSpec?.models.length ? tts.model : "",
-                  voice: tts.voice,
-                },
-                language,
+    await api("/api/voice", {
+      method: "PUT",
+      body: JSON.stringify(
+        shared
+          ? { tts: { voice: tts.voice }, language }
+          : {
+              stt: {
+                provider: stt.provider,
+                accountId: hasField(sttSpec, "accountId") ? stt.accountId : "",
+                apiKey: stt.apiKey,
+                model: sttSpec?.models.length ? stt.model : "",
               },
-        ),
-      })
-      setStt({
-        ...stt,
-        apiKey: "",
-        savedProvider: stt.provider,
-        hasKey: shared ? stt.hasKey : Boolean(stt.provider),
-        keySource: body.sttKeySource ?? null,
-      })
-      setTts({
-        ...tts,
-        apiKey: "",
-        savedProvider: tts.provider,
-        hasKey: shared ? tts.hasKey : Boolean(tts.provider),
-        keySource: body.ttsKeySource ?? null,
-      })
-      setSaved("Saved. Voice works right away.")
-    } catch (caught) {
-      setError(
-        isTeamLockedError(caught)
-          ? "Managed by your admin — the team's shared voice providers changed since this page loaded."
-          : caught instanceof Error
-            ? caught.message
-            : "save failed",
-      )
-    } finally {
-      setBusy(false)
-    }
+              tts: {
+                provider: tts.provider,
+                accountId: hasField(ttsSpec, "accountId") ? tts.accountId : "",
+                apiKey: tts.apiKey,
+                model: ttsSpec?.models.length ? tts.model : "",
+                voice: tts.voice,
+              },
+              language,
+            },
+      ),
+    })
+    saved(shared ? "Saved your voice and language." : "Saved voice settings.")
   }
 
   async function remove() {
-    setError("")
-    setSaved("")
-    setBusy(true)
-    try {
-      await api("/api/voice", { method: "DELETE" })
-      setStt(emptySide)
-      setTts(emptySide)
-      setLanguage("auto")
-      setSaved("Removed.")
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "remove failed")
-    } finally {
-      setBusy(false)
-    }
+    await api("/api/voice", { method: "DELETE" })
+    saved("Removed voice settings.")
   }
 
   const anyKey = stt.hasKey || tts.hasKey
@@ -344,9 +293,9 @@ export function VoiceProvider() {
     locked,
     onOverride,
     shared,
+    busy,
     onPickProvider: (id: string) => pickProvider(kind, id, state, set),
     onPickModel: (id: string) => pickModel(kind, id, state, set),
-    clearSaved: () => setSaved(""),
   })
 
   return (
@@ -354,15 +303,15 @@ export function VoiceProvider() {
       icon={<MicIcon />}
       title="Voice"
       description="Speech to text for the composer microphone and the voice that reads answers out loud in your browser. Pick a provider per side — only the fields, models and voices that provider takes are shown. Cloudflare and xAI reuse their vault key when no key is typed here."
-      status={status}
+      status={dirty ? { label: "Unsaved" } : status}
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
-        {saved ? <Alert severity="success">{saved}</Alert> : null}
         {shared ? (
           <Alert severity="info">
             Managed by your admin — the team's shared speech providers apply to
-            everyone. Your voice and language stay yours.
+            everyone. Your voice and language stay yours. The saved providers
+            below may differ from the team providers used for tests.
           </Alert>
         ) : null}
         <Typography variant="subtitle2">Speech to text (microphone)</Typography>
@@ -392,10 +341,8 @@ export function VoiceProvider() {
           name="voice-language"
           label="Language"
           value={language}
-          onSelect={(value) => {
-            setLanguage(value)
-            setSaved("")
-          }}
+          disabled={busy}
+          onSelect={setLanguage}
         >
           {LANGUAGES.map(([value, label]) => (
             <option key={value} value={value}>
@@ -406,23 +353,212 @@ export function VoiceProvider() {
         <Stack direction="row" spacing={1}>
           <Button
             variant="contained"
-            disabled={busy || incomplete || (!stt.provider && !tts.provider)}
-            onClick={() => void save()}
+            disabled={
+              busy || incomplete || (!shared && !stt.provider && !tts.provider)
+            }
+            onClick={() => void run(save)}
           >
             Save voice
           </Button>
-          {shared ? null : anyKey || stt.provider || tts.provider ? (
+          {dirty && (
+            <Button disabled={busy} onClick={cancel}>
+              Cancel
+            </Button>
+          )}
+          {shared ? null : initial.stt?.provider || initial.tts?.provider ? (
             <Button
               variant="text"
-              disabled={busy}
-              onClick={() => void remove()}
+              disabled={busy || dirty}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    "Remove both speech providers and reset voice preferences?",
+                  )
+                )
+                  void run(remove)
+              }}
             >
               Remove
             </Button>
           ) : null}
         </Stack>
+        {dirty ? (
+          <small>Save or cancel changes before testing.</small>
+        ) : (
+          !busy && (
+            <VoiceTests
+              stt={shared ? stt.hasKey || !!stt.keySource : !!stt.provider}
+              tts={shared ? tts.hasKey || !!tts.keySource : !!tts.provider}
+            />
+          )
+        )}
       </Stack>
     </ConfigSection>
+  )
+}
+
+async function recordSample(signal: AbortSignal, started: () => void) {
+  if (
+    !navigator.mediaDevices?.getUserMedia ||
+    typeof MediaRecorder === "undefined"
+  )
+    throw new Error(
+      "Microphone recording requires HTTPS and a supported browser.",
+    )
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  try {
+    signal.throwIfAborted()
+    const recorder = new MediaRecorder(stream)
+    const chunks: Blob[] = []
+    return await new Promise<Blob>((resolve, reject) => {
+      function stop() {
+        if (recorder.state !== "inactive") recorder.stop()
+      }
+      recorder.ondataavailable = (e) => chunks.push(e.data)
+      recorder.start()
+      started()
+      const timer = setTimeout(stop, 3000)
+      signal.addEventListener("abort", stop)
+      function cleanup() {
+        clearTimeout(timer)
+        signal.removeEventListener("abort", stop)
+      }
+      recorder.onerror = () => {
+        cleanup()
+        reject(new Error("Recording failed."))
+      }
+      recorder.onstop = () => {
+        cleanup()
+        resolve(new Blob(chunks, { type: recorder.mimeType }))
+      }
+    })
+  } finally {
+    for (const track of stream.getTracks()) track.stop()
+  }
+}
+
+function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
+  const current = useRef<AbortController | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState("")
+  const [sample, setSample] = useState("")
+  useEffect(() => () => current.current?.abort(), [])
+  useEffect(
+    () => () => {
+      if (sample) URL.revokeObjectURL(sample)
+    },
+    [sample],
+  )
+  async function test(kind: VoiceKind) {
+    if (current.current) return
+    const controller = new AbortController()
+    current.current = controller
+    const { signal } = controller
+    setBusy(true)
+    setSample("")
+    try {
+      if (kind === "stt") {
+        setMessage("Waiting for microphone permission…")
+        const audio = await recordSample(signal, () =>
+          setMessage("Recording for 3 seconds. Speak now…"),
+        )
+        signal.throwIfAborted()
+        if (!audio.size) throw new Error("No audio recorded.")
+        const form = new FormData()
+        form.append(
+          "audio",
+          audio,
+          `sample.${audio.type.includes("mp4") ? "mp4" : audio.type.includes("ogg") ? "ogg" : "webm"}`,
+        )
+        setMessage("Transcribing…")
+        const response = await fetch("/api/stt", {
+          method: "POST",
+          body: form,
+          signal,
+        })
+        if (!response.ok)
+          throw new Error(
+            `Transcription failed (${response.status}). Check your speech provider.`,
+          )
+        const body = (await response.json()) as { text?: string }
+        if (!signal.aborted)
+          setMessage(
+            body.text?.trim()
+              ? `Transcript: ${body.text}`
+              : "No speech detected. Try again.",
+          )
+      } else {
+        setMessage("Generating voice sample…")
+        const response = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: "Hello, this is a voice test." }),
+          signal,
+        })
+        if (!response.ok)
+          throw new Error(
+            `Speech generation failed (${response.status}). Check your speech provider.`,
+          )
+        const audio = await response.blob()
+        signal.throwIfAborted()
+        if (!audio.size) throw new Error("No audio received.")
+        setSample(URL.createObjectURL(audio))
+        setMessage("Sample ready. Press play to listen.")
+      }
+    } catch (e) {
+      if (!signal.aborted)
+        setMessage(e instanceof Error ? e.message : "Test failed. Try again.")
+    } finally {
+      if (current.current === controller) {
+        current.current = null
+        setBusy(false)
+      }
+    }
+  }
+  if (!stt && !tts) return null
+  return (
+    <Stack spacing={1}>
+      <small>
+        Tests use the active configuration and may incur provider charges. The
+        microphone test records and sends 3 seconds of audio for transcription.
+        Playback sends “Hello, this is a voice test.”
+      </small>
+      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+        {stt && (
+          <Button disabled={busy} onClick={() => void test("stt")}>
+            Test microphone
+          </Button>
+        )}
+        {tts && (
+          <Button disabled={busy} onClick={() => void test("tts")}>
+            Test playback
+          </Button>
+        )}
+        {busy && (
+          <Button
+            onClick={() => {
+              current.current?.abort()
+              current.current = null
+              setBusy(false)
+              setMessage("Test canceled.")
+            }}
+          >
+            Cancel test
+          </Button>
+        )}
+      </Stack>
+      <output>{message}</output>
+      {sample && (
+        // biome-ignore lint/a11y/useMediaCaption: the full text of this fixed speech sample is displayed above
+        <audio
+          aria-label="Voice sample"
+          controls
+          src={sample}
+          style={{ maxWidth: "100%" }}
+          onError={() => setMessage("The browser could not play this sample.")}
+        />
+      )}
+    </Stack>
   )
 }
 
@@ -437,7 +573,7 @@ type VoiceSideProps = {
   shared: boolean
   onPickProvider: (id: string) => void
   onPickModel: (id: string) => void
-  clearSaved: () => void
+  busy: boolean
 }
 
 // One STT or TTS side: the provider select, then exactly the credential
@@ -453,7 +589,7 @@ function VoiceSide({
   shared,
   onPickProvider,
   onPickModel,
-  clearSaved,
+  busy,
 }: VoiceSideProps) {
   const voices = kind === "tts" ? voicesFor(spec, state.model) : undefined
   const keyKept = state.hasKey && state.provider === state.savedProvider
@@ -465,7 +601,7 @@ function VoiceSide({
         name={`${kind}-provider`}
         label={`${kind.toUpperCase()} provider`}
         value={state.provider}
-        disabled={providers.length === 0 || shared}
+        disabled={providers.length === 0 || shared || busy}
         onSelect={onPickProvider}
       >
         {[
@@ -491,10 +627,9 @@ function VoiceSide({
                 value={state.accountId}
                 placeholder={field.placeholder}
                 helpText={field.hint}
-                disabled={locked || shared}
+                disabled={locked || shared || busy}
                 onChange={(event) => {
                   set({ ...state, accountId: event.currentTarget.value })
-                  clearSaved()
                 }}
               />
             ) : (
@@ -515,14 +650,15 @@ function VoiceSide({
                   type={locked ? undefined : "password"}
                   value={locked ? "" : state.apiKey}
                   placeholder={locked ? "••••••••" : field.placeholder}
-                  disabled={locked || shared}
+                  disabled={locked || shared || busy}
                   sx={{ flex: 1 }}
                   onChange={(event) => {
                     set({ ...state, apiKey: event.currentTarget.value })
-                    clearSaved()
                   }}
                 />
-                {locked ? <VaultOverrideButton onClick={onOverride} /> : null}
+                {locked && !shared && !busy ? (
+                  <VaultOverrideButton onClick={onOverride} />
+                ) : null}
               </Stack>
             ),
           )}
@@ -531,7 +667,7 @@ function VoiceSide({
               name={`${kind}-model`}
               label={`${kind.toUpperCase()} model`}
               value={state.model}
-              disabled={shared}
+              disabled={shared || busy}
               onSelect={onPickModel}
             >
               {[
@@ -555,6 +691,7 @@ function VoiceSide({
               <Select
                 name={`${kind}-voice`}
                 label="Voice"
+                disabled={busy}
                 value={state.voiceCustom ? CUSTOM_VOICE : state.voice}
                 onSelect={(id) => {
                   if (id === CUSTOM_VOICE) {
@@ -562,7 +699,6 @@ function VoiceSide({
                   } else {
                     set({ ...state, voice: id, voiceCustom: false })
                   }
-                  clearSaved()
                 }}
               >
                 {[
@@ -583,11 +719,11 @@ function VoiceSide({
               {voices.allowCustom && state.voiceCustom ? (
                 <TextField
                   label="Custom voice ID"
+                  disabled={busy}
                   value={state.voice}
                   placeholder="Cloned voice id"
                   onChange={(event) => {
                     set({ ...state, voice: event.currentTarget.value })
-                    clearSaved()
                   }}
                 />
               ) : null}

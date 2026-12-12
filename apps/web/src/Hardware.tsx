@@ -22,6 +22,7 @@ type DesktopSample = {
 
 type HardwareStats = {
   phase: "starting" | "running" | "sleeping"
+  cached?: boolean
   sample: DesktopSample | null
   diskMaxBytes: number | null
   history: DesktopSample[]
@@ -66,7 +67,7 @@ function Meter({
         <Typography variant="subtitle2" sx={{ flex: 1 }}>
           {label}
         </Typography>
-        <Typography variant="subtitle1">{clamped.toFixed(0)}%</Typography>
+        <Typography variant="subtitle1">{percent.toFixed(0)}%</Typography>
       </Stack>
       <Box
         sx={{
@@ -177,7 +178,7 @@ export function Hardware() {
       ? (sample.cpuPercent / sample.cpuMaxPercent) * 100
       : 0
   const cpus = sample ? sample.cpuMaxPercent / 100 : 0
-  const updated = stats?.history.at(-1)?.at ?? sample?.at ?? 0
+  const updated = sample?.at ?? stats?.history.at(-1)?.at ?? 0
 
   return (
     <Stack spacing={1.5} sx={{ p: 1.5, overflowY: "auto", minHeight: 0 }}>
@@ -193,18 +194,29 @@ export function Hardware() {
         </Stack>
       </div>
       <Typography variant="caption" color="textSecondary">
-        Live disk, memory, and processor usage for this desktop container. Disk
-        is what this desktop wrote: its writable layer plus the /home/agent and
+        Disk, memory, and processor usage for this desktop container. Disk is
+        what this desktop wrote: its writable layer plus the /home/agent and
         /usr/local volumes — not the whole host drive. Sampled every 30 seconds;
         history resets when the control plane restarts.
         {updated > 0 ? ` Last sample ${formatClock(updated)}.` : ""}
       </Typography>
       {error ? (
-        <Alert severity="error" onClose={() => setError("")}>
+        <Alert severity="error">
+          {stats ? "Showing previous readings. " : ""}
           {error}
         </Alert>
       ) : null}
-      {stats === null ? (
+      {stats && sample && (stats.cached || stats.phase !== "running") && (
+        <Alert severity="info">
+          {stats.phase === "sleeping"
+            ? "Desktop asleep."
+            : stats.phase === "starting"
+              ? "Desktop starting."
+              : "Live sample unavailable."}{" "}
+          Showing the last recorded values.
+        </Alert>
+      )}
+      {error && !stats ? null : stats === null ? (
         <Box sx={{ p: 2, display: "flex", justifyContent: "center" }}>
           <CircularProgress size={1.5} />
         </Box>
@@ -212,7 +224,9 @@ export function Hardware() {
         <Typography variant="body2" color="textSecondary" sx={{ p: 2 }}>
           {stats.phase === "starting"
             ? "The desktop is starting — numbers appear in a few seconds."
-            : "The desktop is asleep. No hardware numbers yet."}
+            : stats.phase === "sleeping"
+              ? "The desktop is asleep. No hardware numbers yet."
+              : "The desktop is running. No sample available yet — retrying automatically."}
         </Typography>
       ) : (
         <>
@@ -226,7 +240,7 @@ export function Hardware() {
               percent={diskPercent}
               caption={
                 diskMax > 0
-                  ? `${formatBytes(sample.diskUsed)} of ${formatBytes(diskMax)}`
+                  ? `${formatBytes(sample.diskUsed)} used · ${formatBytes(diskMax)} ${stats.diskMaxBytes ? "configured reference" : "host filesystem size"} (not an enforced quota)`
                   : `${formatBytes(sample.diskUsed)} used by this desktop`
               }
             />

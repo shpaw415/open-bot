@@ -21,6 +21,8 @@ import {
 } from "./env"
 import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
+import { sha256 } from "./passwords"
+import { fetchPluginArtifact } from "./plugin-artifact"
 import { approvedSource, pluginCouncil } from "./plugin-council"
 import {
   type InstallProgress,
@@ -41,7 +43,11 @@ import {
   schedulePluginPageRestart,
   wakeDesktopForPage,
 } from "./plugin-pages"
-import { discardSnapshot, verifyReviewTag } from "./plugin-revision"
+import {
+  checkoutRevision,
+  discardSnapshot,
+  verifyReviewTag,
+} from "./plugin-revision"
 import {
   publicPagesEnabled,
   WEBHOOK_SECRET_MAX_LENGTH,
@@ -399,7 +405,47 @@ type MarketDetail = {
     createdAt: number
     notes: string | null
     securityStatus?: string | null
+    artifactSha256?: string | null
   }[]
+}
+
+function marketReview(detail: MarketDetail) {
+  const release = detail.versions.find(
+    (row) => row.version === detail.manifest.version,
+  )
+  return {
+    reviewDigest: sha256(
+      JSON.stringify([
+        "marketplace",
+        detail.manifest,
+        release?.createdAt,
+        release?.artifactSha256,
+        detail.security?.analyzedAt,
+      ]),
+    ),
+    artifact: release?.artifactSha256,
+  }
+}
+
+function localDigest(source: {
+  path: string
+  manifest: PluginManifest
+  revision: string
+}) {
+  return sha256(
+    JSON.stringify(["local", source.path, source.manifest, source.revision]),
+  )
+}
+
+function changedReview() {
+  return json(
+    {
+      error:
+        "Plugin changed. Review permissions and setup again before installing.",
+      code: "plugin_review_changed",
+    },
+    409,
+  )
 }
 
 function publicPluginSettings(
@@ -831,8 +877,28 @@ async function fetchDetail(
     `/api/plugins/${encodeURIComponent(pluginId)}${suffix}`,
   )
   const body = (await response.json()) as MarketDetail
-  if (!body?.plugin || !body.manifest) {
+  if (!response.ok || !body?.plugin || !body.manifest) {
     throw new HttpError(404, "plugin not found", "plugin_not_found")
+  }
+  if (version && !body.versions?.some((item) => item.version === version))
+    throw new HttpError(
+      404,
+      `version ${version} does not exist`,
+      "plugin_version_missing",
+    )
+  // The listing's latest version is not necessarily the selected release.
+  // A marketplace ignoring ?version must never supply consent for another row.
+  if (
+    version &&
+    (body.plugin.id !== pluginId ||
+      body.manifest.id !== pluginId ||
+      body.manifest.version !== version)
+  ) {
+    throw new HttpError(
+      404,
+      `version ${version} does not exist or does not match the returned manifest`,
+      "plugin_version_mismatch",
+    )
   }
   return body
 }
@@ -1157,11 +1223,13 @@ async function installLocalPlugin(
   settings: Record<string, string> | undefined,
   agent: boolean,
   progress?: InstallProgress,
+  reinstall?: { id: string; digest: unknown },
 ) {
   progress?.("reading_local_manifest")
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) return json({ error: checked.error }, 400)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
+  if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
   const currentPolicy = policy(db)
   if (currentPolicy === "manual" && !confirm) {
     return json(
@@ -1184,8 +1252,18 @@ async function installLocalPlugin(
     agent || previous?.applied.review
       ? await approvedSource(db, user.id, loaded.path, true)
       : null
-  const snapshot = reviewed?.snapshot
+  const source =
+    reviewed ??
+    (reinstall?.digest !== undefined
+      ? await checkoutRevision(user.id, loaded, true)
+      : null)
+  const snapshot = source?.snapshot
   try {
+    if (
+      reinstall?.digest !== undefined &&
+      (!source || !snapshot || localDigest(source) !== reinstall.digest)
+    )
+      return changedReview()
     if (
       reviewed &&
       (!snapshot ||
@@ -1216,6 +1294,7 @@ async function installLocalPlugin(
         settings,
         source: "local",
         localPath: loaded.path,
+        localSnapshot: snapshot ?? undefined,
         review:
           reviewed && snapshot
             ? { snapshot, revision: reviewed.revision }
@@ -1469,6 +1548,20 @@ export function handlePlugins(
   const marketDetail = path.match(/^\/api\/plugins\/market\/([^/]+)$/)
   if (marketDetail && req.method === "GET") {
     const id = decodeURIComponent(marketDetail[1] ?? "")
+    const version = url.searchParams.get("version")
+    if (version !== null) {
+      if (!PLUGIN_VERSION_PATTERN.test(version))
+        return json({ error: "Invalid plugin version" }, 400)
+      return fetchDetail(db, id, version).then((detail) =>
+        json({
+          ...detail,
+          reviewDigest: marketReview(detail).reviewDigest,
+          version: detail.manifest.version,
+          permissions: pluginPermissionSummary(detail.manifest),
+          setupCommands: detail.manifest.setup?.commands ?? [],
+        }),
+      )
+    }
     return marketplace(db, `/api/plugins/${encodeURIComponent(id)}`).then(
       (response) =>
         new Response(response.body, {
@@ -1548,6 +1641,33 @@ export function handlePlugins(
       .catch(() => json({ error: "invalid json" }, 400))
   }
 
+  const preview = path.match(/^\/api\/plugins\/installed\/([^/]+)\/preview$/)
+  if (preview && req.method === "GET") {
+    const id = decodeURIComponent(preview[1] ?? "")
+    const installed = db.installedPlugin(user.id, id)
+    if (installed?.source !== "local" || !installed.localPath)
+      return json({ error: "not a local plugin" }, 404)
+    const checked = checkLocalPluginPath(installed.localPath)
+    if (!checked.ok) return json({ error: checked.error }, 400)
+    keepAlive()
+    return readLocalPluginManifest(user.id, checked.path).then(
+      async (loaded) => {
+        const { manifest } = loaded
+        if (manifest.id !== id) return changedReview()
+        const source = await checkoutRevision(user.id, loaded)
+        return json({
+          plugin: { id, name: manifest.name },
+          localPath: loaded.path,
+          version: manifest.version,
+          versions: [],
+          permissions: pluginPermissionSummary(manifest),
+          setupCommands: manifest.setup?.commands ?? [],
+          reviewDigest: localDigest(source),
+        })
+      },
+    )
+  }
+
   if (path === "/api/plugins/install" && req.method === "POST") {
     keepAlive()
     return req
@@ -1586,6 +1706,15 @@ export function handlePlugins(
         const rawPath = String(body.path ?? "").trim()
         const local = body.local === true
         const confirm = body.confirm === true
+        if (
+          (!agent && progress && pluginId && !body.reviewDigest) ||
+          (body.reviewDigest !== undefined &&
+            (typeof body.reviewDigest !== "string" ||
+              !/^[a-f0-9]{64}$/.test(body.reviewDigest) ||
+              rawPath ||
+              (!local && !version)))
+        )
+          return changedReview()
         if (rawPath && pluginId) {
           return json({ error: "pass pluginId or path, not both" }, 400)
         }
@@ -1635,6 +1764,7 @@ export function handlePlugins(
             settings,
             agent,
             progress,
+            { id: pluginId, digest: body.reviewDigest },
           )
         }
         if (version && !PLUGIN_VERSION_PATTERN.test(version)) {
@@ -1645,16 +1775,10 @@ export function handlePlugins(
         }
         progress?.("reading_marketplace_manifest")
         const detail = await fetchDetail(db, pluginId, version || undefined)
-        // Compare against the marketplace's returned version list, not
-        // plugin.version: that is the listing's latest_version, which dev
-        // publishes never move — a pinned `--version beta-N` install would
-        // 404 forever even though the marketplace resolved the exact row.
-        if (
-          version &&
-          !detail.versions.some((item) => item.version === version)
-        ) {
-          return json({ error: `version ${version} does not exist` }, 404)
-        }
+        const review =
+          body.reviewDigest !== undefined ? marketReview(detail) : null
+        if (review && review.reviewDigest !== body.reviewDigest)
+          return changedReview()
         const currentPolicy = policy(db)
         if (currentPolicy === "manual" && !confirm) {
           return json(
@@ -1717,6 +1841,25 @@ export function handlePlugins(
             )
           }
         }
+        let archive: string | null | undefined
+        if (review) {
+          archive = null
+          if (review.artifact) {
+            const artifact = await fetchPluginArtifact(
+              db,
+              pluginId,
+              version,
+              user.id,
+              review.artifact,
+            )
+            if (artifact.sha256 !== review.artifact) return changedReview()
+            archive = artifact.tarballPath
+          } else if (
+            detail.manifest.files?.length ||
+            detail.manifest.dashboard?.pages?.ui
+          )
+            return changedReview()
+        }
         const row = await applyPluginInstall(
           db,
           user,
@@ -1731,7 +1874,7 @@ export function handlePlugins(
             readme: detail.readme,
             downloads: detail.plugin.downloads,
           },
-          { settings, progress },
+          { settings, progress, archive },
         )
         if (marketplaceConfigured(db)) {
           void fetch(
@@ -1746,6 +1889,11 @@ export function handlePlugins(
         return json({ plugin: publicInstalled(db, row) })
       })
       .catch((error: unknown) => {
+        if (
+          error instanceof HttpError &&
+          error.code === "plugin_version_missing"
+        )
+          return json({ error: error.message }, 404)
         if (error instanceof HttpError) throw error
         return json(
           { error: error instanceof Error ? error.message : "install failed" },

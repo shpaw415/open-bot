@@ -96,20 +96,20 @@ export const CONFIG_TABS: ConfigTab[] = [
 
 export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
   providers: "Services IA",
-  keys: "Clés d'accès",
+  keys: "Clés API",
   chat: "Modèle et réflexion",
   memory: "Mémoire",
   nav: "Assistant de navigation",
   media: "Génération de médias",
   voice: "Voix",
-  language: "Langue",
+  language: "Langue des extensions",
   personas: "Assistants personnalisés",
   skills: "Compétences",
   plugins: "Extensions",
   mcp: "Connexions avancées (MCP)",
-  endpoints: "Points d'accès publics",
+  endpoints: "Accès publics et webhooks",
   backup: "Sauvegarde",
-  hardware: "Matériel",
+  hardware: "Utilisation des ressources",
   processes: "Processus",
   reports: "Rapports",
   security: "Protection de l'agent",
@@ -127,32 +127,34 @@ export type ConfigGroup = {
 /** Settings grouped by goal; `cron` routes to the Automations view. */
 export const CONFIG_GROUPS: ConfigGroup[] = [
   {
+    key: "account",
+    label: "Compte et préférences",
+    tabs: ["account", "language"],
+  },
+  {
     key: "assistant",
     label: "Assistant",
     tabs: ["chat", "personas", "memory", "skills"],
   },
   {
     key: "connexions",
-    label: "Connexions",
-    tabs: ["providers", "keys", "plugins", "mcp", "endpoints"],
+    label: "Services et connexions",
+    tabs: ["providers", "keys", "mcp"],
   },
   {
-    key: "preferences",
-    label: "Préférences",
-    tabs: ["account", "language", "media", "voice", "nav"],
+    key: "capabilities",
+    label: "Capacités",
+    tabs: ["voice", "media", "nav"],
+  },
+  {
+    key: "plugins",
+    label: "Extensions",
+    tabs: ["plugins", "endpoints", "cron"],
   },
   {
     key: "avance",
-    label: "Avancé",
-    tabs: [
-      "sandbox",
-      "cron",
-      "backup",
-      "hardware",
-      "processes",
-      "reports",
-      "security",
-    ],
+    label: "Environnement et sécurité",
+    tabs: ["sandbox", "backup", "hardware", "processes", "reports", "security"],
   },
 ]
 

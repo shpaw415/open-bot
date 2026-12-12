@@ -19,6 +19,7 @@ import {
 } from "./ConfigList"
 import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
+import { useDirtyFlag } from "./dirty-form"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
 import { FaceIcon, LockIcon, PersonIcon } from "./icons"
 import Stack from "./stack"
@@ -88,11 +89,17 @@ function draftFrom(persona: PersonaInfo): Draft {
     skills: builtin || plugin ? null : (persona.skills ?? null),
     mcp: builtin || plugin ? null : (persona.mcp ?? null),
     skillsNone: Boolean(persona.skillsNone),
-    mcpNone: Boolean(persona.mcpNone),
+    mcpNone: Boolean(
+      persona.mcpNone || (!builtin && !plugin && persona.mcp?.length === 0),
+    ),
     pluginName: plugin?.name ?? null,
     // A built-in's base is always locked (empty until the catalog fills
     // it); a plugin's null base stays unrestricted as before.
-    baseLocked: builtin ? [] : plugin && persona.skills?.length ? persona.skills : null,
+    baseLocked: builtin
+      ? []
+      : plugin && persona.skills?.length
+        ? persona.skills
+        : null,
     mcpBaseLocked: builtin ? [] : plugin ? (persona.mcp ?? null) : null,
     // The Assistant has no skill extras — every skill is already in its base.
     extras: persona.id === ASSISTANT_ID ? [] : (persona.skillsExtra ?? []),
@@ -125,7 +132,15 @@ function restrictedMcp(draft: Draft): string[] | null {
 
 type DraftSnapshot = Pick<
   Draft,
-  "id" | "name" | "instruction" | "skills" | "extras" | "mcp" | "mcpExtras" | "skillsNone" | "mcpNone"
+  | "id"
+  | "name"
+  | "instruction"
+  | "skills"
+  | "extras"
+  | "mcp"
+  | "mcpExtras"
+  | "skillsNone"
+  | "mcpNone"
 >
 
 function snapshotOf(draft: Draft): DraftSnapshot {
@@ -763,7 +778,7 @@ export function Personalities() {
         // every configured MCP server no plugin owns. Filling it here never
         // dirties the snapshot (the base is not part of it).
         setDraft((prev) =>
-          prev && prev.builtin
+          prev?.builtin
             ? {
                 ...prev,
                 baseLocked: (body.skills ?? [])
@@ -1006,7 +1021,8 @@ export function Personalities() {
     setError("")
     setManualMcp("")
     if (draft.mcpBaseLocked !== null) {
-      if (draft.mcpBaseLocked.includes(name) || draft.mcpExtras.includes(name)) return
+      if (draft.mcpBaseLocked.includes(name) || draft.mcpExtras.includes(name))
+        return
       setDraft({
         ...draft,
         mcpNone: false,
@@ -1025,24 +1041,57 @@ export function Personalities() {
     })
   }
 
+  const [copy, setCopy] = useState<{
+    source: PersonaInfo
+    slug: string
+  } | null>(null)
+  const dirty =
+    !!draft &&
+    (snapshotDirty(pristine, snapshotOf(draft)) || !!manualName || !!manualMcp)
+  useDirtyFlag(dirty || !!copy?.slug)
+  function closeCopy() {
+    if (!busy && (!copy?.slug || confirmDiscard())) setCopy(null)
+  }
+  async function duplicate() {
+    if (!copy || busy) return
+    setError("")
+    setBusy(true)
+    try {
+      const created = await api<PersonaInfo>(
+        `/api/personas/${encodeURIComponent(copy.source.id)}/clone`,
+        {
+          method: "POST",
+          body: JSON.stringify({ clonedId: copy.slug.trim() }),
+        },
+      )
+      setCopy(null)
+      openEdit(created)
+      await load()
+    } catch (caught) {
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not duplicate personality",
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
   /** Escape, backdrop and Cancel share this: real edits ask first. */
   function requestClose() {
     if (busy) return
-    if (
-      draft &&
-      snapshotDirty(
-        pristine as Record<string, unknown> | null,
-        snapshotOf(draft) as Record<string, unknown>,
-      ) &&
-      !confirmDiscard()
-    )
-      return
+    if (dirty && !confirmDiscard()) return
     setDraft(null)
     setPristine(null)
   }
 
   async function save() {
     if (!draft) return
+    if (manualName.trim() || manualMcp.trim()) {
+      setError("Add or clear the typed skill or server name before saving.")
+      return
+    }
     setError("")
     setSaved("")
     setBusy(true)
@@ -1137,7 +1186,9 @@ export function Personalities() {
     }
   }
 
-  const customCount = personas.filter((persona) => !persona.builtin).length
+  const customCount = personas.filter(
+    (persona) => !persona.builtin && !persona.plugin,
+  ).length
 
   const lockedTitle =
     draft?.pluginName ?? (draft?.builtin ? "the desktop" : "the plugin")
@@ -1146,7 +1197,7 @@ export function Personalities() {
     <ConfigSection
       icon={<PersonIcon />}
       title="Personalities"
-      description="A name and how the bot should behave. Pick one when starting a thread. It stays for that thread. The bot can add the same customs."
+      description="Pick a personality when starting a thread. Duplicate one to customize its instructions and choose which skills and MCP servers it can use."
       status={
         personas.length > 0
           ? {
@@ -1156,7 +1207,51 @@ export function Personalities() {
       }
     >
       <Stack spacing={1.5} sx={{ position: "relative" }}>
-        {error && !draft ? <Alert severity="error">{error}</Alert> : null}
+        {error && !draft && !copy ? (
+          <Alert severity="error">{error}</Alert>
+        ) : null}
+        {copy && (
+          <AccessibleDialog open aria-labelledby={titleId} onClose={closeCopy}>
+            <DialogTitle id={titleId}>Duplicate {copy.source.name}</DialogTitle>
+            <DialogContent>
+              <Stack spacing={2}>
+                {error && <Alert severity="error">{error}</Alert>}
+                <Typography variant="body2">
+                  Create an independent custom personality with the current
+                  scope. You can edit it after creation.
+                </Typography>
+                <TextField
+                  autoFocus
+                  disabled={busy}
+                  label="New ID"
+                  placeholder="my-assistant"
+                  value={copy.slug}
+                  onChange={(event) =>
+                    setCopy({ ...copy, slug: event.currentTarget.value })
+                  }
+                />
+                <Typography variant="caption">
+                  Start with a lowercase letter or digit. Hyphens and
+                  underscores allowed. Maximum 48 characters.
+                </Typography>
+              </Stack>
+            </DialogContent>
+            <DialogActions>
+              <Button disabled={busy} onClick={closeCopy}>
+                Cancel
+              </Button>
+              <Button
+                variant="contained"
+                disabled={
+                  busy || !/^[a-z0-9][a-z0-9_-]{0,47}$/.test(copy.slug.trim())
+                }
+                onClick={() => void duplicate()}
+              >
+                Create copy
+              </Button>
+            </DialogActions>
+          </AccessibleDialog>
+        )}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         {loading && personas.length === 0 ? (
           <GhostCards />
@@ -1168,8 +1263,12 @@ export function Personalities() {
           />
         ) : (
           personas.map((persona) => {
-            const restricted = persona.skillsEffective ?? null
-            const mcpRestricted = persona.mcpEffective ?? null
+            const restricted = persona.skillsNone
+              ? []
+              : (persona.skillsEffective ?? null)
+            const mcpRestricted = persona.mcpNone
+              ? []
+              : (persona.mcpEffective ?? null)
             const builtinExtras = (persona.skillsExtra ?? []).length
             const builtinMcpExtras = (persona.mcpExtra ?? []).length
             return (
@@ -1208,7 +1307,7 @@ export function Personalities() {
                     ) : null}
                     {persona.builtin ? (
                       <>
-                        {persona.id === ASSISTANT_ID ? (
+                        {restricted ? null : persona.id === ASSISTANT_ID ? (
                           <Tip
                             title={
                               persona.skillsNone
@@ -1238,18 +1337,33 @@ export function Personalities() {
                             </Chip>
                           </Tip>
                         )}
-                        <Tip title="Only the desktop's built-in MCP servers load by default">
-                          <Chip
-                            size="small"
-                            variant="outlined"
-                            sx={{ borderRadius: "8px", flexShrink: 0 }}
-                          >
-                            Built-in MCP
-                            {builtinMcpExtras ? ` +${builtinMcpExtras}` : ""}
-                          </Chip>
-                        </Tip>
+                        {!mcpRestricted && (
+                          <Tip title="Servers not owned by a plugin, plus your additions">
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              sx={{ borderRadius: "8px", flexShrink: 0 }}
+                            >
+                              Non-plugin MCP
+                              {builtinMcpExtras ? ` +${builtinMcpExtras}` : ""}
+                            </Chip>
+                          </Tip>
+                        )}
                       </>
-                    ) : null}
+                    ) : (
+                      <>
+                        {!restricted && (
+                          <Chip size="small" variant="outlined">
+                            All skills
+                          </Chip>
+                        )}
+                        {!mcpRestricted && (
+                          <Chip size="small" variant="outlined">
+                            All MCP
+                          </Chip>
+                        )}
+                      </>
+                    )}
                     {restricted ? (
                       <Tip
                         title={
@@ -1296,9 +1410,8 @@ export function Personalities() {
                 }
                 description={
                   persona.builtin
-                    ? persona.id === ASSISTANT_ID
-                      ? `${persona.instruction || "Default voice. No extra instructions."} All skills load by default; only the desktop's built-in MCP servers load — add more MCP below.`
-                      : `${persona.instruction || "Default voice. No extra instructions."} Only the desktop's built-in skills and MCP servers load by default — add more below.`
+                    ? persona.instruction ||
+                      "Default voice. No extra instructions."
                     : persona.instruction ||
                       (restricted
                         ? scopedDescription("skills", restricted)
@@ -1310,42 +1423,58 @@ export function Personalities() {
                 }
                 pluginOwned={Boolean(persona.plugin)}
                 actions={
-                  persona.builtin ? (
+                  <>
                     <Button
                       size="small"
                       variant="text"
                       disabled={busy}
-                      onClick={() => openEdit(persona)}
+                      onClick={() => {
+                        setError("")
+                        setSaved("")
+                        setCopy({ source: persona, slug: "" })
+                      }}
                     >
-                      Edit scope
+                      Duplicate
                     </Button>
-                  ) : (
-                    <>
+                    {persona.builtin ? (
                       <Button
                         size="small"
                         variant="text"
                         disabled={busy}
                         onClick={() => openEdit(persona)}
                       >
-                        {persona.plugin ? "Edit scope & details" : "Edit"}
+                        Edit scope
                       </Button>
-                      <Button
-                        size="small"
-                        variant="text"
-                        color="error"
-                        disabled={busy}
-                        onClick={() => {
-                          if (confirmId === persona.id) {
-                            void remove(persona.id)
-                            return
-                          }
-                          setConfirmId(persona.id)
-                        }}
-                      >
-                        {confirmId === persona.id ? "Confirm delete" : "Delete"}
-                      </Button>
-                    </>
-                  )
+                    ) : (
+                      <>
+                        <Button
+                          size="small"
+                          variant="text"
+                          disabled={busy}
+                          onClick={() => openEdit(persona)}
+                        >
+                          {persona.plugin ? "Edit scope & details" : "Edit"}
+                        </Button>
+                        <Button
+                          size="small"
+                          variant="text"
+                          color="error"
+                          disabled={busy}
+                          onClick={() => {
+                            if (confirmId === persona.id) {
+                              void remove(persona.id)
+                              return
+                            }
+                            setConfirmId(persona.id)
+                          }}
+                        >
+                          {confirmId === persona.id
+                            ? "Confirm delete"
+                            : "Delete"}
+                        </Button>
+                      </>
+                    )}
+                  </>
                 }
               />
             )
@@ -1375,8 +1504,8 @@ export function Personalities() {
                 {draft.builtin ? (
                   <Typography variant="caption" color="textSecondary">
                     {draft.id === ASSISTANT_ID
-                      ? "All skills always load. Built-in MCP servers always load too — pick extra MCP servers on top. The bases cannot be changed."
-                      : "Built-in skills and MCP servers always load. Pick extras to add plugin or custom entries on top — the base cannot be changed."}
+                      ? "Assistant defaults to all skills and non-plugin MCP servers. Add plugin servers or block either category."
+                      : "Defaults to built-in skills and non-plugin MCP servers. Add extras or block either category."}
                   </Typography>
                 ) : (
                   <>
@@ -1405,7 +1534,9 @@ export function Personalities() {
                 )}
                 <ScopePicker
                   sectionTitle="Allowed skills"
-                  unrestrictedPlugin={draft.pluginName !== null && draft.baseLocked === null}
+                  unrestrictedPlugin={
+                    draft.pluginName !== null && draft.baseLocked === null
+                  }
                   caption={
                     draft.builtin
                       ? draft.id === ASSISTANT_ID
@@ -1455,7 +1586,9 @@ export function Personalities() {
                 />
                 <ScopePicker
                   sectionTitle="Allowed MCP servers"
-                  unrestrictedPlugin={draft.pluginName !== null && draft.mcpBaseLocked === null}
+                  unrestrictedPlugin={
+                    draft.pluginName !== null && draft.mcpBaseLocked === null
+                  }
                   caption={
                     draft.builtin
                       ? "Desktop built-in MCP servers (the ones no plugin owns) always load. Add servers on top."

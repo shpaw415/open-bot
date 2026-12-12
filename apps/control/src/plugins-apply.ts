@@ -159,6 +159,9 @@ export type MarketplaceEntry = {
 }
 
 export type PluginInstallOptions = {
+  // Pinned dashboard release. null denotes a manifest-only release.
+  archive?: string | null
+  localSnapshot?: string
   review?: PluginAppliedLog["review"]
   settings?: Record<string, string>
   source?: "marketplace" | "local"
@@ -281,12 +284,15 @@ async function resolvePluginFiles(
   pluginId: string,
   version: string,
   manifest: PluginManifest,
+  archive?: string | null,
 ): Promise<PluginToolFile[]> {
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
   if (declared.length === 0 && !ui) return []
-  const artifact = await fetchPluginArtifact(db, pluginId, version, userId)
-  return extractPluginFiles(artifact.tarballPath, declared, ui)
+  const path =
+    archive ??
+    (await fetchPluginArtifact(db, pluginId, version, userId)).tarballPath
+  return extractPluginFiles(path, declared, ui)
 }
 
 // Resolves the plugin's optional repo-root CONFIG.md (the agent-facing
@@ -300,13 +306,17 @@ async function resolveConfigGuide(
   localPath: string | null,
   pluginId: string,
   version: string,
+  archive?: string | null,
 ): Promise<string | null> {
+  if (archive === null) return null
   if (source === "local") {
     return localPath ? readLocalPluginConfigGuide(userId, localPath) : null
   }
   try {
-    const artifact = await fetchPluginArtifact(db, pluginId, version, userId)
-    const [extracted] = extractPluginFiles(artifact.tarballPath, [
+    const path =
+      archive ??
+      (await fetchPluginArtifact(db, pluginId, version, userId)).tarballPath
+    const [extracted] = extractPluginFiles(path, [
       { name: "CONFIG.md", source: "CONFIG.md", exec: false },
     ])
     return extracted?.content ?? null
@@ -392,6 +402,7 @@ export async function applyPluginInstall(
             manifest.id,
             entry.version,
             manifest,
+            options.archive,
           )
 
     // Saved settings survive an upgrade/reinstall: request-provided values
@@ -685,9 +696,10 @@ export async function applyPluginInstall(
         db,
         user.id,
         source,
-        options.review?.snapshot ?? localPath,
+        options.localSnapshot ?? options.review?.snapshot ?? localPath,
         manifest.id,
         entry.version,
+        options.archive,
       )
       if (guide) {
         await syncPluginConfigGuide(user.id, manifest.id, guide).catch(

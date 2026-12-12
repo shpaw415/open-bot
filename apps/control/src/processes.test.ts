@@ -3,10 +3,13 @@ import * as docker from "./docker"
 import {
   desktopProcesses,
   desktopProcessesOrUnknown,
+  desktopProcessHistory,
+  desktopProcessLog,
   killDesktopProcess,
   lostDesktopProcesses,
   noticePhase,
   parseProcessList,
+  stopDesktopProcess,
 } from "./processes"
 
 const validRow = {
@@ -79,6 +82,104 @@ describe("parseProcessList", () => {
 })
 
 describe("control routes ride opencodeExec on the shim", () => {
+  test("dashboard uses scoped registry IDs, bounded logs and public history fields", async () => {
+    const spy = spyOn(docker, "opencodeExec")
+    const { id } = validRow
+    try {
+      for (const bad of ["42", "../log", "--help", `${id}/log`]) {
+        await expect(desktopProcessLog("u", bad)).rejects.toThrow(
+          "bad process id",
+        )
+        await expect(stopDesktopProcess("u", bad)).rejects.toThrow(
+          "bad process id",
+        )
+      }
+      expect(spy.mock.calls).toHaveLength(0)
+      spy.mockImplementation(async () =>
+        execResult(
+          `${"x".repeat(40000)}\nBearer sk-abcdefghijklmnopqrstuvwx\n\x1b[31mend`,
+        ),
+      )
+      const tail = await desktopProcessLog("u", id)
+      expect(tail.truncated).toBe(true)
+      expect(tail.log.length).toBe(32768)
+      expect(tail.log).not.toContain("sk-")
+      expect(tail.log).not.toContain("\x1b")
+      expect(tail.log.endsWith("end")).toBe(true)
+      expect(spy.mock.calls[0]).toEqual([
+        "u",
+        ["/usr/local/bin/ob-process", "log", id, "--tail", "100"],
+        8000,
+      ])
+      spy.mockImplementation(async () =>
+        execResult(
+          JSON.stringify([
+            null,
+            { id: "bad" },
+            {
+              ...validRow,
+              argv: ["secret"],
+              cwd: "private",
+              killedBy: "desktop_restart",
+            },
+          ]),
+        ),
+      )
+      expect(await desktopProcessHistory("u")).toEqual([
+        {
+          id,
+          name: "webapp",
+          finishedAt: null,
+          signal: null,
+          estimated: false,
+          lost: true,
+          exitCode: null,
+        },
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  test("stop waits for a matching confirmed receipt and never falls back to kill", async () => {
+    const { id } = validRow
+    const receipt = {
+      id,
+      ok: true,
+      stopped: true,
+      escalated: true,
+      state: "exited",
+    }
+    const spy = spyOn(docker, "opencodeExec")
+    try {
+      spy.mockImplementation(async () => execResult(JSON.stringify(receipt)))
+      expect(await stopDesktopProcess("u", id)).toEqual({
+        ok: true,
+        stopped: true,
+        escalated: true,
+        lost: false,
+      })
+      expect(spy.mock.calls[0]).toEqual([
+        "u",
+        ["/usr/local/bin/ob-process", "stop", id, "--grace", "10"],
+        20000,
+      ])
+      for (const patch of [
+        { id: "p-ffffffff" },
+        { ok: false },
+        { state: "running" },
+        { stopped: false },
+      ]) {
+        spy.mockImplementation(async () =>
+          execResult(JSON.stringify({ ...receipt, ...patch })),
+        )
+        await expect(stopDesktopProcess("u", id)).rejects.toThrow("unconfirmed")
+      }
+      expect(spy.mock.calls).toHaveLength(5)
+    } finally {
+      spy.mockRestore()
+    }
+  })
   test("list execs ob-process list --json and parses", async () => {
     const spy = spyOn(docker, "opencodeExec").mockImplementation(async () =>
       execResult(JSON.stringify([validRow])),
@@ -108,6 +209,7 @@ describe("control routes ride opencodeExec on the shim", () => {
       expect(spy.mock.calls[0]).toEqual([
         "u1",
         ["/usr/local/bin/ob-process", "kill", "p-1a2b3c4d"],
+        8000,
       ])
     } finally {
       spy.mockRestore()

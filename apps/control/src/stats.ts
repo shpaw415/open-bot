@@ -28,6 +28,7 @@ export type DesktopSample = {
 
 export type HardwareStats = {
   phase: Awaited<ReturnType<typeof desktopPhase>>
+  cached: boolean
   sample: DesktopSample | null
   diskMaxBytes: number | null
   history: DesktopSample[]
@@ -227,14 +228,15 @@ export async function hardwareStats(
   db: Db,
 ): Promise<HardwareStats> {
   const phase = await desktopPhase(userId)
-  let sample = phase === "running" ? await sampleDesktop(userId) : null
-  if (!sample) sample = lastSample(userId)
+  const live = phase === "running" ? await sampleDesktop(userId) : null
+  const sample = live ?? lastSample(userId)
   const maxGb = effectiveDiskMaxGb(
     db.desktop(userId)?.diskGb ?? null,
     desktopDiskMaxGb(db),
   )
   return {
     phase,
+    cached: !live && !!sample,
     sample,
     diskMaxBytes: maxGb > 0 ? maxGb * 1024 ** 3 : null,
     history: history.get(userId) ?? [],

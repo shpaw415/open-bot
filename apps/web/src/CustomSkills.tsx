@@ -9,8 +9,10 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
 } from "react"
+import Markdown from "react-markdown"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -31,6 +33,7 @@ import {
   DirectorySection,
   useCollapsedDirs,
 } from "./directory-sections"
+import { useDirtyFlag } from "./dirty-form"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
 import { useEventStream } from "./hooks"
 import { CloseIcon, ExtensionIcon, PsychologyIcon, SearchIcon } from "./icons"
@@ -46,6 +49,32 @@ export type SkillSummary = {
   plugin?: { id: string; name: string }
   /** Desktop seed skill: listed read-only (Move only, no edit/delete). */
   seed?: boolean
+  pending?: boolean
+}
+
+type SkillReceipt = {
+  state?: "accepted" | "synced"
+  pending?: boolean
+  status?: string
+  sync?: { status: string; attempts: number; lastError?: string }
+  syncError?: string
+  warning?: string
+  danglingRefs?: string[]
+}
+
+export function skillStatus(receipt: SkillReceipt) {
+  if (
+    receipt.pending ||
+    receipt.state === "accepted" ||
+    receipt.status === "pending"
+  ) {
+    const sync = receipt.sync
+    const error = sync?.lastError || receipt.syncError
+    return `Accepted. OpenViking sync ${sync ? `${sync.status.replaceAll("_", " ")} (${sync.attempts} attempts)` : "pending"}.${error ? ` Last attempt: ${error}` : ""}`
+  }
+  return receipt.state === "synced"
+    ? "Synced with OpenViking."
+    : "Sync status unavailable."
 }
 
 /**
@@ -56,7 +85,12 @@ export type SkillSummary = {
 export function filterSkills(
   skills: SkillSummary[],
   query: string,
+  owner = "all",
 ): SkillSummary[] {
+  if (owner !== "all")
+    skills = skills.filter(
+      (s) => owner === (s.plugin ? "plugin" : s.seed ? "builtin" : "custom"),
+    )
   const q = normalizeSearchText(query.trim())
   if (!q) return skills
   return skills.filter((skill) =>
@@ -70,9 +104,10 @@ export function filterSkills(
   )
 }
 
-type SkillDetail = SkillSummary & {
-  body: string
-}
+type SkillDetail = SkillSummary &
+  SkillReceipt & {
+    body: string
+  }
 
 type CatalogDir = { id: string; kind: string; label: string; position: number }
 
@@ -96,14 +131,19 @@ const BUILTIN_LABEL = "Built-in"
 export function CustomSkills() {
   const [skills, setSkills] = useState<SkillSummary[]>([])
   const [skillQuery, setSkillQuery] = useState("")
+  const [owner, setOwner] = useState("all")
+  const [partial, setPartial] = useState("")
+  const [detail, setDetail] = useState<SkillDetail | null>(null)
+  const [receipt, setReceipt] = useState<SkillReceipt | null>(null)
+  const latest = useRef(0)
   // Deferred like the threads filter: typing stays live, the list
   // recomputes off the critical path.
   const deferredSkillQuery = useDeferredValue(skillQuery)
   const shownSkills = useMemo(
-    () => filterSkills(skills, deferredSkillQuery),
-    [skills, deferredSkillQuery],
+    () => filterSkills(skills, deferredSkillQuery, owner),
+    [skills, deferredSkillQuery, owner],
   )
-  const searchingSkills = deferredSkillQuery.trim() !== ""
+  const searchingSkills = deferredSkillQuery.trim() !== "" || owner !== "all"
   const [dirs, setDirs] = useState<CatalogDir[]>([])
   const [dirOf, setDirOf] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(true)
@@ -124,6 +164,13 @@ export function CustomSkills() {
     label: string
   } | null>(null)
   const [moveSkill, setMoveSkill] = useState<string | null>(null)
+  const groupDirty =
+    !!groupDraft &&
+    groupDraft.label !== (dirs.find((d) => d.id === groupDraft.id)?.label ?? "")
+  useDirtyFlag(groupDirty || snapshotDirty(pristine, draft))
+  function closeGroup() {
+    if (!busy && (!groupDirty || confirmDiscard())) setGroupDraft(null)
+  }
   const [collapsed, toggleCollapsed] = useCollapsedDirs(
     "ob.dirs.collapsed.skills",
   )
@@ -146,18 +193,27 @@ export function CustomSkills() {
   }, [])
 
   const load = useCallback(async () => {
+    const request = ++latest.current
     setError("")
     setLoading(true)
     try {
-      const body = await api<{ skills?: SkillSummary[] }>("/api/skills")
+      const body = await api<{
+        skills?: SkillSummary[]
+        partial?: boolean
+        note?: string
+      }>("/api/skills")
+      if (request !== latest.current) return
+      setPartial(
+        body.partial ? body.note || "Only pending skills are available." : "",
+      )
       setSkills(body.skills ?? [])
     } catch (caught) {
-      setSkills([])
+      if (request !== latest.current) return
       setError(
         caught instanceof Error ? caught.message : "failed to load skills",
       )
     } finally {
-      setLoading(false)
+      if (request === latest.current) setLoading(false)
     }
     await loadDirs()
   }, [loadDirs])
@@ -176,6 +232,8 @@ export function CustomSkills() {
   }, [subscribe, load])
 
   function openNew() {
+    setDetail(null)
+    setReceipt(null)
     setError("")
     setSaved("")
     setConfirmName("")
@@ -184,6 +242,7 @@ export function CustomSkills() {
   }
 
   async function openEdit(name: string) {
+    setReceipt(null)
     setError("")
     setSaved("")
     setConfirmName("")
@@ -192,6 +251,7 @@ export function CustomSkills() {
       const skill = await api<SkillDetail>(
         `/api/skills?name=${encodeURIComponent(name)}`,
       )
+      setDetail(skill)
       const next: Draft = {
         previousName: skill.name,
         name: skill.name,
@@ -230,7 +290,7 @@ export function CustomSkills() {
     setSaved("")
     setBusy(true)
     try {
-      await api("/api/skills", {
+      const result = await api<SkillReceipt>("/api/skills", {
         method: "PUT",
         body: JSON.stringify({
           name: draft.name.trim(),
@@ -241,7 +301,7 @@ export function CustomSkills() {
       })
       setDraft(null)
       setPristine(null)
-      setSaved("Saved. The desktop agent can load this skill from OpenViking.")
+      setReceipt(result)
       await load()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "save failed")
@@ -251,6 +311,7 @@ export function CustomSkills() {
   }
 
   async function remove(name: string) {
+    setReceipt(null)
     setError("")
     setSaved("")
     setBusy(true)
@@ -493,7 +554,11 @@ export function CustomSkills() {
       }
       title={skill.name}
       badge={
-        skill.plugin ? (
+        skill.pending ? (
+          <Chip size="small" color="warning">
+            Pending sync
+          </Chip>
+        ) : skill.plugin ? (
           <PluginBadge plugin={skill.plugin} />
         ) : skill.seed ? (
           <Tip title="Desktop seed skill — updated with open-bot; can be filed into a group but not edited here">
@@ -553,7 +618,7 @@ export function CustomSkills() {
     <ConfigSection
       icon={<ExtensionIcon />}
       title="Custom skills"
-      description="Your OpenViking skills plus this desktop's built-in ones (read-only). The agent can create the same skills. desktop, cron, persona, cf-ai, shortcut, and refine stay built in and are not edited here."
+      description="Skills give the agent reusable instructions. Describe when to use them, then write the steps. Built-in and plugin skills are read-only here."
       status={
         !loading && skills.length > 0
           ? {
@@ -567,6 +632,36 @@ export function CustomSkills() {
       <Stack spacing={1.5}>
         {error && !draft ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
+        {receipt && (
+          <Alert severity={receipt.state === "synced" ? "success" : "info"}>
+            {skillStatus(receipt)}
+          </Alert>
+        )}
+        {partial && (
+          <Alert severity="warning">Partial results: {partial}</Alert>
+        )}
+        <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
+          <Select
+            name="skill-owner"
+            label="Owner"
+            value={owner}
+            onSelect={setOwner}
+          >
+            <option value="all">All owners</option>
+            <option value="custom">Custom</option>
+            <option value="builtin">Built-in</option>
+            <option value="plugin">Plugin</option>
+          </Select>
+          <Button
+            disabled={busy || loading}
+            onClick={() => {
+              setReceipt(null)
+              void load()
+            }}
+          >
+            Refresh skills
+          </Button>
+        </Stack>
         {skills.length > 0 ? (
           /* Native field like the threads/apps filters: real placeholder
              + aria-label, Escape or ✕ clears. It filters the skills
@@ -602,7 +697,8 @@ export function CustomSkills() {
             </Alert>
             <GhostCards />
           </>
-        ) : skills.length === 0 ? (
+        ) : skills.length === 0 && (error || partial) ? null : skills.length ===
+          0 ? (
           <EmptyState
             icon={<PsychologyIcon width={24} height={24} />}
             title="No skills yet"
@@ -611,7 +707,7 @@ export function CustomSkills() {
         ) : searchingSkills && shownSkills.length === 0 ? (
           <EmptyState
             icon={<PsychologyIcon width={24} height={24} />}
-            title={`No skills match “${deferredSkillQuery.trim()}”`}
+            title="No skills match these filters"
             subtext="Try another term, or clear the filter to see every skill."
           />
         ) : (
@@ -669,8 +765,24 @@ export function CustomSkills() {
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
+                {detail && (
+                  <Alert
+                    severity={
+                      detail.sync?.status === "blocked" ? "warning" : "info"
+                    }
+                  >
+                    {skillStatus(detail)}
+                  </Alert>
+                )}
+                {detail && (detail.warning || detail.danglingRefs?.length) ? (
+                  <Alert severity="warning">
+                    {detail.warning ||
+                      `Missing files: ${detail.danglingRefs?.join(", ")}`}
+                  </Alert>
+                ) : null}
                 <TextField
                   label="Name"
+                  disabled={busy}
                   value={draft.name}
                   placeholder="my-skill"
                   onChange={(event) =>
@@ -683,6 +795,7 @@ export function CustomSkills() {
                 </Typography>
                 <TextField
                   label="Description"
+                  disabled={busy}
                   value={draft.description}
                   placeholder="When the agent should load this skill"
                   onChange={(event) =>
@@ -694,6 +807,7 @@ export function CustomSkills() {
                 />
                 <TextField
                   label="Instructions"
+                  disabled={busy}
                   value={draft.body}
                   multiline
                   rows={12}
@@ -702,6 +816,22 @@ export function CustomSkills() {
                     setDraft({ ...draft, body: event.currentTarget.value })
                   }
                 />
+                <Typography variant="caption">
+                  Include all steps in one Markdown file. Companion files are
+                  not uploaded.
+                </Typography>
+                <details
+                  style={{ overflowWrap: "anywhere", overflowX: "auto" }}
+                >
+                  <summary>Preview instructions</summary>
+                  <Markdown
+                    skipHtml
+                    disallowedElements={["img", "a"]}
+                    unwrapDisallowed
+                  >
+                    {draft.body}
+                  </Markdown>
+                </details>
               </Stack>
             </DialogContent>
             <DialogActions>
@@ -710,7 +840,12 @@ export function CustomSkills() {
               </Button>
               <Button
                 variant="contained"
-                disabled={busy || !draft.name.trim()}
+                disabled={
+                  busy ||
+                  !draft.name.trim() ||
+                  !draft.description.trim() ||
+                  !draft.body.trim()
+                }
                 onClick={() => void save()}
               >
                 Save skill
@@ -722,7 +857,7 @@ export function CustomSkills() {
           <AccessibleDialog
             open
             aria-labelledby={groupTitleId}
-            onClose={() => setGroupDraft(null)}
+            onClose={closeGroup}
           >
             <DialogTitle id={groupTitleId}>
               {groupDraft.id ? "Rename group" : "New group"}
@@ -755,11 +890,7 @@ export function CustomSkills() {
               </Stack>
             </DialogContent>
             <DialogActions>
-              <Button
-                variant="text"
-                disabled={busy}
-                onClick={() => setGroupDraft(null)}
-              >
+              <Button variant="text" disabled={busy} onClick={closeGroup}>
                 Cancel
               </Button>
               <Button

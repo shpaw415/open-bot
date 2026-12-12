@@ -185,9 +185,12 @@ import {
   proxyPreviewFrame,
 } from "./preview"
 import {
-  desktopProcesses,
+  desktopProcessesOrUnknown,
+  desktopProcessHistory,
+  desktopProcessLog,
   killDesktopProcess,
   PROCESS_ID_PATTERN,
+  stopDesktopProcess,
 } from "./processes"
 import {
   isProjectManageRequest,
@@ -2395,14 +2398,45 @@ async function api(
     return json({ ok: true })
   }
   if (url.pathname === "/api/processes" && req.method === "GET") {
+    holdOpen?.()
     await ensure(user, db)
-    return json({ processes: await desktopProcesses(user.id) })
+    const processes = await desktopProcessesOrUnknown(user.id, 8000)
+    if (!processes) return json({ error: "Process list unavailable" }, 502)
+    return json({ processes }, 200, { "cache-control": "no-store" })
+  }
+  if (url.pathname === "/api/processes/history" && req.method === "GET") {
+    holdOpen?.()
+    await ensure(user, db)
+    return json({ history: await desktopProcessHistory(user.id) }, 200, {
+      "cache-control": "no-store",
+    })
+  }
+  const processAction = url.pathname.match(
+    /^\/api\/processes\/([^/]+)\/(log|stop)$/,
+  )
+  if (
+    processAction &&
+    req.method === (processAction[2] === "log" ? "GET" : "POST")
+  ) {
+    const id = processAction[1] ?? ""
+    if (!PROCESS_ID_PATTERN.test(id))
+      return json({ error: "bad process id" }, 400)
+    holdOpen?.()
+    await ensure(user, db)
+    if (processAction[2] === "log")
+      return json(await desktopProcessLog(user.id, id), 200, {
+        "cache-control": "no-store",
+      })
+    const receipt = await stopDesktopProcess(user.id, id)
+    hub.emit(user.id, { type: "processes.changed" })
+    return json(receipt)
   }
   const processKillMatch = url.pathname.match(/^\/api\/processes\/([^/]+)$/)
   if (processKillMatch && req.method === "DELETE") {
-    const processId = decodeURIComponent(processKillMatch[1] ?? "")
+    const processId = processKillMatch[1] ?? ""
     if (!PROCESS_ID_PATTERN.test(processId))
       return json({ error: "bad process id" }, 400)
+    holdOpen?.()
     await ensure(user, db)
     await killDesktopProcess(user.id, processId)
     hub.emit(user.id, { type: "processes.changed" })
@@ -3931,20 +3965,16 @@ async function api(
         })
       return json({ ok: true, ...threadModelPayload(db, user, sessionId) })
     }
-    if (!desktop.selectedProvider || !desktop.selectedModel)
+    const selection = effectiveSelection(db, user)
+    const provider = selection.provider ?? desktop.selectedProvider
+    const model = selection.model ?? desktop.selectedModel
+    if (!provider || !model)
       return json({ error: "pick a default model first" }, 400)
     if (effort) {
       clearModelVariants(user.id)
       try {
         const variants = await fetchModelVariants(user.id, desktop)
-        if (
-          !supportsEffort(
-            variants,
-            desktop.selectedProvider,
-            desktop.selectedModel,
-            effort,
-          )
-        )
+        if (!supportsEffort(variants, provider, model, effort))
           return json(
             { error: "model does not support this thinking effort" },
             400,
