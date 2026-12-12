@@ -1,4 +1,3 @@
-import Editor, { loader } from "@monaco-editor/react"
 import Box from "@shpaw415/mui-lite/Box"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -32,6 +31,7 @@ import {
   SearchIcon,
   TerminalIcon,
 } from "../icons"
+import Editor from "../MonacoEditor"
 import { PARAM_FILE } from "../routes"
 import { useThemeMode } from "../theme"
 import {
@@ -58,8 +58,6 @@ import {
   vscodeTheme,
 } from "./theme"
 import type { ProjectInfo } from "./types"
-
-loader.config({ paths: { vs: "/monaco/vs" } })
 
 // Monaco's TypeScript worker resolves bare specifiers (node:os, process, Bun,
 // react) through extra libs served from /monaco/types by scripts/ide-types.ts.

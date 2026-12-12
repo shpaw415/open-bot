@@ -1,148 +1,200 @@
 <div align="center">
 
-<img src="assets/hero.webp" alt="A teal open-bot robot operating its desktop, holographic dashboards floating around the monitor" width="100%">
+<img src="assets/hero.webp" alt="The open-bot robot at its workstation" width="100%">
 
 # open-bot
 
 **The WordPress of the AI workstation.**
 
-A self-hosted AI bot with a real Linux desktop it can see and operate — not a
-coding agent, but a conversational bot with a screen, a shell, and a memory,
-working for every user in your household or team, on your hardware.
+open-bot is a self-hosted AI assistant with its own Linux desktop. Ask it to
+use a website, work with files or run a task on a schedule. Watch its screen
+from your browser, take over when you need to, then hand it back.
 
-[Get started](#quick-start) · [Documentation](https://docs.open-bot.app) · [Plugin marketplace](https://market.open-bot.app)
-
-![runtime](https://img.shields.io/badge/runtime-Bun-f472b6?logo=bun)
-![deployment](https://img.shields.io/badge/deployment-Docker%20Compose-2496ED?logo=docker)
-![memory](https://img.shields.io/badge/memory-OpenViking-2dd4bf)
-![docs](https://img.shields.io/badge/docs-docs.open--bot.app-8b949e)
+[Quick start](#quick-start) · [Plugins](#plugins) · [Documentation](https://docs.open-bot.app) · [Marketplace](https://market.open-bot.app)
 
 </div>
 
-## How it works
+## From a conversation to a weekly report
 
-**Browser → control plane (`:8787`) → desktop (`:4096`) ↔ memory (`:1933`)**
+Put two dated price lists in `~/workspace/supplier-lists/` on the bot's desktop and ask:
 
-- **Control plane** — one Bun server in Docker: sqlite, dashboard API, and orchestration of per-user containers.
-- **Desktop** — the user's agent runtime plus a **thread screen**: a virtual display (Xvfb + VNC + CDP) with a browser and native apps the bot can see and operate.
-- **OpenViking** — per-user long-term memory, searched semantically before every turn.
+> Compare the two CSVs in `~/workspace/supplier-lists/` by product code. Show
+> me which prices went up by more than 5% and give me a CSV with the old price,
+> new price and percentage change.
 
-*OpenCode is only the runtime inside the desktop container; the control plane never reads your host OpenCode config.*
+Review the report. If the first pass compares a case of 12
+with a case of 24, explain the rule once:
 
-<p align="center">
-  <img src="assets/architecture.svg" alt="open-bot architecture diagram" width="800"><br/>
-  <sub>One Docker host: the control plane starts a desktop and an OpenViking container per user.</sub>
-</p>
+> Compare the price per unit. Flag anything with a missing pack size for me
+> to check. Save the corrected procedure as a skill called `price-check`.
 
-## Features
+Now you can drop each new list into the same folder and schedule the comparison:
 
-| Feature | What you get |
-| --- | --- |
-| 💬 **Chat + voice** | Streaming replies, personas, `@projects` / `@reports` mentions, hold-to-speak, read-aloud, image / video / 3D generation. |
-| 🖥️ **Thread screen** | The bot's eyes and hands: it browses, installs and launches native apps, and drives a real desktop per thread. |
-| 🧠 **OpenViking memory** | Long-term memory per desktop — preferences, project docs, and corrections survive across sessions. |
-| 🔌 **[Plugins + marketplace](#everything-is-a-plugin)** | Manifest-driven extensions (skills, tools, cron, dashboard tabs) reviewed automatically before publishing. |
-| ⏰ **Cron + reports** | Scheduled prompts run as hidden sessions; the agent files product defects and plugin friction into review queues. |
-| 👥 **Multi-user** | Isolated desktop, memory, keys, and usage per user behind one dashboard. |
+> Every Monday at 13:00 UTC, use `price-check` on the two newest dated CSVs in
+> `~/workspace/supplier-lists/`. Post the report even if nothing changed.
+
+The **skill** holds the instructions. The **automation** wakes the desktop and
+runs them, even when your browser is closed. Open the job's thread from
+**Automations** to see past reports or ask about a specific price change.
 
 <p align="center">
-  <img src="assets/screenshots/desktop.webp" alt="The bot's desktop: the plugin marketplace in its browser, an open-bot terminal beside it, and on mobile the Apps home screen with every installed plugin plus a live plugin dashboard" width="800"><br/>
-  <sub>A real desktop, captured live: the bot browses the plugin marketplace while its terminal reports for duty — and the Apps home screen on mobile shows every installed plugin, one tap from its live dashboard.</sub>
+  <img src="assets/screenshots/desktop.webp" alt="Linux desktop with a browser and terminal, alongside the mobile app launcher and a plugin dashboard" width="900">
 </p>
-
-## Everything is a plugin
-
-WordPress turned websites into a plugin ecosystem; open-bot turns AI labor into
-one. It ships almost no hardcoded behavior — skills, tools, schedules,
-personalities, even live dashboard apps are **plugins**. One JSON manifest
-describes the whole extension: the same system that publishes to the
-marketplace is the one you'd use for your own private tooling.
-
-```jsonc
-{
-  "id": "web-search",
-  "name": "Web Search",
-  "version": "1.0.0",
-  "description": "Web search with automatic quota fallback",
-  "author": "you",
-  "repo": "you/open-bot-web-search",
-  "category": "productivity",
-  "skills": [{ "name": "search", "description": "…", "body": "…" }],
-  "tools": [{ "name": "web_search", "content": "…" }],
-  "files": [{ "name": "server.ts", "source": "server/server.ts" }],
-  "configs": [{ "key": "engine", "label": "Search engine", "def": "brave", "type": "enum", "options": ["brave", "tavily"] }],
-  "permissions": { "vaultCreate": ["brave"] },
-  "cron": [{ "name": "morning-digest", "cronExpr": "0 9 * * *", "run": "prompt", "message": "…" }],
-  "dashboard": { "pages": { "entry": "server.ts" }, "tabs": [{ "id": "stats", "title": "Search stats", "kind": "page", "dataUrl": "/stats.json", "pollSeconds": 60, "cards": [{ "kind": "stat", "label": "Searches today", "value": "$.count" }] }] },
-  "opencode": { "agentsMd": "Always answer in the user's language." }
-}
-```
-
-**One manifest can touch every layer:**
-
-| Surface | What a plugin adds |
-| --- | --- |
-| 🧩 `skills[]` · `personas[]` | New behaviors and personalities, loaded into the agent and its OpenViking memory. |
-| 🛠️ `tools[]` · `files[]` · `setup.commands` | Desktop CLIs and payload scripts, installed to `/usr/local/bin` — optionally via root setup. |
-| ⏰ `cron[]` | Scheduled prompts or scripts that run as hidden sessions and post results back. |
-| 📊 `dashboard.tabs[]` · `dashboard.pages` | A live app or polled cards inside the dashboard — plus an optional public webhook endpoint with optional secret. The page server is lazy by default, or `alwaysOn` for slow cold starts and endpoints that must answer at once. |
-| 🤖 `opencode.*` | Register new agent workers, patch tool access on existing ones, inject standing instructions. |
-| 🔑 `configs[]` + vault permissions | Typed settings and secret keys, filled from the dashboard and re-synced on rotation. |
-| 🪝 `hooks[]` · notifications | React to `session.idle` / `thread.created`, or push toasts to the dashboard. |
-
-**Modularity with guardrails:**
-
-- Every marketplace publish runs an **automated security review** and a
-  **privacy review** (manifest, payload files, and config guide) before the
-  version is approved for install.
-- Installs are consented and logged; **uninstall reverses everything** through
-  the recorded install log. Disable goes deep — pauses cron, unloads skills,
-  drops vault config — and enable restores from the manifest snapshot.
-- Desktop recreates re-apply plugin setup automatically, so installs survive
-  updates; secrets re-sync when you rotate keys.
-- Local development needs no publish: `ob-plugin install --path ./my-plugin`.
-
-```sh
-ob-plugin new my-plugin   # scaffold + schema
-ob-plugin publish         # security review, then live on the marketplace
-ob-plugin install web-search
-```
-
-Browse the marketplace at [market.open-bot.app](https://market.open-bot.app),
-or read the [plugin system](https://docs.open-bot.app/docs/plugins) and
-[marketplace](https://docs.open-bot.app/docs/marketplace) guides.
 
 ## Quick start
 
+Run these commands in an interactive terminal on the **Docker host**. You'll
+need Git, [Bun](https://bun.sh), a running Docker daemon and Docker Compose v2.
+
 ```sh
+git clone https://github.com/shpaw415/open-bot.git
+cd open-bot
 bun run setup
 ```
 
-The wizard writes `deploy/.env`, can install dependencies, build images, pull
-OpenViking, and start Compose — then prints the URL (default port `8787`).
-It never asks for an AI provider; models connect later, in the dashboard.
+Choose `127.0.0.1` as the publish host and `8787` as the port. Let the wizard
+write `deploy/.env`, then answer **no** to the install and start prompt so you
+can configure sign-in before the first launch.
 
-1. **First login** — `admin@localhost` / `changeme`; you pick new credentials right away.
-2. **Memory models** — set OpenViking embedding + VLM on the Config page
-   ([Cloudflare Workers AI walkthrough](docs/openviking-setup.md)).
-3. **Chat models** — connect providers on the Config page's Providers tab.
+### Choose how you'll connect
 
-### Updating
+Append the setting for **one** of these setups to `deploy/.env`:
+
+- **Local trial on this computer:** add `COOKIE_SECURE=0` and open
+  `http://127.0.0.1:8787` after startup. Keep this HTTP setup bound to loopback.
+- **HTTPS through a reverse proxy:** keep the default secure cookies and add
+  `OPEN_BOT_PUBLIC_URL=https://bot.example.com`, replacing the example with
+  your dashboard origin. Have the proxy forward to `http://127.0.0.1:8787`,
+  preserve `Host`, set `X-Forwarded-Proto: https` and support WebSockets.
+  Open the HTTPS address after startup.
+
+### Start the services and sign in
 
 ```sh
+bun install
+bun run images
+docker pull ghcr.io/volcengine/openviking:latest
+docker compose --env-file deploy/.env -f deploy/compose.yml up --build -d
+docker logs --follow open-bot
+```
+
+1. **Sign in as `admin@localhost`.** On an empty database, the server generates
+   a random password. Find the `open-bot bootstrap admin` line in the first
+   startup logs, press `Ctrl+C` to stop following the logs, then sign in and
+   change the password. Use the logged password even if the wizard suggests another.
+2. **Set up memory** in `/config/memory`. Choose an embedding model for search
+   and a vision-language model for OpenViking. See the
+   [Cloudflare Workers AI walkthrough](docs/openviking-setup.md) for one configuration.
+3. **Connect a chat provider** in `/config/providers`, then open a thread and
+   pick a model. To try the desktop, ask: *“Open the Bun website in your
+   browser and send me a screenshot.”*
+
+## Inside the workstation
+
+| Feature | What you can do |
+| --- | --- |
+| [Thread screens](https://docs.open-bot.app/docs/desktop) | Watch the browser or a native Linux app alongside chat. Take control to sign in, then let the assistant continue on the same screen. |
+| [Projects and previews](https://docs.open-bot.app/docs/thread-preview) | Mention a project with `@projects`, inspect files in the editor or open a live web preview beside the conversation. |
+| [Memory](https://docs.open-bot.app/docs/openviking) | Keep preferences, project references and custom skills available across conversations. |
+| Models and personas | Choose a model per thread. Give each persona its own instructions and select the skills and MCP servers it can use. |
+| [Councils](https://docs.open-bot.app/docs/councils) | Split a job among agents with different roles and models. Follow each transcript live while the coordinating assistant gathers the results. |
+| [Voice](https://docs.open-bot.app/docs/voice) and [media](https://docs.open-bot.app/docs/media-vault) | Dictate a request, listen to a reply or use configured providers to create images, videos and 3D models. Revisit them in the thread's album. |
+| [Team mode](https://docs.open-bot.app/docs/team) | Manage shared model settings, usage quotas and desktop resource limits while each person keeps their own files and memory. |
+| [Sandbox threads](https://docs.open-bot.app/docs/sandbox) | Run a task in a disposable container with a chosen set of tools, network access and time limits. Export the files you want to keep. |
+
+## Plugins
+
+A skill tells the assistant how to do a job. A plugin can give it new tools
+and give **you** an interface for the same job. For example, the
+[Stock Dashboard](examples/stock-dashboard) lets you edit inventory in **Apps**,
+mention an item in chat and open a **Notes** panel that follows the current
+conversation. Notes sync across tabs through the plugin's SQLite database.
+
+Plugins can also add skills, personas, scheduled jobs, webhooks and MCP tools.
+Browse the [marketplace](https://market.open-bot.app) or ask the built-in
+**Open-bot Plugin Creator** to build a private plugin. Local installs work
+without publishing. Marketplace releases go through automated security and
+privacy reviews.
+
+<details>
+<summary><strong>Build a plugin: manifest and local install</strong></summary>
+
+Each plugin has an [open-bot.plugin.json](examples/stock-dashboard/open-bot.plugin.json)
+manifest. This smaller example shows how a dashboard card reads `count` from
+a Bun server at `server/server.ts`. The server supplies the data; open-bot
+renders the card and refreshes it every ten seconds.
+
+```jsonc
+{
+  "id": "stock-summary",
+  "name": "Stock Summary",
+  "version": "1.0.0",
+  "description": "Show the current stock count in Apps.",
+  "author": "you",
+  "repo": "you/open-bot-stock-summary",
+  "category": "utilities",
+  "files": [{ "name": "server.ts", "source": "server/server.ts" }],
+  "dashboard": { "pages": { "entry": "server.ts" },
+    "tabs": [{
+      "id": "summary",
+      "title": "Summary",
+      "kind": "page",
+      "dataUrl": "/api/summary",
+      "pollSeconds": 10,
+      "cards": [{ "kind": "stat", "label": "Items in stock", "value": "$.count" }]
+    }]
+  }
+}
+```
+
+To try the **complete example**, run these commands in a terminal **inside
+the bot's desktop**, from a checkout of this repository there:
+
+```sh
+ob-plugin validate examples/stock-dashboard
+ob-plugin install --path examples/stock-dashboard
+```
+
+Open **Apps → Stock Dashboard**, add an item in **Stock**, then check **Summary**.
+To start your own plugin, run `ob-plugin new my-plugin`. It creates
+`~/plugins-create/my-plugin` with a starter manifest and schema.
+
+[Plugin guide](https://docs.open-bot.app/docs/plugins) · [CLI reference](https://docs.open-bot.app/docs/ob-plugin) · [Publishing](https://docs.open-bot.app/docs/marketplace)
+
+</details>
+
+## How it works
+
+The browser connects to a Bun control plane that serves the dashboard, stores
+accounts and schedules in SQLite, and starts each user's containers through
+the host Docker socket.
+
+<p align="center">
+  <img src="assets/architecture.svg" alt="The control plane connects the dashboard to each user's desktop and OpenViking memory on one Docker host" width="800">
+</p>
+
+Each user gets a Linux desktop running OpenCode, a noVNC service for screen
+access and an OpenViking memory service. **Threads have separate screens but
+share that user's filesystem.** Docker volumes keep the workspace, browser
+profiles and memory across restarts.
+
+You host the workstation and choose the models. If you connect a cloud
+provider, it processes the requests sent to it, including any files or
+context included in those requests.
+
+[Architecture](https://docs.open-bot.app/docs/architecture) · [Configuration](https://docs.open-bot.app/docs/configuration) · [Security watchdog](https://docs.open-bot.app/docs/watchdog)
+
+## Updating
+
+From the repository on the Docker host:
+
+```sh
+git pull --ff-only
+bun install
 bun run update
 ```
 
-Rebuilds desktop images, recreates the control container, and restarts running
-desktops — volumes are kept, so browser logins and installed packages survive.
-Add `-- --pull-viking` to also pull OpenViking.
-
-## Documentation
-
-| | |
-| --- | --- |
-| [Setup](https://docs.open-bot.app/docs/setup) | Install, first login, providers |
-| [Architecture](https://docs.open-bot.app/docs/architecture) | How the pieces fit |
-| [Configuration reference](https://docs.open-bot.app/docs/configuration) | Every env var and setting |
-| [Plugin system](https://docs.open-bot.app/docs/plugins) · [Marketplace](https://docs.open-bot.app/docs/marketplace) | Writing and publishing plugins |
-| [Voice](https://docs.open-bot.app/docs/voice) · [Native apps](https://docs.open-bot.app/docs/native-apps) · [Media vault](https://docs.open-bot.app/docs/media-vault) | Feature guides |
+The updater rebuilds the images, brings up the control plane and restarts
+idle desktops. It keeps the volumes and skips busy desktops by default.
+Restart skipped desktops once their work finishes to pick up the new image.
+Use `bun run update -- --pull-viking` to refresh OpenViking as well.

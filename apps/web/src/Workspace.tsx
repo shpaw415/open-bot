@@ -33,6 +33,7 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import AgentOrb from "./AgentOrb"
+import { ThreadQuestions } from "./AgentQuestions"
 import {
   ApiHttpError,
   api,
@@ -217,6 +218,7 @@ import {
   PreviewPane,
   usePreviewPower,
 } from "./PreviewView"
+import { Providers } from "./Providers"
 import { PluginActionRow, pluginActionsOf } from "./plugin-actions"
 import { pluginTabs } from "./plugin-tabs"
 import { type PluginCardSpec, PluginCards, usePlugins } from "./plugin-ui"
@@ -1612,6 +1614,7 @@ function Composer({
   onEffort,
   userId,
   modelsError,
+  connectAccount,
   onReloadModels,
 }: {
   sessionId: string
@@ -1660,6 +1663,7 @@ function Composer({
   onEffort: (value: string) => void
   userId: string
   modelsError: string
+  connectAccount: ReactNode
   onReloadModels: () => void
 }) {
   // An example chosen while a draft exists must never silently replace it:
@@ -2244,28 +2248,29 @@ function Composer({
         }
         sx={{ p: slim ? 0.5 : mobile ? 0.75 : 1 }}
       >
-        {modelsError ? (
-          <Stack
-            direction="row"
-            spacing={0.5}
-            alignItems="center"
-            sx={{ flexWrap: "wrap", rowGap: 0.5 }}
-          >
-            <Typography variant="caption" color="error" sx={{ flex: 1 }}>
-              {modelsError}
-            </Typography>
-            {running ? (
-              <Button
-                size="small"
-                variant="text"
-                startIcon={<RefreshIcon width={16} height={16} />}
-                onClick={onReloadModels}
-              >
-                Reload
-              </Button>
-            ) : null}
-          </Stack>
-        ) : null}
+        {connectAccount ||
+          (modelsError ? (
+            <Stack
+              direction="row"
+              spacing={0.5}
+              alignItems="center"
+              sx={{ flexWrap: "wrap", rowGap: 0.5 }}
+            >
+              <Typography variant="caption" color="error" sx={{ flex: 1 }}>
+                {modelsError}
+              </Typography>
+              {running ? (
+                <Button
+                  size="small"
+                  variant="text"
+                  startIcon={<RefreshIcon width={16} height={16} />}
+                  onClick={onReloadModels}
+                >
+                  Reload
+                </Button>
+              ) : null}
+            </Stack>
+          ) : null)}
         <JoinedFiles
           files={joined}
           onRemove={(id) =>
@@ -3025,6 +3030,9 @@ export function Workspace({
   const [models, setModels] = useState<Model[]>([])
   const [modelsLoading, setModelsLoading] = useState(false)
   const [modelsError, setModelsError] = useState("")
+  const [setupOpen, setSetupOpen] = useState(false)
+  const setupLabel =
+    me.language === "fr" ? "Connecter un compte IA" : "Connect an AI account"
   const [model, setModel] = useState(
     me.model?.providerID && me.model.modelID
       ? `${me.model.providerID}/${me.model.modelID}`
@@ -4305,13 +4313,8 @@ export function Workspace({
         (item) => item.providerID && item.modelID,
       )
       setModels(next)
-      setModelsError(
-        next.length === 0
-          ? body.connected?.length
-            ? "no models available — retrying"
-            : "no providers connected — add one on the Config page"
-          : "",
-      )
+      // Keyless subscription adapters can be listed even before sign-in.
+      setModelsError(next.length ? "" : "no-accounts")
     } catch (caught) {
       setModels([])
       setModelsError(
@@ -6581,6 +6584,9 @@ export function Workspace({
               <CircularProgress size={1.2} />
             ) : null}
           </Stack>
+          {tab === "chat" && sessionId ? (
+            <ThreadQuestions threadId={sessionId} />
+          ) : null}
           {tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
             <PluginActionRow
               actions={pluginActions}
@@ -7313,6 +7319,16 @@ export function Workspace({
                     onEffort={selectEffort}
                     userId={me.id}
                     modelsError={modelsError}
+                    connectAccount={
+                      modelsError === "no-accounts" && running ? (
+                        <Button
+                          variant="contained"
+                          onClick={() => setSetupOpen(true)}
+                        >
+                          {setupLabel}
+                        </Button>
+                      ) : null
+                    }
                     onReloadModels={() => void loadModels()}
                   />
                 </Paper>
@@ -7812,6 +7828,30 @@ export function Workspace({
             onClose={() => setRelayTarget(null)}
           />
 
+          {setupOpen && (
+            <AccessibleDialog
+              open
+              aria-label={setupLabel}
+              onClose={() => setSetupOpen(false)}
+            >
+              <DialogTitle>{setupLabel}</DialogTitle>
+              <DialogContent>
+                <Providers
+                  language={me.language}
+                  onPick={(key) => {
+                    selectModel(key)
+                    setSetupOpen(false)
+                    void loadModels()
+                  }}
+                />
+              </DialogContent>
+              <DialogActions>
+                <Button onClick={() => setSetupOpen(false)}>
+                  {me.language === "fr" ? "Fermer" : "Close"}
+                </Button>
+              </DialogActions>
+            </AccessibleDialog>
+          )}
           {renameTarget ? (
             <AccessibleDialog
               open

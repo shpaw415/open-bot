@@ -7,7 +7,9 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot } from "react-dom/client"
+import { QuestionsProvider, ThreadQuestions } from "./AgentQuestions"
 import type { Me } from "./api"
+import { NewCronResults } from "./CronResults"
 import { CronView } from "./CronView"
 import { atMsToLocalInput } from "./dashboard-data"
 
@@ -102,6 +104,161 @@ async function flush(ms: number) {
 function buttons(container: HTMLElement): HTMLButtonElement[] {
   return [...container.querySelectorAll("button")] as HTMLButtonElement[]
 }
+
+test("defer a decision, reopen from its thread and explicitly submit a choice", async () => {
+  const realSocket = globalThis.WebSocket
+  const realFetch = globalThis.fetch
+  const hasFocus = document.hasFocus
+  document.hasFocus = () => true
+  globalThis.WebSocket = class {
+    close() {}
+  } as unknown as typeof WebSocket
+  const question = {
+    id: "q",
+    label: "Bilan",
+    threadId: "thread",
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 60000,
+    spec: {
+      kind: "decision",
+      title: "Source indisponible",
+      context: "Deux essais",
+      question: "Quelle source utiliser ?",
+      options: ["Sauvegarde", "Autre site"],
+      recommended: 1,
+    },
+  }
+  const answers: unknown[] = []
+  let fresh = true
+  globalThis.fetch = (async (url, init) => {
+    if (url === "/api/questions/q/answer")
+      answers.push(JSON.parse(String(init?.body)))
+    if (url === "/api/questions" || url === "/api/questions/claim") {
+      const claimed = url === "/api/questions/claim" && fresh ? ["q"] : []
+      if (claimed.length) fresh = false
+      return Response.json({
+        questions: answers.length ? [] : [question],
+        claimed,
+      })
+    }
+    return Response.json([])
+  }) as typeof fetch
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  const button = (label: string) =>
+    must(buttons(container).find((b) => b.textContent?.includes(label)))
+  try {
+    act(() =>
+      root.render(
+        <StrictMode>
+          <QuestionsProvider>
+            <ThreadQuestions threadId="thread" />
+            <NewCronResults onOpenThread={() => {}} />
+          </QuestionsProvider>
+        </StrictMode>,
+      ),
+    )
+    await flush(180)
+    expect(container.textContent).toContain("Sauvegarde · Recommandé")
+    expect(button("Envoyer la réponse").disabled).toBe(true)
+    act(() => button("Décider plus tard").click())
+    window.dispatchEvent(new Event("focus"))
+    await flush(180)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(answers).toEqual([])
+    act(() => button("Répondre à l’automatisation").click())
+    act(() =>
+      must(
+        container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1],
+      ).click(),
+    )
+    await act(async () => button("Envoyer la réponse").click())
+    expect(answers).toEqual([{ action: "choice", index: 1 }])
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+    expect(container.textContent).not.toContain("Répondre à l’automatisation")
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    document.hasFocus = hasFocus
+    globalThis.fetch = realFetch
+    globalThis.WebSocket = realSocket
+  }
+})
+
+test("only the foreground dashboard requests output and live results join the same dialog", async () => {
+  const realSocket = globalThis.WebSocket
+  const realFetch = globalThis.fetch
+  const hasFocus = document.hasFocus
+  let focused = false
+  document.hasFocus = () => focused
+  let emit = () => {}
+  class Socket {
+    onmessage?: (event: { data: string }) => void
+    constructor() {
+      emit = () => this.onmessage?.({ data: '{"type":"cron.notices"}' })
+    }
+    close() {}
+  }
+  globalThis.WebSocket = Socket as unknown as typeof WebSocket
+  const result = {
+    id: "first",
+    jobName: "Bilan",
+    jobId: "j1",
+    summary: "**Premier rapport**",
+    createdAt: Date.now(),
+    deliverySessionId: "thread",
+  }
+  const batches = [
+    [result, { ...result, id: "second", summary: "Autre rapport" }],
+    [{ ...result, id: "live", jobName: "Veille", summary: "Mise à jour" }],
+  ]
+  globalThis.fetch = (async (url, init) => {
+    if (url !== "/api/cron/notices/claim" || init?.method !== "POST")
+      return Response.json({})
+    return Response.json(batches.shift() ?? [])
+  }) as typeof fetch
+  const opened: string[] = []
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  try {
+    act(() => {
+      root.render(
+        <StrictMode>
+          <NewCronResults onOpenThread={(id) => opened.push(id)} />
+        </StrictMode>,
+      )
+    })
+    await flush(150)
+    expect(batches).toHaveLength(2)
+    focused = true
+    window.dispatchEvent(new Event("focus"))
+    await flush(150)
+    expect(container.querySelector("strong")?.textContent).toBe(
+      "Premier rapport",
+    )
+    expect(container.textContent).toContain("Autre rapport")
+    emit()
+    await flush(150)
+    expect(container.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(container.querySelectorAll("article")).toHaveLength(3)
+    expect(container.textContent).toContain("Mise à jour")
+    const openThread =
+      container.querySelector<HTMLButtonElement>("article button")
+    act(() => must(openThread).click())
+    expect(opened).toEqual(["thread"])
+    window.dispatchEvent(new Event("focus"))
+    await flush(150)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  } finally {
+    await act(async () => root.unmount())
+    container.remove()
+    document.hasFocus = hasFocus
+    globalThis.fetch = realFetch
+    globalThis.WebSocket = realSocket
+  }
+})
 
 describe("CronView — search field (rendered)", () => {
   test("loaded jobs come with a search field above the list", async () => {

@@ -174,13 +174,12 @@ test("notes are scoped to the conversation and survive a switch", async () => {
 })
    ```
 
-2. **The installed copy, server side.** `ob-plugin install --path ~/plugins-create/<slug>` (a local install runs `bun --hot`), then `ob-plugin page <slug>` for the port. Your server's `db("query" | "exec")` now carries the page token the control plane issued it — a token no command prints for you — so let the route that reads the database also take the exact owner token, then call it with what `ob-plugin owner-token <slug>` prints: rows back over loopback prove the whole server → control plane → database path. Take the exact token only — the scaffold's `ownerAuthorized()` is open while no owner token is configured and would open the route to anyone. Under a bare `bun server/server.ts` the page token was never issued, so the same route answers its failure (502 in the reference plugin) — assert that too, and never show it as empty data.
+2. **The installed copy, server side.** After `review.md` and isolated tests, `ob-plugin install --path ~/plugins-create/<slug>` installs a snapshot. Use `ob-plugin page <slug>` for the port. Call a database read route that accepts the exact owner token with `ob-plugin owner-token <slug>` inside the command, never printing the credential. Rows prove the server → control plane → database path. Reject a guard that is open while no owner token is configured; reject placeholders too. A preview token is not valid for the installed database. Never show an error as empty data.
 
    ```ts
    const notesAuthorized = (req: Request) =>
      authorized(req) ||
-     (expectedOwner !== "" &&
-       expectedOwner !== "dev-preview" &&
+     (expectedOwner !== "" && expectedOwner !== "dev-preview" &&
        req.headers.get("x-open-bot-owner-token") === expectedOwner)
    ```
 3. **The button is the user's click.** You cannot press it. After 1 and 2, end with one line asking the person to click the button in their chat (it stays disabled until a conversation is open when it declares `context`) and say what should happen — or state plainly that the pane is unverified. Never report the pane as tested.

@@ -96,7 +96,7 @@ const TAB_ICONS: Record<ConfigTab, React.ReactNode> = {
 
 /** One short line per section — what it decides, not an app inventory. */
 const TAB_DESCRIPTIONS: Record<ConfigTab, string> = {
-  providers: "Les services de modèles que cet environnement peut utiliser.",
+  providers: "Connectez un compte IA pour discuter avec Open-bot.",
   keys: "Clés partagées des services et clés des extensions.",
   chat: "Modèle par défaut et profondeur de réflexion de chaque réponse.",
   memory: "Modèles de mémoire de l’assistant (embeddings et langue).",
@@ -617,10 +617,17 @@ function renderSection(
   onChanged: () => void,
   readOnly: boolean,
   lockedModel: boolean,
+  onChat?: () => void,
 ) {
   switch (tab) {
     case "providers":
-      return <Providers />
+      return (
+        <Providers
+          language={me.language}
+          onChanged={onChanged}
+          onChat={onChat}
+        />
+      )
     case "keys":
       return (
         <>
@@ -692,12 +699,14 @@ export function Config({
   me,
   tab,
   onTab,
+  onChat,
   onChanged,
 }: {
   me: Me
   /** Active section from the URL; "" only on the mobile group list. */
   tab: ConfigTab | ""
   onTab: (next: ConfigTab | "") => void
+  onChat?: () => void
   onChanged: () => void
 }) {
   const mobile = useMobile()
@@ -813,6 +822,7 @@ export function Config({
           onChanged,
           readOnly,
           team.lockModelPicker,
+          onChat,
         )}
       </Stack>
     </Box>

@@ -7,6 +7,7 @@ import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Admin } from "./Admin"
 import { AgentNotices } from "./AgentNotices"
+import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
 import { api, type Me } from "./api"
 import {
@@ -24,6 +25,7 @@ import {
   useLocationSearch,
 } from "./back-nav"
 import { Config } from "./Config"
+import { NewCronResults } from "./CronResults"
 import { CronView } from "./CronView"
 import { ConversationsProvider } from "./conversations"
 import { Dashboard } from "./Dashboard"
@@ -618,20 +620,22 @@ export function App() {
   // own.
   return (
     <ConversationsProvider key={me.id} identity={me.id}>
-      <PluginsProvider active={Boolean(me)} identity={me.id}>
-        <Shell
-          me={me}
-          setMe={setMe}
-          path={path}
-          mobile={mobile}
-          go={go}
-          goExact={goExact}
-          replace={replace}
-          confirmDirty={confirmDirty}
-          onToggleTheme={toggle}
-          themeMode={mode}
-        />
-      </PluginsProvider>
+      <QuestionsProvider>
+        <PluginsProvider active={Boolean(me)} identity={me.id}>
+          <Shell
+            me={me}
+            setMe={setMe}
+            path={path}
+            mobile={mobile}
+            go={go}
+            goExact={goExact}
+            replace={replace}
+            confirmDirty={confirmDirty}
+            onToggleTheme={toggle}
+            themeMode={mode}
+          />
+        </PluginsProvider>
+      </QuestionsProvider>
     </ConversationsProvider>
   )
 }
@@ -1254,6 +1258,7 @@ function Shell({
           me={me}
           tab={route.tab}
           onTab={(next) => paneGo(configPath(next))}
+          onChat={paneOpenNewThread}
           onChanged={() => {
             void api<Me>("/api/me")
               .then(setMe)
@@ -1503,6 +1508,7 @@ function Shell({
       </Drawer>
 
       <AgentNotices onOpen={openReply} />
+      <NewCronResults onOpenThread={openReply} />
 
       <ResetApprovals />
     </Box>

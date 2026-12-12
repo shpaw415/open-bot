@@ -1,130 +1,123 @@
+import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
-
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
-;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
-
-import { describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { CliSubscriptions } from "./Providers"
+import { loginPrompt } from "./ProviderLogin"
+import { accounts, Providers } from "./Providers"
 
-type Item = Parameters<typeof CliSubscriptions>[0]["items"][number]
-
-const many = Array.from({ length: 9 }, (_, index) => ({
-  id: `gemini-${index}`,
-  name: `Gemini ${index}`,
-}))
-
-function item(overrides: Partial<Item> = {}): Item {
-  return {
-    id: "claude-code",
-    label: "Claude Code",
-    description: "",
-    installed: true,
-    loggedIn: false,
-    account: null,
-    models: [{ id: "opus", name: "Claude Code · Opus" }],
-    ...overrides,
-  }
+const own = !GlobalRegistrator.isRegistered
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+if (own) GlobalRegistrator.register({ url: "http://localhost/" })
+afterAll(async () => {
+  if (own) await GlobalRegistrator.unregister()
+})
+const sub = {
+  id: "codex",
+  label: "Codex",
+  installed: true,
+  loggedIn: true,
+  account: "person@example.com",
+}
+const catalog = {
+  providers: { connected: ["codex"] },
+  cliProviders: { available: true, items: [sub] },
 }
 
+test("subscription status overrides a keyless catalog entry", () => {
+  expect(accounts(catalog)).toHaveLength(1)
+  const data = {
+    ...catalog,
+    cliProviders: { available: true, items: [{ ...sub, loggedIn: false }] },
+  }
+  expect(accounts(data)[0]).toMatchObject({
+    name: "ChatGPT",
+    connected: false,
+    featured: true,
+  })
+  data.cliProviders.items[0].installed = false
+  expect(accounts(data)).toHaveLength(0)
+})
+test("distinguishes provider codes, pasted codes and keys from link values", () => {
+  expect(loginPrompt("Enter this code on the page:\nABCD-1234").device).toBe(
+    "ABCD-1234",
+  )
+  expect(
+    loginPrompt("https://example.test/?code=ABCD-1234").device,
+  ).toBeUndefined()
+  expect(loginPrompt("Paste authorization code here:").code).toBe(true)
+  expect(loginPrompt("Enter your API key").key).toBe(true)
+})
 async function render(
-  props: Partial<Parameters<typeof CliSubscriptions>[0]> = {},
+  lockedAuth: boolean,
+  run: (
+    click: (text: string) => Promise<void>,
+    host: HTMLElement,
+    requests: string[],
+    picked: string[],
+  ) => Promise<void>,
 ) {
+  const original = globalThis.fetch
+  const requests: string[] = []
+  const picked: string[] = []
   const host = document.createElement("div")
   document.body.append(host)
   const root = createRoot(host)
-  const logins: string[] = []
-  const logouts: string[] = []
-  await act(async () => {
-    root.render(
-      <CliSubscriptions
-        items={[]}
-        available
-        teamLockedAuth={false}
-        loginBusy={false}
-        mobile={false}
-        onLogin={(id) => logins.push(id)}
-        onLogout={(id) => logouts.push(id)}
-        {...props}
-      />,
+  globalThis.fetch = (async (url, init) => {
+    requests.push(`${init?.method ?? "GET"} ${url}`)
+    if (String(url).endsWith("/models"))
+      return Response.json({
+        models: [
+          { providerID: "other", modelID: "wrong" },
+          { providerID: "codex", modelID: "chosen" },
+        ],
+      })
+    if (String(url).endsWith("/logout")) return Response.json({ ok: false })
+    return Response.json({ ...catalog, team: { lockedAuth } })
+  }) as typeof fetch
+  try {
+    await act(async () =>
+      root.render(
+        <Providers language="en" onPick={(key) => picked.push(key)} />,
+      ),
     )
-  })
-  const click = async (text: string) => {
-    const button = [...host.querySelectorAll("button")].find((node) =>
-      node.textContent?.includes(text),
+    await run(
+      async (text) => {
+        const button = Array.from(host.querySelectorAll("button")).find(
+          (el) => el.textContent?.trim() === text,
+        )
+        if (!button) throw new Error(`missing ${text}: ${host.textContent}`)
+        await act(async () => button.click())
+      },
+      host,
+      requests,
+      picked,
     )
-    if (!button) throw new Error(`no button "${text}"`)
-    await act(async () => {
-      button.click()
-    })
+  } finally {
+    globalThis.fetch = original
+    await act(async () => root.unmount())
+    host.remove()
   }
-  return { host, click, logins, logouts }
 }
-
-describe("CLI subscriptions card", () => {
-  test("one row per CLI: label, state, models, and the login action", async () => {
-    const { host, click, logins } = await render({
-      items: [
-        item(),
-        item({
-          id: "antigravity",
-          label: "Antigravity",
-          loginHint: "Pick Google OAuth, then paste the code.",
-          models: many,
-        }),
-      ],
-    })
-    const text = host.textContent ?? ""
-    expect(text).toContain("Claude Code")
-    expect(text).toContain("Claude Code · Opus")
-    expect(text).toContain("Antigravity")
-    // A CLI with dozens of models names the count and the first few.
-    expect(text).toContain("9 models · Gemini 0 · Gemini 1 · Gemini 2 · …")
-    expect(text).not.toContain("Gemini 8")
-    // The hint tells how this CLI's sign-in completes.
-    expect(text).toContain("Pick Google OAuth, then paste the code.")
-    expect(
-      [...host.querySelectorAll("button")].map((n) => n.textContent),
-    ).toEqual(["Log in", "Log in"])
-    await click("Log in")
-    expect(logins).toEqual(["claude-code"])
-  })
-
-  test("a signed-in CLI shows its account, no hint, and logs out", async () => {
-    const { host, click, logouts } = await render({
-      items: [
-        item({
-          loggedIn: true,
-          account: "a@b.test",
-          loginHint: "Pick Google OAuth, then paste the code.",
-        }),
-      ],
-    })
-    const text = host.textContent ?? ""
-    expect(text).toContain("Connected · a@b.test")
-    expect(text).not.toContain("Pick Google OAuth")
-    await click("Log out")
-    expect(logouts).toEqual(["claude-code"])
-  })
-
-  test("a missing CLI cannot be logged into; an older card has no hint", async () => {
-    const { host } = await render({
-      items: [
-        item({ installed: false }),
-        item({ id: "muse-code", label: "Muse", loginHint: undefined }),
-      ],
-    })
-    const text = host.textContent ?? ""
-    expect(text).toContain("Not installed")
-    expect(text).not.toContain("Pick Google OAuth")
-    expect(text).toContain("Muse")
-  })
-
-  test("team mode replaces the actions with the team note", async () => {
-    const { host } = await render({ items: [item()], teamLockedAuth: true })
-    expect(host.querySelectorAll("button")).toHaveLength(0)
-    expect(host.textContent).toContain("Géré par l’équipe")
-  })
-})
+test("team members see shared accounts without edit actions", () =>
+  render(true, async (_, host) => {
+    expect(host.textContent).toContain("team administrator")
+    expect(host.textContent).not.toContain("Manage")
+    expect(host.textContent).toContain(sub.account)
+  }))
+test("chat uses only models for the selected account without changing defaults", () =>
+  render(false, async (click, host, requests, picked) => {
+    await click("Manage")
+    await click("Check connection")
+    expect(host.textContent).not.toContain("wrong")
+    await click("Use in this chat")
+    expect(picked).toEqual(["codex/chosen"])
+    expect(requests.every((r) => r.startsWith("GET"))).toBe(true)
+  }))
+test("disconnect needs confirmation and failed logout stays visible", () =>
+  render(false, async (click, host, requests) => {
+    await click("Manage")
+    await click("Disconnect")
+    expect(requests.some((r) => r.includes("/logout"))).toBe(false)
+    await click("Disconnect ChatGPT")
+    expect(host.textContent).toContain("Could not confirm disconnection")
+  }))

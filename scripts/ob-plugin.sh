@@ -30,6 +30,9 @@ Usage:
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
                                       sources, repo + v<version> tag, UI build (8 MB cap), bun test;
                                       warns on CONFIG.md placeholder, JavaScript, personal information
+   ob-plugin council start DIR --from SESSION   start independent source review before execution
+   ob-plugin council finish DIR       verify all verdicts before ob-thread council close NAME
+   ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
                                       (exit 0 passed, 3 in flight, 1 failed or rejected)
    ob-plugin guard status ID          show the plugin's maintenance guard cron
@@ -80,6 +83,8 @@ Plugin layout (DIR):
                          read it with `ob-plugin guide <id>` before configuring.
 
 Publish checklist (run before ob-plugin publish):
+  Review every revision first: ob-plugin council start DIR --from SESSION,
+  then finish DIR, close the council, check DIR and test the approved files.
   cd ~/plugins-create/NAME
   git init -b main && git add -A && git commit -m "v1.0.0"
   gh repo create OWNER/NAME --public --source . --push
@@ -848,7 +853,35 @@ bundle_line() {
 cmd="$1"
 shift
 
+review_check() {
+  review_path=$(realpath -e -- "$1") || exit 1
+  review_body=$(jq -cn --arg path "$review_path" '{action:"check",path:$path}')
+  review_result=$(request POST /api/plugins/council "$review_body" 60) || exit 1
+  fail_on_error "$review_result"
+  if ! printf '%s' "$review_result" | jq -e '.approved == true and (.revision | test("^[0-9a-f]{64}$"))' >/dev/null; then
+    echo 'ob-plugin: no verified council approval; run ob-plugin council start DIR --from SESSION' >&2
+    exit 1
+  fi
+}
+
 case "$cmd" in
+  council)
+    case "${1:-}" in
+      start) [ "$#" -eq 4 ] && [ "$3" = --from ] && [ -n "$4" ] || { usage; exit 2; } ;;
+      finish|check) [ "$#" -eq 2 ] || { usage; exit 2; } ;;
+      *) usage; exit 2 ;;
+    esac
+    if [ "$1" = check ]; then
+      review_check "$2"
+      printf '%s\n' "$review_result"
+    else
+      dir=$(realpath -e -- "$2") || exit 1
+      body=$(jq -cn --arg path "$dir" --arg action "$1" --arg from "${4:-}" '{action:$action,path:$path,from:$from}')
+      out=$(request POST /api/plugins/council "$body")
+      fail_on_error "$out"
+      printf '%s\n' "$out" | jq -e --arg action "$1" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
+    fi
+    ;;
   new)
     [ $# -eq 1 ] || { usage; exit 2; }
     name="$1"
@@ -898,8 +931,8 @@ case "$cmd" in
 // Page server entry (Bun runs .ts natively, no build step).
 // Env: OPEN_BOT_PAGE_PORT, OPEN_BOT_PAGE_TOKEN, OPEN_BOT_PLUGIN_ID, and
 // OPEN_BOT_PAGE_UI on frozen installs (the control plane bundles index.html
-// into one self-contained file at install). Local installs and previews run
-// this checkout with bun --hot and import index.html live instead.
+// into one self-contained file at install). Reviewed local installs import
+// index.html from a snapshot. Only development previews hot-reload edits.
 
 const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740)
 
@@ -1049,9 +1082,14 @@ EOF
     cat > "$stage/README.md" <<EOF
 # $name
 
-open-bot plugin. Edit \`$MANIFEST_FILE\`, then install it locally:
+open-bot plugin. After editing \`$MANIFEST_FILE\`, get source approval before testing, installing or publishing:
 
 \`\`\`sh
+ob-plugin council start ~/plugins-create/$name --from SESSION
+# After all members approve:
+ob-plugin council finish ~/plugins-create/$name
+ob-thread council close NAME
+ob-plugin council check ~/plugins-create/$name
 ob-plugin validate ~/plugins-create/$name
 ob-plugin install --path ~/plugins-create/$name
 \`\`\`
@@ -1513,6 +1551,8 @@ EOF
     else
       echo "ob-plugin: the control plane did not answer the manifest pre-check; the publish request validates it itself" >&2
     fi
+    # Even --yes and --no-commit must stop before a dev push or tag move.
+    review_check "$dir"
     if [ "$dev" -eq 1 ]; then
       if [ "$stable" -eq 1 ]; then
         echo "ob-plugin: --dev stages a dev tag (e.g. beta-1); manifest version is $version" >&2
@@ -1531,6 +1571,11 @@ EOF
             git -C "$dir" commit -m "v$version" >/dev/null
           fi
         fi
+        if [ -n "$(git -C "$dir" status --porcelain)" ]; then
+          echo 'ob-plugin: commit the reviewed checkout before pushing' >&2
+          exit 1
+        fi
+        review_check "$dir"
         branch=$(git -C "$dir" rev-parse --abbrev-ref HEAD)
         git -C "$dir" push origin "$branch"
         git -C "$dir" tag -f "v$version" >/dev/null
@@ -1562,7 +1607,7 @@ EOF
         fi
       fi
     fi
-    body=$(jq -n --slurpfile m "$file" '{manifest: $m[0]}')
+    body=$(jq -n --slurpfile m "$file" --arg path "$review_path" '{manifest: $m[0], path:$path}')
     out=$(request POST /api/plugins/publish "$body")
     fail_on_error "$out"
     security_status=$(printf '%s' "$out" | jq -r '.marketplace.security.status // empty')
@@ -1864,8 +1909,9 @@ EOF
     # Run the plugin's own tests when any exist (advisory: doctor is author-
     # invoked, so flaky tests cost the author a look — never a publish gate).
     if command -v bun >/dev/null 2>&1 && ls "$dir"/*.test.ts >/dev/null 2>&1; then
+      review_check "$dir"
       test_log=$(mktemp)
-      if (cd "$dir" && bun test) > "$test_log" 2>&1; then
+      if (cd "$dir" && ob-sandbox check && ob-sandbox run --copy -- bun test) > "$test_log" 2>&1; then
         echo "tests: ok"
       else
         echo "tests: FAILED — tail of bun test output:" >&2
@@ -2125,7 +2171,7 @@ EOF
     port=$(printf '%s' "$out" | jq -r '.port')
     case "$(printf '%s' "$out" | jq -r '.source // ""')" in
       local)
-        echo "page server for $1 restarted on port $port (local install — the checkout hot-reloads via bun --hot, no restart needed after edits)"
+        echo "page server for $1 restarted on port $port (local install — review and reinstall to apply edits)"
         ;;
       *)
         echo "page server for $1 restarted on port $port (marketplace install serves the frozen copy — restart lands edits)"

@@ -138,7 +138,7 @@ ob-cron list | models | set ID [...|--clear-script|--clear-model|--clear-persona
 ## ob-persona — personalities
 
 ```sh
-ob-persona list
+ob-persona list [--verbose]
 ob-persona add --name NAME --instruction TEXT
 ob-persona update ID [--name ...] [--instruction ...] [--skills "a,b" | --skills none | --skills-clear]
                    [--skills-append NAME | --skills-remove NAME]
@@ -147,6 +147,8 @@ ob-persona remove ID
 ```
 
 Built-ins (`assistant`, `plugin-creator`) cannot be renamed or edited in their base fields; their scopes extend with `--skills-append`/`--mcp-append` (the Assistant loads every skill already). See [Persona scopes](/docs/agent#persona-scopes).
+
+For a plugin persona, select **Config → Personas → Edit scope & details** and pick extras under **Added by you**, or run `ob-persona update ID --skills-append research,media --mcp-append files`. Use the persona ID from `ob-persona list --verbose`. Additions are stored separately from plugin defaults. An omitted list allows everything in that category. An empty plugin MCP list allows only servers you add. **Block all** overrides both defaults and additions.
 
 ## ob-backup — backups
 

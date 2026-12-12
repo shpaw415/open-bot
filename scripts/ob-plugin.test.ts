@@ -2460,6 +2460,7 @@ function publishCurl(
   polls: string[],
   publishResponse = PUBLISH_QUEUED,
   validateResponse = "",
+  approval = JSON.stringify({ approved: true, revision: "a".repeat(64) }),
 ) {
   const quote = (text: string) => text.replace(/'/g, `'\\''`)
   const bin = join(home, "bin")
@@ -2473,6 +2474,7 @@ echo "$url" >> "$HOME/curl.urls"
 case "$url" in
   *raw.githubusercontent.com*) exit 0 ;;
   */api/plugins/market) printf '%s\\n' '{"plugins":[]}' ;;
+  */api/plugins/council) printf '%s\\n' '${quote(approval)}' ;;
   */api/plugins/validate) printf '%s\\n' '${quote(validateResponse)}' ;;
   */api/plugins/publish) printf '%s\\n' '${quote(publishResponse)}' ;;
   */api/plugins/review*)
@@ -2523,6 +2525,44 @@ async function runPublish(
   )
   return { result, summary }
 }
+
+test("an unapproved dev publish stops before git, even with --yes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-review-"))
+  try {
+    const bin = publishCurl(
+      home,
+      [],
+      PUBLISH_QUEUED,
+      '{"ok":true}',
+      '{"approved":false}',
+    )
+    const dir = publishFixture(home)
+    mkdirSync(join(dir, ".git"))
+    writeFileSync(
+      join(dir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "price-scout",
+        repo: "example/price-scout",
+        version: "beta-1",
+      }),
+    )
+    writeFileSync(join(bin, "gh"), "#!/bin/sh\nexit 0\n")
+    writeFileSync(
+      join(bin, "git"),
+      '#!/bin/sh\ntouch "$HOME/git-called"\nexit 1\n',
+      { mode: 0o755 },
+    )
+    const result = await run(home, ["publish", dir, "--dev", "--yes"], bin)
+    expect(result.code).toBe(1)
+    expect(result.stderr).toContain("no verified council approval")
+    expect(existsSync(join(home, "git-called"))).toBe(false)
+    expect(readFileSync(join(home, "curl.urls"), "utf8")).not.toContain(
+      "/api/plugins/publish",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 test("ob-plugin publish refuses a manifest the control plane rejects before touching git", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-publish-"))

@@ -19,6 +19,7 @@ import {
   vikingProviderReady,
 } from "@open-bot/db"
 import { handleAdmin } from "./admin"
+import { questionAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { handleBackupApi } from "./backup-api"
@@ -42,6 +43,7 @@ import {
   normalizeCronRun,
   parseCron,
   parseRunKind,
+  processCronAnswer,
   UNLIMITED_STEPS_AGENT,
 } from "./cron"
 import { handleDelegations, isDelegationsPath } from "./delegations"
@@ -2067,6 +2069,61 @@ async function api(
     const handled = await handleMcp(req, url, db, user, hub, ensure)
     if (handled) return handled
     return json({ error: "not found" }, 404)
+  }
+  // Only the signed-in user may answer. Desktop tokens are never accepted.
+  if (url.pathname.startsWith("/api/questions")) {
+    if (user.disabled || req.headers.has("authorization"))
+      return json({ error: "forbidden" }, 403)
+    const claim =
+      url.pathname === "/api/questions/claim" && req.method === "POST"
+    if (claim || (url.pathname === "/api/questions" && req.method === "GET")) {
+      return json(db.questionInbox(user.id, claim), 200, {
+        "cache-control": "no-store",
+      })
+    }
+    if (req.method !== "POST") return json({ error: "not found" }, 404)
+    if (
+      req.headers.get("content-type")?.split(";")[0] !== "application/json" ||
+      req.headers.get("sec-fetch-site") === "cross-site"
+    )
+      return json({ error: "forbidden" }, 403)
+    const body = await readJson(req)
+    if (url.pathname === "/api/questions/shown") {
+      const ids = body?.ids
+      if (
+        !Array.isArray(ids) ||
+        ids.length > 1000 ||
+        !ids.every((id) => typeof id === "string")
+      )
+        return json({ error: "invalid question IDs" }, 400)
+      db.markQuestionsShown(user.id, ids)
+      return json({ ok: true })
+    }
+    const match = /^\/api\/questions\/([^/]+)\/answer$/.exec(url.pathname)
+    if (!match?.[1]) return json({ error: "not found" }, 404)
+    const q = db.userQuestion(match[1], user.id)
+    if (!q) return json({ error: "question not found" }, 404)
+    const answer = questionAnswer(q.spec, body)
+    if (answer === undefined)
+      return json(
+        { error: "Réponse invalide. Ne transmettez pas de secret." },
+        400,
+      )
+    const resolved = db.answerQuestion(q.id, user.id, answer)
+    if (!resolved)
+      return json({ error: "Question déjà traitée ou expirée." }, 409)
+    hub.emit(user.id, { type: "questions.changed" })
+    if (resolved.source === "cron")
+      void processCronAnswer(db, resolved, hub).catch(() => {})
+    return json({ ok: true }, 202)
+  }
+  // Only a signed-in dashboard visit consumes results, never a desktop token.
+  if (url.pathname === "/api/cron/notices/claim" && req.method === "POST") {
+    const results = db.claimCronNotices(user.id)
+    if (results.length) {
+      hub.emit(user.id, { type: "cron.notices", properties: { viewed: true } })
+    }
+    return json(results, 200, { "cache-control": "no-store" })
   }
   if (isCronPath) return handleCron(req, url, db, user, hub, holdOpen)
   if (isBackupPath) {
@@ -4381,7 +4438,7 @@ async function handleCron(
     const id = String(body.id ?? "").trim()
     if (!id) return json({ error: "id is required" }, 400)
     db.viewCronNotice(id, user.id)
-    hub.emit(user.id, { type: "cron.notices" })
+    hub.emit(user.id, { type: "cron.notices", properties: { viewed: true } })
     return json({ ok: true })
   }
 

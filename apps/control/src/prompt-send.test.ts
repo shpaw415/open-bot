@@ -1,12 +1,13 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { type Db, openDatabase, type User } from "@open-bot/db"
+import * as personas from "./personas"
 import { prepareDashboardPrompt } from "./prompt-send"
 import * as references from "./references"
 import * as screens from "./screens"
 import * as staleWake from "./stale-wake"
 import * as threadTitle from "./thread-title"
 
-// Only the handover line and the stale-wake line are under test here: the
+// Only the team, handover and stale-wake lines are under test here: the
 // rest of the prompt preparation (screen, references, title) is stubbed at
 // its module boundary.
 
@@ -53,6 +54,55 @@ const prepare = () =>
   prepareDashboardPrompt(db, user, "pw", "http://opencode:4096", {}, "branch", {
     parts: [{ type: "text", text: "continue" }],
   })
+
+test("a coordinator can hand off even when its own skill loader is blocked", async () => {
+  setup()
+  db.createUser(user)
+  db.createPersona({
+    id: "limited",
+    userId: user.id,
+    name: "Writer",
+    instruction: "Write concise copy.",
+    skills: null,
+    skillsExtra: null,
+    skillsNone: true,
+    mcp: null,
+    mcpExtra: null,
+    mcpNone: true,
+    createdAt: 1,
+  })
+  db.setThreadPersona(user.id, "branch", "limited")
+  const scope = spyOn(personas, "applyPersonaScope").mockResolvedValue(undefined)
+  try {
+    const system = String((await prepare()).system)
+    expect(system).toContain('open-bot-persona-scope skills="" mcp=""')
+    expect(system).toContain("ob-persona list --verbose")
+    expect(system).toContain("ob-thread start --council")
+    expect(system).not.toContain("say this personality does not include")
+  } finally {
+    scope.mockRestore()
+  }
+})
+
+test("an unbound coordinator gets the roster and a member returns blockers instead", async () => {
+  setup()
+  const coordinator = String((await prepare()).system)
+  expect(coordinator).toContain("ob-persona list --verbose")
+  expect(coordinator).toContain(
+    "ob-thread start --council SLUG --persona ID --from SESSION",
+  )
+  db.createCouncil({ id: "c1", name: "research", userId: user.id, createdAt: 1 })
+  db.setCouncilMember({
+    userId: user.id,
+    sessionId: "branch",
+    councilId: "c1",
+    role: "Researcher",
+    createdAt: 1,
+  })
+  const member = String((await prepare()).system)
+  expect(member).toContain("report the gap to your coordinator")
+  expect(member).not.toContain("ob-thread start")
+})
 
 test("a branch holding inherited delegations is told where the wakes go", async () => {
   setup()

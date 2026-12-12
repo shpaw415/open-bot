@@ -114,12 +114,14 @@ export function pageUiEnv(
 // relative, but the localPath arrives from the outside and gets quoted into a
 // shell command — refuse quotes, backslashes, and escapes from the plugin root).
 export function pageCheckoutEntry(
-  row: Pick<InstalledPlugin, "source" | "localPath">,
+  row: Pick<InstalledPlugin, "source" | "localPath"> &
+    Partial<Pick<InstalledPlugin, "applied">>,
   manifest: PluginManifest,
   entry: string,
 ): string | null {
   if (row.source !== "local" || !row.localPath) return null
-  if (row.localPath.includes("'") || row.localPath.includes("\\")) return null
+  const root = row.applied?.review?.snapshot ?? row.localPath
+  if (root.includes("'") || root.includes("\\")) return null
   if (entry.includes("'") || entry.includes("\\")) return null
   // Preferred: the entry is also a files[] payload, so the checkout path is
   // exactly the installed copy's source. Fall back to <checkout>/<entry> so
@@ -129,8 +131,8 @@ export function pageCheckoutEntry(
   const source = (manifest.files ?? []).find(
     (file) => file.name === entry,
   )?.source
-  if (source && !source.includes("'")) return `${row.localPath}/${source}`
-  return `${row.localPath}/${entry}`
+  if (source && !source.includes("'")) return `${root}/${source}`
+  return `${root}/${entry}`
 }
 
 // Absolute paths only: the resolution runs `test -f <path>` without `--`
@@ -146,9 +148,10 @@ export function isPageCheckoutPath(path: string | null): path is string {
 export function pageServerCmdline(opts: {
   bin: string
   checkoutEntry?: string | null
+  reviewed?: boolean
 }) {
   return opts.checkoutEntry
-    ? `bun --hot run ${opts.checkoutEntry}`
+    ? `bun ${opts.reviewed ? "" : "--hot "}run ${opts.checkoutEntry}`
     : `bun run ${opts.bin}`
 }
 
@@ -165,9 +168,10 @@ export function pageServerCommand(opts: {
   port: number
   bin: string
   checkoutEntry?: string | null
+  reviewed?: boolean
 }) {
   const run = opts.checkoutEntry
-    ? `exec bun --hot run '${opts.checkoutEntry}' >> '${opts.pidFile}.log' 2>&1`
+    ? `exec bun ${opts.reviewed ? "" : "--hot "}run '${opts.checkoutEntry}' >> '${opts.pidFile}.log' 2>&1`
     : `exec bun run '${opts.bin}' >> '${opts.pidFile}.log' 2>&1`
   const cmdline = pageServerCmdline(opts)
   return [
@@ -903,6 +907,8 @@ async function launchPageServerLocked(
     pidWord === "alive" &&
     /^[1-9]\d{0,9}$/.test(pidOut) &&
     cmdOut !== "" &&
+    (!row.applied?.review ||
+      cmdOut === `bun run ${pageCheckoutEntry(row, manifest, entry)}`) &&
     token === priorToken &&
     ownerToken === priorOwner &&
     Number.isInteger(priorPort) &&
@@ -938,8 +944,8 @@ async function launchPageServerLocked(
 
   const port = await pickPort(userId, pluginId)
   const bin = pluginPageBin(pluginId, entry)
-  // Local installs run the checkout copy with --hot (live edits) when it is
-  // still on disk; anything else runs the installed bin.
+  // Only legacy/manual checkouts run with --hot. Never fall back from a
+  // reviewed snapshot to mutable source or a potentially stale installed bin.
   let checkoutEntry = pageCheckoutEntry(row, manifest, entry)
   if (!isPageCheckoutPath(checkoutEntry)) checkoutEntry = null
   if (checkoutEntry) {
@@ -950,6 +956,12 @@ async function launchPageServerLocked(
     ]).catch(() => ({ code: 1, stdout: "", stderr: "" }))
     if (exists.code !== 0) checkoutEntry = null
   }
+  if (row.applied?.review && !checkoutEntry)
+    throw new HttpError(
+      409,
+      "Reviewed snapshot missing; reinstall the plugin",
+      "review_missing",
+    )
 
   const made = await opencodeExecUser(n.opencode, [
     "mkdir",
@@ -1020,6 +1032,7 @@ async function launchPageServerLocked(
           port,
           bin,
           checkoutEntry,
+          reviewed: Boolean(row.applied?.review),
         }),
       ],
       undefined,

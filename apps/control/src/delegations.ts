@@ -1007,6 +1007,9 @@ function wakeText(
     finishes.length === 0
       ? ""
       : ` Member finish time${finishes.length === 1 ? "" : "s"}: ${finishes.map((at) => new Date(at).toISOString()).join(", ")}.`
+  if (group.councilId?.startsWith("plugin-review:")) {
+    return `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval. Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Follow plugin-creator/review.md: on unanimous approval run ob-plugin council finish DIR BEFORE ob-thread council close ${name}, then ob-plugin council check DIR. Otherwise report blockers and require a fresh council. Never re-prompt a reviewer or retry a watchdog stop.`
+  }
   const stalledLine =
     stalled.length > 0
       ? ` Possibly stopped mid-work (their last turn did not end cleanly): ${stalled.join("; ")}. Verify each one's deliverables actually exist before reporting, and relaunch a member whose work is missing with \`ob-thread post <session-id> "continue: ..."\` instead of redoing it yourself.`

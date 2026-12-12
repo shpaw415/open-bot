@@ -124,6 +124,12 @@ function ensureCronNoticeTable(sqlite: Database) {
   if (!columns.has("run_session_id")) {
     sqlite.exec("ALTER TABLE cron_notices ADD COLUMN run_session_id TEXT")
   }
+  if (!columns.has("delivery_session_id")) {
+    sqlite.exec("ALTER TABLE cron_notices ADD COLUMN delivery_session_id TEXT")
+  }
+  if (!columns.has("run_context")) {
+    sqlite.exec("ALTER TABLE cron_notices ADD COLUMN run_context TEXT")
+  }
 }
 
 function ensureThreadScreenTable(sqlite: Database) {
@@ -250,13 +256,14 @@ function ensureThreadQueueTable(sqlite: Database) {
 function ensurePersonaTables(sqlite: Database) {
   sqlite.exec(`
     CREATE TABLE IF NOT EXISTS personas (
-      id TEXT PRIMARY KEY NOT NULL,
+      id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       name TEXT NOT NULL,
       instruction TEXT NOT NULL,
-      created_at INTEGER NOT NULL
+      skills TEXT, skills_extra TEXT, mcp TEXT, mcp_extra TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, id)
     );
-    CREATE INDEX IF NOT EXISTS personas_user ON personas (user_id);
     CREATE TABLE IF NOT EXISTS thread_personas (
       user_id TEXT NOT NULL,
       session_id TEXT NOT NULL,
@@ -323,7 +330,8 @@ function cleanupRemovedBuiltinPersonas(sqlite: Database) {
   const ids = REMOVED_BUILTIN_PERSONAS.map((id) => `'${id}'`).join(", ")
   if (names.has("thread_personas")) {
     sqlite.exec(
-      `UPDATE thread_personas SET persona_id = 'assistant' WHERE persona_id IN (${ids})`,
+      `UPDATE thread_personas SET persona_id = 'assistant' WHERE persona_id IN (${ids})
+       AND NOT EXISTS (SELECT 1 FROM personas WHERE user_id = thread_personas.user_id AND id = thread_personas.persona_id)`,
     )
   }
   if (
@@ -331,7 +339,8 @@ function cleanupRemovedBuiltinPersonas(sqlite: Database) {
     columnNames(sqlite, "cron_jobs").has("persona_id")
   ) {
     sqlite.exec(
-      `UPDATE cron_jobs SET persona_id = NULL WHERE persona_id IN (${ids})`,
+      `UPDATE cron_jobs SET persona_id = NULL WHERE persona_id IN (${ids})
+       AND NOT EXISTS (SELECT 1 FROM personas WHERE user_id = cron_jobs.user_id AND id = cron_jobs.persona_id)`,
     )
   }
   if (names.has("builtin_persona_scopes")) {
@@ -475,6 +484,8 @@ function statementApplicable(
 
 export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureLegacyColumns(sqlite)
+  // Migration 0040 reads the delivery thread from legacy cron jobs.
+  ensureCronJobColumns(sqlite)
   sqlite.exec(`CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
     id SERIAL PRIMARY KEY,
     hash text NOT NULL,

@@ -7,7 +7,7 @@ if (!GlobalRegistrator.isRegistered)
 import { describe, expect, test } from "bun:test"
 import { act, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { type ScopeEntry, type ScopeGroup, ScopePicker } from "./Personalities"
+import { Personalities, type ScopeEntry, type ScopeGroup, ScopePicker } from "./Personalities"
 
 // The picker is controlled: the harness holds the selection the way the
 // persona dialog does, so batch (All) clicks land in the same state.
@@ -107,14 +107,14 @@ const entries: ScopeEntry[] = [
 const dirs: ScopeGroup[] = [{ id: "d1", label: "Research" }]
 
 // mui-lite Chips are clickable divs (.MUI_Chip_Root); Buttons are <button>s.
-function clickables(container: HTMLDivElement) {
+function clickables(container: HTMLElement) {
   return [
     ...container.querySelectorAll("button, .MUI_Chip_Root"),
   ] as HTMLElement[]
 }
 
 function byText(
-  container: HTMLDivElement,
+  container: HTMLElement,
   text: string,
   exact = false,
 ): HTMLElement {
@@ -154,6 +154,43 @@ async function click(el: HTMLElement) {
     el.click()
   })
 }
+
+test("plugin scope editor restores blocked access and saves only additions", async () => {
+  const original = globalThis.fetch
+  const writes: Record<string, unknown>[] = []
+  globalThis.fetch = (async (path, init) => {
+    if (init?.method === "PUT") {
+      writes.push(JSON.parse(String(init.body)))
+      return Response.json({})
+    }
+    if (String(path).endsWith("/skill-catalog"))
+      return Response.json({ skills: entries, mcp: [{ name: "files" }] })
+    return Response.json({ personas: [{
+      id: "p1", name: "Writer", instruction: "Write.", builtin: false,
+      plugin: { id: "writing", name: "Writing" },
+      skills: ["desktop"], skillsExtra: ["media"], mcp: [], mcpNone: true,
+    }] })
+  }) as typeof fetch
+  const { container, root } = await mount(<Personalities />)
+  try {
+    await click(byText(container, "Edit scope & details"))
+    await click(byText(document.body, "research", true))
+    await click(byText(document.body, "Block all servers", true))
+    await click(byText(document.body, "files", true))
+    await click(byText(document.body, "Save personality"))
+    expect(writes).toHaveLength(1)
+    expect(writes[0]).toMatchObject({
+      skillsExtra: ["media", "research"], skillsNone: false,
+      mcpExtra: ["files"], mcpNone: false,
+    })
+    expect(writes[0]).not.toHaveProperty("skills")
+    expect(writes[0]).not.toHaveProperty("mcp")
+  } finally {
+    globalThis.fetch = original
+    await act(async () => root.unmount())
+    container.remove()
+  }
+})
 
 describe("ScopePicker (advanced allowlist)", () => {
   test("renders grouped clouds: directories, plugin sections, Ungrouped", async () => {

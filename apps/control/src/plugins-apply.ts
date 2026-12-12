@@ -57,6 +57,7 @@ import {
   restartPluginPageServer,
   stopPluginPageServer,
 } from "./plugin-pages"
+import { discardSnapshot } from "./plugin-revision"
 import { refreshMentionClashes } from "./references"
 import { flushPendingSkills } from "./skills-routes"
 import { createVikingSkills, skillFileContent } from "./viking-skills"
@@ -158,6 +159,7 @@ export type MarketplaceEntry = {
 }
 
 export type PluginInstallOptions = {
+  review?: PluginAppliedLog["review"]
   settings?: Record<string, string>
   source?: "marketplace" | "local"
   localPath?: string | null
@@ -367,6 +369,7 @@ export async function applyPluginInstall(
     () => {},
   )
   const applied: PluginAppliedLog = {
+    ...(options.review ? { review: options.review } : {}),
     personaIds: [],
     cronJobIds: [],
     skills: [],
@@ -682,7 +685,7 @@ export async function applyPluginInstall(
         db,
         user.id,
         source,
-        localPath,
+        options.review?.snapshot ?? localPath,
         manifest.id,
         entry.version,
       )
@@ -841,6 +844,8 @@ export async function applyPluginInstall(
     })
   }
   db.setInstalledPluginApplied(user.id, manifest.id, applied)
+  if (previous?.review && previous.review.snapshot !== options.review?.snapshot)
+    await discardSnapshot(user.id, previous.review.snapshot)
   // Lazy lifecycle: installs never boot the page server — the first
   // dashboard/webhook request does. Only a server that was already running
   // (sampled before the stop above) restarts here so an upgrade picks up its
@@ -1013,6 +1018,7 @@ export async function applyPluginUninstall(
   // The plugin's database goes with it: what it stored was its own.
   deletePluginDatabase(user.id, row.pluginId)
   db.deleteInstalledPlugin(user.id, row.pluginId)
+  await discardSnapshot(user.id, row.applied.review?.snapshot)
   refreshMentionClashes(db, user.id)
   return { leftoverSkills }
 }
@@ -1246,7 +1252,7 @@ export async function setPluginEnabled(
           db,
           user.id,
           row.source,
-          row.localPath,
+          row.applied.review?.snapshot ?? row.localPath,
           pluginId,
           row.version,
         )
@@ -1540,7 +1546,11 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
       try {
         const files =
           row.source === "local" && row.localPath
-            ? await readLocalPluginFiles(userId, row.localPath, manifest)
+            ? await readLocalPluginFiles(
+                userId,
+                row.applied.review?.snapshot ?? row.localPath,
+                manifest,
+              )
             : await resolvePluginFiles(
                 db,
                 userId,
@@ -1583,7 +1593,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
           db,
           userId,
           row.source,
-          row.localPath,
+          row.applied.review?.snapshot ?? row.localPath,
           row.pluginId,
           row.version,
         )

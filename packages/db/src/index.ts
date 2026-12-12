@@ -21,6 +21,7 @@ import {
 import { drizzle } from "drizzle-orm/bun-sqlite"
 import { applyMigrations } from "./migrate"
 import {
+  agentQuestions,
   appSettings,
   builtinPersonaScopes,
   catalogDirItems,
@@ -795,12 +796,18 @@ export type CronJob = {
   targetSessionId?: string | null
 }
 
+export type { QuestionSpec } from "./schema"
+export type AgentQuestion = typeof agentQuestions.$inferSelect
+
 export type CronNotice = {
   id: string
   userId: string
   jobId: string
   jobName: string
   runSessionId: string | null
+  /** The visible thread survives the temporary run and a spent one-shot job. */
+  deliverySessionId?: string | null
+  runContext?: (typeof cronNotices.$inferSelect)["runContext"]
   summary: string | null
   createdAt: number
   viewedAt: number | null
@@ -815,6 +822,7 @@ export type Project = {
 }
 
 export type PluginAppliedLog = {
+  review?: { snapshot: string; revision: string }
   personaIds: string[]
   cronJobIds: string[]
   skills: string[]
@@ -1054,6 +1062,8 @@ function mapCronNotice(row: typeof cronNotices.$inferSelect): CronNotice {
     jobId: row.jobId,
     jobName: row.jobName,
     runSessionId: row.runSessionId,
+    deliverySessionId: row.deliverySessionId,
+    runContext: row.runContext,
     summary: row.summary,
     createdAt: row.createdAt,
     viewedAt: row.viewedAt,
@@ -3568,17 +3578,161 @@ export function openDatabase(path: string) {
         .delete(cronJobs)
         .where(and(eq(cronJobs.id, id), eq(cronJobs.userId, userId)))
         .run()
-      // A fired one-shot post keeps its outcome notice: the notice is the
-      // record of a relaunch that already ran, not a card of a live job.
-      if (!opts.keepNotices)
+      // Spent one-shots keep their results, including pending agent runs.
+      if (!opts.keepNotices) {
+        const runs = orm
+          .select({ id: cronNotices.id })
+          .from(cronNotices)
+          .where(and(eq(cronNotices.jobId, id), eq(cronNotices.userId, userId)))
+        orm
+          .delete(agentQuestions)
+          .where(
+            and(
+              eq(agentQuestions.source, "cron"),
+              inArray(agentQuestions.runId, runs),
+            ),
+          )
+          .run()
         orm
           .delete(cronNotices)
           .where(and(eq(cronNotices.jobId, id), eq(cronNotices.userId, userId)))
           .run()
+      }
       return true
     },
     createCronNotice(notice: CronNotice) {
       orm.insert(cronNotices).values(notice).run()
+    },
+    hasActiveCronRun(jobId: string, userId: string) {
+      return Boolean(
+        orm
+          .select({ id: cronNotices.id })
+          .from(cronNotices)
+          .where(
+            and(
+              eq(cronNotices.jobId, jobId),
+              eq(cronNotices.userId, userId),
+              isNull(cronNotices.summary),
+            ),
+          )
+          .get(),
+      )
+    },
+    createAgentQuestion(question: typeof agentQuestions.$inferInsert) {
+      return orm
+        .insert(agentQuestions)
+        .values(question)
+        .onConflictDoNothing()
+        .returning()
+        .get()
+    },
+    latestRunQuestion(source: string, runId: string) {
+      return orm
+        .select()
+        .from(agentQuestions)
+        .where(
+          and(
+            eq(agentQuestions.source, source),
+            eq(agentQuestions.runId, runId),
+          ),
+        )
+        .orderBy(desc(agentQuestions.createdAt), sql`rowid desc`)
+        .get()
+    },
+    questionInbox(userId: string, claim: boolean) {
+      const now = Date.now()
+      const pending = and(
+        eq(agentQuestions.userId, userId),
+        eq(agentQuestions.state, "pending"),
+        sql`${agentQuestions.expiresAt} > ${now}`,
+      )
+      const claimed = claim
+        ? orm
+            .update(agentQuestions)
+            .set({ shownAt: now })
+            .where(and(pending, isNull(agentQuestions.shownAt)))
+            .returning({ id: agentQuestions.id })
+            .all()
+            .map((row) => row.id)
+        : []
+      const { id, label, threadId, spec, createdAt, expiresAt } = agentQuestions
+      const questions = orm
+        .select({ id, label, threadId, spec, createdAt, expiresAt })
+        .from(agentQuestions)
+        .where(pending)
+        .orderBy(asc(createdAt))
+        .all()
+      return { questions, claimed }
+    },
+    markQuestionsShown(userId: string, ids: string[]) {
+      orm
+        .update(agentQuestions)
+        .set({ shownAt: Date.now() })
+        .where(
+          and(
+            eq(agentQuestions.userId, userId),
+            eq(agentQuestions.state, "pending"),
+            isNull(agentQuestions.shownAt),
+            inArray(agentQuestions.id, ids),
+          ),
+        )
+        .run()
+    },
+    userQuestion(id: string, userId: string) {
+      return orm
+        .select()
+        .from(agentQuestions)
+        .where(
+          and(eq(agentQuestions.id, id), eq(agentQuestions.userId, userId)),
+        )
+        .get()
+    },
+    answerQuestion(id: string, userId: string, answer: string | null) {
+      const now = Date.now()
+      return orm
+        .update(agentQuestions)
+        .set({
+          state: answer === null ? "rejected" : "answered",
+          answer,
+          answeredAt: now,
+        })
+        .where(
+          and(
+            eq(agentQuestions.id, id),
+            eq(agentQuestions.userId, userId),
+            eq(agentQuestions.state, "pending"),
+            sql`${agentQuestions.expiresAt} > ${now}`,
+          ),
+        )
+        .returning()
+        .get()
+    },
+    expireQuestions() {
+      return orm
+        .update(agentQuestions)
+        .set({ state: "expired" })
+        .where(
+          and(
+            eq(agentQuestions.state, "pending"),
+            lte(agentQuestions.expiresAt, Date.now()),
+          ),
+        )
+        .returning({ userId: agentQuestions.userId })
+        .all()
+    },
+    // Reserve before the upstream mutation. An uncertain dispatch is
+    // reconciled from its receipt in the transcript, never blindly replayed.
+    transitionQuestion(
+      id: string,
+      from: "answered" | "sending",
+      state: "sending" | "resumed" | "failed",
+    ) {
+      return orm
+        .update(agentQuestions)
+        .set({ state, ...(state === "sending" ? { sentAt: Date.now() } : {}) })
+        .where(and(eq(agentQuestions.id, id), eq(agentQuestions.state, from)))
+        .returning()
+        .get()
     },
     createProject(project: Project) {
       orm.insert(projects).values(project).run()
@@ -3657,6 +3811,31 @@ export function openDatabase(path: string) {
         .all()
         .map(mapCronNotice)
     },
+    // One SQLite write decides which foreground dashboard gets the whole
+    // batch. A pending run can predate this visit and settle much later.
+    claimCronNotices(userId: string) {
+      return orm
+        .update(cronNotices)
+        .set({ viewedAt: Date.now() })
+        .where(
+          and(
+            eq(cronNotices.userId, userId),
+            isNull(cronNotices.viewedAt),
+            isNotNull(cronNotices.summary),
+            sql`trim(${cronNotices.summary}, char(9, 10, 13, 32)) <> ''`,
+          ),
+        )
+        .returning({
+          id: cronNotices.id,
+          jobId: cronNotices.jobId,
+          jobName: cronNotices.jobName,
+          summary: cronNotices.summary,
+          createdAt: cronNotices.createdAt,
+          deliverySessionId: cronNotices.deliverySessionId,
+        })
+        .all()
+        .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+    },
     recentCronNotices(userId: string, limit: number) {
       return orm
         .select()
@@ -3667,7 +3846,7 @@ export function openDatabase(path: string) {
         .all()
         .map(mapCronNotice)
     },
-    settleCronNotice(id: string, summary: string) {
+    settleCronNotice(id: string, summary: string, deliverySessionId?: string) {
       const notice = this.cronNoticeById(id)
       if (!notice || notice.summary) return false
       const duplicate = orm
@@ -3688,7 +3867,7 @@ export function openDatabase(path: string) {
       }
       orm
         .update(cronNotices)
-        .set({ summary })
+        .set({ summary, deliverySessionId })
         .where(eq(cronNotices.id, id))
         .run()
       return true
@@ -4296,6 +4475,10 @@ export function openDatabase(path: string) {
     },
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
+        tx.delete(appSettings)
+          .where(eq(appSettings.key, `plugin_reviews:${userId}`))
+          .run()
         tx.delete(cronJobs).where(eq(cronJobs.userId, userId)).run()
         tx.delete(cronNotices).where(eq(cronNotices.userId, userId)).run()
         tx.delete(threadPersonas).where(eq(threadPersonas.userId, userId)).run()
@@ -4321,6 +4504,10 @@ export function openDatabase(path: string) {
     },
     deleteUser(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
+        tx.delete(appSettings)
+          .where(eq(appSettings.key, `plugin_reviews:${userId}`))
+          .run()
         tx.delete(sessions).where(eq(sessions.userId, userId)).run()
         tx.delete(userTotp).where(eq(userTotp.userId, userId)).run()
         tx.delete(userRecoveryCodes)

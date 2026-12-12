@@ -12,6 +12,10 @@ Full plugin lifecycle from the desktop (`scripts/ob-plugin.sh`, seed skill `plug
 ```sh
 # Authoring
 ob-plugin new NAME                    # scaffold in ~/plugins-create/NAME (manifest, README, CONFIG.md template)
+ob-plugin council start DIR --from SESSION
+ob-plugin council finish DIR          # after all reviewers approve
+ob-thread council close NAME          # use the returned council name
+ob-plugin council check DIR           # verify the current revision
 ob-plugin validate DIR [--json]       # manifest + payload size budget; one outcome line
 ob-plugin doctor DIR                  # pre-publish gate: manifest, payload budget, declared sources, repo + tag, UI build, bun test (+ CONFIG.md, JavaScript and privacy advisories)
 ob-plugin publish DIR [--dev] [--no-commit]
@@ -52,6 +56,8 @@ Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the templa
 
 ## Publishing flow
 
+Before running a checkout, start its review from an interactive chat. Security and Good practices always review; UI/UX joins for a dashboard or textbox buttons/renderers. Reviews require a native OpenCode model with restricted tools. Read the reports, finish the review, close the council, then check approval. Changes including version bumps require a new review. Keep only release files in the checkout: the GitHub tag must match the reviewed contents (excluding `.git` and `node_modules`). The daily guard triages changes for an interactive review.
+
 1. `ob-plugin doctor DIR` — catch manifest/repo/tag problems first.
 2. `ob-plugin publish DIR` — registers the manifest on the marketplace; the GitHub repo and the `v<version>` release must already exist (the scaffold README and the `plugin` skill's checklist carry the git commands), and only `--dev` does the commit → push → tag → release itself. Publishing auto-enqueues the **security and privacy review** and, once approved, moves `latest_version` (see [Marketplace](/docs/marketplace)).
 3. A daily guard cron `plugin:<id>:guard` is created for the creator agent; turn it off with `guard off` when maintenance stops.
@@ -73,7 +79,7 @@ Dev publishes never move `latest_version` and are hidden from marketplace search
 ob-plugin install --path ~/plugins-create/my-plugin
 ```
 
-Installs a desktop directory without a marketplace publish. The Config page's Plugins tab shows `(local)`; Re-install re-reads the path.
+Installs an approved snapshot from `~/plugins-create/NAME` without a marketplace publish. The Config page's Plugins tab shows `(local)`; edits require fresh review and reinstallation. Review accepts regular files only, up to 2,048 files and 32 MiB total.
 
 `install` is idempotent per plugin id: it replaces cron jobs and skills it owns (anything named `plugin:<id>:*`, or skills recorded on the install), so `remove` → `install --path` of the same plugin works with no manual OpenViking/cron cleanup. If a transient OpenViking lock still blocks an install, it retries with a short backoff; leftover artifacts that survive are named in the error or in the uninstall response's `leftoverSkills`.
 

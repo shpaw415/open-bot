@@ -604,6 +604,13 @@ function json(body: unknown, status = 200) {
   })
 }
 
+// Source reviewers are single-turn workers. Changing model (especially to a
+// CLI bridge) or posting a second brief would defeat their read-only scope.
+function reviewMember(db: Db, userId: string, id: string) {
+  const member = db.councilMemberBySession?.(userId, id)
+  return member?.councilId.startsWith("plugin-review:") ?? false
+}
+
 export async function handleThreads(
   req: Request,
   url: URL,
@@ -758,6 +765,8 @@ export async function handleThreads(
     if (managed[2] === "stop") return stopThread(id, db, agent)
     if (managed[2] === "notify-parent")
       return notifyParent(req, id, db, agent, hub)
+    if (reviewMember(db, agent.id, id))
+      return json({ error: "Start a fresh plugin review to recheck" }, 409)
     return postThread(req, id, db, agent, hub)
   }
   // The pending deferred post of one member (`ob-thread post ID
@@ -780,6 +789,8 @@ export async function handleThreads(
   if (model && (req.method === "GET" || req.method === "POST")) {
     const id = decodeURIComponent(model[1] ?? "")
     if (!id) return json({ error: "not found" }, 404)
+    if (req.method === "POST" && reviewMember(db, agent.id, id))
+      return json({ error: "Plugin review model is locked" }, 409)
     return req.method === "GET"
       ? getThreadModel(id, db, agent)
       : setThreadModelRoute(req, id, db, agent)

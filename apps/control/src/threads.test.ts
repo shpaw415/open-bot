@@ -23,7 +23,9 @@ let death: {
   exitCode: number | null
 } | null = null
 
+const dockerExports = await import("./docker")
 mock.module("./docker", () => ({
+  ...dockerExports,
   containerIp: async () => "127.0.0.1",
   desktopDeathInfo: async () => death,
   desktopExec: () => {
@@ -1467,6 +1469,8 @@ describe("POST /api/threads delegation watches", () => {
       setCouncilMember: (row: Record<string, unknown>) => {
         members.push(row)
       },
+      councilMemberBySession: (userId: string, sessionId: string) =>
+        members.find((m) => m.userId === userId && m.sessionId === sessionId),
       createDelegationWatch: (row: Record<string, unknown>) => {
         watches.push(row)
       },
@@ -1663,6 +1667,32 @@ describe("POST /api/threads delegation watches", () => {
     expect(body.wake).toEqual({ armed: false, creator: null })
     expect(body.warning).toMatch(/--from ignored/)
     expect(watches).toHaveLength(0)
+  })
+
+  test("a roster ID starts a scoped specialist and arms the coordinator's council wake", async () => {
+    installDelegationFetch({ rows: { chat1: { id: "chat1", title: "My chat" } } })
+    const { mock, watches } = watchDb()
+    const bound: string[][] = []
+    const res = await post(
+      {
+        title: "Research export",
+        council: "csv-export",
+        persona: "p1",
+        from: "chat1",
+        message: "Research CSV export options",
+      },
+      { ...mock, ...personaDb(bound, true) },
+    )
+    expect(res.status).toBe(201)
+    expect(bound).toEqual([["user-1", "ses_1", "p1"]])
+    expect(watches).toMatchObject([
+      { kind: "council", creatorSessionId: "chat1", subjectSessionId: "ses_1" },
+    ])
+    const prompt = calls.find((call) => call.url.endsWith("/prompt_async"))
+    const { system } = JSON.parse(String(prompt?.init?.body))
+    expect(system).toContain('open-bot-persona-scope skills="research"')
+    expect(system).toContain("report the gap to your coordinator")
+    expect(system).not.toContain("ob-thread start")
   })
 
   test("a persona teammate records a persona watch row", async () => {

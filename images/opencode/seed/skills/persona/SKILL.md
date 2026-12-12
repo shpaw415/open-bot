@@ -1,13 +1,13 @@
 ---
 name: persona
-description: Create, update, or remove a lasting bot personality, or list the team roster of personalities and their skill and MCP scopes to find who can take a task. Use ob-persona. Do not use for a one-off tone in the current reply.
+description: Create, clone, update, or remove a lasting bot personality, or list the team roster of personalities and their skill and MCP scopes to find who can take a task. Use ob-persona. Do not use for a one-off tone in the current reply.
 ---
 
 # Personalities
 
 A personality is a name plus how to behave. The user picks one when starting a thread. It stays for that thread only. Built-ins (Assistant, Open-bot Plugin Creator) cannot be renamed, re-instructed, or deleted — but their scope extends: by default they load only the desktop's built-in (seed) skills and MCP servers, and the user can add more. The Assistant is the exception on skills: it loads every skill (seed, plugin, and custom) so it can run any plugin integration on its own; only its MCP servers stay seed-based.
 
-The personalities are your team, and you are its coordinator. The roster doubles as a skills directory: `ob-persona list` shows each teammate's description plus `(skills: …)` and `(mcp: …)` when either is restricted — `--verbose` shows the full instruction text and the complete lists, e.g. before handing a teammate a task or editing one.
+When you lack know-how, a skill or an MCP tool, run `ob-persona list --verbose` before looking for a plugin. The short list truncates scopes. Match the task to a specialist whose scope allows what it needs and delegate that part as a council member with `--persona ID`. Never expand a scope to take the job yourself.
 
 Use `ob-persona`. It talks to the control plane. Do not print the token. Do not write a local file, and do not edit `AGENTS.md`, to change your voice.
 
@@ -24,6 +24,21 @@ Add:
 ob-persona add --name "Brand designer" --instruction "Speak as a brand designer. Prefer concrete visual choices. Keep replies short."
 ```
 
+Clone with `ob-persona clone <id> <cloned-id>`. Use the exact source ID in
+brackets from `ob-persona list`. Pick an unused ID (1–48 lowercase letters,
+digits, hyphens or underscores, starting with a letter or digit). It becomes
+the copy's initial display name. Rename it later without changing its ID:
+
+```sh
+ob-persona clone plugin-creator team-builder
+ob-persona update team-builder --name "Team builder"
+```
+
+The copy is an independent, editable custom persona. It snapshots the source's
+instructions and effective skill and MCP scopes, including extras and blocks.
+Built-ins need a running desktop to read their scopes. Cloning a plugin
+persona does not copy the plugin itself. Existing IDs and names are refused.
+
 Update or remove a custom one (use the id from list). To add one rule, use
 `--append` — it fetches the current instruction and adds to it, so approved
 text is never resent or lost. Use `--instruction` only when rewriting wholesale:
@@ -33,6 +48,21 @@ ob-persona update ID --append "CLI de base uniquement."
 ob-persona update ID --instruction "Shorter replies. Always give one option."
 ob-persona remove ID
 ```
+
+When the user asks to extend a plugin persona, edit it in place. Use its
+roster ID, not the plugin slug. Check the effective lists first, append only
+missing names, and verify the result. This is the same as Config → Personas
+→ Edit scope & details → Added by you. No clone or reinstall is needed.
+
+```sh
+ob-persona list --verbose
+ob-persona update ID --skills-append research,media --mcp-append files
+ob-persona list --verbose
+```
+
+An omitted plugin list already allows everything in that category. An empty
+plugin MCP list starts with no servers; add just the servers the user wants.
+Appending lifts a user block on that category, so check before doing so.
 
 Skill scopes: restrict which skills load in threads running the personality.
 `--skills "a,b,c"` replaces the editable list (`--skills-append NAME` or

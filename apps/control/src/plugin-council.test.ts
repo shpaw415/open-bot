@@ -1,0 +1,352 @@
+import { expect, spyOn, test } from "bun:test"
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { openDatabase, type User } from "@open-bot/db"
+import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
+import * as daemon from "./desktop-daemon"
+import * as docker from "./docker"
+import { httpErrorResponse } from "./http-error"
+import { approves, reviewRoles } from "./plugin-council"
+import * as local from "./plugin-local"
+import { pageCheckoutEntry, pageServerCmdline } from "./plugin-pages"
+import { pluginRevision, verifyReviewTag } from "./plugin-revision"
+import { guardMessage, handlePlugins } from "./plugins"
+import { handleThreads } from "./threads"
+
+const path = "/home/agent/plugins-create/example"
+const manifest: PluginManifest = {
+  id: "example",
+  name: "Example",
+  author: "Example",
+  description: "A test plugin",
+  repo: "example/example",
+  category: "utilities",
+  version: "beta-1",
+  tags: [],
+  dashboard: {
+    tabs: [
+      {
+        id: "site",
+        title: "Test",
+        kind: "iframe",
+        url: "https://example.com/",
+      },
+    ],
+  },
+}
+const user: User = {
+  id: "u",
+  email: "test@example.com",
+  role: "user",
+  disabled: false,
+  passwordHash: "test",
+  createdAt: 1,
+  mustChangePassword: false,
+}
+const report = {
+  verdict: "approve",
+  checked: ["permissions"],
+  blockers: [],
+  unverified: [],
+}
+function transcript(prompt: string, result: unknown = report) {
+  return [
+    { info: { role: "user" }, parts: [{ type: "text", text: prompt }] },
+    {
+      info: { role: "assistant", finish: "tool-calls" },
+      parts: [
+        {
+          type: "tool",
+          tool: "read",
+          state: {
+            status: "completed",
+            input: { filePath: `${path}/open-bot.plugin.json` },
+          },
+        },
+      ],
+    },
+    {
+      info: { role: "assistant", finish: "stop", time: { completed: 123 } },
+      parts: [{ type: "text", text: JSON.stringify(result) }],
+    },
+  ]
+}
+
+test("roles cover dashboards and chat UI; guards hand off releases", () => {
+  const plain = { ...manifest, dashboard: undefined }
+  expect(reviewRoles(plain)).toEqual(["Security", "Good practices"])
+  for (const m of [
+    manifest,
+    {
+      ...plain,
+      textbox: { buttons: [{ id: "test", label: "Test", template: "Test" }] },
+    },
+    { ...plain, textbox: { renderers: [{ type: "t", title: "T", spec: [] }] } },
+  ])
+    expect(reviewRoles(m)).toEqual(["Security", "Good practices", "UI/UX"])
+  expect(guardMessage(manifest)).toContain("interactive Plugin Creator")
+  expect(guardMessage(manifest)).not.toContain("ob-plugin publish")
+})
+
+test("approval requires one finished, uncapped read-only turn and a complete verdict", () => {
+  const good = transcript("review")
+  expect(approves(good, path, 512)).toBe(true)
+  expect(approves(good, path, 2)).toBe(false)
+  for (const result of [
+    null,
+    "approve",
+    { ...report, checked: [] },
+    { ...report, verdict: "changes-requested" },
+    { ...report, blockers: ["data loss"] },
+  ])
+    expect(approves(transcript("review", result), path, 512)).toBe(false)
+  for (const bad of [
+    good.slice(0, -1),
+    good.slice(1),
+    [good[0], good[2]],
+    [...good, good[0]],
+    [...good, ...good],
+    [...good, { info: { role: "assistant", finish: "length" } }],
+  ])
+    expect(approves(bad, path, 512)).toBe(false)
+})
+
+test("CLI → control → recorded council → closed receipt → snapshot install and exact tag check", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-review-"))
+  const dir = join(home, "example")
+  const parsed = parsePluginManifest(JSON.stringify(manifest))
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  mkdirSync(dir)
+  writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(manifest))
+  writeFileSync(join(dir, "smoke.test.ts"), "// approved")
+  const db = openDatabase(join(home, "control.sqlite"))
+  db.createUser(user)
+  db.setThreadModel({
+    userId: user.id,
+    sessionId: "ses_parent",
+    providerId: "native",
+    modelId: "test",
+    effort: null,
+  })
+  const prompts = new Map<string, string>()
+  let created = 0
+  let busy = true
+  let reject = true
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname
+      if (route === "/session/ses_parent")
+        return Response.json({ id: "ses_parent", title: "Creator" })
+      if (route === "/session/status")
+        return Response.json(busy ? { ses_1: { type: "busy" } } : {})
+      if (route === "/session") {
+        const { permission } = await req.json()
+        expect(permission[0]).toEqual({
+          permission: "*",
+          pattern: "*",
+          action: "deny",
+        })
+        expect(
+          permission
+            .filter((p: { action: string }) => p.action === "allow")
+            .every((p: { permission: string }) =>
+              ["read", "external_directory"].includes(p.permission),
+            ),
+        ).toBe(true)
+        return Response.json({ id: `ses_${++created}` })
+      }
+      const id = route.split("/")[2] ?? ""
+      if (req.method === "PATCH") return Response.json({})
+      if (route.endsWith("/prompt_async")) {
+        const body = await req.json()
+        prompts.set(id, body.parts[0].text)
+        return new Response(null, { status: 204 })
+      }
+      if (route.endsWith("/message"))
+        return Response.json(
+          transcript(
+            prompts.get(id) ?? "",
+            reject && id === "ses_3"
+              ? { ...report, blockers: ["unreadable layout"] }
+              : report,
+          ),
+        )
+      return new Response(null, { status: 404 })
+    },
+  })
+  const spies = [
+    spyOn(daemon, "resolveDesktopDaemon").mockResolvedValue({
+      ready: true,
+      phase: "running",
+      base: upstream.url.origin,
+      headers: { authorization: "test", "content-type": "application/json" },
+    }),
+    spyOn(local, "readLocalPluginManifest").mockResolvedValue({
+      path,
+      manifest: parsed.manifest,
+      readme: null,
+    }),
+    spyOn(local, "readLocalPluginFiles").mockResolvedValue([]),
+    spyOn(local, "readLocalPluginConfigGuide").mockResolvedValue(null),
+    spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+      if (args[0] !== "python3") throw new Error("unexpected docker exec")
+      const run = Bun.spawnSync([
+        ...args.slice(0, 4),
+        dir,
+        args[5] ? join(home, "snapshots") : "",
+      ])
+      return {
+        code: run.exitCode,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }
+    }),
+  ]
+  const control = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      try {
+        const body = await req.json()
+        if (body.path === dir) body.path = path
+        const request = new Request(req.url, {
+          method: "POST",
+          body: JSON.stringify(body),
+        })
+        return (
+          (await handlePlugins(
+            request,
+            new URL(req.url),
+            db,
+            user,
+            { emit() {} },
+            undefined,
+            true,
+          )) ?? new Response(null, { status: 404 })
+        )
+      } catch (err) {
+        return httpErrorResponse(err)
+      }
+    },
+  })
+  const cli = async (action: string) => {
+    const cmd = [
+      "sh",
+      join(import.meta.dir, "../../../scripts/ob-plugin.sh"),
+      "council",
+      action,
+      dir,
+    ]
+    if (action === "start") cmd.push("--from", "ses_parent")
+    const proc = Bun.spawn(cmd, {
+      stderr: "pipe",
+      stdout: "pipe",
+      env: {
+        HOME: home,
+        PATH: process.env.PATH,
+        OPEN_BOT_CONTROL_URL: control.url.origin,
+        OPEN_BOT_LLM_TOKEN: "fixture",
+      },
+    })
+    const [code, out, err] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    return { code, out, err }
+  }
+  const post = (action: string, body: unknown) =>
+    fetch(`${control.url.origin}/api/plugins/${action}`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    })
+  try {
+    expect((await post("install", { path, confirm: true })).status).toBe(409)
+    expect((await post("publish", { manifest })).status).toBe(409)
+    const started = await cli("start")
+    expect(started.code, started.err).toBe(0)
+    const { councilId, revision } = JSON.parse(started.out)
+    expect(prompts.size).toBe(3)
+    for (const verb of ["post", "model"]) {
+      const url = new URL(`/api/threads/ses_1/${verb}`, control.url)
+      const response = await handleThreads(
+        new Request(url, { method: "POST" }),
+        url,
+        db,
+        user,
+      )
+      expect(response.status).toBe(409)
+    }
+    expect(db.delegationWatchesByCouncil(user.id, councilId)).toHaveLength(3)
+    expect((await cli("finish")).err).toContain("Security")
+    busy = false
+    expect((await cli("finish")).err).toContain("UI/UX")
+    reject = false
+    const finished = await cli("finish")
+    expect(finished.code, finished.err).toBe(0)
+    expect((await cli("check")).code).toBe(1)
+    db.deleteCouncil(councilId, user.id)
+    expect(JSON.parse((await cli("check")).out)).toEqual({
+      approved: true,
+      revision,
+    })
+    const installed = await post("install", { path, confirm: true })
+    expect(installed.status, await installed.text()).toBe(200)
+    const row = db.installedPlugin(user.id, manifest.id)
+    const snapshot = row?.applied.review?.snapshot ?? ""
+    expect(snapshot).toStartWith(join(home, "snapshots"))
+    if (!row) throw new Error("missing installed plugin")
+    const entry = pageCheckoutEntry(row, manifest, "server.ts")
+    expect(
+      pageServerCmdline({ bin: "bin", checkoutEntry: entry, reviewed: true }),
+    ).toBe(`bun run ${snapshot}/server.ts`)
+    const source = await pluginRevision(user.id, path)
+    const original = globalThis.fetch
+    try {
+      globalThis.fetch = (async () =>
+        new Response(
+          new Uint8Array(
+            Bun.spawnSync(["tar", "-czf", "-", "-C", home, "example"]).stdout,
+          ),
+        )) as unknown as typeof fetch
+      await verifyReviewTag(source, parsed.manifest)
+      writeFileSync(join(dir, "smoke.test.ts"), "// modified")
+      await expect(verifyReviewTag(source, parsed.manifest)).rejects.toThrow(
+        "differ",
+      )
+    } finally {
+      globalThis.fetch = original
+    }
+    expect(readFileSync(join(snapshot, "smoke.test.ts"), "utf8")).toBe(
+      "// approved",
+    )
+    expect((await cli("check")).code).toBe(1)
+    expect(
+      (
+        await post("install", {
+          pluginId: manifest.id,
+          local: true,
+          confirm: true,
+        })
+      ).status,
+    ).toBe(409)
+    expect((await post("publish", { path, manifest })).status).toBe(409)
+    symlinkSync("smoke.test.ts", join(dir, "link"))
+    expect((await cli("start")).err).toContain("no links")
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    control.stop(true)
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 30000)

@@ -33,7 +33,7 @@ const ENTRIES: HelpEntry[] = [
   {
     question: "Automatisations",
     answer:
-      "Une automatisation exécute une instruction selon un horaire : une seule fois à une date précise, ou à intervalle régulier (minutes, heures, jours). Les expressions cron (fuseau UTC) restent disponibles dans les options avancées.",
+      "Une automatisation peut s’exécuter une fois ou à intervalle régulier. Les expressions cron (UTC) sont disponibles dans les options avancées. Si l’assistant a besoin de votre réponse, il suspend la tâche pendant sept jours au maximum. Après « Décider plus tard », retrouvez la question dans les notifications, dans Automatisations ou dans le fil. Vous pouvez répondre depuis un autre appareil. Un refus ou l’expiration arrête cette exécution.",
     action: { label: "Ouvrir les automatisations", path: "/automations" },
   },
   {

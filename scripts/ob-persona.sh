@@ -10,6 +10,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage:
   ob-persona list [--verbose]
+  ob-persona clone ID CLONED_ID
   ob-persona add --name NAME --instruction TEXT [--skills "a,b,c" | --skills none]
               [--mcp "a,b" | --mcp none]
   ob-persona update ID [--name NAME] [--instruction TEXT | --append TEXT]
@@ -18,6 +19,16 @@ Usage:
                [--mcp "a,b" | --mcp none] [--mcp-append NAME]... [--mcp-remove NAME]...
                [--mcp-clear]
   ob-persona remove ID
+
+clone copies the instructions and current scopes of an exact roster ID into
+an editable custom personality. CLONED_ID is its new ID and initial name:
+1-48 lowercase letters, digits, hyphens or underscores, starting with a
+letter or digit. Existing personalities are never overwritten.
+
+Extend a plugin persona in place (use the ID from list --verbose):
+  ob-persona update ID --skills-append research,media --mcp-append files
+The plugin keeps its base. An omitted plugin list already allows everything;
+an empty plugin MCP list allows only the servers you add.
 
 Skill scopes: --skills replaces the editable list (the base list for your own
 personalities, the extras for plugin-owned and built-in ones — their base is
@@ -109,9 +120,16 @@ case "$cmd" in
              else "built-in servers" +
                (if ((.mcpExtra // []) | length) > 0 then " + " + (.mcpExtra | join(", ")) else "" end)
             end)
+        elif .plugin then
+          "\n    plugin: " + .plugin.name +
+          "\n    skills: " + (if .skillsNone then "blocked" elif .skillsEffective == null then "all" else (.skillsEffective | join(", ")) end) +
+          "\n    mcp: " + (if .mcpNone then "blocked" elif .mcpEffective == null then "all" elif .mcpEffective == [] then "none" else (.mcpEffective | join(", ")) end) +
+          "\n    added skills: " + ((.skillsExtra // []) | join(", ")) +
+          "\n    added mcp: " + ((.mcpExtra // []) | join(", "))
         else
           (if (.skillsEffective // null) != null then
-            "\n    skills: " + (.skillsEffective | join(", "))
+            "\n    skills: " + (if (.skillsEffective | length) == 0 then
+              "none (every skill blocked)" else (.skillsEffective | join(", ")) end)
           else "" end) +
           (if (.mcpEffective // null) != null then
             (if (.mcpEffective | length) == 0 then
@@ -132,10 +150,11 @@ case "$cmd" in
             else "" end) + ")"
         else "- \(.name) [\(.id)]" end) +
         (if (.skillsEffective // null) != null then
+          if (.skillsEffective | length) == 0 then " (skills: none)" else
           " (skills: " + ((.skillsEffective[:2] | join(", ")) +
             (if (.skillsEffective | length) > 2 then
               " +" + (((.skillsEffective | length) - 2) | tostring)
-            else "" end)) + ")"
+            else "" end)) + ")" end
         else "" end) +
         (if (.mcpEffective // null) != null then
           (if (.mcpEffective | length) == 0 then
@@ -152,6 +171,18 @@ case "$cmd" in
             if ($t | length) > 80 then ($t[:79] + "…") else $t end)
         end)'
     fi
+    ;;
+  clone)
+    [ $# -eq 2 ] && [ -n "$1" ] && [ -n "$2" ] || { usage; exit 2; }
+    case "$1" in *[!a-z0-9_-]*) echo "ob-persona: use the source ID from ob-persona list" >&2; exit 2 ;; esac
+    body=$(jq -n --arg clonedId "$2" '{clonedId: $clonedId}')
+    out=$(request POST "/api/personas/$1/clone" "$body")
+    fail_on_error "$out"
+    printf '%s' "$out" | jq -e --arg id "$2" 'select(.id == $id and .builtin == false) | {id, name}' || {
+      echo "ob-persona: clone not confirmed; check ob-persona list" >&2
+      exit 1
+    }
+    echo "Cloned. Start a new thread and pick it. This thread is unchanged."
     ;;
   add)
     name=""
@@ -326,6 +357,17 @@ $append"
       extras_mode="$is_plugin$is_builtin"
       base_json=$(printf '%s' "$persona_json" | jq -c '(.skills // [])')
       mcp_base_json=$(printf '%s' "$persona_json" | jq -c '(.mcp // [])')
+      # Never silently lift a block to unrestricted access for a named addition.
+      if [ -n "$is_plugin" ]; then
+        if [ "$base_json" = "[]" ] && { [ -n "$appends" ] || { [ -n "$skills_json" ] && [ "$skills_json" != none ]; }; }; then
+          echo "ob-persona: the plugin allows all skills; use --skills-clear to lift a user block" >&2
+          exit 1
+        fi
+        if printf '%s' "$persona_json" | jq -e '.mcp == null' >/dev/null && { [ -n "$mcp_appends" ] || { [ -n "$mcp_json" ] && [ "$mcp_json" != none ]; }; }; then
+          echo "ob-persona: the plugin allows all MCP servers; use --mcp-clear to lift a user block" >&2
+          exit 1
+        fi
+      fi
     fi
 
     # --skills replaces the editable list: the base for user personas, the
@@ -539,7 +581,12 @@ $append"
     fi
     out=$(request PUT "/api/personas/$(urlencode "$id")" "$body")
     fail_on_error "$out"
-    printf '%s' "$out" | jq '{id, name}'
+    printf '%s' "$out" | jq -e --arg id "$id" 'select(.id == $id) |
+      if .plugin then {id, name, skillsExtra, skillsEffective, mcpExtra, mcpEffective}
+      else {id, name} end' || {
+        echo "ob-persona: update not confirmed; check ob-persona list --verbose" >&2
+        exit 1
+      }
     echo "Updated. Start a new thread to use it. This thread is unchanged."
     ;;
   remove)

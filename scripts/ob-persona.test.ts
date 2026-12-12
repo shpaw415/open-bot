@@ -26,7 +26,7 @@ function personaRow(overrides: Record<string, unknown> = {}) {
 function fakeCurl(
   home: string,
   personas: Record<string, unknown>[],
-  putResponse = '{"id":"p1","name":"Researcher"}',
+  putResponse = JSON.stringify(personas[0]),
 ) {
   const bin = join(home, "bin")
   mkdirSync(bin, { recursive: true })
@@ -93,6 +93,26 @@ function withHome(fn: (home: string) => Promise<void>) {
 }
 
 test(
+  "the roster distinguishes blocked skills from unrestricted and shows extras beyond the short list",
+  withHome(async (home) => {
+    fakeCurl(home, [
+      personaRow({ skillsNone: true, skillsEffective: [] }),
+      personaRow({ id: "free", skillsEffective: null, mcpEffective: null }),
+      personaRow({ id: "specialist", skillsEffective: ["research", "media", "charts"] }),
+    ])
+    const short = await run(home, ["list"])
+    expect(short.code).toBe(0)
+    expect(short.stdout).toContain("[p1] (skills: none)")
+    expect(short.stdout).toContain("[specialist] (skills: research, media +1)")
+    const full = await run(home, ["list", "--verbose"])
+    expect(full.code).toBe(0)
+    expect(full.stdout).toContain("skills: none (every skill blocked)")
+    expect(full.stdout).toContain("[free] Dig deep.\n- ")
+    expect(full.stdout).toContain("skills: research, media, charts")
+  }),
+)
+
+test(
   "--skills-remove drops a name from a user persona's base list",
   withHome(async (home) => {
     fakeCurl(home, [personaRow()])
@@ -100,6 +120,44 @@ test(
     expect(result.code).toBe(0)
     expect(result.stdout).toContain("Updated")
     expect(await bodyOf(home)).toEqual({ skills: ["research"] })
+  }),
+)
+
+test(
+  "plugin edits append both kinds of extras without replacing the base",
+  withHome(async (home) => {
+    fakeCurl(home, [personaRow({
+      plugin: { id: "writer", name: "Writer" },
+      skillsExtra: ["preview"], mcp: [], mcpExtra: ["stock"],
+      skillsEffective: ["research", "media", "preview"], mcpEffective: ["stock"],
+    })])
+    const roster = await run(home, ["list", "--verbose"])
+    expect(roster.stdout).toContain("plugin: Writer")
+    expect(roster.stdout).toContain("added skills: preview")
+    const result = await run(home, ["update", "p1", "--skills-append", "desktop", "--mcp-append", "files"])
+    expect(result.code).toBe(0)
+    expect(await bodyOf(home)).toEqual({
+      skillsExtra: ["desktop", "preview"], skillsNone: false,
+      mcpExtra: ["files", "stock"], mcpNone: false,
+    })
+  }),
+)
+
+test(
+  "a named addition cannot lift a block to unrestricted plugin access",
+  withHome(async (home) => {
+    fakeCurl(home, [personaRow({
+      plugin: { id: "writer", name: "Writer" },
+      skills: null, skillsNone: true, skillsEffective: [],
+      mcp: null, mcpNone: true, mcpEffective: [],
+    })])
+    const skill = await run(home, ["update", "p1", "--skills-append", "media"])
+    const server = await run(home, ["update", "p1", "--mcp-append", "files"])
+    expect(skill.code).toBe(1)
+    expect(skill.stderr).toContain("allows all skills")
+    expect(server.code).toBe(1)
+    expect(server.stderr).toContain("allows all MCP servers")
+    expect(await Bun.file(join(home, "curl.body")).exists()).toBe(false)
   }),
 )
 

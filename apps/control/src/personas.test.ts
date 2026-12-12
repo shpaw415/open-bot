@@ -1,8 +1,9 @@
-import { describe, expect, mock, test } from "bun:test"
+import { afterAll, describe, expect, spyOn, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { emptyAppliedLog, openDatabase } from "@open-bot/db"
+import * as docker from "./docker"
 
 // The catalog route and the mcp config read probe the desktop through
 // docker; keep every test in this file off the real docker binary. Both
@@ -13,18 +14,24 @@ let fakeExec: {
   seeds?: { code: number; stdout: string }
   mcp?: { code: number; stdout: string }
 } | null = null
-mock.module("./docker", () => ({
-  endpoint: async () => "http://viking:1933",
-  isRunning: async () => false,
-  opencodeExec: (_userId: string, argv: string[]) => {
+// A partial mock.module breaks later council tests importing the real daemon.
+const probes = [
+  spyOn(docker, "endpoint").mockResolvedValue("http://viking:1933"),
+  spyOn(docker, "isRunning").mockResolvedValue(false),
+  spyOn(docker, "opencodeExec").mockImplementation(async (_userId, argv) => {
     if (!fakeExec) throw new Error("not mocked")
     const command = argv.join(" ")
-    if (command.includes("SKILL.md")) return fakeExec.seeds ?? fakeExec
-    if (command.includes("jq")) return fakeExec.mcp ?? fakeExec
-    return fakeExec
-  },
-  restartOpencode: async () => {},
-}))
+    const result = command.includes("SKILL.md")
+      ? fakeExec.seeds
+      : command.includes("jq")
+        ? fakeExec.mcp
+        : null
+    return { stderr: "", ...(result ?? fakeExec) }
+  }),
+]
+afterAll(() => {
+  for (const probe of probes) probe.mockRestore()
+})
 
 const {
   ASSISTANT_ID,
@@ -76,6 +83,123 @@ function addCustom(
     createdAt: Date.now(),
   })
 }
+
+async function clone(
+  db: ReturnType<typeof openDatabase>,
+  source: string,
+  clonedId: string,
+  userId = "u",
+) {
+  const url = new URL(`http://control/api/personas/${source}/clone`)
+  const req = new Request(url, {
+    method: "POST",
+    body: JSON.stringify({ clonedId }),
+  })
+  const response = await handlePersonas(req, url, db, { id: userId } as never)
+  if (!response) throw new Error("clone route not found")
+  return response
+}
+
+describe("persona clones", () => {
+  test("ob-persona clones and renames through HTTP without overwriting an existing copy", async () => {
+    const db = openDatabase(":memory:")
+    addCustom(db, "p1", "Analyst", ["research"], null, ["files"])
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        if (req.headers.get("authorization") !== "Bearer test")
+          return Response.json({ error: "unauthorized" }, { status: 401 })
+        return handlePersonas(req, new URL(req.url), db, { id: "u" } as never)
+          ?? new Response(null, { status: 404 })
+      },
+    })
+    const run = async (...args: string[]) => {
+      const script = join(import.meta.dir, "../../../scripts/ob-persona.sh")
+      const proc = Bun.spawn(["sh", script, ...args], {
+        env: {
+          ...process.env,
+          OPEN_BOT_CONTROL_URL: server.url.origin,
+          OPEN_BOT_LLM_TOKEN: "test",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      return {
+        code: await proc.exited,
+        stdout: await new Response(proc.stdout).text(),
+        stderr: await new Response(proc.stderr).text(),
+      }
+    }
+    try {
+      expect((await run("clone", "p1")).code).toBe(2)
+      const result = await run("clone", "p1", "analyst-copy")
+      expect(result.code).toBe(0)
+      expect(result.stdout).toContain("analyst-copy")
+      expect((await run("update", "analyst-copy", "--name", "Editor")).code).toBe(0)
+      expect((await run("clone", "p1", "analyst-copy")).code).toBe(1)
+      expect(db.personaById("analyst-copy", "u")).toMatchObject({
+        name: "Editor", skills: ["research"], mcp: ["files"],
+      })
+    } finally {
+      server.stop(true)
+      db.close()
+    }
+  })
+
+  test("the copy is independent, exact-id only, and local to the account", async () => {
+    const db = openDatabase(":memory:")
+    addCustom(db, "p1", "Writer", null, null, [], null, true)
+    db.setThreadPersona("u", "chat", "p1")
+    expect((await clone(db, "p1", "copy", "other")).status).toBe(404)
+    expect((await clone(db, "writer", "copy")).status).toBe(404)
+    expect((await clone(db, "p1", "../invalid")).status).toBe(400)
+    expect((await clone(db, "p1", "writer")).status).toBe(409)
+    expect((await clone(db, "p1", "plugin-creator")).status).toBe(409)
+    expect((await clone(db, "p1", "copy")).status).toBe(201)
+    expect(resolvePersona(db, "u", "copy")).toMatchObject({
+      name: "copy", instruction: "run the team", builtin: false,
+      skillsEffective: [], mcpEffective: [],
+    })
+    db.updatePersona("copy", "u", { name: "Editor", instruction: "edit" })
+    expect((await clone(db, "p1", "copy")).status).toBe(409)
+    expect(findPersona(db, "u", "copy").persona?.instruction).toBe("edit")
+    expect(db.personaById("p1", "u")?.instruction).toBe("run the team")
+    expect(db.threadPersona("u", "chat")?.personaId).toBe("p1")
+    db.close()
+  })
+
+  test("built-ins snapshot live scopes and refuse an unreadable base", async () => {
+    const db = openDatabase(":memory:")
+    db.setBuiltinPersonaScope("u", "plugin-creator", {
+      skillsExtra: ["charts"], mcpExtra: ["market"],
+    })
+    try {
+      fakeExec = null
+      expect((await clone(db, "plugin-creator", "builder")).status).toBe(503)
+      expect((await clone(db, "assistant", "helper")).status).toBe(503)
+      fakeExec = {
+        code: 0, stdout: "{}",
+        seeds: { code: 0, stdout: "plugin-creator\nresearch\n" },
+        mcp: { code: 0, stdout: '{"files":{}}' },
+      }
+      expect((await clone(db, "plugin-creator", "builder")).status).toBe(201)
+      expect(resolvePersona(db, "u", "builder")).toMatchObject({
+        builtin: false,
+        instruction: resolvePersona(db, "u", "plugin-creator")?.instruction,
+        skillsEffective: ["plugin-creator", "research", "charts"],
+        mcpEffective: ["files", "market"],
+      })
+      expect((await clone(db, "assistant", "helper")).status).toBe(201)
+      expect(resolvePersona(db, "u", "helper")).toMatchObject({
+        skillsEffective: null, mcpEffective: ["files"],
+      })
+    } finally {
+      fakeExec = null
+      db.close()
+    }
+  })
+})
 
 describe("findPersona", () => {
   test("matches a name case-insensitively and an id exactly", () => {
@@ -329,7 +453,7 @@ describe("persona skill scopes", () => {
     expect(scoped).toContain(
       "Only these skills load in this thread: research, media.",
     )
-    expect(scoped).toContain("this personality does not include it")
+    expect(scoped).not.toContain("say this personality does not include")
     // The injected available-skills catalog is unscoped (#8/#23): the scope
     // line must tell the model not to call the loader for unlisted skills
     // instead of discovering the denial (and its full ruleset dump).
@@ -374,10 +498,11 @@ describe("persona skill scopes", () => {
       updatedAt: 1,
     })
     addCustom(db, "p-plugin", "Meteorologist", ["weather"], null, ["stock"])
+    addCustom(db, "p-empty", "Forecaster", ["weather"], null, [])
     addCustom(db, "p-user", "Team lead")
     db.setInstalledPluginApplied("u", "weather-pro", {
       ...emptyAppliedLog(),
-      personaIds: ["p-plugin"],
+      personaIds: ["p-plugin", "p-empty"],
     })
     const put = (id: string, body: unknown) =>
       handlePersonas(
@@ -393,6 +518,33 @@ describe("persona skill scopes", () => {
 
     const base = await put("p-plugin", { skills: ["research"] })
     expect(base.status).toBe(409)
+    const extended = await put("p-empty", {
+      skillsExtra: ["research"], mcpExtra: ["files"],
+    })
+    expect(await extended.json()).toMatchObject({
+      skills: ["weather"], skillsEffective: ["weather", "research"],
+      mcp: [], mcpEffective: ["files"],
+    })
+    const resolved = resolvePersona(db, "u", "p-empty")
+    expect(findPersona(db, "u", "Forecaster").persona).toEqual(resolved)
+    expect(await personaSystemLine(db, "u", resolved)).toContain(
+      'skills="weather research" mcp="files"',
+    )
+    fakeExec = { code: 0, stdout: JSON.stringify({ stock: {}, files: {} }) }
+    try {
+      expect(await personaScope(db, "u", resolved)).toEqual([
+        { permission: "skill", pattern: "*", action: "deny" },
+        { permission: "skill", pattern: "weather", action: "allow" },
+        { permission: "skill", pattern: "research", action: "allow" },
+        { permission: "stock_*", pattern: "*", action: "deny" },
+      ])
+    } finally {
+      fakeExec = null
+    }
+    await put("p-empty", { mcpNone: true })
+    expect(resolvePersona(db, "u", "p-empty")?.mcpEffective).toEqual([])
+    await put("p-empty", { mcpNone: false, mcpExtra: [] })
+    expect(resolvePersona(db, "u", "p-empty")?.mcpEffective).toEqual([])
     expect(((await base.json()) as { error: string }).error).toMatch(
       /managed by Weather Pro/,
     )
@@ -428,6 +580,13 @@ describe("persona skill scopes", () => {
     expect(
       ((await mcpExtras.json()) as { mcpEffective: string[] }).mcpEffective,
     ).toEqual(["stock", "files"])
+    expect((await clone(db, "p-plugin", "weather-copy")).status).toBe(201)
+    expect(db.personaById("weather-copy", "u")).toMatchObject({
+      skills: ["weather", "research", "media"], skillsExtra: null,
+      mcp: ["stock", "files"], mcpExtra: null,
+    })
+    expect((await put("weather-copy", { skills: ["media"] })).status).toBe(200)
+    expect(db.personaById("p-plugin", "u")?.skills).toEqual(["weather"])
     const mcpUserBase = await put("p-user", { mcp: ["files"] })
     expect(mcpUserBase.status).toBe(200)
     expect(
@@ -849,9 +1008,11 @@ describe("built-in roster", () => {
     expect(builtins[1]?.instruction).toContain("review council")
     expect(builtins[1]?.instruction).toContain("Security")
     expect(builtins[1]?.instruction).toContain("Good practices")
-    expect(builtins[1]?.instruction).toContain("dashboard — UI/UX")
     expect(builtins[1]?.instruction).toContain(
-      "Before installing the plugin for use or publishing",
+      "UI/UX for any dashboard or textbox",
+    )
+    expect(builtins[1]?.instruction).toContain(
+      "Before executing any plugin code",
     )
     expect((builtins[1]?.instruction ?? "").length).toBeLessThan(2000)
   })

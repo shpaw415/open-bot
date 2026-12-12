@@ -212,7 +212,7 @@ export const vikingProvider = sqliteTable(
 export const personas = sqliteTable(
   "personas",
   {
-    id: text("id").primaryKey(),
+    id: text("id").notNull(),
     userId: text("user_id").notNull(),
     name: text("name").notNull(),
     instruction: text("instruction").notNull(),
@@ -231,7 +231,7 @@ export const personas = sqliteTable(
     mcpNone: integer("mcp_none", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull(),
   },
-  (table) => [index("personas_user").on(table.userId)],
+  (table) => [primaryKey({ columns: [table.userId, table.id] })],
 )
 
 export const threadPersonas = sqliteTable(
@@ -672,11 +672,63 @@ export const cronNotices = sqliteTable(
     jobId: text("job_id").notNull(),
     jobName: text("job_name").notNull(),
     runSessionId: text("run_session_id"),
+    deliverySessionId: text("delivery_session_id"),
+    runContext: text("run_context", { mode: "json" }).$type<{
+      providerId: string | null
+      modelId: string | null
+      personaId: string | null
+    }>(),
     summary: text("summary"),
     createdAt: integer("created_at").notNull(),
     viewedAt: integer("viewed_at"),
   },
   (table) => [index("cron_notices_user").on(table.userId, table.viewedAt)],
+)
+
+export type QuestionSpec = {
+  kind: "approval" | "decision" | "information"
+  title: string
+  question: string
+  context: string
+  options: string[]
+  recommended: number | null
+}
+
+export const agentQuestions = sqliteTable(
+  "agent_questions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id").notNull(),
+    source: text("source").notNull(),
+    runId: text("run_id").notNull(),
+    messageId: text("message_id").notNull(),
+    label: text("label").notNull(),
+    threadId: text("thread_id").notNull(),
+    spec: text("spec", { mode: "json" }).$type<QuestionSpec>().notNull(),
+    createdAt: integer("created_at").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    shownAt: integer("shown_at"),
+    state: text("state", {
+      enum: [
+        "pending",
+        "answered",
+        "rejected",
+        "expired",
+        "sending",
+        "resumed",
+        "failed",
+      ],
+    })
+      .notNull()
+      .default("pending"),
+    answer: text("answer"),
+    answeredAt: integer("answered_at"),
+    sentAt: integer("sent_at"),
+  },
+  (t) => [
+    index("questions_inbox").on(t.userId, t.state),
+    uniqueIndex("questions_turn").on(t.source, t.runId, t.messageId),
+  ],
 )
 
 export const projects = sqliteTable(

@@ -4,12 +4,12 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 
 ## The ladder
 
-1. **`bun test`** from the plugin root. The scaffold ships `smoke.test.ts` (manifest well-formed, every `files[]` source exists, page entry declared). Grow it — see the test convention below. `ob-plugin doctor` runs `*.test.ts` automatically (failures advisory there, blocking for you here).
-2. **Run it directly.** Tools: invoke the script with real and edge-case args. Servers: `bun server/server.ts` with a throwaway `OPEN_BOT_PAGE_PORT`, then `curl` `/healthz` and each route. Cron scripts: run the script body once by hand.
+1. **Source review first** (`review.md`): Security, Good practices and UI/UX for any dashboard or textbox buttons/renderers. Only inspect files and syntax before approval. Require `ob-plugin council check DIR` to pass. Repeat from here after **every** edit.
+2. **Test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then `ob-sandbox run --copy -- bun test` for hermetic tests including `smoke.test.ts`. Use stubs for external services, tools and cron side effects; no real keys or live state. If confinement is unverified, stay source-only and report the block. Use the throwaway fixture below for approved server tests needing loopback (the offline box has no network interfaces). Never run hostile code on the desktop.
 3. **`ob-plugin validate ~/plugins-create/<slug>`** — the last line is the verdict: `valid`, `valid with warnings` (advisory), `rejected for publish: <reason>` (exit 1), or `unverified: <reason>` (exit 1 — the control plane reached no verdict: it did not answer, or refused the check, and the reason says which; retry once the cause is fixed). The size budget prints first, before any build; fix every rejection in one pass.
-4. **Review council (`review.md`) — before installing for use or publishing.** Convene Security, Good practices, and (whenever the plugin has a dashboard) UI/UX reviewers on `~/plugins-create/<slug>`. Fix every blocker, re-run rungs 1–3, and close the council before installing onto the desktop.
+4. **Coordinator UI check** for app pages: use a disposable `ob-process start --name review-ui --session SESSION -- ...` fixture with a fresh temp `DATA_DIR` and fresh, distinct page and owner tokens injected server-side by the test proxy. Never disable auth or use `dev-preview`. Load `desktop`; navigate to the fixture with `ob-chrome --session SESSION navigate URL`, inspect desktop and mobile (`viewport mobile`, then `viewport off`) with `ob-page --session SESSION read` and `ob-vnc --session SESSION capture FILE 2`. Use `ob-chrome --session SESSION emulate color-scheme light`, then `dark`, restore `auto`. Stop with `ob-process stop ID`. Without a fixture, `ob-preview up --session SESSION --entry ~/plugins-create/<slug>/server/server.ts` and `ob-preview relay --session SESSION` check the authenticated relay. Inspect the actual relay HTTP status, not just reachability; a 401 is a failure. Ask for the user's visual check via `![title](open-bot://preview)` if needed. Stop the preview before editing.
 5. **`ob-plugin install --path ~/plugins-create/<slug>`** and test the *installed* payload, never the draft: run the `ob-plugin-<id>-*` binaries, read the installed skill copy (`ob-skill get <name>`) and follow it literally.
-6. **UI only: click-test.** `ob-plugin page <id>` prints the port (`running: true` once the server is up; `starting: true` means ask again — it comes up by itself); `ob-chrome navigate http://127.0.0.1:<port>/` + `ob-page` drives the real page. Local installs run `bun --hot`, so checkout edits apply live. Test **both** `prefers-color-scheme` values. A page that uses `window.openbot` (a chat action's) has no bridge on the bare port — the dashboard injects it, and this desktop's browser cannot open the dashboard: test that page's data logic with the stub in `panels.md` and leave the button to the user. In-thread preview for the user: `ob-preview up --entry ~/plugins-create/<slug>/server/server.ts` + the `![title](open-bot://preview)` marker.
+6. **Installed UI:** `ob-plugin page <id>` reports `starting: true` while warming. A bare port has neither proxy credentials nor `window.openbot`. This desktop's browser cannot open the signed-in dashboard: use the `panels.md` stub and installed server checks, leave the actual pane click to the user and report it as unverified. A reviewed install uses a snapshot; edits require new approval and reinstall.
 7. **Stress-test** with the `stress-test` skill before any publish (and after any behavior change): 3–5 cases from the user's seat — happy path end-to-end, missing/default config, hostile input (empty / very long / unicode / nonsense), dependency-down failure path, and a repeat run that must not corrupt state. File defects with `ob-report`, iterate, cap at 3 rounds. Personas and cron jobs are exercised via one-shot `ob-cron` runs (`--persona`, `ob-cron run`) since the current thread cannot switch. If fixes change security, UI, or behavior, run a follow-up `review.md` pass before handing over for use or publishing.
 
 ## The test convention
@@ -40,12 +40,15 @@ import { join } from "node:path"
 
 test("server answers healthz and the main route on a throwaway instance", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "ob-plugin-test-"))
+  const token = crypto.randomUUID()
   const proc = Bun.spawn(["bun", "server/server.ts"], {
     cwd: import.meta.dir,
     env: {
-      ...process.env,
+      HOME: dataDir,
+      PATH: process.env.PATH,
       OPEN_BOT_PAGE_PORT: "4891", // throwaway, never the 4740-4759 live range
-      OPEN_BOT_PAGE_TOKEN: "test-token",
+      OPEN_BOT_PAGE_TOKEN: token,
+      OPEN_BOT_PAGE_OWNER_TOKEN: crypto.randomUUID(),
       DATA_DIR: dataDir,
     },
     stdout: "ignore",
@@ -62,7 +65,7 @@ test("server answers healthz and the main route on a throwaway instance", async 
     }
     expect(up).toBe(true)
     const res = await fetch("http://127.0.0.1:4891/api/ping", {
-      headers: { "x-open-bot-page-token": "test-token" },
+      headers: { "x-open-bot-page-token": token },
     })
     expect(res.ok).toBe(true)
   } finally {

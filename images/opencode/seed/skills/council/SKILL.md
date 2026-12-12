@@ -1,6 +1,6 @@
 ---
 name: council
-description: Run delegated work as a council — the one path for every subagent job you start with ob-thread, from a single helper or persona teammate (a one-member council) to a parallel team the user watches live in the dashboard. Use it whenever work leaves this thread: background jobs, long jobs, research plus review, a second opinion, team delegation. Members are hidden threads; the last one to finish wakes this thread automatically so you can read the results and report.
+description: Delegate to a qualified persona when you lack the know-how, skill or MCP tool for a task. Run one helper or a parallel team as a council with ob-thread. Use for background jobs, long jobs, research plus review and second opinions. The last member to finish wakes the coordinator.
 ---
 
 # Councils
@@ -78,8 +78,11 @@ Rules:
   jobs=2` in `.cargo/config.toml`) and keep one browser tab per member when
   the team is large. If members report `idle` but the desktop died
   (`desktop is not running`, OOM), revive it and rerun the council.
-- Personas work on members too (`--persona "Software manager"`) when a job
-  needs a specific voice.
+- If you lack expertise or a required skill or MCP tool, run `ob-persona
+  list --verbose` first. Match the specialty and check both scopes. Use
+  `--persona ID` for that member even on a quick task: `--role` alone
+  is just a label. If you are the member and cannot do the brief, return
+  the blocker to your coordinator instead of passing it on again.
 - Pick each member's model and reasoning effort: `--model PROVIDER/MODEL`
   and `--effort LEVEL` ride the same start command, per member — a cheap
   fast model for the researcher, a deep reasoner at `--effort high` for the

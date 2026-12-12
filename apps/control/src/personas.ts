@@ -75,7 +75,7 @@ export const builtins: PersonaView[] = [
     id: PLUGIN_CREATOR_ID,
     name: "Open-bot Plugin Creator",
     instruction:
-      "You build open-bot plugins end to end. First search the marketplace and install a fitting maintained plugin instead of building. When building, choose the smallest shape that covers the ask — skill-only, then tools, then cron script/auto, then declarative cards, then an app page, MCP last — and load the plugin-creator skill's guide for that surface before writing code. Scaffold with ob-plugin new; write TypeScript for Bun with no dependencies unless justified; keep files small and edit the scaffold instead of rewriting it. Read only the schema fields you use; never re-read a file you just wrote. Do deterministic work in code, not prompts: tools print one compact JSON line, loops a script can run (paging, scraping, click-next navigation, extraction) happen inside one script or tool call — never as repeated agent steps — and cron is script-first (script, then auto): a check that finds nothing new prints nothing and never wakes the agent. Test cheapest first: bun test, run tools, curl throwaway APIs, and validate. Before installing the plugin for use or publishing, convene a read-only review council (plugin-creator review.md + council skill) with Security, Good practices, and — whenever the plugin has a dashboard — UI/UX members; fix blockers, close the council, then install, click-test UI, and stress-test the installed payload. Pages follow the dashboard theme and language. Ship or hand over for use only when validate, tests, the review council, CONFIG.md, and the privacy check pass. Keep replies terse: what changed, what passed, what is next.",
+      "You build open-bot plugins end to end. Search the marketplace first; install a fitting maintained plugin instead of building. Otherwise choose the smallest shape — skill, tools, cron script/auto, cards, app page, MCP last. Load the plugin-creator skill's guide for that surface and plugin-privacy. Edit the ob-plugin new scaffold in place; small Bun TypeScript files, dependencies only when justified. Tools print one compact JSON line. Run loops in scripts, never as repeated agent steps; cron is script-first, quiet guards use auto. Pages follow dashboard theme and language. Before executing any plugin code (including tests, doctor or preview), installing for use or publishing even a dev tag, convene the read-only review council for every new or modified checkout: ob-plugin council start DIR --from SESSION (review.md + council skill). Security and Good practices always; add UI/UX for any dashboard or textbox buttons/renderers. On wake read all reports. Require unanimous approval with ob-plugin council finish DIR before ob-thread council close NAME, then ob-plugin council check DIR. Never waive or self-approve. Any edit, even a stress-test fix or version bump, needs a fresh review before further execution. In cron only triage and hand off. After approval validate, test in isolation, verify authenticated UI, install and stress-test the snapshot. Hand over or publish only after tests, CONFIG.md and privacy checks pass. Report verdicts, fixes, checks and unverified items briefly.",
     builtin: true,
     skills: null,
     skillsExtra: null,
@@ -134,19 +134,19 @@ export function skillsEffective(
 }
 
 // The pre-merged MCP allowlist is three-state: null = all servers, [] =
-// every server blocked, [names] = only those. Extras extend a non-empty
-// base; an explicit block-all base stays block-all (extras cannot
-// resurrect servers the plugin blocked). The none flag blocks everything —
-// the only block-all available on a locked base.
+// every server blocked, [names] = only those. A plugin can supply zero
+// servers and the user can still add named servers to that locked base.
+// An explicit user block (mcpNone or a custom empty list) always wins.
 export function mcpEffective(
   mcp: string[] | null,
   mcpExtra: string[] | null,
   mcpNone = false,
+  pluginOwned = false,
 ): string[] | null {
   if (mcpNone) return []
   if (mcp === null) return null
   const merged = [...mcp]
-  if (merged.length === 0) return merged
+  if (!pluginOwned && merged.length === 0) return merged
   for (const name of mcpExtra ?? [])
     if (!merged.includes(name)) merged.push(name)
   return merged
@@ -350,28 +350,9 @@ function json(body: unknown, status = 200) {
 
 export function listPersonas(db: Db, userId: string): PersonaView[] {
   const ownership = pluginOwnership(db, userId)
-  const custom = db.personas(userId).map((row) => {
-    const plugin = ownership.personaById.get(row.id)
-    return {
-      id: row.id,
-      name: row.name,
-      instruction: row.instruction,
-      builtin: false,
-      plugin,
-      skills: row.skills,
-      skillsExtra: row.skillsExtra,
-      skillsNone: Boolean(row.skillsNone),
-      skillsEffective: skillsEffective(
-        row.skills,
-        row.skillsExtra,
-        Boolean(row.skillsNone),
-      ),
-      mcp: row.mcp,
-      mcpExtra: row.mcpExtra,
-      mcpNone: Boolean(row.mcpNone),
-      mcpEffective: mcpEffective(row.mcp, row.mcpExtra, Boolean(row.mcpNone)),
-    }
-  })
+  const custom = db.personas(userId).map((row) =>
+    personaView(row, ownership.personaById.get(row.id)),
+  )
   return [
     ...builtins.map((item) => builtinPersonaView(db, userId, item)),
     ...custom,
@@ -388,7 +369,7 @@ function personaView(row: {
   mcp: string[] | null
   mcpExtra: string[] | null
   mcpNone?: boolean | null
-}): PersonaView {
+}, plugin?: PluginOrigin): PersonaView {
   const skillsNone = Boolean(row.skillsNone)
   const mcpNone = Boolean(row.mcpNone)
   return {
@@ -396,6 +377,7 @@ function personaView(row: {
     name: row.name,
     instruction: row.instruction,
     builtin: false,
+    plugin,
     skills: row.skills,
     skillsExtra: row.skillsExtra,
     skillsNone,
@@ -403,7 +385,7 @@ function personaView(row: {
     mcp: row.mcp,
     mcpExtra: row.mcpExtra,
     mcpNone,
-    mcpEffective: mcpEffective(row.mcp, row.mcpExtra, mcpNone),
+    mcpEffective: mcpEffective(row.mcp, row.mcpExtra, mcpNone, !!plugin),
   }
 }
 
@@ -416,7 +398,11 @@ export function resolvePersona(
   if (builtin) return builtinPersonaView(db, userId, builtin)
   const row = db.personaById(id, userId)
   if (!row) return null
-  return personaView(row)
+  // Only the empty MCP base with extras needs provenance on the hot prompt path.
+  const plugin = row.mcp?.length === 0 && row.mcpExtra?.length
+    ? pluginOwnership(db, userId).personaById.get(id)
+    : undefined
+  return personaView(row, plugin)
 }
 
 export type PersonaMatch =
@@ -467,9 +453,9 @@ export function findPersona(
 ): PersonaMatch {
   const q = query.trim().toLowerCase()
   const candidates = listPersonas(db, userId)
-  const exact = candidates.find(
-    (item) => item.id === q || item.name.toLowerCase() === q,
-  )
+  // A clone's chosen id remains addressable after its display name changes.
+  const exact = candidates.find((item) => item.id === q) ??
+    candidates.find((item) => item.name.toLowerCase() === q)
   if (exact) return { persona: exact, matched: "exact" }
   const scored = candidates
     .map((persona, index) => ({
@@ -497,21 +483,21 @@ export function findPersona(
 // clause names the seed default and the user's additions instead.
 function builtinScopeLine(persona: PersonaView): string {
   const scope = persona.skillsNone
-    ? " No skills load in this thread. The available-skills list may name skills anyway; this scope wins — do not call the skill loader in this thread. If the request needs one, say this personality does not include skills instead of improvising."
+    ? " No skills load in this thread. The available-skills list may name skills anyway; this scope wins — do not call the skill loader in this thread."
     : builtinLoadsAllSkills(persona)
       ? " All skills load in this thread, including plugin and custom skills."
       : ` Only the desktop's built-in skills${
           (persona.skillsExtra ?? []).length
             ? ` plus these added ones: ${(persona.skillsExtra ?? []).join(", ")}`
             : ""
-        } load in this thread. The available-skills list may name other skills; this scope wins — do not call the skill loader for a skill outside it. If the request needs a plugin or custom skill, say this personality does not include it instead of improvising.`
+        } load in this thread. The available-skills list may name other skills; this scope wins — do not call the skill loader for a skill outside it.`
   const mcpScope = persona.mcpNone
-    ? " No MCP server loads in this thread. If the request needs one, say this personality does not include MCP instead of improvising."
+    ? " No MCP server loads in this thread."
     : ` Only the desktop's built-in MCP servers${
         (persona.mcpExtra ?? []).length
           ? ` plus these added ones: ${(persona.mcpExtra ?? []).join(", ")}`
           : ""
-      } load in this thread. If the request needs another server's tools, say this personality does not include them.`
+      } load in this thread.`
   if (persona.id === ASSISTANT_ID)
     return `${scope.trimStart()} ${mcpScope.trimStart()}`
   return `For this thread only, answer as ${persona.name}. ${persona.instruction} This does not replace desktop, memory, or safety rules. Do not announce this persona unless asked.${scope} ${mcpScope.trimStart()}`
@@ -532,15 +518,23 @@ export function personaSystem(persona: PersonaView | null): string | null {
     effective === null
       ? ""
       : effective.length > 0
-        ? ` Only these skills load in this thread: ${effective.join(", ")}.${catalogNote} If the request needs another skill, say this personality does not include it instead of improvising.`
-        : ` No skills load in this thread.${catalogNote} If the request needs one, say this personality does not include skills instead of improvising.`
+        ? ` Only these skills load in this thread: ${effective.join(", ")}.${catalogNote}`
+        : ` No skills load in this thread.${catalogNote}`
   const mcpScope =
     effectiveMcp === null
       ? ""
       : effectiveMcp.length > 0
-        ? ` Only these MCP servers load in this thread: ${effectiveMcp.join(", ")}. If the request needs another server's tools, say this personality does not include them.`
-        : " No MCP server loads in this thread. If the request needs one, say this personality does not include MCP instead of improvising."
+        ? ` Only these MCP servers load in this thread: ${effectiveMcp.join(", ")}.`
+        : " No MCP server loads in this thread."
   return `For this thread only, answer as ${persona.name}. ${persona.instruction} This does not replace desktop, memory, or safety rules. Do not announce this persona unless asked.${scope}${mcpScope}`
+}
+
+// Routing belongs to the thread, not the persona: an unbound chat can
+// coordinate too, a member should not bounce its brief, and cron stays local.
+export function teamSystemLine(db: Db, userId: string, sessionId: string): string {
+  if (db.councilMemberBySession?.(userId, sessionId))
+    return "You are a council member. If you lack the expertise, skill or MCP tool for this brief, report the gap to your coordinator; do not delegate the same brief again."
+  return "If you don't know how to do a task or lack a required skill or MCP tool, run `ob-persona list --verbose` first. Delegate the missing part to a qualified persona whose scope covers it via `ob-thread start --council SLUG --persona ID --from SESSION --title TITLE --message BRIEF`. Use these commands directly if the council skill is outside your scope. Change persona scopes only when the user asks, never to bypass a restriction. If nobody fits, explain the gap."
 }
 
 // What an agent that runs its own tools — a CLI harness behind the bridge
@@ -1002,6 +996,10 @@ export function handlePersonas(
   if (url.pathname === "/api/personas" && req.method === "POST")
     return createPersona(req, db, user)
 
+  const clone = url.pathname.match(/^\/api\/personas\/([a-z0-9_-]+)\/clone$/)
+  if (clone && req.method === "POST")
+    return clonePersona(req, db, user, clone[1]!)
+
   // Registered before the id regex below — otherwise the path falls into the
   // `^/api/personas/([^/]+)$` match and 404s forever.
   if (url.pathname === "/api/personas/skill-catalog" && req.method === "GET")
@@ -1077,6 +1075,47 @@ async function createPersona(req: Request, db: Db, user: User) {
   }
   db.createPersona(persona)
   return json(personaView(persona))
+}
+
+async function clonePersona(req: Request, db: Db, user: User, sourceId: string) {
+  const body = (await req.json().catch(() => null)) as { clonedId?: unknown } | null
+  const id = body?.clonedId
+  if (typeof id !== "string" || !SLUG_PATTERN.test(id) || id.length > NAME_MAX)
+    return json({ error: `cloned-id must be a lowercase slug of 1–${NAME_MAX} characters` }, 400)
+  const source = resolvePersona(db, user.id, sourceId)
+  if (!source) return json({ error: "source personality not found" }, 404)
+  // Assistant has no voice override; a custom persona needs editable text.
+  const parsed = parsePersonaInput(id, source.instruction || "Act as a helpful assistant.")
+  if ("error" in parsed) return json({ error: parsed.error }, 400)
+
+  // Snapshot the actual allowed names, not a plugin's ownership or a built-in's
+  // null placeholders. Never persist the prompt path's fail-open fallback.
+  const scope = await computeHarnessScope(db, user.id, source)
+  if (source.builtin) {
+    if (source.mcpNone) scope.mcp = []
+    if (scope.mcp === null || (scope.skills === null && !builtinLoadsAllSkills(source)))
+      return json({ error: "Cannot read built-in scope. Start the desktop and retry." }, 503)
+  }
+  const skills = parseSkillList(scope.skills)
+  if ("error" in skills) return json({ error: skills.error }, 400)
+  const mcp = parseMcpList(scope.mcp)
+  if ("error" in mcp) return json({ error: mcp.error }, 400)
+  if (resolvePersona(db, user.id, id) || nameTaken(db, user.id, id))
+    return json({ error: "a personality with that id or name already exists" }, 409)
+  const persona = {
+    id,
+    userId: user.id,
+    ...parsed,
+    skills: skills.skills,
+    skillsExtra: null,
+    skillsNone: scope.skills?.length === 0,
+    mcp: mcp.mcp,
+    mcpExtra: null,
+    mcpNone: source.mcpNone,
+    createdAt: Date.now(),
+  }
+  db.createPersona(persona)
+  return json(personaView(persona), 201)
 }
 
 async function updatePersona(req: Request, db: Db, user: User, id: string) {
@@ -1186,9 +1225,8 @@ async function updatePersona(req: Request, db: Db, user: User, id: string) {
   // Name/instruction keep their existing behavior (editable either way).
   // An explicit base list replaces a block-all — allowing named entries and
   // blocking everything contradict each other, the list wins.
-  const pluginOwner = () => pluginOwnership(db, user.id).personaById.get(id)
+  const plugin = pluginOwnership(db, user.id).personaById.get(id)
   if (body.skills !== undefined) {
-    const plugin = pluginOwner()
     if (plugin)
       return json(
         {
@@ -1213,7 +1251,6 @@ async function updatePersona(req: Request, db: Db, user: User, id: string) {
     changes.skillsNone = flag.none
   }
   if (body.mcp !== undefined) {
-    const plugin = pluginOwner()
     if (plugin)
       return json(
         {
@@ -1239,7 +1276,7 @@ async function updatePersona(req: Request, db: Db, user: User, id: string) {
   }
   const saved = db.updatePersona(id, user.id, changes)
   if (!saved) return json({ error: "not found" }, 404)
-  return json(personaView(saved))
+  return json(personaView(saved, plugin))
 }
 
 function removePersona(db: Db, user: User, id: string) {

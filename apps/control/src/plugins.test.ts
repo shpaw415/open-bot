@@ -445,26 +445,22 @@ describe("plugins router", () => {
     expect(jobs[0]?.everySeconds).toBe(86_400)
     expect(jobs[0]?.enabled).toBe(true)
     expect(jobs[0]?.message).toContain("weather-pro")
-    // script-first: the check runs as a script and only a [cron-agent]
-    // marker on new/changed items may wake the agent
     expect(jobs[0]?.runKind).toBe("auto")
     expect(jobs[0]?.script).toContain("[cron-agent]")
-    expect(jobs[0]?.script).toContain("plugin-guards/weather-pro.seen")
 
     const second = ensureGuardCron(db, user(), manifest)
     expect(second).toBe(first)
     expect(db.cronJobs("a")).toHaveLength(1)
   })
 
-  test("the guard script wakes the agent only on new or changed items", () => {
+  test("the guard wakes only for open issues or reports, including repeats", () => {
     const home = mkdtempSync(join(tmpdir(), "ob-guard-"))
     const bin = join(home, "bin")
     const fixtures = join(home, "fixtures")
     mkdirSync(bin)
     mkdirSync(fixtures)
     writeFileSync(join(fixtures, "issues.txt"), "#1 crash on empty input\n")
-    writeFileSync(join(fixtures, "prs.txt"), "")
-    writeFileSync(join(fixtures, "comments.txt"), "")
+    writeFileSync(join(fixtures, "reports.txt"), "")
     const stub = (name: string, body: string) =>
       writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, {
         mode: 0o755,
@@ -474,13 +470,13 @@ describe("plugins router", () => {
       `[ -f "$HOME/fixtures/gh-fails" ] && exit 1
 case "$1 $2" in
 "issue list") cat "$HOME/fixtures/issues.txt" ;;
-"pr list") cat "$HOME/fixtures/prs.txt" ;;
+"pr list") echo 'unrelated PR' ;;
 *) exit 2 ;;
 esac`,
     )
     stub(
-      "ob-plugin",
-      `[ "$1" = comments ] && cat "$HOME/fixtures/comments.txt"`,
+      "ob-report",
+      `[ "$*" = 'list --plugin weather-pro --status open --json' ] && cat "$HOME/fixtures/reports.txt"`,
     )
     const scriptPath = join(home, "guard.sh")
     writeFileSync(
@@ -506,17 +502,14 @@ esac`,
     expect(first.code).toBe(0)
     expect(first.stdout).toContain("[cron-agent]")
     expect(first.stdout).toContain("crash on empty input")
-    // second run: nothing new — the auto cron stays silent
-    expect(run().stdout).toBe("")
-    // a new issue wakes again, with only the new item
+    expect(run()).toEqual(first)
     writeFileSync(
       join(fixtures, "issues.txt"),
       "#1 crash on empty input\n#2 typo in the readme\n",
     )
     const third = run()
     expect(third.stdout).toContain("typo in the readme")
-    expect(third.stdout).not.toContain("crash on empty input")
-    // a failed check must not advance the seen state
+    expect(third.stdout).toContain("crash on empty input")
     writeFileSync(
       join(fixtures, "issues.txt"),
       "#1 crash on empty input\n#2 typo in the readme\n#3 settings not saved\n",
@@ -525,12 +518,19 @@ esac`,
     expect(run().code).not.toBe(0)
     unlinkSync(join(fixtures, "gh-fails"))
     expect(run().stdout).toContain("settings not saved")
-    // an updated issue (changed line) re-wakes too
+    writeFileSync(join(fixtures, "issues.txt"), "")
+    expect(run()).toEqual({ code: 0, stdout: "" })
     writeFileSync(
-      join(fixtures, "issues.txt"),
-      "#1 crash on empty input (updated 2026-11-02)\n#2 typo in the readme\n#3 settings not saved\n",
+      join(fixtures, "reports.txt"),
+      '{"id":"abc","kind":"bug","title":"local crash","detail":"private"}\n',
     )
-    expect(run().stdout).toContain("crash on empty input")
+    const local = run()
+    expect(local.stdout).toContain("[cron-agent]")
+    expect(local.stdout).toContain("local crash")
+    expect(local.stdout).not.toContain("private")
+    expect(run()).toEqual(local)
+    writeFileSync(join(fixtures, "reports.txt"), "")
+    expect(run()).toEqual({ code: 0, stdout: "" })
   })
 
   test("a new guard seeds the shared thread sessionId from a sibling guard", () => {

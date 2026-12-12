@@ -16,6 +16,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
+import { useQuestions } from "./AgentQuestions"
 import { api, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
@@ -393,12 +394,14 @@ function NoticeBellButton({
 }) {
   const items = useNoticesSnapshot()
   const unread = useUnreadNoticeCount()
+  const questions = useQuestions()
+  const total = unread + questions.pending.length
   const [open, setOpen] = useState(false)
   const bellRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const close = useCallback(() => setOpen(false), [])
   useOverlayA11y(open, close, panelRef)
-  const badge = unread > 9 ? "9+" : unread > 0 ? String(unread) : ""
+  const badge = total > 9 ? "9+" : total > 0 ? String(total) : ""
   const openNotice = useCallback(
     (notice: NoticeItem) => {
       markNoticeRead(notice.id)
@@ -421,13 +424,17 @@ function NoticeBellButton({
         ref={bellRef}
         size="medium"
         aria-label={
-          unread > 0 ? `Notifications, ${unread} non lues` : "Notifications"
+          questions.pending.length
+            ? `Notifications, ${questions.pending.length} en attente de réponse`
+            : unread > 0
+              ? `Notifications, ${unread} non lues`
+              : "Notifications"
         }
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={() => setOpen((current) => !current)}
       >
-        {unread > 0 ? (
+        {total > 0 ? (
           <NotificationsIcon width={20} height={20} />
         ) : (
           <NotificationsNoneIcon width={20} height={20} />
@@ -493,7 +500,17 @@ function NoticeBellButton({
             </Stack>
             <Divider />
             <Box className="ob-notice-list">
-              {items.length === 0 ? (
+              {questions.pending.length > 0 && (
+                <Button
+                  onClick={() => {
+                    close()
+                    questions.open()
+                  }}
+                >
+                  À traiter ({questions.pending.length})
+                </Button>
+              )}
+              {items.length === 0 && !questions.pending.length ? (
                 <Typography
                   variant="body2"
                   color="textSecondary"

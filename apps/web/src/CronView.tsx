@@ -17,18 +17,16 @@ import {
   useRef,
   useState,
 } from "react"
-import Markdown from "react-markdown"
-import remarkGfm from "remark-gfm"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { useQuestions } from "./AgentQuestions"
 import { api, type Me } from "./api"
 import { patchSearch, usePaneNav } from "./back-nav"
 import { PluginBadge } from "./ConfigList"
-import { ChatLink } from "./chat-link"
-import { chatUrlTransform } from "./chat-markdown"
+import { type CronResult, CronResultsDialog } from "./CronResults"
 import { Chip } from "./chip"
 import {
   atMsToLocalInput,
@@ -40,7 +38,6 @@ import {
   parseJobs,
 } from "./dashboard-data"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
-import { remarkAgentFiles } from "./file-refs"
 import { useDebounced, useEventStream, useMobile } from "./hooks"
 import {
   AddIcon,
@@ -57,11 +54,13 @@ import {
   SettingsIcon,
 } from "./icons"
 import { ModelSelect } from "./ModelSelect"
+import Editor from "./MonacoEditor"
 import type { PersonaInfo } from "./Personalities"
 import { PARAM_JOB } from "./routes"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { Tip } from "./Tip"
+import { useThemeMode } from "./theme"
 
 export type CronJobInfo = JobLike & {
   message: string
@@ -80,14 +79,7 @@ export type CronJobInfo = JobLike & {
   script?: string | null
 }
 
-type CronNotice = {
-  id: string
-  jobId: string
-  jobName: string
-  summary: string | null
-  createdAt: number
-  viewedAt: number | null
-}
+type CronNotice = CronResult & { viewedAt: number | null }
 
 /** Simple schedule picker values; cron stays available under Advanced. */
 type ScheduleKind = "once" | "interval" | "cron"
@@ -259,6 +251,7 @@ export function CronView({
   const mobile = useMobile()
   const { subscribe } = useEventStream(true)
   const [jobs, setJobs] = useState<CronJobInfo[]>([])
+  const questions = useQuestions()
   const [jobQuery, setJobQuery] = useState("")
   // Deferred like the threads filter: typing stays live, the list
   // recomputes off the critical path.
@@ -305,7 +298,6 @@ export function CronView({
   const [deleteTarget, setDeleteTarget] = useState<CronJobInfo | null>(null)
   const addTitleId = useId()
   const deleteTitleId = useId()
-  const resultTitleId = useId()
   const [name, setName] = useState("")
   const [message, setMessage] = useState("")
   const [kind, setKind] = useState<ScheduleKind>("interval")
@@ -320,6 +312,7 @@ export function CronView({
     "prompt",
   )
   const [script, setScript] = useState("")
+  const { mode } = useThemeMode()
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [formError, setFormError] = useState("")
   const [editId, setEditId] = useState<string | null>(null)
@@ -362,7 +355,7 @@ export function CronView({
     try {
       const body = await api<unknown>("/api/cron/notices")
       if (!Array.isArray(body)) throw new Error("unexpected response shape")
-      setNotices(body as CronNotice[])
+      setNotices(body.filter((item) => item?.summary?.trim()))
       setNoticesError("")
     } catch (caught) {
       setNoticesError(
@@ -541,18 +534,12 @@ export function CronView({
   }
 
   function openNotice(notice: CronNotice) {
-    setNotices((current) =>
-      current.map((item) =>
-        item.id === notice.id && !item.viewedAt
-          ? { ...item, viewedAt: Date.now() }
-          : item,
-      ),
-    )
+    setResult(notice)
+    if (notice.viewedAt != null) return
     void api("/api/cron/notices/view", {
       method: "POST",
       body: JSON.stringify({ id: notice.id }),
-    }).catch(() => void loadNotices())
-    setResult(notice)
+    }).then(loadNotices, loadNotices)
   }
 
   function openJobResult(job: CronJobInfo) {
@@ -568,11 +555,6 @@ export function CronView({
   function openJobThread(job: CronJobInfo) {
     if (job.sessionId) onOpenThread?.(job.sessionId)
   }
-
-  /** Delivery thread of the result currently shown, when its job is known. */
-  const resultSessionId = result
-    ? (jobs.find((item) => item.id === result.jobId)?.sessionId ?? null)
-    : null
 
   // The collapsed guards header carries the signals its hidden cards
   // would show: an unviewed guard result or a failed guard is never
@@ -1027,6 +1009,26 @@ export function CronView({
           </Stack>
         ) : null}
         <Box className="ob-cron-list">
+          {questions.pending.length > 0 && (
+            <Button variant="outlined" onClick={() => questions.open()}>
+              En attente de votre réponse ({questions.pending.length})
+            </Button>
+          )}
+          {notices.length ? (
+            <details className="ob-cron-history">
+              <summary>Résultats récents ({notices.length})</summary>
+              {notices.map((notice) => (
+                <button
+                  key={notice.id}
+                  type="button"
+                  onClick={() => openNotice(notice)}
+                >
+                  <span>{notice.jobName}</span>
+                  <small>{formatFrWhen(notice.createdAt)}</small>
+                </button>
+              ))}
+            </details>
+          ) : null}
           {jobs.length === 0 && !loadError ? (
             <Stack
               alignItems="center"
@@ -1265,14 +1267,25 @@ export function CronView({
                     <option value="auto">Script, agent si sollicité</option>
                   </Select>
                   {runKind !== "prompt" ? (
-                    <TextField
-                      label="Script"
-                      value={script}
-                      multiline
-                      rows={4}
-                      placeholder="bash /home/agent/workspace/check.sh"
-                      onChange={(event) => setScript(event.currentTarget.value)}
-                    />
+                    <Box sx={{ minWidth: 0 }}>
+                      <Typography variant="body2">Script (Bash)</Typography>
+                      <Editor
+                        height="clamp(180px, 32dvh, 360px)"
+                        language="shell"
+                        theme={mode === "dark" ? "vs-dark" : "vs"}
+                        value={script}
+                        onChange={(value) => setScript(value ?? "")}
+                        options={{
+                          ariaLabel: "Script (Bash)",
+                          placeholder: "bash /home/agent/workspace/check.sh",
+                          minimap: { enabled: false },
+                          lineNumbersMinChars: 3,
+                          scrollBeyondLastLine: false,
+                          scrollbar: { alwaysConsumeMouseWheel: false },
+                          wordWrap: "on",
+                        }}
+                      />
+                    </Box>
                   ) : null}
                   {runKind === "auto" ? (
                     <Typography variant="caption" color="textSecondary">
@@ -1400,50 +1413,18 @@ export function CronView({
       ) : null}
 
       {result ? (
-        <AccessibleDialog
-          open
+        <CronResultsDialog
+          results={[
+            {
+              ...result,
+              deliverySessionId:
+                result.deliverySessionId ??
+                jobs.find((item) => item.id === result.jobId)?.sessionId,
+            },
+          ]}
           onClose={() => setResult(null)}
-          aria-labelledby={resultTitleId}
-        >
-          <DialogTitle id={resultTitleId}>
-            {result.jobName ?? "Résultat de la dernière exécution"}
-          </DialogTitle>
-          <DialogContent>
-            {result.summary?.trim() ? (
-              <div className="ob-md">
-                <Markdown
-                  remarkPlugins={[remarkGfm, remarkAgentFiles]}
-                  urlTransform={chatUrlTransform}
-                  components={{ a: ChatLink }}
-                >
-                  {result.summary}
-                </Markdown>
-              </div>
-            ) : (
-              <Typography variant="body2" color="textSecondary">
-                Aucune sortie.
-              </Typography>
-            )}
-          </DialogContent>
-          <DialogActions>
-            <Button variant="text" onClick={() => setResult(null)}>
-              Fermer
-            </Button>
-            {resultSessionId && onOpenThread ? (
-              <Button
-                variant="contained"
-                startIcon={<ChatIcon />}
-                onClick={() => {
-                  const sessionId = resultSessionId
-                  setResult(null)
-                  onOpenThread(sessionId)
-                }}
-              >
-                Ouvrir le fil
-              </Button>
-            ) : null}
-          </DialogActions>
-        </AccessibleDialog>
+          onOpenThread={onOpenThread}
+        />
       ) : null}
     </>
   )

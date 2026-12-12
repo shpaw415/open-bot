@@ -1,6 +1,6 @@
 # Publish: dev tag while iterating, semver when green
 
-Publish only after `testing.md`'s ladder passes on the installed payload. Publishing is a maintenance commitment — the `plugin:<slug>:guard` cron it creates is yours indefinitely.
+Set the intended version **before** review. Any edit (including a version bump) requires a fresh council and test ladder. Only publish after `testing.md` passes on the installed snapshot. Verify `ob-plugin council check DIR` before any push, release or hand-over, including dev. The marketplace reviews the GitHub tag separately; it must match the reviewed files.
 
 ## While iterating: the dev channel
 
@@ -17,7 +17,7 @@ Dev versions pass the same security review and consent as stable but stay out of
 
 1. `bun test` green.
 2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix. `unverified: <reason>` means the control plane reached no verdict — it did not answer, or it refused the check and the reason names what it said; nothing local is proven wrong: fix that cause and retry the validate.
-3. **Review council passed (`review.md`):** Security, Good practices, and (whenever the plugin has a dashboard) UI/UX reviewers approved with zero open blockers and the council is closed — never publish (or hand over for local use) with unresolved council blockers.
+3. **Review council passed (`review.md`):** Security, Good practices, and UI/UX for any dashboard or textbox buttons/renderers approved with zero open blockers and the council is closed.
 4. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, the `*.test.ts` run, CONFIG.md placeholder and privacy checks in one pass. Fix everything it flags before publishing.
 5. **Privacy self-check:** load the `plugin-privacy` skill. No real names, contacts, addresses, keys, or schedule entries in any file — placeholders (`Acme Corp`, `Alex`, `example.com`) and runtime personalization only. The marketplace AI review rejects leaks and reads CONFIG.md as a steering vector, so CONFIG.md configures this plugin and nothing else.
 6. CONFIG.md filled (when configs/vault exist), README written for the person deciding whether to install.
@@ -26,7 +26,8 @@ Dev versions pass the same security review and consent as stable but stay out of
 
 ```sh
 cd ~/plugins-create/NAME
-# set version to 1.0.0 in the manifest first
+# 1.0.0 already reviewed and tested
+ob-plugin council check ~/plugins-create/NAME
 ob-plugin validate ~/plugins-create/NAME
 git init -b main && git add -A && git commit -m "v1.0.0"
 gh repo create OWNER/NAME --public --source . --push
@@ -47,6 +48,6 @@ Bump `version` → test ladder → commit → `gh release create v<version>` →
 
 ## The guard cron is yours
 
-Publish creates a daily `plugin:NAME:guard` job. When a message starts with `[cron: plugin:NAME:guard]`, run the maintenance pass from the `plugin` skill (GitHub issues/PRs, marketplace comments, fixes in this checkout, release when warranted). `ob-plugin guard status NAME` shows it; `guard off` only on plugins you published, only when maintenance should stop.
+Publish creates a daily `plugin:NAME:guard` job. In cron, triage issues, PRs and comments only. Report proposed changes and hand off to an interactive Creator chat for review; never install, merge or publish from cron. `ob-plugin guard status NAME` shows it.
 
 Report to the user in one or two sentences: what shipped, which version, and that it passed the stress test — or exactly what still fails.

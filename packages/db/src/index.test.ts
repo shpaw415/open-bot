@@ -988,6 +988,34 @@ describe("cron store", () => {
 })
 
 describe("personas", () => {
+  test("legacy persona data and bindings survive account-local IDs and reopen", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite")
+    const legacy = new Database(path)
+    legacy.exec(`CREATE TABLE personas (
+      id TEXT PRIMARY KEY, user_id TEXT, name TEXT, instruction TEXT,
+      skills TEXT, skills_extra TEXT, mcp TEXT, mcp_extra TEXT,
+      skills_none INTEGER, mcp_none INTEGER, created_at INTEGER
+    ); INSERT INTO personas VALUES (
+      'designer', 'a', 'Design', 'draw', '["media"]', '["preview"]', NULL, NULL, 0, 1, 100
+    )`)
+    legacy.close()
+    const db = openDatabase(path)
+    const source = db.personaById("designer", "a")
+    if (!source) throw new Error("lost legacy persona")
+    expect(source).toMatchObject({
+      skills: ["media"], skillsExtra: ["preview"], mcpNone: true, createdAt: 100,
+    })
+    db.setThreadPersona("a", "chat", "designer")
+    db.createPersona({ ...source, userId: "b", instruction: "sketch" })
+    db.close()
+    const reopened = openDatabase(path)
+    expect(reopened.threadPersona("a", "chat")?.personaId).toBe("designer")
+    expect(reopened.personaById("designer", "b")?.instruction).toBe("sketch")
+    reopened.deletePersona("designer", "b")
+    expect(reopened.personaById("designer", "a")).toEqual(source)
+    reopened.close()
+  })
+
   test("stores customs and clears thread assignments on delete", () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),

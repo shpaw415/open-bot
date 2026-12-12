@@ -698,7 +698,7 @@ describe("docs drift", () => {
       cliSource.indexOf("\n  doctor)"),
       cliSource.indexOf("\n  search)"),
     )
-    cites(doctor, '(cd "$dir" && bun test)')
+    cites(doctor, "ob-sandbox check && ob-sandbox run --copy -- bun test")
     cites(doctor, "possible personal information in plugin files")
     cites(doctor, "bun build --compile --target=browser")
     cites(pluginSkill, "the plugin's own `bun test`")
@@ -877,11 +877,8 @@ describe("docs drift", () => {
     const stress = readFileSync(seedSkill("stress-test/SKILL.md"), "utf8")
     cites(personas, "review council")
     cites(personas, "review.md")
-    cites(personas, "Before installing the plugin for use or publishing")
-    cites(
-      personas,
-      "Security, Good practices, and — whenever the plugin has a dashboard — UI/UX",
-    )
+    cites(personas, "Before executing any plugin code")
+    cites(personas, "UI/UX for any dashboard or textbox buttons/renderers")
     for (const [doc, name] of [
       [creatorIndex, "plugin-creator/SKILL.md"],
       [review, "plugin-creator/review.md"],
@@ -897,17 +894,22 @@ describe("docs drift", () => {
       expect(doc, name).toContain("dashboard")
     }
     cites(stress, "review.md")
-    cites(review, "ob-thread start --council")
-    cites(review, "ob-process start")
-    cites(review, "ob-process stop")
-    cites(review, "ob-chrome --session")
-    cites(review, "ob-page --session")
-    cites(review, "ob-vnc --session")
+    for (const action of ["start", "finish", "check"]) {
+      cites(review, `ob-plugin council ${action}`)
+      cites(cliSource, `ob-plugin council ${action}`)
+    }
+    cites(testing, "ob-preview relay --session")
+    expect(testing).not.toContain("OPEN_BOT_PAGE_TOKEN=dev-preview")
+    expect(testing.indexOf("ob-plugin council check")).toBeLessThan(
+      testing.indexOf("bun test"),
+    )
+    expect(stress.indexOf("ob-plugin council check")).toBeLessThan(
+      stress.indexOf("ob-plugin publish ~/plugins-create/NAME --dev"),
+    )
     cites(review, "ob-thread council close")
-    cites(review, "expectedOwner !==")
-    cites(review, "verdict: approve")
+    cites(review, '"verdict":"approve"')
     cites(review, "Self-review never substitutes")
-    cites(review, "user explicitly waives it")
+    cites(review, "No waiver")
     cites(review, "follow the `watchdog` skill")
   })
 })

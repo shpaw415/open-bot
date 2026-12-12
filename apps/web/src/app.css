@@ -2564,6 +2564,121 @@ body.ob-preview-dragging iframe {
   padding-right: 2px;
 }
 
+.ob-cron-history {
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  padding: 0 12px;
+  font-size: 0.875rem;
+}
+
+.ob-cron-history summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 12px 0;
+}
+
+.ob-cron-history button,
+.ob-cron-result > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  overflow-wrap: anywhere;
+}
+
+.ob-cron-history button {
+  width: 100%;
+  padding: 10px 0;
+  min-height: 44px;
+  border: none;
+  border-top: 1px solid var(--ob-border);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ob-cron-history button:hover {
+  text-decoration: underline;
+}
+
+.ob-cron-history small {
+  color: var(--text-secondary);
+}
+
+.ob-cron-result + .ob-cron-result {
+  margin-top: 20px;
+  border-top: 1px solid var(--ob-border);
+}
+
+.ob-cron-result > header {
+  margin: 12px 0;
+}
+
+.ob-cron-result .ob-md {
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+.ob-question {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin-block: 8px 18px;
+  padding: clamp(10px, 3vw, 18px);
+  border: 1px solid var(--ob-border);
+  border-inline-start: 4px solid var(--ob-accent);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.ob-question :is(p, strong) {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.ob-question fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.ob-question fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  cursor: pointer;
+  accent-color: var(--ob-accent);
+}
+
+.ob-question textarea {
+  display: block;
+  box-sizing: border-box;
+  margin-top: 6px;
+  padding: 10px;
+  width: 100%;
+  resize: vertical;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 1rem;
+  border-radius: 8px;
+  border: 1px solid var(--ob-border);
+}
+
+.ob-question footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* Workspace compact header: single-line bar, model selector sits
    aside Sleep / New thread instead of pushing to a second row. */
 .ob-workspace-bar {
@@ -2641,9 +2756,173 @@ body.ob-preview-dragging iframe {
   scrollbar-color: #3a4150 #14161b;
 }
 
-@media (max-width: 899px) {
-  .MUI_Snackbar_Root.ob-reply-snack._bottom-center {
-    bottom: 72px;
+/* The layers share a grid cell so even a one-line notice covers a long one.
+   Depth moves independently of the card tracking the user's finger. */
+.ob-toast-stack {
+  position: fixed;
+  z-index: 1400;
+  inset-inline: 12px;
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  max-width: 440px;
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  pointer-events: none;
+}
+
+.ob-toast-layer {
+  grid-area: 1 / 1;
+  display: flex;
+  min-width: 0;
+  transform-origin: top center;
+  transition:
+    transform 320ms cubic-bezier(0.2, 0.95, 0.3, 1.16),
+    opacity 200ms;
+  animation: ob-toast-arrive 300ms cubic-bezier(0.18, 0.9, 0.25, 1.12);
+}
+
+@keyframes ob-toast-arrive {
+  from {
+    translate: 0 24px;
+    scale: 0.96;
+    opacity: 0;
+  }
+}
+
+.ob-toast-layer:first-child {
+  z-index: 3;
+}
+
+.ob-toast-layer:not([inert]) {
+  pointer-events: auto;
+}
+
+.ob-toast-layer:nth-child(2) {
+  z-index: 2;
+}
+
+.ob-toast-layer:nth-child(n + 4) {
+  display: none;
+}
+
+.ob-toast-layer:nth-child(n + 3) .ob-toast-card > * {
+  opacity: 0;
+}
+
+.ob-toast-layer:first-child:not([data-exit]) + .ob-toast-layer,
+.ob-toast-layer:first-child[data-exit] + .ob-toast-layer + .ob-toast-layer {
+  transform: translateY(-9px) scale(0.95);
+  opacity: 0.84;
+}
+
+.ob-toast-layer:first-child:not([data-exit]) ~ .ob-toast-layer:nth-child(3) {
+  transform: translateY(-18px) scale(0.9);
+  opacity: 0.6;
+}
+
+.ob-toast-card {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 58px;
+  margin: 0;
+  padding: 10px 6px 10px 14px;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 18px;
+  color: var(--ob-text);
+  box-shadow:
+    0 6px 24px #0002,
+    0 2px 5px #0001;
+  font-size: 14px;
+  line-height: 1.4;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+  transition:
+    transform 280ms cubic-bezier(0.2, 1, 0.35, 1.2),
+    opacity 160ms;
+}
+
+.ob-toast-card .ob-notice-main {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.ob-toast-card .ob-notice-body {
+  font-size: 13px;
+}
+
+.ob-toast-icon {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  margin-right: 12px;
+  border-radius: 50%;
+  color: var(--ob-accent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.ob-toast-count {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  width: 18px;
+  border: 2px solid var(--ob-surface);
+  border-radius: 50%;
+  color: var(--ob-accent-btn-text);
+  background: var(--ob-accent-btn);
+  font: 700 11px / 18px system-ui;
+  text-align: center;
+}
+
+.ob-toast-card button {
+  display: grid;
+  place-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ob-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ob-toast-card button:last-child {
+  color: var(--ob-text-2);
+}
+
+.ob-toast-card button:active {
+  background: var(--ob-elevated);
+}
+
+.ob-toast-layer[data-exit] .ob-toast-card {
+  transform: translateY(22px) scale(0.96);
+  opacity: 0;
+  transition:
+    transform 180ms ease-out,
+    opacity 160ms ease-in;
+}
+
+.ob-toast-layer[data-exit="left"] .ob-toast-card {
+  transform: translateX(-100vw);
+}
+
+.ob-toast-layer[data-exit="right"] .ob-toast-card {
+  transform: translateX(100vw);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-toast-layer,
+  .ob-toast-layer .ob-toast-card,
+  .ob-toast-layer[data-exit] .ob-toast-card {
+    animation: none;
+    transition: none;
   }
 }
 

@@ -455,6 +455,42 @@ describe("scheduling a deferred post", () => {
   })
 })
 
+test("a spent one-shot script keeps its posted output and thread, but empty success stays quiet", async () => {
+  const template = scheduled()
+  const script = spyOn(docker, "opencodeScript")
+  try {
+    for (const stdout of ["", "x".repeat(9000)]) {
+      const job: CronJob = {
+        ...template,
+        id: `script-${stdout.length}`,
+        name: "Daily report",
+        runKind: "script",
+        script: "report",
+        sessionId: "delivery",
+        targetSessionId: null,
+      }
+      db.createCronJob(job)
+      script.mockResolvedValue({
+        code: 0,
+        stdout,
+        stderr: "",
+        timedOut: false,
+        spawnError: null,
+      })
+      expect(await fireCronJob(db, job, false, hub)).toBeNull()
+      expect(db.cronJobById(job.id, job.userId)).toBeNull()
+      const results = db.claimCronNotices(job.userId)
+      if (!stdout) expect(results).toEqual([])
+      else
+        expect(results).toMatchObject([
+          { summary: stdout, deliverySessionId: "delivery" },
+        ])
+    }
+  } finally {
+    script.mockRestore()
+  }
+})
+
 describe("fireCronJob with a deferred post", () => {
   test("a prelude failure re-arms the deferred post instead of stranding it", async () => {
     // A prelude throw (desktop capacity, missing image) used to leave the

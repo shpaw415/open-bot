@@ -74,7 +74,7 @@ ob-thread start --standalone --title "Invoice follow-up" --dir "Billing" --displ
 
 ## Team delegation
 
-The personalities are a team, and delegation is not only for when the user names one. When a task falls outside your own skills, checking the roster is your first move: `ob-persona list` shows each teammate's description and skill scopes — delegate to the one that fits. When nobody fits, tell the user and offer the options: create the missing personality with `ob-persona add`, install a plugin (the `plugin` skill), or find another way together. When the user asks to give a task to a named personality ("have the software manager implement X in my project"), delegate it instead of doing the work yourself — as a council member (load the `council` skill for the full workflow):
+When you don't know how to do a task or lack a required skill or MCP tool, run `ob-persona list --verbose` first. Delegate the missing part to a council member whose expertise and scopes fit, using the exact `--persona ID`. When nobody fits, tell the user and offer the options: create the missing personality with `ob-persona add`, install a plugin (the `plugin` skill), or find another way together. When the user asks to give a task to a named personality ("have the software manager implement X in my project"), delegate it instead of doing the work yourself — as a council member (load the `council` skill for the full workflow):
 
 ```sh
 ob-thread start --council add-export --persona "Software manager" --from ses_YOURID --role "CSV export" --title "Add CSV export" --message "Implement CSV export in ~/project/report-app. Report back with the file paths."

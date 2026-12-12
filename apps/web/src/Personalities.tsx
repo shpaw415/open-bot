@@ -92,7 +92,7 @@ function draftFrom(persona: PersonaInfo): Draft {
     pluginName: plugin?.name ?? null,
     // A built-in's base is always locked (empty until the catalog fills
     // it); a plugin's null base stays unrestricted as before.
-    baseLocked: builtin ? [] : plugin ? (persona.skills ?? null) : null,
+    baseLocked: builtin ? [] : plugin && persona.skills?.length ? persona.skills : null,
     mcpBaseLocked: builtin ? [] : plugin ? (persona.mcp ?? null) : null,
     // The Assistant has no skill extras — every skill is already in its base.
     extras: persona.id === ASSISTANT_ID ? [] : (persona.skillsExtra ?? []),
@@ -125,7 +125,7 @@ function restrictedMcp(draft: Draft): string[] | null {
 
 type DraftSnapshot = Pick<
   Draft,
-  "id" | "name" | "instruction" | "skills" | "extras" | "mcp" | "mcpExtras"
+  "id" | "name" | "instruction" | "skills" | "extras" | "mcp" | "mcpExtras" | "skillsNone" | "mcpNone"
 >
 
 function snapshotOf(draft: Draft): DraftSnapshot {
@@ -137,6 +137,8 @@ function snapshotOf(draft: Draft): DraftSnapshot {
     extras: draft.extras,
     mcp: draft.mcp,
     mcpExtras: draft.mcpExtras,
+    skillsNone: draft.skillsNone,
+    mcpNone: draft.mcpNone,
   }
 }
 
@@ -231,6 +233,7 @@ export function ScopePicker(props: {
   filter: string
   manual: string
   lockedTitle: string
+  unrestrictedPlugin?: boolean
   noneChip?: string
   noneActive?: boolean
   onBlockAll?: () => void
@@ -284,6 +287,29 @@ export function ScopePicker(props: {
     })
     .filter((item) => item.visible.length > 0)
   const [groupError, setGroupError] = useState<string>("")
+  const blockToggle = props.noneChip ? (
+    <Chip
+      size="small"
+      variant={props.noneActive ? "filled" : "outlined"}
+      aria-pressed={props.noneActive}
+      onClick={props.onBlockAll}
+      sx={{ borderRadius: "8px" }}
+    >
+      {props.noneChip}
+    </Chip>
+  ) : null
+  if (props.unrestrictedPlugin || props.noneActive)
+    return (
+      <Stack spacing={1} alignItems="flex-start">
+        <Typography variant="subtitle2">{props.sectionTitle}</Typography>
+        <Typography variant="caption" color="textSecondary">
+          {props.noneActive
+            ? "Blocked. Select the chip again to restore access."
+            : `${props.lockedTitle} already allows ${props.allChip.toLowerCase()}.`}
+        </Typography>
+        {blockToggle}
+      </Stack>
+    )
   const clearGroupError = () => {
     if (groupError) setGroupError("")
   }
@@ -422,11 +448,6 @@ export function ScopePicker(props: {
             <Typography variant="caption" color="textSecondary">
               {props.loading}
             </Typography>
-          ) : props.noneActive ? (
-            <Alert severity="warning" sx={{ py: 0.75 }}>
-              Every entry is blocked for this personality — click the block chip
-              again to allow entries again.
-            </Alert>
           ) : (
             <Stack spacing={1.5}>
               {props.baseLocked === null || props.noneChip ? (
@@ -452,21 +473,7 @@ export function ScopePicker(props: {
                       {props.allChip}
                     </Chip>
                   ) : null}
-                  {props.noneChip ? (
-                    <Chip
-                      size="small"
-                      variant="outlined"
-                      onClick={props.onBlockAll}
-                      sx={{
-                        borderRadius: "8px",
-                        color: props.noneActive
-                          ? undefined
-                          : "rgba(var(--text-main), 0.5)",
-                      }}
-                    >
-                      {props.noneChip}
-                    </Chip>
-                  ) : null}
+                  {blockToggle}
                 </Stack>
               ) : null}
               {grouped.length === 0 ? (
@@ -968,7 +975,7 @@ export function Personalities() {
     setError("")
     setManualName("")
     if (draft.baseLocked !== null) {
-      if (draft.extras.includes(name)) return
+      if (draft.baseLocked.includes(name) || draft.extras.includes(name)) return
       setDraft({
         ...draft,
         skillsNone: false,
@@ -999,7 +1006,7 @@ export function Personalities() {
     setError("")
     setManualMcp("")
     if (draft.mcpBaseLocked !== null) {
-      if (draft.mcpExtras.includes(name)) return
+      if (draft.mcpBaseLocked.includes(name) || draft.mcpExtras.includes(name)) return
       setDraft({
         ...draft,
         mcpNone: false,
@@ -1043,34 +1050,27 @@ export function Personalities() {
       const restricted = restrictedSkills(draft)
       const mcpRestricted = restrictedMcp(draft)
       const body: Record<string, unknown> = {}
-      if (isBuiltinDraft(draft)) {
+      if (!draft.builtin) {
+        body.name = draft.name.trim()
+        body.instruction = draft.instruction.trim()
+      }
+      // Ownership, not the presence of a list, decides which fields are writable.
+      if (draft.builtin || draft.pluginName !== null) {
         if (draft.skillsTouched) {
-          body.skillsExtra = draft.extras
+          if (draft.baseLocked !== null) body.skillsExtra = draft.extras
           body.skillsNone = draft.skillsNone
         }
         if (draft.mcpTouched) {
-          body.mcpExtra = draft.mcpExtras
+          if (draft.mcpBaseLocked !== null) body.mcpExtra = draft.mcpExtras
           body.mcpNone = draft.mcpNone
         }
       } else {
-        body.name = draft.name.trim()
-        body.instruction = draft.instruction.trim()
-        if (draft.baseLocked !== null) {
-          if (draft.skillsTouched) {
-            body.skillsExtra = draft.extras
-            body.skillsNone = draft.skillsNone
-          }
-        } else if (draft.skillsTouched || restricted) {
+        if (draft.skillsTouched || restricted) {
           // a block-all needs no list — the flag carries it
           if (!draft.skillsNone) body.skills = restricted
           if (draft.skillsTouched) body.skillsNone = draft.skillsNone
         }
-        if (draft.mcpBaseLocked !== null) {
-          if (draft.mcpTouched) {
-            body.mcpExtra = draft.mcpExtras
-            body.mcpNone = draft.mcpNone
-          }
-        } else if (draft.mcpTouched || mcpRestricted) {
+        if (draft.mcpTouched || mcpRestricted) {
           if (!draft.mcpNone) body.mcp = mcpRestricted
           if (draft.mcpTouched) body.mcpNone = draft.mcpNone
         }
@@ -1084,7 +1084,7 @@ export function Personalities() {
       } else {
         await api("/api/personas", { method: "POST", body: payload })
       }
-      const scopeNote = isBuiltinDraft(draft)
+      const scopeNote = draft.builtin
         ? draft.skillsNone || draft.mcpNone
           ? "Blocked entries stay off; unblock to bring them back."
           : draft.id === ASSISTANT_ID
@@ -1141,11 +1141,6 @@ export function Personalities() {
 
   const lockedTitle =
     draft?.pluginName ?? (draft?.builtin ? "the desktop" : "the plugin")
-
-  /** Built-ins save only extras; name/instruction are fixed. */
-  function isBuiltinDraft(d: Draft): boolean {
-    return d.builtin
-  }
 
   return (
     <ConfigSection
@@ -1332,7 +1327,7 @@ export function Personalities() {
                         disabled={busy}
                         onClick={() => openEdit(persona)}
                       >
-                        Edit
+                        {persona.plugin ? "Edit scope & details" : "Edit"}
                       </Button>
                       <Button
                         size="small"
@@ -1410,12 +1405,15 @@ export function Personalities() {
                 )}
                 <ScopePicker
                   sectionTitle="Allowed skills"
+                  unrestrictedPlugin={draft.pluginName !== null && draft.baseLocked === null}
                   caption={
                     draft.builtin
                       ? draft.id === ASSISTANT_ID
                         ? "Every skill loads — seed, plugin, and custom. There is nothing to add; Block all skills turns skills off."
                         : "Desktop built-in skills always load. Add plugin or custom skills on top."
-                      : "Empty means all skills. A restricted persona loads only the ones listed."
+                      : draft.pluginName
+                        ? "Select extra skills below. Locked skills come from the plugin."
+                        : "Empty means all skills. A restricted persona loads only the ones listed."
                   }
                   filterLabel="Search skills"
                   allChip="All skills"
@@ -1457,17 +1455,20 @@ export function Personalities() {
                 />
                 <ScopePicker
                   sectionTitle="Allowed MCP servers"
+                  unrestrictedPlugin={draft.pluginName !== null && draft.mcpBaseLocked === null}
                   caption={
                     draft.builtin
                       ? "Desktop built-in MCP servers (the ones no plugin owns) always load. Add servers on top."
-                      : "Empty means all servers. A restricted persona loads only the listed servers' tools."
+                      : draft.pluginName
+                        ? "Select extra MCP servers below. Locked servers come from the plugin."
+                        : "Empty means all servers. A restricted persona loads only the listed servers' tools."
                   }
                   filterLabel="Search servers"
                   allChip="All servers"
                   emptyBase={
                     draft.builtin
                       ? "Loading the desktop's built-in MCP servers…"
-                      : "All servers (no restriction declared)"
+                      : "No servers included. Only the servers you add will load."
                   }
                   noMatch="No servers match the filter."
                   loading="Loading servers…"

@@ -45,17 +45,18 @@ Anything broken — an error, a wrong result, confusing output, a step you had t
 
 ## 4. Iterate until satisfactory
 
-For each round, fix the code in `~/plugins-create/<slug>` and ship it on the dev tag (the manifest `version` is a tag like `beta-1`; one command commits, force-moves the tag, republishes, and reinstalls the pinned version):
+For each round, stop previews, fix the checkout and set the intended version first. **Before any test, reinstall or dev publish**, get a fresh council for the changed files (`plugin-creator/review.md`): `ob-plugin council start DIR --from SESSION`, inspect every verdict on wake, `ob-plugin council finish DIR`, then `ob-thread council close NAME`. Repeat the isolated test ladder on that exact revision. Only stage a dev tag when publishing is intended:
 
 ```sh
 cd ~/plugins-create/NAME
+ob-plugin council check ~/plugins-create/NAME
 ob-plugin validate ~/plugins-create/NAME
 ob-plugin publish ~/plugins-create/NAME --dev
 ```
 
 A local-only plugin (never published) re-reads the checkout instead: `ob-plugin install --path ~/plugins-create/NAME`. The stable release — semver, its own `v<version>` tag, a plain `ob-plugin publish` — is the last step once every case passes.
 
-Then re-run the case that failed **and** the whole plan again (regression). If a fix touches security, UI, or behavior, run a follow-up `review.md` council pass with the affected reviewer(s) before handing the plugin over for use or publishing. Satisfactory means: every planned case passes end to end from the user's seat and nothing was worked around. Cap at 3 rounds; if cases still fail, stop and tell the user exactly what fails and what you suspect.
+Then re-run the case that failed **and** the whole plan again (regression). Cap at 3 rounds. If cases still fail, report them. A version bump also needs fresh approval. Verify the revision again before hand-over and summarize each role's verdict, fixes and remaining unverified checks.
 
 ## 5. Report
 

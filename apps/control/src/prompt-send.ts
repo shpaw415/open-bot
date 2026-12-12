@@ -7,6 +7,7 @@ import {
   mergeSystem,
   personaSystemLine,
   resolvePersona,
+  teamSystemLine,
 } from "./personas"
 import { PREVIEW_REPLY } from "./preview"
 import { resolveReferenceLine } from "./references"
@@ -73,6 +74,7 @@ export async function prepareDashboardPrompt(
   const screenLine = await provisionScreenPrompt(db, user.id, root)
   const line = [
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
+    teamSystemLine(db, user.id, root),
     screenLine,
     // A split conversation: a branch holding inherited delegations, or the
     // thread a branch took them from, is told where the wakes go.
