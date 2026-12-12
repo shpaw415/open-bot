@@ -572,10 +572,10 @@ test("a hit containing an identifier keeps a capped abstract and counts as exact
   const server = [
     "Found 3 item(s):",
     "",
-    "- [memory 88%] viking://user/x/memories/entities/software_project/round-42-contract.md",
-    `    ${CARD.replace(/Requirement/g, "R42 requirement")}`,
     "- [memory 86%] viking://user/x/memories/entities/tripo.md",
     "    Tripo API V2 entity that is semantically near and unrelated.",
+    "- [memory 78%] viking://user/x/memories/entities/software_project/round-42-contract.md",
+    `    ${CARD.replace(/Requirement/g, "R42 requirement")}`,
     "- [memory 70%] viking://user/x/memories/2026/12/04.overview.md",
     `    ${OVERVIEW}`,
     "",

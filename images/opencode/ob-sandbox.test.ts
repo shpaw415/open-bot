@@ -54,7 +54,7 @@ describe("ob-sandbox", () => {
       expect(inner.indexOf("remount,ro,bind")).toBeLessThan(
         inner.indexOf("unshare --user --map-root-user"),
       )
-      expect(inner).toContain('touch \\"\\$base/.started\\"')
+      expect(inner).toContain('touch "$base/.started"')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -68,6 +68,9 @@ describe("ob-sandbox", () => {
   })
 
   test("run validates bounds and requires a command", () => {
+    expect(run(["check", "--loopback"], tmpdir()).stdout).toContain("private loopback")
+    expect(run(["check", "--network"], tmpdir()).code).toBe(2)
+    expect(run(["run", "--", "true"], tmpdir()).stdout).not.toContain("private loopback")
     const dir = mkdtempSync(join(tmpdir(), "ob-sandbox-"))
     try {
       expect(run(["run"], dir).code).toBe(2)

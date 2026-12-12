@@ -347,7 +347,18 @@ test("the ninth report inside an hour is rate limited", async () => {
   ])
   expect(ninth.code).toBe(1)
   expect(ninth.stderr).toContain("too many new reports this hour")
+  expect(ninth.stderr).toMatch(/Retry in \d+s/)
+  const draft = JSON.parse((await run(home, ["drafts"])).stdout)
+  expect(draft.title).toBe("one too many")
+  expect((await run(home, ["submit", draft.id])).code).toBe(1)
+  expect(JSON.parse((await run(home, ["drafts"])).stdout)).toEqual(draft)
   expect(reportFiles(home)).toHaveLength(8)
+  const expired = join(home, "reports", reportFiles(home)[0]!)
+  const report = await Bun.file(expired).json()
+  await Bun.write(expired, JSON.stringify({ ...report, createdAt: 1 }))
+  expect((await run(home, ["submit", draft.id])).code).toBe(0)
+  expect((await run(home, ["drafts"])).stdout).toBe("")
+  expect(reportFiles(home)).toHaveLength(9)
 })
 
 test("secrets in title and detail are redacted", async () => {

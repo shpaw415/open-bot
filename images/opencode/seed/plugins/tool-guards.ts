@@ -457,9 +457,15 @@ function boundVikingFind(text: string, bounds: VikingBounds = {}): string {
   let dropped = 0
   let matched = 0
   let budgetReached = false
-  for (const hit of hits) {
+  // Spend the bounded output on literal hits first. Keep upstream ordering
+  // within each group and preserve scores and URIs for provenance.
+  const ranked = hits.map((hit) => ({
+    hit,
+    token: tokens.length ? matchedIdentifier(hit, tokens) : null,
+  }))
+  ranked.sort((a, b) => Number(!!b.token) - Number(!!a.token))
+  for (const { hit, token } of ranked) {
     const header = `- [${hit.kind} ${hit.score}%] ${hit.uri}`
-    const token = tokens.length > 0 ? matchedIdentifier(hit, tokens) : null
     if (token) matched++
     let block = header
     if (budgetReached) {
@@ -524,7 +530,7 @@ function boundVikingFind(text: string, bounds: VikingBounds = {}): string {
         : "")
     notes.push(
       unmatched === hits.length
-        ? `(open-bot) identifiers: ${shown} · exactMatch none — no hit contains any of them in its URI or abstract (semantic ranking only): read it as "memory has no exact match" unless a URI is clearly relevant`
+        ? `(open-bot) identifiers: ${shown} · exactMatch none — read this as "memory has no exact match" in the returned URIs or abstracts (semantic ranking only). Use openviking_grep for the literal identifier in the relevant directory.`
         : `(open-bot) identifiers: ${shown} · exactMatch ${matched}/${hits.length} — ${unmatched} hits contain none of them in URI or abstract`,
     )
   }
@@ -850,25 +856,6 @@ async function guardsWith(
   }
 
   return {
-    // Runs after the upstream plugin registers its local proxy. Its 15s
-    // client timeout would otherwise abort wait=true before indexing finishes.
-    config: async (config: {
-      mcp?: {
-        openviking?: {
-          command?: string[]
-          timeout?: number
-          environment?: Record<string, string>
-        }
-      }
-    }) => {
-      const server = config.mcp?.openviking
-      if (!server?.command?.[1]?.endsWith("/servers/mcp-proxy.mjs")) return
-      server.timeout = Math.max(server.timeout ?? 0, 270_000)
-      server.environment = {
-        OPENVIKING_TIMEOUT_MS: "255000",
-        ...server.environment,
-      }
-    },
     "tool.execute.before": async (input: BeforeInput, output: BeforeOutput) => {
       const args = output?.args
       if (!args || typeof args !== "object") return
@@ -938,6 +925,20 @@ async function guardsWith(
       }
       if (VIKING_FIND_TOOLS.has(input.tool))
         boundVikingToolResult(output, input.args)
+      if (input.tool === "openviking_read") {
+        const uris = (input.args as { uris?: unknown } | undefined)?.uris
+        const result = output as { content?: unknown }
+        if (
+          Array.isArray(uris) &&
+          uris.some((uri) => typeof uri === "string" && uri.includes("/memories/")) &&
+          Array.isArray(result?.content)
+        ) {
+          result.content.unshift({
+            type: "text",
+            text: "(open-bot) Historical memory. Worker file assignments expire at council close. A completed release supersedes an active claim. Verify the current council and working tree before assigning files; this read does not establish current ownership.",
+          })
+        }
+      }
     },
     // The system prompt, before opencode sends it: the skills the model
     // is shown follow the persona's scope.

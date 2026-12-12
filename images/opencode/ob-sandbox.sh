@@ -5,7 +5,7 @@
 # desktop (#12/#56, #286). Bubblewrap cannot pivot_root in this container, so
 # this builds the box from util-linux namespaces instead (the desktop carries
 # SYS_ADMIN, which `unshare` needs and bwrap cannot use here):
-#   - fresh network namespace: no interfaces up, so no DNS and no TCP egress
+#   - fresh network namespace: all down by default, private lo on opt-in
 #   - fresh mount + IPC + PID namespaces with a private /proc, children killed
 #     with the parent
 #   - the working directory bind-mounted read-only at $BASE/src
@@ -32,8 +32,8 @@
 set -eu
 
 usage() {
-  echo "usage: ob-sandbox check" >&2
-  echo "       ob-sandbox run [--timeout SECONDS] [--mem MB] [--copy] -- CMD [ARG...]" >&2
+  echo "usage: ob-sandbox check [--loopback]" >&2
+  echo "       ob-sandbox run [--loopback] [--timeout SECONDS] [--mem MB] [--copy] -- CMD [ARG...]" >&2
   echo "Runs CMD offline in a scratch dir (\$OB_SANDBOX_WORK; sources read-only at \$OB_SANDBOX_SRC); --copy seeds work with a writable copy of the cwd." >&2
   echo "Exit: 0 ran, 1 command failed, 2 usage, 3 confinement could not be established (nothing ran), 124 timed out." >&2
   exit 2
@@ -86,6 +86,10 @@ fi
 timeout_s=120
 mem_mb=1024
 copy=0
+loopback=0
+if [ "$verb" = check ]; then
+  case "$#:${1:-}" in 0:) ;; 1:--loopback) loopback=1; shift ;; *) usage ;; esac
+fi
 if [ "$verb" = "run" ]; then
   while [ $# -gt 0 ]; do
     case "$1" in
@@ -97,6 +101,7 @@ if [ "$verb" = "run" ]; then
         [ $# -ge 2 ] || usage
         mem_mb="$2"; shift 2 ;;
       --copy) copy=1; shift ;;
+      --loopback) loopback=1; shift ;;
       *) break ;;
     esac
   done
@@ -117,6 +122,7 @@ if [ "${OB_SANDBOX_DRYRUN:-}" = "1" ]; then
   printf 'timeout %s unshare --net --ipc --mount --pid --fork --mount-proc --kill-child sh -c <inner> sandbox %s %s %s %s --' \
     "$timeout_s" "$base" "$src" "$mem_mb" "$copy"
   for arg in "$@"; do printf ' %s' "$arg"; done
+  if [ "$loopback" = 1 ]; then printf ' (private loopback)'; fi
   printf '\n'
   exit 0
 fi
@@ -166,12 +172,35 @@ print("sandbox-ok")
 ' "$base/src/.sandbox-probe" "$base/work/.sandbox-probe" "$base/src"
 fi
 
+# Create the network in a temporary user namespace so the desktop never
+# needs NET_ADMIN. Drop authority over it before executing the command.
+probe='
+import fcntl, socket, struct, sys
+if socket.if_nameindex() != [(1, "lo")]:
+    sys.exit("unexpected interfaces in private network")
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as ctl:
+    # Linux SIOCSIFFLAGS / IFF_UP
+    fcntl.ioctl(ctl, 0x8914, struct.pack("16sH22x", b"lo", 1))
+with socket.socket() as listener:
+    listener.settimeout(2)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    if sys.argv[1] == "check": print("loopback bind=ok", flush=True)
+    with socket.create_connection(listener.getsockname(), timeout=2) as client:
+        with listener.accept()[0] as peer:
+            peer.settimeout(2)
+            client.sendall(b"x")
+            if peer.recv(1) != b"x": sys.exit("loopback transfer failed")
+    if sys.argv[1] == "check": print("loopback connect=ok")
+'
+
 # The inner setup runs inside the new namespaces. Everything user-supplied
 # arrives as positional parameters, never interpolated into this script.
 inner='
 set -eu
 base=$1; src=$2; mem_mb=$3; copy=$4
-shift 4
+loopback=$5; probe=$6; verb=$7; child=$8
+shift 8
 mount --make-rprivate /
 mount --bind "$src" "$base/src"
 mount -o remount,ro,bind "$base/src"
@@ -185,22 +214,31 @@ fi
 # The command runs in a child user namespace. The mounts above already exist
 # when it is created, so their flags are locked: the read-only source cannot
 # be remounted, and the command has no capability in the desktop namespaces.
-exec unshare --user --map-root-user sh -c "
-  base=\$1
-  touch \"\$base/.started\"
-  export HOME=\"\$base/work\" TMPDIR=\"\$base/work\" OB_SANDBOX_SRC=\"\$base/src\" OB_SANDBOX_WORK=\"\$base/work\"
-  cd \"\$base/work\"
+set -- unshare --user --map-root-user sh -ec "$child" sandbox "$base" "$@"
+if [ "$loopback" = 1 ]; then
+  exec unshare --user --map-root-user --net sh -ec "
+    python3 -I -c \"\$1\" \"\$2\"
+    shift 2
+    exec \"\$@\"
+  " setup "$probe" "$verb" "$@"
+fi
+exec "$@"
+'
+child='
+  base=$1
+  touch "$base/.started"
+  export HOME="$base/work" TMPDIR="$base/work" OB_SANDBOX_SRC="$base/src" OB_SANDBOX_WORK="$base/work"
+  cd "$base/work"
   ulimit -u 512 2>/dev/null || true
   ulimit -f 1048576 2>/dev/null || true
   shift
-  exec \"\$@\"
-" sandbox "$base" "$@"
+  exec "$@"
 '
 
 status=0
 timeout --foreground "$timeout_s" \
   unshare --net --ipc --mount --pid --fork --mount-proc --kill-child \
-  sh -c "$inner" sandbox "$base" "$src" "$mem_mb" "$copy" "$@" || status=$?
+  sh -c "$inner" sandbox "$base" "$src" "$mem_mb" "$copy" "$loopback" "$probe" "$verb" "$child" "$@" || status=$?
 if [ "$status" -eq 124 ]; then
   echo "ob-sandbox: command timed out after ${timeout_s}s and was killed" >&2
 elif [ "$status" -ne 0 ] && [ ! -e "$base/.started" ]; then

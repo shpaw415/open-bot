@@ -17,6 +17,8 @@ description: Run reviewed-but-untrusted code (a project's build or test suite) o
 
    `sandbox-ok` (exit 0) means: no network egress and no DNS, the source tree read-only and not remountable, the agent home not writable, `/proc` private, the scratch tree writable.
 
+   Offline HTTP fixtures: use `ob-sandbox check --loopback`. Require `loopback connect=ok` and `sandbox-ok` with exit 0; `bind=ok` alone proves no connection. Then use `ob-sandbox run --loopback --copy -- CMD`. Start the server and client in that same run. Each run verifies a fresh private 127.0.0.1; desktop services, DNS and external routes remain unavailable.
+
 2. Run the command from the project directory:
 
    ```sh

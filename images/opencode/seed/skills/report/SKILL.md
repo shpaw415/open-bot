@@ -46,6 +46,7 @@ ob-report open ID [--note "reopened because"]
 
 ## Working the queue
 
+- After eight new reports in a rolling hour, `add` exits 1 with the wait in seconds and saves the redacted finding locally. List unfiled findings with `ob-report drafts`; use `ob-report submit DRAFT_ID` after the wait. A failed submission retains the same draft. Only filed reports appear on the dashboard.
 - Before fixing or re-testing a plugin, check its open reports:
   `ob-report list --plugin SLUG --status open`.
 - When a fix ships, close the reports you resolved with `ob-report done ID
