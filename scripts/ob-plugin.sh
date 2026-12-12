@@ -32,6 +32,8 @@ Usage:
                                       warns on CONFIG.md placeholder, JavaScript, personal information
    ob-plugin council start DIR --from SESSION   start independent source review before execution
    ob-plugin council finish DIR       verify all verdicts before ob-thread council close NAME
+   ob-plugin council history DIR      recent recorded blockers and recommendations
+   ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
                                       (exit 0 passed, 3 in flight, 1 failed or rejected)
@@ -868,7 +870,7 @@ case "$cmd" in
   council)
     case "${1:-}" in
       start) [ "$#" -eq 4 ] && [ "$3" = --from ] && [ -n "$4" ] || { usage; exit 2; } ;;
-      finish|check) [ "$#" -eq 2 ] || { usage; exit 2; } ;;
+      finish|check|history|test) [ "$#" -eq 2 ] || { usage; exit 2; } ;;
       *) usage; exit 2 ;;
     esac
     if [ "$1" = check ]; then
@@ -877,8 +879,16 @@ case "$cmd" in
     else
       dir=$(realpath -e -- "$2") || exit 1
       body=$(jq -cn --arg path "$dir" --arg action "$1" --arg from "${4:-}" '{action:$action,path:$path,from:$from}')
-      out=$(request POST /api/plugins/council "$body")
+      out=$(request POST /api/plugins/council "$body" 100)
       fail_on_error "$out"
+      if [ "$1" = history ]; then
+        printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")'
+        exit 0
+      elif [ "$1" = test ]; then
+        printf '%s\n' "$out" | jq -e 'select(.offlineOnly == true and .revision)'
+        printf '%s\n' "$out" | jq -e '.code == 0' >/dev/null
+        exit 0
+      fi
       printf '%s\n' "$out" | jq -e --arg action "$1" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
     fi
     ;;

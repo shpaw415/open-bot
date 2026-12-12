@@ -4,7 +4,11 @@ import { type AiConfigInput, defineAi } from "@open-bot/ai"
 import { openDatabase } from "@open-bot/db"
 import { applyPendingRestore, startBackupScheduler } from "./backup"
 import { startCronScheduler } from "./cron"
-import { dispatchDelegationWakes, recoverMissingBriefs } from "./delegations"
+import {
+  dispatchDelegationWakes,
+  recoverCouncilCompletions,
+  recoverMissingBriefs,
+} from "./delegations"
 import {
   containerExists,
   currentStart,
@@ -263,6 +267,16 @@ void reconnectDesktopNetworks()
 // queue until the next desktop sleep/wake. The drain re-runs the
 // self-gated flush for every queued session on a timer.
 setInterval(() => drainThreadQueues(db, hub), 30_000)
+const checkingCouncils = new Set<string>()
+setInterval(() => {
+  for (const { userId } of db.activeDesktops(0)) {
+    if (checkingCouncils.has(userId)) continue
+    checkingCouncils.add(userId)
+    void recoverCouncilCompletions(db, userId, hub)
+      .catch(console.error)
+      .finally(() => checkingCouncils.delete(userId))
+  }
+}, 30_000)
 
 const RESTART_COOLDOWN_MS = 5 * 60_000
 setInterval(() => {

@@ -177,7 +177,11 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
           transcript(
             prompts.get(id) ?? "",
             reject && id === "ses_3"
-              ? { ...report, blockers: ["unreadable layout"] }
+              ? {
+                  ...report,
+                  verdict: "changes-requested",
+                  blockers: ["high: layout: unreadable layout"],
+                }
               : report,
           ),
         )
@@ -199,6 +203,12 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     spyOn(local, "readLocalPluginFiles").mockResolvedValue([]),
     spyOn(local, "readLocalPluginConfigGuide").mockResolvedValue(null),
     spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+      if (
+        args[0] === "sh" &&
+        args[2]?.includes("ob-sandbox run") &&
+        args[4]?.startsWith(join(home, "snapshots"))
+      )
+        return { code: 0, stdout: "offline", stderr: "" }
       if (args[0] !== "python3") throw new Error("unexpected docker exec")
       const run = Bun.spawnSync([
         ...args.slice(0, 4),
@@ -291,14 +301,24 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     expect((await cli("finish")).err).toContain("Security")
     busy = false
     expect((await cli("finish")).err).toContain("UI/UX")
+    expect((await cli("test")).code).toBe(1)
+    expect((await cli("history")).out).toContain("unreadable layout")
+    db.deleteCouncil(councilId, user.id)
+    expect((await cli("test")).code).toBe(0)
+    expect((await cli("check")).code).toBe(1)
+    writeFileSync(join(dir, "new.txt"), "updated")
+    expect((await cli("test")).code).toBe(1)
+    const next = JSON.parse((await cli("start")).out)
+    expect(next.changed).toEqual(["new.txt"])
+    expect(prompts.get("ses_6")).toContain("unreadable layout")
     reject = false
     const finished = await cli("finish")
     expect(finished.code, finished.err).toBe(0)
     expect((await cli("check")).code).toBe(1)
-    db.deleteCouncil(councilId, user.id)
+    db.deleteCouncil(next.councilId, user.id)
     expect(JSON.parse((await cli("check")).out)).toEqual({
       approved: true,
-      revision,
+      revision: next.revision,
     })
     const installed = await post("install", { path, confirm: true })
     expect(installed.status, await installed.text()).toBe(200)

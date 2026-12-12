@@ -363,6 +363,59 @@ export async function recoverMissingBriefs(
   return verified
 }
 
+// A missed idle event leaves no queue row for the normal drain to retry.
+// Only recover confirmed final replies, never an idle gap between tools.
+export async function recoverCouncilCompletions(
+  db: Db,
+  userId: string,
+  hub?: EventHub,
+) {
+  const councils = new Set(db.allCouncilMembers(userId).map((m) => m.councilId))
+  const groups = [...councils]
+    .map((id) => db.delegationWatchesByCouncil(userId, id))
+    .filter((rows) => rows.some((r) => r.wokenAt === null && !r.pending))
+  if (!groups.length) return
+  const ctx = await opencodeContext(db, userId)
+  if (!ctx) return
+  const status = await fetchSessionStatusMap(ctx.base, ctx.headers)
+  if (!status) return
+  for (const rows of groups) {
+    const blocked = (id: string) =>
+      (status[id] && status[id].type !== "idle") ||
+      awaitingReview(db, userId, id) ||
+      db.postJobsForTarget(userId, id).length
+    if (rows.some((r) => blocked(r.subjectSessionId))) continue
+    let complete = true
+    for (const row of rows) {
+      const tail = await fetchJson<unknown>(
+        ctx.base,
+        ctx.headers,
+        `/session/${encodeURIComponent(row.subjectSessionId)}/message?limit=1`,
+      )
+      const at = lastAssistantCompletedAt(tail)
+      if (
+        !at ||
+        at < row.createdAt ||
+        at > Date.now() - 10_000 ||
+        lastTurnEnd(tail).state !== "done"
+      ) {
+        complete = false
+        break
+      }
+    }
+    if (!complete) continue
+    const live = db.delegationWatchesByCouncil(userId, rows[0].councilId!)
+    if (
+      live.length !== rows.length ||
+      live.some((r) => !rows.some((old) => old.id === r.id))
+    )
+      continue
+    const subject = live.find((r) => r.wokenAt === null && !r.pending)
+    if (subject)
+      await handleDelegationIdle(db, userId, subject.subjectSessionId, hub)
+  }
+}
+
 export async function handleDelegationIdle(
   db: Db,
   userId: string,
@@ -1032,7 +1085,7 @@ function wakeText(
       ? ""
       : ` Member finish time${finishes.length === 1 ? "" : "s"}: ${finishes.map((at) => new Date(at).toISOString()).join(", ")}.`
   if (group.councilId?.startsWith("plugin-review:")) {
-    return `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval. Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Follow plugin-creator/review.md: on unanimous approval run ob-plugin council finish DIR BEFORE ob-thread council close ${name}, then ob-plugin council check DIR. Otherwise report blockers and require a fresh council. Never re-prompt a reviewer or retry a watchdog stop.`
+    return `[council: ${name}] All ${count} members finished their work. ${emittedAtSentence(emittedAt)}${finishLine} Automatic plugin review wake, not a user reply or proof of approval. Read ob-thread council status ${name} and ob-thread read ID for ${idList}. Re-read plugin-creator/review.md. Run ob-plugin council finish DIR even for rejection BEFORE ob-thread council close ${name}. On unanimous success run ob-plugin council check DIR and proceed. Otherwise compare ob-plugin council history DIR, fix blockers with the same writer and continue automatically within the review budget. Summarize resolved, new and remaining issues and next action before the marker. Never re-prompt a reviewer or retry a watchdog stop.`
   }
   const stalledLine =
     stalled.length > 0

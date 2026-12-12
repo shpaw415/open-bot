@@ -234,6 +234,36 @@ function idleEvent(sessionId: string) {
 }
 
 describe("dispatchDelegationWakes", () => {
+  test("a lost idle event recovers once after the final reply", async () => {
+    const { recoverCouncilCompletions } = await import("./delegations")
+    const store = fakeDb()
+    seedCouncil(store, [
+      { id: "lost", creator: "chat", subject: "m1", councilId: "c1" },
+    ])
+    store.watches[0].createdAt = Date.now() - 60_000
+    store.councils.push({ id: "c1", userId: "user-1", name: "example" })
+    Object.assign(store.db, {
+      allCouncilMembers: () => [{ sessionId: "m1", councilId: "c1" }],
+      postJobsForTarget: () => [],
+    })
+    const sweep = () => recoverCouncilCompletions(store.db, "user-1")
+    const info = {
+      role: "assistant",
+      finish: "tool-calls",
+      time: { completed: Date.now() - 20000 },
+    }
+    messages.m1 = [{ info, parts: [{ type: "text", text: "result" }] }]
+    await sweep()
+    info.finish = "stop"
+    statusMap.m1 = { type: "busy" }
+    await sweep()
+    expect(store.queue).toHaveLength(0)
+    statusMap = {}
+    await sweep()
+    await sweep()
+    expect(store.queue).toHaveLength(1)
+    expect(store.queue[0]?.sessionId).toBe("chat")
+  })
   test("recovery tells the current coordinator once and skips deferred starts", async () => {
     const { recoverMissingBriefs } = await import("./delegations")
     const store = fakeDb()
