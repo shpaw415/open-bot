@@ -1146,7 +1146,13 @@ function Shell({
         />
       )
     if (route.view === "help")
-      return <Help go={paneGo} onNewThread={paneOpenNewThread} />
+      return (
+        <Help
+          go={paneGo}
+          onNewThread={paneOpenNewThread}
+          isAdmin={me.role === "admin"}
+        />
+      )
     if (route.view === "not-found") {
       return (
         <Box className="ob-scroll ob-view-enter" sx={{ flex: 1, minHeight: 0 }}>

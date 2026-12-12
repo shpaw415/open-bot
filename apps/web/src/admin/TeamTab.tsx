@@ -1,1286 +1,593 @@
 import Alert from "@shpaw415/mui-lite/Alert"
-import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
-import Divider from "@shpaw415/mui-lite/Divider"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Paper from "@shpaw415/mui-lite/Paper"
-import Select from "@shpaw415/mui-lite/Select"
-import Skeleton from "@shpaw415/mui-lite/Skeleton"
-import Switch from "@shpaw415/mui-lite/Switch"
-import Table, {
-  TableBody,
-  TableCell,
-  TableContainer,
-  TableHead,
-  TableRow,
-} from "@shpaw415/mui-lite/Table"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useState } from "react"
+import { useState } from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "../AccessibleDialog"
 import {
-  api,
   disconnectTeamOpenAiOauth,
   fetchTeamAdmin,
-  fetchTeamQuotas,
   importTeamAdmin,
   saveTeamAdminConfig,
   saveTeamAdminKey,
-  saveTeamUserQuota,
   syncTeamOpencodeAuth,
-  type TeamAdminBody,
-  type TeamCatalogField,
-  type TeamConfigPatch,
-  type TeamMode,
-  type TeamQuotaUser,
 } from "../api"
-import { Chip } from "../chip"
-import { FactoryIcon } from "../icons"
+import { useDirtyFlag } from "../dirty-form"
 import Stack from "../stack"
 import {
-  formatTokenCount,
   isTeamSecretField,
   overlayDraft,
   overlayPatch,
-  parseCpuCoresInput,
-  parseMemoryInput,
-  parseQuotaCapInput,
+  resetTeamModeCache,
   TEAM_OVERLAY_SECTIONS,
   teamKeysPayload,
 } from "../team"
 import { TeamChatFields } from "./TeamChatFields"
+import { TeamLimits, TeamStorage } from "./TeamLimits"
 import { TeamProviderFields } from "./TeamProviderFields"
+import { Actions, Panel, useLoad, useOperation } from "./TeamSections"
 import { TeamVikingFields } from "./TeamVikingFields"
 import { TeamVoiceFields } from "./TeamVoiceFields"
 
-function modeLabel(mode: TeamMode) {
-  return mode === "team" ? "Team" : "Personal"
-}
-
-function formatGb(mb: number | null) {
-  if (mb === null) return ""
-  return String(Math.round((mb / 1024) * 10) / 10)
-}
-
-function formatBytes(value: number) {
-  if (value >= 1024 * 1024 * 1024)
-    return `${(value / (1024 * 1024 * 1024)).toFixed(1)} GB`
-  if (value >= 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`
-  return `${Math.max(0, Math.round(value / 1024))} KB`
-}
-
-type AdminSettings = {
-  mediaSnapshotCapMb: number
-  mediaSnapshotUsedBytes: number
-  mediaVaultCapMb: number
-  mediaVaultUsedBytes: number
-  desktopDiskMaxGb: number
-}
-
-function MediaSettings() {
-  const [capGb, setCapGb] = useState("")
-  const [usedBytes, setUsedBytes] = useState(0)
-  const [savedCapMb, setSavedCapMb] = useState<number | null>(null)
-  const [vaultGb, setVaultGb] = useState("")
-  const [vaultUsed, setVaultUsed] = useState(0)
-  const [savedVaultMb, setSavedVaultMb] = useState<number | null>(null)
-  const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState("")
-
-  function applySettings(body: AdminSettings) {
-    setUsedBytes(body.mediaSnapshotUsedBytes)
-    setSavedCapMb(body.mediaSnapshotCapMb)
-    setCapGb((body.mediaSnapshotCapMb / 1024).toString())
-    setVaultUsed(body.mediaVaultUsedBytes ?? 0)
-    setSavedVaultMb(body.mediaVaultCapMb ?? 3072)
-    setVaultGb(((body.mediaVaultCapMb ?? 3072) / 1024).toString())
-  }
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const body = await api<AdminSettings>("/api/admin/settings")
-        setUsedBytes(body.mediaSnapshotUsedBytes)
-        setSavedCapMb(body.mediaSnapshotCapMb)
-        setCapGb((body.mediaSnapshotCapMb / 1024).toString())
-        setVaultUsed(body.mediaVaultUsedBytes ?? 0)
-        setSavedVaultMb(body.mediaVaultCapMb ?? 3072)
-        setVaultGb(((body.mediaVaultCapMb ?? 3072) / 1024).toString())
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "failed to load")
-      }
-    })()
-  }, [])
-
-  async function save(which: "snapshot" | "vault") {
-    setError("")
-    setNotice("")
-    const raw = which === "snapshot" ? capGb : vaultGb
-    const gb = Number.parseFloat(raw)
-    if (!Number.isFinite(gb) || gb < 0 || gb > 100) {
-      setError("Enter a size between 0 and 100 GB")
-      return
-    }
-    const capMb = Math.round(gb * 1024)
-    setBusy(true)
-    try {
-      const body = await api<AdminSettings>("/api/admin/settings", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(
-          which === "snapshot"
-            ? { mediaSnapshotCapMb: capMb }
-            : { mediaVaultCapMb: capMb },
-        ),
-      })
-      applySettings(body)
-      setNotice(which === "snapshot" ? "Snapshot cap saved" : "Vault cap saved")
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Paper variant="outlined" sx={{ p: 1.5 }}>
-      <Typography variant="subtitle1">Chat media snapshots</Typography>
-      <Typography variant="caption" color="textSecondary">
-        Images, videos, and 3D models shown in chat are snapshotted per message
-        so older replies keep the exact version that was generated. Snapshots
-        live while their thread exists. 0 GB turns snapshots off and clears the
-        store.
-      </Typography>
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        sx={{ mt: 1, flexWrap: "wrap", rowGap: 1 }}
-      >
-        <TextField
-          label="Max size (GB)"
-          value={capGb}
-          onChange={(event) => setCapGb(event.currentTarget.value)}
-          sx={{ width: 140 }}
-        />
-        <Button
-          variant="contained"
-          disabled={busy || capGb === ""}
-          onClick={() => void save("snapshot")}
-        >
-          Save
-        </Button>
-        <Chip size="small" sx={{ ml: "auto" }}>
-          {formatBytes(usedBytes)} used
-          {savedCapMb != null
-            ? ` of ${formatBytes(savedCapMb * 1024 * 1024)}`
-            : ""}
-        </Chip>
-      </Stack>
-      {error ? (
-        <Alert severity="error" sx={{ mt: 1 }} onClose={() => setError("")}>
-          {error}
-        </Alert>
-      ) : null}
-      <Typography variant="subtitle2" sx={{ mt: 2 }}>
-        Media vault
-      </Typography>
-      <Typography variant="caption" color="textSecondary">
-        Albums the agent files, including pictures, 3D models, and other files.
-        Copies stay when a thread is deleted. 0 GB turns the vault off and
-        clears it. Oldest items go first when the cap is exceeded.
-      </Typography>
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        sx={{ mt: 1, flexWrap: "wrap", rowGap: 1 }}
-      >
-        <TextField
-          label="Vault max (GB)"
-          value={vaultGb}
-          onChange={(event) => setVaultGb(event.currentTarget.value)}
-          sx={{ width: 140 }}
-        />
-        <Button
-          variant="contained"
-          disabled={busy || vaultGb === ""}
-          onClick={() => void save("vault")}
-        >
-          Save
-        </Button>
-        <Chip size="small" sx={{ ml: "auto" }}>
-          {formatBytes(vaultUsed)} used
-          {savedVaultMb != null
-            ? ` of ${formatBytes(savedVaultMb * 1024 * 1024)}`
-            : ""}
-        </Chip>
-      </Stack>
-      {notice ? (
-        <Alert severity="success" sx={{ mt: 1 }} onClose={() => setNotice("")}>
-          {notice}
-        </Alert>
-      ) : null}
-    </Paper>
-  )
-}
-
-function DiskSettings() {
-  const [diskGb, setDiskGb] = useState("0")
-  const [savedGb, setSavedGb] = useState<number | null>(null)
-  const [error, setError] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [notice, setNotice] = useState("")
-
-  useEffect(() => {
-    void (async () => {
-      try {
-        const body = await api<AdminSettings>("/api/admin/settings")
-        setSavedGb(body.desktopDiskMaxGb ?? 0)
-        setDiskGb((body.desktopDiskMaxGb ?? 0).toString())
-      } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "failed to load")
-      }
-    })()
-  }, [])
-
-  async function save() {
-    setError("")
-    setNotice("")
-    const gb = Number.parseFloat(diskGb)
-    if (!Number.isFinite(gb) || gb < 0) {
-      setError("Enter a size of 0 GB or more")
-      return
-    }
-    setBusy(true)
-    try {
-      const body = await api<AdminSettings>("/api/admin/settings", {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ desktopDiskMaxGb: Math.round(gb) }),
-      })
-      setSavedGb(body.desktopDiskMaxGb ?? 0)
-      setDiskGb((body.desktopDiskMaxGb ?? 0).toString())
-      setNotice("Disk max saved")
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Paper variant="outlined" sx={{ p: 1.5 }}>
-      <Typography variant="subtitle1">Desktop disk max</Typography>
-      <Typography variant="caption" color="textSecondary">
-        Host-wide cap shown on the Hardware view when the user has no per-user
-        disk cap in the limits table above. 0 GB uses the full size the disk
-        reports. Nothing is deleted automatically when the cap is exceeded.
-      </Typography>
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
-        sx={{ mt: 1, flexWrap: "wrap", rowGap: 1 }}
-      >
-        <TextField
-          label="Disk max (GB)"
-          value={diskGb}
-          onChange={(event) => setDiskGb(event.currentTarget.value)}
-          sx={{ width: 140 }}
-        />
-        <Button
-          variant="contained"
-          disabled={busy || diskGb === ""}
-          onClick={() => void save()}
-        >
-          Save
-        </Button>
-        <Chip size="small" sx={{ ml: "auto" }}>
-          {savedGb != null && savedGb > 0 ? `${savedGb} GB cap` : "full disk"}
-        </Chip>
-      </Stack>
-      {error ? (
-        <Alert severity="error" sx={{ mt: 1 }} onClose={() => setError("")}>
-          {error}
-        </Alert>
-      ) : null}
-      {notice ? (
-        <Alert severity="success" sx={{ mt: 1 }} onClose={() => setNotice("")}>
-          {notice}
-        </Alert>
-      ) : null}
-    </Paper>
-  )
-}
-
-export function TeamTab({
-  adminBusy,
-  onFactoryReset,
-}: {
+type Props = {
   adminBusy: boolean
   onFactoryReset: (body: {
     confirm: string
     password: string
     backup: boolean
   }) => Promise<void>
-}) {
-  const [data, setData] = useState<TeamAdminBody | null>(null)
-  const [loadError, setLoadError] = useState("")
-  const [error, setError] = useState("")
-  const [notice, setNotice] = useState("")
-  const [busy, setBusy] = useState(false)
-  const [pendingMode, setPendingMode] = useState<TeamMode | null>(null)
-  const [importOpen, setImportOpen] = useState(false)
-  const [factoryOpen, setFactoryOpen] = useState(false)
-  const [factoryConfirm, setFactoryConfirm] = useState("")
-  const [factoryPassword, setFactoryPassword] = useState("")
-  const [factoryBackup, setFactoryBackup] = useState(true)
-  const [keyValues, setKeyValues] = useState<Record<string, string>>({})
-  const [overlay, setOverlay] = useState<
-    Record<string, Record<string, string>>
-  >({})
-  const [quotaUsers, setQuotaUsers] = useState<TeamQuotaUser[]>([])
-  const [quotaRows, setQuotaRows] = useState<Record<string, string>>({})
-  const [memoryRows, setMemoryRows] = useState<Record<string, string>>({})
-  const [diskRows, setDiskRows] = useState<Record<string, string>>({})
-  const [cpuRows, setCpuRows] = useState<Record<string, string>>({})
-  const [hostCores, setHostCores] = useState<number | null>(null)
-  const [defaultCap, setDefaultCap] = useState("")
-  const [behavior, setBehavior] = useState<"block" | "warn">("block")
+}
 
-  const load = useCallback(async () => {
-    try {
-      const [body, quotas] = await Promise.all([
-        fetchTeamAdmin(),
-        fetchTeamQuotas(),
-      ])
-      setData(body)
-      setOverlay(overlayDraft(body.config.providers))
-      setDefaultCap(
-        body.config.quotaDefaultTokens === null
-          ? ""
-          : String(body.config.quotaDefaultTokens),
-      )
-      setBehavior(body.config.quotaBehavior)
-      setQuotaUsers(quotas.users)
-      setHostCores(quotas.hostCores)
-      setQuotaRows(
-        Object.fromEntries(
-          quotas.users.map((row) => [
-            row.userId,
-            row.weeklyTokens === null ? "" : String(row.weeklyTokens),
-          ]),
-        ),
-      )
-      setMemoryRows(
-        Object.fromEntries(
-          quotas.users.map((row) => [row.userId, formatGb(row.memoryMb)]),
-        ),
-      )
-      setDiskRows(
-        Object.fromEntries(
-          quotas.users.map((row) => [
-            row.userId,
-            row.diskGb === null ? "" : String(row.diskGb),
-          ]),
-        ),
-      )
-      setCpuRows(
-        Object.fromEntries(
-          quotas.users.map((row) => [
-            row.userId,
-            row.cpuCores === null ? "" : String(row.cpuCores),
-          ]),
-        ),
-      )
-      setLoadError("")
-    } catch (caught) {
-      setLoadError(caught instanceof Error ? caught.message : "failed to load")
-    }
-  }, [])
-
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  async function saveConfig(patch: TeamConfigPatch, message: string) {
-    setError("")
-    setNotice("")
-    setBusy(true)
-    try {
-      const body = await saveTeamAdminConfig(patch)
-      setData((prev) =>
-        prev ? { ...prev, config: body.config, secrets: body.secrets } : prev,
-      )
-      setNotice(message)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
-    } finally {
-      setBusy(false)
-    }
+export function TeamTab(props: Props) {
+  const { data, setData, fallback } = useLoad(fetchTeamAdmin)
+  const op = useOperation()
+  const [keys, setKeys] = useState<Record<string, Record<string, string>>>({})
+  const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
+  const [revision, setRevision] = useState<Record<string, number>>({})
+  const [confirm, setConfirm] = useState<
+    "mode" | "import" | "disconnect" | "sync" | null
+  >(null)
+  const [locks, setLocks] = useState<{
+    lockModelPicker: boolean
+    lockWatchdog: boolean
+  } | null>(null)
+  const config = data?.config
+  const saved = overlayDraft(config?.providers ?? {})
+  const dirtyKeys = Object.values(keys).some((fields) =>
+    Object.values(fields).some(Boolean),
+  )
+  const dirtyProviders = Object.values(edits).some(
+    (fields) => Object.keys(fields).length > 0,
+  )
+  const dirtyLocks =
+    !!locks &&
+    (locks.lockModelPicker !== config?.lockModelPicker ||
+      locks.lockWatchdog !== config?.lockWatchdog)
+  const dirty = dirtyKeys || dirtyProviders || dirtyLocks
+  useDirtyFlag(dirty || op.busy)
+  const busy = op.busy || props.adminBusy
+  const team = config?.mode === "team"
+  const next = team ? "Personal" : "Team"
+  function clearProvider(id: string) {
+    setEdits((prev) => ({ ...prev, [id]: {} }))
+    setRevision((prev) => ({ ...prev, [id]: (prev[id] ?? 0) + 1 }))
   }
-
-  async function switchMode() {
-    const mode = pendingMode
-    setPendingMode(null)
-    if (!mode) return
-    await saveConfig(
-      { mode },
-      mode === "team"
-        ? "Team mode is on. The shared key set and provider settings are now authoritative."
-        : "Personal mode is on. Everyone is back on their own keys.",
+  function accept() {
+    if (!data || !confirm || busy) return
+    setConfirm(null)
+    void op.run(
+      confirm === "sync" || confirm === "disconnect" ? "auth" : "mode",
+      async () => {
+        if (confirm === "sync" || confirm === "disconnect") {
+          const result =
+            confirm === "sync"
+              ? await syncTeamOpencodeAuth()
+              : await disconnectTeamOpenAiOauth()
+          const counts = "opencodeAuth" in result ? result.opencodeAuth : result
+          setData({
+            ...data,
+            openaiOauth: result.openaiOauth ?? data.openaiOauth,
+            opencodeAuth:
+              "opencodeAuth" in result
+                ? result.opencodeAuth
+                : data.opencodeAuth,
+          })
+          return {
+            warning: counts.failed > 0,
+            message: `${confirm === "sync" ? "Shared providers synchronized" : "Shared OpenAI OAuth disconnected"}. Desktops updated: ${counts.applied}. Failed: ${counts.failed}.`,
+          }
+        }
+        const body =
+          confirm === "import"
+            ? await importTeamAdmin()
+            : await saveTeamAdminConfig({ mode: team ? "personal" : "team" })
+        setData({ ...data, ...body })
+        resetTeamModeCache()
+        setLocks(null)
+        if (confirm === "import")
+          setRevision(
+            Object.fromEntries(
+              TEAM_OVERLAY_SECTIONS.map(({ section }) => [
+                section,
+                (revision[section] ?? 0) + 1,
+              ]),
+            ),
+          )
+        return confirm === "import"
+          ? "Imported your settings. Team mode is on for everyone."
+          : `${next} mode is on for everyone.`
+      },
     )
   }
-
-  async function runImport() {
-    setError("")
-    setNotice("")
-    setImportOpen(false)
-    setBusy(true)
-    try {
-      const body = await importTeamAdmin()
-      setData((prev) =>
-        prev
-          ? {
-              ...prev,
-              config: body.config,
-              secrets: body.secrets,
-              keys: body.keys,
-              ...(body.opencodeAuth ? { opencodeAuth: body.opencodeAuth } : {}),
-              ...(body.openaiOauth ? { openaiOauth: body.openaiOauth } : {}),
-            }
-          : prev,
-      )
-      setOverlay(overlayDraft(body.config.providers))
-      setNotice("Imported your keys and provider config as the shared set.")
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "import failed")
-    } finally {
-      setBusy(false)
-    }
+  const auth = data?.opencodeAuth
+  const oauth = data?.openaiOauth
+  const captured = Math.max(auth?.capturedAt ?? 0, oauth?.capturedAt ?? 0)
+  const action = {
+    mode: `Switch to ${next}`,
+    import: "Import and enable Team mode",
+    sync: "Synchronize providers",
+    disconnect: "Disconnect OpenAI OAuth",
   }
-
-  async function saveKey(slug: string, fields: TeamCatalogField[]) {
-    setError("")
-    setNotice("")
-    setBusy(true)
-    try {
-      const body = await saveTeamAdminKey(
-        teamKeysPayload(slug, fields, keyValues),
-      )
-      setData((prev) => (prev ? { ...prev, keys: body.keys } : prev))
-      setKeyValues((prev) => {
-        const next = { ...prev }
-        for (const field of fields) delete next[`${slug}:${field.id}`]
-        return next
-      })
-      setNotice(`Saved the shared ${slug} key.`)
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function saveOverlay() {
-    await saveConfig(
-      { providers: overlayPatch(overlay) },
-      "Shared provider settings saved.",
-    )
-  }
-
-  async function saveQuotaDefault() {
-    const parsed = parseQuotaCapInput(defaultCap)
-    if (!parsed.ok) {
-      setError("Enter a weekly token cap of 0 or more, or leave it empty.")
-      return
-    }
-    await saveConfig(
-      { quotaDefaultTokens: parsed.value, quotaBehavior: behavior },
-      "Weekly quota default saved.",
-    )
-  }
-
-  async function saveUserQuota(row: TeamQuotaUser) {
-    const parsedQuota = parseQuotaCapInput(quotaRows[row.userId] ?? "")
-    if (!parsedQuota.ok) {
-      setError("Enter a weekly token cap of 0 or more, or leave it empty.")
-      return
-    }
-    const parsedMemory = parseMemoryInput(memoryRows[row.userId] ?? "")
-    if (!parsedMemory.ok) {
-      setError(
-        `Enter a RAM cap between 0.5 and 64 GB for ${row.email}, or leave it empty.`,
-      )
-      return
-    }
-    const parsedDisk = parseQuotaCapInput(diskRows[row.userId] ?? "")
-    if (!parsedDisk.ok) {
-      setError("Enter a disk cap of 0 GB or more, or leave it empty.")
-      return
-    }
-    const parsedCpu = parseCpuCoresInput(cpuRows[row.userId] ?? "")
-    if (!parsedCpu.ok) {
-      setError(
-        `Enter a CPU cap of 0.5 cores or more for ${row.email}, or leave it empty.`,
-      )
-      return
-    }
-    if (
-      parsedCpu.value !== null &&
-      hostCores !== null &&
-      parsedCpu.value > hostCores
-    ) {
-      setError(
-        `The host has ${hostCores} cores — enter a CPU cap up to ${hostCores}, or leave it empty.`,
-      )
-      return
-    }
-    setError("")
-    setNotice("")
-    setBusy(true)
-    try {
-      const body = await saveTeamUserQuota(row.userId, parsedQuota.value, {
-        memoryMb: parsedMemory.value,
-        diskGb: parsedDisk.value,
-        cpuCores: parsedCpu.value,
-      })
-      const quotas = await fetchTeamQuotas()
-      setQuotaUsers(quotas.users)
-      setHostCores(quotas.hostCores)
-      setQuotaRows((prev) => ({
-        ...prev,
-        [row.userId]:
-          body.weeklyTokens === null ? "" : String(body.weeklyTokens),
-      }))
-      setMemoryRows((prev) => ({
-        ...prev,
-        [row.userId]: formatGb(body.memoryMb),
-      }))
-      setDiskRows((prev) => ({
-        ...prev,
-        [row.userId]: body.diskGb === null ? "" : String(body.diskGb),
-      }))
-      setCpuRows((prev) => ({
-        ...prev,
-        [row.userId]: body.cpuCores === null ? "" : String(body.cpuCores),
-      }))
-      setNotice(
-        (body.memoryApplied === false && parsedMemory.value !== null) ||
-          (body.cpuApplied === false && parsedCpu.value !== null)
-          ? `Limits saved for ${row.email}. The RAM/CPU caps apply the next time their desktop starts.`
-          : `Limits saved for ${row.email}.`,
-      )
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  function keyValue(slug: string, field: string) {
-    return keyValues[`${slug}:${field}`] ?? ""
-  }
-
-  function setKeyValue(slug: string, field: string, value: string) {
-    setKeyValues((prev) => ({ ...prev, [`${slug}:${field}`]: value }))
-  }
-
-  function setOverlayValue(section: string, field: string, value: string) {
-    setOverlay((prev) => ({
-      ...prev,
-      [section]: { ...(prev[section] ?? {}), [field]: value },
-    }))
-  }
-
-  const config = data?.config ?? null
-  const catalog = data?.catalog ?? []
-  const keys = data?.keys ?? []
-  const opencodeAuth = data?.opencodeAuth ?? null
-  const openaiOauth = data?.openaiOauth ?? null
-
-  async function syncOpencodeAuth() {
-    setError("")
-    setNotice("")
-    setBusy(true)
-    try {
-      const body = await syncTeamOpencodeAuth()
-      await load()
-      const total =
-        body.opencodeAuth.providers.length +
-        (body.openaiOauth?.connected ? 1 : 0)
-      setNotice(
-        `Fournisseurs OpenCode partagés (${total}) — ${body.opencodeAuth.applied} desktop(s) synchronisé(s)${body.opencodeAuth.failed > 0 ? `, ${body.opencodeAuth.failed} en échec` : ""}.`,
-      )
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "synchronize failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function disconnectOpenAiOauth() {
-    setError("")
-    setNotice("")
-    setBusy(true)
-    try {
-      const body = await disconnectTeamOpenAiOauth()
-      await load()
-      setNotice(
-        `OpenAI OAuth déconnecté pour l'équipe (${body.applied} desktop(s) mis à jour${body.failed > 0 ? `, ${body.failed} en échec` : ""}).`,
-      )
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "disconnect failed")
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const voiceProviders = data?.voiceProviders ?? []
-  const providerCatalogs = data?.providerCatalogs ?? {}
-  const vikingEmbedProviders = data?.vikingEmbedProviders ?? []
-  const vikingVlmProviders = data?.vikingVlmProviders ?? []
-
   return (
-    <>
-      <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Typography variant="subtitle1">Application mode</Typography>
-        <Typography variant="caption" color="textSecondary">
-          Personal: every user runs on their own keys and provider setups. Team:
-          the whole host runs on the shared key set and provider settings below;
-          users' personal keys are ignored until you switch back.
-        </Typography>
-        {loadError ? (
-          <Alert severity="error" sx={{ mt: 1 }}>
-            {loadError}
-          </Alert>
-        ) : null}
-        {config ? (
-          <Stack
-            direction="row"
-            spacing={1}
-            alignItems="center"
-            sx={{ mt: 1, flexWrap: "wrap", rowGap: 1 }}
+    <Stack spacing={1.5} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
+      {data && config ? (
+        <>
+          <Paper variant="outlined" sx={{ p: 1.5 }}>
+            <Stack spacing={1}>
+              <Typography variant="subtitle1">
+                Application mode · {team ? "Team" : "Personal"}
+              </Typography>
+              <Typography variant="body2">
+                {team
+                  ? "Everyone uses the shared keys and provider settings below. Personal keys are kept but ignored."
+                  : "Everyone uses their own keys and providers. You can prepare shared settings before switching to Team mode."}
+              </Typography>
+              <Stack direction="row" spacing={1} flexWrap="wrap">
+                <Button
+                  variant="outlined"
+                  disabled={busy || dirty}
+                  onClick={() => setConfirm("mode")}
+                >
+                  {action.mode}
+                </Button>
+                <Button
+                  disabled={busy || dirty}
+                  onClick={() => setConfirm("import")}
+                >
+                  Import my keys and settings
+                </Button>
+              </Stack>
+              {dirty && (
+                <Alert severity="info">
+                  Save or cancel unsaved shared settings before switching modes
+                  or importing.
+                </Alert>
+              )}
+              {op.feedback("mode")}
+            </Stack>
+          </Paper>
+          <Panel
+            title="Shared keys"
+            hint={`${data.keys.filter((k) => k.hasKey).length} saved · Team mode only`}
+            dirty={dirtyKeys}
           >
-            {(["personal", "team"] as const).map((mode) => (
-              <Button
-                key={mode}
-                variant={config.mode === mode ? "contained" : "outlined"}
-                disabled={busy}
-                onClick={() => {
-                  if (config.mode !== mode) setPendingMode(mode)
-                }}
-              >
-                {modeLabel(mode)}
-              </Button>
-            ))}
-            <Chip size="small" sx={{ ml: 1 }}>
-              {modeLabel(config.mode)} mode
-            </Chip>
-            <Box sx={{ flex: 1 }} />
-            <Button
-              variant="outlined"
-              disabled={busy}
-              onClick={() => setImportOpen(true)}
-            >
-              Import my keys &amp; provider config
-            </Button>
-          </Stack>
-        ) : (
-          <Skeleton height={40} sx={{ mt: 1 }} />
-        )}
-        {config ? (
-          <Stack sx={{ mt: 1 }}>
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={config.lockModelPicker}
-                  disabled={busy}
-                  onChange={(event) =>
-                    void saveConfig(
-                      { lockModelPicker: event.currentTarget.checked },
-                      "Model picker lock saved.",
-                    )
-                  }
-                />
+            <Typography variant="body2">
+              Blank fields keep their saved values. Plugin keys stay personal.
+            </Typography>
+            {!data.catalog.length && (
+              <Alert severity="info">No built-in keys available.</Alert>
+            )}
+            {data.catalog.map((entry) => {
+              const id = entry.id,
+                scope = `key:${id}`,
+                values = keys[id] ?? {}
+              const changed = Object.values(values).some(Boolean)
+              function clear() {
+                setKeys((prev) => ({ ...prev, [id]: {} }))
               }
-              label="Lock the model picker to the shared chat provider and model"
-            />
-            <FormControlLabel
-              control={
-                <Switch
-                  checked={config.lockWatchdog}
-                  disabled={busy}
-                  onChange={(event) =>
-                    void saveConfig(
-                      { lockWatchdog: event.currentTarget.checked },
-                      "Watchdog lock saved.",
-                    )
+              return (
+                <Panel
+                  nested
+                  key={id}
+                  title={entry.label}
+                  hint={
+                    data.keys.some((k) => k.slug === id && k.hasKey)
+                      ? "Key saved"
+                      : "Not set"
                   }
-                />
-              }
-              label="Lock the watchdog toggles for every user"
-            />
-          </Stack>
-        ) : null}
-        {error ? (
-          <Alert severity="error" sx={{ mt: 1 }} onClose={() => setError("")}>
-            {error}
-          </Alert>
-        ) : null}
-        {notice ? (
-          <Alert
-            severity="success"
-            sx={{ mt: 1 }}
-            onClose={() => setNotice("")}
-          >
-            {notice}
-          </Alert>
-        ) : null}
-      </Paper>
-      <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Typography variant="subtitle1">Shared keys</Typography>
-        <Typography variant="caption" color="textSecondary">
-          The key set every user runs on in team mode. Built-in providers only.
-          Blank secret fields keep the saved key.
-        </Typography>
-        <Stack spacing={1.5} sx={{ mt: 1 }}>
-          {catalog.length === 0 && !loadError ? (
-            <Skeleton height={120} />
-          ) : null}
-          {catalog.map((entry, index) => {
-            const state = keys.find((row) => row.slug === entry.id)
-            return (
-              <Box key={entry.id}>
-                {index > 0 ? <Divider sx={{ mb: 1.5 }} /> : null}
-                <Stack spacing={1}>
-                  <Stack
-                    direction="row"
-                    spacing={1}
-                    alignItems="center"
-                    flexWrap="wrap"
-                  >
-                    <Typography variant="subtitle2">{entry.label}</Typography>
-                    {state?.hasKey ? (
-                      <Chip size="small" color="success">
-                        Key saved
-                      </Chip>
-                    ) : (
-                      <Chip size="small">Not set</Chip>
-                    )}
-                    {entry.usedBy.length > 0 ? (
-                      <Chip size="small" variant="outlined">
-                        used by {entry.usedBy.join(", ")}
-                      </Chip>
-                    ) : null}
-                  </Stack>
-                  <Typography variant="body2" color="textSecondary">
-                    {entry.description}
+                  dirty={changed}
+                >
+                  <Typography variant="body2">
+                    {entry.description}{" "}
+                    {entry.usedBy.length
+                      ? `Used by ${entry.usedBy.join(", ")}.`
+                      : ""}
                   </Typography>
                   {entry.fields.map((field) => (
                     <TextField
                       key={field.id}
-                      label={
-                        state?.hasKey &&
-                        (field.secret ?? isTeamSecretField(field.id))
-                          ? `${field.label} (blank keeps the saved key)`
-                          : field.label
-                      }
+                      disabled={busy}
+                      label={field.label}
+                      placeholder={field.placeholder}
                       type={
                         (field.secret ?? isTeamSecretField(field.id))
                           ? "password"
                           : "text"
                       }
-                      value={keyValue(entry.id, field.id)}
-                      placeholder={field.placeholder}
-                      onChange={(event) =>
-                        setKeyValue(
-                          entry.id,
-                          field.id,
-                          event.currentTarget.value,
-                        )
-                      }
+                      value={values[field.id] ?? ""}
+                      onChange={(e) => {
+                        const value = e.currentTarget.value
+                        op.clear(scope)
+                        setKeys((prev) => ({
+                          ...prev,
+                          [id]: { ...prev[id], [field.id]: value },
+                        }))
+                      }}
                     />
                   ))}
-                  <Stack direction="row" spacing={1}>
-                    <Button
-                      variant="contained"
-                      disabled={busy}
-                      onClick={() => void saveKey(entry.id, entry.fields)}
-                    >
-                      Save
-                    </Button>
-                  </Stack>
-                </Stack>
-              </Box>
-            )
-          })}
-        </Stack>
-      </Paper>
-      <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Typography variant="subtitle1">OpenCode providers</Typography>
-        <Typography variant="caption" color="textSecondary">
-          Shared with every desktop in team mode: the API-key providers from
-          your own Providers page, plus your OpenAI (ChatGPT Pro/Plus) OAuth
-          login brokered centrally through the control plane so one refresher
-          serves every team desktop without token reuse. Other OAuth logins stay
-          per-desktop. Synchronize re-reads your desktop and fans the snapshot
-          out; every admin login/logout also refreshes it automatically.
-        </Typography>
-        <Stack spacing={1.5} sx={{ mt: 1 }}>
-          <Stack
-            direction="row"
-            spacing={1}
-            alignItems="center"
-            flexWrap="wrap"
+                  <Actions
+                    label={`Save ${entry.label} key`}
+                    busy={busy}
+                    dirty={changed}
+                    cancel={() => {
+                      clear()
+                      op.clear(scope)
+                    }}
+                    save={() =>
+                      op.run(scope, async () => {
+                        if (!Object.values(values).some((v) => v.trim()))
+                          throw new Error("Enter at least one non-blank value.")
+                        const result = await saveTeamAdminKey(
+                          teamKeysPayload(id, entry.fields, values),
+                        )
+                        setData({ ...data, ...result })
+                        clear()
+                        return `Shared ${entry.label} key saved.`
+                      })
+                    }
+                  />
+                  {op.feedback(scope)}
+                </Panel>
+              )
+            })}
+          </Panel>
+          <Panel
+            title="OpenCode providers"
+            hint={`${auth?.providers.length ?? 0} API providers · ${oauth?.connected ? "OpenAI OAuth connected" : "No shared OpenAI OAuth"}`}
           >
-            {opencodeAuth?.hasAuth || openaiOauth?.connected ? (
-              <>
-                {(opencodeAuth?.providers ?? []).map((id) => (
-                  <Chip key={id} size="small" color="success">
-                    {id}
-                  </Chip>
-                ))}
-                {openaiOauth?.connected ? (
-                  <Chip key="openai-oauth" size="small" color="success">
-                    openai (ChatGPT OAuth — brokered)
-                  </Chip>
-                ) : null}
-              </>
-            ) : (
-              <Chip size="small">Not captured</Chip>
+            <Typography variant="body2">
+              Team desktops share your OpenCode API providers and centrally
+              managed OpenAI login. Other OAuth and CLI logins stay on each
+              desktop. Admin provider sign-ins and sign-outs also refresh
+              sharing.
+            </Typography>
+            {auth?.providers.length ? (
+              <strong>{auth.providers.join(", ")}</strong>
+            ) : null}
+            {captured > 0 && (
+              <small>Captured {new Date(captured).toLocaleString()}</small>
             )}
-          </Stack>
-          <Stack
-            direction="row"
-            spacing={1}
-            alignItems="center"
-            flexWrap="wrap"
-          >
-            <Button
-              variant="contained"
-              disabled={busy}
-              onClick={() => void syncOpencodeAuth()}
-            >
-              Synchronize
-            </Button>
-            {openaiOauth?.connected ? (
+            <Stack direction="row" spacing={1} flexWrap="wrap">
               <Button
                 variant="outlined"
-                color="error"
                 disabled={busy}
-                onClick={() => void disconnectOpenAiOauth()}
+                onClick={() => setConfirm("sync")}
               >
-                Disconnect OpenAI OAuth
+                Synchronize
               </Button>
-            ) : null}
-            {opencodeAuth?.capturedAt || openaiOauth?.capturedAt ? (
-              <Typography variant="caption" color="textSecondary">
-                Captured{" "}
-                {new Date(
-                  Math.max(
-                    opencodeAuth?.capturedAt ?? 0,
-                    openaiOauth?.capturedAt ?? 0,
-                  ),
-                ).toLocaleString("fr-CA")}
-              </Typography>
-            ) : null}
-          </Stack>
-        </Stack>
-      </Paper>
-      <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Typography variant="subtitle1">Shared provider settings</Typography>
-        <Typography variant="caption" color="textSecondary">
-          Applied to every user's desktop in team mode. Blank secret fields keep
-          the saved value; clearing a field clears it for everyone.
-        </Typography>
-        <Stack spacing={2} sx={{ mt: 1 }}>
-          {TEAM_OVERLAY_SECTIONS.map((section) => {
-            const markers = data?.secrets?.[section.section]
-            return (
-              <Box key={section.section}>
-                <Stack
-                  direction="row"
-                  spacing={1}
-                  alignItems="center"
-                  flexWrap="wrap"
+              {oauth?.connected && (
+                <Button
+                  color="error"
+                  disabled={busy}
+                  onClick={() => setConfirm("disconnect")}
                 >
-                  <Typography variant="subtitle2">{section.title}</Typography>
-                  {markers?.hasKey ? (
-                    <Chip size="small" color="success">
-                      Key stored
-                    </Chip>
-                  ) : null}
-                  {markers?.hasGatewayToken ? (
-                    <Chip size="small" color="success">
-                      Token stored
-                    </Chip>
-                  ) : null}
-                </Stack>
-                <Typography variant="caption" color="textSecondary">
-                  {section.description}
-                </Typography>
-                {section.section === "chat" ? (
-                  <TeamChatFields
-                    values={overlay.chat ?? {}}
-                    onChange={(field, value) =>
-                      setOverlayValue("chat", field, value)
-                    }
+                  Disconnect OpenAI OAuth
+                </Button>
+              )}
+            </Stack>
+            {op.feedback("auth")}
+          </Panel>
+          <Panel
+            title="Shared provider settings"
+            hint="Models, credentials and locks · Team mode only"
+            dirty={dirtyProviders || dirtyLocks}
+          >
+            <Typography variant="body2">
+              Save each section separately. Blank secrets keep stored
+              credentials, even when switching providers. Clearing other fields
+              removes those settings for everyone or restores provider defaults.
+            </Typography>
+            {(["lockModelPicker", "lockWatchdog"] as const).map((field) => (
+              <FormControlLabel
+                key={field}
+                label={
+                  field === "lockModelPicker"
+                    ? "Require the shared chat model for non-admins"
+                    : "Lock watchdog controls for non-admins"
+                }
+                control={
+                  <CheckBox
+                    disabled={busy}
+                    checked={(locks ?? config)[field]}
+                    onChange={(e) => {
+                      op.clear("locks")
+                      setLocks({
+                        lockModelPicker: config.lockModelPicker,
+                        lockWatchdog: config.lockWatchdog,
+                        ...locks,
+                        [field]: e.currentTarget.checked,
+                      })
+                    }}
                   />
-                ) : section.section === "viking" ? (
-                  <TeamVikingFields
-                    embedProviders={vikingEmbedProviders}
-                    supportedVlmProviders={vikingVlmProviders}
-                    values={overlay.viking ?? {}}
-                    secrets={markers?.fields}
-                    keys={keys}
-                    onChange={(field, value) =>
-                      setOverlayValue("viking", field, value)
-                    }
-                  />
-                ) : section.section === "voice" ? (
-                  <TeamVoiceFields
-                    providers={voiceProviders}
-                    values={overlay.voice ?? {}}
-                    secrets={markers?.fields}
-                    onChange={(field, value) =>
-                      setOverlayValue("voice", field, value)
-                    }
-                  />
-                ) : (
-                  <TeamProviderFields
-                    section={section.section}
-                    providers={providerCatalogs[section.section] ?? []}
-                    values={overlay[section.section] ?? {}}
-                    secrets={markers?.fields}
-                    onChange={(field, value) =>
-                      setOverlayValue(section.section, field, value)
-                    }
-                  />
-                )}
-              </Box>
-            )
-          })}
-          <Stack direction="row" spacing={1}>
+                }
+              />
+            ))}
+            <Actions
+              label="Save locks"
+              busy={busy}
+              dirty={dirtyLocks}
+              cancel={() => {
+                setLocks(null)
+                op.clear("locks")
+              }}
+              save={() =>
+                op.run("locks", async () => {
+                  if (!locks) throw new Error("No changes.")
+                  setData({ ...data, ...(await saveTeamAdminConfig(locks)) })
+                  resetTeamModeCache()
+                  setLocks(null)
+                  return "Team locks saved."
+                })
+              }
+            />
+            {op.feedback("locks")}
+            {TEAM_OVERLAY_SECTIONS.map(
+              ({ section: id, title, description }) => {
+                const markers = data.secrets?.[id],
+                  changes = edits[id] ?? {},
+                  values = { ...saved[id], ...changes }
+                const changed = Object.keys(changes).length > 0
+                function onChange(field: string, value: string) {
+                  if (busy) return
+                  op.clear(id)
+                  setEdits((prev) => {
+                    const fields = { ...prev[id], [field]: value }
+                    if (value === (saved[id]?.[field] ?? ""))
+                      delete fields[field]
+                    return { ...prev, [id]: fields }
+                  })
+                }
+                const props = { values, onChange, secrets: markers?.fields }
+                const provider = [
+                  saved[id]?.provider,
+                  saved[id]?.embedProvider,
+                  saved[id]?.sttProvider,
+                  saved[id]?.ttsProvider,
+                ]
+                  .filter(Boolean)
+                  .join(" / ")
+                return (
+                  <Panel
+                    nested
+                    key={id}
+                    title={title}
+                    hint={[
+                      provider || "Not set",
+                      markers?.hasKey && "Key stored",
+                      markers?.hasGatewayToken && "Token stored",
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                    dirty={changed}
+                  >
+                    <Typography variant="body2">{description}</Typography>
+                    <div
+                      key={revision[id] ?? 0}
+                      inert={busy}
+                      style={{ minWidth: 0 }}
+                    >
+                      {id === "chat" ? (
+                        <TeamChatFields {...props} />
+                      ) : id === "voice" ? (
+                        <TeamVoiceFields
+                          {...props}
+                          providers={data.voiceProviders ?? []}
+                        />
+                      ) : id === "viking" ? (
+                        <TeamVikingFields
+                          {...props}
+                          keys={data.keys}
+                          embedProviders={data.vikingEmbedProviders ?? []}
+                          supportedVlmProviders={data.vikingVlmProviders ?? []}
+                        />
+                      ) : (
+                        <TeamProviderFields
+                          {...props}
+                          section={id}
+                          providers={data.providerCatalogs?.[id] ?? []}
+                        />
+                      )}
+                    </div>
+                    <Actions
+                      label={`Save ${title}`}
+                      busy={busy}
+                      dirty={changed}
+                      cancel={() => {
+                        clearProvider(id)
+                        op.clear(id)
+                      }}
+                      save={() =>
+                        op.run(id, async () => {
+                          const providers = overlayPatch({ [id]: changes })
+                          if (!Object.keys(providers[id] ?? {}).length)
+                            throw new Error(
+                              "Enter a non-blank value or cancel the edit.",
+                            )
+                          setData({
+                            ...data,
+                            ...(await saveTeamAdminConfig({ providers })),
+                          })
+                          clearProvider(id)
+                          return `${title} settings saved.`
+                        })
+                      }
+                    />
+                    {op.feedback(id)}
+                  </Panel>
+                )
+              },
+            )}
+          </Panel>
+        </>
+      ) : (
+        fallback
+      )}
+      <TeamLimits />
+      <TeamStorage />
+      <Reset {...props} adminBusy={busy} />
+      {confirm && (
+        <AccessibleDialog open onClose={() => setConfirm(null)}>
+          <DialogTitle>{action[confirm]}?</DialogTitle>
+          <DialogContent>
+            {confirm === "import"
+              ? "This immediately enables Team mode for everyone. Your built-in keys and provider settings overwrite matching shared values. OpenCode API providers and your OpenAI login may also be shared if your desktop is available. Your personal keys are kept."
+              : confirm === "sync"
+                ? "Replace the shared API provider list from your desktop and capture your OpenAI login if available. This affects everyone in Team mode."
+                : confirm === "disconnect"
+                  ? "Everyone using the shared OpenAI login will lose access through it. You may need to sign in again."
+                  : team
+                    ? "Everyone returns to their personal keys and providers. Shared settings are kept for later."
+                    : "All users will use the saved shared keys and providers. Missing credentials can interrupt service. Personal keys are kept but ignored."}
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setConfirm(null)}>Cancel</Button>
             <Button
               variant="contained"
-              disabled={busy || !config}
-              onClick={() => void saveOverlay()}
+              color={confirm === "disconnect" ? "error" : "primary"}
+              disabled={busy}
+              onClick={accept}
             >
-              Save shared provider settings
+              {action[confirm]}
             </Button>
-          </Stack>
-        </Stack>
-      </Paper>
-      <Paper variant="outlined" sx={{ p: 1.5 }}>
-        <Typography variant="subtitle1">Per-user limits</Typography>
-        <Typography variant="caption" color="textSecondary">
-          Per-user token caps, counted from Monday 00:00 UTC. Block pauses
-          sending at the cap; warn only shows a banner. A user cap of 0 removes
-          their limit. RAM caps the desktop container (0.5–64 GB; empty keeps
-          the 4 GB default) and applies live when the desktop is running. CPU
-          caps its cores the same way (empty keeps the 2-core default; the host
-          has {hostCores ?? "…"} cores — setting the cap to that takes every
-          core the host has). Disk is the Hardware-view display cap for that
-          user; it overrides the host-wide disk max and enforces nothing.
-        </Typography>
-        <Stack
-          direction="row"
-          spacing={1}
-          alignItems="center"
-          sx={{ mt: 1, flexWrap: "wrap", rowGap: 1 }}
-        >
-          <TextField
-            label="Default weekly cap (tokens)"
-            value={defaultCap}
-            placeholder="no cap"
-            sx={{ width: 240 }}
-            onChange={(event) => setDefaultCap(event.currentTarget.value)}
-          />
-          <Select
-            name="team-quota-behavior"
-            label="At the cap"
-            value={behavior}
-            sx={{ width: 160 }}
-            onSelect={(value: string) => setBehavior(value as "block" | "warn")}
-          >
-            <option value="block">Block sending</option>
-            <option value="warn">Warn only</option>
-          </Select>
-          <Button
-            variant="contained"
-            disabled={busy}
-            onClick={() => void saveQuotaDefault()}
-          >
-            Save default
-          </Button>
-        </Stack>
-        <TableContainer sx={{ overflowX: "auto", mt: 1 }}>
-          <Table size="small">
-            <TableHead>
-              <TableRow>
-                <TableCell>Email</TableCell>
-                <TableCell align="right">Used this week</TableCell>
-                <TableCell>Weekly cap (tokens)</TableCell>
-                <TableCell>RAM (GB)</TableCell>
-                <TableCell>Disk (GB)</TableCell>
-                <TableCell>CPU (cores)</TableCell>
-                <TableCell align="right">Effective limit</TableCell>
-                <TableCell padding="none" />
-              </TableRow>
-            </TableHead>
-            <TableBody>
-              {quotaUsers.length === 0 ? (
-                <TableRow>
-                  <TableCell colSpan={8}>
-                    <Skeleton height={32} />
-                  </TableCell>
-                </TableRow>
-              ) : (
-                quotaUsers.map((row) => (
-                  <TableRow key={row.userId}>
-                    <TableCell>{row.email}</TableCell>
-                    <TableCell align="right">
-                      {formatTokenCount(row.used)}
-                    </TableCell>
-                    <TableCell>
-                      <TextField
-                        label="Cap"
-                        value={quotaRows[row.userId] ?? ""}
-                        placeholder="host default"
-                        sx={{ width: 160 }}
-                        onChange={(event) => {
-                          // currentTarget is nulled after dispatch; the
-                          // updater runs at render time, so capture first.
-                          const cap = event.currentTarget.value
-                          setQuotaRows((prev) => ({
-                            ...prev,
-                            [row.userId]: cap,
-                          }))
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <TextField
-                        label="RAM"
-                        value={memoryRows[row.userId] ?? ""}
-                        placeholder="4 (default)"
-                        sx={{ width: 110 }}
-                        onChange={(event) => {
-                          const gb = event.currentTarget.value
-                          setMemoryRows((prev) => ({
-                            ...prev,
-                            [row.userId]: gb,
-                          }))
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <TextField
-                        label="Disk"
-                        value={diskRows[row.userId] ?? ""}
-                        placeholder="host default"
-                        sx={{ width: 110 }}
-                        onChange={(event) => {
-                          const gb = event.currentTarget.value
-                          setDiskRows((prev) => ({
-                            ...prev,
-                            [row.userId]: gb,
-                          }))
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <TextField
-                        label="CPU"
-                        value={cpuRows[row.userId] ?? ""}
-                        placeholder="2 (default)"
-                        sx={{ width: 110 }}
-                        onChange={(event) => {
-                          const cores = event.currentTarget.value
-                          setCpuRows((prev) => ({
-                            ...prev,
-                            [row.userId]: cores,
-                          }))
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell align="right">
-                      {row.limitTokens === null
-                        ? "no cap"
-                        : formatTokenCount(row.limitTokens)}
-                    </TableCell>
-                    <TableCell padding="none">
-                      <Button
-                        size="small"
-                        variant="text"
-                        disabled={busy}
-                        onClick={() => void saveUserQuota(row)}
-                      >
-                        Save
-                      </Button>
-                    </TableCell>
-                  </TableRow>
-                ))
-              )}
-            </TableBody>
-          </Table>
-        </TableContainer>
-      </Paper>
-      <MediaSettings />
-      <DiskSettings />
-      <Paper variant="outlined" sx={{ p: 1.5, borderColor: "error.main" }}>
-        <Stack spacing={1}>
-          <Stack direction="row" spacing={1} alignItems="center">
-            <FactoryIcon />
-            <Typography variant="subtitle1" sx={{ flex: 1 }}>
-              Danger zone
-            </Typography>
-          </Stack>
-          <Typography variant="body2" color="textSecondary">
-            Factory reset open-bot: destroys every desktop, wipes the control
-            database, and restarts with default credentials (admin@localhost /
-            changeme). Backups on the control volume are kept. This cannot be
-            undone.
-          </Typography>
-          <Box>
+          </DialogActions>
+        </AccessibleDialog>
+      )}
+    </Stack>
+  )
+}
+
+function Reset({ adminBusy, onFactoryReset }: Props) {
+  const [open, setOpen] = useState(false)
+  const [confirm, setConfirm] = useState("")
+  const [password, setPassword] = useState("")
+  const [backup, setBackup] = useState(true)
+  const op = useOperation()
+  const busy = adminBusy || op.busy
+  function close() {
+    setPassword("")
+    setConfirm("")
+    setBackup(true)
+    setOpen(false)
+  }
+  const consequences =
+    "This permanently deletes every desktop, all users, control and plugin databases, chat snapshots and the media vault. Existing backups remain. The control service restarts with a new default admin."
+  return (
+    <Paper variant="outlined" sx={{ p: 1.5, borderColor: "error.main" }}>
+      <details>
+        <summary style={{ cursor: "pointer" }}>
+          <strong>Danger zone · Factory reset</strong>
+        </summary>
+        <Stack spacing={1} sx={{ mt: 1 }}>
+          <Typography variant="body2">{consequences}</Typography>
+          <div>
             <Button
-              variant="outlined"
               color="error"
+              variant="outlined"
+              disabled={busy}
               onClick={() => {
-                setFactoryConfirm("")
-                setFactoryPassword("")
-                setFactoryOpen(true)
+                op.clear("reset")
+                setOpen(true)
               }}
             >
               Factory reset open-bot
             </Button>
-          </Box>
+          </div>
+          {!open && op.feedback("reset")}
         </Stack>
-      </Paper>
-      <AccessibleDialog
-        open={Boolean(pendingMode)}
-        onClose={() => setPendingMode(null)}
-      >
-        <DialogTitle>
-          Switch to {pendingMode ? modeLabel(pendingMode) : ""} mode?
-        </DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" sx={{ mt: 0.5 }}>
-            {pendingMode === "team"
-              ? "The shared key set and provider settings become authoritative for every user. Personal keys are ignored until you switch back to personal mode."
-              : "Everyone goes back to their own keys and provider setups. The shared set is kept for the next switch to team mode."}
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button variant="text" onClick={() => setPendingMode(null)}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            disabled={busy}
-            onClick={() => void switchMode()}
-          >
-            Switch to {pendingMode ? modeLabel(pendingMode) : ""}
-          </Button>
-        </DialogActions>
-      </AccessibleDialog>
-      <AccessibleDialog open={importOpen} onClose={() => setImportOpen(false)}>
-        <DialogTitle>Import your keys as the shared set?</DialogTitle>
-        <DialogContent>
-          <Typography variant="body2" sx={{ mt: 0.5 }}>
-            Copies your personal provider keys and provider setups (chat,
-            OpenViking, image, video, 3D, System 1, voice, watchdog) into the
-            shared team set. Your personal keys stay.
-          </Typography>
-        </DialogContent>
-        <DialogActions>
-          <Button variant="text" onClick={() => setImportOpen(false)}>
-            Cancel
-          </Button>
-          <Button
-            variant="contained"
-            disabled={busy}
-            onClick={() => void runImport()}
-          >
-            Import
-          </Button>
-        </DialogActions>
-      </AccessibleDialog>
-      <AccessibleDialog
-        open={factoryOpen}
-        onClose={() => !adminBusy && setFactoryOpen(false)}
-      >
-        <DialogTitle>Factory reset open-bot?</DialogTitle>
-        <DialogContent>
-          <Stack spacing={1} sx={{ mt: 0.5 }}>
-            <Typography variant="body2">
-              Every desktop is destroyed, all users and data are wiped, and the
-              control plane restarts with default credentials. Type{" "}
-              <strong>RESET</strong> and enter your password to confirm.
-            </Typography>
-            <TextField
-              label='Type "RESET" to confirm'
-              value={factoryConfirm}
-              onChange={(event) => setFactoryConfirm(event.currentTarget.value)}
-            />
-            <TextField
-              label="Your password"
-              type="password"
-              value={factoryPassword}
-              onChange={(event) =>
-                setFactoryPassword(event.currentTarget.value)
+      </details>
+      {open && (
+        <AccessibleDialog
+          open
+          onClose={() => {
+            if (!busy) close()
+          }}
+        >
+          <DialogTitle>Factory reset open-bot?</DialogTitle>
+          <DialogContent>
+            <Stack spacing={1}>
+              <Typography variant="body2">
+                {consequences} This cannot be undone.
+              </Typography>
+              <FormControlLabel
+                label="Back up desktops and the control database first"
+                control={
+                  <CheckBox
+                    checked={backup}
+                    disabled={busy}
+                    onChange={(e) => setBackup(e.currentTarget.checked)}
+                  />
+                }
+              />
+              <Alert severity="warning">
+                {backup
+                  ? "If backup creation fails, the reset stops. The backup excludes plugin databases, chat snapshots and vault files."
+                  : "No new backup will be created."}
+              </Alert>
+              <TextField
+                label='Type "RESET" to confirm'
+                value={confirm}
+                disabled={busy}
+                onChange={(e) => setConfirm(e.currentTarget.value)}
+              />
+              <TextField
+                type="password"
+                label="Your password"
+                value={password}
+                disabled={busy}
+                onChange={(e) => setPassword(e.currentTarget.value)}
+              />
+              {op.feedback("reset")}
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            <Button disabled={busy} onClick={close}>
+              Cancel
+            </Button>
+            <Button
+              variant="contained"
+              color="error"
+              disabled={busy || confirm !== "RESET" || !password}
+              onClick={() =>
+                void op.run("reset", async () => {
+                  setPassword("")
+                  await onFactoryReset({ confirm, password, backup })
+                  close()
+                  return "Factory reset requested. Completion is not yet confirmed."
+                })
               }
-            />
-            <FormControlLabel
-              control={
-                <CheckBox
-                  checked={factoryBackup}
-                  onChange={(event) =>
-                    setFactoryBackup(event.currentTarget.checked)
-                  }
-                />
-              }
-              label="Take a final full backup first (recommended)"
-            />
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button
-            variant="text"
-            disabled={adminBusy}
-            onClick={() => setFactoryOpen(false)}
-          >
-            Cancel
-          </Button>
-          <Button
-            color="error"
-            variant="contained"
-            disabled={
-              adminBusy || factoryConfirm !== "RESET" || !factoryPassword
-            }
-            onClick={() => {
-              void onFactoryReset({
-                confirm: factoryConfirm,
-                password: factoryPassword,
-                backup: factoryBackup,
-              }).then(
-                () => setFactoryOpen(false),
-                () => undefined,
-              )
-            }}
-          >
-            Factory reset
-          </Button>
-        </DialogActions>
-      </AccessibleDialog>
-    </>
+            >
+              Factory reset
+            </Button>
+          </DialogActions>
+        </AccessibleDialog>
+      )}
+    </Paper>
   )
 }
