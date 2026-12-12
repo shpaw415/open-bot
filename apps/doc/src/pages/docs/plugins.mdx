@@ -15,7 +15,7 @@ Key fields:
 
 | Field | Purpose |
 | --- | --- |
-| `files[]` | `{name, source, exec}` payload files fetched from the reviewed release tarball at install; text files only. An entry that is an unmodified file of a published npm package version may declare `vendored: {name, version, path}` — on a non-executable entry (`exec: false`) and from a version at least 14 days old: proven against the npm registry at validate and at review, a verified file leaves the review windows and its bytes are not read; one the registry does not vouch for is an ordinary payload under the windows. The desktop agent's plugin-creator skill has the details (`payloads.md`). |
+| `files[]` | `{name, source, exec}` payload files fetched from the reviewed release tarball at install; text files only. A non-executable entry (`exec: false`) can declare `vendored: {name, version, path}` for an exact npm version at least 14 days old. Only the exact approved digest leaves the plugin review windows. For a file the npm registry does not vouch for, remove the declaration and submit it as an ordinary payload under the windows. See the plugin-creator skill (`payloads.md`). |
 | `setup.commands` / `setup.uninstall` | Root commands run at install (and after every desktop recreate via `onDesktopReady` → `reapplyPluginSetup`; the update recycle waits for that re-run to finish); uninstall runs best-effort. Logged to `~/.open-bot/plugin-init/<id>.log`; shown in the consent dialog; security-reviewed. Must be **idempotent** — they re-run on an already-set-up desktop, so every step has to succeed twice (pipe `grep`/`diff` style exits through `\|\| true`, guard installs with `test`). |
 | `opencode.agents` | Registers new agent workers (deep-merged into `opencode.json`; reserved names rejected). Helper sessions must use the `worker:` title prefix so the dashboard hides them. |
 | `opencode.agentTools` | Patches tool globs on existing agents, e.g. `{"build": {"blender_*": false}}`. |
@@ -35,6 +35,8 @@ Every plugin project ships a repo-root `CONFIG.md` — the configuration guide t
 What goes in it: what the plugin needs configured, each setting and what to ask the user, each `vaultCreate` slug and where the user gets the key, the ask → fill → verify order (using `ob-plugin settings` / `ob-plugin vault` — never echo secret values), and how to verify the plugin works. It ships with the release tarball, is extracted by the control plane at install, and lands on the desktop as `~/.config/open-bot/plugin-<id>.CONFIG.md`; the agent prints it with `ob-plugin guide <id>`. Lifecycle follows the plugin: overwritten on upgrade, restored on enable and boot re-sync, removed on disable/uninstall. Because it is agent-facing instructions, the marketplace security review reads CONFIG.md on every publish as a prompt-injection surface.
 
 ## Dashboard pages
+
+Require an exact, nonempty `OPEN_BOT_PAGE_TOKEN` match on protected routes. Never accept `dev-preview` as a credential or disable checks for an unset token. The preview relay supplies fresh credentials for plugin entries under `~/plugins-create/`. Owner routes additionally require `OPEN_BOT_PAGE_OWNER_TOKEN`.
 
 A plugin can ship a live dashboard — the **Apps** tab in the main navigation bar, where the user picks a plugin page and interacts with live data (stock lists, trackers, admin panels).
 
@@ -124,6 +126,12 @@ What does **not** survive: anything a setup command installed into the container
 - Install policy `app_settings.plugin_install_policy`: `manual` (default, confirm dialog) or `auto` (also installs pending-review plugins).
 
 ## Local development
+
+### Shared npm file approvals
+
+Run `ob-plugin vendored find katex`, `ob-plugin vendored list --status approved` or `ob-plugin vendored info katex@0.19.1`. To request a file before publishing, run `ob-plugin vendored request katex@0.19.1 --path dist/katex.mjs`. The path is optional for a single matching manifest declaration in the current directory.
+
+The first publish waits for a shared review. Only matching name, version, path and SHA-256 can reuse approval. Each new file must be verified against npm and the version must be at least 14 days old. The reviewer checks nonempty UTF-8 text up to 4,000,000 bytes in overlapping chunks, with security and privacy passes on every chunk. A concern blocks that file for all publishers. New reviews require a marketplace account key; the default quota is 10 new package versions per account per UTC month. `ob-plugin validate` only reads the status.
 
 ```sh
 ob-plugin install --path <plugin-root>

@@ -47,6 +47,7 @@ Usage:
   ob-plugin setup ID                 re-run a plugin's root setup commands (retry after a failure)
   ob-plugin page ID                  page-server status: port, health, pid, starting / alwaysOn (loopback 4740-4759 in this container)
   ob-plugin restart ID               restart a plugin's page server (the edit loop for dashboard pages)
+  ob-plugin vendored find TEXT | list [--status approved|pending|blocked] | info NAME@VERSION | request NAME@VERSION [--path FILE]
   ob-plugin owner-token ID           owner proof for owner-only page routes: {port, base, ownerToken} — send as x-open-bot-owner-token on loopback calls
   ob-plugin owner-token ID --rotate  revoke the current owner token and mint a fresh one (restarts the page server)
   ob-plugin endpoint ID              public endpoint status: url, secured state, secret (raw)
@@ -580,6 +581,7 @@ vendored_resolve() {
     v_published=""
     v_published_at=""
     v_detail="$vendored_unproven"
+    approval=""
     verdict=""
     if [ -n "$v_problem" ]; then
       v_detail="$v_problem"
@@ -607,6 +609,16 @@ vendored_resolve() {
         # A reason is a string on one line, whatever else the answer put
         # in its place (an object, an array, a number).
         v_detail=$(v_field 'if (.detail | type) == "string" then (.detail | gsub("[\\t\\r\\n]+"; " ")) else "" end')
+        approval=$(v_field '.approval // ""')
+        if [ "$v_state" = unavailable ] && [ "$(v_field '.permanent == true')" = true ]; then
+          add_error "$v_source: $v_detail — remove the vendored declaration or supply a verifiable published file"
+        fi
+        case "$approval" in
+          approved) add_warning "$v_source approved — ob-plugin publish" ;;
+          blocked|mismatch) add_error "$v_source $approval — ob-plugin vendored info $v_name@$v_version" ;;
+          pending|unknown) add_warning "$v_source $approval — ob-plugin vendored info $v_name@$v_version" ;;
+          unreviewed|error) add_warning "$v_source $approval — ob-plugin vendored request $v_name@$v_version --path $v_path" ;;
+        esac
         if [ "$(v_field 'if (.name | type) == "string" then .name else "" end')" != "$v_name" ] || \
            [ "$(v_field 'if (.version | type) == "string" then .version else "" end')" != "$v_version" ] || \
            [ "$(v_field 'if (.path | type) == "string" then .path else "" end')" != "$v_path" ]; then
@@ -691,12 +703,12 @@ vendored_resolve() {
     jq -nc --arg source "$v_source" --arg name "$v_name" --arg version "$v_version" \
       --arg path "$v_path" --arg sha256 "$v_sha256" --arg state "$v_state" \
       --arg published "$v_published" --arg publishedAt "$v_published_at" \
-      --arg detail "$v_detail" --argjson counted "$v_counted" \
+      --arg detail "$v_detail" --arg approval "$approval" --argjson counted "$v_counted" \
       '{ source: $source, name: $name, version: $version, path: $path,
          sha256: (if $sha256 == "" then null else $sha256 end), state: $state,
          publishedSha256: (if $published == "" then null else $published end),
          publishedAt: (if $publishedAt == "" then null else $publishedAt end),
-         detail: (if $detail == "" then null else $detail end), counted: ($counted == 1) }' \
+          detail: (if $detail == "" then null else $detail end), counted: ($counted == 1) } + (if $approval == "" then {} else {approval:$approval} end)' \
       >> "$work/vendored"
   done < "$work/vendored.each"
 }
@@ -892,29 +904,21 @@ case "$cmd" in
 const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740)
 
 // API auth for anything beyond /healthz. The dashboard proxy and public
-// /hooks inject the real token as x-open-bot-page-token; a local checkout
-// or ob-preview run has no token configured (or the dev-preview value) and
-// stays open. Exact match only: never accept a fixed literal like
-// "dev-preview" as an incoming credential while a real token is set — the
-// marketplace security review flags that pattern as a backdoor.
+// /hooks inject the page token. Plugin previews inject fresh local tokens.
 const expectedToken = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
 const authorized = (req: Request) =>
-  expectedToken === "" ||
-  expectedToken === "dev-preview" ||
+  expectedToken !== "" && expectedToken !== "dev-preview" &&
   req.headers.get("x-open-bot-page-token") === expectedToken
 
 // Owner-only routes: only the dashboard proxies inject x-open-bot-owner-token
 // (env OPEN_BOT_PAGE_OWNER_TOKEN); the public /hooks endpoint never carries
 // it and strips client copies, so an exact match proves the dashboard owner
 // — no second in-plugin unlock needed. authorized() alone does NOT prove
-// owner: /hooks visitors get the page token injected too. Same dev rule as
-// above (open when unset/dev-preview; never accept the literal while a real
-// token is set). When dashboard.pages.public is on, keep owner routes out of
+// owner: /hooks visitors get the page token injected too. Keep owner routes out of
 // dashboard.pages.publicRoutes so the proxy refuses them publicly as well.
 const expectedOwner = process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? ""
 const ownerAuthorized = (req: Request) =>
-  expectedOwner === "" ||
-  expectedOwner === "dev-preview" ||
+  expectedOwner !== "" && expectedOwner !== "dev-preview" &&
   req.headers.get("x-open-bot-owner-token") === expectedOwner
 
 // The "/" route branches on the mode: the HTML import is only valid as a
@@ -1082,7 +1086,7 @@ Manifest quick reference:
 - personas[]: {name, instruction, skills?: [...], mcp?: [...]} — personalities the thread picker can choose; skills is an optional allowlist (max 64 skill-name slugs, never globs) limiting which skills load in threads running that persona; mcp is the same model for MCP server names (max 16, letters/digits/dots/hyphens/underscores) limiting which servers' tools load; users extend either per install with skillsExtra/mcpExtra
 - cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars; everySeconds is 60-31536000; a script is bash in ~/workspace; the scheduler waits 2 minutes then records a timeout without stopping the script (longer work is an ob-process job), output clipped at 12,000 chars; run=script posts to the job thread on every fire, an empty run included — a job that is usually quiet wants run=auto)
 - tools[]: {name, content, exec} — scripts installed as \`ob-plugin-<id>-<name>\` (the name a skill calls)
-- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build. An unmodified file of a published npm package version may declare vendored: {name, version, path} — the npm package, one exact version at least 14 days old, the file inside it, on an entry with exec: false; proven against the npm registry at validate and at review, a verified file leaves both windows and its bytes are not read, and one the registry does not vouch for is an ordinary payload under the windows (plugin-creator skill, payloads.md)
+- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build. An unmodified file of a published npm package version may declare vendored: {name, version, path} — the npm package, one exact version at least 14 days old, the file inside it, on an entry with exec: false. A file proven against the npm registry leaves both windows after shared review approval of that exact digest. For one the registry does not vouch for, remove the declaration to submit it as an ordinary payload under the windows (plugin-creator skill, payloads.md).
 - dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
 - hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
@@ -1253,7 +1257,7 @@ EOF
       # manifest check needed and far less than the default 300s.
       vendored_requests
       body=$(jq -n --slurpfile m "$file" --slurpfile v "$work/vendored.request" \
-        '{manifest: $m[0]} + (if $v[0] == [] then {} else {vendored: $v[0]} end)')
+        '{manifest: $m[0]} + (if $v[0] == [] then {} else {vendored: $v[0],includeApprovals:true} end)')
       unverified_reason=""
       if request POST /api/plugins/validate "$body" 45 > "$work/validate.json"; then
         if jq -e 'type == "object" and .ok == true' "$work/validate.json" >/dev/null 2>&1; then
@@ -1715,15 +1719,21 @@ EOF
       queued|running|"")
         # A transient failure being retried replaces the generic line; it
         # already says to poll again.
-        review_retry_note retrying "$out" "$id" "$version" ||
+        waiting_for=$(printf '%s' "$out" | jq -r '.security.waitingFor // empty')
+        if [ -n "$waiting_for" ]; then
+          echo "ob-plugin: $waiting_for" >&2
+        else
+          review_retry_note retrying "$out" "$id" "$version" ||
           echo "ob-plugin: review still in flight — poll again with: ob-plugin review $id --version $version" >&2
+        fi
         exit 3
         ;;
       concern)
         exit 1
         ;;
       error)
-        review_retry_note final "$out" "$id" "$version" || true
+        review_retry_note final "$out" "$id" "$version" ||
+          printf '%s' "$out" | jq -r '(.security.error // .review.error // "") | select(startswith("Review worker stopped")) | "ob-plugin: " + .' >&2
         exit 1
         ;;
     esac
@@ -1896,6 +1906,28 @@ EOF
       exit 1
     fi
     echo "ready: ob-plugin publish $dir (pass --yes when publishing from a script)"
+    ;;
+  vendored)
+    case "${1:-}" in
+      find) [ $# -eq 2 ] || { usage; exit 2; }; out=$(request GET "/api/plugins/vendored?q=$(urlencode "$2")") ;;
+      list) filter=""; if [ $# -gt 1 ]; then [ $# -eq 3 ] && [ "$2" = --status ] || { usage; exit 2; }; filter="?status=$(urlencode "$3")"; fi; out=$(request GET "/api/plugins/vendored$filter") ;;
+      info|request)
+        spec=${2:-}; name=${spec%@*}; version=${spec##*@}
+        [ -n "$name" ] && [ -n "$version" ] && [ "$name" != "$spec" ] || { usage; exit 2; }
+        if [ "$1" = info ]; then
+          out=$(request GET "/api/plugins/vendored?name=$(urlencode "$name")&version=$(urlencode "$version")")
+        else
+          if [ $# -eq 4 ] && [ "$3" = --path ]; then file=$4
+          elif [ $# -eq 2 ] && [ -f open-bot.plugin.json ]; then
+            file=$(jq -r --arg n "$name" --arg v "$version" '[.files[]?.vendored | select(.name==$n and .version==$v) | .path] | unique | if length==1 then .[0] else empty end' open-bot.plugin.json)
+          else file=""; fi
+          [ -n "$file" ] || { echo 'Specify one package file using --path FILE' >&2; exit 2; }
+          out=$(request POST /api/plugins/vendored/request "$(jq -nc --arg name "$name" --arg version "$version" --arg path "$file" '{name:$name,version:$version,path:$path}')")
+        fi ;;
+      *) usage; exit 2 ;;
+    esac
+    fail_on_error "$out"
+    printf '%s\n' "$out" | jq .
     ;;
   search)
     query="${1:-}"

@@ -172,6 +172,12 @@ push() {
   fi
 }
 
+# Display locks are per display, but every profile sync shares the canonical
+# tree and its staging paths. Hold the directory (never replaced) from the
+# freshness check through the final rename, including concurrent pushes.
+mkdir -p "$root/.config"
+exec 7<"$root/.config"
+flock -x -w 45 7 || { echo "profile sync lock unavailable" >&2; exit 1; }
 case "$cmd" in
   pull) pull ;;
   push) push ;;

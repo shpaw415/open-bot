@@ -2,7 +2,7 @@
 
 import { marketplaceWriteAuth, touchApiKey } from "../../../../lib/auth"
 import { getPluginRow, getVersionRow } from "../../../../lib/db"
-import { reviewViewFromRow } from "../../../../lib/review-store"
+import { expireReviews, reviewViewFromRow } from "../../../../lib/review-store"
 
 export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const { DB, MARKETPLACE_TOKEN } = context.env
@@ -16,6 +16,7 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const id = decodeURIComponent(context.params.id as string)
   if (!id)
     return Response.json({ error: "plugin id is required" }, { status: 400 })
+  await expireReviews(context.env, Date.now(), id)
   const plugin = await getPluginRow(DB, id)
   if (!plugin)
     return Response.json({ error: "plugin not found" }, { status: 404 })

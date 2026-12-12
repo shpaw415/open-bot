@@ -64,6 +64,8 @@ Installs print an operation receipt id before submitting. Slow installs return a
 
 ## Publish checklist
 
+Check `ob-plugin vendored find TEXT`, `ob-plugin vendored list --status approved` or `ob-plugin vendored info NAME@VERSION`. `ob-plugin validate` never requests approval. First publish waits for a shared review, or request one early with `ob-plugin vendored request NAME@VERSION --path FILE`. An approved file can be reused only with identical bytes, package version and path.
+
 Publishing requires the manifest to be on GitHub at the matching release tag:
 
 ```sh

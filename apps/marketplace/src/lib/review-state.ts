@@ -13,6 +13,8 @@ export type ReviewPhase = "queued" | "running" | "pass" | "concern" | "error"
 export const REVIEW_MAX_ATTEMPTS = 3
 
 export type SecurityReviewMessage = {
+  vendorId?: string
+  resumeVendor?: string
   pluginId: string
   version: string
   enqueuedAt: number
@@ -25,6 +27,7 @@ export type ReviewRetry = ReviewFailureDetail & {
 }
 
 export type ReviewView = {
+  waitingFor?: string
   status: ReviewPhase
   severity: SecuritySeverity | null
   findings: SecurityFinding[]

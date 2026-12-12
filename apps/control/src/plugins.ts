@@ -310,7 +310,7 @@ async function marketplace(
       method: init.method ?? (body ? "POST" : "GET"),
       headers,
       body,
-      signal: AbortSignal.timeout(20_000),
+      signal: init.signal ?? AbortSignal.timeout(20_000),
     })
   } catch (error) {
     throw new HttpError(
@@ -576,6 +576,7 @@ type VendoredAnswer = VendoredNpmFile & { index: number } & (
       }
     | {
         state: "unavailable"
+        permanent?: boolean
         sha256?: never
         publishedAt?: never
         detail: string
@@ -669,6 +670,7 @@ function vendoredAnswer(
     version,
     path,
     state: "unavailable",
+    permanent: !verdict.transient,
     detail: verdict.detail,
   }
 }
@@ -1275,6 +1277,34 @@ export function handlePlugins(
   // exceed Bun.serve's 10s connection idle timeout (skill re-embedding alone
   // runs seconds to minutes). holdOpen disables it for this request.
   const keepAlive = () => _holdOpen?.()
+
+  if (path === "/api/plugins/vendored" && req.method === "GET") {
+    return marketplace(
+      db,
+      `/api/vendored${url.search}`,
+      {},
+      userMarketKey(db, user.id),
+    ).then(async (response) => json(await response.json()))
+  }
+  if (path === "/api/plugins/vendored/request" && req.method === "POST") {
+    keepAlive()
+    return req
+      .json()
+      .catch(() => null)
+      .then(async (body) => {
+        if (!body) return json({ error: "invalid json" }, 400)
+        const key = userMarketKey(db, user.id)
+        if (!key)
+          return json({ error: "Marketplace account key required" }, 403)
+        const response = await marketplace(
+          db,
+          "/api/vendored/request",
+          { json: body },
+          key,
+        )
+        return json(await response.json(), response.status)
+      })
+  }
 
   const receiptPath = path.match(
     /^\/api\/plugins\/install-status\/([a-zA-Z0-9-]{16,64})$/,
@@ -2293,6 +2323,48 @@ export function handlePlugins(
           globalThis.fetch,
           req.signal,
         )
+        if (request.includeApprovals === true) {
+          const groups = new Map<string, typeof vendored>()
+          for (const file of vendored) {
+            if (file.state !== "verified") continue
+            const key = new URLSearchParams({
+              name: file.name,
+              version: file.version,
+            }).toString()
+            groups.set(key, [...(groups.get(key) ?? []), file])
+          }
+          const signal = AbortSignal.any([
+            req.signal,
+            AbortSignal.timeout(5000),
+          ])
+          for (const [query, files] of groups) {
+            let entries:
+              | { path: string; sha256: string; status: string }[]
+              | undefined
+            try {
+              if (!signal.aborted) {
+                const res = await marketplace(
+                  db,
+                  `/api/vendored?${query}`,
+                  { signal },
+                  userMarketKey(db, user.id),
+                )
+                const data = (await res.json()) as { files: typeof entries }
+                if (Array.isArray(data.files)) entries = data.files
+              }
+            } catch {
+              // The npm proof still stands. Approval remains unknown.
+            }
+            for (const file of files) {
+              const match = entries?.find((row) => row?.path === file.path)
+              let approval = entries ? "unreviewed" : "unknown"
+              if (match)
+                approval =
+                  match.sha256 === file.sha256 ? match.status : "mismatch"
+              Object.assign(file, { approval })
+            }
+          }
+        }
         return json({ ok: true, permissions, vendored })
       } finally {
         if (requested.length > 0) releaseVendoredRequest(user.id)

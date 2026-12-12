@@ -821,6 +821,7 @@ case "$cmd" in
             (if .stepCapReached then "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\"" else "" end) +
             # The owned-jobs line follows both verdicts, once, and only for a
             # member they apply to.
+            (if .relaunch then "\n    NEVER STARTED: no brief found — \(.relaunch)" else "" end) +
             (if (.stalled or .stepCapReached) then owned else "" end) +
             (if .lastReply != "" then "\n    " + (.lastReply | gsub("\n"; "\n    ") | .[0:280]) else "" end))
           end'

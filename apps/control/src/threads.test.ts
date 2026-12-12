@@ -1073,6 +1073,7 @@ describe("POST /api/threads councils", () => {
       sessionId: string
       role: string
       createdAt?: number
+      briefAt?: number | null
     }[] = []
     const picks: Record<string, unknown>[] = []
     const mock = {
@@ -1126,6 +1127,7 @@ describe("POST /api/threads councils", () => {
     expect(councils).toHaveLength(1)
     expect(members).toEqual([
       {
+        briefAt: 0,
         councilId: councils[0]?.id,
         userId: "user-1",
         sessionId: body.id,

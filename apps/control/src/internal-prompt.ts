@@ -42,6 +42,7 @@ const INTERNAL_PROMPT_PREFIXES = [
   /^\[teammate\] Teammate [^\n]+ finished its current work\./,
   // A member that went idle while its siblings still run (holderWake).
   /^\[council: [^\]\n]+\] Member \S+ went idle without a completion receipt/,
+  /^\[council: [^\]\n]+\] Member \S+ never started\./,
   // A spent deferred relaunch, under either prefix (deferredPostLine in
   // thread-post.ts).
   /^\[(?:council: [^\]\n]+|teammate)\] Deferred relaunch (?:delivered|FAILED|skipped): /,

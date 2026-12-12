@@ -7,6 +7,7 @@ import {
   type VersionRow,
 } from "./db"
 import { syncListingPrice } from "./purchases"
+import { requestVendor, findVendor } from "./vendor-review"
 import {
   emptyReview,
   highestSeverity,
@@ -57,7 +58,7 @@ export async function schemaSelfCheck(
   if (schemaCheckCache) return schemaCheckCache
   try {
     await DB.prepare(
-      "SELECT review_enqueued_at FROM plugin_versions LIMIT 1",
+      "SELECT review_enqueued_at, review_started_at, review_attempt, vendor_wait, review_requester FROM plugin_versions LIMIT 1",
     ).first()
     schemaCheckCache = { ok: true }
   } catch (error) {
@@ -126,6 +127,9 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
       : "error"
   return {
     status: phase,
+    ...(phase === "queued" && row.vendor_wait && row.security_error
+      ? { waitingFor: row.security_error }
+      : {}),
     severity: phase === "pass" ? null : highestSeverity(findings),
     findings,
     notes,
@@ -169,6 +173,7 @@ async function upsertQueuedVersion(
   manifest: PluginManifest,
   notes: string | null,
   enqueuedAt: number,
+  requester: string | null,
 ) {
   // Price snapshot from the manifest (null = free listing).
   const priceCents =
@@ -178,13 +183,15 @@ async function upsertQueuedVersion(
       : null
   await db
     .prepare(
-      `INSERT INTO plugin_versions (plugin_id, version, manifest, notes, price_cents, security_status, security_findings, artifact_key, artifact_sha256, analyzed_at, review_enqueued_at, security_error, issue_url, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, 'queued', '[]', NULL, NULL, NULL, ?6, NULL, NULL, ?7)
+      `INSERT INTO plugin_versions (plugin_id, version, manifest, notes, price_cents, security_status, security_findings, artifact_key, artifact_sha256, analyzed_at, review_enqueued_at, security_error, issue_url, created_at, review_requester)
+       VALUES (?1, ?2, ?3, ?4, ?5, 'queued', '[]', NULL, NULL, NULL, ?6, NULL, NULL, ?7, ?8)
        ON CONFLICT (plugin_id, version) DO UPDATE SET
          manifest = excluded.manifest,
          notes = excluded.notes,
          price_cents = excluded.price_cents,
          security_status = 'queued',
+         review_attempt = NULL, review_started_at = NULL,
+         vendor_wait=NULL, vendor_artifact=NULL, review_requester=excluded.review_requester,
          security_findings = '[]',
          artifact_key = NULL,
          artifact_sha256 = NULL,
@@ -201,6 +208,7 @@ async function upsertQueuedVersion(
       priceCents,
       enqueuedAt,
       enqueuedAt,
+      requester,
     )
     .run()
 }
@@ -275,6 +283,7 @@ export async function enqueueSecurityReview(
   readme: string | null,
   notes: string | null,
   ownerUserId: string | null = null,
+  requester: string | null = ownerUserId,
 ): Promise<{
   enqueuedAt: number
   plugin: PluginRow | null
@@ -303,7 +312,7 @@ export async function enqueueSecurityReview(
       .bind(manifest.id, enqueuedAt)
       .run()
   }
-  await upsertQueuedVersion(db, manifest, notes, enqueuedAt)
+  await upsertQueuedVersion(db, manifest, notes, enqueuedAt, requester)
   await syncListingPrice(db, manifest.id).catch(() => undefined)
   const plugin = await getPluginRow(db, manifest.id)
   return {
@@ -319,6 +328,7 @@ export async function applySecurityReview(
   review: SecurityReview,
   enqueuedAt: number,
   readme: string | null,
+  attemptId: string | null = null,
 ): Promise<boolean> {
   const db = env.DB
   const now = Date.now()
@@ -332,7 +342,8 @@ export async function applySecurityReview(
          analyzed_at = ?7,
          security_error = ?8,
          issue_url = ?9
-       WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?10`,
+       WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?10
+         AND security_status IN ('queued','running') AND review_attempt IS ?11`,
     )
     .bind(
       manifest.id,
@@ -350,6 +361,7 @@ export async function applySecurityReview(
       review.error,
       review.issueUrl,
       enqueuedAt,
+      attemptId,
     )
     .run()
   if ((written.meta.changes ?? 0) === 0) return false
@@ -387,17 +399,50 @@ export async function applySecurityReview(
   return true
 }
 
+// Budget from the last delivery, never time spent waiting in the queue.
+export const REVIEW_LEASE_MS = 20 * 60_000
+export async function expireReviews(
+  env: ReviewEnv,
+  now = Date.now(),
+  pluginId: string | null = null,
+) {
+  const expired = await env.DB.prepare(`UPDATE plugin_versions
+    SET security_status='error', analyzed_at=?1,
+        security_error='Review worker stopped before returning a verdict. Publish again to restart the review.'
+    WHERE rowid IN (SELECT rowid FROM plugin_versions WHERE security_status='running'
+      AND review_started_at <= ?2 AND (?3 IS NULL OR plugin_id=?3)
+      ORDER BY review_started_at LIMIT 20) RETURNING plugin_id`)
+    .bind(now, now - REVIEW_LEASE_MS, pluginId)
+    .all<{ plugin_id: string }>()
+  for (const id of new Set(expired.results.map((row) => row.plugin_id))) {
+    await bustPluginPage(env.DYNAMIC_PAGE_KV, id)
+  }
+  return expired.results.length
+}
+
 export async function markReviewRunning(
   db: D1Database,
   message: SecurityReviewMessage,
+  attemptId: string,
+  delivery = 1,
 ): Promise<boolean> {
   const written = await db
     .prepare(
-      `UPDATE plugin_versions SET security_status = 'running'
+      `UPDATE plugin_versions SET security_status = 'running', review_started_at = ?4, review_attempt = ?5, vendor_wait=NULL
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
-         AND security_status IN ('queued', 'running')`,
+         AND security_status IN ('queued', 'running')
+         AND (vendor_wait IS ?6 OR (?7>1 AND vendor_wait IS NULL))
+         AND (?6 IS NULL OR security_status='queued' OR ?7>1)`,
     )
-    .bind(message.pluginId, message.version, message.enqueuedAt)
+    .bind(
+      message.pluginId,
+      message.version,
+      message.enqueuedAt,
+      Date.now(),
+      attemptId,
+      message.resumeVendor ?? null,
+      delivery,
+    )
     .run()
   if ((written.meta.changes ?? 0) === 0) return false
   await db
@@ -436,6 +481,7 @@ export async function failSecurityReview(
   env: ReviewEnv,
   message: SecurityReviewMessage,
   error: string,
+  attemptId?: string,
 ): Promise<void> {
   const version = await getVersionRow(env.DB, message.pluginId, message.version)
   if (!version || version.review_enqueued_at !== message.enqueuedAt) return
@@ -445,13 +491,34 @@ export async function failSecurityReview(
   } catch {
     return
   }
-  await applySecurityReview(
+  // The delivery can fail before it even claims the row. Only take an
+  // untouched generation here; never borrow another running attempt's ID.
+  const unclaimed =
+    version.security_status === "queued" &&
+    !version.vendor_wait &&
+    !version.review_attempt
+  if (version.vendor_wait) return
+  const written = await applySecurityReview(
     env,
     manifest,
     errorReview(error),
     message.enqueuedAt,
     null,
+    unclaimed ? null : (attemptId ?? version.review_attempt ?? null),
   )
+  if (!written) {
+    const current = await getVersionRow(
+      env.DB,
+      message.pluginId,
+      message.version,
+    )
+    if (
+      current?.review_enqueued_at === message.enqueuedAt &&
+      current.security_status === "queued" &&
+      !current.vendor_wait
+    )
+      throw new Error("Review settlement not confirmed")
+  }
 }
 
 // A transient failure leaves the version 'running' (the listing stays
@@ -462,14 +529,21 @@ export async function markReviewRetry(
   db: D1Database,
   message: SecurityReviewMessage,
   detailText: string,
+  attemptId: string | null = null,
 ): Promise<void> {
   await db
     .prepare(
       `UPDATE plugin_versions SET security_error = ?4
        WHERE plugin_id = ?1 AND version = ?2 AND review_enqueued_at = ?3
-         AND security_status IN ('queued', 'running')`,
+         AND security_status IN ('queued', 'running') AND review_attempt IS ?5`,
     )
-    .bind(message.pluginId, message.version, message.enqueuedAt, detailText)
+    .bind(
+      message.pluginId,
+      message.version,
+      message.enqueuedAt,
+      detailText,
+      attemptId,
+    )
     .run()
 }
 
@@ -478,7 +552,7 @@ export async function markReviewRetry(
 export async function processSecurityReview(
   env: ReviewEnv,
   message: SecurityReviewMessage,
-  options: { attempt?: number } = {},
+  options: { attempt?: number; attemptId?: string } = {},
 ): Promise<void> {
   const version = await getVersionRow(env.DB, message.pluginId, message.version)
   if (!version || version.review_enqueued_at !== message.enqueuedAt) return
@@ -490,13 +564,19 @@ export async function processSecurityReview(
   ) {
     return
   }
-  const running = await markReviewRunning(env.DB, message)
-  if (!running && version.security_status !== "running") return
+  const attemptId = options.attemptId ?? crypto.randomUUID()
+  if (!(await markReviewRunning(env.DB, message, attemptId, options.attempt)))
+    return
   let manifest: PluginManifest
   try {
     manifest = JSON.parse(version.manifest) as PluginManifest
   } catch {
-    await failSecurityReview(env, message, "stored manifest is not json")
+    await failSecurityReview(
+      env,
+      message,
+      "stored manifest is not json",
+      attemptId,
+    )
     return
   }
   const plugin = await getPluginRow(env.DB, manifest.id)
@@ -507,7 +587,47 @@ export async function processSecurityReview(
     null
   let review: SecurityReview
   try {
-    review = await reviewPublish(env, manifest, readme)
+    let waiting = false
+    review = await reviewPublish(
+      {
+        ...env,
+        expectedArtifact: version.vendor_artifact,
+        cachedVendor: (file) => findVendor(env.DB, file),
+        vendorGate: async (file, digest, artifact) => {
+          const existing = await findVendor(env.DB, file)
+          if (existing?.status === "error" && version.vendor_artifact)
+            return existing.reason ?? "Package review failed; publish again"
+          const result = await requestVendor(
+            env,
+            file,
+            version.review_requester ?? null,
+            digest,
+          )
+          if (typeof result === "string") return result
+          if (result.status === "approved") return null
+          if (result.status !== "pending")
+            return result.reason ?? "Package review refused"
+          const label = `waiting for ${file.name}@${file.version} ${file.path}`
+          await env.DB.prepare(
+            `UPDATE plugin_versions SET security_status='queued',vendor_wait=?,vendor_artifact=?,security_error=?,review_started_at=NULL WHERE plugin_id=? AND version=? AND review_attempt=? AND security_status='running'`,
+          )
+            .bind(
+              result.review_id,
+              artifact,
+              label,
+              message.pluginId,
+              message.version,
+              attemptId,
+            )
+            .run()
+          waiting = true
+          return label
+        },
+      },
+      manifest,
+      readme,
+    )
+    if (waiting) return
   } catch (error) {
     // Not terminal: nothing is decided about the version, so the error
     // propagates and the consumer retries the delivery.
@@ -516,11 +636,19 @@ export async function processSecurityReview(
         env.DB,
         message,
         error.detailText(options.attempt ?? 1),
+        attemptId,
       ).catch(() => undefined)
     }
     throw error
   }
-  await applySecurityReview(env, manifest, review, message.enqueuedAt, readme)
+  await applySecurityReview(
+    env,
+    manifest,
+    review,
+    message.enqueuedAt,
+    readme,
+    attemptId,
+  )
 }
 
 // The loopback publish path has no queue behind it. The same single stricter
@@ -531,9 +659,30 @@ export async function runInlineReview(
   env: ReviewEnv,
   manifest: PluginManifest,
   readme: string | null,
+  requester: string | null = null,
 ): Promise<SecurityReview> {
   try {
-    return await reviewPublish(env, manifest, readme)
+    return await reviewPublish(
+      {
+        ...env,
+        cachedVendor: (file) => findVendor(env.DB, file),
+        vendorGate: async (file, digest) => {
+          const result = await requestVendor(
+            { ...env, SECURITY_REVIEW: undefined },
+            file,
+            requester,
+            digest,
+          )
+          if (typeof result === "string") return result
+          return result.status === "approved"
+            ? null
+            : (result.reason ??
+                "Package review pending; publish again after approval")
+        },
+      },
+      manifest,
+      readme,
+    )
   } catch (error) {
     if (!isReviewTransientError(error)) throw error
     return errorReview(error.detailText(1))

@@ -620,13 +620,23 @@ describe("DELETE /api/councils/:name", () => {
     expect(real.postJobsForTarget("user-1", "s1")).toHaveLength(1)
     expect(real.postJobsForTarget("user-1", "s2")).toHaveLength(1)
 
-    // A close whose member deletes fail keeps the council — and its posts.
+    const url = new URL("http://control/api/councils/auth-review")
+    const blocked = await handleCouncils(
+      new Request(url, { method: "DELETE" }),
+      url,
+      real,
+      user,
+      makeHub() as never,
+    )
+    expect(blocked?.status).toBe(409)
+    expect(real.postJobsForTarget("user-1", "s1")).toHaveLength(1)
+    // A forced close whose member deletes fail keeps the council and posts.
     failDeletes = true
     const refused = (await handleCouncils(
-      new Request("http://control/api/councils/auth-review", {
+      new Request("http://control/api/councils/auth-review?force=1", {
         method: "DELETE",
       }),
-      new URL("http://control/api/councils/auth-review"),
+      new URL("http://control/api/councils/auth-review?force=1"),
       real,
       user,
       makeHub() as never,
@@ -636,10 +646,10 @@ describe("DELETE /api/councils/:name", () => {
 
     failDeletes = false
     const res = (await handleCouncils(
-      new Request("http://control/api/councils/auth-review", {
+      new Request("http://control/api/councils/auth-review?force=1", {
         method: "DELETE",
       }),
-      new URL("http://control/api/councils/auth-review"),
+      new URL("http://control/api/councils/auth-review?force=1"),
       real,
       user,
       makeHub() as never,

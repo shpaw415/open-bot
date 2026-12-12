@@ -472,7 +472,7 @@ describe("docs drift", () => {
     // The owner guard is the exact token only — stated, and what the
     // reference plugin runs.
     const exact =
-      /expectedOwner !== "" &&\s+req\.headers\.get\("x-open-bot-owner-token"\) === expectedOwner/
+      /expectedOwner !== "" &&\s+expectedOwner !== "dev-preview" &&\s+req\.headers\.get\("x-open-bot-owner-token"\) === expectedOwner/
     expect(card).toContain("authorized(req) ||")
     expect(card).toMatch(exact)
     expect(card).toContain("open while no owner token is configured")

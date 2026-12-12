@@ -39,6 +39,7 @@ export type CouncilView = {
 export type CouncilMemberView = {
   sessionId: string
   role: string
+  briefAt?: number
   title: string
   createdAt: number
   /** Persona name bound at creation ("" = none). */
@@ -222,6 +223,7 @@ async function councilStatus(
     role: string
     title: string
     status: string
+    relaunch?: string
     // Where the status verdict came from: the live status endpoint, a
     // finished turn proven by the message list, or nowhere (#153).
     statusSource: "live" | "messages" | "none"
@@ -339,7 +341,7 @@ async function councilStatus(
       // Message tails fetch in parallel: a sequential 10 s-per-member
       // walk made this call itself the intermittent timeout (#153).
       await Promise.all(
-        members.map(async (member) => {
+        members.map(async (member, index) => {
           member.title = titles.get(member.sessionId) ?? ""
           const res = await fetch(
             `${base}/session/${encodeURIComponent(member.sessionId)}/message`,
@@ -350,7 +352,13 @@ async function councilStatus(
             statusMap,
             member.sessionId,
             messages,
+            Array.isArray(messages) &&
+              messages.length === 0 &&
+              db.postJobsForTarget?.(user.id, member.sessionId).length
+              ? 0
+              : (rows[index]?.briefAt ?? rows[index]?.createdAt),
           )
+          if (observed.relaunch) member.relaunch = observed.relaunch
           member.status = observed.state
           member.statusSource = observed.source
           member.lastReply = lastAssistantText(messages)
@@ -518,6 +526,11 @@ async function councilDetail(
       sessionId: row.sessionId,
       role: row.role,
       title: titles.get(row.sessionId) ?? "",
+      ...(db.postJobsForTarget?.(user.id, row.sessionId).length
+        ? { briefAt: 0 }
+        : row.briefAt != null
+          ? { briefAt: row.briefAt }
+          : {}),
       createdAt: row.createdAt,
       persona: meta.get(row.sessionId)?.persona ?? "",
       model: meta.get(row.sessionId)?.model ?? "",
@@ -584,10 +597,17 @@ async function closeCouncil(
             }).catch(() => null)
             if (exists?.status === 404) return null
           }
+          if (db.postJobsForTarget?.(user.id, row.sessionId).length)
+            return {
+              sessionId: row.sessionId,
+              state: "scheduled",
+              source: "queue",
+            }
           const observed = sessionObservation(
             statusMap,
             row.sessionId,
             messages,
+            row.briefAt ?? row.createdAt,
           )
           return observed.running === false
             ? null

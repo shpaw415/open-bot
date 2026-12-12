@@ -8,6 +8,9 @@ import { getPluginRow, getVersionRow, type VersionRow } from "./db"
 import { REVIEW_MAX_ATTEMPTS, type SecurityReviewMessage } from "./review-state"
 import {
   enqueueSecurityReview,
+  expireReviews,
+  markReviewRunning,
+  REVIEW_LEASE_MS,
   failSecurityReview,
   markReviewRetry,
   processSecurityReview,
@@ -31,6 +34,12 @@ import {
   withNetwork,
 } from "./review-test-support"
 import { isReviewTransientError, ReviewTransientError } from "./security"
+import {
+  requestVendor,
+  processVendor,
+  wakeVendorWaiters,
+  findVendor,
+} from "./vendor-review"
 
 // Minimal D1 adapter over bun:sqlite (same pattern as issues.test.ts), with
 // every migration applied for a real schema. The queue consumer has no test
@@ -86,6 +95,39 @@ async function version(env: TestEnv): Promise<VersionRow> {
 }
 
 const caught = (error: unknown) => error
+
+test("a last delivery that failed before claiming settles only the untouched queue row", async () => {
+  const { env } = openEnv([])
+  const job = await queued(env)
+  await failSecurityReview(env, job, "claim failed", "never claimed")
+  expect((await version(env)).security_status).toBe("error")
+  expect((await getPluginRow(env.DB, job.pluginId))?.security_status).toBe(
+    "error",
+  )
+})
+
+test("only the latest attempt can settle; abandoned attempts expire once", async () => {
+  const { env } = openEnv([])
+  const message = await queued(env)
+  expect(await expireReviews(env, Date.now() + REVIEW_LEASE_MS)).toBe(0)
+  await markReviewRunning(env.DB, message, "old")
+  await markReviewRunning(env.DB, message, "fresh")
+  await failSecurityReview(env, message, "too late", "old")
+  const row = await version(env)
+  expect(row.security_status).toBe("running")
+  const deadline = Number(row.review_started_at) + REVIEW_LEASE_MS
+  expect(await expireReviews(env, deadline - 1)).toBe(0)
+  expect(await expireReviews(env, deadline)).toBe(1)
+  expect(await expireReviews(env, deadline)).toBe(0)
+  expect(await markReviewRunning(env.DB, message, "late")).toBe(false)
+  await failSecurityReview(env, message, "too late", "fresh")
+  expect((await version(env)).security_error).toContain("Publish again")
+  expect((await getPluginRow(env.DB, MANIFEST.id))?.security_status).toBe(
+    "error",
+  )
+  const next = await queued(env)
+  expect(await markReviewRunning(env.DB, next, "next")).toBe(true)
+})
 
 describe("transient review failures in the store", () => {
   test("an AI exception is thrown and nothing terminal is persisted", async () => {
@@ -384,6 +426,12 @@ describe("vendored payload files in the stored review", () => {
     registry: { tarball: [["dist/katex.mjs", renderer]] as [string, string][] },
   }
   async function queuedVendored(env: TestEnv): Promise<SecurityReviewMessage> {
+    // The ordinary plugin review fixtures start with this exact asset approved.
+    await env.DB.prepare(
+      `INSERT OR IGNORE INTO vendored_allowlist(name,version,path,sha256,review_id,status,requester,month,created_at) VALUES('katex','0.19.1','dist/katex.mjs',?,'fixture','approved','fixture','2026-12',0)`,
+    )
+      .bind(await sha256Hex(renderer))
+      .run()
     const { enqueuedAt } = await enqueueSecurityReview(
       env,
       manifest,
@@ -392,6 +440,130 @@ describe("vendored payload files in the stored review", () => {
     )
     return { pluginId: manifest.id, version: manifest.version, enqueuedAt }
   }
+
+  test("quota charges distinct versions only, and blocked files stay blocked across users", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: [CONCERN],
+      privacy_verdict: [PASS],
+    })
+    await env.DB.prepare("UPDATE vendored_limits SET monthly=?").bind(1).run()
+    const file = manifest.files?.[0]?.vendored
+    if (!file) throw new Error("missing fixture")
+    await withNetwork(routes, async () => {
+      expect(await requestVendor(env, file, "owner")).toMatchObject({
+        status: "blocked",
+        reason: "curl|bash",
+      })
+      expect(await requestVendor(env, file, "other")).toMatchObject({
+        status: "blocked",
+      })
+      expect(calls).toHaveLength(2)
+      const hash = await sha256Hex(renderer)
+      expect(
+        await requestVendor(env, { ...file, version: "9.0.0" }, "owner", hash),
+      ).toContain("resets")
+      env.SECURITY_REVIEW = {
+        send: async () => {},
+      } as unknown as Queue<SecurityReviewMessage>
+      expect(
+        await requestVendor(
+          env,
+          { ...file, path: "another.js" },
+          "owner",
+          hash,
+        ),
+      ).toMatchObject({ status: "pending" })
+      expect(
+        await requestVendor(env, { ...file, version: "9.0.0" }, "other", hash),
+      ).toMatchObject({ status: "pending" })
+    })
+  })
+
+  test("retry reuses the original charge but cannot bypass another user's quota", async () => {
+    const { env } = openEnv([])
+    const file = manifest.files?.[0]?.vendored
+    if (!file) throw new Error("missing fixture")
+    const hash = await sha256Hex(renderer)
+    env.SECURITY_REVIEW = {
+      send: async () => {},
+    } as unknown as Queue<SecurityReviewMessage>
+    await env.DB.prepare("UPDATE vendored_limits SET monthly=?").bind(1).run()
+    await requestVendor(env, file, "first", hash)
+    await requestVendor(env, { ...file, version: "1.0.0" }, "other", hash)
+    await env.DB.prepare(
+      "UPDATE vendored_allowlist SET status='error' WHERE version=?",
+    )
+      .bind(file.version)
+      .run()
+    expect(await requestVendor(env, file, "other", hash)).toContain("resets")
+    expect(await requestVendor(env, file, "first", hash)).toMatchObject({
+      status: "pending",
+    })
+  })
+  test("first publish waits, a duplicate request shares the review and the exact release resumes", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: Array(15).fill(PASS),
+      privacy_verdict: Array(15).fill(PASS),
+    })
+    const jobs: SecurityReviewMessage[] = []
+    env.SECURITY_REVIEW = {
+      send: async (job: SecurityReviewMessage) => {
+        jobs.push(job)
+      },
+    } as unknown as Queue<SecurityReviewMessage>
+    const file = manifest.files?.[0]?.vendored
+    if (!file) throw new Error("missing fixture")
+    const { enqueuedAt } = await enqueueSecurityReview(
+      env,
+      manifest,
+      null,
+      null,
+      null,
+      "publisher",
+    )
+    await withNetwork(routes, async () => {
+      await processSecurityReview(env, {
+        pluginId: manifest.id,
+        version: manifest.version,
+        enqueuedAt,
+      })
+      expect(reviewViewFromRow(await version(env)).waitingFor).toContain(
+        "katex@0.19.1",
+      )
+      expect(await requestVendor(env, file, "another")).toMatchObject({
+        status: "pending",
+      })
+      expect(jobs).toHaveLength(1)
+      expect(calls).toHaveLength(0)
+      for (let chunk = 0; chunk < 12; chunk++) {
+        const id = jobs.shift()?.vendorId
+        if (!id) throw new Error("missing chunk job")
+        await processVendor(env, id, true)
+        if (chunk < 11)
+          expect((await findVendor(env.DB, file))?.status).toBe("pending")
+      }
+      expect(await findVendor(env.DB, file)).toMatchObject({
+        status: "approved",
+      })
+      expect(calls).toHaveLength(24)
+      await wakeVendorWaiters(env)
+      expect(jobs).toHaveLength(1)
+      const resume = jobs.shift()
+      if (!resume) throw new Error("missing resume job")
+      await withNetwork({ ...routes, registry: { down: true } }, () =>
+        processSecurityReview(env, resume),
+      )
+      await processSecurityReview(env, resume)
+      expect((await version(env)).security_status).toBe("pass")
+      expect(await requestVendor(env, file, null, "a".repeat(64))).toContain(
+        "mismatch",
+      )
+      expect(await requestVendor(env, file, null)).toMatchObject({
+        status: "approved",
+      })
+      expect(calls).toHaveLength(26)
+    })
+  })
 
   test("what a pass exempted is stored as a note apart from the findings, and the pass stays a pass", async () => {
     const { env } = openEnv({

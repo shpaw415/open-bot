@@ -75,7 +75,7 @@ step_cap=$(jq -r 'if (.stepCap | type) == "number" and (.stepCap | floor) == .st
 # literally — character classes like ":922[0-9]" match nothing — so the ports
 # are enumerated exactly with "*" only.
 jq --arg prompt "$prompt" --argjson step_cap "$step_cap" --slurpfile seed /opt/open-bot/seed/opencode.json \
-  '.permission = $seed[0].permission | .plugin = (((.plugin // []) + ["/home/agent/.config/opencode/plugins/tool-guards.ts"]) | unique) | .agent.build.prompt = $prompt | .agent.build.steps = $step_cap | .agent."build-unlimited" = (.agent.build | .prompt = $prompt | del(.steps)) | .agent.title = $seed[0].agent.title | .agent.namer = $seed[0].agent.namer | .mcp = ((.mcp // {}) | del(.blender)) | .agent = ((.agent // {}) | del(."blender-worker")) | .agent.build.tools = (((.agent.build.tools // {}) | delpaths([["blender_*"]])))' \
+  '.permission = $seed[0].permission | .plugin = (((.plugin // []) | map(if . == "@openviking/opencode-plugin" or . == "@openviking/opencode-plugin@latest" then "@openviking/opencode-plugin@2026.12.10-2" else . end) | unique | map(select(. != "/home/agent/.config/opencode/plugins/tool-guards.ts"))) + ["/home/agent/.config/opencode/plugins/tool-guards.ts"]) | .agent.build.prompt = $prompt | .agent.build.steps = $step_cap | .agent."build-unlimited" = (.agent.build | .prompt = $prompt | del(.steps)) | .agent.title = $seed[0].agent.title | .agent.namer = $seed[0].agent.namer | .mcp = ((.mcp // {}) | del(.blender)) | .agent = ((.agent // {}) | del(."blender-worker")) | .agent.build.tools = (((.agent.build.tools // {}) | delpaths([["blender_*"]])))' \
   /home/agent/.config/opencode/opencode.json > /tmp/oc-perm.json
 mv /tmp/oc-perm.json /home/agent/.config/opencode/opencode.json
 cp /opt/open-bot/seed/openviking-config.json /home/agent/.config/opencode/openviking-config.json
@@ -89,7 +89,7 @@ cp /opt/open-bot/seed/openviking-config.json /home/agent/.config/opencode/openvi
 # delimiter, so the pattern cannot use `/`), and /opt/open-bot/viking-knobs.ts
 # says which written keys the installed plugin knows. Nothing here can keep
 # a desktop from booting.
-ovcli_plugin='{"recallLimit":6,"recallMaxTokens":1600,"recallDedupTurns":5,"recallQueryFilters":["d/^\\[(council:|teammate\\])/"]}'
+ovcli_plugin='{"recallLimit":6,"recallMaxTokens":1600,"recallDedupTurns":5,"recallQueryFilters":["d/^(?:\\[(?:late wake|stale snapshot)\\][^\\n]*\\n){0,2}\\[(council:|teammate\\]|teammate update from )/"]}'
 cat > /home/agent/.openviking/ovcli.conf <<EOF
 {"url":"${OPENVIKING_URL}","api_key":"${OPENVIKING_API_KEY}","plugin":${ovcli_plugin}}
 EOF

@@ -55,6 +55,7 @@ export type UpgradeServer = {
     options: {
       data: {
         kind: "proxy"
+        previewHeaders?: Record<string, string>
         target: string
         upstream: WebSocket | null
         queue: (string | Buffer)[]
@@ -65,6 +66,10 @@ export type UpgradeServer = {
 
 const grants = new Map<string, Grant>()
 const portCache = new Map<string, { port: number | null; at: number }>()
+const previewAuth = new Map<
+  string,
+  { port: number; page: string; owner: string }
+>()
 // One in-flight restart per session: a page load fires many frame requests
 // at once, and two concurrent `ob-preview up` runs race on one registry.
 const restarts = new Map<string, Promise<number | null>>()
@@ -142,6 +147,7 @@ export function parsePreviewRegistry(
 }
 
 export type PreviewRegistry = {
+  auth?: { page: string; owner: string }
   port: number
   root: string
   kind: "dir" | "entry"
@@ -150,11 +156,11 @@ export type PreviewRegistry = {
   entry: string | null
 }
 
-// The five lines `ob-preview up` writes: port, root, pid, kind, entry.
+// Five legacy lines, then optional per-launch plugin preview credentials.
 export function parsePreviewRegistryFull(text: string): PreviewRegistry | null {
   const basic = parsePreviewRegistry(text)
   if (!basic) return null
-  const [, , , kindRaw, entryRaw] = text.split("\n")
+  const [, , , kindRaw, entryRaw, page, owner] = text.split("\n")
   const kind = kindRaw?.trim()
   const entry = entryRaw?.trim() ?? ""
   // Only a well-formed entry registration names an entry; anything else
@@ -168,6 +174,14 @@ export function parsePreviewRegistryFull(text: string): PreviewRegistry | null {
     entry.slice(0, entry.lastIndexOf("/")) === basic.root
   return {
     ...basic,
+    ...(named &&
+    entry.startsWith("/home/agent/plugins-create/") &&
+    page &&
+    owner &&
+    page !== owner &&
+    [page, owner].every((v) => /^[a-f0-9-]{36}$/.test(v))
+      ? { auth: { page, owner } }
+      : {}),
     kind: named ? "entry" : "dir",
     entry: named ? entry : null,
   }
@@ -283,6 +297,7 @@ export function rewritePreviewHtml(
   // More to run ahead of the page's own scripts, after the storage shim
   // (a plugin frame's `window.openbot` bridge).
   extraHead = "",
+  documentRelative = false,
 ): string {
   const base = prefix.endsWith("/") ? prefix : `${prefix}/`
   const head = (storageShim ? FRAME_STORAGE_SHIM : "") + extraHead
@@ -311,7 +326,10 @@ export function rewritePreviewHtml(
         ? tag
         : `<script data-cfasync="false"${attrs ?? ""}>`,
     )
-  if (/<base\s/i.test(out)) return `${head}${out}`
+  // Nested documents already have a directory under the proxy prefix. Keep
+  // that native base for fetch, XHR and sibling assets; absolute URLs above
+  // still belong to the app root. Never interpolate request paths into HTML.
+  if (documentRelative || /<base\s/i.test(out)) return `${head}${out}`
   if (/<head[^>]*>/i.test(out)) {
     return out.replace(
       /<head[^>]*>/i,
@@ -370,6 +388,7 @@ export function previewGrantCount() {
 export function clearPreviewTokens() {
   grants.clear()
   portCache.clear()
+  previewAuth.clear()
   restarts.clear()
   lastWake.clear()
   wakeJobs.clear()
@@ -392,7 +411,13 @@ export async function readPreviewRegistry(
 }
 
 export async function readPreviewPort(userId: string, sessionId: string) {
-  return (await readPreviewRegistry(userId, sessionId))?.port ?? null
+  const registration = await readPreviewRegistry(userId, sessionId)
+  const port = registration?.port ?? null
+  const key = `${userId}\0${sessionId}`
+  if (registration?.auth)
+    previewAuth.set(key, { port: registration.port, ...registration.auth })
+  else previewAuth.delete(key)
+  return port
 }
 
 // A desktop that slept lost every preview server (its containers stop with
@@ -1121,11 +1146,20 @@ export async function proxyPreview(
     }
   }
   if (upgrade) {
+    const auth = previewAuth.get(key)
     const wsBase = resolved.base.replace(/^http/, "ws")
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
         target: `${wsBase}${parsed.raw}${url.search}`,
+        ...(auth && auth.port === port
+          ? {
+              previewHeaders: {
+                "x-open-bot-page-token": auth.page,
+                "x-open-bot-owner-token": auth.owner,
+              },
+            }
+          : {}),
         upstream: null,
         queue: [],
       },
@@ -1138,13 +1172,21 @@ export async function proxyPreview(
   // The raw spelling: forwarded as it was asked. The decoded one used to be
   // rebuilt into a URL, which turned `%3F` and `%23` inside a segment into a
   // query and a fragment and `%2F` into a separator — another resource.
-  const send = (target: string) =>
-    fetchUpstream(
+  const send = (target: string) => {
+    requestHeaders.delete("x-open-bot-page-token")
+    requestHeaders.delete("x-open-bot-owner-token")
+    const registration = previewAuth.get(key)
+    if (registration && registration.port === port) {
+      requestHeaders.set("x-open-bot-page-token", registration.page)
+      requestHeaders.set("x-open-bot-owner-token", registration.owner)
+    }
+    return fetchUpstream(
       new URL(`${parsed.raw}${url.search}`, target),
       req,
       requestHeaders,
       timeoutMs,
     )
+  }
   let attempt = await send(resolved.base)
   if (attempt.response === undefined && attempt.hop === "upstream_connect") {
     // Nothing answers on the registered port. The usual way here is a

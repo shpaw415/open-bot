@@ -500,6 +500,7 @@ export const councilMembers = sqliteTable(
     userId: text("user_id").notNull(),
     sessionId: text("session_id").notNull(),
     role: text("role").notNull().default(""),
+    briefAt: integer("brief_at"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [
