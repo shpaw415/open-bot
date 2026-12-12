@@ -72,6 +72,8 @@ export function unappliedKnobs(
 // opencode's cache nests a scoped package: packages/@openviking/<name>@<version>.
 // The flat spelling is accepted too, so a layout change is reported, not missed.
 export function pluginDirs(home: string): string[] {
+  const bundled = "/opt/open-bot/viking-v1/node_modules/@openviking/opencode-plugin"
+  if (home === "/home/agent" && existsSync(bundled)) return [bundled]
   const packages = join(home, ".cache/opencode/packages")
   if (!existsSync(packages)) return []
   return [join(packages, "@openviking"), packages]
