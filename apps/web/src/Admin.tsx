@@ -1,10 +1,8 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
-import Drawer from "@shpaw415/mui-lite/Drawer"
-import { List, ListItemButton, ListItemText } from "@shpaw415/mui-lite/List"
-import Tabs, { Tab } from "@shpaw415/mui-lite/Tabs"
-import { type ReactNode, useCallback, useEffect, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
+import "./admin-help.css"
 import { PeopleTab } from "./admin/PeopleTab"
 import { TeamTab } from "./admin/TeamTab"
 import type { AdminUser, DayWindow, Invite, UsageBody } from "./admin/types"
@@ -12,7 +10,6 @@ import { UsageTab } from "./admin/UsageTab"
 import { api } from "./api"
 import { searchParam, usePaneNav } from "./back-nav"
 import { Chip } from "./chip"
-import { useMobile } from "./hooks"
 import { Improvements } from "./Improvements"
 import {
   BarChartIcon,
@@ -41,66 +38,85 @@ function adminTabOf(value: string): AdminTab | null {
 }
 
 export function Admin({ meId }: { meId: string }) {
-  const mobile = useMobile()
   // The active admin section rides ?tab= like every other app screen:
   // Back/Forward and reload restore it; "people" stays the bare default.
   const paneNav = usePaneNav()
   const { pushSearch } = paneNav
   const locationSearch = paneNav.search
   const tabParam = adminTabOf(searchParam(locationSearch, PARAM_ADMIN_TAB))
-  const [tab, setTab] = useState<AdminTab>(
-    () => adminTabOf(searchParam(locationSearch, PARAM_ADMIN_TAB)) ?? "people",
-  )
+  const tab = tabParam ?? "people"
   useEffect(() => {
-    const next = tabParam ?? "people"
-    if (next !== tab) {
-      setTab(next)
-      if (next === "team") setTeamMounted(true)
-    }
-  }, [tabParam, tab])
+    if (tab === "team") setTeamMounted(true)
+  }, [tab])
   const [teamMounted, setTeamMounted] = useState(() => tab === "team")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const [invite, setInvite] = useState("")
   const [busy, setBusy] = useState(false)
-  const [loading, setLoading] = useState(true)
+  const [refresh, setRefresh] = useState(0)
+  const [copy, setCopy] = useState("")
+  const [operation, setOperation] = useState<{
+    id: string
+    label: string
+  } | null>(null)
   const [days, setDays] = useState<DayWindow>(30)
-  const [users, setUsers] = useState<AdminUser[]>([])
-  const [usage, setUsage] = useState<UsageBody | null>(null)
-  const [invites, setInvites] = useState<Invite[]>([])
+  const dataTab = tab === "people" || tab === "usage"
+  const accounts = useAdminRead<{ users: AdminUser[] }>(
+    dataTab ? "/api/admin/users" : null,
+    refresh,
+  )
+  const codes = useAdminRead<{ invites: Invite[] }>(
+    tab === "people" ? "/api/admin/invites" : null,
+    refresh,
+  )
+  const stats = useAdminRead<UsageBody>(
+    dataTab ? `/api/admin/usage?days=${days}` : null,
+    refresh,
+  )
+  const users = accounts.data?.users ?? []
+  const invites = codes.data?.invites ?? []
+  const usage = stats.data
+  const loading = accounts.loading || (tab === "people" && codes.loading)
   const [selected, setSelected] = useState<string | null>(null)
 
-  const load = useCallback(async (nextDays: DayWindow) => {
-    setError("")
-    setLoading(true)
-    try {
-      const [userBody, usageBody, inviteBody] = await Promise.all([
-        api<{ users: AdminUser[] }>("/api/admin/users"),
-        api<UsageBody>(`/api/admin/usage?days=${nextDays}`),
-        api<{ invites: Invite[] }>("/api/admin/invites"),
-      ])
-      setUsers(userBody.users)
-      setUsage(usageBody)
-      setInvites(inviteBody.invites)
-      setSelected((current) =>
-        current && userBody.users.some((row) => row.id === current)
-          ? current
-          : (userBody.users[0]?.id ?? null),
-      )
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "failed")
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
+  const selectedId =
+    users.find((u) => u.id === selected)?.id ?? users[0]?.id ?? null
+  function reload() {
+    setRefresh((n) => n + 1)
+  }
   useEffect(() => {
-    void load(days)
-  }, [days, load])
+    if (!operation) return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    async function check(id: string, label: string) {
+      try {
+        const result = await api<{ state: string; error?: string }>(
+          `/api/reset-ops/${encodeURIComponent(id)}`,
+        )
+        if (!active) return
+        if (result.state === "running") {
+          timer = setTimeout(() => void check(id, label), 2000)
+          return
+        }
+        if (result.state === "done") setNotice(`${label} completed.`)
+        else setError(`${label}: ${result.error || "outcome unknown"}`)
+        setRefresh((n) => n + 1)
+      } catch {
+        if (active)
+          setError(
+            `${label}: completion could not be verified. Check the instance before retrying.`,
+          )
+      }
+      if (active) setOperation(null)
+    }
+    void check(operation.id, operation.label)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+  }, [operation])
 
   function selectTab(next: AdminTab) {
-    setTab(next)
-    if (next === "team") setTeamMounted(true)
     pushSearch({
       [PARAM_ADMIN_TAB]: next === "people" ? null : next,
     })
@@ -114,7 +130,8 @@ export function Admin({ meId }: { meId: string }) {
         method: "POST",
       })
       setInvite(body.code)
-      await load(days)
+      setCopy("")
+      reload()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "invite failed")
     } finally {
@@ -138,7 +155,9 @@ export function Admin({ meId }: { meId: string }) {
         window.location.assign("/")
         return
       }
-      await load(days)
+      if (path.startsWith("/api/admin/invites/")) setInvite("")
+      setNotice("Changes saved.")
+      reload()
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "failed")
     } finally {
@@ -150,12 +169,15 @@ export function Admin({ meId }: { meId: string }) {
     setError("")
     setBusy(true)
     try {
-      await api(`/api/admin/users/${user.id}/reset-desktop`, {
-        method: "POST",
-        body: JSON.stringify({ backup }),
-      })
-      setNotice(`Desktop reset started for ${user.email}.`)
-      await load(days)
+      const { opId } = await api<{ opId: string }>(
+        `/api/admin/users/${user.id}/reset-desktop`,
+        {
+          method: "POST",
+          body: JSON.stringify({ backup }),
+        },
+      )
+      setNotice("")
+      setOperation({ id: opId, label: `Desktop reset for ${user.email}` })
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "reset failed")
     } finally {
@@ -171,13 +193,12 @@ export function Admin({ meId }: { meId: string }) {
     setError("")
     setBusy(true)
     try {
-      await api("/api/factory-reset", {
+      const { opId } = await api<{ opId: string }>("/api/factory-reset", {
         method: "POST",
         body: JSON.stringify(body),
       })
-      setNotice(
-        "Factory reset running. All desktops are destroyed, data is wiped, and open-bot restarts with default credentials shortly.",
-      )
+      setNotice("")
+      setOperation({ id: opId, label: "Factory reset" })
     } catch (caught) {
       setError(
         caught instanceof Error ? caught.message : "factory reset failed",
@@ -203,7 +224,23 @@ export function Admin({ meId }: { meId: string }) {
           {notice}
         </Alert>
       ) : null}
-      {invite ? (
+      {operation && <output>{operation.label} in progress…</output>}
+      {dataTab && (accounts.error || codes.error || stats.error) && (
+        <Alert
+          severity="warning"
+          action={<Button onClick={reload}>Retry</Button>}
+        >
+          {[
+            accounts.error && "Accounts",
+            codes.error && "Invitations",
+            stats.error && "Usage",
+          ]
+            .filter(Boolean)
+            .join(", ")}{" "}
+          unavailable.
+        </Alert>
+      )}
+      {invite && tab === "people" ? (
         <Alert
           severity="info"
           onClose={() => setInvite("")}
@@ -212,21 +249,22 @@ export function Admin({ meId }: { meId: string }) {
               size="small"
               variant="text"
               startIcon={<ContentCopyIcon />}
-              onClick={() => void navigator.clipboard?.writeText(invite)}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(invite)
+                  setCopy("Copied.")
+                } catch {
+                  setCopy("Select the code and copy it manually.")
+                }
+              }}
             >
               Copy
             </Button>
           }
         >
-          Invite code: {invite}
+          Invite code: <code>{invite}</code> <output>{copy}</output>
         </Alert>
       ) : null}
-      <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
-        <Chip size="small">{users.length} users</Chip>
-        <Chip size="small" color="success">
-          {running} running
-        </Chip>
-      </Stack>
     </>
   )
 
@@ -241,7 +279,8 @@ export function Admin({ meId }: { meId: string }) {
         {([7, 30, 90] as const).map((value) => (
           <Button
             key={value}
-            size="small"
+            aria-pressed={days === value}
+            aria-label={`Last ${value} days`}
             variant={days === value ? "contained" : "outlined"}
             onClick={() => setDays(value)}
           >
@@ -249,110 +288,133 @@ export function Admin({ meId }: { meId: string }) {
           </Button>
         ))}
         <Box sx={{ flex: 1 }} />
-        <Chip size="small">
-          {formatTokenCount(usage?.totals.totalTokens ?? 0)} tokens
-        </Chip>
-        <Chip size="small">{usage?.totals.calls ?? 0} calls</Chip>
+        {stats.loading ? (
+          <output>Loading usage…</output>
+        ) : usage ? (
+          <>
+            <Chip size="small">
+              {formatTokenCount(usage.totals.totalTokens)} tokens
+            </Chip>
+            <Chip size="small">{usage.totals.calls} calls</Chip>
+          </>
+        ) : null}
+        <Button disabled={loading || stats.loading || busy} onClick={reload}>
+          Refresh
+        </Button>
       </Stack>
     ) : null
 
   const panels = (
     <>
-      {tab === "people" ? (
+      {tab === "people" && !accounts.error ? (
         <PeopleTab
           meId={meId}
           users={users}
           invites={invites}
+          invitesUnavailable={codes.error}
+          usageReady={!!usage}
           daily={daily}
           days={days}
           loading={loading}
-          busy={busy}
-          selectedId={selected}
+          busy={busy || !!operation || loading}
+          selectedId={selectedId}
           onSelect={setSelected}
           onAct={act}
           onCreateInvite={createInvite}
+          onCopyInvite={async (code) => {
+            try {
+              await navigator.clipboard.writeText(code)
+              setNotice("Invitation copied.")
+            } catch {
+              setError(
+                "Clipboard unavailable. Select the invitation code and copy it manually.",
+              )
+            }
+          }}
           onResetDesktop={resetDesktop}
         />
       ) : null}
-      {tab === "usage" ? (
+      {tab === "usage" && !stats.error && !accounts.error ? (
         <UsageTab
           users={users}
           daily={daily}
-          loading={loading}
+          loading={loading || stats.loading}
           usage={usage}
-          selectedId={selected}
+          selectedId={selectedId}
           onSelect={setSelected}
         />
       ) : null}
       {tab === "improvements" ? <Improvements /> : null}
-      {teamMounted ? (
+      {teamMounted || tab === "team" ? (
         <Stack
           spacing={1.5}
           sx={tab === "team" ? undefined : { display: "none" }}
         >
-          <TeamTab adminBusy={busy} onFactoryReset={factoryReset} />
+          <TeamTab
+            adminBusy={busy || !!operation}
+            onFactoryReset={factoryReset}
+          />
         </Stack>
       ) : null}
     </>
   )
 
-  const chrome = mobile ? (
-    <Tabs
-      value={tab}
-      variant="scrollable"
-      onChange={(_event, value) => selectTab(value as AdminTab)}
-    >
-      {ADMIN_TABS.map((entry) => (
-        <Tab
-          key={entry.value}
-          label={entry.label}
-          value={entry.value}
-          icon={entry.icon}
-        />
-      ))}
-    </Tabs>
-  ) : (
-    <Stack direction="row" spacing={2} alignItems="flex-start">
-      <Drawer
-        variant="permanent"
-        open
-        anchor="left"
-        width={220}
-        sx={{
-          position: "sticky",
-          top: 8,
-          alignSelf: "flex-start",
-          maxHeight: "calc(100vh - 48px)",
-        }}
-      >
-        <List dense sx={{ p: 1 }}>
+  return (
+    <div className="ob-scroll ob-admin" lang="en">
+      <Stack spacing={1.5} className="ob-admin-inner">
+        <div className="ob-admin-heading">
+          <h1>Administration</h1>
+          {accounts.data && (
+            <span>
+              {users.length} accounts · {running} desktops running
+            </span>
+          )}
+        </div>
+        <nav aria-label="Administration">
           {ADMIN_TABS.map((entry) => (
-            <ListItemButton
+            <button
               key={entry.value}
-              selected={tab === entry.value}
+              type="button"
+              aria-current={tab === entry.value ? "page" : undefined}
               onClick={() => selectTab(entry.value)}
             >
               {entry.icon}
-              <ListItemText primary={entry.label} />
-            </ListItemButton>
+              {entry.label}
+            </button>
           ))}
-        </List>
-      </Drawer>
-      <Stack spacing={1.5} sx={{ flex: 1, minWidth: 0 }}>
+        </nav>
+        {header}
         {dayStrip}
         {panels}
       </Stack>
-    </Stack>
+    </div>
   )
+}
 
-  return (
-    <Box className="ob-scroll" sx={{ p: mobile ? 1 : 2, width: "100%" }}>
-      <Stack spacing={1.5}>
-        {header}
-        {chrome}
-        {mobile ? dayStrip : null}
-        {mobile ? panels : null}
-      </Stack>
-    </Box>
-  )
+// A late reply must never replace the current date range or a post-write refresh.
+function useAdminRead<T>(path: string | null, refresh: number) {
+  const key = path ? `${path}:${refresh}` : ""
+  const [result, setResult] = useState<{
+    key: string
+    data: T | null
+    error: boolean
+  }>()
+  useEffect(() => {
+    if (!path) return
+    let active = true
+    api<T>(path).then(
+      (data) => {
+        if (active) setResult({ key, data, error: false })
+      },
+      () => {
+        if (active) setResult({ key, data: null, error: true })
+      },
+    )
+    return () => {
+      active = false
+    }
+  }, [key, path])
+  return result?.key === key
+    ? { ...result, loading: false }
+    : { data: null, error: false, loading: !!path }
 }
