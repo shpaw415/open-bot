@@ -7,6 +7,7 @@ import type {
   VikingVlmSource,
 } from "@open-bot/db"
 import { isCliProviderId } from "./cli-bridge/providers"
+import type { EventHub } from "./events"
 import { type ImageProviderId, imageProviders } from "./image-providers"
 import { type Model3dProviderId, model3dProviders } from "./model3d-providers"
 import {
@@ -538,6 +539,18 @@ export function teamMode(db: Db): TeamMode {
 
 export function teamWriteLocked(db: Db, role: Role): boolean {
   return teamMode(db) === "team" && role !== "admin"
+}
+
+/**
+ * Tell every user's open dashboard that the team config moved. The web app
+ * caches the mode and the picker/watchdog locks for its page session
+ * (`useTeamMode`), so without this an unlocked model picker stays "locked"
+ * in already-open tabs until a full reload. Pure notification: a user with
+ * no attached dashboard has no pump and simply misses it.
+ */
+export function announceTeamChange(db: Db, hub: EventHub | undefined) {
+  if (!hub) return
+  for (const user of db.listUsers()) hub.emit(user.id, { type: "team.changed" })
 }
 
 // Team-mode shared OpenCode provider auth: a snapshot of the admin desktop's
