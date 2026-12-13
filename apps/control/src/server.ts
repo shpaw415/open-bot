@@ -133,7 +133,7 @@ import {
   parseLocalCallbackUrl,
 } from "./login-urls"
 import { handleMcp } from "./mcp"
-import { handleMedia, isMediaRequest } from "./media-vault"
+import { handleMedia, isMediaRequest, pluginThreadImages } from "./media-vault"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
@@ -2058,6 +2058,8 @@ async function api(
   }
   // The dashboard's routes for a plugin database (a frame's mirror pulls
   // and pushes here), before the rest of the plugin routes.
+  if (url.pathname === "/api/plugin-thread-images" && req.method === "GET")
+    return pluginThreadImages(db, user.id, url.searchParams)
   if (isPluginDbPath(url.pathname)) {
     const handled = await handlePluginDb(req, url, db, user, hub)
     if (handled) return handled

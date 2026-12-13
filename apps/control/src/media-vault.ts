@@ -504,6 +504,30 @@ function albumFrom(db: Db, userId: string, raw: string) {
   return db.mediaAlbum(raw, userId) ?? db.mediaAlbumByName(userId, raw)
 }
 
+// Dashboard session only. The shell supplies the binding, never the frame.
+export function pluginThreadImages(db: Db, userId: string, params: URLSearchParams) {
+  const plugin = db.installedPlugin(userId, params.get("plugin") ?? "")
+  const thread = params.get("thread")
+  const dashboard = (plugin?.manifest as import("@open-bot/plugin-kit").PluginManifest | undefined)?.dashboard
+  const action = dashboard?.actions?.find(a => a.id === params.get("action"))
+  if (!plugin?.enabled || !thread || action?.threadImages !== true ||
+      !action.context?.includes("thread") || action.tab !== params.get("tab"))
+    return json({error: "thread images unavailable"}, 403)
+  const album = db.mediaAlbumBySession(userId, thread)
+  const item = params.get("item")
+  const headers = {"cache-control":"private, no-store", "x-content-type-options":"nosniff"}
+  if (item === null) {
+    const rows = album ? db.mediaItemsForAlbum(userId, album.id) : []
+    return Response.json(rows.filter(row => row.kind === "image").map(({id,name,mime,bytes,createdAt}) =>
+      ({id,name,mime,bytes,createdAt})), {headers})
+  }
+  const row = db.mediaItem(item, userId)
+  if (!album || row?.kind !== "image" || row.albumId !== album.id) return json({error:"not found"},404)
+  const file = Bun.file(vaultFilePath(row.id))
+  if (!file.size) return json({error:"not found"},404)
+  return new Response(file, {headers:{...headers,"content-type":row.mime}})
+}
+
 export async function handleMedia(
   req: Request,
   url: URL,

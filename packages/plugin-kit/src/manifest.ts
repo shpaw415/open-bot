@@ -477,6 +477,7 @@ export type PluginAction = {
   // Share of the window the pane asks for when it opens (0.25-0.75). The
   // person can still drag the divider.
   width?: number
+  threadImages?: boolean
 }
 
 export const PLUGIN_ACTION_WIDTH_MIN = 0.25
@@ -683,6 +684,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
         manifest.dashboard.actions.length === 1 ? "" : "s"
       } to the chat that open its pages in the split screen`,
     )
+    if (manifest.dashboard.actions.some((action) => action.threadImages))
+      summary.push("Reads images from the current conversation's Media album while its action is open")
     if (manifest.dashboard.actions.some((action) => action.context?.length))
       summary.push(
         "Reads the open conversation's id, title and persona when a panel is opened from it",
@@ -1912,6 +1915,9 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
               }
             }
           }
+          if (action?.threadImages !== undefined && (typeof action.threadImages !== "boolean" ||
+            (action.threadImages && !(Array.isArray(context) && context.includes("thread")))))
+            issues.push({path: `${path}.threadImages`, message: "threadImages must be a boolean and requires thread context when enabled"})
           const width = action?.width
           if (
             width !== undefined &&

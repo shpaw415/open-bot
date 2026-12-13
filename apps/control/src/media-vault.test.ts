@@ -40,6 +40,7 @@ const {
   classifyVaultPayload,
   createNamedAlbum,
   ensureThreadAlbum,
+  pluginThreadImages,
   fileCapturedBytes,
   handleMedia,
   isMediaRequest,
@@ -135,6 +136,29 @@ test("hidden sessions are not filed and thread albums keep their name", () => {
   expect("album" in marks && marks.created).toBe(true)
   const reused = createNamedAlbum(db, "u1", "Logos")
   expect("created" in reused && reused.created).toBe(false)
+})
+
+test("thread image permissions bind the action, user and album on every read", async () => {
+  const album = ensureThreadAlbum(db, "u1", "photos", "Photos")
+  const stored = storeVaultBytes(db, {
+    userId:"u1", albumId:album.id, kind:"image", name:"test.png", title:"test",
+    mime:"image/png", sourcePath:"/private/test.png", sessionId:"photos", messageId:"photo", bytes:png,
+  })
+  if ("error" in stored) throw new Error(stored.error)
+  const { item } = stored
+  db.createInstalledPlugin({id:"viewer",userId:"u1",pluginId:"viewer",enabled:true,version:"1.0.0",createdAt:1,updatedAt:1,readme:null,
+    manifest:JSON.stringify({dashboard:{actions:[{id:"show",tab:"app",context:["thread"],threadImages:true},{id:"other",tab:"app",context:["thread"]}]}})})
+  const q = new URLSearchParams("plugin=viewer&tab=app&thread=photos&action=show")
+  const list = await pluginThreadImages(db,"u1",q).json()
+  expect(list).toMatchObject([{id:item.id,name:"test.png"}])
+  expect(JSON.stringify(list)).not.toContain("private")
+  q.set("item", item.id)
+  expect(await pluginThreadImages(db,"u1",q).bytes()).toEqual(new Uint8Array(png))
+  expect(pluginThreadImages(db,"u2",q).status).toBe(403)
+  q.set("thread","s1")
+  expect(pluginThreadImages(db,"u1",q).status).toBe(404)
+  q.set("action","other")
+  expect(pluginThreadImages(db,"u1",q).status).toBe(403)
 })
 
 test("the same bytes in an album are skipped and thread delete keeps the copy", () => {

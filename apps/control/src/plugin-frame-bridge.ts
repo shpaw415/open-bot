@@ -100,6 +100,7 @@ var context = {
 };
 var contextListeners = [];
 var changeListeners = [];
+var imageListeners = new Set();
 function emitContext() {
   for (var i = 0; i < contextListeners.length; i++) {
     try {
@@ -146,6 +147,10 @@ window.addEventListener("message", function (event) {
   if (data.type === "ob-context" && data.context && typeof data.context === "object") {
     context = data.context;
     emitContext();
+    return;
+  }
+  if (data.type === "images-changed") {
+    imageListeners.forEach(function (listener) { try { listener(); } catch (_) {} });
     return;
   }
   if (data.type === "db-changed") {
@@ -250,6 +255,14 @@ var api = {
       var at = contextListeners.indexOf(listener);
       if (at >= 0) contextListeners.splice(at, 1);
     };
+  },
+  images: {
+    list: function () { return call("images-list", {}); },
+    read: function (item) { return call("images-read", { item: String(item) }); },
+    onChange: function (listener) {
+      imageListeners.add(listener);
+      return function () { imageListeners.delete(listener); };
+    },
   },
   pane: {
     navigate: function (path) {
