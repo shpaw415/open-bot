@@ -1086,6 +1086,7 @@ export async function cleanupDeletedThread(
   db.clearThreadModel(userId, sessionId)
   db.clearThreadVikingProject?.(userId, sessionId)
   db.clearThreadQueue(userId, sessionId)
+  db.clearThreadQuestions(userId, sessionId)
   db.clearThreadTitle(userId, sessionId)
   db.clearThreadDir(userId, sessionId)
   // The split lineage of a deleted branch goes with it; rows naming it as a

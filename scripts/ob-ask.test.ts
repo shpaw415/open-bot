@@ -1,0 +1,247 @@
+import { expect, test } from "bun:test"
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
+const script = join(import.meta.dir, "ob-ask.sh")
+
+/**
+ * A fake for a CLI test prints what curl prints (#317): the body, then the
+ * status line `--write-out` adds. A fake that printed the body alone kept a
+ * status-matching bug green across sixteen tests.
+ */
+function fakeCurl(
+  home: string,
+  reply: { status?: number; body?: string; exit?: number },
+) {
+  const bin = join(home, "bin")
+  mkdirSync(bin, { recursive: true })
+  writeFileSync(join(home, "reply"), reply.body ?? "")
+  const answer =
+    reply.exit !== undefined
+      ? `exit ${reply.exit}`
+      : `cat "$REPLY"; printf '\\n%s\\n' '${reply.status}'`
+  writeFileSync(
+    join(bin, "curl"),
+    `#!/bin/sh
+ printf '%s\\n' "$@" > "$CURL_ARGS"
+ prev=""
+ for arg in "$@"; do
+   if [ "$prev" = "-d" ]; then printf '%s' "$arg" > "$CURL_BODY"; fi
+   prev="$arg"
+ done
+ ${answer}
+`,
+  )
+  chmodSync(join(bin, "curl"), 0o755)
+}
+
+async function run(
+  home: string,
+  args: string[],
+  extra: Record<string, string> = {},
+) {
+  const proc = Bun.spawn(["sh", script, ...args], {
+    cwd: home,
+    env: {
+      ...process.env,
+      HOME: home,
+      OPEN_BOT_LLM_TOKEN: "test",
+      PATH: `${join(home, "bin")}:${process.env.PATH ?? ""}`,
+      CURL_ARGS: join(home, "curl.args"),
+      CURL_BODY: join(home, "curl.body"),
+      REPLY: join(home, "reply"),
+      ...extra,
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  return { code, stdout, stderr }
+}
+
+const ASK = [
+  "confirm",
+  "--session",
+  "ses_a",
+  "--title",
+  "Publish",
+  "--message",
+  "Publish the report?",
+]
+
+test("a choice is filed once, its options verbatim, and the receipt is the answer", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  try {
+    fakeCurl(home, {
+      status: 201,
+      body: '{"waiting":true,"question":"q1","next":"end your turn"}',
+    })
+    const filed = await run(home, [
+      "choice",
+      "--session",
+      "ses_a",
+      "--title",
+      "Which supplier?",
+      "--message",
+      "Who should I contact?",
+      "--context",
+      'He said "the cheap one"',
+      "--option",
+      'A "quoted" — $42',
+      "--option",
+      "line one\nline two",
+      "--recommended",
+      "2",
+    ])
+    expect(filed.code).toBe(0)
+    expect(JSON.parse(filed.stdout)).toEqual({
+      waiting: true,
+      question: "q1",
+      next: "end your turn",
+    })
+    // One argument per line, as curl received them: bounded, and never
+    // retried — one call is the whole request.
+    const args = await Bun.file(join(home, "curl.args")).text()
+    expect(args.split("\n")).toEqual([
+      "-sS",
+      "--connect-timeout",
+      "5",
+      "--max-time",
+      "35",
+      "-X",
+      "POST",
+      "-H",
+      "Authorization: Bearer test",
+      "-H",
+      "content-type: application/json",
+      "-d",
+      expect.any(String),
+      "--write-out",
+      "\\n%{http_code}",
+      "http://open-bot:8787/api/ask",
+      "",
+    ])
+    expect(JSON.parse(await Bun.file(join(home, "curl.body")).text())).toEqual({
+      session: "ses_a",
+      kind: "decision",
+      title: "Which supplier?",
+      question: "Who should I contact?",
+      context: 'He said "the cheap one"',
+      options: ['A "quoted" — $42', "line one\nline two"],
+      recommended: 2,
+    })
+    // The other two kinds carry no options.
+    for (const [kind, expected] of [
+      ["question", "information"],
+      ["confirm", "approval"],
+    ] as const) {
+      expect((await run(home, [kind, ...ASK.slice(1)])).code).toBe(0)
+      expect(
+        JSON.parse(await Bun.file(join(home, "curl.body")).text()),
+      ).toMatchObject({ kind: expected, options: [], recommended: null })
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("only a 2xx files the request; every other status is a refusal naming the server's reason", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  try {
+    for (const status of [200, 201, 202, 204]) {
+      fakeCurl(home, {
+        status,
+        body: '{"waiting":true,"question":"q","next":"n"}',
+      })
+      const ok = await run(home, ASK)
+      expect(ok.code).toBe(0)
+      expect(ok.stderr).toBe("")
+    }
+    for (const status of [301, 400, 401, 403, 404, 409, 429, 500, 502, 503]) {
+      fakeCurl(home, {
+        status,
+        body: `{"error":"reason ${status}","code":"x"}`,
+      })
+      const refused = await run(home, ASK)
+      expect(refused.code).toBe(1)
+      expect(refused.stdout).toBe("")
+      expect(refused.stderr).toContain(`reason ${status}`)
+    }
+    // A page from a proxy is named by its status, never echoed.
+    fakeCurl(home, { status: 502, body: "<html>bad gateway</html>" })
+    const page = await run(home, ASK)
+    expect(page.code).toBe(1)
+    expect(page.stderr).toContain("refused the request (HTTP 502)")
+    expect(page.stderr).not.toContain("<html>")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("a lost transport answer is an unknown outcome (exit 3), not a failure and not retried", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  try {
+    fakeCurl(home, { exit: 28 })
+    const timeout = await run(home, ASK)
+    expect(timeout.code).toBe(3)
+    expect(JSON.parse(timeout.stdout)).toMatchObject({
+      code: "transport_unavailable",
+      retryable: true,
+    })
+    expect(timeout.stdout).toContain("do NOT repeat it")
+    expect(timeout.stderr).toContain("do not repeat the request")
+    // A curl status that will not heal says so.
+    fakeCurl(home, { exit: 2 })
+    expect(JSON.parse((await run(home, ASK)).stdout).retryable).toBe(false)
+    // curl printing no status line at all is the same unknown.
+    fakeCurl(home, { status: 0 })
+    expect((await run(home, ASK)).code).toBe(3)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("usage errors never reach the control plane, and the token never leaves the process", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  try {
+    fakeCurl(home, {
+      status: 201,
+      body: '{"waiting":true,"question":"q","next":"n"}',
+    })
+    const token = "sk-ob-ask-secret-0123456789"
+    const bad = [
+      [],
+      ["decide", ...ASK.slice(1)],
+      ["confirm", "--session", "ses_a", "--title", "Publish"],
+      ["confirm", ...ASK.slice(1), "--recommended", "second"],
+      ["confirm", ...ASK.slice(1), "--option"],
+      ["confirm", ...ASK.slice(1), "--whenever", "soon"],
+    ]
+    for (const args of bad) {
+      const usage = await run(home, args, { OPEN_BOT_LLM_TOKEN: token })
+      expect(usage.code).toBe(2)
+      expect(usage.stderr).toContain("Usage:")
+    }
+    expect(await Bun.file(join(home, "curl.args")).exists()).toBe(false)
+    const filed = await run(home, ASK, { OPEN_BOT_LLM_TOKEN: token })
+    expect(filed.code).toBe(0)
+    const args = await Bun.file(join(home, "curl.args")).text()
+    expect(args).toContain(`Authorization: Bearer ${token}`)
+    for (const text of [filed.stdout, filed.stderr])
+      expect(text).not.toContain(token)
+    expect((await run(home, ["--help"])).code).toBe(0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

@@ -3246,6 +3246,24 @@ body.ob-preview-dragging iframe {
   gap: 8px;
 }
 
+/* A conversation's own requests: answered in place at the end of its log. */
+.ob-thread-questions {
+  display: grid;
+  gap: 4px;
+}
+
+/* The line a card leaves behind once it is answered, and history rows. */
+.ob-question-receipt {
+  border-inline-start-color: var(--ob-border);
+}
+
+.ob-question-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 4px 8px;
+}
+
 /* Workspace compact header: single-line bar, model selector sits
    aside Sleep / New thread instead of pushing to a second row. */
 .ob-workspace-bar {
@@ -3557,6 +3575,15 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   50% {
     opacity: 0.55;
   }
+}
+
+/* The conversation waits for the user's answer to its agent's request. */
+.ob-waiting-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ob-warning);
 }
 
 @media (prefers-reduced-motion: reduce) {

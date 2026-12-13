@@ -3906,14 +3906,101 @@ export function openDatabase(path: string) {
             .all()
             .map((row) => row.id)
         : []
-      const { id, label, threadId, spec, createdAt, expiresAt } = agentQuestions
+      const { id, label, threadId, spec, createdAt, expiresAt, source } =
+        agentQuestions
       const questions = orm
-        .select({ id, label, threadId, spec, createdAt, expiresAt })
+        .select({
+          id,
+          label,
+          threadId,
+          spec,
+          createdAt,
+          expiresAt,
+          source,
+        })
         .from(agentQuestions)
         .where(pending)
         .orderBy(asc(createdAt))
         .all()
       return { questions, claimed }
+    },
+    // A request a chat thread's own agent filed through `ob-ask` (source
+    // "thread"). The prompt and queue gates read one row per thread.
+    threadQuestion(userId: string, threadId: string) {
+      return orm
+        .select()
+        .from(agentQuestions)
+        .where(
+          and(
+            eq(agentQuestions.userId, userId),
+            eq(agentQuestions.source, "thread"),
+            eq(agentQuestions.threadId, threadId),
+          ),
+        )
+        .orderBy(desc(agentQuestions.createdAt), sql`rowid desc`)
+        .limit(1)
+        .get()
+    },
+    clearThreadQuestions(userId: string, threadId: string) {
+      orm
+        .delete(agentQuestions)
+        .where(
+          and(
+            eq(agentQuestions.userId, userId),
+            eq(agentQuestions.source, "thread"),
+            eq(agentQuestions.threadId, threadId),
+          ),
+        )
+        .run()
+    },
+    // Answered thread requests whose continuation is not yet proven
+    // delivered: the drain reconciles them against the transcript.
+    undeliveredThreadAnswers() {
+      return orm
+        .select()
+        .from(agentQuestions)
+        .where(
+          and(
+            eq(agentQuestions.source, "thread"),
+            inArray(agentQuestions.state, ["answered", "sending"]),
+          ),
+        )
+        .all()
+    },
+    // Every request the user no longer owes an answer to, newest outcome
+    // first: the dashboard's request history.
+    questionHistory(userId: string) {
+      const {
+        id,
+        label,
+        threadId,
+        spec,
+        answer,
+        state,
+        createdAt,
+        answeredAt,
+      } = agentQuestions
+      return orm
+        .select({
+          id,
+          label,
+          threadId,
+          spec,
+          answer,
+          state,
+          createdAt,
+          answeredAt,
+        })
+        .from(agentQuestions)
+        .where(
+          and(
+            eq(agentQuestions.userId, userId),
+            sql`${agentQuestions.state} <> 'pending'`,
+          ),
+        )
+        .orderBy(desc(answeredAt), desc(createdAt))
+        .limit(100)
+        .all()
     },
     markQuestionsShown(userId: string, ids: string[]) {
       orm

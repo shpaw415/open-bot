@@ -1,0 +1,157 @@
+#!/bin/sh
+# ob-ask — put one question to the user from inside a conversation and stop.
+# Talks to the open-bot control plane; never prints the auth token.
+set -eu
+
+BASE="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}"
+TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
+
+usage() {
+  cat >&2 <<'EOF'
+Usage:
+  ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS]
+  ob-ask choice --session ID --title TITLE --message TEXT [--context DETAILS] --option TEXT [--option TEXT]... [--recommended N]
+  ob-ask confirm --session ID --title TITLE --message TEXT [--context DETAILS]
+
+Asks the user of conversation ID (your own session id) and prints one JSON
+line. question is a free-text answer; choice is 2 to 8 options with an
+optional 1-based recommended one; confirm is ONE exact action — its targets
+and consequences in --message. Never ask for a secret, a key or a permission
+change. Use it only when the user alone can unblock the work; otherwise
+decide and continue. Ask in the user's language.
+
+File the request, then END YOUR TURN at once and wait: the answer arrives as
+the conversation's next prompt. Do not poll and do not act before it. One
+request per turn, and nothing but that answer authorizes a confirmed action.
+
+Exit 0 filed; 1 refused (the reason is printed); 2 usage; 3 no answer from
+the control plane — the request may or may not have been filed, so do NOT
+repeat it: end the turn and wait.
+EOF
+}
+
+need() {
+  echo "ob-ask: $1 needs a value" >&2
+  usage
+  exit 2
+}
+
+[ $# -ge 1 ] || { usage; exit 2; }
+kind="$1"
+shift
+case "$kind" in
+  question) mapped=information ;;
+  choice) mapped=decision ;;
+  confirm) mapped=approval ;;
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  *)
+    echo "ob-ask: unknown request kind: $kind" >&2
+    usage
+    exit 2
+    ;;
+esac
+
+session=""
+title=""
+message=""
+context=""
+options=""
+recommended=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --session)
+      [ $# -ge 2 ] || need "$1"
+      session="$2"
+      shift 2
+      ;;
+    --title)
+      [ $# -ge 2 ] || need "$1"
+      title="$2"
+      shift 2
+      ;;
+    --message)
+      [ $# -ge 2 ] || need "$1"
+      message="$2"
+      shift 2
+      ;;
+    --context)
+      [ $# -ge 2 ] || need "$1"
+      context="$2"
+      shift 2
+      ;;
+    --option)
+      [ $# -ge 2 ] || need "$1"
+      # Each option becomes its own JSON string as it arrives, so an option
+      # may hold quotes, newlines or anything jq would otherwise read.
+      options="${options:+$options,}$(jq -cn --arg text "$2" '$text')"
+      shift 2
+      ;;
+    --recommended)
+      [ $# -ge 2 ] || need "$1"
+      case "$2" in
+        '' | *[!0-9]*)
+          echo "ob-ask: --recommended needs a whole option number (1, 2, ...)" >&2
+          usage
+          exit 2
+          ;;
+      esac
+      recommended="$2"
+      shift 2
+      ;;
+    *)
+      echo "ob-ask: unknown option: $1" >&2
+      usage
+      exit 2
+      ;;
+  esac
+done
+[ -n "$session" ] && [ -n "$title" ] && [ -n "$message" ] || {
+  echo "ob-ask: --session, --title and --message are required" >&2
+  usage
+  exit 2
+}
+[ -n "$recommended" ] && recommended_json="$recommended" || recommended_json=null
+
+body=$(jq -cn --arg session "$session" --arg kind "$mapped" \
+  --arg title "$title" --arg question "$message" --arg context "$context" \
+  --argjson options "[$options]" --argjson recommended "$recommended_json" \
+  '{session:$session, kind:$kind, title:$title, question:$question,
+    context:$context, options:$options, recommended:$recommended}')
+
+# One request, never replayed: a lost answer is an unknown outcome, not a
+# failure, and repeating the ask could file it twice.
+out=""
+rc=0
+out=$(curl -sS --connect-timeout 5 --max-time 35 -X POST \
+  -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
+  -d "$body" --write-out '\n%{http_code}' "$BASE/api/ask") || rc=$?
+transport() {
+  retryable=false
+  case "$1" in 6|7|18|28|52|55|56) retryable=true ;; esac
+  printf '{"code":"transport_unavailable","retryable":%s,"error":"request to the control plane failed or timed out (curl %s) — the request may or may not have been filed; do NOT repeat it: end the turn and wait for the answer in the conversation"}\n' \
+    "$retryable" "$1"
+  echo "ob-ask: no answer from the control plane; do not repeat the request — end the turn and wait" >&2
+  exit 3
+}
+[ "$rc" -ne 0 ] && transport "$rc"
+newline='
+'
+http=${out##*"$newline"}
+case "$http" in
+  [1-5][0-9][0-9]) out=${out%"$newline"*} ;;
+  *) transport 0 ;;
+esac
+case "$http" in
+  2*)
+    printf '%s' "$out" | jq '{waiting, question, next}'
+    ;;
+  *)
+    reason=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || reason=""
+    [ -n "$reason" ] || reason="the control plane refused the request (HTTP $http)"
+    echo "ob-ask: $reason" >&2
+    exit 1
+    ;;
+esac

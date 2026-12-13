@@ -17,7 +17,7 @@ import {
   useSyncExternalStore,
 } from "react"
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
-import { useQuestions } from "./AgentQuestions"
+import { QuestionsDialog, useQuestions } from "./AgentQuestions"
 import { api, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
@@ -378,17 +378,31 @@ function SoundToggleRow() {
  */
 function NoticeBellButton({
   onOpenNotice,
+  onOpenThread,
 }: {
   onOpenNotice: (notice: NoticeItem) => void
+  onOpenThread: (sessionId: string) => void
 }) {
   const items = useNoticesSnapshot()
   const unread = useUnreadNoticeCount()
   const questions = useQuestions()
   const total = unread + questions.pending.length
   const [open, setOpen] = useState(false)
+  const [requestsOpen, setRequestsOpen] = useState(false)
+  const [requestsTab, setRequestsTab] = useState<"pending" | "history">(
+    "pending",
+  )
   const bellRef = useRef<HTMLButtonElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
   const close = useCallback(() => setOpen(false), [])
+  // Every request in one place. They are read where they stand, so the
+  // automatic popup must not stack a second copy over the dialog.
+  const openRequests = (tab: "pending" | "history") => {
+    close()
+    questions.markShown(questions.pending.map((q) => q.id))
+    setRequestsTab(tab)
+    setRequestsOpen(true)
+  }
   useOverlayA11y(open, close, panelRef)
   const badge = total > 9 ? "9+" : total > 0 ? String(total) : ""
   const openNotice = useCallback(
@@ -449,6 +463,12 @@ function NoticeBellButton({
             {badge}
           </span>
         ) : null}
+        <QuestionsDialog
+          open={requestsOpen}
+          tab={requestsTab}
+          onClose={() => setRequestsOpen(false)}
+          onOpenThread={onOpenThread}
+        />
         {open ? (
           <Paper
             ref={panelRef}
@@ -488,15 +508,13 @@ function NoticeBellButton({
             <Divider />
             <Box className="ob-notice-list">
               {questions.pending.length > 0 && (
-                <Button
-                  onClick={() => {
-                    close()
-                    questions.open()
-                  }}
-                >
+                <Button onClick={() => openRequests("pending")}>
                   À traiter ({questions.pending.length})
                 </Button>
               )}
+              <Button onClick={() => openRequests("history")}>
+                Demandes des agents
+              </Button>
               {items.length === 0 && !questions.pending.length ? (
                 <Typography
                   variant="body2"
@@ -1265,7 +1283,10 @@ export function AppHeader({
               )}
             </IconButton>
           </Tip>
-          <NoticeBellButton onOpenNotice={handleOpenNotice} />
+          <NoticeBellButton
+            onOpenNotice={handleOpenNotice}
+            onOpenThread={onOpenThread}
+          />
           <SearchControl
             me={me}
             appTabs={appTabs}

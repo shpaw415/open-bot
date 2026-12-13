@@ -1934,6 +1934,9 @@ describe("DELETE /api/threads", () => {
       clearThreadQueue: (_userId: string, sessionId: string) => {
         cleanupLog.push(`queue:${sessionId}`)
       },
+      clearThreadQuestions: (_userId: string, sessionId: string) => {
+        cleanupLog.push(`questions:${sessionId}`)
+      },
       clearThreadTitle: (_userId: string, sessionId: string) => {
         cleanupLog.push(`title:${sessionId}`)
       },
@@ -1990,6 +1993,7 @@ describe("DELETE /api/threads", () => {
       "persona:s1",
       "model:s1",
       "queue:s1",
+      "questions:s1",
       "title:s1",
       "dir:s1",
       "council:s1",
@@ -2026,6 +2030,7 @@ describe("DELETE /api/threads", () => {
       "persona:s1",
       "model:s1",
       "queue:s1",
+      "questions:s1",
       "title:s1",
       "dir:s1",
       "council:s1",

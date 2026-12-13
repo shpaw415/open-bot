@@ -34,7 +34,11 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import AgentOrb from "./AgentOrb"
-import { ThreadQuestions } from "./AgentQuestions"
+import {
+  ThreadQuestionCards,
+  ThreadQuestions,
+  ThreadWaitingMark,
+} from "./AgentQuestions"
 import {
   ApiHttpError,
   api,
@@ -1202,6 +1206,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                   aria-label="Unread"
                 />
               ) : null}
+              <ThreadWaitingMark threadId={item.id} />
               <span className="ob-thread-title">{threadTitle(item)}</span>
               {sandboxBySession.get(item.id) ? (
                 <Chip
@@ -7359,6 +7364,9 @@ export function Workspace({
                               rows={2}
                               label={THREADS_UI.messagesCatchingUp}
                             />
+                          ) : null}
+                          {sessionId ? (
+                            <ThreadQuestionCards threadId={sessionId} />
                           ) : null}
                           <QueueDock
                             interrupting={canStop}

@@ -1,4 +1,5 @@
 import type { Db, ThreadQueueItem, User } from "@open-bot/db"
+import { waitingForAnswer } from "./agent-questions"
 import {
   councilClosed,
   councilMembersHash,
@@ -186,7 +187,7 @@ export function queueFlushAllowed(input: {
 
 const flushing = new Set<string>()
 
-async function fetchJson(
+export async function fetchJson(
   base: string,
   headers: Record<string, string>,
   path: string,
@@ -199,7 +200,7 @@ async function fetchJson(
   return res.json().catch(() => null)
 }
 
-async function opencodeContext(
+export async function opencodeContext(
   db: Db,
   userId: string,
 ): Promise<{
@@ -252,6 +253,10 @@ export async function flushThreadQueue(
   if (flushing.has(key)) return false
   const head = db.threadQueue(userId, sessionId)[0]
   if (!head) return false
+  // A thread waiting on its user's answer takes no other prompt, not even
+  // a send-now: the answer is its next turn, and the queue goes behind it.
+  if (waitingForAnswer(db.threadQuestion(userId, sessionId)?.state))
+    return false
   const user = db.userById(userId)
   if (!user) return false
   flushing.add(key)

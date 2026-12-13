@@ -110,6 +110,9 @@ function makeDb() {
     clearThreadQueue: (_userId: string, sessionId: string) => {
       cleanup.push(`queue:${sessionId}`)
     },
+    clearThreadQuestions: (_userId: string, sessionId: string) => {
+      cleanup.push(`questions:${sessionId}`)
+    },
     clearThreadPersona: (_userId: string, sessionId: string) => {
       cleanup.push(`persona:${sessionId}`)
     },

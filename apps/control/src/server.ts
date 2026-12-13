@@ -19,7 +19,7 @@ import {
   vikingProviderReady,
 } from "@open-bot/db"
 import { handleAdmin } from "./admin"
-import { questionAnswer } from "./agent-questions"
+import { questionAnswer, waitingForAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { handleBackupApi } from "./backup-api"
@@ -257,6 +257,7 @@ import {
 } from "./team"
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handleThreadDirs } from "./thread-dirs"
+import { askThread, resumeThread } from "./thread-questions"
 import { handleThreadQueue, isThreadQueuePath } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
@@ -1941,6 +1942,8 @@ async function api(
   const isProjectManage = isProjectManageRequest(url.pathname, req.method)
   const isMedia = isMediaRequest(url.pathname, req.method)
   const isThreadPath = isThreadRequest(url.pathname, req.method)
+  // A conversation's agent files one request for its user (`ob-ask`).
+  const isAskPath = url.pathname === "/api/ask" && req.method === "POST"
   const isThreadRelayPath = isThreadRelayRequest(url.pathname, req.method)
   const isThreadRelayGrantPath = isThreadRelayGrantRequest(
     url.pathname,
@@ -1968,6 +1971,7 @@ async function api(
     isProjectManage ||
     isMedia ||
     isThreadPath ||
+    isAskPath ||
     isThreadRelayPath ||
     isKeysPath ||
     isOpencodeRead ||
@@ -1982,7 +1986,13 @@ async function api(
       // These handlers have bounded upstream calls, but their total can
       // exceed the listener's idle budget. A dropped socket after a mutation
       // landed is an ambiguous receipt, not a failed operation (#185/#170).
-      if (isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead)
+      if (
+        isSkillsPath ||
+        isCouncilsPath ||
+        isThreadPath ||
+        isOpencodeRead ||
+        isAskPath
+      )
         holdOpen?.()
       if (isVikingUserPath) {
         const handled = await handleVikingUserRoutes(req, url, db, agent, hub)
@@ -2049,6 +2059,16 @@ async function api(
       }
       if (isCronPath) return handleCron(req, url, db, agent, hub, holdOpen)
       if (isThreadRelayPath) return handleThreadRelay(req, url, db, agent)
+      if (isAskPath) {
+        let body: Record<string, unknown>
+        try {
+          body = await readJson(req)
+        } catch (error) {
+          if (error instanceof HttpError) throw error
+          return json({ error: "invalid json" }, 400)
+        }
+        return askThread(db, hub, agent.id, body)
+      }
       if (isThreadPath) return handleThreads(req, url, db, agent, hub)
       if (isOpencodeRead) return handleOpencodeRead(req, url, db, agent)
       if (isKeysPath) {
@@ -2246,6 +2266,12 @@ async function api(
   if (url.pathname.startsWith("/api/questions")) {
     if (user.disabled || req.headers.has("authorization"))
       return json({ error: "forbidden" }, 403)
+    // The request history: everything the user answered, refused or let
+    // expire, across automations and conversations.
+    if (url.pathname === "/api/questions/history" && req.method === "GET")
+      return json({ items: db.questionHistory(user.id) }, 200, {
+        "cache-control": "no-store",
+      })
     const claim =
       url.pathname === "/api/questions/claim" && req.method === "POST"
     if (claim || (url.pathname === "/api/questions" && req.method === "GET")) {
@@ -2287,6 +2313,8 @@ async function api(
     hub.emit(user.id, { type: "questions.changed" })
     if (resolved.source === "cron")
       void processCronAnswer(db, resolved, hub).catch(() => {})
+    // A conversation's request: the answer becomes the thread's next turn.
+    else void resumeThread(db, hub, resolved).catch(() => {})
     return json({ ok: true }, 202)
   }
   // Only a signed-in dashboard visit consumes results, never a desktop token.
@@ -4539,6 +4567,17 @@ async function api(
     )
     if (prompted && req.method === "POST") {
       const promptedId = decodeURIComponent(prompted[1] ?? "")
+      // A conversation waiting on its user's answer takes no other prompt:
+      // the answer is its next turn (thread-questions.ts).
+      if (waitingForAnswer(db.threadQuestion(user.id, promptedId)?.state))
+        return json(
+          {
+            error:
+              "Cette conversation attend votre réponse à la demande de l’agent. Répondez à la demande pour la reprendre.",
+            code: "question_pending",
+          },
+          409,
+        )
       const parsed = (await req.json().catch(() => ({}))) as Record<
         string,
         unknown
