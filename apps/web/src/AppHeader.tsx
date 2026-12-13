@@ -28,6 +28,7 @@ import {
   DarkModeIcon,
   ExtensionIcon,
   FolderIcon,
+  HelpIcon,
   KeyIcon,
   LightModeIcon,
   LogoutIcon,
@@ -277,6 +278,7 @@ const NOTICE_ICONS: Record<NoticeItem["kind"], React.ReactNode> = {
   security: <AdminPanelSettingsIcon width={16} height={16} />,
   hardware: <MemoryIcon width={16} height={16} />,
   permission: <KeyIcon width={16} height={16} />,
+  question: <HelpIcon width={16} height={16} />,
 }
 
 function NoticeRow({

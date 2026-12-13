@@ -16,8 +16,11 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
+import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
 import { useEventStream } from "./hooks"
+import { ScreenTakeover } from "./ScreenView"
+import { THREADS_UI } from "./texts"
 
 export type Question = {
   id: string
@@ -25,8 +28,12 @@ export type Question = {
   threadId: string
   createdAt: number
   expiresAt: number
-  /** `cron` (an automation's run) or `thread` (a conversation's own agent). */
+  /** `cron` (an automation's run) or `thread` (a conversation's or a
+   * managed thread's own agent). */
   source: string
+  /** The conversation coordinating this thread (a council member's): the
+   * request is shown there too, since that is where the user already is. */
+  coordinator?: string
   spec: {
     kind: "approval" | "decision" | "information"
     title: string
@@ -34,7 +41,15 @@ export type Question = {
     question: string
     options: string[]
     recommended: number | null
+    /** The user's hands are needed on the asking thread's screen. */
+    screen?: boolean
   }
+}
+
+/** Whether a request is this conversation's: asked by its own agent, or by
+ * a member of one of its councils. */
+export function askedOf(question: Question, threadId: string): boolean {
+  return question.threadId === threadId || question.coordinator === threadId
 }
 
 /** A request no longer waiting: what became of the user's answer. */
@@ -60,9 +75,14 @@ const clip = (value: string, max: number) =>
 export type AnswerReceipt = {
   id: string
   threadId: string
+  /** The conversation the request was shown in (its coordinator's, if any). */
+  owner: string
   title: string
   text: string
 }
+
+/** A screen the user was handed for a request, and gave back. */
+type Takeover = { question: Question } | null
 
 type InboxValue = {
   pending: Question[]
@@ -71,11 +91,16 @@ type InboxValue = {
   receipts: AnswerReceipt[]
   /** Counts inbox reads: views of settled requests refetch on it. */
   revision: number
+  /** Requests whose screen the user took and gave back: the card now asks
+   * whether what was needed is done. */
+  handedBack: readonly string[]
   open: (threadId?: string) => void
   defer: () => void
   claim: () => Promise<void>
   /** The user is reading these requests where they stand: no popup. */
   markShown: (ids: string[]) => void
+  /** Hands the user the asking thread's screen, over everything. */
+  takeScreen: (question: Question) => void
   answered: (id: string, text?: string) => void
 }
 
@@ -84,10 +109,12 @@ const Inbox = createContext<InboxValue>({
   visible: [],
   receipts: [],
   revision: 0,
+  handedBack: [],
   open: () => {},
   defer: () => {},
   claim: async () => {},
   markShown: () => {},
+  takeScreen: () => {},
   answered: () => {},
 })
 export const useQuestions = () => useContext(Inbox)
@@ -97,6 +124,8 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
   const [shown, setShown] = useState<string[]>([])
   const [receipts, setReceipts] = useState<AnswerReceipt[]>([])
   const [revision, setRevision] = useState(0)
+  const [takeover, setTakeover] = useState<Takeover>(null)
+  const [handedBack, setHandedBack] = useState<string[]>([])
   const { subscribe, reconnects } = useEventStream(true)
   const version = useRef(0)
   const sync = useCallback(async (claim: boolean) => {
@@ -124,6 +153,7 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
         type === "cron.changed" ||
         // A deleted conversation takes its requests along.
         type === "threads.changed" ||
+        type === "question.reminder" ||
         type === "opencode.up" ||
         type === "opencode.down"
       )
@@ -158,6 +188,7 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
           {
             id,
             threadId: request.threadId,
+            owner: request.coordinator ?? request.threadId,
             title: request.spec.title,
             text,
           },
@@ -172,13 +203,13 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
         visible: pending.filter((q) => shown.includes(q.id)),
         receipts,
         revision,
+        handedBack,
         claim,
         markShown,
         answered,
+        takeScreen: (question) => setTakeover({ question }),
         open: (threadId) => {
-          const items = pending.filter(
-            (q) => !threadId || q.threadId === threadId,
-          )
+          const items = pending.filter((q) => !threadId || askedOf(q, threadId))
           const ids = items.map((q) => q.id)
           setShown(ids)
           // A manual open can beat the debounced automatic visit. Mark only
@@ -192,13 +223,29 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      {takeover ? (
+        <ScreenTakeover
+          sessionId={takeover.question.threadId}
+          title={takeover.question.spec.title}
+          onClose={() => {
+            // The screen is back with the agent; the request's card now
+            // asks whether what was needed is done.
+            setHandedBack((ids) =>
+              ids.includes(takeover.question.id)
+                ? ids
+                : [...ids, takeover.question.id],
+            )
+            setTakeover(null)
+          }}
+        />
+      ) : null}
     </Inbox.Provider>
   )
 }
 
 export function ThreadQuestions({ threadId }: { threadId: string }) {
   const { pending, open } = useQuestions()
-  const own = pending.filter((q) => q.threadId === threadId)
+  const own = pending.filter((q) => askedOf(q, threadId))
   if (!own.length) return null
   return (
     <Button size="small" variant="outlined" onClick={() => open(threadId)}>
@@ -210,17 +257,20 @@ export function ThreadQuestions({ threadId }: { threadId: string }) {
   )
 }
 
-/** The open conversation's requests, answered in place at the end of its
- * log, and what was answered on this visit. Reading a card is seeing it: it
- * is marked shown so the notification popup does not repeat it. */
+/** The open conversation's requests — its own agent's and its councils'
+ * members' — answered in place at the end of its log, with what was
+ * answered on this visit. Reading a card is seeing it: it is marked shown
+ * so the notification popup does not repeat it. */
 export function ThreadQuestionCards({ threadId }: { threadId: string }) {
   const { pending, receipts, markShown } = useQuestions()
-  const own = pending.filter((q) => q.threadId === threadId)
+  const own = pending.filter((q) => askedOf(q, threadId))
   const key = own.map((q) => q.id).join("\n")
   useEffect(() => {
     if (key) markShown(key.split("\n"))
   }, [key, markShown])
-  const done = receipts.filter((row) => row.threadId === threadId)
+  const done = receipts.filter(
+    (row) => row.owner === threadId || row.threadId === threadId,
+  )
   if (!own.length && !done.length) return null
   return (
     <div className="ob-thread-questions">
@@ -239,10 +289,11 @@ export function ThreadQuestionCards({ threadId }: { threadId: string }) {
   )
 }
 
-/** The thread list's mark: this conversation waits for the user. */
+/** The thread list's mark: this conversation waits for the user — its own
+ * request, or one of its councils' members'. */
 export function ThreadWaitingMark({ threadId }: { threadId: string }) {
   const { pending } = useQuestions()
-  if (!pending.some((q) => q.threadId === threadId)) return null
+  if (!pending.some((q) => askedOf(q, threadId))) return null
   return (
     <span
       className="ob-waiting-dot"
@@ -252,14 +303,22 @@ export function ThreadWaitingMark({ threadId }: { threadId: string }) {
   )
 }
 
+/** What a screen request's "done" answer says: the agent is told the user
+ * took the screen and reports it done — and to check before going on. */
+const SCREEN_DONE_TEXT =
+  "L’utilisateur a pris l’écran et indique avoir fait ce qui était demandé."
+
 export function QuestionCard({
   item,
   onOpenThread,
+  onScreen,
 }: {
   item: Question
   onOpenThread?: (id: string) => void
+  /** The screen was handed over: a view that would cover it closes. */
+  onScreen?: () => void
 }) {
-  const { answered } = useQuestions()
+  const { answered, takeScreen, handedBack } = useQuestions()
   const { spec } = item
   const name = useId()
   const [choice, setChoice] = useState<number | null>(null)
@@ -267,7 +326,10 @@ export function QuestionCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const approval = spec.kind === "approval"
-  const free = spec.kind === "information" || choice === -1
+  // A screen request is answered by what the user did, not in words.
+  const screen = spec.screen === true
+  const free = !screen && (spec.kind === "information" || choice === -1)
+  const gaveBack = screen && handedBack.includes(item.id)
   // What the user said, for the line the card leaves behind; a long reply
   // keeps its first characters.
   const said = (action: "approve" | "reject" | "reply" | "choice") =>
@@ -277,7 +339,9 @@ export function QuestionCard({
         ? "refusé"
         : action === "choice"
           ? (spec.options[choice ?? -1] ?? "")
-          : clip(text.trim(), 200)
+          : screen
+            ? "l’écran a été pris puis rendu"
+            : clip(text.trim(), 200)
   async function send(action: "approve" | "reject" | "reply" | "choice") {
     if (busy) return
     setBusy(true)
@@ -285,7 +349,7 @@ export function QuestionCard({
     try {
       const body =
         action === "reply"
-          ? { action, text }
+          ? { action, text: screen ? SCREEN_DONE_TEXT : text }
           : action === "choice"
             ? { action, index: choice }
             : { action }
@@ -310,7 +374,11 @@ export function QuestionCard({
       <Typography variant="subtitle1" component="h3">
         {spec.title}
       </Typography>
-      {spec.context && <p>{spec.context}</p>}
+      {spec.context && (
+        <div className="ob-md">
+          <ChatMarkdown text={spec.context} />
+        </div>
+      )}
       <strong>{spec.question}</strong>
       {spec.kind === "decision" && (
         <fieldset disabled={busy}>
@@ -353,8 +421,9 @@ export function QuestionCard({
         </label>
       )}
       <Typography variant="caption" color="textSecondary">
-        {approval ? "Autorisation limitée à cette action. " : ""}Expire le{" "}
-        {formatFrWhen(item.expiresAt)}.
+        {approval ? "Autorisation limitée à cette action. " : ""}
+        {screen ? "L’agent a arrêté son travail sur cet écran et attend. " : ""}
+        Expire le {formatFrWhen(item.expiresAt)}.
       </Typography>
       {error && <div role="alert">{error}</div>}
       <footer>
@@ -362,35 +431,71 @@ export function QuestionCard({
           <Button
             size="small"
             disabled={busy}
-            onClick={() => onOpenThread(item.threadId)}
+            onClick={() => onOpenThread(item.coordinator ?? item.threadId)}
           >
             Ouvrir le fil
           </Button>
         )}
-        <Button
-          color="error"
-          disabled={busy}
-          onClick={() => void send("reject")}
-        >
-          {approval || item.source === "thread"
-            ? "Refuser"
-            : "Arrêter cette exécution"}
-        </Button>
-        <Button
-          variant="contained"
-          disabled={
-            busy || (!approval && (free ? !text.trim() : choice === null))
-          }
-          onClick={() =>
-            void send(approval ? "approve" : free ? "reply" : "choice")
-          }
-        >
-          {busy
-            ? "Envoi…"
-            : approval
-              ? "Approuver une fois"
-              : "Envoyer la réponse"}
-        </Button>
+        {screen ? (
+          <>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={busy}
+              onClick={() => {
+                takeScreen(item)
+                onScreen?.()
+              }}
+            >
+              {gaveBack
+                ? THREADS_UI.screenOpenStage
+                : THREADS_UI.screenStepTake}
+            </Button>
+            <Button
+              color="error"
+              disabled={busy}
+              onClick={() => void send("reject")}
+            >
+              Je ne peux pas
+            </Button>
+            {/* What was needed is done — said only once the screen was
+                taken and given back. */}
+            <Button
+              variant="contained"
+              disabled={busy || !gaveBack}
+              onClick={() => void send("reply")}
+            >
+              {busy ? "Envoi…" : THREADS_UI.screenDoneYours}
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button
+              color="error"
+              disabled={busy}
+              onClick={() => void send("reject")}
+            >
+              {approval || item.source === "thread"
+                ? "Refuser"
+                : "Arrêter cette exécution"}
+            </Button>
+            <Button
+              variant="contained"
+              disabled={
+                busy || (!approval && (free ? !text.trim() : choice === null))
+              }
+              onClick={() =>
+                void send(approval ? "approve" : free ? "reply" : "choice")
+              }
+            >
+              {busy
+                ? "Envoi…"
+                : approval
+                  ? "Approuver une fois"
+                  : "Envoyer la réponse"}
+            </Button>
+          </>
+        )}
       </footer>
     </article>
   )
@@ -456,7 +561,13 @@ export function QuestionsDialog({
         {view === "pending" ? (
           inbox.pending.length ? (
             inbox.pending.map((q) => (
-              <QuestionCard key={q.id} item={q} onOpenThread={jump} />
+              <QuestionCard
+                key={q.id}
+                item={q}
+                onOpenThread={jump}
+                // The screen takes the whole window: this closes under it.
+                onScreen={close}
+              />
             ))
           ) : (
             <p>Aucune demande en attente.</p>
@@ -515,7 +626,10 @@ function QuestionHistory({
               : `Réponse : ${q.answer}`}
           </p>
           {onOpenThread && (
-            <Button size="small" onClick={() => onOpenThread(q.threadId)}>
+            <Button
+              size="small"
+              onClick={() => onOpenThread(q.coordinator ?? q.threadId)}
+            >
               Ouvrir le fil
             </Button>
           )}

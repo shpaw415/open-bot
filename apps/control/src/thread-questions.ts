@@ -1,36 +1,40 @@
-import type { AgentQuestion, Db } from "@open-bot/db"
+import type { AgentQuestion, Db, User } from "@open-bot/db"
 import {
   ASK_MARKER,
   answerMarker,
   parseQuestion,
-  QUESTION_TTL_MS,
+  questionTtlMs,
   THREAD_QUESTION,
   threadContinuation,
+  WORKER_TITLE,
   waitingForAnswer,
 } from "./agent-questions"
-import { lastTurnEnd } from "./delegations"
+import { delegationCreatorOf, lastTurnEnd } from "./delegations"
 import { wakeDesktop } from "./desktop-wake"
 import type { EventHub } from "./events"
 import { sendDashboardPrompt } from "./prompt-send"
 import { fetchSessionStatusMap } from "./session-state"
 import { TAIL_MESSAGES } from "./stale-wake"
+import { postThreadPrompt } from "./thread-post"
 import { fetchJson, opencodeContext } from "./thread-queue"
 import { redactSecrets } from "./watchdog-rules"
 
 /**
- * A request from a chat thread's own agent (`ob-ask`, source "thread").
+ * A request from a thread's own agent (`ob-ask`, source "thread").
  *
  * The agent files it from inside a tool call, while its own turn is the
  * newest thing in the thread, and ends the turn. The request is bound to
  * that turn: the answer is delivered only when the thread is exactly as the
  * agent left it — the turn over and clean, nothing said in the thread since
  * — so an approval can never be carried into another context. Until then the
- * thread takes no other prompt (dashboard composer and queue alike): the
- * answer is its next turn.
+ * thread takes no other prompt (dashboard composer, queue and posts alike):
+ * the answer is its next turn.
  *
  * The session is the agent's own word for it (no environment carries it), so
- * the daemon's view is what proves it: the session must be a top-level chat
- * that is running a turn, and the request is keyed to the step that asked.
+ * the daemon's view is what proves it: the request is filed for a top-level
+ * thread that is running a turn, keyed to the step that asked. That thread
+ * is a conversation, or a managed one (a council member, a background job);
+ * a subagent's request belongs to the thread that spawned it.
  */
 
 const SESSION_ID = /^ses_[\w-]{1,128}$/
@@ -38,15 +42,66 @@ const SESSION_ID = /^ses_[\w-]{1,128}$/
 const ANSWER_TTL_MS = 15 * 60_000
 /** An unconfirmed send is reconciled from the transcript for this long. */
 const SEND_GRACE_MS = 120_000
+/** How far up a chain of parents a subagent's request may travel. */
+const ROOT_HOPS = 6
 
 type Message = {
   info?: { id?: unknown; role?: unknown; time?: { created?: unknown } }
   parts?: { type?: unknown; text?: unknown }[]
 } | null
 
+type SessionInfo = {
+  id?: unknown
+  title?: unknown
+  parentID?: unknown
+} | null
+
 function createdOf(message: Message): number | null {
   const created = message?.info?.time?.created
   return typeof created === "number" ? created : null
+}
+
+/**
+ * The top-level thread a session belongs to. Null when the chain cannot be
+ * read to the top: an unreadable session or parent is not a thread anyone
+ * may ask for.
+ */
+async function rootSession(
+  ctx: { base: string; headers: Record<string, string> },
+  session: string,
+): Promise<SessionInfo> {
+  let id = session
+  for (let hop = 0; hop < ROOT_HOPS; hop++) {
+    const info = (await fetchJson(
+      ctx.base,
+      ctx.headers,
+      `/session/${id}`,
+    )) as SessionInfo
+    if (typeof info?.id !== "string" || info.id !== id) return null
+    if (info.parentID === undefined || info.parentID === null) return info
+    if (typeof info.parentID !== "string" || !SESSION_ID.test(info.parentID))
+      return null
+    id = info.parentID
+  }
+  return null
+}
+
+/** What the dashboard calls the asker: a member by its council and role,
+ * anything else by its title. */
+export function askerLabel(
+  db: Db,
+  userId: string,
+  thread: string,
+  title: string,
+): string {
+  const member = db.councilMemberBySession(userId, thread)
+  const council = member ? db.councilById(member.councilId, userId) : null
+  const name = redactSecrets(title.replace(WORKER_TITLE, "").trim())
+  return (
+    redactSecrets(
+      council ? [council.name, member?.role].filter(Boolean).join(" · ") : name,
+    ).slice(0, 120) || "Conversation"
+  )
 }
 
 /** `POST /api/ask` (agent token): files one request for the calling thread. */
@@ -60,22 +115,20 @@ export async function askThread(
   // The request body is the cron marker's JSON with the session beside it;
   // the parser ignores what it does not read and bounds everything it does.
   const spec = parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
-  if (typeof session !== "string" || !SESSION_ID.test(session) || !spec)
+  const ttlMs = questionTtlMs(body.ttl)
+  if (
+    typeof session !== "string" ||
+    !SESSION_ID.test(session) ||
+    !spec ||
+    ttlMs === null
+  )
     return Response.json(
       {
         error:
-          "Invalid request: a session, a title and a question are required; never include secrets.",
+          "Invalid request: a session, a title and a question are required, a ttl is 5 minutes to 7 days; never include secrets.",
         code: "invalid_question",
       },
       { status: 400 },
-    )
-  if (waitingForAnswer(db.threadQuestion(userId, session)?.state))
-    return Response.json(
-      {
-        error: "This conversation already waits for an answer. End the turn.",
-        code: "already_waiting",
-      },
-      { status: 409 },
     )
   const ctx = await opencodeContext(db, userId)
   if (!ctx)
@@ -86,17 +139,31 @@ export async function askThread(
       },
       { status: 503 },
     )
-  const path = `/session/${session}`
-  const [raw, messages, status] = await Promise.all([
-    fetchJson(ctx.base, ctx.headers, path),
+  const info = await rootSession(ctx, session)
+  const thread = typeof info?.id === "string" ? info.id : ""
+  const title = typeof info?.title === "string" ? info.title : ""
+  // A cron run has its own way to ask (the marker its prompt teaches).
+  if (!info || /^cron-run:/.test(title))
+    return Response.json(
+      {
+        error: "Not a thread that can ask. Stop.",
+        code: "thread_not_askable",
+      },
+      { status: 409 },
+    )
+  if (waitingForAnswer(db.threadQuestion(userId, thread)?.state))
+    return Response.json(
+      {
+        error: "This thread already waits for an answer. End the turn.",
+        code: "already_waiting",
+      },
+      { status: 409 },
+    )
+  const path = `/session/${thread}`
+  const [messages, status] = await Promise.all([
     fetchJson(ctx.base, ctx.headers, `${path}/message?limit=1`),
     fetchSessionStatusMap(ctx.base, ctx.headers),
   ])
-  const info = raw as {
-    id?: unknown
-    title?: unknown
-    parentID?: unknown
-  } | null
   const asking = Array.isArray(messages) ? (messages.at(-1) as Message) : null
   // The newest message during a tool call is the assistant step that
   // issued it: that step is what the request is keyed to.
@@ -106,20 +173,12 @@ export async function askThread(
     asking.info.id
       ? asking.info.id
       : null
-  const title = typeof info?.title === "string" ? info.title : ""
   // Anything but an idle entry is a running turn (the queue gate's rule).
-  const running = status?.[session]
-  if (
-    !step ||
-    info?.id !== session ||
-    info.parentID ||
-    /^(worker|cron-run):/.test(title) ||
-    !running ||
-    running.type === "idle"
-  )
+  const running = status?.[thread]
+  if (!step || !running || running.type === "idle")
     return Response.json(
       {
-        error: "Not a conversation running a turn. Ask in chat and stop.",
+        error: "Not a thread running a turn. Ask in chat and stop.",
         code: "thread_not_askable",
       },
       { status: 409 },
@@ -129,13 +188,13 @@ export async function askThread(
     id: crypto.randomUUID(),
     userId,
     source: THREAD_QUESTION,
-    runId: `${userId}:${session}`,
+    runId: `${userId}:${thread}`,
     messageId: step,
-    label: redactSecrets(title).slice(0, 120) || "Conversation",
-    threadId: session,
+    label: askerLabel(db, userId, thread, title),
+    threadId: thread,
     spec,
     createdAt,
-    expiresAt: createdAt + QUESTION_TTL_MS,
+    expiresAt: createdAt + ttlMs,
   })
   if (!row)
     return Response.json(
@@ -150,10 +209,37 @@ export async function askThread(
     {
       waiting: true,
       question: row.id,
-      next: "End your turn now. The answer arrives as this conversation's next prompt.",
+      thread,
+      next: "End your turn now. The answer arrives as this thread's next prompt.",
     },
     { status: 201 },
   )
+}
+
+/**
+ * The answer as the thread's next prompt, the way a prompt reaches that
+ * kind of thread: a conversation through the dashboard path, a managed
+ * thread exactly as a post (same system line, same model pick).
+ */
+async function sendAnswer(
+  db: Db,
+  user: User,
+  ctx: { base: string; headers: Record<string, string>; password: string },
+  threadId: string,
+  text: string,
+): Promise<boolean> {
+  const info = (await fetchJson(
+    ctx.base,
+    ctx.headers,
+    `/session/${encodeURIComponent(threadId)}`,
+  )) as SessionInfo
+  // A thread that cannot be read is not one to post into blind.
+  if (typeof info?.id !== "string" || info.id !== threadId) return false
+  if (WORKER_TITLE.test(typeof info.title === "string" ? info.title : ""))
+    return postThreadPrompt(db, user.id, ctx.base, ctx.headers, threadId, text)
+  return sendDashboardPrompt(db, user, ctx.password, ctx.base, threadId, {
+    parts: [{ type: "text", text }],
+  })
 }
 
 /**
@@ -259,13 +345,12 @@ export async function resumeThread(
     if (resumeVerdict(tail, q.createdAt) !== "ok") return settle(false)
     if (!db.transitionQuestion(q.id, "answered", "sending")) return
     reserved = true
-    const sent = await sendDashboardPrompt(
+    const sent = await sendAnswer(
       db,
       user,
-      ctx.password,
-      ctx.base,
+      ctx,
       threadId,
-      { parts: [{ type: "text", text: threadContinuation(q) }] },
+      threadContinuation(q),
     )
     if (sent) settle(true)
   } finally {
@@ -277,4 +362,70 @@ export async function resumeThread(
 export function resumeThreadAnswers(db: Db, hub: EventHub) {
   for (const q of db.undeliveredThreadAnswers())
     void resumeThread(db, hub, q).catch(() => {})
+}
+
+/**
+ * For the dashboard: which conversation coordinates each request's thread.
+ * A council member's request is shown in its coordinator's conversation too,
+ * where the user already is. Read when the list is read, so a branch that
+ * took the council over is the coordinator it names.
+ */
+export function withCoordinators<T extends { threadId: string }>(
+  db: Db,
+  userId: string,
+  rows: T[],
+): (T & { coordinator?: string })[] {
+  return rows.map((row) => {
+    if (
+      typeof db.councilMemberBySession !== "function" ||
+      !db.councilMemberBySession(userId, row.threadId)
+    )
+      return row
+    const coordinator = delegationCreatorOf(db, userId, row.threadId)
+    return coordinator ? { ...row, coordinator } : row
+  })
+}
+
+/** A request left unanswered is raised again: first after this long. */
+export const REMIND_AFTER_MS = 10 * 60_000
+/** … then this often, for as long as it waits. */
+export const REMIND_EVERY_MS = 60 * 60_000
+
+// When each request was last raised. In memory on purpose: a restart may
+// raise a request once more, never less often than it should.
+const reminded = new Map<string, number>()
+
+/**
+ * Raises the requests the user has not answered yet, so an agent that waits
+ * is not forgotten while the dashboard is open elsewhere. The request
+ * itself is unchanged — this only says it is still owed.
+ */
+export function remindPendingQuestions(
+  db: Db,
+  hub: EventHub,
+  now = Date.now(),
+) {
+  const live = new Map<string, number>()
+  for (const q of db.pendingThreadQuestions()) {
+    if (q.expiresAt <= now) continue
+    const last = reminded.get(q.id)
+    if (now - q.createdAt < REMIND_AFTER_MS) continue
+    if (last !== undefined && now - last < REMIND_EVERY_MS) {
+      live.set(q.id, last)
+      continue
+    }
+    live.set(q.id, now)
+    hub.emit(q.userId, {
+      type: "question.reminder",
+      properties: {
+        id: q.id,
+        title: q.spec.title,
+        threadId: q.threadId,
+        coordinator:
+          withCoordinators(db, q.userId, [q])[0]?.coordinator ?? undefined,
+      },
+    })
+  }
+  reminded.clear()
+  for (const [id, at] of live) reminded.set(id, at)
 }

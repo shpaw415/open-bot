@@ -10,8 +10,10 @@ import {
   noticeFromHardwareEvent,
   noticeFromPermissionEvent,
   noticeFromPluginEvent,
+  noticeFromQuestionEvent,
   noticeFromSecurityEvent,
   pushNotice,
+  type QuestionNoticeProps,
 } from "./notices"
 import {
   armsSession,
@@ -205,6 +207,18 @@ export function AgentNotices({
           | undefined
         const id = `permission-notice-${++sequence}`
         show(deliver(noticeFromPermissionEvent(props, id), () => {}))
+        return
+      }
+      if (event.type === "question.reminder") {
+        // An agent still waiting on the user: opening the notice lands in
+        // the conversation where the request is answered.
+        const props = event.properties as QuestionNoticeProps | undefined
+        const id = `question-reminder-${++sequence}`
+        show(
+          deliver(noticeFromQuestionEvent(props, id), (sessionId) =>
+            onOpenRef.current(sessionId),
+          ),
+        )
         return
       }
       const armId = armsSession(event)

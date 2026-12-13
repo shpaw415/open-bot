@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { ThreadQuestionCards, useQuestions } from "./AgentQuestions"
 import { ChatMarkdown } from "./chat-markdown"
 import {
   applyMessageDelta,
@@ -40,9 +41,9 @@ import {
   pageMeta,
 } from "./message-page"
 import { MessageSkeletons } from "./message-skeletons"
-import { minPaneWidth } from "./side-panes"
 import { clampPreviewWidth } from "./PreviewView"
 import { PARAM_COUNCIL, PARAM_MEMBER } from "./routes"
+import { minPaneWidth } from "./side-panes"
 import Stack from "./stack"
 import { THREADS_UI } from "./texts"
 import { councilReceipt, WorkLine } from "./thread-timeline"
@@ -115,8 +116,18 @@ function subagentLabel(sub: CouncilSubagentInfo): string {
   return title || sub.sessionId.slice(0, 12)
 }
 
-function CouncilDot({ live }: { live: boolean }) {
-  return (
+function CouncilDot({
+  live,
+  sessionId,
+}: {
+  live: boolean
+  /** The member this dot names: one that asked the user waits in amber. */
+  sessionId?: string
+}) {
+  const waiting = useQuestions().pending.some(
+    (q) => sessionId !== undefined && q.threadId === sessionId,
+  )
+  const dot = (background: string) => (
     <span
       style={{
         display: "inline-block",
@@ -124,9 +135,22 @@ function CouncilDot({ live }: { live: boolean }) {
         height: 8,
         borderRadius: "50%",
         flexShrink: 0,
-        background: live ? "#2e7d32" : "rgba(127,127,127,0.45)",
+        background,
       }}
     />
+  )
+  // Waiting is said, so a reader hears it; the running states stay as they
+  // were, a color beside the label.
+  return waiting ? (
+    <span
+      role="img"
+      aria-label="En attente de votre réponse"
+      style={{ display: "inline-flex" }}
+    >
+      {dot("var(--ob-warning)")}
+    </span>
+  ) : (
+    dot(live ? "#2e7d32" : "rgba(127,127,127,0.45)")
   )
 }
 
@@ -645,6 +669,8 @@ function MemberTranscript({
         ) : rows.length === 0 ? null : (
           <CouncilRows rows={rows} />
         )}
+        {/* What this member asked the user, answered here where it works. */}
+        <ThreadQuestionCards threadId={sessionId} />
       </Stack>
       {!atBottom && rows.length > 0 ? (
         <div className="ob-jump-wrap">
@@ -711,7 +737,10 @@ export function CouncilRail({
                 minWidth: 0,
               }}
               startIcon={
-                <CouncilDot live={councilRunning(statusOf(member.sessionId))} />
+                <CouncilDot
+                  live={councilRunning(statusOf(member.sessionId))}
+                  sessionId={member.sessionId}
+                />
               }
             >
               <Box
@@ -824,6 +853,7 @@ export function CouncilStrip({
         <ChipButton
           key={member.sessionId}
           label={memberLabel(member)}
+          sessionId={member.sessionId}
           selected={member.sessionId === selectedId}
           live={councilRunning(statusOf(member.sessionId))}
           onClick={() => onSelect(member.sessionId)}
@@ -853,6 +883,7 @@ export function CouncilStrip({
 
 function ChipButton({
   label,
+  sessionId,
   selected,
   live,
   onClick,
@@ -860,6 +891,8 @@ function ChipButton({
   title,
 }: {
   label: string
+  /** The member this chip names, for its waiting mark. */
+  sessionId?: string
   selected: boolean
   live: boolean
   onClick: () => void
@@ -879,7 +912,7 @@ function ChipButton({
         px: 1,
         minWidth: 0,
       }}
-      startIcon={<CouncilDot live={live} />}
+      startIcon={<CouncilDot live={live} sessionId={sessionId} />}
     >
       <Box
         sx={{

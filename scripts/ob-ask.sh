@@ -9,20 +9,27 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS]
-  ob-ask choice --session ID --title TITLE --message TEXT [--context DETAILS] --option TEXT [--option TEXT]... [--recommended N]
-  ob-ask confirm --session ID --title TITLE --message TEXT [--context DETAILS]
+  ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
+  ob-ask choice --session ID --title TITLE --message TEXT [--context DETAILS] --option TEXT [--option TEXT]... [--recommended N] [--ttl 30m|2h|1d]
+  ob-ask confirm --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
+  ob-ask attention --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
 
-Asks the user of conversation ID (your own session id) and prints one JSON
-line. question is a free-text answer; choice is 2 to 8 options with an
-optional 1-based recommended one; confirm is ONE exact action — its targets
-and consequences in --message. Never ask for a secret, a key or a permission
-change. Use it only when the user alone can unblock the work; otherwise
-decide and continue. Ask in the user's language.
+Asks the user of thread ID (your own session id — a conversation, a council
+member or a background job) and prints one JSON line. question is a free-text
+answer; choice is 2 to 8 options with an optional 1-based recommended one;
+confirm is ONE exact action — its targets and consequences in --message.
+attention asks the user to take over this thread's screen (a sign-in, a code
+only they hold, a human check): the dashboard hands them the screen and their
+answer says it is done. Never ask for a secret, a key or a permission change.
+Use it only when the user alone can unblock the work; otherwise decide and
+continue. Ask in the user's language. --ttl bounds how long the request
+waits (5 minutes to 7 days, default 7 days); an expired one is never answered.
 
 File the request, then END YOUR TURN at once and wait: the answer arrives as
-the conversation's next prompt. Do not poll and do not act before it. One
-request per turn, and nothing but that answer authorizes a confirmed action.
+the thread's next prompt. Do not poll and do not act before it. One request
+per turn, and nothing but that answer authorizes a confirmed action. A
+council member's coordinator is told the member waits; the user answers in
+the dashboard.
 
 Exit 0 filed; 1 refused (the reason is printed); 2 usage; 3 no answer from
 the control plane — the request may or may not have been filed, so do NOT
@@ -43,6 +50,8 @@ case "$kind" in
   question) mapped=information ;;
   choice) mapped=decision ;;
   confirm) mapped=approval ;;
+  # The user's hands on this thread's screen: a plain question that names it.
+  attention) mapped=information ;;
   -h|--help|help)
     usage
     exit 0
@@ -60,6 +69,7 @@ message=""
 context=""
 options=""
 recommended=""
+ttl=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --session)
@@ -101,6 +111,11 @@ while [ $# -gt 0 ]; do
       recommended="$2"
       shift 2
       ;;
+    --ttl)
+      [ $# -ge 2 ] || need "$1"
+      ttl="$2"
+      shift 2
+      ;;
     *)
       echo "ob-ask: unknown option: $1" >&2
       usage
@@ -114,12 +129,35 @@ done
   exit 2
 }
 [ -n "$recommended" ] && recommended_json="$recommended" || recommended_json=null
+# --ttl as whole minutes: a bare number, or one followed by m, h or d.
+ttl_json=null
+if [ -n "$ttl" ]; then
+  number="${ttl%[mhd]}"
+  unit="${ttl#"$number"}"
+  case "$number" in
+    '' | *[!0-9]*)
+      echo "ob-ask: --ttl is a number of minutes, or one with m, h or d (30m, 2h, 1d)" >&2
+      usage
+      exit 2
+      ;;
+  esac
+  case "$unit" in
+    '' | m) minutes=$number ;;
+    h) minutes=$((number * 60)) ;;
+    d) minutes=$((number * 1440)) ;;
+  esac
+  ttl_json=$minutes
+fi
+screen_json=false
+[ "$kind" = attention ] && screen_json=true
 
 body=$(jq -cn --arg session "$session" --arg kind "$mapped" \
   --arg title "$title" --arg question "$message" --arg context "$context" \
   --argjson options "[$options]" --argjson recommended "$recommended_json" \
+  --argjson ttl "$ttl_json" --argjson screen "$screen_json" \
   '{session:$session, kind:$kind, title:$title, question:$question,
-    context:$context, options:$options, recommended:$recommended}')
+    context:$context, options:$options, recommended:$recommended,
+    ttl:$ttl, screen:$screen}')
 
 # One request, never replayed: a lost answer is an unknown outcome, not a
 # failure, and repeating the ask could file it twice.
@@ -146,7 +184,7 @@ case "$http" in
 esac
 case "$http" in
   2*)
-    printf '%s' "$out" | jq '{waiting, question, next}'
+    printf '%s' "$out" | jq '{waiting, question, thread, next}'
     ;;
   *)
     reason=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || reason=""
