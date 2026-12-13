@@ -4,9 +4,15 @@ usage() {
   cat <<'HELP'
 ob-secret request --session SESSION --operation OP [--target TARGET] [--source SLOT]
   vault.store               protected/github, protected/cloudflare or SLOT (save and link)
-    For an application: --target quick-tool/TOOL/ALIAS --destination https://api.example.com/path
+    For an API: --target api/SERVICE/ALIAS --destination https://api.example.com/path
     --method GET|POST --expires-in SECONDS (60..2592000 from request, no query or fragment)
-  quick-tool.use            --source quick-tool/TOOL/ALIAS (Bearer, no body, status only)
+    For multiple routes replace --destination and --method with up to 12 repeated
+    --endpoint 'GET https://api.example.com/items' --endpoint 'POST https://api.example.com/orders'
+    Optional --auth-header X-API-Key (header name only; defaults to Authorization: Bearer)
+  api.request               --source api/SERVICE/ALIAS (status only)
+    Select exactly one --endpoint 'METHOD URL' when the slot has several.
+    GET: repeat --query 'name=value' (unencoded). POST: --json '{"count":2}'
+    Query and JSON are public request data. Never put credentials in them.
   vault.link | vault.revoke SLOT (link or unlink the matching protected token)
 ob-secret vault             List protected slot metadata. Use --source SLOT for a linked operation:
   github.repo.check         OWNER/REPO
@@ -26,6 +32,8 @@ case ${1:-} in
     shift
     session='' operation='' target='' source=''
     destination='' method='' expiry=''
+    auth_header='' json='' query=()
+    endpoints=()
     while (( $# )); do
       (( $# >= 2 )) || usage 2
       case $1 in
@@ -36,17 +44,35 @@ case ${1:-} in
         --destination) destination=$2 ;;
         --method) method=$2 ;;
         --expires-in) expiry=$2 ;;
+        --auth-header) [[ -n $2 ]] || usage 2; auth_header=$2 ;;
+        --query) query+=("$2") ;;
+        --endpoint) [[ -n $2 ]] || usage 2; endpoints+=("$2") ;;
+        --json) [[ -n $2 ]] || usage 2; json=$2 ;;
         *) usage 2 ;;
       esac
       shift 2
     done
     [[ -n $session && -n $operation ]] || usage 2
-    if [[ -n $destination$method$expiry ]]; then
-      [[ $operation == vault.store && -n $destination && $method =~ ^(GET|POST)$ && $expiry =~ ^[0-9]{1,7}$ ]] || usage 2
+    if [[ -n $destination$method$expiry$auth_header ]]; then
+      [[ $operation == vault.store && $expiry =~ ^[0-9]{1,7}$ ]] || usage 2
+      if [[ -n $destination$method ]]; then
+        [[ -n $destination && $method =~ ^(GET|POST)$ ]] || usage 2
+      fi
     fi
+    if (( ${#endpoints[@]} )); then
+      [[ $operation == vault.store && -n $expiry || ( $operation == api.request || $operation == quick-tool.use ) && ${#endpoints[@]} == 1 ]] || usage 2
+    fi
+    routes=$(jq -cn --args '$ARGS.positional' -- "${endpoints[@]}")
     body=$(jq -cn --arg sessionId "$session" --arg operation "$operation" --arg target "$target" --arg source "$source" \
       --arg destination "$destination" --arg method "$method" --arg expiry "$expiry" \
-      '{sessionId:$sessionId,operation:$operation,target:$target,source:$source} + (if $expiry == "" then {} else {destination:$destination,method:$method,expiresIn:($expiry|tonumber)} end)')
+      --arg authHeader "$auth_header" --arg json "$json" --argjson routes "$routes" --args \
+      '{sessionId:$sessionId,operation:$operation,target:$target,source:$source}
+       + (if $expiry == "" then {} else {expiresIn:($expiry|tonumber)} end)
+       + (if $destination == "" then {} else {destination:$destination,method:$method} end)
+       + (if ($routes|length)==0 then {} elif $operation=="vault.store" then {endpoints:$routes} else {endpoint:$routes[0]} end)
+       + (if $authHeader == "" then {} else {authHeader:$authHeader} end)
+       + (if $json == "" then {} else {json:$json} end)
+       + (if ($ARGS.positional|length)>0 then {query:$ARGS.positional} else {} end)' -- "${query[@]}")
     set -- -H 'Content-Type: application/json' --data "$body" "$base" ;;
   status|cancel)
     [[ $# == 2 && $2 =~ ^sr_[a-f0-9-]+$ ]] || usage 2

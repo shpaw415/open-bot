@@ -4,37 +4,82 @@ import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
 import {
   applicationTarget,
+  canonicalTarget,
+  type Binding,
   protectedVault,
   type Slot,
   slots,
 } from "./protected-vault"
 
-function declare(target: unknown, input: Record<string, unknown>): Slot | null {
-  const app = applicationTarget(target)
-  const { destination, method, expiresIn } = input
+function endpoint(value: unknown) {
+  if (typeof value !== "string") return null
+  const method = value.startsWith("GET ")
+    ? "GET"
+    : value.startsWith("POST ")
+      ? "POST"
+      : null
+  if (!method) return null
+  const destination = value.slice(method.length + 1)
   if (
-    !app ||
-    typeof destination !== "string" ||
     destination.length > 512 ||
     !/^https:\/\/(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}\/[\w./~-]*$/.test(
       destination,
     ) ||
     URL.parse(destination)?.href !== destination ||
-    (method !== "GET" && method !== "POST") ||
+    /(?:^|\.)(localhost|local|internal|github\.com|cloudflare\.com)$/.test(
+      new URL(destination).hostname,
+    )
+  )
+    return null
+  return { method, destination } as const
+}
+function allowed(binding: Binding) {
+  return binding.endpoints ?? [`${binding.method} ${binding.destination}`]
+}
+function declare(target: unknown, input: Record<string, unknown>): Slot | null {
+  const app = applicationTarget(target)
+  const { destination, method, expiresIn, authHeader } = input
+  // Credential headers only: never let a declaration set routing or framing.
+  if (
+    authHeader !== undefined &&
+    (typeof authHeader !== "string" ||
+      authHeader.length > 64 ||
+      !/^(?:[a-z][a-z0-9]*-)*(?:key|token|apikey|secret)$/i.test(authHeader) ||
+      /^(?:proxy|sec|x-forwarded)-/i.test(authHeader))
+  )
+    return null
+  const endpoints = input.endpoints === undefined ? [] : input.endpoints
+  if (!Array.isArray(endpoints)) return null
+  const pairs = [...endpoints]
+  if (destination !== undefined || method !== undefined) {
+    if (
+      typeof destination !== "string" ||
+      (method !== "GET" && method !== "POST")
+    )
+      return null
+    pairs.unshift(`${method} ${destination}`)
+  }
+  const first = endpoint(pairs[0])
+  if (
+    !app ||
+    !first ||
+    pairs.length > 12 ||
+    new Set(pairs).size !== pairs.length ||
+    !pairs.every(endpoint) ||
     typeof expiresIn !== "number" ||
     !Number.isInteger(expiresIn) ||
     expiresIn < 60 ||
     expiresIn > 2592000
   )
     return null
-  const host = new URL(destination).hostname
-  if (
-    /(?:^|\.)(localhost|local|internal|github\.com|cloudflare\.com)$/.test(host)
-  )
-    return null
   return {
     ...app,
-    binding: { destination, method, expiresAt: Date.now() + expiresIn * 1000 },
+    binding: {
+      ...first,
+      ...(pairs.length > 1 ? { endpoints: pairs } : {}),
+      ...(authHeader ? { authHeader } : {}),
+      expiresAt: Date.now() + expiresIn * 1000,
+    },
   }
 }
 
@@ -49,6 +94,7 @@ export function publicAddress(ip: string) {
 }
 
 type Operation = {
+  jsonBody?: string
   vault?: {
     slot: Slot
     revision: string | null
@@ -102,6 +148,21 @@ function operation(name: unknown, target: unknown): Operation | null {
   return null
 }
 
+function queryString(entries: unknown) {
+  if (!Array.isArray(entries) || !entries.length || entries.length > 32)
+    return null
+  const params = new URLSearchParams()
+  for (const entry of entries) {
+    if (typeof entry !== "string") return null
+    const i = entry.indexOf("=")
+    if (i < 1 || !/^[a-zA-Z0-9_.[\]-]{1,64}$/.test(entry.slice(0, i)))
+      return null
+    params.append(entry.slice(0, i), entry.slice(i + 1))
+  }
+  const encoded = params.toString()
+  return encoded.length <= 2048 ? `?${encoded}` : null
+}
+
 export async function executeSecret(
   op: Operation,
   token: string,
@@ -113,8 +174,12 @@ export async function executeSecret(
     app &&
     (!address ||
       !publicAddress(address) ||
-      app.destination !== op.url ||
-      app.method !== op.method ||
+      !allowed(app).includes(`${op.method} ${op.url.split("?")[0]}`) ||
+      op.url.includes("#") ||
+      new URL(op.url).href !== op.url ||
+      (op.method === "POST"
+        ? op.url.includes("?")
+        : op.jsonBody !== undefined) ||
       app.expiresAt <= Date.now())
   )
     return "refused"
@@ -134,7 +199,7 @@ export async function executeSecret(
               "--resolve",
               `${new URL(op.url).hostname}:443:${address}`,
               "--request",
-              app.method,
+              op.method,
             ]
           : []),
         "-s",
@@ -142,6 +207,9 @@ export async function executeSecret(
         "12",
         "-H",
         "@-",
+        ...(app && op.jsonBody
+          ? ["-H", "Content-Type: application/json", "--data-raw", op.jsonBody]
+          : []),
         "-o",
         "/dev/null",
         "-w",
@@ -151,7 +219,11 @@ export async function executeSecret(
       {
         env: {},
         cwd: "/",
-        stdin: Buffer.from(`Authorization: Bearer ${token}\n`),
+        stdin: Buffer.from(
+          app?.authHeader
+            ? `${app.authHeader}: ${token}\n`
+            : `Authorization: Bearer ${token}\n`,
+        ),
         stdout: "pipe",
         stderr: "ignore",
       },
@@ -246,20 +318,54 @@ export class SecretRequests {
     source: unknown,
     input: Record<string, unknown>,
   ): Operation | null {
-    const declaring = ["destination", "method", "expiresIn"].some((k) =>
-      Object.hasOwn(input, k),
-    )
+    if (name !== "api.request" && ("query" in input || "json" in input))
+      return null
+    if ("endpoint" in input && name !== "api.request") return null
+    const declaring = [
+      "destination",
+      "method",
+      "expiresIn",
+      "authHeader",
+      "endpoints",
+    ].some((k) => Object.hasOwn(input, k))
     if (declaring && (name !== "vault.store" || source)) return null
-    if (name === "quick-tool.use") {
+    if (name === "api.request") {
       const slot = this.vault.application(owner, source)
       if (!slot || target !== "") return null
+      const query = input.query === undefined ? "" : queryString(input.query)
+      const choices = allowed(slot.binding)
+      const choice =
+        input.endpoint === undefined && choices.length === 1
+          ? choices[0]
+          : input.endpoint
+      if (typeof choice !== "string" || !choices.includes(choice)) return null
+      const selected = endpoint(choice)
+      if (!selected || query === null || (query && selected.method !== "GET"))
+        return null
+      let jsonBody: string | undefined
+      if (input.json !== undefined) {
+        if (
+          selected.method !== "POST" ||
+          typeof input.json !== "string" ||
+          Buffer.byteLength(input.json) > 4096
+        )
+          return null
+        try {
+          const parsed = JSON.parse(input.json)
+          if (!parsed || typeof parsed !== "object") return null
+          jsonBody = JSON.stringify(parsed)
+        } catch {
+          return null
+        }
+      }
       const { linked, revision } = this.vault.metadata(owner, slot)
       return linked
         ? {
             label: slot.label,
             action: "Send application token once",
-            url: slot.binding.destination,
-            method: slot.binding.method,
+            url: selected.destination + query,
+            jsonBody,
+            method: selected.method,
             vault: { slot, revision, mode: "use", link: true },
           }
         : null
@@ -299,10 +405,10 @@ export class SecretRequests {
     const link = mode !== "revoke" && (linked || target === slot.target)
     const action =
       mode === "store"
-        ? `${revision ? "Replace" : "Save"} encrypted token${link ? " and link Quick Tool" : ""}`
+        ? `${revision ? "Replace" : "Save"} encrypted token${link ? " and enable API requests" : ""}`
         : mode === "link"
-          ? "Link saved token to Quick Tool"
-          : "Revoke Quick Tool link; keep saved token"
+          ? "Enable API requests with the saved token"
+          : "Disable API requests and keep the saved token"
     return {
       label: slot.label,
       method: "POST",
@@ -355,7 +461,7 @@ export class SecretRequests {
         mode: unknown
       }
       const slot =
-        slots.find((s) => s.target === input?.target) ??
+        slots.find((s) => s.target === canonicalTarget(input?.target)) ??
         this.vault.application(userId, input?.target)
       if (
         !slot ||
@@ -377,9 +483,11 @@ export class SecretRequests {
       const sessionId = input?.sessionId
       const op = this.resolve(
         userId,
-        input?.operation,
-        input?.target ?? "",
-        input?.source,
+        input?.operation === "quick-tool.use"
+          ? "api.request"
+          : input?.operation,
+        canonicalTarget(input?.target ?? ""),
+        canonicalTarget(input?.source),
         input ?? {},
       )
       if (
@@ -396,6 +504,11 @@ export class SecretRequests {
               "destination",
               "method",
               "expiresIn",
+              "authHeader",
+              "endpoints",
+              "endpoint",
+              "query",
+              "json",
             ].includes(k),
         )
       )

@@ -2,11 +2,18 @@ import { useEffect, useRef, useState } from "react"
 import type { useEventStream } from "./hooks"
 
 type Card = {
+  jsonBody?: string
   vault?: {
     mode: "store" | "link" | "revoke" | "use"
     slot: {
       target: string
-      binding?: { method: string; destination: string; expiresAt: number }
+      binding?: {
+        method: string
+        destination: string
+        expiresAt: number
+        authHeader?: string
+        endpoints?: string[]
+      }
     }
   }
   id: string
@@ -150,13 +157,30 @@ function SecretCard({
               <div>
                 {card.vault?.mode !== "use" && (
                   <code>
-                    {binding.method} {binding.destination}
+                    {(
+                      binding.endpoints ?? [
+                        `${binding.method} ${binding.destination}`,
+                      ]
+                    ).map((pair) => (
+                      <span key={pair} style={{ display: "block" }}>
+                        {pair}
+                      </span>
+                    ))}
                   </code>
                 )}
                 <div>
-                  Bearer token · Access ends{" "}
-                  {new Date(binding.expiresAt).toLocaleString()}
+                  {binding.authHeader
+                    ? `Key header: ${binding.authHeader}`
+                    : "Authorization: Bearer"}{" "}
+                  · Access ends {new Date(binding.expiresAt).toLocaleString()}
                 </div>
+                {card.jsonBody && (
+                  <pre
+                    style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+                  >
+                    {card.jsonBody}
+                  </pre>
+                )}
                 Use only a token issued for this application.
               </div>
             )}
@@ -217,8 +241,8 @@ function SecretCard({
                   : card.vault && card.vault.mode !== "use"
                     ? {
                         store: "Save securely",
-                        link: "Link token",
-                        revoke: "Revoke link",
+                        link: "Enable API access",
+                        revoke: "Disable API access",
                       }[card.vault.mode]
                     : card.method === "POST"
                       ? binding

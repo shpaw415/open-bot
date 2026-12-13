@@ -20,15 +20,17 @@ export const slots = [
   {
     provider: "github",
     label: "GitHub token",
-    target: "quick-tool/github/GITHUB_TOKEN",
+    target: "api/github/GITHUB_TOKEN",
   },
   {
     provider: "cloudflare",
     label: "Cloudflare API token",
-    target: "quick-tool/cloudflare/CLOUDFLARE_API_TOKEN",
+    target: "api/cloudflare/CLOUDFLARE_API_TOKEN",
   },
 ] as const
 export type Binding = {
+  endpoints?: string[]
+  authHeader?: string
   destination: string
   method: "GET" | "POST"
   expiresAt: number
@@ -43,12 +45,22 @@ type Entry = {
   binding?: Binding
 }
 
-export function applicationTarget(target: unknown) {
+export function canonicalTarget(value: unknown) {
+  return typeof value === "string"
+    ? value.replace(/^quick-tool\/(?=[^/]+\/)/, "api/")
+    : value
+}
+
+// v1 filenames and AES-GCM authenticated data must keep their original IDs.
+function storageId(target: string) {
+  return target.replace(/^api\//, "quick-tool/")
+}
+
+export function applicationTarget(value: unknown) {
+  const target = canonicalTarget(value)
   if (typeof target !== "string") return null
   const match =
-    /^quick-tool\/([a-z][a-z0-9_-]{0,62})\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(
-      target,
-    )
+    /^api\/([a-z][a-z0-9_-]{0,62})\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(target)
   if (
     !match ||
     slots.some(
@@ -60,13 +72,13 @@ export function applicationTarget(target: unknown) {
     return null
   return {
     target,
-    label: `Application: ${match[1]} / ${match[2]}`,
+    label: `API: ${match[1]} / ${match[2]}`,
     provider: "application" as const,
   }
 }
 function filename(slot: Pick<Slot, "provider" | "target">) {
   return slot.provider === "application"
-    ? `app.${Buffer.from(slot.target).toString("base64url")}`
+    ? `app.${Buffer.from(storageId(slot.target)).toString("base64url")}`
     : slot.provider
 }
 
@@ -107,7 +119,7 @@ export class ProtectedVault {
       this.key(),
       bytes.subarray(0, 12),
     )
-    cipher.setAAD(Buffer.from(JSON.stringify([owner, slot.target])))
+    cipher.setAAD(Buffer.from(JSON.stringify([owner, storageId(slot.target)])))
     cipher.setAuthTag(bytes.subarray(12, 28))
     return JSON.parse(
       Buffer.concat([
@@ -172,6 +184,9 @@ export class ProtectedVault {
         mode !== "store" &&
         (binding.destination !== old?.binding?.destination ||
           binding.method !== old.binding.method ||
+          binding.authHeader !== old.binding.authHeader ||
+          JSON.stringify(binding.endpoints) !==
+            JSON.stringify(old.binding.endpoints) ||
           binding.expiresAt !== old.binding.expiresAt)
       )
         return null
@@ -183,7 +198,7 @@ export class ProtectedVault {
       mode === "store" ? linkOnSave || !!old?.linked : mode === "link"
     const iv = randomBytes(12),
       cipher = createCipheriv("aes-256-gcm", this.key(true), iv)
-    cipher.setAAD(Buffer.from(JSON.stringify([owner, slot.target])))
+    cipher.setAAD(Buffer.from(JSON.stringify([owner, storageId(slot.target)])))
     const payload = Buffer.concat([
       cipher.update(
         JSON.stringify({

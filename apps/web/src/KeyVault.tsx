@@ -75,7 +75,13 @@ function fieldSaved(entry: VaultEntry | undefined, field: string) {
 }
 
 type ProtectedSlot = {
-  binding?: { method: string; destination: string; expiresAt: number }
+  binding?: {
+    method: string
+    destination: string
+    expiresAt: number
+    authHeader?: string
+    endpoints?: string[]
+  }
   label: string
   target: string
   revision: string | null
@@ -131,8 +137,8 @@ function ProtectedKeys() {
     <Stack spacing={1}>
       <Typography variant="h6">Protected secrets</Typography>
       <Typography variant="body2">
-        Save or replace a token through a secure chat request. Quick Tools
-        require approval for every use.
+        Save or replace a token through a secure chat request. Each API request
+        requires your approval.
       </Typography>
       {rows.map((row) => (
         <Stack
@@ -145,7 +151,16 @@ function ProtectedKeys() {
           <strong>{row.label}</strong>
           {row.binding && (
             <span style={{ overflowWrap: "anywhere" }}>
-              {row.binding.method} {row.binding.destination} ·{" "}
+              {(
+                row.binding.endpoints ?? [
+                  `${row.binding.method} ${row.binding.destination}`,
+                ]
+              ).map((pair) => (
+                <code key={pair} style={{ display: "block" }}>
+                  {pair}
+                </code>
+              ))}
+              {row.binding.authHeader ?? "Authorization: Bearer"} ·{" "}
               {row.binding.expiresAt <= Date.now() ? "Expired" : "Expires"}{" "}
               {new Date(row.binding.expiresAt).toLocaleString()}
             </span>
@@ -156,7 +171,7 @@ function ProtectedKeys() {
               : row.binding && row.binding.expiresAt <= Date.now()
                 ? "Inactive"
                 : row.linked
-                  ? "Quick Tool linked"
+                  ? "API access enabled"
                   : "Saved"}
           </span>
           {row.revision && (
@@ -165,7 +180,7 @@ function ProtectedKeys() {
                 disabled={!!row.binding && row.binding.expiresAt <= Date.now()}
                 onClick={() => void change(row, row.linked ? "revoke" : "link")}
               >
-                {row.linked ? "Revoke link" : "Link Quick Tool"}
+                {row.linked ? "Disable API access" : "Enable API access"}
               </Button>
               <Button onClick={() => void change(row, "delete")}>Delete</Button>
             </>

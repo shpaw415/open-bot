@@ -114,7 +114,7 @@ test("expiry wakes once and deleted chats leave no request", async () => {
   f.bucket.clear("u", sessionId)
   expect((await f.call(id, f.agent)).status).toBe(404)
 })
-test("encrypted Quick Tool links persist, stay provider-bound and invalidate outstanding approvals", async () => {
+test("encrypted API links persist, stay provider-bound and invalidate outstanding approvals", async () => {
   const dir = mkdtempSync(`${tmpdir()}/ob-vault-`)
   const reopen = () => new ProtectedVault(`${dir}/data`, `${dir}/keys`)
   const f = fixture(undefined, reopen())
@@ -210,6 +210,10 @@ test("application scopes survive reopen and expire during pending approval", asy
     ).toContain("accepted")
     const list = reopen().list("u")
     expect(list).toHaveLength(3)
+    expect(list[2]?.target).toBe("api/inventory/READ_KEY")
+    expect(reopen().application("u", "api/inventory/READ_KEY")).toEqual(
+      reopen().application("u", target),
+    )
     expect(JSON.stringify(list)).not.toContain(token)
     expect(reopen().application("other", target)).toBeNull()
     for (const change of [
@@ -236,6 +240,122 @@ test("application scopes survive reopen and expire during pending approval", asy
     expect((await f.call("", f.agent, use)).status).toBe(400)
   } finally {
     setSystemTime()
+    f.bucket.clear()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test("custom header is bound at save; only public data varies at approval", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/app-http-`)
+  const f = fixture(undefined, new ProtectedVault(`${dir}/data`, `${dir}/keys`))
+  const target = "api/inventory/API_KEY"
+  const destination = "https://inventory.example.org/products"
+  const store = {
+    sessionId,
+    target,
+    destination,
+    method: "GET",
+    operation: "vault.store",
+    expiresIn: 3600,
+    authHeader: "X-API-Key",
+  }
+  const use = { sessionId, source: target, operation: "api.request" }
+  async function submit(input: unknown, save = false) {
+    const res = await f.call("", f.agent, input)
+    expect(res.status).toBe(201)
+    const card = (await res.json()) as {
+      id: string
+      url: string
+      jsonBody?: string
+      vault: { slot: { binding: { authHeader: string } } }
+    }
+    expect(card.vault.slot.binding.authHeader).toBe("X-API-Key")
+    await f.call(`/${card.id}/submit`, f.dashboard, {
+      sessionId,
+      token: save ? token : undefined,
+    })
+    return card
+  }
+  try {
+    for (const authHeader of ["Host", "X-Key\r\nOther-Key", "Content-Length"])
+      expect((await f.call("", f.agent, { ...store, authHeader })).status).toBe(
+        400,
+      )
+    await submit(store, true)
+    for (const change of [
+      { authHeader: "Other-Key" },
+      { json: "{}" },
+      { query: ["missing"] },
+    ])
+      expect((await f.call("", f.agent, { ...use, ...change })).status).toBe(
+        400,
+      )
+    const get = await submit({ ...use, query: ["q=a & b", "tag=1", "tag=2"] })
+    expect(get.url).toBe(`${destination}?q=a+%26+b&tag=1&tag=2`)
+    await submit({ ...store, method: "POST" }, true)
+    expect((await f.call("", f.agent, { ...use, query: ["q=a"] })).status).toBe(
+      400,
+    )
+    const post = await submit({ ...use, json: '{"count": 2}' })
+    expect(post.jsonBody).toBe('{"count":2}')
+    expect(f.count()).toBe(2)
+  } finally {
+    f.bucket.clear()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test("multiple endpoints require explicit selection and never mix methods and paths", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/routes-`)
+  const vault = new ProtectedVault(`${dir}/data`, `${dir}/keys`)
+  const f = fixture(undefined, vault)
+  const target = "api/shop/API_KEY"
+  const endpoints = [
+    "GET https://api.example.org/items",
+    "POST https://api.example.org/orders",
+  ]
+  const store = {
+    sessionId,
+    operation: "vault.store",
+    target,
+    endpoints,
+    expiresIn: 3600,
+  }
+  const use = { sessionId, operation: "api.request", source: target }
+  try {
+    for (const extra of [
+      endpoints[0],
+      "GET http://localhost/test",
+      "GET https://api.example.org/*",
+    ])
+      expect(
+        (
+          await f.call("", f.agent, {
+            ...store,
+            endpoints: [...endpoints, extra],
+          })
+        ).status,
+      ).toBe(400)
+    const save = await f.call("", f.agent, store)
+    expect(save.status).toBe(201)
+    const { id } = (await save.json()) as { id: string }
+    await f.call(`/${id}/submit`, f.dashboard, { sessionId, token })
+    expect(vault.application("u", target)?.binding.endpoints).toEqual(endpoints)
+    for (const endpoint of [
+      undefined,
+      "GET https://api.example.org/orders",
+      "POST https://api.example.org/items",
+    ])
+      expect((await f.call("", f.agent, { ...use, endpoint })).status).toBe(400)
+    const post = await f.call("", f.agent, {
+      ...use,
+      endpoint: endpoints[1],
+      json: '{"quantity":2}',
+    })
+    expect(await post.json()).toMatchObject({
+      method: "POST",
+      url: "https://api.example.org/orders",
+      jsonBody: '{"quantity":2}',
+    })
+  } finally {
     f.bucket.clear()
     rmSync(dir, { recursive: true, force: true })
   }
