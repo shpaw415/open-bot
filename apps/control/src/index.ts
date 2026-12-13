@@ -66,6 +66,7 @@ import {
   cleanupOpenAiBrokerForUser,
   pushTeamOpencodeAuth,
 } from "./team-apply"
+import { resumeThreadAnswers } from "./thread-questions"
 import {
   dispatchThreadQueueFlush,
   drainThreadQueues,
@@ -267,6 +268,9 @@ void reconnectDesktopNetworks()
 // queue until the next desktop sleep/wake. The drain re-runs the
 // self-gated flush for every queued session on a timer.
 setInterval(() => drainThreadQueues(db, hub), 30_000)
+// Answers the answer route could not deliver yet (the agent's turn still
+// running, a desktop waking): read again until delivered or given up.
+setInterval(() => resumeThreadAnswers(db, hub), 10_000)
 const checkingCouncils = new Set<string>()
 setInterval(() => {
   for (const { userId } of db.activeDesktops(0)) {

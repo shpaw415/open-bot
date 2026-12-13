@@ -98,6 +98,7 @@ COPY scripts/ob-group.sh /usr/local/bin/ob-group
 COPY scripts/ob-skill.sh /usr/local/bin/ob-skill
 COPY scripts/ob-report.sh /usr/local/bin/ob-report
 COPY scripts/ob-thread.sh /usr/local/bin/ob-thread
+COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask
 COPY scripts/ob-media.sh /usr/local/bin/ob-media
 COPY scripts/ob-api-key.sh /usr/local/bin/ob-api-key
 COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret

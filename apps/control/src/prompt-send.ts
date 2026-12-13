@@ -1,4 +1,5 @@
 import type { Db, User } from "@open-bot/db"
+import { askLine } from "./agent-questions"
 import { writeAgentUpload } from "./docker"
 import { applyThreadModelChoice, basicOpencodeAuth } from "./effort"
 import { JOINED_REPLY, prepareJoinedPrompt } from "./join-file"
@@ -76,6 +77,8 @@ export async function prepareDashboardPrompt(
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
     teamSystemLine(db, user.id, root),
     screenLine,
+    // How this conversation's agent asks its user and stops for the answer.
+    askLine(sessionId),
     // A split conversation: a branch holding inherited delegations, or the
     // thread a branch took them from, is told where the wakes go.
     forkHandoverLine(db, user.id, root),
