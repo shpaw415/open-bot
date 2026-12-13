@@ -259,6 +259,7 @@ import {
 import { fitSidePanes, minPaneWidth, type SidePane } from "./side-panes"
 import Stack from "./stack"
 import { TeachDialog } from "./TeachDialog"
+import { ThreadProjectPicker } from "./ThreadProjectPicker"
 import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
 import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
@@ -7556,6 +7557,12 @@ export function Workspace({
                       sessionId={sessionId}
                       subscribe={subscribe}
                       reconnects={reconnects}
+                    />
+                  )}
+                  {sessionId && !sandboxBySession.has(sessionId) && (
+                    <ThreadProjectPicker
+                      sessionId={sessionId}
+                      subscribe={subscribe}
                     />
                   )}
                   <Composer

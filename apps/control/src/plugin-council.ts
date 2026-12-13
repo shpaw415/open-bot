@@ -168,13 +168,24 @@ async function start(
   user: User,
   source: PluginRevision,
   from: string,
+  callerSessionId: string,
   daemon: Daemon,
 ) {
   const { base, headers } = daemon
-  const creator = await resolveDelegationCreator(base, headers, from)
-  if (!from || creator.warning || creator.creator !== from)
-    refusal("Provide a live coordinating chat session")
-  const model = modelForReview(db, user, from)
+  const resolved = await resolveDelegationCreator(base, headers, from, {
+    callerSessionId,
+    db,
+    userId: user.id,
+  })
+  const ok =
+    Boolean(resolved.creator) &&
+    (resolved.redirected === true ||
+      (!resolved.warning &&
+        (resolved.creator === from || (!from && Boolean(callerSessionId)))))
+  if (!ok || !resolved.creator)
+    refusal(resolved.warning ?? "Provide a live coordinating chat session")
+  const creatorId = resolved.creator
+  const model = modelForReview(db, user, creatorId)
   const previous = reviews(db, user.id).find((r) => r.path === source.path)
   if (previous && db.councilById(previous.councilId, user.id))
     refusal(
@@ -230,7 +241,7 @@ async function start(
         modelId: model.modelID,
         effort: null,
       })
-      recordDelegation(db, user.id, "council", from, sessionId, council.id)
+      recordDelegation(db, user.id, "council", creatorId, sessionId, council.id)
     }
     const row: Review = {
       history,
@@ -274,6 +285,7 @@ async function start(
       path: source.path,
       previousRounds: history.length,
       changed: focus === "Full review required" ? null : changed,
+      ...(resolved.warning ? { warning: resolved.warning } : {}),
     }
   } catch {
     throw new HttpError(
@@ -544,7 +556,16 @@ export async function pluginCouncil(
   if (!daemon.ready)
     throw new HttpError(daemon.status, daemon.error, "review_desktop")
   if (body.action === "start")
-    return start(db, user, source, String(body.from ?? ""), daemon)
+    return start(
+      db,
+      user,
+      source,
+      String(body.from ?? "").trim(),
+      typeof body.callerSessionId === "string"
+        ? body.callerSessionId.trim()
+        : "",
+      daemon,
+    )
   if (body.action === "finish") return finish(db, user, source, daemon)
   throw new HttpError(
     400,

@@ -811,6 +811,13 @@ export function personaScopeKey(scope: PersonaScope | undefined) {
   return `${scope.skills?.join(",") ?? "*"}|${scope.mcp?.join(",") ?? "*"}`
 }
 
+const THREAD_SESSION_RE =
+  /This thread's screen id \(also your session id, for ob-thread --from\) is ([A-Za-z0-9_-]{1,128})\./
+
+export function threadSessionIdFromSystem(system: string): string {
+  return THREAD_SESSION_RE.exec(system)?.[1] ?? ""
+}
+
 // The servers a scope lets a harness talk to.
 export function scopeMcpServers<T>(
   servers: Record<string, T>,

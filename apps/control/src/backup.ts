@@ -11,7 +11,7 @@ import {
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import { nextCronTime, parseCron } from "./cron"
-import { dataDir, names, opencodeImage } from "./env"
+import { dataDir, names, opencodeImage, teamVikingNames } from "./env"
 import { docker, sh } from "./shell"
 
 export const BACKUP_CONFIG_KEY = "backup_config"
@@ -58,6 +58,7 @@ export type BackupManifest = {
   trigger: "manual" | "schedule" | "pre-reset"
   label: string | null
   controlDb: { bytes: number } | null
+  sharedViking?: { volume: string; file: string; bytes: number } | null
   users: BackupUserEntry[]
   totalBytes: number
 }
@@ -70,6 +71,7 @@ export type BackupSummary = {
   label: string | null
   totalBytes: number
   hasControlDb: boolean
+  hasSharedViking?: boolean
   users: { userId: string; email: string; files: number }[]
 }
 
@@ -320,6 +322,11 @@ async function uploadToBucket(bucket: BackupBucket, id: string, dir: string) {
       name: "control.sqlite.gz",
       path: join(dir, "control.sqlite.gz"),
     })
+  if (existsSync(join(dir, "shared-viking.tar.gz")))
+    files.push({
+      name: "shared-viking.tar.gz",
+      path: join(dir, "shared-viking.tar.gz"),
+    })
   const usersDir = join(dir, "users")
   if (existsSync(usersDir)) {
     for (const key of readdirSync(usersDir)) {
@@ -486,6 +493,7 @@ export function listBackups(): BackupSummary[] {
         label: manifest.label,
         totalBytes: manifest.totalBytes,
         hasControlDb: manifest.controlDb != null,
+        ...(manifest.sharedViking ? { hasSharedViking: true } : {}),
         users: manifest.users.map((user) => ({
           userId: user.userId,
           email: user.email,
@@ -601,6 +609,13 @@ async function snapshotControlDb(filePath: string) {
   return gz.byteLength
 }
 
+export async function restoreSharedVikingVolume(id: string): Promise<boolean> {
+  const filePath = join(backupRoot(), id, "shared-viking.tar.gz")
+  if (!existsSync(filePath)) return false
+  await restoreVolumeFromFile(teamVikingNames().volume, filePath)
+  return true
+}
+
 export function restoreControlDbSnapshot(id: string) {
   const source = join(backupRoot(), id, "control.sqlite.gz")
   if (!existsSync(source)) throw new Error(`backup ${id} has no control db`)
@@ -695,6 +710,19 @@ export async function createBackup(
         )
         manifest.controlDb = { bytes }
         manifest.totalBytes += bytes
+        const tv = teamVikingNames()
+        const sharedBytes = await archiveVolume(
+          tv.volume,
+          join(staging, "shared-viking.tar.gz"),
+        )
+        if (sharedBytes > 0) {
+          manifest.sharedViking = {
+            volume: tv.volume,
+            file: "shared-viking.tar.gz",
+            bytes: sharedBytes,
+          }
+          manifest.totalBytes += sharedBytes
+        }
       }
       for (const userId of options.userIds) {
         const user = options.db.userById(userId)

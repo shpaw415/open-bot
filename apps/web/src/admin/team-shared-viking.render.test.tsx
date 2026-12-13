@@ -1,0 +1,92 @@
+import { afterAll, describe, expect, test } from "bun:test"
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+import { renderToStaticMarkup } from "react-dom/server"
+import type { TeamAdminBody } from "../api"
+
+const registered = !GlobalRegistrator.isRegistered
+if (registered) GlobalRegistrator.register()
+
+const { TeamSharedViking } = await import("./TeamSharedViking")
+
+afterAll(async () => {
+  if (registered) await GlobalRegistrator.unregister()
+})
+
+const baseShared = {
+  enabled: true,
+  deployment: "managed" as const,
+  externalUrl: null,
+  externalAuthMode: "trusted" as const,
+  externalRootKey: null,
+  companyWritePolicy: "admin" as const,
+  autoRecallProjects: true,
+  memoryMb: 4096,
+  cpuCores: 2,
+}
+
+const baseData: TeamAdminBody = {
+  config: {
+    mode: "team",
+    lockModelPicker: false,
+    lockWatchdog: false,
+    quotaDefaultTokens: null,
+    quotaBehavior: "block",
+    sharedViking: baseShared,
+    providers: {},
+  },
+  secrets: {
+    sharedViking: { hasKey: false, fields: { externalRootKey: false } },
+  },
+  catalog: [],
+  voiceProviders: [],
+  providerCatalogs: {},
+  keys: [],
+}
+
+describe("TeamSharedViking", () => {
+  test("renders managed shared OpenViking controls without blank Chips", () => {
+    const html = renderToStaticMarkup(
+      <TeamSharedViking
+        data={baseData}
+        busy={false}
+        defaultOpen
+        onUpdated={() => {}}
+      />,
+    )
+    expect(html).toContain("Shared OpenViking (Company memory)")
+    expect(html).toContain("Active")
+    expect(html).toContain("Managed container (ob-vk-team)")
+    expect(html).toContain("Restart ob-vk-team")
+    expect(html).not.toContain('label="Active"')
+  })
+
+  test("renders external OpenViking fields and clear key action when stored", () => {
+    const externalData: TeamAdminBody = {
+      ...baseData,
+      config: {
+        ...baseData.config,
+        sharedViking: {
+          ...baseShared,
+          deployment: "external",
+          externalUrl: "https://viking.acme.internal",
+        },
+      },
+      secrets: {
+        sharedViking: { hasKey: true, fields: { externalRootKey: true } },
+      },
+    }
+    const html = renderToStaticMarkup(
+      <TeamSharedViking
+        data={externalData}
+        busy={false}
+        defaultOpen
+        onUpdated={() => {}}
+      />,
+    )
+    expect(html).toContain("External OpenViking URL")
+    expect(html).toContain("https://viking.acme.internal")
+    expect(html).toContain("Test connection")
+    expect(html).toContain("Clear stored key")
+    expect(html).toContain("(stored — leave blank to keep)")
+  })
+})

@@ -68,6 +68,7 @@ import {
   scopeMcpServers,
   skillRefusal,
   TITLE_SYSTEM_PREFIX,
+  threadSessionIdFromSystem,
   threadUsage,
   usageChunk,
 } from "./providers"
@@ -560,17 +561,22 @@ type SessionAsk = SessionOpenOptions & {
 function sessionKeyFor(
   provider: CliRoute["provider"],
   opts: SessionOpenOptions,
+  threadSessionId = "",
 ) {
-  // A thread whose persona narrowed its scope reopens the session.
-  if (provider.session?.kind === "acp") return personaScopeKey(opts.scope)
-  const kind = provider.session?.kind
-  return (kind && HARNESS_TRANSPORTS[kind]?.sessionKey?.(opts)) || ""
+  const base =
+    provider.session?.kind === "acp"
+      ? personaScopeKey(opts.scope)
+      : (provider.session?.kind &&
+          HARNESS_TRANSPORTS[provider.session.kind]?.sessionKey?.(opts)) ||
+        ""
+  return threadSessionId ? `${threadSessionId}\0${base}` : base
 }
 
 // Opens the provider's session on its own protocol.
 async function openSession(
   provider: CliRoute["provider"],
   opts: SessionAsk,
+  threadSessionId = "",
 ): Promise<{
   session: SessionHandle
   systemPromptAppended: boolean
@@ -591,7 +597,7 @@ async function openSession(
     const opened = await transport.open(base)
     return {
       ...opened,
-      key: transport.sessionKey?.(base) ?? "",
+      key: sessionKeyFor(provider, base, threadSessionId),
     }
   }
   // A scoped thread asks before each tool call: the agent reads its
@@ -616,7 +622,7 @@ async function openSession(
   return {
     session: acpHandle(opened.session),
     systemPromptAppended: opened.systemPromptAppended,
-    key: personaScopeKey(opts.scope),
+    key: sessionKeyFor(provider, base, threadSessionId),
   }
 }
 
@@ -684,11 +690,14 @@ async function runSession(
     effort,
     scope,
   }
-  // A session that fixed another model or effort at startup cannot
-  // take this turn: the thread then reads as a new conversation.
-  const key = sessionKeyFor(route.provider, { ...ask } as SessionOpenOptions)
+  const threadSessionId = threadSessionIdFromSystem(flat.system)
+  const key = sessionKeyFor(
+    route.provider,
+    { ...ask } as SessionOpenOptions,
+    threadSessionId,
+  )
   const usable = conversations.filter(
-    (item) => !item.session?.live || !item.key || item.key === key,
+    (item) => !item.session?.live || item.key === key,
   )
   const continued = continuationOf(conversationView(usable), thread)
   // The same thread a live session already holds is a client's retry of
@@ -774,15 +783,19 @@ async function runSession(
   let settle: (() => void) | undefined
   try {
     if (fresh) {
-      const opened = await openSession(route.provider, {
-        env: opts.env,
-        cwd: opts.workspace,
-        config,
-        systemPrompt: flat.system,
-        hooks: conversation.hooks,
-        refused: conversation.refused,
-        ...ask,
-      })
+      const opened = await openSession(
+        route.provider,
+        {
+          env: opts.env,
+          cwd: opts.workspace,
+          config,
+          systemPrompt: flat.system,
+          hooks: conversation.hooks,
+          refused: conversation.refused,
+          ...ask,
+        },
+        threadSessionId,
+      )
       conversation.session = opened.session
       conversation.key = opened.key
       prompt = catchUpBlocks(flat, opened.systemPromptAppended)
@@ -972,6 +985,10 @@ async function runCli(
   pool: ConversationPool = new Map(),
 ): Promise<RunOutcome> {
   const flat = flattenMessages(body.messages)
+  const threadSessionId = threadSessionIdFromSystem(flat.system)
+  const runOpts = threadSessionId
+    ? { ...opts, env: { ...opts.env, OPEN_BOT_SESSION_ID: threadSessionId } }
+    : opts
   const effortRaw =
     typeof body.reasoning_effort === "string"
       ? body.reasoning_effort
@@ -980,36 +997,36 @@ async function runCli(
     effortRaw && route.model.variants.includes(effortRaw)
       ? effortRaw
       : undefined
-  const config = readOpencodeConfig(opts.env)
+  const config = readOpencodeConfig(runOpts.env)
   // Skills first: the CLI inventories its skill roots at startup.
   try {
     syncCliSkills({
-      home: opts.env.HOME || homedir(),
+      home: runOpts.env.HOME || homedir(),
       config,
       only: route.provider.id,
     })
   } catch {
     // discovery degrades to the transcript; never fail the turn
   }
-  const bin = binFor(route, opts.env)
+  const bin = binFor(route, runOpts.env)
   const session = route.provider.session
   const headless =
-    opts.env.OPEN_BOT_CLI_TRANSPORT === "headless" ||
+    runOpts.env.OPEN_BOT_CLI_TRANSPORT === "headless" ||
     (route.provider.id === "antigravity" &&
-      opts.env.OPEN_BOT_AGY_TRANSPORT === "headless")
+      runOpts.env.OPEN_BOT_AGY_TRANSPORT === "headless")
   if (session && !headless) {
     try {
       const outcome = await runSession(
         route,
         body,
-        opts,
+        runOpts,
         handlers,
         config,
         pool,
         effort,
-        opts.scope,
+        runOpts.scope,
       )
-      if (opts.trace) opts.trace.transport = session.kind
+      if (runOpts.trace) runOpts.trace.transport = session.kind
       return outcome
     } catch (error) {
       // Only a turn that never started streaming may change horses.
@@ -1018,54 +1035,54 @@ async function runCli(
       // Antigravity's headless run cannot honor a scope: its MCP servers
       // are a file every run shares and it skips permissions. A scoped
       // thread fails with the session's error rather than run outside it.
-      if (route.provider.id === "antigravity" && scoped(opts.scope))
+      if (route.provider.id === "antigravity" && scoped(runOpts.scope))
         throw new BridgeError(502, describe(error))
-      if (opts.trace) opts.trace.acpError = describe(error).slice(0, 240)
+      if (runOpts.trace) runOpts.trace.acpError = describe(error).slice(0, 240)
     }
   }
   if (route.provider.id === "codex")
     throw new BridgeError(502, "Codex has no headless run")
-  if (route.provider.id === "antigravity" && scoped(opts.scope))
+  if (route.provider.id === "antigravity" && scoped(runOpts.scope))
     throw new BridgeError(
       502,
       "The headless run cannot honor this personality's scope; remove OPEN_BOT_CLI_TRANSPORT=headless",
     )
   if (route.provider.id === "claude-code") {
     return runOnce(
-      prepareClaude(route, flat, effort, opts.env, config, opts.scope),
+      prepareClaude(route, flat, effort, runOpts.env, config, runOpts.scope),
       bin,
       route,
-      opts,
+      runOpts,
       handlers,
     )
   }
   if (route.provider.id === "antigravity") {
     // The CLI takes no MCP servers per run: the desktop's servers live in
     // its own config file, aligned here so the run sees what opencode sees.
-    if (opts.trace) opts.trace.transport = "headless"
+    if (runOpts.trace) runOpts.trace.transport = "headless"
     try {
       syncAntigravityMcp({
-        home: opts.env.HOME || homedir(),
+        home: runOpts.env.HOME || homedir(),
         config,
-        env: opts.env,
+        env: runOpts.env,
       })
     } catch {
       // the run goes ahead with whatever servers the file already holds
     }
     return runOnce(
-      prepareAntigravity(route, flat, opts.workspace),
+      prepareAntigravity(route, flat, runOpts.workspace),
       bin,
       route,
-      opts,
+      runOpts,
       handlers,
     )
   }
-  if (opts.trace) opts.trace.transport = "headless"
+  if (runOpts.trace) runOpts.trace.transport = "headless"
   // Muse fails the whole run when a configured MCP server cannot
   // start; drop the named server and retry while nothing streamed yet.
   const servers = scopeMcpServers(
-    bridgeMcpServers(config, opts.env),
-    opts.scope?.mcp,
+    bridgeMcpServers(config, runOpts.env),
+    runOpts.scope?.mcp,
   )
   const dropped = new Set<string>()
   for (;;) {
@@ -1073,10 +1090,10 @@ async function runCli(
     let emitted = 0
     try {
       return await runOnce(
-        prepareMuse(route, flat, effort, opts.workspace, plan),
+        prepareMuse(route, flat, effort, runOpts.workspace, plan),
         bin,
         route,
-        opts,
+        runOpts,
         {
           signal: handlers.signal,
           onDelta: (text) => {

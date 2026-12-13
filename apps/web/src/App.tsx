@@ -6,7 +6,7 @@ import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Admin } from "./Admin"
-import { AgentNotices } from "./AgentNotices"
+import { AgentNotices, NoticeDialog } from "./AgentNotices"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
 import { api, type Me } from "./api"
@@ -50,7 +50,12 @@ import {
 } from "./icons"
 import { Login, SetCredentials } from "./Login"
 import { createPopGuard } from "./nav-guard"
-import { clearNotices, markNoticesForSession } from "./notices"
+import {
+  clearNotices,
+  markNoticeRead,
+  markNoticesForSession,
+  type NoticeItem,
+} from "./notices"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
 import { followPluginPanels } from "./plugin-panel"
 import {
@@ -691,6 +696,7 @@ function Shell({
 }) {
   const pluginsState = usePlugins()
   const [navOpen, setNavOpen] = useState(false)
+  const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null)
   const { rail, setRailPersisted } = useRailPreference()
   const navPaperRef = useRef<HTMLDivElement | null>(null)
 
@@ -699,6 +705,7 @@ function Shell({
   useEffect(() => {
     if (!me.id) return
     clearNotices()
+    setActiveNotice(null)
   }, [me.id])
 
   const tabs = useMemo(
@@ -985,6 +992,15 @@ function Shell({
     }
 
   const openReply = makeOpenReply(focusPane, navGo)
+  const openNotice = (notice: NoticeItem) => {
+    markNoticeRead(notice.id)
+    if (notice.sessionId) {
+      setActiveNotice(null)
+      openReply(notice.sessionId)
+      return
+    }
+    setActiveNotice(notice)
+  }
   const openNewThread = makeOpenNewThread(
     focusPane,
     navGo,
@@ -1207,6 +1223,7 @@ function Shell({
       return (
         <PluginAppsView
           tabs={tabs}
+          plugins={pluginsState.plugins}
           status={pluginsViewStatus}
           selectedKey={route.view === "plugin" ? route.tab.key : ""}
           onOpen={(tab) => paneGo(pluginPath(tab))}
@@ -1384,6 +1401,7 @@ function Shell({
         navCollapsed={mobile ? undefined : rail}
         appTabs={tabs}
         onOpenThread={openReply}
+        onOpenNotice={openNotice}
         onNewThread={() => openNewThread()}
         go={navGo}
         onLogout={logout}
@@ -1549,7 +1567,12 @@ function Shell({
         </Box>
       </Drawer>
 
-      <AgentNotices onOpen={openReply} />
+      <AgentNotices onOpenNotice={openNotice} />
+      <NoticeDialog
+        notice={activeNotice}
+        onClose={() => setActiveNotice(null)}
+        onNavigate={navGo}
+      />
       <NewCronResults onOpenThread={openReply} />
 
       <ResetApprovals />

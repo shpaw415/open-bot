@@ -1103,6 +1103,136 @@ describe("resolveDelegationCreator", () => {
       (await resolveDelegationCreator(ctx.base, ctx.headers, "")).creator,
     ).toBeNull()
   })
+
+  test("authoritative callerSessionId overrides a stale --from copied from history", async () => {
+    installSessionFetch({
+      rows: {
+        orig: { id: "orig", title: "Original" },
+        fork: { id: "fork", title: "Original (fork #1)" },
+        sub: { id: "sub", title: "Subagent", parentID: "fork" },
+      },
+    })
+    const direct = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "orig",
+      {
+        callerSessionId: "fork",
+      },
+    )
+    expect(direct.creator).toBe("fork")
+    expect(direct.redirected).toBe(true)
+    expect(direct.warning).toContain("did not match the running session (fork)")
+
+    const fromSub = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "orig",
+      {
+        callerSessionId: "sub",
+      },
+    )
+    expect(fromSub.creator).toBe("fork")
+    expect(fromSub.redirected).toBe(true)
+
+    const omitted = await resolveDelegationCreator(ctx.base, ctx.headers, "", {
+      callerSessionId: "fork",
+    })
+    expect(omitted).toEqual({ creator: "fork", warning: null })
+
+    const matching = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "fork",
+      {
+        callerSessionId: "fork",
+      },
+    )
+    expect(matching).toEqual({ creator: "fork", warning: null })
+  })
+
+  test("fork-lineage check redirects an idle ancestor --from to the sole active forked branch", async () => {
+    const forkDb = {
+      threadForks: () => [
+        {
+          userId: "u1",
+          sessionId: "fork1",
+          sourceSessionId: "orig",
+          messageId: "m1",
+          createdAt: 100,
+        },
+        {
+          userId: "u1",
+          sessionId: "fork2",
+          sourceSessionId: "fork1",
+          messageId: "m2",
+          createdAt: 200,
+        },
+      ],
+    } as unknown as Db
+    installSessionFetch({
+      rows: {
+        orig: { id: "orig", title: "Original" },
+        fork1: { id: "fork1", title: "Original (fork #1)" },
+        fork2: { id: "fork2", title: "Original (fork #2)" },
+      },
+      status: { fork2: { type: "busy" } },
+    })
+    const redirected = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "orig",
+      { db: forkDb, userId: "u1" },
+    )
+    expect(redirected.creator).toBe("fork2")
+    expect(redirected.redirected).toBe(true)
+    expect(redirected.warning).toContain("fork2")
+
+    installSessionFetch({
+      rows: {
+        orig: { id: "orig", title: "Original" },
+        fork1: { id: "fork1", title: "Original (fork #1)" },
+        fork2: { id: "fork2", title: "Original (fork #2)" },
+      },
+      status: { orig: { type: "busy" }, fork2: { type: "busy" } },
+    })
+    const activeOrig = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "orig",
+      { db: forkDb, userId: "u1" },
+    )
+    expect(activeOrig).toEqual({ creator: "orig", warning: null })
+
+    installSessionFetch({
+      rows: {
+        orig: { id: "orig", title: "Original" },
+        fork1: { id: "fork1", title: "Original (fork #1)" },
+        fork2: { id: "fork2", title: "Original (fork #2)" },
+      },
+      status: { fork1: { type: "busy" }, fork2: { type: "busy" } },
+    })
+    const ambiguous = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "orig",
+      { db: forkDb, userId: "u1" },
+    )
+    expect(ambiguous.creator).toBeNull()
+    expect(ambiguous.warning).toContain("multiple related forked threads")
+
+    installSessionFetch({
+      rows: { orig: { id: "orig", title: "Original" } },
+      status: {},
+    })
+    const allIdle = await resolveDelegationCreator(
+      ctx.base,
+      ctx.headers,
+      "orig",
+      { db: forkDb, userId: "u1" },
+    )
+    expect(allIdle).toEqual({ creator: "orig", warning: null })
+  })
 })
 
 // The stamp an internal prompt carries right after its first sentence

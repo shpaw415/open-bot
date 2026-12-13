@@ -640,6 +640,9 @@ case "$cmd" in
     if [ -n "$from" ]; then
       body=$(printf '%s' "$body" | jq --arg from "$from" '. + {from: $from}')
     fi
+    if [ -z "$sandbox" ] && [ -n "${OPEN_BOT_SESSION_ID:-}" ]; then
+      body=$(printf '%s' "$body" | jq --arg caller "$OPEN_BOT_SESSION_ID" '. + {callerSessionId: $caller}')
+    fi
     if [ -n "$steps" ]; then
       body=$(printf '%s' "$body" | jq '. + {steps: "unlimited"}')
     fi

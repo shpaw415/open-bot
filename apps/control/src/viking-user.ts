@@ -7,13 +7,22 @@ function encodeSegment(value: string) {
   return Buffer.from(value, "utf8").toString("base64url")
 }
 
-export function vikingUserKey(rootKey: string) {
-  const secret = sha256(`${vikingUserId}\0${rootKey}`)
+export function vikingAccountUserKey(
+  accountId: string,
+  userId: string,
+  rootKey: string,
+  seed = rootKey,
+) {
+  const secret = sha256(`${userId}\0${seed}`)
   return [
-    encodeSegment(vikingAccountId),
-    encodeSegment(vikingUserId),
+    encodeSegment(accountId),
+    encodeSegment(userId),
     encodeSegment(secret),
   ].join(".")
+}
+
+export function vikingUserKey(rootKey: string) {
+  return vikingAccountUserKey(vikingAccountId, vikingUserId, rootKey)
 }
 
 async function issuedKey(response: Response) {
@@ -25,6 +34,143 @@ async function issuedKey(response: Response) {
       : body
   if (!("user_key" in result)) return ""
   return typeof result.user_key === "string" ? result.user_key : ""
+}
+
+export async function ensureVikingAccount(
+  baseUrl: string,
+  rootKey: string,
+  accountId: string,
+  adminUserId: string,
+  seed?: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  const base = baseUrl.replace(/\/+$/, "")
+  const response = await fetchImpl(`${base}/api/v1/admin/accounts`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-api-key": rootKey,
+    },
+    body: JSON.stringify({
+      account_id: accountId,
+      admin_user_id: adminUserId,
+      ...(seed ? { seed } : {}),
+    }),
+    signal: AbortSignal.timeout(15000),
+  })
+  if (response.status === 409) return ""
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 300)
+    throw new Error(
+      `OpenViking account bootstrap failed (${response.status}${detail ? `: ${detail}` : ""})`,
+    )
+  }
+  const issued = await issuedKey(response)
+  if (seed && issued) {
+    const expected = vikingAccountUserKey(accountId, adminUserId, rootKey, seed)
+    if (issued !== expected) {
+      throw new Error(
+        "OpenViking issued a user key that does not match the seeded derivation",
+      )
+    }
+  }
+  return issued
+}
+
+export async function ensureVikingAccountUser(
+  baseUrl: string,
+  rootKey: string,
+  accountId: string,
+  userId: string,
+  role: "user" | "admin" = "user",
+  seed?: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  const base = baseUrl.replace(/\/+$/, "")
+  const response = await fetchImpl(
+    `${base}/api/v1/admin/accounts/${encodeURIComponent(accountId)}/users`,
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": rootKey,
+      },
+      body: JSON.stringify({
+        user_id: userId,
+        role,
+        ...(seed ? { seed } : {}),
+      }),
+      signal: AbortSignal.timeout(15000),
+    },
+  )
+  if (response.status === 409) return ""
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 300)
+    throw new Error(
+      `OpenViking user registration failed (${response.status}${detail ? `: ${detail}` : ""})`,
+    )
+  }
+  const issued = await issuedKey(response)
+  if (seed && issued) {
+    const expected = vikingAccountUserKey(accountId, userId, rootKey, seed)
+    if (issued !== expected) {
+      throw new Error(
+        "OpenViking issued a user key that does not match the seeded derivation",
+      )
+    }
+  }
+  return issued
+}
+
+export async function deleteVikingAccount(
+  baseUrl: string,
+  rootKey: string,
+  accountId: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  const base = baseUrl.replace(/\/+$/, "")
+  const response = await fetchImpl(
+    `${base}/api/v1/admin/accounts/${encodeURIComponent(accountId)}`,
+    {
+      method: "DELETE",
+      headers: { "x-api-key": rootKey },
+      signal: AbortSignal.timeout(30000),
+    },
+  )
+  if (response.status === 404) return false
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 300)
+    throw new Error(
+      `OpenViking account deletion failed (${response.status}${detail ? `: ${detail}` : ""})`,
+    )
+  }
+  return true
+}
+
+export async function removeVikingAccountUser(
+  baseUrl: string,
+  rootKey: string,
+  accountId: string,
+  userId: string,
+  fetchImpl: typeof fetch = fetch,
+) {
+  const base = baseUrl.replace(/\/+$/, "")
+  const response = await fetchImpl(
+    `${base}/api/v1/admin/accounts/${encodeURIComponent(accountId)}/users/${encodeURIComponent(userId)}`,
+    {
+      method: "DELETE",
+      headers: { "x-api-key": rootKey },
+      signal: AbortSignal.timeout(15000),
+    },
+  )
+  if (response.status === 404) return false
+  if (!response.ok) {
+    const detail = (await response.text()).slice(0, 300)
+    throw new Error(
+      `OpenViking user removal failed (${response.status}${detail ? `: ${detail}` : ""})`,
+    )
+  }
+  return true
 }
 
 export async function ensureVikingUser(baseUrl: string, rootKey: string) {

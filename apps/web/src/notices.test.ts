@@ -5,6 +5,8 @@ import {
   markNoticeRead,
   markNoticesForSession,
   NOTICE_CAP,
+  noticeFromHardwareEvent,
+  noticeFromPermissionEvent,
   noticeFromPluginEvent,
   noticeFromSecurityEvent,
   pushNotice,
@@ -12,6 +14,7 @@ import {
   subscribeNotices,
   unreadNoticeCount,
 } from "./notices"
+import { parseRoute } from "./routes"
 
 function reset() {
   clearNotices()
@@ -183,5 +186,42 @@ describe("notices — event mapping", () => {
     expect(readNotices()).toHaveLength(1)
     expect(readNotices()[0].href).toBe("/config/security")
     expect(notice.read).toBe(false)
+    expect(parseRoute(notice.href ?? "", []).route).toEqual({
+      view: "config",
+      tab: "security",
+    })
+  })
+
+  test("hardware events map to the real /config/hardware route", () => {
+    const notice = noticeFromHardwareEvent(
+      {
+        title: "Desktop memory pressure",
+        body: "RAM at 92% of the container cap.",
+        percent: 92.4,
+      },
+      "id-5",
+    )
+    expect(notice.kind).toBe("hardware")
+    expect(notice.title).toBe("Desktop memory pressure (92%)")
+    expect(notice.body).toBe("RAM at 92% of the container cap.")
+    expect(notice.href).toBe("/config/hardware")
+    expect(notice.sessionId).toBeUndefined()
+    expect(parseRoute(notice.href ?? "", []).route).toEqual({
+      view: "config",
+      tab: "hardware",
+    })
+  })
+
+  test("permission events preserve sessionId when present and omit it when absent", () => {
+    const withThread = noticeFromPermissionEvent(
+      { title: "Blocked", body: "Denied bash", sessionId: "ses_1" },
+      "id-6",
+    )
+    expect(withThread.sessionId).toBe("ses_1")
+    const withoutThread = noticeFromPermissionEvent(
+      { title: "Blocked", body: "Denied bash" },
+      "id-7",
+    )
+    expect(withoutThread.sessionId).toBeUndefined()
   })
 })

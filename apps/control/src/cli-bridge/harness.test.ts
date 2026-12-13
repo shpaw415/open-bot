@@ -41,6 +41,7 @@ function stubBin(kind: string) {
 type Row = {
   kind: string
   pid: number
+  sessionId?: string
   argv?: string[]
   prompt?: string
   sessionStart?: Record<string, unknown>
@@ -764,4 +765,30 @@ test("a refusal is told to the thread, under the agent's words or alone", () => 
   )
   expect(refusalReply(["a", "b"])).toContain("skills outside its scope (a, b)")
   expect(refusalReply([])).toBe("")
+})
+
+test("a tail-forked thread opens a fresh harness session with its own OPEN_BOT_SESSION_ID", async () => {
+  const sysFor = (id: string) => ({
+    role: "system",
+    content: `This thread's screen id (also your session id, for ob-thread --from) is ${id}.`,
+  })
+  const ask = await completions()
+  const first = await ask({
+    model: "haiku",
+    messages: [sysFor("ses_orig"), user("first question")],
+  })
+  expect(answer(first)).toBe("session-1")
+  const forked = await ask({
+    model: "haiku",
+    messages: [
+      sysFor("ses_fork"),
+      user("first question"),
+      reply(answer(first) ?? ""),
+      user("start a council"),
+    ],
+  })
+  expect(answer(forked)).toBe("session-1")
+  const spawns = launches("claude").filter((row) => row.argv)
+  expect(spawns).toHaveLength(2)
+  expect(spawns.map((row) => row.sessionId)).toEqual(["ses_orig", "ses_fork"])
 })

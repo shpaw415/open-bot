@@ -5,6 +5,28 @@ import {
   type PluginsViewStatus,
   type PluginTab,
 } from "./plugin-tabs"
+import type { InstalledPluginInfo } from "./plugin-ui"
+
+function installedPlugin(
+  overrides: Partial<InstalledPluginInfo> = {},
+): InstalledPluginInfo {
+  return {
+    id: "inst-stock",
+    pluginId: "stock",
+    version: "1.0.0",
+    name: "Stock",
+    description: "Inventory",
+    author: "open-bot",
+    repo: "shpaw415/stock",
+    enabled: true,
+    permissions: [],
+    manifest: {},
+    readme: null,
+    createdAt: 0,
+    updatedAt: 0,
+    ...overrides,
+  }
+}
 
 function tab(id: string): PluginTab {
   return {
@@ -176,5 +198,79 @@ describe("PluginAppsView — selection lives in the route (V03)", () => {
     // …and no app pane is silently opened (the old first-app contract)
     expect(html).not.toContain(">grid</h1>")
     expect(html).not.toContain(">leads</h1>")
+  })
+
+  test("desktop: open app header shows config button only when plugin has settings", () => {
+    const plain = renderToStaticMarkup(
+      <PluginAppsView
+        tabs={[tab("leads")]}
+        plugins={[installedPlugin()]}
+        status={ready}
+        selectedKey="stock:leads"
+        onOpen={() => {}}
+        onClose={() => {}}
+        onAddPlugin={() => {}}
+        onManagePlugins={() => {}}
+      />,
+    )
+    expect(plain).not.toContain("Configurer « Stock »")
+
+    const configurable = renderToStaticMarkup(
+      <PluginAppsView
+        tabs={[tab("leads")]}
+        plugins={[
+          installedPlugin({
+            manifest: {
+              configs: [{ key: "currency", label: "Currency", def: "CAD" }],
+            },
+          }),
+        ]}
+        status={ready}
+        selectedKey="stock:leads"
+        onOpen={() => {}}
+        onClose={() => {}}
+        onAddPlugin={() => {}}
+        onManagePlugins={() => {}}
+      />,
+    )
+    expect(configurable).toContain('aria-label="Configurer « Stock »"')
+
+    const withVault = renderToStaticMarkup(
+      <PluginAppsView
+        tabs={[tab("leads")]}
+        plugins={[
+          installedPlugin({
+            manifest: { permissions: { vaultRead: ["openai"] } },
+          }),
+        ]}
+        status={ready}
+        selectedKey="stock:leads"
+        onOpen={() => {}}
+        onClose={() => {}}
+        onAddPlugin={() => {}}
+        onManagePlugins={() => {}}
+      />,
+    )
+    expect(withVault).toContain('aria-label="Configurer « Stock »"')
+
+    const withPublic = renderToStaticMarkup(
+      <PluginAppsView
+        tabs={[tab("leads")]}
+        plugins={[
+          installedPlugin({
+            manifest: {
+              dashboard: { pages: { entry: "server.ts", public: true } },
+            },
+          }),
+        ]}
+        status={ready}
+        selectedKey="stock:leads"
+        onOpen={() => {}}
+        onClose={() => {}}
+        onAddPlugin={() => {}}
+        onManagePlugins={() => {}}
+      />,
+    )
+    expect(withPublic).toContain('aria-label="Configurer « Stock »"')
   })
 })

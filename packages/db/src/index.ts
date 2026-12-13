@@ -55,6 +55,7 @@ import {
   threadRelayGrants,
   threadScreens,
   threadTitles,
+  threadVikingProjects,
   usageEvents,
   userKeys,
   userPasskeys,
@@ -62,6 +63,8 @@ import {
   userRecoveryCodes,
   users,
   userTotp,
+  vikingProjectMembers,
+  vikingProjects,
   vikingProvider,
   watchdogFindings,
   workspaceMedia,
@@ -627,6 +630,7 @@ export type ThreadModel = {
 
 export type PendingSkillRow = {
   userId: string
+  scope?: string
   name: string
   previousName: string
   description: string
@@ -635,6 +639,36 @@ export type PendingSkillRow = {
   lastError: string
   createdAt: number
   updatedAt: number
+}
+
+export type VikingProjectVisibility = "restricted" | "company"
+export type VikingProjectRole = "viewer" | "editor" | "admin"
+
+export type VikingProjectRow = {
+  id: string
+  slug: string
+  name: string
+  description: string
+  visibility: VikingProjectVisibility
+  accountId: string
+  createdBy: string | null
+  createdAt: number
+  updatedAt: number
+  archivedAt: number | null
+}
+
+export type VikingProjectMemberRow = {
+  projectId: string
+  userId: string
+  role: VikingProjectRole
+  addedBy: string | null
+  addedAt: number
+}
+
+export type ThreadVikingProjectRow = {
+  userId: string
+  sessionId: string
+  projectId: string
 }
 
 export type SandboxProfileRow = {
@@ -2450,11 +2484,25 @@ export function openDatabase(path: string) {
         )
         .run()
     },
-    pendingSkills(userId: string): PendingSkillRow[] {
+    pendingSkills(userId: string, scope?: string): PendingSkillRow[] {
       return orm
         .select()
         .from(pendingSkills)
-        .where(eq(pendingSkills.userId, userId))
+        .where(
+          scope
+            ? and(
+                eq(pendingSkills.userId, userId),
+                eq(pendingSkills.scope, scope),
+              )
+            : eq(pendingSkills.userId, userId),
+        )
+        .all() as PendingSkillRow[]
+    },
+    pendingSkillsByScope(scope: string): PendingSkillRow[] {
+      return orm
+        .select()
+        .from(pendingSkills)
+        .where(eq(pendingSkills.scope, scope))
         .all() as PendingSkillRow[]
     },
     pendingSkillUserIds(): string[] {
@@ -2464,49 +2512,66 @@ export function openDatabase(path: string) {
         .all()
         .map((row) => row.userId)
     },
-    pendingSkill(userId: string, name: string): PendingSkillRow | null {
+    pendingSkill(
+      userId: string,
+      name: string,
+      scope = "personal",
+    ): PendingSkillRow | null {
       return (orm
         .select()
         .from(pendingSkills)
         .where(
-          and(eq(pendingSkills.userId, userId), eq(pendingSkills.name, name)),
+          and(
+            eq(pendingSkills.userId, userId),
+            eq(pendingSkills.scope, scope),
+            eq(pendingSkills.name, name),
+          ),
         )
         .get() ?? null) as PendingSkillRow | null
     },
     setPendingSkill(row: PendingSkillRow) {
+      const normalized = { ...row, scope: row.scope ?? "personal" }
       orm
         .insert(pendingSkills)
-        .values(row)
+        .values(normalized)
         .onConflictDoUpdate({
-          target: [pendingSkills.userId, pendingSkills.name],
+          target: [
+            pendingSkills.userId,
+            pendingSkills.scope,
+            pendingSkills.name,
+          ],
           set: {
-            previousName: row.previousName,
-            description: row.description,
-            body: row.body,
-            attempts: row.attempts,
-            lastError: row.lastError,
-            updatedAt: row.updatedAt,
+            previousName: normalized.previousName,
+            description: normalized.description,
+            body: normalized.body,
+            attempts: normalized.attempts,
+            lastError: normalized.lastError,
+            updatedAt: normalized.updatedAt,
           },
         })
         .run()
     },
-    deletePendingSkill(userId: string, name: string) {
+    deletePendingSkill(userId: string, name: string, scope = "personal") {
       orm
         .delete(pendingSkills)
         .where(
-          and(eq(pendingSkills.userId, userId), eq(pendingSkills.name, name)),
+          and(
+            eq(pendingSkills.userId, userId),
+            eq(pendingSkills.scope, scope),
+            eq(pendingSkills.name, name),
+          ),
         )
         .run()
     },
-    // A background sync must never complete over a newer authored revision.
-    // Sync-attempt bookkeeping does not advance updatedAt (the revision).
     deletePendingSkillRevision(row: PendingSkillRow) {
+      const scope = row.scope ?? "personal"
       return (
         orm
           .delete(pendingSkills)
           .where(
             and(
               eq(pendingSkills.userId, row.userId),
+              eq(pendingSkills.scope, scope),
               eq(pendingSkills.name, row.name),
               eq(pendingSkills.updatedAt, row.updatedAt),
               eq(pendingSkills.body, row.body),
@@ -2519,6 +2584,7 @@ export function openDatabase(path: string) {
       )
     },
     updatePendingSkillAttempt(row: PendingSkillRow, lastError: string) {
+      const scope = row.scope ?? "personal"
       return (
         orm
           .update(pendingSkills)
@@ -2526,6 +2592,7 @@ export function openDatabase(path: string) {
           .where(
             and(
               eq(pendingSkills.userId, row.userId),
+              eq(pendingSkills.scope, scope),
               eq(pendingSkills.name, row.name),
               eq(pendingSkills.updatedAt, row.updatedAt),
               eq(pendingSkills.body, row.body),
@@ -2536,6 +2603,190 @@ export function openDatabase(path: string) {
           .returning({ name: pendingSkills.name })
           .all().length > 0
       )
+    },
+    listVikingProjects(includeArchived = false): VikingProjectRow[] {
+      const query = orm.select().from(vikingProjects)
+      return (
+        includeArchived
+          ? query.orderBy(desc(vikingProjects.updatedAt)).all()
+          : query
+              .where(isNull(vikingProjects.archivedAt))
+              .orderBy(desc(vikingProjects.updatedAt))
+              .all()
+      ) as VikingProjectRow[]
+    },
+    vikingProjectById(id: string): VikingProjectRow | null {
+      return (orm
+        .select()
+        .from(vikingProjects)
+        .where(eq(vikingProjects.id, id))
+        .get() ?? null) as VikingProjectRow | null
+    },
+    vikingProjectBySlug(slug: string): VikingProjectRow | null {
+      return (orm
+        .select()
+        .from(vikingProjects)
+        .where(eq(vikingProjects.slug, slug))
+        .get() ?? null) as VikingProjectRow | null
+    },
+    vikingProjectByAccount(accountId: string): VikingProjectRow | null {
+      return (orm
+        .select()
+        .from(vikingProjects)
+        .where(eq(vikingProjects.accountId, accountId))
+        .get() ?? null) as VikingProjectRow | null
+    },
+    createVikingProject(row: VikingProjectRow): VikingProjectRow {
+      orm.insert(vikingProjects).values(row).run()
+      return row
+    },
+    updateVikingProject(
+      id: string,
+      patch: Partial<
+        Pick<
+          VikingProjectRow,
+          "name" | "description" | "visibility" | "updatedAt" | "archivedAt"
+        >
+      >,
+    ): VikingProjectRow | null {
+      const updated = orm
+        .update(vikingProjects)
+        .set(patch)
+        .where(eq(vikingProjects.id, id))
+        .returning()
+        .get()
+      return (updated ?? null) as VikingProjectRow | null
+    },
+    deleteVikingProject(id: string): boolean {
+      return orm.transaction((tx) => {
+        const existing = tx
+          .select({ slug: vikingProjects.slug })
+          .from(vikingProjects)
+          .where(eq(vikingProjects.id, id))
+          .get()
+        if (existing?.slug) {
+          tx.delete(pendingSkills)
+            .where(eq(pendingSkills.scope, `project:${existing.slug}`))
+            .run()
+        }
+        tx.delete(threadVikingProjects)
+          .where(eq(threadVikingProjects.projectId, id))
+          .run()
+        tx.delete(vikingProjectMembers)
+          .where(eq(vikingProjectMembers.projectId, id))
+          .run()
+        const deleted = tx
+          .delete(vikingProjects)
+          .where(eq(vikingProjects.id, id))
+          .returning({ id: vikingProjects.id })
+          .all()
+        return deleted.length > 0
+      })
+    },
+    vikingProjectMembers(projectId: string): VikingProjectMemberRow[] {
+      return orm
+        .select()
+        .from(vikingProjectMembers)
+        .where(eq(vikingProjectMembers.projectId, projectId))
+        .orderBy(asc(vikingProjectMembers.addedAt))
+        .all() as VikingProjectMemberRow[]
+    },
+    userVikingProjectMemberships(userId: string): VikingProjectMemberRow[] {
+      return orm
+        .select()
+        .from(vikingProjectMembers)
+        .where(eq(vikingProjectMembers.userId, userId))
+        .all() as VikingProjectMemberRow[]
+    },
+    vikingProjectMember(
+      projectId: string,
+      userId: string,
+    ): VikingProjectMemberRow | null {
+      return (orm
+        .select()
+        .from(vikingProjectMembers)
+        .where(
+          and(
+            eq(vikingProjectMembers.projectId, projectId),
+            eq(vikingProjectMembers.userId, userId),
+          ),
+        )
+        .get() ?? null) as VikingProjectMemberRow | null
+    },
+    setVikingProjectMember(row: VikingProjectMemberRow) {
+      orm
+        .insert(vikingProjectMembers)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [vikingProjectMembers.projectId, vikingProjectMembers.userId],
+          set: {
+            role: row.role,
+            addedBy: row.addedBy,
+            addedAt: row.addedAt,
+          },
+        })
+        .run()
+    },
+    removeVikingProjectMember(projectId: string, userId: string): boolean {
+      return (
+        orm
+          .delete(vikingProjectMembers)
+          .where(
+            and(
+              eq(vikingProjectMembers.projectId, projectId),
+              eq(vikingProjectMembers.userId, userId),
+            ),
+          )
+          .returning({ userId: vikingProjectMembers.userId })
+          .all().length > 0
+      )
+    },
+    threadVikingProject(
+      userId: string,
+      sessionId: string,
+    ): ThreadVikingProjectRow | null {
+      return (orm
+        .select()
+        .from(threadVikingProjects)
+        .where(
+          and(
+            eq(threadVikingProjects.userId, userId),
+            eq(threadVikingProjects.sessionId, sessionId),
+          ),
+        )
+        .get() ?? null) as ThreadVikingProjectRow | null
+    },
+    setThreadVikingProject(
+      userId: string,
+      sessionId: string,
+      projectId: string,
+    ) {
+      orm
+        .insert(threadVikingProjects)
+        .values({ userId, sessionId, projectId })
+        .onConflictDoUpdate({
+          target: [threadVikingProjects.userId, threadVikingProjects.sessionId],
+          set: { projectId },
+        })
+        .run()
+    },
+    userThreadVikingProjects(userId: string): ThreadVikingProjectRow[] {
+      return orm
+        .select()
+        .from(threadVikingProjects)
+        .where(eq(threadVikingProjects.userId, userId))
+        .all() as ThreadVikingProjectRow[]
+    },
+    clearThreadVikingProject(userId: string, sessionId: string) {
+      orm
+        .delete(threadVikingProjects)
+        .where(
+          and(
+            eq(threadVikingProjects.userId, userId),
+            eq(threadVikingProjects.sessionId, sessionId),
+          ),
+        )
+        .run()
     },
     sandboxProfiles(userId: string): SandboxProfileRow[] {
       return orm
@@ -4486,6 +4737,9 @@ export function openDatabase(path: string) {
         tx.delete(cronNotices).where(eq(cronNotices.userId, userId)).run()
         tx.delete(threadPersonas).where(eq(threadPersonas.userId, userId)).run()
         tx.delete(threadModels).where(eq(threadModels.userId, userId)).run()
+        tx.delete(threadVikingProjects)
+          .where(eq(threadVikingProjects.userId, userId))
+          .run()
         tx.delete(sandboxThreads).where(eq(sandboxThreads.userId, userId)).run()
         tx.delete(pendingSkills).where(eq(pendingSkills.userId, userId)).run()
         tx.delete(threadRelayGrants)
@@ -4530,6 +4784,12 @@ export function openDatabase(path: string) {
           .run()
         tx.delete(threadPersonas).where(eq(threadPersonas.userId, userId)).run()
         tx.delete(threadModels).where(eq(threadModels.userId, userId)).run()
+        tx.delete(threadVikingProjects)
+          .where(eq(threadVikingProjects.userId, userId))
+          .run()
+        tx.delete(vikingProjectMembers)
+          .where(eq(vikingProjectMembers.userId, userId))
+          .run()
         tx.delete(sandboxThreads).where(eq(sandboxThreads.userId, userId)).run()
         tx.delete(sandboxProfiles)
           .where(eq(sandboxProfiles.userId, userId))

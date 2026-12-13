@@ -1670,7 +1670,9 @@ describe("POST /api/threads delegation watches", () => {
   })
 
   test("a roster ID starts a scoped specialist and arms the coordinator's council wake", async () => {
-    installDelegationFetch({ rows: { chat1: { id: "chat1", title: "My chat" } } })
+    installDelegationFetch({
+      rows: { chat1: { id: "chat1", title: "My chat" } },
+    })
     const { mock, watches } = watchDb()
     const bound: string[][] = []
     const res = await post(
@@ -1775,7 +1777,64 @@ describe("POST /api/threads delegation watches", () => {
     installDelegationFetch()
     const { mock } = watchDb()
     expect((await post({ title: "Job", from: 42 }, mock)).status).toBe(400)
+    expect(
+      (await post({ title: "Job", council: "c", callerSessionId: 7 }, mock))
+        .status,
+    ).toBe(400)
     expect(calls).toHaveLength(0)
+  })
+
+  test("stale --from from a forked branch redirects to callerSessionId or active fork", async () => {
+    installDelegationFetch({
+      rows: {
+        orig: { id: "orig", title: "Original" },
+        fork: { id: "fork", title: "Original (fork #1)" },
+      },
+      status: { fork: { type: "busy" } },
+    })
+    const { mock, watches } = watchDb()
+    const withForks = {
+      ...mock,
+      threadForks: () => [
+        {
+          userId: "u1",
+          sessionId: "fork",
+          sourceSessionId: "orig",
+          messageId: "m1",
+          createdAt: 100,
+        },
+      ],
+    } as unknown as Db
+    const res1 = await post(
+      {
+        title: "Work",
+        council: "team-a",
+        from: "orig",
+        callerSessionId: "fork",
+      },
+      withForks,
+    )
+    expect(res1.status).toBe(201)
+    const body1 = (await res1.json()) as {
+      wake?: { armed: boolean; creator: string | null }
+      warning?: string
+    }
+    expect(body1.wake).toEqual({ armed: true, creator: "fork" })
+    expect(body1.warning).toContain("did not match the running session (fork)")
+    expect(watches[0]).toMatchObject({ creatorSessionId: "fork" })
+
+    const res2 = await post(
+      { title: "Work 2", council: "team-b", from: "orig" },
+      withForks,
+    )
+    expect(res2.status).toBe(201)
+    const body2 = (await res2.json()) as {
+      wake?: { armed: boolean; creator: string | null }
+      warning?: string
+    }
+    expect(body2.wake).toEqual({ armed: true, creator: "fork" })
+    expect(body2.warning).toContain("related forked thread fork")
+    expect(watches[1]).toMatchObject({ creatorSessionId: "fork" })
   })
 })
 

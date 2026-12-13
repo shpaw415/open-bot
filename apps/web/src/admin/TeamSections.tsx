@@ -10,17 +10,20 @@ export function Panel({
   title,
   hint,
   dirty,
+  defaultOpen = false,
   children,
 }: {
   nested?: boolean
   title: string
   hint: string
   dirty?: boolean
+  defaultOpen?: boolean
   children: ReactNode
 }) {
-  const [visited, setVisited] = useState(false)
+  const [visited, setVisited] = useState(defaultOpen)
   const content = (
     <details
+      open={defaultOpen || undefined}
       onToggle={(e) => {
         if (e.currentTarget.open) setVisited(true)
       }}

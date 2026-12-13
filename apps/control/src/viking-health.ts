@@ -358,6 +358,7 @@ function upstreamFailure(
 export function classifySemanticProbe(
   outcome: VikingSemanticOutcome,
   timeoutMs: number = SEMANTIC_TIMEOUT_MS,
+  sharedMode = false,
 ): VikingSemanticVerdict {
   if (outcome.kind === "timeout")
     return {
@@ -396,8 +397,9 @@ export function classifySemanticProbe(
     return {
       state: "auth",
       status,
-      detail:
-        "OpenViking refused this desktop's key — restart the desktop so its memory user is provisioned again",
+      detail: sharedMode
+        ? "Shared OpenViking refused the gateway identity — verify root key/auth mode in Admin → Team → Shared OpenViking or restart ob-vk-team"
+        : "OpenViking refused this desktop's key — restart the desktop so its memory user is provisioned again",
     }
   if (status === 404 || status === 405)
     return {
@@ -409,8 +411,10 @@ export function classifySemanticProbe(
 }
 
 type ProbeOptions = {
-  /** The plugin's desktop peer id, sent as X-OpenViking-Actor-Peer like the MCP client does. */
   peerId?: string
+  observerHeaders?: Record<string, string>
+  semanticHeaders?: Record<string, string>
+  sharedMode?: boolean
 }
 
 async function semanticOutcome(
@@ -419,14 +423,17 @@ async function semanticOutcome(
   fetchImpl: FetchLike,
   peerId: string | undefined,
   timeoutMs: number,
+  overrideHeaders?: Record<string, string>,
 ): Promise<VikingSemanticOutcome> {
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    // The scoped user key, exactly what the opencode MCP client and ob-skill
-    // present — never the root key (the server refuses it on data routes).
-    authorization: `Bearer ${vikingUserKey(rootKey)}`,
+  const headers: Record<string, string> = overrideHeaders
+    ? { "content-type": "application/json", ...overrideHeaders }
+    : {
+        "content-type": "application/json",
+        authorization: `Bearer ${vikingUserKey(rootKey)}`,
+      }
+  if (peerId && !headers["x-openviking-actor-peer"]) {
+    headers["x-openviking-actor-peer"] = peerId
   }
-  if (peerId) headers["x-openviking-actor-peer"] = peerId
   try {
     const res = await fetchImpl(`${base}/api/v1/search/find`, {
       method: "POST",
@@ -447,12 +454,22 @@ async function probeSemantic(
   rootKey: string,
   fetchImpl: FetchLike,
   peerId: string | undefined,
+  overrideHeaders?: Record<string, string>,
+  sharedMode = false,
 ): Promise<VikingSemanticProbe> {
   const started = Date.now()
   const timeoutMs = semanticTimeoutMs()
   const verdict = classifySemanticProbe(
-    await semanticOutcome(base, rootKey, fetchImpl, peerId, timeoutMs),
+    await semanticOutcome(
+      base,
+      rootKey,
+      fetchImpl,
+      peerId,
+      timeoutMs,
+      overrideHeaders,
+    ),
     timeoutMs,
+    sharedMode,
   )
   return { ...verdict, ms: Date.now() - started }
 }
@@ -465,10 +482,18 @@ export async function probeVikingHealth(
 ): Promise<VikingHealth> {
   const base = baseUrl.replace(/\/$/, "")
   const checkedAt = Date.now()
-  const semantic = () => probeSemantic(base, rootKey, fetchImpl, options.peerId)
+  const semantic = () =>
+    probeSemantic(
+      base,
+      rootKey,
+      fetchImpl,
+      options.peerId,
+      options.semanticHeaders,
+      options.sharedMode === true,
+    )
   try {
     const res = await fetchImpl(`${base}/api/v1/observer/system`, {
-      headers: { "x-api-key": rootKey },
+      headers: options.observerHeaders ?? { "x-api-key": rootKey },
       signal: AbortSignal.timeout(OBSERVER_TIMEOUT_MS),
     })
     const body: unknown = await res.json().catch(() => null)

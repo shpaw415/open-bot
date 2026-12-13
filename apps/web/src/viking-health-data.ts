@@ -218,6 +218,9 @@ export type VikingHealthBody = {
   vlmProvider: string
   vlmBackend: string
   vlmModel: string
+  mode?: "personal" | "shared"
+  deployment?: "managed" | "external"
+  projectsCount?: number
 }
 
 const HEALTH_STATUSES = new Set([
@@ -347,5 +350,15 @@ export function normalizeVikingHealthBody(
     vlmProvider: str(raw.vlmProvider),
     vlmBackend: str(raw.vlmBackend),
     vlmModel: str(raw.vlmModel),
+    ...(raw.mode === "shared" || raw.mode === "personal"
+      ? { mode: raw.mode }
+      : {}),
+    ...(raw.deployment === "managed" || raw.deployment === "external"
+      ? { deployment: raw.deployment }
+      : {}),
+    ...(typeof raw.projectsCount === "number" &&
+    Number.isFinite(raw.projectsCount)
+      ? { projectsCount: raw.projectsCount }
+      : {}),
   }
 }

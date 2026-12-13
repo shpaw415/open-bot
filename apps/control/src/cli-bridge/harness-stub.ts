@@ -8,7 +8,14 @@ const record = (row: Record<string, unknown>) => {
   if (capture)
     appendFileSync(
       capture,
-      `${JSON.stringify({ kind, pid: process.pid, ...row })}\n`,
+      `${JSON.stringify({
+        kind,
+        pid: process.pid,
+        ...(process.env.OPEN_BOT_SESSION_ID
+          ? { sessionId: process.env.OPEN_BOT_SESSION_ID }
+          : {}),
+        ...row,
+      })}\n`,
     )
 }
 

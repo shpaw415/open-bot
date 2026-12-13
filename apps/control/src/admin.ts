@@ -1,6 +1,10 @@
 import type { Db, Role, User, UserKeyFields } from "@open-bot/db"
 import { validCpuCores, validDiskGb, validMemoryMb } from "@open-bot/db"
 import {
+  cleanupDepartedEmployeeViking,
+  handleAdminViking,
+} from "./admin-viking"
+import {
   applyDesktopCpuLimit,
   applyDesktopMemoryLimit,
   captureOpencodeAuth,
@@ -65,6 +69,10 @@ import {
   vikingEmbedVaultSlug,
 } from "./viking-embedding-catalog"
 import { supportedVlmProviderIds } from "./viking-models"
+import {
+  resolveSharedVikingSpec,
+  syncManagedSharedViking,
+} from "./viking-shared"
 import { voiceProviderForKind, voiceProvidersPublic } from "./voice-catalog"
 import {
   watchdogProviderById,
@@ -355,6 +363,8 @@ export async function handleAdmin(
     if (!db.revokeInvite(code)) return json({ error: "invite not found" }, 404)
     return json({ ok: true })
   }
+  const vikingAdmin = await handleAdminViking(req, url, db, actor, hub)
+  if (vikingAdmin) return vikingAdmin
   if (url.pathname === "/api/admin/team" && req.method === "GET") {
     const { config, secrets } = redactTeamConfig(getTeamConfig(db))
     return json({
@@ -404,7 +414,10 @@ export async function handleAdmin(
     })
   }
   if (url.pathname === "/api/admin/team" && req.method === "PUT") {
-    const body = (await readJson(req)) as Partial<TeamConfig>
+    const body = (await readJson(req)) as Partial<TeamConfig> & {
+      sharedViking?: Partial<TeamConfig["sharedViking"]>
+    }
+    const previous = getTeamConfig(db)
     let saved: TeamConfig
     try {
       saved = saveTeamConfig(db, body)
@@ -416,22 +429,54 @@ export async function handleAdmin(
         400,
       )
     }
+    if (
+      saved.mode === "team" &&
+      saved.sharedViking.enabled &&
+      saved.sharedViking.deployment === "managed"
+    ) {
+      try {
+        resolveSharedVikingSpec(db)
+      } catch (error) {
+        db.setSetting("team_config", JSON.stringify(previous))
+        return json(
+          {
+            error:
+              error instanceof Error
+                ? error.message
+                : "shared OpenViking configuration is incomplete",
+          },
+          400,
+        )
+      }
+    }
+    let sharedVikingError: string | undefined
     const quotaOnly = Object.keys(body).every(
       (key) => key === "quotaDefaultTokens" || key === "quotaBehavior",
     )
     if (!quotaOnly) {
+      try {
+        await syncManagedSharedViking(db)
+      } catch (error) {
+        sharedVikingError =
+          error instanceof Error
+            ? error.message
+            : "shared OpenViking sync failed"
+        console.error(`team shared viking sync: ${sharedVikingError}`)
+      }
       const results = await applyTeamChange(db, hub, { configChanged: true })
       for (const result of results) {
         if (!result.ok) {
           console.error(`team fan-out ${result.userId}: ${result.error}`)
         }
       }
-      // Mode and lock changes reach already-open dashboards: they drop the
-      // cached lock state and re-read their effective model.
       announceTeamChange(db, hub)
     }
     const { config, secrets } = redactTeamConfig(saved)
-    return json({ config, secrets })
+    return json({
+      config,
+      secrets,
+      ...(sharedVikingError ? { sharedVikingError } : {}),
+    })
   }
   if (url.pathname === "/api/admin/team/keys" && req.method === "PUT") {
     const body = await readJson(req)
@@ -696,6 +741,7 @@ export async function handleAdmin(
     if (error) return json({ error }, 400)
     await destroyUserSandboxes(db, target.id)
     await destroyDesktop(target.id)
+    await cleanupDepartedEmployeeViking(db, target.id)
     deleteUserMedia(db, target.id)
     deleteUserVault(db, target.id)
     deleteUserPluginDatabases(target.id)

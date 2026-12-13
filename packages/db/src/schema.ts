@@ -362,6 +362,7 @@ export const pendingSkills = sqliteTable(
   "pending_skills",
   {
     userId: text("user_id").notNull(),
+    scope: text("scope").notNull().default("personal"),
     name: text("name").notNull(),
     previousName: text("previous_name").notNull().default(""),
     description: text("description").notNull(),
@@ -372,7 +373,7 @@ export const pendingSkills = sqliteTable(
     updatedAt: integer("updated_at").notNull(),
   },
   (table) => [
-    primaryKey({ columns: [table.userId, table.name] }),
+    primaryKey({ columns: [table.userId, table.scope, table.name] }),
     index("pending_skills_user").on(table.userId, table.createdAt),
   ],
 )
@@ -928,3 +929,52 @@ export const userQuotas = sqliteTable("user_quotas", {
   weeklyTokens: integer("weekly_tokens"),
   updatedAt: integer("updated_at").notNull(),
 })
+
+export const vikingProjects = sqliteTable(
+  "viking_projects",
+  {
+    id: text("id").primaryKey(),
+    slug: text("slug").notNull().unique(),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    visibility: text("visibility", { enum: ["restricted", "company"] })
+      .notNull()
+      .default("restricted"),
+    accountId: text("account_id").notNull().unique(),
+    createdBy: text("created_by"),
+    createdAt: integer("created_at").notNull(),
+    updatedAt: integer("updated_at").notNull(),
+    archivedAt: integer("archived_at"),
+  },
+  (table) => [index("viking_projects_updated").on(table.updatedAt)],
+)
+
+export const vikingProjectMembers = sqliteTable(
+  "viking_project_members",
+  {
+    projectId: text("project_id").notNull(),
+    userId: text("user_id").notNull(),
+    role: text("role", { enum: ["viewer", "editor", "admin"] })
+      .notNull()
+      .default("editor"),
+    addedBy: text("added_by"),
+    addedAt: integer("added_at").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.projectId, table.userId] }),
+    index("viking_project_members_user").on(table.userId),
+  ],
+)
+
+export const threadVikingProjects = sqliteTable(
+  "thread_viking_projects",
+  {
+    userId: text("user_id").notNull(),
+    sessionId: text("session_id").notNull(),
+    projectId: text("project_id").notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.sessionId] }),
+    index("thread_viking_projects_project").on(table.projectId),
+  ],
+)

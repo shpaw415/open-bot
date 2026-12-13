@@ -36,6 +36,7 @@ import {
   deferredPostPreludeFailure,
   fireDeferredPost,
 } from "./thread-post"
+import { resolveDesktopSharedVikingMode } from "./viking-shared"
 
 const MINUTE_MS = 60_000
 const SWEEP_MS = 30_000
@@ -1308,6 +1309,7 @@ export async function fireCronJob(
       auth.model3d,
       auth.chatKeys,
       auth.teamOpencodeAuth,
+      resolveDesktopSharedVikingMode(db),
     )
     db.touchDesktop(job.userId)
     const headers = {

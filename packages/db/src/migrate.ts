@@ -482,6 +482,52 @@ function statementApplicable(
   return true
 }
 
+function ensureSharedVikingTables(sqlite: Database) {
+  sqlite.exec(`
+    CREATE TABLE IF NOT EXISTS viking_projects (
+      id TEXT PRIMARY KEY NOT NULL,
+      slug TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      visibility TEXT NOT NULL DEFAULT 'restricted',
+      account_id TEXT NOT NULL,
+      created_by TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      archived_at INTEGER
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS viking_projects_slug_unique
+      ON viking_projects (slug);
+    CREATE UNIQUE INDEX IF NOT EXISTS viking_projects_account_id_unique
+      ON viking_projects (account_id);
+    CREATE INDEX IF NOT EXISTS viking_projects_updated
+      ON viking_projects (updated_at);
+    CREATE TABLE IF NOT EXISTS viking_project_members (
+      project_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'editor',
+      added_by TEXT,
+      added_at INTEGER NOT NULL,
+      PRIMARY KEY (project_id, user_id)
+    );
+    CREATE INDEX IF NOT EXISTS viking_project_members_user
+      ON viking_project_members (user_id);
+    CREATE TABLE IF NOT EXISTS thread_viking_projects (
+      user_id TEXT NOT NULL,
+      session_id TEXT NOT NULL,
+      project_id TEXT NOT NULL,
+      PRIMARY KEY (user_id, session_id)
+    );
+    CREATE INDEX IF NOT EXISTS thread_viking_projects_project
+      ON thread_viking_projects (project_id);
+  `)
+  if (tableNames(sqlite).has("pending_skills")) {
+    sqlite.exec(
+      "CREATE INDEX IF NOT EXISTS pending_skills_user ON pending_skills (user_id, created_at)",
+    )
+  }
+}
+
 export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureLegacyColumns(sqlite)
   // Migration 0040 reads the delivery thread from legacy cron jobs.
@@ -498,20 +544,55 @@ export function applyMigrations(sqlite: Database, migrationsFolder: string) {
       join(migrationsFolder, `${entry.tag}.sql`),
       "utf8",
     )
-    const tables = tableNames(sqlite)
-    const indexes = indexNames(sqlite)
-    for (const statement of query.split("--> statement-breakpoint")) {
-      const trimmed = statement.trim()
-      if (!trimmed) continue
-      if (!statementApplicable(sqlite, trimmed, tables, indexes)) continue
-      sqlite.exec(trimmed)
+    const statements = query
+      .split("--> statement-breakpoint")
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const togglesFk = statements.some((s) =>
+      /^PRAGMA\s+foreign_keys\s*=/i.test(s),
+    )
+    const priorFk = togglesFk
+      ? ((
+          sqlite.query("PRAGMA foreign_keys").get() as
+            | { foreign_keys?: number }
+            | undefined
+        )?.foreign_keys ?? 0)
+      : null
+    if (togglesFk) sqlite.exec("PRAGMA foreign_keys=OFF")
+    try {
+      sqlite.exec("BEGIN")
+      try {
+        let tables = tableNames(sqlite)
+        let indexes = indexNames(sqlite)
+        for (const trimmed of statements) {
+          if (/^PRAGMA\s+foreign_keys\s*=/i.test(trimmed)) continue
+          if (!statementApplicable(sqlite, trimmed, tables, indexes)) continue
+          sqlite.exec(trimmed)
+          if (
+            /^(?:DROP|ALTER|CREATE)\s+(?:TABLE|UNIQUE\s+INDEX|INDEX)/i.test(
+              trimmed,
+            )
+          ) {
+            tables = tableNames(sqlite)
+            indexes = indexNames(sqlite)
+          }
+        }
+        const hash = createHash("sha256").update(query).digest("hex")
+        sqlite
+          .query(
+            'INSERT INTO "__drizzle_migrations" ("hash", "created_at") VALUES (?, ?)',
+          )
+          .run(hash, entry.when)
+        sqlite.exec("COMMIT")
+      } catch (error) {
+        sqlite.exec("ROLLBACK")
+        throw error
+      }
+    } finally {
+      if (priorFk !== null) {
+        sqlite.exec(`PRAGMA foreign_keys=${priorFk ? "ON" : "OFF"}`)
+      }
     }
-    const hash = createHash("sha256").update(query).digest("hex")
-    sqlite
-      .query(
-        'INSERT INTO "__drizzle_migrations" ("hash", "created_at") VALUES (?, ?)',
-      )
-      .run(hash, entry.when)
   }
   ensureLegacyColumns(sqlite)
   ensurePersonaTables(sqlite)
@@ -528,4 +609,5 @@ export function applyMigrations(sqlite: Database, migrationsFolder: string) {
   ensureUserKeysTable(sqlite)
   ensureSandboxTables(sqlite)
   ensureTwoFactorTables(sqlite)
+  ensureSharedVikingTables(sqlite)
 }

@@ -32,6 +32,7 @@ import {
   SKILLS_NOTE,
   scopeMcpServers,
   skillRefusal,
+  threadSessionIdFromSystem,
   threadUsage,
   trimSkillsIndex,
 } from "./providers"
@@ -872,4 +873,13 @@ test("parseCliStatus carries the catalog a CLI published for the account", () =>
   expect(
     parseCliStatus({ antigravity: { models: ["junk"] } })?.[2]?.models,
   ).toBeUndefined()
+})
+
+test("threadSessionIdFromSystem reads the thread session id from the screen system line", () => {
+  expect(
+    threadSessionIdFromSystem(
+      "Prefix. This thread's screen id (also your session id, for ob-thread --from) is ses_fork123. Drive it only...",
+    ),
+  ).toBe("ses_fork123")
+  expect(threadSessionIdFromSystem("No screen line here")).toBe("")
 })

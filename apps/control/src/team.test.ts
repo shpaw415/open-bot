@@ -80,6 +80,17 @@ test("defaults on a fresh database", () => {
     lockWatchdog: false,
     quotaDefaultTokens: null,
     quotaBehavior: "block",
+    sharedViking: {
+      enabled: false,
+      deployment: "managed",
+      externalUrl: null,
+      externalAuthMode: "trusted",
+      externalRootKey: null,
+      companyWritePolicy: "admin",
+      autoRecallProjects: true,
+      memoryMb: null,
+      cpuCores: null,
+    },
     providers: {},
   })
   expect(teamMode(db)).toBe("personal")
@@ -598,5 +609,68 @@ test("resolveQuota override wins: zero unlimits, a value caps", () => {
     used: 400,
     over: true,
     behavior: "warn",
+  })
+})
+
+test("sharedViking config validates, redacts externalRootKey, and tracks active state", () => {
+  const db = freshDb()
+  expect(getTeamConfig(db).sharedViking.enabled).toBe(false)
+
+  expect(() =>
+    saveTeamConfig(db, {
+      mode: "team",
+      sharedViking: {
+        enabled: true,
+        deployment: "external",
+        externalUrl: "ftp://bad.host",
+        externalRootKey: "k",
+      },
+    }),
+  ).toThrow(/http or https/)
+
+  expect(() =>
+    saveTeamConfig(db, {
+      mode: "team",
+      sharedViking: {
+        enabled: true,
+        deployment: "external",
+        externalUrl: "https://user:pass@viking.test",
+        externalRootKey: "k",
+      },
+    }),
+  ).toThrow(/credentials/)
+
+  expect(() =>
+    saveTeamConfig(db, {
+      mode: "team",
+      sharedViking: {
+        enabled: true,
+        deployment: "external",
+        externalUrl: "https://viking.test/",
+      },
+    }),
+  ).toThrow(/externalRootKey/)
+
+  const saved = saveTeamConfig(db, {
+    mode: "team",
+    sharedViking: {
+      enabled: true,
+      deployment: "external",
+      externalUrl: "https://viking.test/",
+      externalAuthMode: "api_key",
+      externalRootKey: "super-secret-root",
+      companyWritePolicy: "all",
+      memoryMb: 4096,
+      cpuCores: 2,
+    },
+  })
+  expect(saved.sharedViking.externalUrl).toBe("https://viking.test")
+  expect(saved.sharedViking.externalRootKey).toBe("super-secret-root")
+
+  const redacted = redactTeamConfig(saved)
+  expect(redacted.config.sharedViking.externalRootKey).toBeNull()
+  expect(redacted.secrets.sharedViking).toEqual({
+    hasKey: true,
+    fields: { externalRootKey: true },
   })
 })
