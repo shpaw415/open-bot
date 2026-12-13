@@ -24,6 +24,8 @@ import {
   RefreshIcon,
 } from "./icons"
 import Stack from "./stack"
+import { TeachCapture } from "./TeachCapture"
+import type { Demonstration } from "./teach"
 import { THREADS_UI } from "./texts"
 
 type VncRfb = {
@@ -489,6 +491,8 @@ export function ScreenCard(props: ScreenCardProps) {
 }
 
 export type ScreenStageProps = {
+  onTeach?: (demo: Demonstration) => void
+  fr?: boolean
   /** Thread title shown in the status pill. */
   title: string
   /** Websockify path; "" while the screen is not live yet. */
@@ -707,6 +711,16 @@ export function ScreenStage(props: ScreenStageProps) {
       {pop === "apps" && props.apps ? (
         <div className="ob-screen-pop ob-screen-pop-apps">{props.apps}</div>
       ) : null}
+      {props.held && props.path && props.onTeach && (
+        <div className="ob-teach-control">
+          <TeachCapture
+            key={`${props.path}-${props.reloadKey}-${fit}`}
+            frame={frameRef}
+            fr={!!props.fr}
+            onReview={props.onTeach}
+          />
+        </div>
+      )}
       <div
         className={`ob-screen-dock${dockIdle ? " ob-screen-dock-idle" : ""}`}
       >

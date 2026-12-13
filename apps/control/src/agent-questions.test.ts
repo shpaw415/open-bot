@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type QuestionSpec } from "@open-bot/db"
 import { parseQuestion, questionAnswer } from "./agent-questions"
-import { settleCronNotices } from "./cron"
+import { fireCronJob, settleCronNotices, supervised } from "./cron"
 import * as docker from "./docker"
 import { sha256 } from "./passwords"
 import * as screens from "./screens"
@@ -82,6 +82,143 @@ function seed(db: ReturnType<typeof openDatabase>) {
     runContext: { modelId: "m", providerId: "p", personaId: null },
   })
 }
+
+test("a taught schedule dispatches only the reviewed procedure, once and after approval", async () => {
+  const db = openDatabase(":memory:")
+  seed(db)
+  db.settleCronNotice("run", "fixture")
+  const submitted: string[] = []
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname
+      if (path === "/session") return Response.json({ id: "child" })
+      if (path.endsWith("/message")) return Response.json([])
+      if (path.endsWith("/prompt_async")) {
+        const body = (await req.json()) as {
+          noReply?: boolean
+          parts: { text: string }[]
+        }
+        if (!body.noReply) submitted.push(body.parts[0]?.text ?? "")
+      }
+      return Response.json({})
+    },
+  })
+  const mocks = [
+    spyOn(docker, "desktopPhase").mockResolvedValue("running"),
+    spyOn(docker, "endpoint").mockResolvedValue(server.url.origin),
+    spyOn(docker, "startDesktop").mockResolvedValue(undefined),
+    spyOn(screens, "ensureThreadScreen").mockResolvedValue({
+      system: "screen",
+    } as never),
+    spyOn(screens, "stopThreadScreen").mockResolvedValue(undefined),
+  ]
+  try {
+    for (const id of ["edited", "denied", "approved"]) {
+      db.createCronJob({
+        id,
+        userId: "u",
+        name: "Teach · Report",
+        message: supervised + "Compare supplier prices.",
+        kind: "cron",
+        cronExpr: "0 9 * * 1",
+        everySeconds: null,
+        atMs: null,
+        enabled: true,
+        deleteAfterRun: false,
+        sessionId: "thread",
+        createdAt: Date.now(),
+        lastRunAt: null,
+        nextRunAt: null,
+        runCount: 0,
+        lastError: null,
+        providerId: "p",
+        modelId: "m",
+        personaId: null,
+        runKind: "prompt",
+        script: null,
+      })
+      const job = db.cronJobById(id, "u")
+      if (!job) throw new Error("missing job")
+      expect(await fireCronJob(db, job, true)).toBeNull()
+      const run = db.pendingCronNotices().find((row) => row.jobId === id)
+      const q = db.latestRunQuestion("cron", run?.id ?? "")
+      if (!q) throw new Error("missing approval")
+      expect(q.spec.context).toBe("Compare supplier prices.")
+      expect(await fireCronJob(db, job, true)).toContain("already running")
+      expect(submitted).toHaveLength(0)
+      db.answerQuestion(q.id, "u", id === "denied" ? null : "Approved once")
+      if (id === "edited")
+        db.updateCronJob(id, "u", { message: supervised + "different task" })
+      await settleCronNotices(db)
+      expect(db.userQuestion(q.id, "u")?.state).toBe(
+        id === "denied" ? "rejected" : id === "edited" ? "failed" : "resumed",
+      )
+    }
+    expect(submitted).toHaveLength(1)
+    expect(submitted[0]).toContain("Compare supplier prices.")
+  } finally {
+    for (const mock of mocks) mock.mockRestore()
+    await server.stop(true)
+    db.close()
+  }
+})
+
+test("only a dashboard session can schedule a lesson and editing it cannot remove supervision", async () => {
+  const db = openDatabase(":memory:")
+  seed(db)
+  db.createSession({
+    id: "web",
+    userId: "u",
+    tokenHash: sha256("web"),
+    expiresAt: Date.now() + 60000,
+  })
+  const server = createServer(
+    db,
+    {} as never,
+    "127.0.0.1",
+    { emit() {} } as never,
+    { port: 0 },
+  )
+  const request = (body: object, agent = false, id = "") =>
+    fetch(`${server.url.origin}/api/${id ? `cron/${id}` : "teach/schedule"}`, {
+      method: id ? "PATCH" : "POST",
+      headers: {
+        "content-type": "application/json",
+        ...(agent
+          ? { authorization: "Bearer agent" }
+          : { cookie: "ob_session=web" }),
+      },
+      body: JSON.stringify(body),
+    })
+  try {
+    const lesson = {
+      sessionId: "ses_test",
+      mode: "supervised",
+      procedure: "Compare lists.",
+      name: "report",
+      cronExpr: "0 9 * * 1",
+    }
+    expect((await request(lesson, true)).status).toBe(401)
+    expect(
+      (await request({ ...lesson, procedure: "Read {{folder}}" })).status,
+    ).toBe(400)
+    const response = await request(lesson)
+    expect(response.status).toBe(201)
+    const { id } = (await response.json()) as { id: string }
+    expect(
+      (await request({ message: "Run immediately" }, false, id)).status,
+    ).toBe(400)
+    expect(
+      (await request({ runKind: "script", script: "date" }, false, id)).status,
+    ).toBe(400)
+    expect(db.cronJobById(id, "u")?.message).toBe(`${supervised}Compare lists.`)
+  } finally {
+    await server.stop(true)
+    db.close()
+  }
+})
 
 test("one popup across devices; deferral preserves pending state; exactly one signed-in answer wins", async () => {
   const db = openDatabase(":memory:")

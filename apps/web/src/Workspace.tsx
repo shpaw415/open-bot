@@ -258,8 +258,10 @@ import {
 } from "./sandbox"
 import { fitSidePanes, minPaneWidth, type SidePane } from "./side-panes"
 import Stack from "./stack"
+import { TeachDialog } from "./TeachDialog"
 import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
+import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
 import { STATES, THREAD, THREADS_UI } from "./texts"
 import { expandFolder, parseCollapsedFolders } from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
@@ -734,6 +736,8 @@ type BubbleViewProps = {
   onSpeak: (key: string, text: string) => void
   onStopSpeak: () => void
   onSplit: (messageId: string) => void
+  onTeach?: (messageId: string) => void
+  teachLabel: string
   /** This bubble's split is copying right now (its icon spins). */
   splitting: boolean
   /** A split is in flight somewhere, or a turn is being sent/stopped. */
@@ -778,6 +782,8 @@ const MessageBubble = memo(function MessageBubble({
   onSpeak,
   onStopSpeak,
   onSplit,
+  onTeach,
+  teachLabel,
   splitting,
   splitDisabled,
 }: BubbleViewProps) {
@@ -956,6 +962,17 @@ const MessageBubble = memo(function MessageBubble({
         <div className="ob-msg-meta">
           {copyButton}
           {splitButton}
+          {onTeach && message.lastMessageId && !entry.pendingId && (
+            <Tip title={teachLabel}>
+              <IconButton
+                size="small"
+                aria-label={teachLabel}
+                onClick={() => onTeach(message.lastMessageId)}
+              >
+                <TimerIcon width={15} height={15} />
+              </IconButton>
+            </Tip>
+          )}
           <Tip
             title={speechKey === bubbleKey ? "Stop reading" : "Read out loud"}
           >
@@ -2910,6 +2927,16 @@ export function Workspace({
   // those entries resolve to the blank composer, never a resurrection.
   const deadThreadsRef = useRef(new Set<string>())
   const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [lesson, setLesson] = useState<
+    (Demonstration & { sessionId: string }) | null
+  >(null)
+  const fr = me.language === "fr"
+  const teachLabel = fr
+    ? "Transformer en automatisation"
+    : "Turn into automation"
+  useEffect(() => {
+    setLesson((old) => (old?.sessionId === sessionId ? old : null))
+  }, [sessionId])
   const [messagesLoading, setMessagesLoading] = useState(false)
   const [messagesError, setMessagesError] = useState(false)
   // Lazy history: `messages` is a window (newest page first, older pages
@@ -3833,6 +3860,30 @@ export function Workspace({
   )
   const canStop = Boolean(
     sessionId && running && !stopping && (sending || threadBusy(sessionId)),
+  )
+  const canTeach =
+    !!sessionId &&
+    !sandboxBySession.has(sessionId) &&
+    running &&
+    !canStop &&
+    !stopping
+  const teachFromChat = useCallback(
+    (id: string) => {
+      const demo = chatLesson(messagesRef.current, id)
+      if (demo) setLesson({ ...demo, sessionId })
+      else setError(fr ? "Réponse indisponible" : "Reply unavailable")
+    },
+    [sessionId, fr],
+  )
+  const teaching = {
+    fr,
+    onTeach: canTeach
+      ? (demo: Demonstration) => setLesson({ ...demo, sessionId })
+      : undefined,
+  }
+  const suggestLesson = useMemo(
+    () => canTeach && repeatedRequest(messages),
+    [canTeach, messages],
   )
   // The waiting list is flushed by the control plane now (on session
   // idle, holding behind an errored turn like this client flush used
@@ -7289,6 +7340,8 @@ export function Workspace({
                                 onSpeak={speakText}
                                 onStopSpeak={stopSpeaking}
                                 onSplit={bubbleActions.splitThread}
+                                teachLabel={teachLabel}
+                                onTeach={canTeach ? teachFromChat : undefined}
                                 splitting={
                                   splittingId !== "" &&
                                   splittingId ===
@@ -7317,6 +7370,21 @@ export function Workspace({
                         </div>
                       </MediaScopeProvider>
                     )}
+                    {suggestLesson &&
+                      shown.at(-1)?.message.info?.role === "assistant" && (
+                        <Button
+                          size="small"
+                          onClick={() =>
+                            teachFromChat(
+                              shown.at(-1)?.message.lastMessageId ?? "",
+                            )
+                          }
+                        >
+                          {fr
+                            ? "Demande répétée · Automatiser ?"
+                            : "Repeated request · Automate this?"}
+                        </Button>
+                      )}
                     {!atBottom && shown.length > 0 ? (
                       <div className="ob-jump-wrap">
                         <button
@@ -7615,6 +7683,7 @@ export function Workspace({
                 ) : null}
                 {panes.widths.screen ? (
                   <ScreenPane
+                    {...teaching}
                     title={screenTitle}
                     path={screen?.sessionId === sessionId ? screen.path : ""}
                     error={screenError}
@@ -7644,8 +7713,9 @@ export function Workspace({
               onWake={wakePreview}
             />
           ) : null}
-          {screenMode === "overlay" ? (
+          {screenMode === "overlay" && !lesson ? (
             <ScreenOverlay
+              {...teaching}
               title={screenTitle}
               path={screen?.sessionId === sessionId ? screen.path : ""}
               error={screenError}
@@ -7735,6 +7805,7 @@ export function Workspace({
               </Paper>
             ) : (
               <ScreenStage
+                {...teaching}
                 title={screenTitle}
                 path={screen?.sessionId === sessionId ? screen.path : ""}
                 error={screenError}
@@ -8020,6 +8091,18 @@ export function Workspace({
             onClose={() => setRelayTarget(null)}
           />
 
+          {lesson && lesson.sessionId === sessionId && (
+            <TeachDialog
+              demo={lesson}
+              sessionId={sessionId}
+              fr={fr}
+              onClose={() => setLesson(null)}
+              onRelease={
+                held && !controlBusy ? () => releaseControl(false) : undefined
+              }
+              onRun={canTeach && !held ? prompt : undefined}
+            />
+          )}
           {setupOpen && (
             <AccessibleDialog
               open

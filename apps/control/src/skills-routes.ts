@@ -325,7 +325,8 @@ async function skillsRoutes(
         // A save may have been accepted while the read was in flight. Its
         // local revision wins over a stale remote body or replacement gap.
         const latest = db.pendingSkill(user.id, name)
-        if (!latest && remote.name === name) reconcilePluginWarnings(db, user.id, remote)
+        if (!latest && remote.name === name)
+          reconcilePluginWarnings(db, user.id, remote)
         return latest
           ? pendingResponse(latest)
           : json(withDanglingWarning({ ...remote, state: "synced" }))
@@ -437,6 +438,27 @@ async function skillsRoutes(
     }
     const previousName = String(body.previousName ?? "").trim()
     assertSkillInput(input)
+    if (body.createOnly === true) {
+      const skills = await makeClient()
+      const [catalog, seeds] = await Promise.all([
+        skills.list(),
+        seedSkillDescriptions(user.id),
+      ])
+      if (
+        previousName ||
+        catalog.some((s) => s.name === input.name) ||
+        seeds.has(input.name) ||
+        db.pendingSkill(user.id, input.name) ||
+        pluginOwnership(db, user.id).skillByName.has(input.name)
+      )
+        return json(
+          {
+            error: "Skill already exists. Choose a new name.",
+            code: "skill_exists",
+          },
+          409,
+        )
+    }
     if (previousName) {
       const previousError = skillNameError(previousName)
       if (previousError) return json({ error: previousError }, 400)
@@ -641,14 +663,29 @@ function reconcilePluginWarnings(db: Db, userId: string, remote: SkillDetail) {
   for (const row of rows) {
     const { warnings, skills } = row.applied
     if (!row.enabled || !warnings?.length) continue
-    const declared = (row.manifest as PluginManifest).skills?.find(s => s.name === remote.name)
-    const confirmed = declared && declared.body.trim() === remote.body.trim() &&
+    const declared = (row.manifest as PluginManifest).skills?.find(
+      (s) => s.name === remote.name,
+    )
+    const confirmed =
+      declared &&
+      declared.body.trim() === remote.body.trim() &&
       declared.description.trim() === remote.description.trim() &&
-      !rows.some(other => other !== row && other.applied.skills.includes(remote.name))
+      !rows.some(
+        (other) => other !== row && other.applied.skills.includes(remote.name),
+      )
     let recovered = false
-    const remaining = warnings.filter(w => {
-      if (w.startsWith('persona "') && w.endsWith(`" allows unknown skill "${remote.name}"`)) return false
-      if (confirmed && w.startsWith(`plugin skill ${remote.name} could not be synced to OpenViking:`)) {
+    const remaining = warnings.filter((w) => {
+      if (
+        w.startsWith('persona "') &&
+        w.endsWith(`" allows unknown skill "${remote.name}"`)
+      )
+        return false
+      if (
+        confirmed &&
+        w.startsWith(
+          `plugin skill ${remote.name} could not be synced to OpenViking:`,
+        )
+      ) {
         recovered = true
         return false
       }
@@ -656,10 +693,19 @@ function reconcilePluginWarnings(db: Db, userId: string, remote: SkillDetail) {
     })
     if (remaining.length === warnings.length) continue
     db.setInstalledPluginApplied(userId, row.pluginId, {
-      ...row.applied, warnings: remaining,
-      skills: recovered && !skills.includes(remote.name) ? [...skills, remote.name] : skills,
+      ...row.applied,
+      warnings: remaining,
+      skills:
+        recovered && !skills.includes(remote.name)
+          ? [...skills, remote.name]
+          : skills,
     })
-    if (recovered) void writeVikingSkillFile(userId, remote.name, skillFileContent(remote)).catch(() => {})
+    if (recovered)
+      void writeVikingSkillFile(
+        userId,
+        remote.name,
+        skillFileContent(remote),
+      ).catch(() => {})
   }
 }
 

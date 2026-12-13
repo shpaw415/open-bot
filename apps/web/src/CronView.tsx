@@ -379,6 +379,10 @@ export function CronView({
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [formError, setFormError] = useState("")
   const [editId, setEditId] = useState<string | null>(null)
+  const lessonPrefix =
+    jobs
+      .find((j) => j.id === editId)
+      ?.message?.match(/^\[teach:(supervised|autonomous)\]\n/)?.[0] ?? ""
   /** The job as it opened: closing asks before dropping real edits. */
   const [pristine, setPristine] = useState<Record<string, unknown> | null>(null)
   const [result, setResult] = useState<CronNotice | null>(null)
@@ -495,7 +499,8 @@ export function CronView({
   function cronFormState(job?: CronJobInfo): Record<string, unknown> {
     return {
       name: job?.name ?? "",
-      message: job?.message ?? "",
+      message:
+        job?.message?.replace(/^\[teach:(supervised|autonomous)\]\n/, "") ?? "",
       kind: job
         ? job.kind === "at"
           ? ("once" as ScheduleKind)
@@ -739,7 +744,7 @@ export function CronView({
 
     const fields = {
       name: name.trim(),
-      message: message.trim(),
+      message: lessonPrefix + message.trim(),
       script: script.trim() || null,
       runKind,
       providerID,
@@ -902,7 +907,11 @@ export function CronView({
             {cronScheduleLabel(job)}
           </Chip>
           <Chip size="small" variant="outlined">
-            {cronRunLabel(job.runKind)}
+            {job.message?.startsWith("[teach:supervised]\n")
+              ? "Approbation à chaque exécution"
+              : job.message?.startsWith("[teach:autonomous]\n")
+                ? "Autonome"
+                : cronRunLabel(job.runKind)}
           </Chip>
         </Stack>
         <Typography
@@ -918,7 +927,7 @@ export function CronView({
         >
           {job.runKind === "script" || job.runKind === "auto"
             ? job.script
-            : job.message}
+            : job.message?.replace(/^\[teach:(supervised|autonomous)\]\n/, "")}
         </Typography>
         <Typography
           variant="caption"
@@ -1340,6 +1349,13 @@ export function CronView({
                 autoFocus
                 onChange={(event) => setName(event.currentTarget.value)}
               />
+              {lessonPrefix && (
+                <Typography variant="body2">
+                  {lessonPrefix.includes("supervised")
+                    ? "Approbation requise à chaque exécution"
+                    : "Exécution autonome"}
+                </Typography>
+              )}
               {runKind !== "script" ? (
                 <TextField
                   label="Que doit faire Open-bot?"

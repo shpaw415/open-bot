@@ -41,6 +41,27 @@ runs them, even when your browser is closed. Open the job's thread from
   <img src="assets/screenshots/desktop.webp" alt="Linux desktop with a browser and terminal, alongside the mobile app launcher and a plugin dashboard" width="900">
 </p>
 
+## Teach Mode
+
+Use the timer button **Turn into automation** below an assistant reply, or
+open the thread's desktop, take control and select **Teach**. Capture up to
+eight steps as screenshots manually or after clicks, and explain your choices
+in notes or with **Narrate**. Screenshots include everything visible on the desktop.
+Recording voice sends audio to your configured transcription provider. Review
+the text and remove sensitive images before selecting **Draft workflow**.
+
+Edit the steps, mark inputs like `{{folder}}`, then try **Simulate** with a
+second example. Drafts and simulations use a native OpenCode model with tools
+disabled; images require vision support. You can also write the steps manually.
+
+- **Save as new skill** keeps a reusable template in Skills. **Assist** starts
+  a live conversation with the filled-in instructions.
+- **Supervised** requests approval before each scheduled run. **Autonomous**
+  starts without that approval. Schedules use UTC and keep a separate copy of
+  the filled-in procedure. Edit or pause it in **Automations**.
+- **Export as a plugin** downloads a validated manifest with the skill and an
+  optional thread event trigger. Review it for personal details before sharing.
+
 ## Quick start
 
 Run these commands in an interactive terminal on the **Docker host**. You'll

@@ -1967,6 +1967,49 @@ body.ob-preview-dragging iframe {
 }
 
 /* Black stage: dedicated page, split pane, phone overlay. */
+.ob-teach, .ob-teach-capture, .ob-teach label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+  color: var(--ob-text);
+}
+.ob-teach { width: min(510px, 72vw); }
+.ob-teach label { gap: 5px; }
+.ob-teach summary { cursor: pointer; color: var(--ob-accent); }
+.ob-teach img { width: 100%; }
+.ob-teach pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ob-teach small, .ob-teach-capture small { color: var(--ob-text-2); }
+.ob-teach-error { color: var(--ob-danger); padding: 8px 20px; overflow-wrap: anywhere; }
+.ob-teach :is(input,textarea,select), .ob-teach-capture textarea {
+  padding: 10px;
+  border: 1px solid var(--ob-muted);
+  border-radius: 8px;
+  background: var(--ob-app-bg);
+  color: inherit;
+  min-width: 0;
+  font: inherit;
+  resize: vertical;
+}
+.ob-teach-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ob-teach-control {
+  position: absolute;
+  right: 10px;
+  bottom: 70px;
+  z-index: 4;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  max-width: calc(100% - 20px);
+  max-height: calc(100% - 80px);
+  overflow: auto;
+}
+.ob-teach-capture { width: min(300px, 68vw); padding: 12px; }
+
 .ob-screen-stage {
   position: relative;
   flex: 1;

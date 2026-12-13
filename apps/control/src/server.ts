@@ -39,11 +39,13 @@ import {
   cronRunKindGuard,
   fireCronJob,
   GUARD_JOB_RE,
+  lessonApproval,
   nextRunMs,
   normalizeCronRun,
   parseCron,
   parseRunKind,
   processCronAnswer,
+  supervised,
   UNLIMITED_STEPS_AGENT,
 } from "./cron"
 import { handleDelegations, isDelegationsPath } from "./delegations"
@@ -239,6 +241,7 @@ import {
   system1ProviderPublic,
   system1Providers,
 } from "./system1"
+import { teach } from "./teach"
 import {
   effectiveUserKey,
   getTeamConfig,
@@ -2291,6 +2294,69 @@ async function api(
     opencodeBases.delete(user.id)
     return json({ phase: "sleeping" })
   }
+  if (url.pathname === "/api/teach/schedule" && req.method === "POST") {
+    // A dedicated route fails closed if an older control plane is still
+    // running. Its generic cron endpoint would execute the marker as prose.
+    const input = await readJson(req)
+    const id = input && bodySessionId(input)
+    if (
+      !id ||
+      db.sandboxBySession(id) ||
+      !["supervised", "auto"].includes(input.mode as string)
+    )
+      return json({ error: "Invalid lesson" }, 400)
+    const body =
+      typeof input.procedure === "string" ? input.procedure.trim() : ""
+    const name = typeof input.name === "string" ? input.name.trim() : ""
+    if (
+      !/^[a-zA-Z0-9_-]{1,64}$/.test(name) ||
+      !body ||
+      body.length > 3200 ||
+      body.includes("{{")
+    )
+      return json({ error: "Check the skill name and fill in all inputs" }, 400)
+    const { providerID, modelID } = threadModelPayload(db, user, id).model
+    const target = new URL("/api/cron", url)
+    const cron = new Request(target, {
+      method: "POST",
+      body: JSON.stringify({
+        name: `Teach · ${name}`,
+        kind: "cron",
+        cronExpr: input.cronExpr,
+        runKind: "prompt",
+        personaId: db.threadPersona(user.id, id)?.personaId ?? null,
+        providerID,
+        modelID,
+        message:
+          input.mode === "supervised"
+            ? supervised + body
+            : `[teach:autonomous]\n${body}`,
+      }),
+    })
+    return handleCron(cron, target, db, user, hub, holdOpen)
+  }
+  if (url.pathname === "/api/teach" && req.method === "POST") {
+    holdOpen?.()
+    const body = await readJson(req)
+    const id = body && bodySessionId(body)
+    if (!id || db.sandboxBySession(id))
+      return json({ error: "Choose a desktop chat" }, 400)
+    return json(
+      await teach(
+        body,
+        user.id,
+        threadModelPayload(db, user, id).model,
+        req.signal,
+        async () => {
+          const desktop = await ensure(user, db)
+          return {
+            base: await opencodeBase(user.id),
+            headers: basic(desktop.opencodePassword),
+          }
+        },
+      ),
+    )
+  }
   if (url.pathname === "/api/preview/frame" && req.method === "POST") {
     const body = await readJson(req)
     const desktop = await ensure(user, db)
@@ -3482,6 +3548,7 @@ async function api(
     return json({ files })
   }
   if (isSkillsRequest(url.pathname)) {
+    holdOpen?.()
     const handled = await handleSkills(req, url, db, user, hub, (options) =>
       skillsClient(user, db, options?.wake !== false),
     )
@@ -4625,6 +4692,19 @@ async function handleCron(
     if ("error" in persona) return json({ error: persona.error }, 400)
     if (!("omitted" in persona)) job.personaId = persona.personaId
     job.nextRunAt = nextRunMs(job)
+    try {
+      const approval = lessonApproval(job)
+      if (
+        (approval || job.message.startsWith("[teach:autonomous]")) &&
+        job.nextRunAt === null
+      )
+        return json({ error: "Schedule has no next run" }, 400)
+    } catch (error) {
+      return json(
+        { error: error instanceof Error ? error.message : "Invalid lesson" },
+        400,
+      )
+    }
     db.createCronJob(job)
     hub.emit(user.id, { type: "cron.changed" })
     return json(job, 201)
@@ -4766,6 +4846,24 @@ async function handleCron(
     )
     if ("error" in persona) return json({ error: persona.error }, 400)
     if (!("omitted" in persona)) changes.personaId = persona.personaId
+    try {
+      if (
+        !lessonApproval({ ...job, ...changes }) &&
+        job.message.startsWith(supervised)
+      )
+        return json(
+          {
+            error:
+              "Cannot remove approval from a supervised lesson. Create a separate automation.",
+          },
+          400,
+        )
+    } catch (error) {
+      return json(
+        { error: error instanceof Error ? error.message : "Invalid lesson" },
+        400,
+      )
+    }
     const updated = db.updateCronJob(job.id, user.id, changes)
     hub.emit(user.id, { type: "cron.changed" })
     return json(updated)
