@@ -516,8 +516,8 @@ export async function pluginCouncil(
           "sh",
           "-ec",
           `cd "$1"
-        /usr/local/bin/ob-sandbox check
-        exec /usr/local/bin/ob-sandbox run --timeout 30 --copy -- bun test`,
+        /usr/bin/ob-sandbox check
+        exec /usr/bin/ob-sandbox run --timeout 30 --copy -- bun test`,
           "test",
           frozen.snapshot,
         ],

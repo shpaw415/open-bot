@@ -205,7 +205,9 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
       if (
         args[0] === "sh" &&
-        args[2]?.includes("ob-sandbox run") &&
+        args[1] === "-ec" &&
+        args[2]?.includes("/usr/bin/ob-sandbox check") &&
+        args[2]?.includes("exec /usr/bin/ob-sandbox run") &&
         args[4]?.startsWith(join(home, "snapshots"))
       )
         return { code: 0, stdout: "offline", stderr: "" }

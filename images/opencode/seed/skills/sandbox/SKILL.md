@@ -7,6 +7,8 @@ description: Run reviewed-but-untrusted code (a project's build or test suite) o
 
 `ob-sandbox` is the desktop's one supported box for code you were asked to run but do not fully trust. It is also the answer when a skill (a security review, an audit) demands an "OS-enforced sandbox" before running a project's build or tests: do not reach for `bwrap` or `unshare -r` — both are refused for your user here (`Operation not permitted`), and that refusal is a desktop capability fact, not a bug in the project.
 
+Plugin backends: use `/usr/bin/ob-sandbox` directly for both `check` and `run`. The image owns the launcher and every parent as root. `/usr/local/bin/ob-sandbox` is a convenience link on a user volume. Keep ownership and permission checks; if the trusted path is missing, request a desktop image update and stay source-only.
+
 ## Ladder
 
 1. Prove the box before anything depends on it:

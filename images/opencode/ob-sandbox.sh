@@ -27,7 +27,7 @@
 # write to the agent's home must fail, /proc must show only the box, and a
 # work write must succeed.
 # Limits, by design of this container: root-owned system paths (/usr, /etc,
-# /opt) stay writable for the command, and files of other users that are not
+# /opt) outside /usr/bin stay writable, and files of other users that are not
 # world-readable are unreadable. Hostile code belongs in a sandbox thread.
 set -eu
 
@@ -202,6 +202,10 @@ base=$1; src=$2; mem_mb=$3; copy=$4
 loopback=$5; probe=$6; verb=$7; child=$8
 shift 8
 mount --make-rprivate /
+# Mapped root owns system files. Lock the launcher directory against both
+# edits and replacement before the child user namespace is created.
+mount --bind /usr/bin /usr/bin
+mount -o remount,ro,bind /usr/bin
 mount --bind "$src" "$base/src"
 mount -o remount,ro,bind "$base/src"
 mount -t tmpfs -o "size=${mem_mb}m" tmpfs "$base/work"
