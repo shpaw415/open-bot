@@ -257,7 +257,7 @@ import {
 } from "./team"
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handleThreadDirs } from "./thread-dirs"
-import { askThread, resumeThread } from "./thread-questions"
+import { askThread, resumeThread, withCoordinators } from "./thread-questions"
 import { handleThreadQueue, isThreadQueuePath } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
@@ -2269,15 +2269,27 @@ async function api(
     // The request history: everything the user answered, refused or let
     // expire, across automations and conversations.
     if (url.pathname === "/api/questions/history" && req.method === "GET")
-      return json({ items: db.questionHistory(user.id) }, 200, {
-        "cache-control": "no-store",
-      })
+      return json(
+        { items: withCoordinators(db, user.id, db.questionHistory(user.id)) },
+        200,
+        {
+          "cache-control": "no-store",
+        },
+      )
     const claim =
       url.pathname === "/api/questions/claim" && req.method === "POST"
     if (claim || (url.pathname === "/api/questions" && req.method === "GET")) {
-      return json(db.questionInbox(user.id, claim), 200, {
-        "cache-control": "no-store",
-      })
+      const inbox = db.questionInbox(user.id, claim)
+      return json(
+        {
+          ...inbox,
+          questions: withCoordinators(db, user.id, inbox.questions),
+        },
+        200,
+        {
+          "cache-control": "no-store",
+        },
+      )
     }
     if (req.method !== "POST") return json({ error: "not found" }, 404)
     if (

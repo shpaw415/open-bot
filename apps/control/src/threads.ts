@@ -1,4 +1,5 @@
 import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
+import { waitingQuestion } from "./agent-questions"
 import {
   type CouncilView,
   findOrCreateCouncil,
@@ -2002,6 +2003,11 @@ async function threadStatus(id: string, db: Db, agent: User) {
     }
     const creator = delegationCreatorOf(db, agent.id, id)
     if (creator) body.creatorSessionId = creator
+    // Idle, but owed an answer by the user: its request is what it waits on,
+    // and that answer resumes it — a finished turn is not a finished member.
+    const waiting = waitingQuestion(db, agent.id, id)
+    if (waiting)
+      body.waitingForUser = { id: waiting.id, title: waiting.spec.title }
     // A turn that ended on a provider limit reads as plain idle otherwise,
     // and the coordinator cannot tell finished from quota-stalled (#65).
     const end = lastTurnEnd(messages)
@@ -2054,7 +2060,18 @@ async function threadStatus(id: string, db: Db, agent: User) {
     return json(body)
   }
   const state = observed.state
-  return json({ id, running: state !== "idle", state, ...stepCap })
+  // A session still listed as idle (a map that keeps idle entries) gets the
+  // same verdict as one dropped from it.
+  const waiting = state === "idle" ? waitingQuestion(db, agent.id, id) : null
+  return json({
+    id,
+    running: state !== "idle",
+    state,
+    ...(waiting
+      ? { waitingForUser: { id: waiting.id, title: waiting.spec.title } }
+      : {}),
+    ...stepCap,
+  })
 }
 
 async function stopThread(id: string, db: Db, agent: User) {
@@ -2206,6 +2223,17 @@ async function postThread(
     choice = next.choice
     effortDropped = next.effortDropped
   }
+  // A thread that asked the user and stopped takes no post: the user's
+  // answer is its next turn, and a post would talk over it.
+  const waiting = waitingQuestion(db, agent.id, id)
+  if (waiting)
+    return json(
+      {
+        error: `This thread waits for the user's answer to "${waiting.spec.title}". The user answers in the dashboard and that answer resumes it; a post is refused until then.`,
+        code: "question_pending",
+      },
+      409,
+    )
   // Posts carry the same persona + screen system line as the first prompt:
   // a member created without --message is briefed through here, and every
   // member needs its screen/session id on each turn to drive the browser.

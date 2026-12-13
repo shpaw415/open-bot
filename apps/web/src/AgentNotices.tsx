@@ -23,6 +23,7 @@ import {
   ChatIcon,
   CloseIcon,
   ExtensionIcon,
+  HelpIcon,
   KeyIcon,
   MemoryIcon,
   NotificationsIcon,
@@ -34,8 +35,10 @@ import {
   noticeFromHardwareEvent,
   noticeFromPermissionEvent,
   noticeFromPluginEvent,
+  noticeFromQuestionEvent,
   noticeFromSecurityEvent,
   pushNotice,
+  type QuestionNoticeProps,
   readNotices,
   subscribeNotices,
 } from "./notices"
@@ -64,6 +67,7 @@ const NOTICE_KIND_LABELS: Record<NoticeKind, string> = {
   security: "Sécurité",
   hardware: "Ressources",
   permission: "Autorisation",
+  question: "Demande",
 }
 
 export function noticeIcon(kind: NoticeKind, size = 16): React.ReactNode {
@@ -78,6 +82,8 @@ export function noticeIcon(kind: NoticeKind, size = 16): React.ReactNode {
       return <MemoryIcon width={size} height={size} />
     case "permission":
       return <KeyIcon width={size} height={size} />
+    case "question":
+      return <HelpIcon width={size} height={size} />
   }
 }
 
@@ -341,6 +347,18 @@ export function AgentNotices({
           | undefined
         const id = `permission-notice-${++sequence}`
         show(deliver(noticeFromPermissionEvent(props, id), openFromNative))
+        return
+      }
+      if (event.type === "question.reminder") {
+        // An agent still waiting on the user: opening the notice lands in
+        // the conversation where the request is answered.
+        const props = event.properties as QuestionNoticeProps | undefined
+        const id = `question-reminder-${++sequence}`
+        show(
+          deliver(noticeFromQuestionEvent(props, id), (sessionId) =>
+            onOpenRef.current(sessionId),
+          ),
+        )
         return
       }
       const armId = armsSession(event)

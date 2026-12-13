@@ -3264,6 +3264,21 @@ body.ob-preview-dragging iframe {
   margin-block: 4px 8px;
 }
 
+/* The context of a request is agent-written markdown, like a reply: a
+   document named there is a link, and previews as any file link does. */
+.ob-question .ob-md > :first-child {
+  margin-top: 0;
+}
+
+.ob-question .ob-md > :last-child {
+  margin-bottom: 0;
+}
+
+/* A screen handed to the user for a request sits over every dialog. */
+.ob-screen-takeover {
+  z-index: 2100;
+}
+
 /* Workspace compact header: single-line bar, model selector sits
    aside Sleep / New thread instead of pushing to a second row. */
 .ob-workspace-bar {

@@ -1,13 +1,21 @@
-import { expect, setSystemTime, spyOn, test } from "bun:test"
+import { expect, mock, setSystemTime, spyOn, test } from "bun:test"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
-import { threadContinuation } from "./agent-questions"
+import {
+  parseQuestion,
+  questionTtlMs,
+  threadContinuation,
+} from "./agent-questions"
+import { handleDelegationIdle } from "./delegations"
 import * as docker from "./docker"
 import { sha256 } from "./passwords"
 import * as promptSend from "./prompt-send"
 import * as screens from "./screens"
 import { createServer } from "./server"
 import {
+  REMIND_AFTER_MS,
+  REMIND_EVERY_MS,
+  remindPendingQuestions,
   resumeThread,
   resumeThreadAnswers,
   resumeVerdict,
@@ -16,10 +24,13 @@ import { flushThreadQueue } from "./thread-queue"
 import { cleanupDeletedThread } from "./threads"
 
 /**
- * A conversation's agent asks its user with `ob-ask`, ends its turn, and the
+ * A thread's agent asks its user with `ob-ask`, ends its turn, and the
  * answer comes back as the thread's next prompt — only when the thread is
- * exactly as the agent left it. The real CLI talks to the real listener;
- * only the desktop's daemon is a stub.
+ * exactly as the agent left it. A managed thread (a council member, a
+ * background job) asks the same way: the user answers in the dashboard,
+ * the answer is posted back exactly as a post, and its coordinator is only
+ * told it waits. The real CLI talks to the real listener; only the
+ * desktop's daemon is a stub.
  */
 
 const script = join(import.meta.dir, "../../../scripts/ob-ask.sh")
@@ -35,6 +46,7 @@ const ASK = [
 ]
 
 type Step = { info: Record<string, unknown>; parts: unknown[] }
+type Other = { info: unknown; tail?: Step[]; status?: string }
 
 const said = (id: string, created: number, text = "Prepare the report") => ({
   info: { id, role: "user", time: { created } },
@@ -69,32 +81,27 @@ async function cli(port: number, token: string, args: string[]) {
 }
 
 async function until(ready: () => boolean) {
-  for (let i = 0; i < 100 && !ready(); i++) await Bun.sleep(20)
+  for (let i = 0; i < 150 && !ready(); i++) await Bun.sleep(20)
   expect(ready()).toBe(true)
+}
+
+function user(db: ReturnType<typeof openDatabase>, id: string) {
+  db.createUser({
+    id,
+    email: `${id}@example.org`,
+    passwordHash: "unused",
+    role: "user",
+    createdAt: 1,
+    disabled: false,
+    mustChangePassword: false,
+    marketplaceApiKey: null,
+  })
 }
 
 function world() {
   const db = openDatabase(":memory:")
-  db.createUser({
-    id: "u",
-    email: "u@example.org",
-    passwordHash: "unused",
-    role: "user",
-    createdAt: 1,
-    disabled: false,
-    mustChangePassword: false,
-    marketplaceApiKey: null,
-  })
-  db.createUser({
-    id: "other",
-    email: "other@example.org",
-    passwordHash: "unused",
-    role: "user",
-    createdAt: 1,
-    disabled: false,
-    mustChangePassword: false,
-    marketplaceApiKey: null,
-  })
+  user(db, "u")
+  user(db, "other")
   db.ensureDesktop({
     userId: "u",
     opencodePassword: "pw",
@@ -112,28 +119,51 @@ function world() {
       tokenHash: sha256(id),
       expiresAt: Date.now() + 60000,
     })
-  // The desktop daemon: one chat and its newest messages.
+  // The desktop daemon: one chat, any other thread a test stands up, and
+  // every prompt it is handed.
   const daemon = {
     busy: true,
     info: { id: SESSION, title: "Report" } as Record<string, unknown>,
     tail: [] as Step[],
+    others: new Map<string, Other>(),
+    prompts: [] as { session: string; body: Record<string, unknown> }[],
   }
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
+    async fetch(request) {
       const { pathname } = new URL(request.url)
-      if (pathname === "/session/status")
-        return Response.json({
+      const session = pathname.split("/")[2] ?? ""
+      const other = session === SESSION ? undefined : daemon.others.get(session)
+      if (pathname === "/session/status") {
+        const map: Record<string, { type: string }> = {
           [SESSION]: { type: daemon.busy ? "busy" : "idle" },
+        }
+        for (const [id, row] of daemon.others)
+          map[id] = { type: row.status ?? "idle" }
+        return Response.json(map)
+      }
+      if (request.method === "POST" && pathname.endsWith("/prompt_async")) {
+        daemon.prompts.push({
+          session,
+          body: (await request.json()) as Record<string, unknown>,
         })
-      if (pathname === `/session/${SESSION}`) return Response.json(daemon.info)
-      if (pathname === `/session/${SESSION}/message`)
-        return Response.json(daemon.tail)
+        return Response.json({})
+      }
+      if (session === SESSION)
+        return pathname === `/session/${SESSION}`
+          ? Response.json(daemon.info)
+          : pathname === `/session/${SESSION}/message`
+            ? Response.json(daemon.tail)
+            : new Response("not found", { status: 404 })
+      if (other && pathname === `/session/${session}`)
+        return Response.json(other.info)
+      if (other && pathname === `/session/${session}/message`)
+        return Response.json(other.tail ?? [])
       return new Response("not found", { status: 404 })
     },
   })
-  const hub = { emit() {} } as never
+  const hub = { emit: mock(() => {}) } as never
   const control = createServer(db, {} as never, "127.0.0.1", hub, {
     port: 0,
   })
@@ -145,15 +175,15 @@ function world() {
     spyOn(docker, "endpoint").mockResolvedValue(upstream.url.origin),
     send,
     spyOn(screens, "stopThreadScreen").mockResolvedValue(undefined),
+    spyOn(screens, "provisionScreenPrompt").mockResolvedValue(""),
   ]
   const base = `http://127.0.0.1:${port}`
-  const post = (path: string, cookie: string, body: unknown) =>
+  const cookie = (id: string) =>
+    ({ cookie: `ob_session=${id}` }) as Record<string, string>
+  const post = (path: string, who: string, body: unknown) =>
     fetch(base + path, {
       method: "POST",
-      headers: {
-        cookie: `ob_session=${cookie}`,
-        "content-type": "application/json",
-      },
+      headers: { ...cookie(who), "content-type": "application/json" },
       body: JSON.stringify(body),
     })
   return {
@@ -161,6 +191,7 @@ function world() {
     daemon,
     hub,
     base,
+    cookie,
     ask: (args = ASK, token = "agent") => cli(port, token, args),
     post,
     send,
@@ -184,6 +215,7 @@ test("an agent asks once; the answer is the thread's next turn, delivered exactl
     expect(filed.code).toBe(0)
     const receipt = JSON.parse(filed.stdout)
     expect(receipt.waiting).toBe(true)
+    expect(receipt.thread).toBe(SESSION)
     const q = db.threadQuestion("u", SESSION)
     if (!q) throw new Error("request not filed")
     expect(q).toMatchObject({
@@ -262,7 +294,7 @@ test("an agent asks once; the answer is the thread's next turn, delivered exactl
 
     // The history is the owner's alone and never answers a desktop token.
     const seen = await fetch(`${w.base}/api/questions/history`, {
-      headers: { cookie: "ob_session=phone" },
+      headers: w.cookie("phone"),
     })
     expect((await seen.json()).items).toEqual([
       expect.objectContaining({
@@ -284,7 +316,7 @@ test("an agent asks once; the answer is the thread's next turn, delivered exactl
     expect(
       await (
         await fetch(`${w.base}/api/questions/history`, {
-          headers: { cookie: "ob_session=other-phone" },
+          headers: w.cookie("other-phone"),
         })
       ).json(),
     ).toEqual({ items: [] })
@@ -298,23 +330,22 @@ test("an agent asks once; the answer is the thread's next turn, delivered exactl
   }
 })
 
-test("only a conversation that is running a turn can ask, and never for a secret", async () => {
+test("a subagent asks for its root, a hidden worker for itself; a cron run and an idle thread cannot", async () => {
   const w = world()
-  const { daemon } = w
+  const { db, daemon } = w
   const now = Date.now()
   try {
     daemon.tail = [said("msg_u", now - 5000), step("msg_a1", now - 1000)]
-    // An idle conversation has no turn to come back to.
+    // An idle thread has no turn to come back to.
     daemon.busy = false
     const idle = await w.ask()
     expect(idle.code).toBe(1)
-    expect(idle.stderr).toContain("Not a conversation running a turn")
+    expect(idle.stderr).toContain("Not a thread running a turn")
     daemon.busy = true
-    // Neither has a subagent, a hidden worker, or a turn not yet started.
-    daemon.info = { id: SESSION, title: "Helper", parentID: "ses_root" }
-    expect((await w.ask()).code).toBe(1)
-    daemon.info = { id: SESSION, title: "worker: helper" }
-    expect((await w.ask()).code).toBe(1)
+    // A cron run asks with the marker its own prompt teaches.
+    daemon.info = { id: SESSION, title: "cron-run: report" }
+    expect((await w.ask()).stderr).toContain("Not a thread that can ask")
+    // A turn not yet started has no step to bind the request to.
     daemon.info = { id: SESSION, title: "Report" }
     daemon.tail = [said("msg_u", now - 500)]
     expect((await w.ask()).code).toBe(1)
@@ -333,16 +364,44 @@ test("only a conversation that is running a turn can ask, and never for a secret
     expect(secret.stderr).toContain("Invalid request")
     // A bad token or a bare dashboard session is not an agent.
     expect((await w.ask(ASK, "not-a-token")).code).toBe(1)
-    const cookie = await w.post("/api/ask", "phone", {
+    const viaCookie = await w.post("/api/ask", "phone", {
       session: SESSION,
       kind: "approval",
       title: "Report",
       question: "Publish?",
     })
-    expect(cookie.status).toBe(404)
-    // Nothing of that reached the inbox.
-    expect(w.db.questionInbox("u", false).questions).toEqual([])
+    expect(viaCookie.status).toBe(404)
+    // A subagent's request belongs to the conversation that spawned it.
+    daemon.others.set("ses_root", {
+      info: { id: "ses_root", title: "Root conversation" },
+      tail: [said("msg_r", now - 9000), step("msg_r1", now - 800)],
+      status: "busy",
+    })
+    daemon.info = {
+      id: SESSION,
+      title: "worker: subagent",
+      parentID: "ses_root",
+    }
+    const forRoot = await w.ask()
+    expect(forRoot.code).toBe(0)
+    expect(JSON.parse(forRoot.stdout).thread).toBe("ses_root")
+    expect(db.threadQuestion("u", "ses_root")).toMatchObject({
+      state: "pending",
+      label: "Root conversation",
+      messageId: "msg_r1",
+    })
+    expect(db.threadQuestion("u", SESSION)).toBeUndefined()
+    // A hidden worker thread asks for itself, named without its prefix.
+    daemon.info = { id: SESSION, title: "worker: nightly-ingest" }
+    const worker = await w.ask()
+    expect(worker.code).toBe(0)
+    expect(db.threadQuestion("u", SESSION)).toMatchObject({
+      state: "pending",
+      label: "nightly-ingest",
+    })
+    expect(w.db.questionInbox("u", false).questions).toHaveLength(2)
     // A choice carries its options and recommendation verbatim.
+    db.clearThreadQuestions("u", SESSION)
     const choice = await w.ask([
       "choice",
       "--session",
@@ -359,9 +418,13 @@ test("only a conversation that is running a turn can ask, and never for a secret
       "Line one\nline two",
       "--recommended",
       "2",
+      "--ttl",
+      "90m",
     ])
     expect(choice.code).toBe(0)
-    expect(w.db.threadQuestion("u", SESSION)?.spec).toEqual({
+    const asked = db.threadQuestion("u", SESSION)
+    if (!asked) throw new Error("request not filed")
+    expect(asked.spec).toEqual({
       kind: "decision",
       title: "Supplier",
       question: "Which supplier should I contact?",
@@ -369,6 +432,8 @@ test("only a conversation that is running a turn can ask, and never for a secret
       options: ["Supplier A — $42", "Line one\nline two"],
       recommended: 2,
     })
+    // The request waits as long as it was told to, not the default week.
+    expect(asked.expiresAt).toBe(asked.createdAt + 90 * 60_000)
   } finally {
     await w.close()
   }
@@ -520,5 +585,308 @@ test("a send whose answer was lost is read back from the transcript, never repea
     expect(lost.send).toHaveBeenCalledTimes(1)
   } finally {
     await lost.close()
+  }
+})
+
+test("a council member asks the user directly; its coordinator is only told it waits, and nothing says the council finished", async () => {
+  const w = world()
+  const { db, daemon, hub, send } = w
+  const MEMBER = "ses_member"
+  const COORDINATOR = "ses_coord"
+  const now = Date.now()
+  try {
+    // The member: a hidden thread of one council, watched by a coordinator.
+    db.createCouncil({
+      id: "c1",
+      userId: "u",
+      name: "auth-review",
+      createdAt: now,
+    })
+    db.setCouncilMember({
+      councilId: "c1",
+      userId: "u",
+      sessionId: MEMBER,
+      role: "Reviewer",
+      briefAt: null,
+      createdAt: now,
+    })
+    db.createDelegationWatch({
+      id: "w1",
+      userId: "u",
+      kind: "council",
+      creatorSessionId: COORDINATOR,
+      subjectSessionId: MEMBER,
+      councilId: "c1",
+      createdAt: now,
+      wokenAt: null,
+      pending: false,
+    })
+    const midTurn = [
+      said("msg_b", now - 9000, "Review the plugin"),
+      step("msg_m1", now - 800),
+    ]
+    daemon.others.set(MEMBER, {
+      info: { id: MEMBER, title: "worker: Reviewer" },
+      tail: midTurn,
+      status: "busy",
+    })
+    const filed = await w.ask(
+      [
+        "question",
+        "--session",
+        MEMBER,
+        "--title",
+        "Which branch?",
+        "--message",
+        "The checkout has two release branches. Which one do I review?",
+      ],
+      "agent",
+    )
+    expect(filed.code).toBe(0)
+    expect(JSON.parse(filed.stdout).thread).toBe(MEMBER)
+    const q = db.threadQuestion("u", MEMBER)
+    expect(q).toMatchObject({
+      state: "pending",
+      threadId: MEMBER,
+      label: "auth-review · Reviewer",
+    })
+    // The dashboard's inbox names the coordinator, so the request is shown
+    // in its conversation too.
+    const inbox = await (
+      await fetch(`${w.base}/api/questions`, { headers: w.cookie("phone") })
+    ).json()
+    expect(inbox.questions[0]).toMatchObject({
+      id: q?.id,
+      threadId: MEMBER,
+      coordinator: COORDINATOR,
+    })
+
+    // The member ends its turn to wait. The coordinator hears that once —
+    // never a completion wake — and the watch stays armed.
+    const wakes = () =>
+      send.mock.calls
+        .filter((call) => call[4] === COORDINATOR)
+        .map(
+          (call) =>
+            (call[5] as { parts: { text: string }[] }).parts[0]?.text ?? "",
+        )
+    // A hub being wired, a wake queued for an idle coordinator is delivered
+    // at once; what the coordinator was told is either place.
+    const toldSoFar = async () => {
+      await Bun.sleep(80)
+      return [
+        ...wakes(),
+        ...db.threadQueue("u", COORDINATOR).map((r) => r.text),
+      ]
+    }
+    daemon.others.set(MEMBER, {
+      info: { id: MEMBER, title: "worker: Reviewer" },
+      tail: [...midTurn, step("msg_m2", now + 100, "stop")],
+      status: "idle",
+    })
+    await handleDelegationIdle(db, "u", MEMBER, hub)
+    await handleDelegationIdle(db, "u", MEMBER, hub)
+    const first = await toldSoFar()
+    expect(first).toHaveLength(1)
+    const told = first[0] ?? ""
+    expect(told).toContain("[council: auth-review] Member ses_member")
+    expect(told).toContain(
+      `is waiting for the user's answer to "Which branch?"`,
+    )
+    expect(told).toContain("This is not the completion wake")
+    expect(told).not.toContain("finished their work")
+    expect(db.delegationWatchesByCouncil("u", "c1")[0]?.wokenAt).toBeNull()
+    // What a coordinator reads: the member waits, it is not stalled and not
+    // done — in the council's status and in the member's own.
+    const councilStatus = (await (
+      await fetch(`${w.base}/api/councils/auth-review/status`, {
+        headers: w.cookie("phone"),
+      })
+    ).json()) as { members: { question?: unknown; stalled: boolean }[] }
+    expect(councilStatus.members[0]?.question).toEqual({
+      id: q?.id,
+      kind: "information",
+      title: "Which branch?",
+    })
+    expect(councilStatus.members[0]?.stalled).toBe(false)
+    const memberStatus = (await (
+      await fetch(`${w.base}/api/threads/${MEMBER}/status`, {
+        headers: { authorization: "Bearer agent" },
+      })
+    ).json()) as { state: string; waitingForUser?: unknown }
+    expect(memberStatus.state).toBe("idle")
+    expect(memberStatus.waitingForUser).toEqual({
+      id: q?.id,
+      title: "Which branch?",
+    })
+
+    // While the member waits, a post to it is refused: the answer is its
+    // next turn.
+    const postedWhileWaiting = await fetch(
+      `${w.base}/api/threads/${MEMBER}/post`,
+      {
+        method: "POST",
+        headers: {
+          authorization: "Bearer agent",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ message: "continue" }),
+      },
+    )
+    expect(postedWhileWaiting.status).toBe(409)
+    expect(((await postedWhileWaiting.json()) as { code?: string }).code).toBe(
+      "question_pending",
+    )
+
+    // The user's answer is delivered as a post: the same system line a post
+    // carries, to the member, never through the conversation's path.
+    const answered = await w.post(`/api/questions/${q?.id}/answer`, "phone", {
+      action: "reply",
+      text: "review the release-2.1 branch",
+    })
+    expect(answered.status).toBe(202)
+    await until(() => db.threadQuestion("u", MEMBER)?.state === "resumed")
+    expect(send.mock.calls.map((call) => call[4])).not.toContain(MEMBER)
+    expect(daemon.prompts).toHaveLength(1)
+    const posted = daemon.prompts[0]
+    expect(posted?.session).toBe(MEMBER)
+    const text = (posted?.body.parts as { text: string }[])[0]?.text ?? ""
+    expect(text).toContain(`[ob-answer:${q?.id}]`)
+    expect(text).toContain("review the release-2.1 branch")
+    expect(String(posted?.body.system)).toContain(
+      `ob-ask question|choice|confirm|attention --session ${MEMBER}`,
+    )
+
+    // The member works again, then finishes: that — and only that — is
+    // the completion wake.
+    daemon.others.set(MEMBER, {
+      info: { id: MEMBER, title: "worker: Reviewer" },
+      tail: [
+        said("msg_b", now - 9000, "Review the plugin"),
+        step("msg_m1", now - 800, "tool-calls"),
+        {
+          info: { id: "msg_ans", role: "user", time: { created: now + 2000 } },
+          parts: [{ type: "text", text }],
+        },
+        step("msg_m3", now + 3000, "stop"),
+      ],
+      status: "idle",
+    })
+    await handleDelegationIdle(db, "u", MEMBER, hub)
+    const second = await toldSoFar()
+    expect(second).toHaveLength(2)
+    expect(second[1] ?? "").toContain("All 1 member finished their work")
+    expect(db.delegationWatchesByCouncil("u", "c1")[0]?.wokenAt).not.toBeNull()
+  } finally {
+    await w.close()
+  }
+})
+
+test("a request nobody answered is raised again after ten minutes, then hourly", () => {
+  expect(questionTtlMs(undefined)).toBe(7 * 24 * 60 * 60_000)
+  expect(questionTtlMs(null)).toBe(7 * 24 * 60 * 60_000)
+  expect(questionTtlMs("45")).toBe(45 * 60_000)
+  expect(questionTtlMs(5)).toBe(5 * 60_000)
+  expect(questionTtlMs(4)).toBeNull()
+  expect(questionTtlMs(10_081)).toBeNull()
+  expect(questionTtlMs("soon")).toBeNull()
+  const db = openDatabase(":memory:")
+  user(db, "u")
+  const emit = mock(() => {})
+  const spec = parseQuestion(
+    '[ob-ask]{"kind":"information","title":"Which branch?","question":"Which?","context":"","options":[],"recommended":null,"screen":true}',
+  )
+  expect(spec).toEqual({
+    kind: "information",
+    title: "Which branch?",
+    question: "Which?",
+    context: "",
+    options: [],
+    recommended: null,
+    screen: true,
+  })
+  // A screen request approves nothing: no other kind may carry the flag.
+  expect(
+    parseQuestion(
+      '[ob-ask]{"kind":"approval","title":"T","question":"Q","screen":true}',
+    ),
+  ).toBeNull()
+  if (!spec) throw new Error("fixture")
+  const createdAt = Date.now() - 1000
+  db.createAgentQuestion({
+    id: "q_old",
+    userId: "u",
+    source: "thread",
+    runId: "u:ses_a",
+    messageId: "m1",
+    label: "Conversation",
+    threadId: "ses_a",
+    spec: { ...spec, screen: undefined },
+    createdAt: createdAt - 20 * 60_000,
+    expiresAt: createdAt + 7 * 24 * 3_600_000,
+  })
+  db.createAgentQuestion({
+    id: "q_new",
+    userId: "u",
+    source: "thread",
+    runId: "u:ses_b",
+    messageId: "m2",
+    label: "Conversation",
+    threadId: "ses_b",
+    spec: { ...spec, screen: undefined },
+    createdAt: createdAt - 60_000,
+    expiresAt: createdAt + 7 * 24 * 3_600_000,
+  })
+  try {
+    // Ten minutes in: the old one is raised, the fresh one is not.
+    remindPendingQuestions(db, { emit } as never, createdAt)
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect(emit).toHaveBeenCalledWith("u", {
+      type: "question.reminder",
+      properties: {
+        id: "q_old",
+        title: "Which branch?",
+        threadId: "ses_a",
+        coordinator: undefined,
+      },
+    })
+    // The old one is not raised again inside the hour; the other one, an
+    // hour old by now, is raised for the first time.
+    remindPendingQuestions(db, { emit } as never, createdAt + 30 * 60_000)
+    expect(emit).toHaveBeenCalledTimes(2)
+    expect(emit).toHaveBeenLastCalledWith("u", {
+      type: "question.reminder",
+      properties: {
+        id: "q_new",
+        title: "Which branch?",
+        threadId: "ses_b",
+        coordinator: undefined,
+      },
+    })
+    remindPendingQuestions(
+      db,
+      { emit } as never,
+      createdAt + REMIND_EVERY_MS + 1000,
+    )
+    // Both by then: the old one again, the other one for the first time.
+    expect(emit).toHaveBeenCalledTimes(3)
+    expect(REMIND_AFTER_MS).toBe(10 * 60_000)
+    // An answered request is not raised again, whatever its age: only the
+    // other one is.
+    db.answerQuestion("q_old", "u", "later")
+    emit.mockClear()
+    remindPendingQuestions(db, { emit } as never, createdAt + 3 * 3_600_000)
+    expect(emit).toHaveBeenCalledTimes(1)
+    expect((emit.mock.calls[0] as unknown[] | undefined)?.[1]).toMatchObject({
+      properties: { id: "q_new" },
+    })
+    // The screen request's answer tells the agent what the user did.
+    const settled = db.userQuestion("q_old", "u")
+    if (!settled) throw new Error("request lost")
+    expect(threadContinuation({ ...settled, spec })).toContain(
+      "l’utilisateur a pris l’écran",
+    )
+  } finally {
+    db.close()
   }
 })

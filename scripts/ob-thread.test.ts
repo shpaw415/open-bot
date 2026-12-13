@@ -1583,6 +1583,61 @@ printf '%s\\n' '{"id":"t1","running":false,"state":"idle","stepCap":512,"stepCap
   }
 })
 
+test("council status and wait name a member that waits for the user's answer (ob-ask)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    const waiting = JSON.stringify({
+      sessionId: "ses_wait",
+      role: "Reviewer",
+      title: "review",
+      status: "idle",
+      statusSource: "live",
+      lastReply: "I asked which branch to review",
+      endState: "done",
+      endDetail: "",
+      stalled: false,
+      stepCap: 512,
+      question: { id: "q1", kind: "question", title: "Which branch?" },
+    })
+    fakeCurlWithDeferred(
+      home,
+      "{}",
+      `{"name":"auth-review","statusVerified":true,"members":[${waiting}]}`,
+    )
+    const status = await run(home, ["council", "status", "auth-review"])
+    expect(status.code).toBe(0)
+    // Idle and cleanly ended, but not finished: said apart from a stall.
+    expect(status.stdout).toContain(
+      'WAITING FOR THE USER: it asked "Which branch?" (ob-ask)',
+    )
+    expect(status.stdout).toContain(
+      "do not post to it (refused while it waits)",
+    )
+    expect(status.stdout).toContain("do not close the council on its account")
+    expect(status.stdout).not.toContain("STALLED")
+    expect(status.stdout).not.toContain("STEP CAP")
+    // ob-thread wait: stdout stays the JSON receipt, stderr says what "idle"
+    // means here.
+    const bin = join(home, "bin")
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+printf '%s\\n' '{"id":"t1","running":false,"state":"idle","stepCap":512,"waitingForUser":{"id":"q1","title":"Which branch?"}}'
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    const waited = await run(home, ["wait", "t1", "--timeout", "1"])
+    expect(waited.code).toBe(0)
+    expect(JSON.parse(waited.stdout).waitingForUser.title).toBe("Which branch?")
+    expect(waited.stdout).not.toContain("waits for the user's answer")
+    expect(waited.stderr).toContain(
+      `waits for the user's answer to "Which branch?"`,
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 test("wait validates the timeout and id before calling curl", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
   try {

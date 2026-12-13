@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { api } from "./api"
 import { type ScreenCardState, type VncFit, vncFrameSrc } from "./chat-view"
 import {
   AppsIcon,
@@ -854,6 +855,102 @@ export function ScreenOverlay({
         </Button>
       </Stack>
       <ScreenStage {...stage} onClose={onClose} />
+    </div>
+  )
+}
+
+/**
+ * The screen of a thread that asked for the user's hands (`ob-ask
+ * attention`): the whole window as a stage for that one thread, control
+ * taken on open and handed back on close. What the user did is the
+ * request's answer, and the request's card takes it once this is closed.
+ */
+export function ScreenTakeover({
+  sessionId,
+  title,
+  onClose,
+}: {
+  sessionId: string
+  title: string
+  onClose: () => void
+}) {
+  const [path, setPath] = useState("")
+  const [error, setError] = useState("")
+  const [held, setHeld] = useState(false)
+  const [controlBusy, setControlBusy] = useState(false)
+  const [reloadKey, setReloadKey] = useState(0)
+  useEffect(() => {
+    let cancelled = false
+    const hold = (on: boolean) =>
+      api("/api/desktop/screen/hold", {
+        method: on ? "POST" : "DELETE",
+        body: JSON.stringify({ sessionId }),
+      })
+    void (async () => {
+      try {
+        const next = await api<{ sessionId: string; path: string }>(
+          "/api/desktop/screen",
+          { method: "POST", body: JSON.stringify({ sessionId }) },
+        )
+        await hold(true)
+        if (cancelled) {
+          // Closed while it was opening: the screen is not kept.
+          void hold(false).catch(() => {})
+          return
+        }
+        setPath(next.path)
+        setHeld(true)
+      } catch (caught) {
+        if (!cancelled)
+          setError(
+            caught instanceof Error
+              ? caught.message
+              : "Impossible d’ouvrir l’écran de cet agent.",
+          )
+      }
+    })()
+    return () => {
+      cancelled = true
+      // Closing hands the screen back. The agent is told nothing here: the
+      // request's card carries what the user says they did.
+      void hold(false).catch(() => {})
+    }
+  }, [sessionId])
+  const toggleControl = async () => {
+    setControlBusy(true)
+    try {
+      await api("/api/desktop/screen/hold", {
+        method: held ? "DELETE" : "POST",
+        body: JSON.stringify({ sessionId }),
+      })
+      setHeld(!held)
+    } catch {
+      // The control plane may be restarting: control stays as it was.
+    } finally {
+      setControlBusy(false)
+    }
+  }
+  return (
+    <div className="ob-preview-overlay ob-screen-takeover">
+      <Stack direction="row" spacing={1} alignItems="center">
+        <Typography variant="caption" sx={{ flex: 1, color: "#fff" }}>
+          {THREADS_UI.screenNeedYou} · {title}
+        </Typography>
+        <Button size="small" variant="contained" onClick={onClose}>
+          {THREADS_UI.screenCloseStage}
+        </Button>
+      </Stack>
+      <ScreenStage
+        title={title}
+        path={path}
+        error={error}
+        held={held}
+        reloadKey={reloadKey}
+        controlDisabled={controlBusy}
+        onToggleControl={() => void toggleControl()}
+        onReload={() => setReloadKey((key) => key + 1)}
+        onClose={onClose}
+      />
     </div>
   )
 }

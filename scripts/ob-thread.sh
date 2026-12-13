@@ -414,6 +414,15 @@ warn_step_cap() {
   echo "ob-thread: the last turn ran $steps steps and reached the step cap ($cap) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post $2 --steps unlimited \"continue: ...\"" >&2
 }
 
+# A thread that asked the user (ob-ask) is idle but not finished: what
+# resumes it is the user's answer in the dashboard. Said on stderr beside
+# the JSON line, so "done" is not read as "work complete".
+warn_waiting() {
+  waiting=$(printf '%s' "$1" | jq -r '.waitingForUser.title // empty' 2>/dev/null) || waiting=""
+  [ -n "$waiting" ] || return 0
+  echo "ob-thread: this thread waits for the user's answer to \"$waiting\" — the user answers in the dashboard and that answer resumes it by itself: nothing to post (a post is refused), do not start a replacement" >&2
+}
+
 fail_on_error() {
   msg=$(printf '%s' "$1" | jq -r '.error // empty' 2>/dev/null) || msg=""
   if [ -n "$msg" ]; then
@@ -822,6 +831,7 @@ case "$cmd" in
             (if (tags | length) > 0 then " [" + (tags | join(" · ")) + "]" else "" end) +
             (if .stalled then "\n    STALLED: last turn did not end cleanly (\(.endDetail // .endState))" + (if .stopKind == "usage_limit" then (if .resetAt then " — hit a provider usage limit; it lifts at \(.resetAt), so do not post before then: verify deliverables, then defer the relaunch with ob-thread post \(.sessionId) --at \(try ((.resetAt | gsub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) + 300 | strftime("%Y-%m-%dT%H:%M:%SZ")) catch "<that time + 5 min, ISO with Z>") \"continue: ...\" (ob-thread post \(.sessionId) --scheduled shows it; ob-cron remove JOBID cancels)" else " — hit a provider usage limit: verify deliverables, relaunch with ob-thread post once the limit lifts" end) else (if .stopSource == "watchdog" then " — stopped by the security watchdog (\(.stopDetail // "finding " + (.watchdogFindingId // "?"))): read the watchdog skill, never retry or evade the stopped action" elif .stopSource == "provider" then " — refused by the model provider (\(.stopDetail // "policy"))" else "" end) + " — verify deliverables, relaunch with ob-thread post" end) else "" end) +
             (if .stepCapReached then "\n    STEP CAP: the last turn ran \(.steps) steps and reached the step cap (\(.stepCap)) — its final reply is the forced wrap-up, not a completion receipt: verify deliverables; to continue past the cap, relaunch with ob-thread post \(.sessionId) --steps unlimited \"continue: ...\"" else "" end) +
+            (if .question then "\n    WAITING FOR THE USER: it asked \"\(.question.title)\" (ob-ask) — idle until the user answers in the dashboard (the request sits in its council pane and under the bell, À traiter); that answer resumes it by itself and its completion wakes you then: do not post to it (refused while it waits), do not start a replacement, do not close the council on its account" else "" end) +
             # The owned-jobs line follows both verdicts, once, and only for a
             # member they apply to.
             (if .relaunch then "\n    NEVER STARTED: no brief found — \(.relaunch)" else "" end) +
@@ -1002,6 +1012,7 @@ case "$cmd" in
                   timeoutSeconds:$seconds, timeoutMinutes:(($seconds / 60 * 100 | round) / 100),
                   deadlineAt:($deadline | todate)}'
           warn_step_cap "$out" "$id"
+          warn_waiting "$out"
           exit 0
         fi
         if [ "$now" -ge "$deadline" ]; then

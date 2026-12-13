@@ -1,4 +1,4 @@
-import type { AgentQuestion, QuestionSpec } from "@open-bot/db"
+import type { AgentQuestion, Db, QuestionSpec } from "@open-bot/db"
 import { redactSecrets } from "./watchdog-rules"
 
 export const ASK_MARKER = "[ob-ask]"
@@ -23,6 +23,7 @@ export function parseQuestion(text: string): QuestionSpec | null {
       context = "",
       options = [],
       recommended = null,
+      screen = false,
     } = JSON.parse(text.slice(ASK_MARKER.length))
     if (kind !== "approval" && kind !== "decision" && kind !== "information")
       return null
@@ -48,7 +49,20 @@ export function parseQuestion(text: string): QuestionSpec | null {
         recommended > options.length)
     )
       return null
-    return { kind, title, question, context, options, recommended }
+    // A request for the user's hands on the agent's screen (`ob-ask
+    // attention`): only ever a plain question, so it can carry no options
+    // and approve nothing.
+    if (screen !== false && (screen !== true || kind !== "information"))
+      return null
+    return {
+      kind,
+      title,
+      question,
+      context,
+      options,
+      recommended,
+      ...(screen ? { screen: true } : {}),
+    }
   } catch {
     return null
   }
@@ -86,25 +100,32 @@ export function continuation(q: AgentQuestion) {
   return `${answerMarker(q)} ${CONTINUATION_RULES}\n${JSON.stringify({ request: q.spec, response: q.answer })}`
 }
 
-// ---- Requests from a chat thread's own agent ------------------------------
+// ---- Requests from a conversation's or a worker's own agent ---------------
 //
 // A cron run ends its turn with the `[ob-ask]` marker (ASK_GUIDE above). An
 // agent working in a conversation cannot: its turn is the user's chat, so it
 // files the same request from inside a tool call with `ob-ask` and ends its
-// turn. The answer comes back as the thread's next prompt.
+// turn. The answer comes back as the thread's next prompt. A managed thread
+// (a council member, a background job) asks the same way: its request goes
+// to the user directly, and its coordinator is only told.
 
-/** `agent_questions.source` of a request filed by a chat thread's agent. */
+/** `agent_questions.source` of a request filed by a thread's own agent. */
 export const THREAD_QUESTION = "thread"
 
-/** How long a chat request waits for the user. */
+/** How long a request waits for the user, unless it names a shorter TTL. */
 export const QUESTION_TTL_MS = 7 * 24 * 60 * 60_000
+/** The shortest TTL a request may name: an answer must still be able to land. */
+export const QUESTION_TTL_MIN_MS = 5 * 60_000
+
+/** A hidden managed thread: a council member or a background job. */
+export const WORKER_TITLE = /^worker:/
 
 /**
  * The system line every dashboard prompt carries. It names this very
  * session, since a request is bound to the thread that is asking.
  */
 export function askLine(sessionId: string) {
-  return `To ask the user something only they can decide: ob-ask question|choice|confirm --session ${sessionId} --title TITLE --message TEXT [--context DETAILS] [--option TEXT]... [--recommended N] — confirm names the exact action, its targets and consequences; choice carries 2 to 8 options; never request secrets or permission changes. One request per turn: file it, end the turn at once and wait — no polling and nothing further until the answer arrives as the next prompt. Only that answer authorizes the action, once.`
+  return `To ask the user something only they can decide: ob-ask question|choice|confirm|attention --session ${sessionId} --title TITLE --message TEXT [--context DETAILS] [--option TEXT]... [--recommended N] [--ttl 30m|2h|1d] — confirm names the exact action, its targets and consequences; choice carries 2 to 8 options; attention asks the user to take over this thread's screen (a sign-in, a human check) and waits; never request secrets or permission changes. One request per turn: file it, end the turn at once and wait — no polling and nothing further until the answer arrives as the next prompt. Only that answer authorizes the action, once.`
 }
 
 /** True while the thread still owes its agent an answer or its delivery:
@@ -113,11 +134,41 @@ export function waitingForAnswer(state: string | undefined) {
   return state === "pending" || state === "answered" || state === "sending"
 }
 
+/** The request a thread's agent is waiting on, or null when it owes none.
+ * Tolerates a Db without the lookup (older or stubbed ones). */
+export function waitingQuestion(
+  db: Db,
+  userId: string,
+  sessionId: string,
+): AgentQuestion | null {
+  if (typeof db.threadQuestion !== "function") return null
+  const q = db.threadQuestion(userId, sessionId)
+  return q && waitingForAnswer(q.state) ? q : null
+}
+
+/** `--ttl` as the control plane reads it: whole minutes, from five to the
+ * default week. Absent is the default; null is a refusal. */
+export function questionTtlMs(ttl: unknown): number | null {
+  if (ttl === undefined || ttl === null || ttl === "") return QUESTION_TTL_MS
+  const minutes = typeof ttl === "string" ? Number(ttl) : ttl
+  if (
+    typeof minutes !== "number" ||
+    !Number.isInteger(minutes) ||
+    minutes * 60_000 < QUESTION_TTL_MIN_MS ||
+    minutes * 60_000 > QUESTION_TTL_MS
+  )
+    return null
+  return minutes * 60_000
+}
+
 /** The answer as the thread's next prompt: the user's words first, then the
  * same discipline as a cron continuation. */
 export function threadContinuation(q: AgentQuestion) {
-  const given =
-    q.spec.kind === "approval" ? "approuvé une fois" : (q.answer ?? "")
+  const given = q.spec.screen
+    ? "l’utilisateur a pris l’écran et indique avoir fait ce qui était demandé — vérifiez-le sur l’écran avant de continuer"
+    : q.spec.kind === "approval"
+      ? "approuvé une fois"
+      : (q.answer ?? "")
   return `${answerMarker(q)} Réponse du tableau de bord : ${given}.\n${CONTINUATION_RULES}\n${JSON.stringify({ request: q.spec, response: q.answer })}`
 }
 

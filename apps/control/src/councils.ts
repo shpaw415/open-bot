@@ -1,4 +1,5 @@
 import { type Db, DEFAULT_AGENT_STEP_CAP, type User } from "@open-bot/db"
+import { waitingQuestion } from "./agent-questions"
 import {
   lastAssistantText,
   lastTurnEnd,
@@ -258,6 +259,21 @@ async function councilStatus(
      * listed — they are nobody's in particular. Present only beside
      * `processes`, and only when there are some. */
     unattributedProcesses?: number
+    /** The request the member's agent filed for the user and waits on
+     * (`ob-ask`): idle, but not finished — the user's answer resumes it. */
+    question?: { id: string; kind: string; title: string }
+  }
+  const questionOf = (sessionId: string) => {
+    const waiting = waitingQuestion(db, user.id, sessionId)
+    return waiting
+      ? {
+          question: {
+            id: waiting.id,
+            kind: waiting.spec.kind,
+            title: waiting.spec.title,
+          },
+        }
+      : {}
   }
   const meta = councilMemberMeta(
     db,
@@ -283,6 +299,7 @@ async function councilStatus(
     stalled: false,
     providerLimit: false,
     resetAt: null,
+    ...questionOf(row.sessionId),
     persona: meta.get(row.sessionId)?.persona ?? "",
     model: meta.get(row.sessionId)?.model ?? "",
     effort: meta.get(row.sessionId)?.effort ?? "",

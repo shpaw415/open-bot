@@ -3967,6 +3967,21 @@ export function openDatabase(path: string) {
         )
         .all()
     },
+    // Thread requests still owed by the user, every user: what the
+    // reminder raises again.
+    pendingThreadQuestions(now = Date.now()) {
+      return orm
+        .select()
+        .from(agentQuestions)
+        .where(
+          and(
+            eq(agentQuestions.source, "thread"),
+            eq(agentQuestions.state, "pending"),
+            sql`${agentQuestions.expiresAt} > ${now}`,
+          ),
+        )
+        .all()
+    },
     // Every request the user no longer owes an answer to, newest outcome
     // first: the dashboard's request history.
     questionHistory(userId: string) {

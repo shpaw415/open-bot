@@ -1,4 +1,5 @@
 import type { CronJob, Db } from "@open-bot/db"
+import { askLine, waitingQuestion } from "./agent-questions"
 import {
   councilClosed,
   delegationCreatorOf,
@@ -145,6 +146,8 @@ export async function threadPromptSystem(
     teamSystemLine(db, userId, sessionId),
     user ? sharedVikingSystemLine(db, user, sessionId) : null,
     screenLine,
+    // How this thread's agent asks the user and stops for the answer.
+    askLine(sessionId),
   ]
     .filter((item): item is string => Boolean(item))
     .join("\n\n")
@@ -182,6 +185,42 @@ export async function threadPostBody(
   if (line) promptBody.system = line
   await applyModelChoice(db, userId, promptBody, choice)
   return promptBody
+}
+
+/**
+ * Sends one follow-up into a managed thread exactly as a post would land:
+ * the message, the persona + screen system line and the stored model pick.
+ * What delivers a request's answer to a council member. True when opencode
+ * accepted the prompt; the turn it starts must wake the coordinator again
+ * when it goes idle.
+ */
+export async function postThreadPrompt(
+  db: Db,
+  userId: string,
+  base: string,
+  headers: Record<string, string>,
+  sessionId: string,
+  message: string,
+): Promise<boolean> {
+  const promptBody = await threadPostBody(
+    db,
+    userId,
+    sessionId,
+    message,
+    threadModelChoice(db.threadModel(userId, sessionId)),
+  )
+  const posted = await fetch(
+    `${base}/session/${encodeURIComponent(sessionId)}/prompt_async`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(promptBody),
+      signal: AbortSignal.timeout(30_000),
+    },
+  ).catch(() => null)
+  if (!posted?.ok) return false
+  db.rearmDelegation(userId, sessionId)
+  return true
 }
 
 export const DEFERRED_POST_JOB_PREFIX = "deferred-post "
@@ -288,6 +327,7 @@ export type DeferredPostSkip =
   | "council_closed"
   | "busy"
   | "newer_turn"
+  | "waiting_for_user"
 
 export type DeferredPostOutcome =
   | { kind: "delivered" }
@@ -385,6 +425,8 @@ const SKIP_REASON: Record<DeferredPostSkip, string> = {
   busy: "the member is already running — it was resumed by someone else",
   newer_turn:
     "the member started a newer turn after the relaunch was scheduled",
+  waiting_for_user:
+    "the member is waiting for the user's answer to its request — the user answers in the dashboard and that answer resumes it by itself; nothing to post",
 }
 
 export type DeferredPostResult =
@@ -519,6 +561,10 @@ async function runDeferredPost(
   const messages: unknown = await messageRes.json().catch(() => null)
   if (!Array.isArray(messages)) throw new Error("message list unreadable")
   if (newestTurnIsPost(messages, job.message)) return { kind: "delivered" }
+  // A member that asked the user and stopped is not stalled: the answer
+  // resumes it, and a relaunch here would talk over that answer.
+  if (waitingQuestion(db, job.userId, target))
+    return { kind: "skipped", reason: "waiting_for_user" }
   const councilIds = memberCouncilIds(db, job.userId, target)
   const observed = sessionObservation(statusMap, target, messages)
   const decision = deferredPostDecision({

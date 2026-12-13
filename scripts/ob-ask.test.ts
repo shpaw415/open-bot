@@ -85,7 +85,7 @@ test("a choice is filed once, its options verbatim, and the receipt is the answe
   try {
     fakeCurl(home, {
       status: 201,
-      body: '{"waiting":true,"question":"q1","next":"end your turn"}',
+      body: '{"waiting":true,"question":"q1","thread":"ses_a","next":"end your turn"}',
     })
     const filed = await run(home, [
       "choice",
@@ -108,6 +108,7 @@ test("a choice is filed once, its options verbatim, and the receipt is the answe
     expect(JSON.parse(filed.stdout)).toEqual({
       waiting: true,
       question: "q1",
+      thread: "ses_a",
       next: "end your turn",
     })
     // One argument per line, as curl received them: bounded, and never
@@ -140,6 +141,8 @@ test("a choice is filed once, its options verbatim, and the receipt is the answe
       context: 'He said "the cheap one"',
       options: ['A "quoted" — $42', "line one\nline two"],
       recommended: 2,
+      ttl: null,
+      screen: false,
     })
     // The other two kinds carry no options.
     for (const [kind, expected] of [
@@ -227,6 +230,8 @@ test("usage errors never reach the control plane, and the token never leaves the
       ["confirm", ...ASK.slice(1), "--recommended", "second"],
       ["confirm", ...ASK.slice(1), "--option"],
       ["confirm", ...ASK.slice(1), "--whenever", "soon"],
+      ["confirm", ...ASK.slice(1), "--ttl", "soon"],
+      ["confirm", ...ASK.slice(1), "--ttl"],
     ]
     for (const args of bad) {
       const usage = await run(home, args, { OPEN_BOT_LLM_TOKEN: token })
@@ -241,6 +246,57 @@ test("usage errors never reach the control plane, and the token never leaves the
     for (const text of [filed.stdout, filed.stderr])
       expect(text).not.toContain(token)
     expect((await run(home, ["--help"])).code).toBe(0)
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("attention asks for the user's hands on the screen, and --ttl is whole minutes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  try {
+    fakeCurl(home, {
+      status: 201,
+      body: '{"waiting":true,"question":"q","thread":"ses_a","next":"n"}',
+    })
+    const attention = await run(home, [
+      "attention",
+      "--session",
+      "ses_a",
+      "--title",
+      "Login required",
+      "--message",
+      "The supplier portal needs the account holder to sign in.",
+      "--ttl",
+      "30m",
+    ])
+    expect(attention.code).toBe(0)
+    const body = async () =>
+      JSON.parse(await Bun.file(join(home, "curl.body")).text())
+    // A plain question that names the screen: it can approve nothing.
+    expect(await body()).toEqual({
+      session: "ses_a",
+      kind: "information",
+      title: "Login required",
+      question: "The supplier portal needs the account holder to sign in.",
+      context: "",
+      options: [],
+      recommended: null,
+      ttl: 30,
+      screen: true,
+    })
+    for (const [ttl, minutes] of [
+      ["2h", 120],
+      ["1d", 1440],
+      ["45", 45],
+    ] as const) {
+      expect(
+        (await run(home, ["question", ...ASK.slice(1), "--ttl", ttl])).code,
+      ).toBe(0)
+      expect(await body()).toMatchObject({ ttl: minutes, screen: false })
+    }
+    // Without --ttl the request keeps the control plane's default.
+    expect((await run(home, ASK)).code).toBe(0)
+    expect(await body()).toMatchObject({ ttl: null, screen: false })
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

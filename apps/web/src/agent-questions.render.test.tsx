@@ -18,6 +18,8 @@ import {
   ThreadQuestions,
   ThreadWaitingMark,
 } from "./AgentQuestions"
+import { CouncilRail } from "./CouncilView"
+import { noticeFromQuestionEvent } from "./notices"
 
 /**
  * A conversation's agent files a request (`ob-ask`): it is answered in
@@ -360,4 +362,211 @@ test("the request center gathers every request, answers from there, and keeps th
     await second.close()
     again.restore()
   }
+})
+
+test("a council member's request is the coordinator conversation's too: its log, its bar and its mark", async () => {
+  const owed = [
+    question({
+      id: "qm",
+      label: "auth-review · Reviewer",
+      threadId: "ses_member",
+      coordinator: "ses_a",
+      spec: { ...spec, title: "Publish the reviewed branch?" },
+    }),
+  ]
+  const net = install(owed)
+  const opened: string[] = []
+  const view = await mount(
+    <QuestionsProvider>
+      <ThreadWaitingMark threadId="ses_a" />
+      <ThreadWaitingMark threadId="ses_b" />
+      <ThreadQuestions threadId="ses_a" />
+      <ThreadQuestionCards threadId="ses_a" />
+      <QuestionsDialog
+        open
+        tab="pending"
+        onClose={() => {}}
+        onOpenThread={(id) => opened.push(id)}
+      />
+    </QuestionsProvider>,
+  )
+  try {
+    const { container } = view
+    const dialog = () => must(document.querySelector('[role="dialog"]'))
+    // The conversation that coordinates the council waits, and says so.
+    expect(
+      container.querySelectorAll('[aria-label="En attente de votre réponse"]'),
+    ).toHaveLength(1)
+    expect(button(container, "Répondre à la demande").textContent).toBe(
+      "Répondre à la demande (1)",
+    )
+    // The member's card, by its council and role, at the end of that log.
+    expect(container.textContent).toContain("auth-review · Reviewer")
+    expect(container.textContent).toContain("Publish the reviewed branch?")
+    // "Its thread" is the conversation the user is in, never the hidden one.
+    await act(async () =>
+      must(
+        buttons(dialog()).find((b) => b.textContent === "Ouvrir le fil"),
+      ).click(),
+    )
+    expect(opened).toEqual(["ses_a"])
+    await act(async () => button(dialog(), "Approuver une fois").click())
+    await flush()
+    expect(net.calls.at(-1)).toEqual({
+      path: "/api/questions/qm/answer",
+      body: { action: "approve" },
+    })
+    // Answered from the center, the receipt still lands in that log.
+    expect(container.textContent).toContain("Votre réponse : approuvé une fois")
+    expect(
+      container.querySelector('[aria-label="En attente de votre réponse"]'),
+    ).toBeNull()
+  } finally {
+    await view.close()
+    net.restore()
+  }
+})
+
+test("the council rail marks a member that waits for the user, not as running nor idle-grey", async () => {
+  const net = install([
+    question({
+      id: "qm",
+      threadId: "ses_member",
+      coordinator: "ses_a",
+      spec: { ...spec, kind: "information" },
+    }),
+  ])
+  const data = {
+    id: "c1",
+    name: "auth-review",
+    createdAt: now,
+    members: [
+      { sessionId: "ses_member", role: "Reviewer", title: "", createdAt: now },
+      { sessionId: "ses_other", role: "Auditor", title: "", createdAt: now },
+    ],
+  }
+  const view = await mount(
+    <QuestionsProvider>
+      <CouncilRail
+        data={data}
+        selectedId=""
+        statusOf={() => undefined}
+        onSelect={() => {}}
+      />
+    </QuestionsProvider>,
+  )
+  try {
+    const { container } = view
+    const marks = container.querySelectorAll(
+      '[aria-label="En attente de votre réponse"]',
+    )
+    // Only the asking member; its idle sibling stays an unmarked grey dot.
+    expect(marks).toHaveLength(1)
+    expect(marks[0]?.closest("button")?.textContent).toContain("Reviewer")
+    expect(net.calls).toEqual([])
+  } finally {
+    await view.close()
+    net.restore()
+  }
+})
+
+test("an attention request hands over the agent's screen, then takes what the user did as its answer", async () => {
+  const owed = [question({ id: "qs", spec: { ...spec, screen: true } })]
+  const net = install(owed)
+  // The screen of the asking thread, and the hold on it.
+  const realFetch = globalThis.fetch
+  const inner = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    // No live path: happy-dom refuses to load a framed page, and the hold
+    // is what this test is about.
+    if (path.startsWith("/api/desktop/screen")) {
+      if ((init?.method ?? "GET") !== "GET")
+        net.calls.push({
+          path,
+          body: typeof init?.body === "string" ? JSON.parse(init.body) : null,
+        })
+      return Response.json({ sessionId: "ses_a", path: "", held: true })
+    }
+    return (inner as typeof fetch)(input, init)
+  }) as typeof fetch
+  const view = await mount(
+    <QuestionsProvider>
+      <ThreadQuestionCards threadId="ses_a" />
+    </QuestionsProvider>,
+  )
+  const holds = () =>
+    net.calls.filter((call) => call.path === "/api/desktop/screen/hold")
+  const stage = () => document.querySelector(".ob-screen-takeover")
+  try {
+    const { container } = view
+    // The screen is what is asked for: no reply field, and "done" waits
+    // until the screen was taken and given back.
+    expect(container.querySelector("textarea")).toBeNull()
+    expect(container.textContent).toContain(
+      "a arrêté son travail sur cet écran",
+    )
+    expect(button(container, "C’est fait, à toi").disabled).toBe(true)
+    await act(async () => button(container, "Prenez le contrôle").click())
+    await flush(120)
+    expect(stage()).not.toBeNull()
+    // Control was taken, for that thread, once its screen was opened.
+    expect(
+      net.calls
+        .filter((call) => call.path.startsWith("/api/desktop/screen"))
+        .map((call) => call.path),
+    ).toEqual(["/api/desktop/screen", "/api/desktop/screen/hold"])
+    expect(holds().at(-1)?.body).toEqual({ sessionId: "ses_a" })
+    // The screen is handed back with the stage.
+    await act(async () =>
+      button(stage() ?? container, "Fermer l’écran").click(),
+    )
+    await flush(120)
+    expect(stage()).toBeNull()
+    expect(button(container, "C’est fait, à toi").disabled).toBe(false)
+    await act(async () => button(container, "C’est fait, à toi").click())
+    await flush()
+    expect(net.calls.at(-1)).toEqual({
+      path: "/api/questions/qs/answer",
+      body: {
+        action: "reply",
+        text: "L’utilisateur a pris l’écran et indique avoir fait ce qui était demandé.",
+      },
+    })
+    expect(container.textContent).toContain(
+      "Votre réponse : l’écran a été pris puis rendu",
+    )
+  } finally {
+    await view.close()
+    net.restore()
+    globalThis.fetch = realFetch
+  }
+})
+
+test("a reminder opens the conversation the request is answered in, and is its own bell entry", () => {
+  expect(
+    noticeFromQuestionEvent(
+      {
+        id: "q",
+        title: "Which branch?",
+        threadId: "ses_member",
+        coordinator: "ses_a",
+      },
+      "n1",
+    ),
+  ).toEqual({
+    id: "n1",
+    kind: "question",
+    title: "L’agent attend toujours votre réponse : Which branch?",
+    body: expect.stringContaining("À traiter"),
+    sessionId: "ses_a",
+  })
+  // A conversation's own request opens that conversation.
+  expect(
+    noticeFromQuestionEvent({ title: "T", threadId: "ses_a" }, "n2").sessionId,
+  ).toBe("ses_a")
+  // A malformed event still names a request.
+  expect(noticeFromQuestionEvent(undefined, "n3").title).toContain(
+    "une demande",
+  )
 })

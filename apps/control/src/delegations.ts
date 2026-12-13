@@ -1,4 +1,5 @@
 import type { Db, DelegationKind, User } from "@open-bot/db"
+import { waitingQuestion } from "./agent-questions"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
 import { emittedAtSentence, instantOf } from "./internal-prompt"
@@ -478,9 +479,12 @@ export async function recoverCouncilCompletions(
   const status = await fetchSessionStatusMap(ctx.base, ctx.headers)
   if (!status) return
   for (const rows of groups) {
+    // A member waiting for the user's answer has not completed: the answer
+    // resumes it, and its finish wakes the coordinator then.
     const blocked = (id: string) =>
       (status[id] && status[id].type !== "idle") ||
       awaitingReview(db, userId, id) ||
+      waitingQuestion(db, userId, id) !== null ||
       db.postJobsForTarget(userId, id).length
     if (rows.some((r) => blocked(r.subjectSessionId))) continue
     let complete = true
@@ -879,8 +883,18 @@ async function deliver(
       const idleFlags = await Promise.all(
         siblings.map((row) => knownIdle(row.subjectSessionId)),
       )
-      const allIdle = idleFlags.every(Boolean)
-      if (!allIdle) {
+      const idleRows = siblings.filter((_, index) => idleFlags[index] === true)
+      if (!idleFlags.every(Boolean)) {
+        // A member that asked the user is told now, while its siblings
+        // still run: the user should learn of it as soon as it is asked.
+        await waitingWake(
+          db,
+          userId,
+          group.councilId,
+          group.creator,
+          idleRows,
+          hub,
+        )
         // A member that went idle WITHOUT a clean completion while its
         // siblings still run never triggers the all-idle wake, so a
         // coordinator could sit on a stalled holder indefinitely (#227).
@@ -892,21 +906,38 @@ async function deliver(
           ctx,
           group.councilId,
           group.creator,
-          siblings.filter((_, index) => idleFlags[index] === true),
+          idleRows,
           hub,
         )
         continue
       }
+      // A member that asked the user and stopped is not a finished member:
+      // the council completes once the answer has resumed it and it ended.
+      const held = await waitingWake(
+        db,
+        userId,
+        group.councilId,
+        group.creator,
+        idleRows,
+        hub,
+      )
+      if (held) continue
     } else {
       rows2Wake = group.rows
-      if (
-        !(
-          await Promise.all(
-            group.rows.map((row) => knownIdle(row.subjectSessionId)),
-          )
-        ).every(Boolean)
+      const idleFlags = await Promise.all(
+        group.rows.map((row) => knownIdle(row.subjectSessionId)),
       )
-        continue
+      if (!idleFlags.every(Boolean)) continue
+      // A teammate waiting for the user's answer has not finished either.
+      const held = await waitingWake(
+        db,
+        userId,
+        group.councilId,
+        group.creator,
+        group.rows.filter((_, index) => idleFlags[index] === true),
+        hub,
+      )
+      if (held) continue
     }
     if (rows2Wake.length === 0) continue
     const flightKey = `${userId}:${group.creator}:${group.kind}:${group.councilId ?? rows2Wake[0]?.id}`
@@ -990,6 +1021,9 @@ async function queueCreator(
   // Another idle handler may have delivered while we were reading, or a
   // sibling may have opened a review. Recheck before the synchronous writes.
   if (subjects.some((id) => awaitingReview(db, userId, id))) return
+  // Nor is a council whose member waits for the user's answer: its rows
+  // stay unwoken, so the finish the answer leads to still wakes.
+  if (subjects.some((id) => waitingQuestion(db, userId, id) !== null)) return
   if (
     !rowsToWake.every((row) =>
       db
@@ -1028,6 +1062,64 @@ async function queueCreator(
   )
 }
 
+// A member that asked the user and stopped (ob-ask) holds on the user: not
+// stalled and not finished. The coordinator is told once per wait — the
+// answer's busy event re-arms it — and the delegation completes only once
+// that answer resumed the member and it ended. Says whether any of these
+// members is waiting. Reads nothing from the daemon.
+async function waitingWake(
+  db: Db,
+  userId: string,
+  councilId: string | null,
+  creator: string,
+  idleRows: WatchRow[],
+  hub?: EventHub,
+): Promise<boolean> {
+  const council = councilId ? db.councilById(councilId, userId) : null
+  let waiting = false
+  for (const row of idleRows) {
+    const question = waitingQuestion(db, userId, row.subjectSessionId)
+    if (!question) continue
+    waiting = true
+    const key = `${userId}\0${row.subjectSessionId}`
+    if (holderWoken.has(key)) continue
+    holderWoken.add(key)
+    // A row already woken this cycle is a member the coordinator has
+    // heard about; a queued note for it is still waiting to be read.
+    if (
+      row.wokenAt !== null ||
+      queuedMetaExists(
+        db,
+        userId,
+        creator,
+        (queued) =>
+          queued.kind === "holder" && queued.subject === row.subjectSessionId,
+      )
+    )
+      continue
+    const emittedAt = Date.now()
+    enqueueDelegationMessage(
+      db,
+      userId,
+      creator,
+      (council ? `[council: ${council.name}] Member` : "[teammate]") +
+        ` ${row.subjectSessionId} is waiting for the user's answer to "${question.spec.title}". ${emittedAtSentence(emittedAt)} ` +
+        `The user was asked in the dashboard — the request sits in that member's pane, in this conversation and under the bell's « À traiter ». ` +
+        `This is not the completion wake: nothing is owed by you until the user answers. ` +
+        `That answer resumes ${row.subjectSessionId} by itself and its completion wakes you then — do not post to it (a post is refused while it waits), ` +
+        `do not start a replacement, and do not close the council. If the user asks you about it, point them to the request.`,
+      hub,
+      {
+        kind: "holder",
+        ...(council?.id ? { councilId: council.id } : {}),
+        subject: row.subjectSessionId,
+        emittedAt,
+      },
+    )
+  }
+  return waiting
+}
+
 // A member that went idle without a clean completion while its siblings
 // still run never triggers the all-idle wake (#227). Wake the coordinator
 // once per stalled member with a distinct note: verify the deliverables,
@@ -1047,6 +1139,8 @@ async function holderWake(
   for (const row of idleRows) {
     const key = `${userId}\0${row.subjectSessionId}`
     if (holderWoken.has(key)) continue
+    // A member waiting for the user has its own note, and is no stall.
+    if (waitingQuestion(db, userId, row.subjectSessionId)) continue
     const messages = await fetchJson(
       ctx.base,
       ctx.headers,

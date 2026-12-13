@@ -13,6 +13,7 @@ export type NoticeKind =
   | "security"
   | "hardware"
   | "permission"
+  | "question"
 
 export type NoticeItem = {
   id: string
@@ -303,5 +304,43 @@ export function noticeFromPermissionEvent(
     body: detail,
     sessionId,
     dedupeKey: `permission:${heading}`,
+  }
+}
+
+export type QuestionNoticeProps = {
+  id?: unknown
+  title?: unknown
+  threadId?: unknown
+  coordinator?: unknown
+}
+
+/**
+ * A request the user has not answered yet (`question.reminder`) → notice.
+ * It opens the conversation the request is shown in: the coordinator's
+ * when a council member asked, else the asking conversation's. Every
+ * reminder is its own entry — the bell counts what is still owed.
+ */
+export function noticeFromQuestionEvent(
+  props: QuestionNoticeProps | undefined,
+  id: string,
+): NoticeInput {
+  const heading =
+    typeof props?.title === "string" && props.title.trim()
+      ? props.title.trim().slice(0, 120)
+      : "une demande"
+  const own =
+    typeof props?.threadId === "string" && props.threadId
+      ? props.threadId
+      : undefined
+  const sessionId =
+    typeof props?.coordinator === "string" && props.coordinator
+      ? props.coordinator
+      : own
+  return {
+    id,
+    kind: "question",
+    title: `L’agent attend toujours votre réponse : ${heading}`,
+    body: "Répondez à la demande pour reprendre le travail — dans la conversation, ou sous la cloche (À traiter).",
+    sessionId,
   }
 }
