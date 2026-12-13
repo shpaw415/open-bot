@@ -71,6 +71,10 @@ Notes:
   save. `--json` prints the raw receipt.
 - Never store secrets in a skill body. Do not write a local SKILL.md —
   custom skills live in OpenViking, not on disk.
+- In Team mode with Shared OpenViking enabled, pass `--scope company` or
+  `--scope project --project SLUG` to `list`, `get`, `save`, `rename`, or
+  `delete` to work with shared company or project skills (write/delete require
+  the matching permission).
 - A custom skill is a single file: the saved body is the whole skill.
   Never link companion files (`[format](review-format.md)`) — they are
   not saved with the skill and the save is rejected. Inline everything

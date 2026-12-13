@@ -4,7 +4,12 @@ import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
-import { api } from "./api"
+import {
+  api,
+  fetchUserVikingProjects,
+  type UserVikingProjectsBody,
+} from "./api"
+import { Chip } from "./chip"
 import { MemoryIcon } from "./icons"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
@@ -27,6 +32,7 @@ type VikingForm = {
   vlmSource?: "custom" | "opencode"
   vlmProvider?: string
   supportedVlmProviders?: string[]
+  sharedViking?: boolean
 }
 
 type OpencodeModel = {
@@ -98,6 +104,25 @@ function VikingDraft({
   const [requested, setRequested] = useState(false)
   const [models, setModels] = useState<OpencodeModel[] | null>(null)
   const [modelsError, setModelsError] = useState("")
+  const [sharedInfo, setSharedInfo] = useState<UserVikingProjectsBody | null>(
+    null,
+  )
+
+  useEffect(() => {
+    if (!initial.sharedViking) {
+      setSharedInfo(null)
+      return
+    }
+    let alive = true
+    void fetchUserVikingProjects()
+      .then((body) => {
+        if (alive) setSharedInfo(body)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [initial.sharedViking])
 
   const spec = vikingEmbedSpec(embedProvider)
   const baseMode = spec?.baseMode ?? "required"
@@ -214,6 +239,37 @@ function VikingDraft({
           {isAdmin
             ? "This host is in team mode — edit the shared OpenViking models on the Admin page (Team tab)."
             : "Managed by your admin — the team's shared OpenViking models apply to everyone."}
+        </Alert>
+      ) : null}
+      {sharedInfo?.shared ? (
+        <Alert severity="info">
+          <Stack spacing={0.5}>
+            <Typography variant="body2">
+              <strong>Company Shared OpenViking is active.</strong> Your
+              personal memories stay private under{" "}
+              <code>viking://~/memories/</code>. Company resources live under{" "}
+              <code>viking://resources/company/</code> (
+              {sharedInfo.companyWrite ? "read-write" : "read-only"}).
+            </Typography>
+            {sharedInfo.projects.length > 0 ? (
+              <Stack
+                direction="row"
+                spacing={0.75}
+                flexWrap="wrap"
+                sx={{ rowGap: 0.5 }}
+              >
+                {sharedInfo.projects.map((p) => (
+                  <Chip key={p.id} size="small" variant="outlined">
+                    {`${p.name} (${p.archived ? "archived · read-only" : p.canWrite ? p.role : "read-only"})`}
+                  </Chip>
+                ))}
+              </Stack>
+            ) : (
+              <Typography variant="caption" color="textSecondary">
+                No company projects assigned yet.
+              </Typography>
+            )}
+          </Stack>
         </Alert>
       ) : null}
       {error ? <Alert severity="error">{error}</Alert> : null}

@@ -312,6 +312,7 @@ export const APPS_UI = {
   allApps: "Toutes les applications",
   addFavorite: (title: string) => `Ajouter « ${title} » aux favoris`,
   removeFavorite: (title: string) => `Retirer « ${title} » des favoris`,
+  configurePlugin: (name: string) => `Configurer « ${name} »`,
   kindApp: "Application",
   kindPage: "Tableau de bord",
   kindIframe: "Lien externe",

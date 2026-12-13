@@ -46,6 +46,7 @@ async function run(
     cwd: home,
     env: {
       ...process.env,
+      OPEN_BOT_SESSION_ID: "",
       HOME: home,
       OPEN_BOT_LLM_TOKEN: "test",
       PATH: `${join(home, "bin")}:${process.env.PATH ?? ""}`,
@@ -381,6 +382,35 @@ test("start sends per-member persona, model, and effort picks", async () => {
       council: "auth-review",
       role: "Reviewer",
       message: "Review it",
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("start forwards OPEN_BOT_SESSION_ID as callerSessionId for non-sandbox threads", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-"))
+  try {
+    fakeCurl(home)
+    const result = await run(
+      home,
+      [
+        "start",
+        "--council",
+        "review",
+        "--from",
+        "ses_orig",
+        "--title",
+        "Check",
+      ],
+      { OPEN_BOT_SESSION_ID: "ses_fork" },
+    )
+    expect(result.code).toBe(0)
+    expect(await bodyOf(home)).toEqual({
+      title: "Check",
+      council: "review",
+      from: "ses_orig",
+      callerSessionId: "ses_fork",
     })
   } finally {
     rmSync(home, { recursive: true, force: true })

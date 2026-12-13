@@ -72,7 +72,9 @@ test("a coordinator can hand off even when its own skill loader is blocked", asy
     createdAt: 1,
   })
   db.setThreadPersona(user.id, "branch", "limited")
-  const scope = spyOn(personas, "applyPersonaScope").mockResolvedValue(undefined)
+  const scope = spyOn(personas, "applyPersonaScope").mockResolvedValue(
+    undefined,
+  )
   try {
     const system = String((await prepare()).system)
     expect(system).toContain('open-bot-persona-scope skills="" mcp=""')
@@ -91,7 +93,12 @@ test("an unbound coordinator gets the roster and a member returns blockers inste
   expect(coordinator).toContain(
     "ob-thread start --council SLUG --persona ID --from SESSION",
   )
-  db.createCouncil({ id: "c1", name: "research", userId: user.id, createdAt: 1 })
+  db.createCouncil({
+    id: "c1",
+    name: "research",
+    userId: user.id,
+    createdAt: 1,
+  })
   db.setCouncilMember({
     userId: user.id,
     sessionId: "branch",
@@ -153,8 +160,11 @@ test("a thread with nothing handed over carries no handover line", async () => {
     pending: false,
   })
   const body = await prepare()
-  expect(String(body.system)).toContain("screen line")
-  expect(String(body.system)).not.toContain("Thread handover")
+  const system = String(body.system)
+  expect(system).toContain("screen line")
+  expect(system).toContain("Forked thread:")
+  expect(system).toContain("never reuse source for --from or --session")
+  expect(system).not.toContain("Thread handover")
 })
 
 describe("an unanswered wake is named in the next prompt (#341)", () => {

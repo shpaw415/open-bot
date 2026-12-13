@@ -267,7 +267,7 @@ export function noticeFromHardwareEvent(
       : heading,
     body: detail,
     dedupeKey: `hardware:${heading}:${Number.isFinite(percent) ? Math.round(percent) : "x"}`,
-    href: "/hardware",
+    href: "/config/hardware",
   }
 }
 

@@ -8,6 +8,7 @@ import {
   type SessionStatusMap,
   sessionObservation,
 } from "./session-state"
+import { forkFamily } from "./thread-handover"
 import {
   enqueueDelegationMessage,
   type QueueMeta,
@@ -73,6 +74,13 @@ export function councilClosed(
 export type ResolvedCreator = {
   creator: string | null
   warning: string | null
+  redirected?: boolean
+}
+
+export type ResolveCreatorOptions = {
+  callerSessionId?: string
+  db?: Db
+  userId?: string
 }
 
 export function eventSessionId(event: {
@@ -174,6 +182,71 @@ async function inferBusyChat(
   return candidates.length === 1 ? candidates[0] : null
 }
 
+async function resolveCallerSession(
+  base: string,
+  headers: Record<string, string>,
+  callerSessionId: string,
+): Promise<string | null> {
+  let current = callerSessionId.trim()
+  if (!current) return null
+  const seen = new Set<string>()
+  for (let depth = 0; depth < 4; depth++) {
+    if (seen.has(current)) return null
+    seen.add(current)
+    const row = await fetchJson<{
+      id?: unknown
+      parentID?: unknown
+      title?: unknown
+    }>(base, headers, `/session/${encodeURIComponent(current)}`)
+    if (!row || typeof row.id !== "string" || !row.id) return null
+    if (typeof row.parentID === "string" && row.parentID) {
+      current = row.parentID
+      continue
+    }
+    return explicitWakeableSessionRow(row) ? row.id : null
+  }
+  return null
+}
+
+async function resolveForkedPeer(
+  base: string,
+  headers: Record<string, string>,
+  fromRaw: string,
+  db: Db,
+  userId: string,
+): Promise<ResolvedCreator | null> {
+  if (typeof db.threadForks !== "function") return null
+  const forks = db.threadForks(userId)
+  if (forks.length === 0) return null
+  const family = forkFamily(fromRaw, forks)
+  if (family.size <= 1) return null
+  const status = await fetchSessionStatusMap(base, headers)
+  if (!status) return null
+  const isBusy = (id: string) =>
+    Boolean(status[id]?.type && status[id]?.type !== "idle")
+  if (isBusy(fromRaw)) return null
+  const busyPeers = [...family].filter((id) => id !== fromRaw && isBusy(id))
+  if (busyPeers.length === 0) return null
+  if (busyPeers.length > 1) {
+    return {
+      creator: null,
+      warning: `--from ${fromRaw} is idle while multiple related forked threads are active (${busyPeers.join(", ")}); pass your own session id`,
+    }
+  }
+  const peer = busyPeers[0] as string
+  const peerRow = await fetchJson<{
+    id?: unknown
+    parentID?: unknown
+    title?: unknown
+  }>(base, headers, `/session/${encodeURIComponent(peer)}`)
+  if (!peerRow || !explicitWakeableSessionRow(peerRow)) return null
+  return {
+    creator: peer,
+    warning: `--from ${fromRaw} is idle while related forked thread ${peer} is active; wake armed for ${peer}`,
+    redirected: true,
+  }
+}
+
 // `--from` (the coordinating agent's own session id) wins when valid; a
 // missing or invalid value falls back to busy-chat inference. A warning is
 // surfaced to the caller so a wrong id is visible in the CLI output instead
@@ -182,15 +255,40 @@ export async function resolveDelegationCreator(
   base: string,
   headers: Record<string, string>,
   fromRaw: string,
+  opts?: ResolveCreatorOptions,
 ): Promise<ResolvedCreator> {
+  const callerRaw = opts?.callerSessionId?.trim() ?? ""
+  if (callerRaw) {
+    const caller = await resolveCallerSession(base, headers, callerRaw)
+    if (caller) {
+      if (!fromRaw || fromRaw === caller)
+        return { creator: caller, warning: null }
+      return {
+        creator: caller,
+        warning: `--from ${fromRaw} did not match the running session (${caller}); wake armed for ${caller}`,
+        redirected: true,
+      }
+    }
+  }
   if (fromRaw) {
     const row = await fetchJson<{
       id?: unknown
       parentID?: unknown
       title?: unknown
     }>(base, headers, `/session/${encodeURIComponent(fromRaw)}`)
-    if (row && explicitWakeableSessionRow(row))
+    if (row && explicitWakeableSessionRow(row)) {
+      if (opts?.db && opts.userId) {
+        const peer = await resolveForkedPeer(
+          base,
+          headers,
+          fromRaw,
+          opts.db,
+          opts.userId,
+        )
+        if (peer) return peer
+      }
       return { creator: fromRaw, warning: null }
+    }
   }
   const inferred = await inferBusyChat(base, headers)
   if (!fromRaw) return { creator: inferred, warning: null }

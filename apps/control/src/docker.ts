@@ -30,6 +30,7 @@ import {
   maxDesktops,
   names,
   opencodeImage,
+  teamVikingNames,
   vikingImage,
 } from "./env"
 import type { EventHub } from "./events"
@@ -47,7 +48,16 @@ import {
   type ResolvedVikingVlm,
   resolveVikingVlm,
 } from "./viking-models"
-import { ensureVikingUser, vikingUserKey } from "./viking-user"
+import {
+  diagnoseVikingStartupLog,
+  vikingCrashLoopError,
+  vikingRebuildRequiredError,
+} from "./viking-startup"
+import {
+  ensureVikingAccount,
+  ensureVikingUser,
+  vikingUserKey,
+} from "./viking-user"
 
 const starting = new Map<string, Promise<void>>()
 // A start job that found the desktop's container already up: an ensure on
@@ -177,7 +187,11 @@ export async function reconnectDesktopNetworks() {
     ).catch(() => ({ code: 1, stdout: "", stderr: "" }))
     if (info.code !== 0) continue
     const containers = info.stdout.split(" ").map((c) => c.trim())
-    if (!containers.some((c) => c.startsWith("ob-oc-"))) continue
+    const sharedVikingName = teamVikingNames().container
+    if (
+      !containers.some((c) => c.startsWith("ob-oc-") || c === sharedVikingName)
+    )
+      continue
     if (containers.includes(controlName)) continue
     try {
       await docker(
@@ -375,17 +389,19 @@ async function waitHttp(
   throw new Error(`${name} did not become ready (${last})`)
 }
 
-function vikingConfig(
-  desktop: Desktop,
+function vikingServerConfig(
+  rootKey: string,
   viking: VikingProvider,
   vlm: ResolvedVikingVlm,
+  authMode?: "api_key" | "trusted",
 ) {
   const embed = resolveVikingEmbedding(viking)
   return {
     server: {
       host: "0.0.0.0",
       port: 1933,
-      root_api_key: desktop.vikingKey,
+      ...(authMode ? { auth_mode: authMode } : {}),
+      root_api_key: rootKey,
     },
     storage: {
       workspace: "/data",
@@ -405,9 +421,6 @@ function vikingConfig(
     vlm:
       vlm.backend === "openai-codex"
         ? {
-            // No api_key: the Codex backend resolves OAuth tokens from
-            // its auth store, bootstrapped from the desktop's OpenCode
-            // login (syncVikingCodexAuth).
             provider: "openai-codex",
             model: vlm.model,
             temperature: 0,
@@ -421,6 +434,332 @@ function vikingConfig(
             temperature: 0,
             max_retries: 2,
           },
+  }
+}
+
+function vikingConfig(
+  desktop: Desktop,
+  viking: VikingProvider,
+  vlm: ResolvedVikingVlm,
+) {
+  return vikingServerConfig(desktop.vikingKey, viking, vlm)
+}
+
+export type SharedVikingSpec = {
+  rootKey: string
+  viking: VikingProvider
+  vlm: ResolvedVikingVlm
+  memoryMb: number | null
+  cpuCores: number | null
+  codexBootstrap?: string | null
+}
+
+export type DesktopSharedVikingMode =
+  | { mode: "managed"; spec: SharedVikingSpec }
+  | { mode: "external" }
+  | null
+
+const SHARED_VIKING_LOCK_KEY = "__shared_viking__"
+const DEFAULT_SHARED_VIKING_MEM_MB = 3072
+const DEFAULT_SHARED_VIKING_CPUS = 2
+
+function sharedVikingContainerArgs(spec: SharedVikingSpec): string[] {
+  const tv = teamVikingNames()
+  const memMb =
+    spec.memoryMb && spec.memoryMb >= 512
+      ? spec.memoryMb
+      : DEFAULT_SHARED_VIKING_MEM_MB
+  const cpus =
+    spec.cpuCores && spec.cpuCores >= 0.5
+      ? spec.cpuCores
+      : DEFAULT_SHARED_VIKING_CPUS
+  return [
+    "--name",
+    tv.container,
+    "--network",
+    tv.network,
+    "--network-alias",
+    "viking",
+    "--label",
+    "open-bot-role=viking-team",
+    "--memory",
+    `${memMb}m`,
+    "--cpus",
+    String(cpus),
+    "-e",
+    `OPENVIKING_CONF_CONTENT=${JSON.stringify(vikingServerConfig(spec.rootKey, spec.viking, spec.vlm, "trusted"))}`,
+    ...(spec.vlm.backend === "openai-codex"
+      ? [
+          "-e",
+          `OPENVIKING_CODEX_BOOTSTRAP_PATH=${VIKING_CODEX_BOOTSTRAP_PATH}`,
+          "-e",
+          `OPENVIKING_CODEX_AUTH_PATH=${VIKING_CODEX_AUTH_PATH}`,
+        ]
+      : []),
+    "-v",
+    `${tv.volume}:/data`,
+    vikingImage,
+  ]
+}
+
+export async function sharedVikingRunning(): Promise<boolean> {
+  return isRunning(teamVikingNames().container)
+}
+
+export async function sharedVikingEndpoint(): Promise<string> {
+  const tv = teamVikingNames()
+  const ip = await containerIp(tv.container, tv.network)
+  return `http://${ip}:1933`
+}
+
+export async function syncSharedVikingCodexAuth(
+  content: string | null,
+): Promise<boolean> {
+  if (!content) return false
+  const tv = teamVikingNames()
+  if (!(await isRunning(tv.container))) return false
+  const written = await sh(
+    [
+      "docker",
+      "exec",
+      "-i",
+      tv.container,
+      "sh",
+      "-c",
+      `mkdir -p /app/.openviking && cat > ${VIKING_CODEX_BOOTSTRAP_PATH} && chmod 600 ${VIKING_CODEX_BOOTSTRAP_PATH}`,
+    ],
+    content,
+    30_000,
+  )
+  return written.code === 0
+}
+
+async function diagnoseSharedVikingFailure(
+  container: string,
+  viking: VikingProvider,
+): Promise<HttpError | null> {
+  const logs = await sh(
+    ["docker", "logs", "--tail", "200", container],
+    undefined,
+    15_000,
+  ).catch(() => null)
+  if (!logs) return null
+  const combined = `${logs.stdout}\n${logs.stderr}`
+  const diagnosis = diagnoseVikingStartupLog(combined)
+  if (!diagnosis) return null
+  if (diagnosis.kind === "rebuild_required") {
+    return vikingRebuildRequiredError({
+      existing: null,
+      existingDimension: diagnosis.existingDimension,
+      expectedModel: viking.embedModel,
+      expectedDimension: diagnosis.expectedDimension,
+    })
+  }
+  await sh(["docker", "stop", "-t", "5", container], undefined, 30_000).catch(
+    () => {},
+  )
+  return vikingCrashLoopError(diagnosis.detail)
+}
+
+export async function ensureSharedViking(
+  spec: SharedVikingSpec,
+): Promise<string> {
+  return withLifecycle(SHARED_VIKING_LOCK_KEY, async () => {
+    if (!(await imageReady(vikingImage))) {
+      throw new HttpError(
+        503,
+        `OpenViking image ${vikingImage} is not present. Pull it, then try again.`,
+        "viking_image_missing",
+      )
+    }
+    const tv = teamVikingNames()
+    await ensureNetwork(tv.network)
+    await ensureVolume(tv.volume)
+    const args = sharedVikingContainerArgs(spec)
+    const desired = JSON.stringify(
+      vikingServerConfig(spec.rootKey, spec.viking, spec.vlm, "trusted"),
+    )
+    let running = await isRunning(tv.container)
+    if (running) {
+      const current = await currentVikingConf(tv.container)
+      if (current !== desired) {
+        await removeAndRunDetached(tv.container, args)
+        running = false
+      }
+    } else {
+      await removeAndRunDetached(tv.container, args)
+    }
+    let ready: { ip: string; healed: boolean }
+    try {
+      ready = await waitReadyWithHeal(
+        tv.container,
+        tv.network,
+        1933,
+        "/health",
+        undefined,
+        180_000,
+        args,
+      )
+    } catch (error) {
+      const diagnosed = await diagnoseSharedVikingFailure(
+        tv.container,
+        spec.viking,
+      )
+      if (diagnosed) throw diagnosed
+      throw error
+    }
+    if (spec.vlm.backend === "openai-codex" && spec.codexBootstrap) {
+      await syncSharedVikingCodexAuth(spec.codexBootstrap).catch(() => false)
+    }
+    await ensureVikingAccount(
+      `http://${ready.ip}:1933`,
+      spec.rootKey,
+      "company",
+      "ob_admin",
+    )
+    return `http://${ready.ip}:1933`
+  })
+}
+
+export async function syncSharedViking(
+  spec: SharedVikingSpec,
+): Promise<boolean> {
+  return withLifecycle(SHARED_VIKING_LOCK_KEY, async () => {
+    const tv = teamVikingNames()
+    const desired = JSON.stringify(
+      vikingServerConfig(spec.rootKey, spec.viking, spec.vlm, "trusted"),
+    )
+    const running = await isRunning(tv.container)
+    if (running) {
+      const current = await currentVikingConf(tv.container)
+      if (current === desired) {
+        if (spec.vlm.backend === "openai-codex" && spec.codexBootstrap) {
+          await syncSharedVikingCodexAuth(spec.codexBootstrap).catch(
+            () => false,
+          )
+        }
+        await applySharedVikingLimits(spec.memoryMb, spec.cpuCores).catch(
+          () => false,
+        )
+        return false
+      }
+    }
+    if (!(await imageReady(vikingImage))) {
+      throw new HttpError(
+        503,
+        `OpenViking image ${vikingImage} is not present. Pull it, then try again.`,
+        "viking_image_missing",
+      )
+    }
+    await ensureNetwork(tv.network)
+    await ensureVolume(tv.volume)
+    const args = sharedVikingContainerArgs(spec)
+    await removeAndRunDetached(tv.container, args)
+    let ready: { ip: string; healed: boolean }
+    try {
+      ready = await waitReadyWithHeal(
+        tv.container,
+        tv.network,
+        1933,
+        "/health",
+        undefined,
+        180_000,
+        args,
+      )
+    } catch (error) {
+      const diagnosed = await diagnoseSharedVikingFailure(
+        tv.container,
+        spec.viking,
+      )
+      if (diagnosed) throw diagnosed
+      throw error
+    }
+    if (spec.vlm.backend === "openai-codex" && spec.codexBootstrap) {
+      await syncSharedVikingCodexAuth(spec.codexBootstrap).catch(() => false)
+    }
+    await ensureVikingAccount(
+      `http://${ready.ip}:1933`,
+      spec.rootKey,
+      "company",
+      "ob_admin",
+    )
+    return true
+  })
+}
+
+export async function applySharedVikingLimits(
+  memoryMb: number | null,
+  cpuCores: number | null,
+): Promise<boolean> {
+  const tv = teamVikingNames()
+  if (!(await isRunning(tv.container))) return false
+  const mem =
+    memoryMb && memoryMb >= 512 ? memoryMb : DEFAULT_SHARED_VIKING_MEM_MB
+  const cpus =
+    cpuCores && cpuCores >= 0.5 ? cpuCores : DEFAULT_SHARED_VIKING_CPUS
+  const result = await sh(
+    [
+      "docker",
+      "update",
+      "--memory",
+      `${mem}m`,
+      "--memory-swap",
+      `${mem * 2}m`,
+      "--cpus",
+      String(cpus),
+      tv.container,
+    ],
+    undefined,
+    30_000,
+  )
+  if (result.code !== 0) {
+    throw new Error(
+      result.stderr.trim() || result.stdout.trim() || "docker update failed",
+    )
+  }
+  return true
+}
+
+export async function stopSharedViking(): Promise<void> {
+  await withLifecycle(SHARED_VIKING_LOCK_KEY, async () => {
+    const tv = teamVikingNames()
+    forgetRunning(tv.container)
+    await sh(["docker", "stop", "-t", "15", tv.container], undefined, 90_000)
+    forgetRunning(tv.container)
+  })
+}
+
+export async function destroySharedViking(): Promise<void> {
+  await withLifecycle(SHARED_VIKING_LOCK_KEY, async () => {
+    const tv = teamVikingNames()
+    forgetRunning(tv.container)
+    await sh(["docker", "rm", "-f", tv.container], undefined, 60_000)
+    await sh(["docker", "volume", "rm", "-f", tv.volume], undefined, 60_000)
+    await sh(["docker", "network", "rm", tv.network], undefined, 30_000)
+  })
+}
+
+export async function desktopUsesSharedViking(
+  userId: string,
+): Promise<boolean | null> {
+  const n = names(userId)
+  const result = await sh(
+    ["docker", "inspect", "--format", "{{json .Config.Env}}", n.opencode],
+    undefined,
+    15_000,
+  )
+  if (result.code !== 0) return null
+  try {
+    const env = JSON.parse(result.stdout) as unknown
+    if (!Array.isArray(env)) return null
+    const match = env.find(
+      (item): item is string =>
+        typeof item === "string" && item.startsWith("OPENVIKING_URL="),
+    )
+    if (!match) return null
+    return match.slice("OPENVIKING_URL=".length).endsWith("/viking")
+  } catch {
+    return null
   }
 }
 
@@ -670,10 +1009,11 @@ export async function startDesktop(
   model3d: Model3dProvider | null = null,
   chatKeys: ChatKeyEntry[] = [],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
+  sharedViking: DesktopSharedVikingMode = null,
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
-  if (await desktopAlreadyUp(userId)) {
+  if (await desktopAlreadyUp(userId, sharedViking?.mode ?? false)) {
     startErrors.delete(userId)
     startFileWatch(userId)
     desktopUpRetry(userId)
@@ -697,6 +1037,7 @@ export async function startDesktop(
       model3d,
       chatKeys,
       teamOpencodeAuth,
+      sharedViking,
     )
   })
     .catch((error: unknown) => {
@@ -725,13 +1066,10 @@ async function alive(name: string): Promise<boolean> {
   }
 }
 
-/**
- * The desktop is up with both sidecars and nothing is starting it: a
- * request routed to it needs no start ladder (a dozen docker round trips,
- * three health waits and the boot re-syncs). A start in flight is never
- * "already up" — its container exists before its daemon answers.
- */
-export async function desktopAlreadyUp(userId: string): Promise<boolean> {
+export async function desktopAlreadyUp(
+  userId: string,
+  sharedViking: "managed" | "external" | false = false,
+): Promise<boolean> {
   if (starting.has(userId)) return false
   const n = names(userId)
   const seen = seenRunning.get(n.opencode)
@@ -740,13 +1078,22 @@ export async function desktopAlreadyUp(userId: string): Promise<boolean> {
       ? seen.value
       : await alive(n.opencode)
   if (!up) return false
-  // A sidecar that died is healed by the ladder; it is looked at now and
-  // then, not on every request.
   const now = Date.now()
   if (now - (sidecarsChecked.get(userId) ?? 0) < SIDECAR_CHECK_MS) return true
   sidecarsChecked.set(userId, now)
-  const healthy = await Promise.all([alive(n.viking), alive(n.computer)])
-  return healthy.every(Boolean)
+  const sidecars =
+    sharedViking === "external"
+      ? [alive(n.computer)]
+      : sharedViking === "managed"
+        ? [alive(teamVikingNames().container), alive(n.computer)]
+        : [alive(n.viking), alive(n.computer)]
+  const healthy = await Promise.all(sidecars)
+  if (!healthy.every(Boolean)) return false
+  const currentShared = await desktopUsesSharedViking(userId).catch(() => null)
+  if (currentShared !== null && currentShared !== Boolean(sharedViking)) {
+    return false
+  }
+  return true
 }
 
 /** `onDesktopUp` re-syncs for a desktop that stayed up (see DESKTOP_UP_RETRY_MS). */
@@ -804,6 +1151,7 @@ async function startDesktopInner(
   model3d: Model3dProvider | null,
   chatKeys: ChatKeyEntry[],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null,
+  sharedViking: DesktopSharedVikingMode = null,
 ) {
   const n = names(userId)
   if (
@@ -816,14 +1164,20 @@ async function startDesktopInner(
       "images_missing",
     )
   }
-  if (!(await imageReady(vikingImage))) {
-    throw new HttpError(
-      503,
-      `OpenViking image ${vikingImage} is not present. Pull it, then start the desktop again.`,
-      "viking_image_missing",
-    )
+  if (!sharedViking || sharedViking.mode === "managed") {
+    if (!(await imageReady(vikingImage))) {
+      throw new HttpError(
+        503,
+        `OpenViking image ${vikingImage} is not present. Pull it, then start the desktop again.`,
+        "viking_image_missing",
+      )
+    }
   }
-  if (!vikingProviderReady(viking) && !(await isRunning(n.viking))) {
+  if (
+    !sharedViking &&
+    !vikingProviderReady(viking) &&
+    !(await isRunning(n.viking))
+  ) {
     throw new HttpError(
       503,
       "Set OpenViking models in Config before starting a desktop.",
@@ -840,65 +1194,78 @@ async function startDesktopInner(
   await ensureNetwork(n.network)
   await ensureVolume(n.home)
   await ensureVolume(n.usrLocal)
-  await ensureVolume(n.vikingData)
+  if (!sharedViking) await ensureVolume(n.vikingData)
   await ensureVolume(n.x11)
   const base = llmBase(n.network)
 
-  // Lazy: viking is only guaranteed non-null when the provider gate passed,
-  // so the config (and args) must not be built while the container runs.
-  // Validation lives here so a heal-path recreation without configured
-  // models fails with the same 503 as a cold start. An OpenCode-sourced VLM
-  // resolves its credential from the desktop's OpenCode auth (read from
-  // the home volume — OpenCode itself is not up yet), with the resolved
-  // chat vault keys as the API-key fallback.
-  let vikingArgsPromise: Promise<string[]> | null = null
   const resolvedVlm: { current: ResolvedVikingVlm | null } = { current: null }
-  const vikingArgs = (): Promise<string[]> => {
-    vikingArgsPromise ??= (async () => {
-      if (!vikingProviderReady(viking)) {
-        throw new HttpError(
-          503,
-          "Set OpenViking models in Config before starting a desktop.",
-          "viking_models_missing",
+  if (sharedViking) {
+    if (sharedViking.mode === "managed") {
+      await ensureSharedViking(sharedViking.spec)
+    }
+    if (await isRunning(n.viking)) {
+      await sh(
+        ["docker", "stop", "-t", "10", n.viking],
+        undefined,
+        60_000,
+      ).catch(() => {})
+    }
+  } else {
+    let vikingArgsPromise: Promise<string[]> | null = null
+    const vikingArgs = (): Promise<string[]> => {
+      vikingArgsPromise ??= (async () => {
+        if (!vikingProviderReady(viking)) {
+          throw new HttpError(
+            503,
+            "Set OpenViking models in Config before starting a desktop.",
+            "viking_models_missing",
+          )
+        }
+        const auth =
+          viking.vlmSource === "opencode"
+            ? mergeOpencodeAuth(
+                await readOpencodeAuthFromVolume(userId),
+                teamOpencodeAuth,
+                desktop.llmToken,
+              )
+            : null
+        const resolution = resolveVikingVlm(
+          viking,
+          auth,
+          (slug) => chatKeys.find((entry) => entry.slug === slug)?.key ?? "",
         )
-      }
-      const auth =
-        viking.vlmSource === "opencode"
-          ? mergeOpencodeAuth(
-              await readOpencodeAuthFromVolume(userId),
-              teamOpencodeAuth,
-              desktop.llmToken,
-            )
-          : null
-      const resolution = resolveVikingVlm(
-        viking,
-        auth,
-        (slug) => chatKeys.find((entry) => entry.slug === slug)?.key ?? "",
-      )
-      if ("error" in resolution) {
-        throw new HttpError(503, resolution.error, "viking_vlm_unresolved")
-      }
-      resolvedVlm.current = resolution.vlm
-      return vikingContainerArgs(n, desktop, viking, resolution.vlm)
-    })()
-    return vikingArgsPromise
+        if ("error" in resolution) {
+          throw new HttpError(503, resolution.error, "viking_vlm_unresolved")
+        }
+        resolvedVlm.current = resolution.vlm
+        return vikingContainerArgs(n, desktop, viking, resolution.vlm)
+      })()
+      return vikingArgsPromise
+    }
+    if (!(await isRunning(n.viking))) {
+      await removeAndRunDetached(n.viking, await vikingArgs())
+    }
+    const vikingReady = await waitReadyWithHeal(
+      n.viking,
+      n.network,
+      1933,
+      "/health",
+      undefined,
+      180000,
+      await vikingArgs(),
+    )
+    if (resolvedVlm.current?.backend === "openai-codex") {
+      await syncVikingCodexAuth(userId).catch(() => false)
+    }
+    await ensureVikingUser(`http://${vikingReady.ip}:1933`, desktop.vikingKey)
   }
-  if (!(await isRunning(n.viking))) {
-    await removeAndRunDetached(n.viking, await vikingArgs())
-  }
-  const vikingReady = await waitReadyWithHeal(
-    n.viking,
-    n.network,
-    1933,
-    "/health",
-    undefined,
-    180000,
-    await vikingArgs(),
-  )
-  if (resolvedVlm.current?.backend === "openai-codex") {
-    await syncVikingCodexAuth(userId).catch(() => false)
-  }
-  await ensureVikingUser(`http://${vikingReady.ip}:1933`, desktop.vikingKey)
+
+  const vikingUrlEnv = sharedViking
+    ? `${controlBase(n.network)}/viking`
+    : "http://viking:1933"
+  const vikingKeyEnv = sharedViking
+    ? desktop.llmToken
+    : vikingUserKey(desktop.vikingKey)
 
   let createdOpencode = false
   const opencodeArgs = [
@@ -912,8 +1279,6 @@ async function startDesktopInner(
     "open-bot-role=opencode",
     "--label",
     `open-bot-user=${n.key}`,
-    // Per-user RAM and CPU caps from the Admin page; the 4g / 2-core
-    // defaults keep the pre-limits behavior when the user has no override.
     "--memory",
     desktop.memoryMb && desktop.memoryMb > 0 ? `${desktop.memoryMb}m` : "4g",
     "--cpus",
@@ -939,9 +1304,9 @@ async function startDesktopInner(
     "-e",
     "OPENCODE_DISABLE_AUTOUPDATE=1",
     "-e",
-    "OPENVIKING_URL=http://viking:1933",
+    `OPENVIKING_URL=${vikingUrlEnv}`,
     "-e",
-    `OPENVIKING_API_KEY=${vikingUserKey(desktop.vikingKey)}`,
+    `OPENVIKING_API_KEY=${vikingKeyEnv}`,
     "-e",
     `OPENVIKING_PEER_ID=user-${n.key}`,
     "-e",

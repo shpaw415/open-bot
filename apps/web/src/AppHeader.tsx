@@ -16,6 +16,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react"
+import { NoticeDialog, noticeIcon } from "./AgentNotices"
 import { QuestionsDialog, useQuestions } from "./AgentQuestions"
 import { api, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
@@ -28,11 +29,8 @@ import {
   DarkModeIcon,
   ExtensionIcon,
   FolderIcon,
-  HelpIcon,
-  KeyIcon,
   LightModeIcon,
   LogoutIcon,
-  MemoryIcon,
   MenuIcon,
   NotificationsIcon,
   NotificationsNoneIcon,
@@ -272,15 +270,6 @@ function useUnreadNoticeCount() {
   )
 }
 
-const NOTICE_ICONS: Record<NoticeItem["kind"], React.ReactNode> = {
-  reply: <ChatIcon width={16} height={16} />,
-  plugin: <ExtensionIcon width={16} height={16} />,
-  security: <AdminPanelSettingsIcon width={16} height={16} />,
-  hardware: <MemoryIcon width={16} height={16} />,
-  permission: <KeyIcon width={16} height={16} />,
-  question: <HelpIcon width={16} height={16} />,
-}
-
 function NoticeRow({
   notice,
   onOpen,
@@ -295,7 +284,7 @@ function NoticeRow({
       onClick={() => onOpen(notice)}
     >
       <span className="ob-notice-icon" aria-hidden>
-        {NOTICE_ICONS[notice.kind]}
+        {noticeIcon(notice.kind, 16)}
       </span>
       <span className="ob-notice-main">
         <span className="ob-notice-title">
@@ -388,11 +377,11 @@ function SoundToggleRow() {
  * explicit act (item click or "Mark all read").
  */
 function NoticeBellButton({
+  onOpenNotice,
   onOpenThread,
-  go,
 }: {
+  onOpenNotice: (notice: NoticeItem) => void
   onOpenThread: (sessionId: string) => void
-  go: (path: string) => void
 }) {
   const items = useNoticesSnapshot()
   const unread = useUnreadNoticeCount()
@@ -418,12 +407,10 @@ function NoticeBellButton({
   const badge = total > 9 ? "9+" : total > 0 ? String(total) : ""
   const openNotice = useCallback(
     (notice: NoticeItem) => {
-      markNoticeRead(notice.id)
-      if (notice.sessionId) onOpenThread(notice.sessionId)
-      else if (notice.href) go(notice.href)
       setOpen(false)
+      onOpenNotice(notice)
     },
-    [onOpenThread, go],
+    [onOpenNotice],
   )
 
   // The Tip wrapper stays mounted in BOTH states: swapping it out when the
@@ -1130,6 +1117,7 @@ export type AppHeaderProps = {
   navCollapsed?: boolean
   appTabs: { key: string; title: string; pluginName: string }[]
   onOpenThread: (sessionId: string) => void
+  onOpenNotice?: (notice: NoticeItem) => void
   /** The shell's "Nouvelle conversation" intent (blank composer). */
   onNewThread: () => void
   go: (path: string) => void
@@ -1149,6 +1137,7 @@ export function AppHeader({
   navCollapsed,
   appTabs,
   onOpenThread,
+  onOpenNotice,
   onNewThread,
   go,
   onLogout,
@@ -1157,7 +1146,30 @@ export function AppHeader({
 }: AppHeaderProps) {
   const { state: data, load } = useSearchData(me.id)
   const [searchOpen, setSearchOpen] = useState(false)
+  const [localNotice, setLocalNotice] = useState<NoticeItem | null>(null)
   const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    if (!me.id) return
+    setLocalNotice(null)
+  }, [me.id])
+
+  const handleOpenNotice = useCallback(
+    (notice: NoticeItem) => {
+      if (onOpenNotice) {
+        onOpenNotice(notice)
+        return
+      }
+      markNoticeRead(notice.id)
+      if (notice.sessionId) {
+        setLocalNotice(null)
+        onOpenThread(notice.sessionId)
+        return
+      }
+      setLocalNotice(notice)
+    },
+    [onOpenNotice, onOpenThread],
+  )
 
   // Ctrl/Cmd+K opens search from anywhere in the shell.
   useEffect(() => {
@@ -1179,110 +1191,124 @@ export function AppHeader({
     themeMode === "dark" ? "Passer en mode clair" : "Passer en mode sombre"
 
   return (
-    <header className="ob-header">
-      <Box className="ob-header-left">
-        {mobile ? (
-          <IconButton
-            size="medium"
-            aria-label="Ouvrir la navigation"
-            aria-haspopup="dialog"
-            onClick={onToggleNav}
-          >
-            <MenuIcon width={20} height={20} />
-          </IconButton>
-        ) : (
-          <Tip
-            title={
-              navCollapsed ? "Déplier la navigation" : "Replier la navigation"
-            }
-            placement="bottom"
-          >
+    <>
+      <header className="ob-header">
+        <Box className="ob-header-left">
+          {mobile ? (
             <IconButton
               size="medium"
-              aria-label={
-                navCollapsed ? "Déplier la navigation" : "Replier la navigation"
-              }
-              aria-expanded={!navCollapsed}
+              aria-label="Ouvrir la navigation"
+              aria-haspopup="dialog"
               onClick={onToggleNav}
             >
               <MenuIcon width={20} height={20} />
             </IconButton>
-          </Tip>
-        )}
-        <a
-          className="ob-header-brand"
-          href={HOME_PATH}
-          aria-label={BRAND.logoLabel}
-          onClick={(event) => {
-            event.preventDefault()
-            go(HOME_PATH)
-          }}
-        >
-          <img src="/logo-mark.png" alt="" width={30} height={30} />
-          <span className="ob-header-name">open-bot</span>
-        </a>
-        {pageContext ? (
-          <Typography
-            className="ob-header-context"
-            component="span"
-            variant="body2"
+          ) : (
+            <Tip
+              title={
+                navCollapsed ? "Déplier la navigation" : "Replier la navigation"
+              }
+              placement="bottom"
+            >
+              <IconButton
+                size="medium"
+                aria-label={
+                  navCollapsed
+                    ? "Déplier la navigation"
+                    : "Replier la navigation"
+                }
+                aria-expanded={!navCollapsed}
+                onClick={onToggleNav}
+              >
+                <MenuIcon width={20} height={20} />
+              </IconButton>
+            </Tip>
+          )}
+          <a
+            className="ob-header-brand"
+            href={HOME_PATH}
+            aria-label={BRAND.logoLabel}
+            onClick={(event) => {
+              event.preventDefault()
+              go(HOME_PATH)
+            }}
           >
-            {pageContext}
-          </Typography>
-        ) : null}
-        {onToggleSplit ? (
-          <Tip
-            title={
-              splitOpen
-                ? "Quitter l'écran partagé"
-                : "Écran partagé — deux pages côte à côte"
-            }
-            placement="bottom"
-          >
+            <img src="/logo-mark.png" alt="" width={30} height={30} />
+            <span className="ob-header-name">open-bot</span>
+          </a>
+          {pageContext ? (
+            <Typography
+              className="ob-header-context"
+              component="span"
+              variant="body2"
+            >
+              {pageContext}
+            </Typography>
+          ) : null}
+          {onToggleSplit ? (
+            <Tip
+              title={
+                splitOpen
+                  ? "Quitter l'écran partagé"
+                  : "Écran partagé — deux pages côte à côte"
+              }
+              placement="bottom"
+            >
+              <IconButton
+                size="medium"
+                aria-label={
+                  splitOpen ? "Quitter l'écran partagé" : "Écran partagé"
+                }
+                aria-pressed={Boolean(splitOpen)}
+                onClick={onToggleSplit}
+              >
+                <SplitScreenIcon width={20} height={20} />
+              </IconButton>
+            </Tip>
+          ) : null}
+        </Box>
+        {/* Required order, left to right: Profile · Theme · Notifications · Search. */}
+        <Box className="ob-header-right">
+          <ProfileButton me={me} go={go} onLogout={onLogout} />
+          <Tip title={themeLabel} placement="bottom">
             <IconButton
               size="medium"
-              aria-label={
-                splitOpen ? "Quitter l'écran partagé" : "Écran partagé"
-              }
-              aria-pressed={Boolean(splitOpen)}
-              onClick={onToggleSplit}
+              aria-label={themeLabel}
+              onClick={onToggleTheme}
             >
-              <SplitScreenIcon width={20} height={20} />
+              {themeMode === "dark" ? (
+                <LightModeIcon width={20} height={20} />
+              ) : (
+                <DarkModeIcon width={20} height={20} />
+              )}
             </IconButton>
           </Tip>
-        ) : null}
-      </Box>
-      {/* Required order, left to right: Profile · Theme · Notifications · Search. */}
-      <Box className="ob-header-right">
-        <ProfileButton me={me} go={go} onLogout={onLogout} />
-        <Tip title={themeLabel} placement="bottom">
-          <IconButton
-            size="medium"
-            aria-label={themeLabel}
-            onClick={onToggleTheme}
-          >
-            {themeMode === "dark" ? (
-              <LightModeIcon width={20} height={20} />
-            ) : (
-              <DarkModeIcon width={20} height={20} />
-            )}
-          </IconButton>
-        </Tip>
-        <NoticeBellButton onOpenThread={onOpenThread} go={go} />
-        <SearchControl
-          me={me}
-          appTabs={appTabs}
-          data={data}
-          onRetry={load}
-          onOpenThread={onOpenThread}
-          onNewThread={onNewThread}
-          go={go}
-          mobile={mobile}
-          open={searchOpen}
-          onOpenChange={setSearchOpen}
-          triggerRef={searchTriggerRef}
+          <NoticeBellButton
+            onOpenNotice={handleOpenNotice}
+            onOpenThread={onOpenThread}
+          />
+          <SearchControl
+            me={me}
+            appTabs={appTabs}
+            data={data}
+            onRetry={load}
+            onOpenThread={onOpenThread}
+            onNewThread={onNewThread}
+            go={go}
+            mobile={mobile}
+            open={searchOpen}
+            onOpenChange={setSearchOpen}
+            triggerRef={searchTriggerRef}
+          />
+        </Box>
+      </header>
+      {!onOpenNotice ? (
+        <NoticeDialog
+          notice={localNotice}
+          onClose={() => setLocalNotice(null)}
+          onNavigate={go}
         />
-      </Box>
-    </header>
+      ) : null}
+    </>
   )
 }

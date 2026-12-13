@@ -31,8 +31,10 @@ import {
 } from "../team"
 import { TeamChatFields } from "./TeamChatFields"
 import { TeamLimits, TeamStorage } from "./TeamLimits"
+import { TeamProjects } from "./TeamProjects"
 import { TeamProviderFields } from "./TeamProviderFields"
 import { Actions, Panel, useLoad, useOperation } from "./TeamSections"
+import { TeamSharedViking } from "./TeamSharedViking"
 import { TeamVikingFields } from "./TeamVikingFields"
 import { TeamVoiceFields } from "./TeamVoiceFields"
 
@@ -58,6 +60,7 @@ export function TeamTab(props: Props) {
     lockModelPicker: boolean
     lockWatchdog: boolean
   } | null>(null)
+  const [sharedVikingDirty, setSharedVikingDirty] = useState(false)
   const config = data?.config
   const saved = overlayDraft(config?.providers ?? {})
   const dirtyKeys = Object.values(keys).some((fields) =>
@@ -70,7 +73,7 @@ export function TeamTab(props: Props) {
     !!locks &&
     (locks.lockModelPicker !== config?.lockModelPicker ||
       locks.lockWatchdog !== config?.lockWatchdog)
-  const dirty = dirtyKeys || dirtyProviders || dirtyLocks
+  const dirty = dirtyKeys || dirtyProviders || dirtyLocks || sharedVikingDirty
   useDirtyFlag(dirty || op.busy)
   const busy = op.busy || props.adminBusy
   const team = config?.mode === "team"
@@ -445,6 +448,20 @@ export function TeamTab(props: Props) {
               },
             )}
           </Panel>
+          <TeamSharedViking
+            data={data}
+            busy={busy}
+            onDirtyChange={setSharedVikingDirty}
+            onUpdated={(patch) =>
+              setData((prev) => (prev ? { ...prev, ...patch } : prev))
+            }
+          />
+          <TeamProjects
+            busy={busy}
+            sharedActive={
+              config.mode === "team" && Boolean(config.sharedViking?.enabled)
+            }
+          />
         </>
       ) : (
         fallback

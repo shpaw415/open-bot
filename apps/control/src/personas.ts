@@ -9,7 +9,11 @@ import {
   pluginOwnership,
   pluginSkillGroups,
 } from "./plugin-ownership"
+import { sharedVikingActive } from "./team"
+import { accessibleVikingProjects } from "./viking-projects"
 import { vikingSkillList } from "./viking-skills"
+import { resolveVikingTargetForUser } from "./viking-target"
+import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
 
 export const ASSISTANT_ID = "assistant"
@@ -350,26 +354,29 @@ function json(body: unknown, status = 200) {
 
 export function listPersonas(db: Db, userId: string): PersonaView[] {
   const ownership = pluginOwnership(db, userId)
-  const custom = db.personas(userId).map((row) =>
-    personaView(row, ownership.personaById.get(row.id)),
-  )
+  const custom = db
+    .personas(userId)
+    .map((row) => personaView(row, ownership.personaById.get(row.id)))
   return [
     ...builtins.map((item) => builtinPersonaView(db, userId, item)),
     ...custom,
   ]
 }
 
-function personaView(row: {
-  id: string
-  name: string
-  instruction: string
-  skills: string[] | null
-  skillsExtra: string[] | null
-  skillsNone?: boolean | null
-  mcp: string[] | null
-  mcpExtra: string[] | null
-  mcpNone?: boolean | null
-}, plugin?: PluginOrigin): PersonaView {
+function personaView(
+  row: {
+    id: string
+    name: string
+    instruction: string
+    skills: string[] | null
+    skillsExtra: string[] | null
+    skillsNone?: boolean | null
+    mcp: string[] | null
+    mcpExtra: string[] | null
+    mcpNone?: boolean | null
+  },
+  plugin?: PluginOrigin,
+): PersonaView {
   const skillsNone = Boolean(row.skillsNone)
   const mcpNone = Boolean(row.mcpNone)
   return {
@@ -399,9 +406,10 @@ export function resolvePersona(
   const row = db.personaById(id, userId)
   if (!row) return null
   // Only the empty MCP base with extras needs provenance on the hot prompt path.
-  const plugin = row.mcp?.length === 0 && row.mcpExtra?.length
-    ? pluginOwnership(db, userId).personaById.get(id)
-    : undefined
+  const plugin =
+    row.mcp?.length === 0 && row.mcpExtra?.length
+      ? pluginOwnership(db, userId).personaById.get(id)
+      : undefined
   return personaView(row, plugin)
 }
 
@@ -454,7 +462,8 @@ export function findPersona(
   const q = query.trim().toLowerCase()
   const candidates = listPersonas(db, userId)
   // A clone's chosen id remains addressable after its display name changes.
-  const exact = candidates.find((item) => item.id === q) ??
+  const exact =
+    candidates.find((item) => item.id === q) ??
     candidates.find((item) => item.name.toLowerCase() === q)
   if (exact) return { persona: exact, matched: "exact" }
   const scored = candidates
@@ -531,7 +540,11 @@ export function personaSystem(persona: PersonaView | null): string | null {
 
 // Routing belongs to the thread, not the persona: an unbound chat can
 // coordinate too, a member should not bounce its brief, and cron stays local.
-export function teamSystemLine(db: Db, userId: string, sessionId: string): string {
+export function teamSystemLine(
+  db: Db,
+  userId: string,
+  sessionId: string,
+): string {
   if (db.councilMemberBySession?.(userId, sessionId))
     return "You are a council member. If you lack the expertise, skill or MCP tool for this brief, report the gap to your coordinator; do not delegate the same brief again."
   return "If you don't know how to do a task or lack a required skill or MCP tool, run `ob-persona list --verbose` first. Delegate the missing part to a qualified persona whose scope covers it via `ob-thread start --council SLUG --persona ID --from SESSION --title TITLE --message BRIEF`. Use these commands directly if the council skill is outside your scope. Change persona scopes only when the user asks, never to bypass a restriction. If nobody fits, explain the gap."
@@ -871,38 +884,73 @@ export async function skillCatalog(
   // disk before it runs.
   const seedNames = new Set(found.keys())
   try {
-    const desktop = db.desktop(userId)
-    if (desktop?.vikingKey) {
-      const base = await endpoint(userId, "viking", 1933)
-      const res = await fetch(`${base.replace(/\/$/, "")}/api/v1/skills`, {
-        headers: { "x-api-key": vikingUserKey(desktop.vikingKey) },
-        signal: AbortSignal.timeout(10_000),
-      })
-      if (res.ok) {
-        // The list rides the {status:"ok", result:{skills:[...]}} envelope —
-        // parse it through the shared unwrap or the merge silently reads
-        // nothing and the picker shows seed skills only.
-        const list = vikingSkillList(await res.json().catch(() => null))
-        for (const item of list) {
-          if (!(item && typeof item === "object")) continue
-          const name = (item as { name?: unknown }).name
-          if (typeof name !== "string" || !name.trim()) continue
-          if (!found.has(name.trim()))
-            found.set(
-              name.trim(),
-              typeof (item as { description?: unknown }).description ===
-                "string"
-                ? (item as { description: string }).description
-                    .split("\n")[0]
-                    .trim()
-                    .slice(0, 300)
-                : "",
-            )
+    if (sharedVikingActive(db)) {
+      const user = db.userById(userId)
+      if (user && !user.disabled) {
+        const target = await resolveVikingTargetForUser(db, userId, user.role)
+        const accounts = [
+          COMPANY_ACCOUNT_ID,
+          ...accessibleVikingProjects(db, user, false).map(
+            (entry) => entry.project.accountId,
+          ),
+        ]
+        for (const accountId of accounts) {
+          const headers = await target.headersFor({ accountId })
+          const res = await fetch(`${target.baseUrl}/api/v1/skills`, {
+            headers,
+            signal: AbortSignal.timeout(10_000),
+          }).catch(() => null)
+          if (!res?.ok) continue
+          const list = vikingSkillList(await res.json().catch(() => null))
+          for (const item of list) {
+            if (!(item && typeof item === "object")) continue
+            const name = (item as { name?: unknown }).name
+            if (typeof name !== "string" || !name.trim()) continue
+            if (!found.has(name.trim()))
+              found.set(
+                name.trim(),
+                typeof (item as { description?: unknown }).description ===
+                  "string"
+                  ? (item as { description: string }).description
+                      .split("\n")[0]
+                      .trim()
+                      .slice(0, 300)
+                  : "",
+              )
+          }
+        }
+      }
+    } else {
+      const desktop = db.desktop(userId)
+      if (desktop?.vikingKey) {
+        const base = await endpoint(userId, "viking", 1933)
+        const res = await fetch(`${base.replace(/\/$/, "")}/api/v1/skills`, {
+          headers: { "x-api-key": vikingUserKey(desktop.vikingKey) },
+          signal: AbortSignal.timeout(10_000),
+        })
+        if (res.ok) {
+          const list = vikingSkillList(await res.json().catch(() => null))
+          for (const item of list) {
+            if (!(item && typeof item === "object")) continue
+            const name = (item as { name?: unknown }).name
+            if (typeof name !== "string" || !name.trim()) continue
+            if (!found.has(name.trim()))
+              found.set(
+                name.trim(),
+                typeof (item as { description?: unknown }).description ===
+                  "string"
+                  ? (item as { description: string }).description
+                      .split("\n")[0]
+                      .trim()
+                      .slice(0, 300)
+                  : "",
+              )
+          }
         }
       }
     }
   } catch {
-    // the OpenViking listing is best-effort
+    // best-effort
   }
   const owners = pluginMcpOwners(db, userId)
   const mcp: { name: string; plugin: string | null; dirId: string | null }[] =
@@ -1077,15 +1125,30 @@ async function createPersona(req: Request, db: Db, user: User) {
   return json(personaView(persona))
 }
 
-async function clonePersona(req: Request, db: Db, user: User, sourceId: string) {
-  const body = (await req.json().catch(() => null)) as { clonedId?: unknown } | null
+async function clonePersona(
+  req: Request,
+  db: Db,
+  user: User,
+  sourceId: string,
+) {
+  const body = (await req.json().catch(() => null)) as {
+    clonedId?: unknown
+  } | null
   const id = body?.clonedId
   if (typeof id !== "string" || !SLUG_PATTERN.test(id) || id.length > NAME_MAX)
-    return json({ error: `cloned-id must be a lowercase slug of 1–${NAME_MAX} characters` }, 400)
+    return json(
+      {
+        error: `cloned-id must be a lowercase slug of 1–${NAME_MAX} characters`,
+      },
+      400,
+    )
   const source = resolvePersona(db, user.id, sourceId)
   if (!source) return json({ error: "source personality not found" }, 404)
   // Assistant has no voice override; a custom persona needs editable text.
-  const parsed = parsePersonaInput(id, source.instruction || "Act as a helpful assistant.")
+  const parsed = parsePersonaInput(
+    id,
+    source.instruction || "Act as a helpful assistant.",
+  )
   if ("error" in parsed) return json({ error: parsed.error }, 400)
 
   // Snapshot the actual allowed names, not a plugin's ownership or a built-in's
@@ -1093,15 +1156,24 @@ async function clonePersona(req: Request, db: Db, user: User, sourceId: string) 
   const scope = await computeHarnessScope(db, user.id, source)
   if (source.builtin) {
     if (source.mcpNone) scope.mcp = []
-    if (scope.mcp === null || (scope.skills === null && !builtinLoadsAllSkills(source)))
-      return json({ error: "Cannot read built-in scope. Start the desktop and retry." }, 503)
+    if (
+      scope.mcp === null ||
+      (scope.skills === null && !builtinLoadsAllSkills(source))
+    )
+      return json(
+        { error: "Cannot read built-in scope. Start the desktop and retry." },
+        503,
+      )
   }
   const skills = parseSkillList(scope.skills)
   if ("error" in skills) return json({ error: skills.error }, 400)
   const mcp = parseMcpList(scope.mcp)
   if ("error" in mcp) return json({ error: mcp.error }, 400)
   if (resolvePersona(db, user.id, id) || nameTaken(db, user.id, id))
-    return json({ error: "a personality with that id or name already exists" }, 409)
+    return json(
+      { error: "a personality with that id or name already exists" },
+      409,
+    )
   const persona = {
     id,
     userId: user.id,

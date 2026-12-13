@@ -18,7 +18,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { api } from "./api"
+import { api, fetchUserVikingProjects, type UserVikingProject } from "./api"
 import {
   ConfigItemCard,
   EmptyState,
@@ -41,6 +41,8 @@ import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { Tip } from "./Tip"
 
+export type SkillScopeKind = "personal" | "company" | "project"
+
 export type SkillSummary = {
   name: string
   description: string
@@ -50,6 +52,11 @@ export type SkillSummary = {
   /** Desktop seed skill: listed read-only (Move only, no edit/delete). */
   seed?: boolean
   pending?: boolean
+  scope?: SkillScopeKind
+  projectSlug?: string
+  projectName?: string
+  writable?: boolean
+  deletable?: boolean
 }
 
 type SkillReceipt = {
@@ -100,6 +107,9 @@ export function filterSkills(
       skill.group ?? "",
       skill.plugin?.name ?? "",
       skill.plugin?.id ?? "",
+      skill.scope ?? "",
+      skill.projectSlug ?? "",
+      skill.projectName ?? "",
     ].some((text) => normalizeSearchText(text).includes(q)),
   )
 }
@@ -116,6 +126,8 @@ type Draft = {
   name: string
   description: string
   body: string
+  scope: SkillScopeKind
+  projectSlug: string
 }
 
 const emptyDraft: Draft = {
@@ -123,6 +135,14 @@ const emptyDraft: Draft = {
   name: "",
   description: "",
   body: "",
+  scope: "personal",
+  projectSlug: "",
+}
+
+function skillRowKey(
+  skill: Pick<SkillSummary, "name" | "scope" | "projectSlug">,
+) {
+  return `${skill.scope ?? "personal"}:${skill.projectSlug ?? ""}:${skill.name}`
 }
 
 const UNGROUPED_LABEL = "Ungrouped"
@@ -130,6 +150,11 @@ const BUILTIN_LABEL = "Built-in"
 
 export function CustomSkills() {
   const [skills, setSkills] = useState<SkillSummary[]>([])
+  const [sharedViking, setSharedViking] = useState(false)
+  const [companyWrite, setCompanyWrite] = useState(false)
+  const [writableProjects, setWritableProjects] = useState<UserVikingProject[]>(
+    [],
+  )
   const [skillQuery, setSkillQuery] = useState("")
   const [owner, setOwner] = useState("all")
   const [partial, setPartial] = useState("")
@@ -201,12 +226,28 @@ export function CustomSkills() {
         skills?: SkillSummary[]
         partial?: boolean
         note?: string
+        sharedViking?: boolean
+        companyWrite?: boolean
       }>("/api/skills")
       if (request !== latest.current) return
       setPartial(
         body.partial ? body.note || "Only pending skills are available." : "",
       )
       setSkills(body.skills ?? [])
+      const isShared = Boolean(body.sharedViking)
+      setSharedViking(isShared)
+      setCompanyWrite(Boolean(body.companyWrite))
+      if (isShared) {
+        void fetchUserVikingProjects()
+          .then((proj) => {
+            if (request === latest.current) {
+              setWritableProjects(proj.projects.filter((p) => p.canWrite))
+            }
+          })
+          .catch(() => {})
+      } else {
+        setWritableProjects([])
+      }
     } catch (caught) {
       if (request !== latest.current) return
       setError(
@@ -225,9 +266,8 @@ export function CustomSkills() {
   const { subscribe } = useEventStream(true)
   useEffect(() => {
     return subscribe((event) => {
-      // Skills writes (dashboard or agent/CLI) emit catalog.changed too —
-      // reload the whole list, not just the directories.
-      if (event.type === "catalog.changed") void load()
+      if (event.type === "catalog.changed" || event.type === "team.changed")
+        void load()
     })
   }, [subscribe, load])
 
@@ -241,22 +281,29 @@ export function CustomSkills() {
     setPristine(emptyDraft)
   }
 
-  async function openEdit(name: string) {
+  async function openEdit(skillSummary: SkillSummary) {
     setReceipt(null)
     setError("")
     setSaved("")
     setConfirmName("")
     setBusy(true)
     try {
-      const skill = await api<SkillDetail>(
-        `/api/skills?name=${encodeURIComponent(name)}`,
-      )
+      const qs = new URLSearchParams({
+        name: skillSummary.name,
+        scope: skillSummary.scope ?? "personal",
+      })
+      if (skillSummary.projectSlug) {
+        qs.set("project", skillSummary.projectSlug)
+      }
+      const skill = await api<SkillDetail>(`/api/skills?${qs.toString()}`)
       setDetail(skill)
       const next: Draft = {
         previousName: skill.name,
         name: skill.name,
         description: skill.description,
         body: skill.body,
+        scope: skill.scope ?? skillSummary.scope ?? "personal",
+        projectSlug: skill.projectSlug ?? skillSummary.projectSlug ?? "",
       }
       setDraft(next)
       setPristine(next)
@@ -297,6 +344,10 @@ export function CustomSkills() {
           description: draft.description.trim(),
           body: draft.body,
           previousName: draft.previousName,
+          ...(draft.scope !== "personal" ? { scope: draft.scope } : {}),
+          ...(draft.scope === "project" && draft.projectSlug
+            ? { project: draft.projectSlug }
+            : {}),
         }),
       })
       setDraft(null)
@@ -310,7 +361,7 @@ export function CustomSkills() {
     }
   }
 
-  async function remove(name: string) {
+  async function remove(skill: SkillSummary) {
     setReceipt(null)
     setError("")
     setSaved("")
@@ -318,9 +369,20 @@ export function CustomSkills() {
     try {
       await api("/api/skills", {
         method: "DELETE",
-        body: JSON.stringify({ name }),
+        body: JSON.stringify({
+          name: skill.name,
+          ...(skill.scope && skill.scope !== "personal"
+            ? { scope: skill.scope }
+            : {}),
+          ...(skill.projectSlug ? { project: skill.projectSlug } : {}),
+        }),
       })
-      if (draft?.previousName === name || draft?.name === name) {
+      if (
+        draft &&
+        (draft.previousName === skill.name || draft.name === skill.name) &&
+        draft.scope === (skill.scope ?? "personal") &&
+        draft.projectSlug === (skill.projectSlug ?? "")
+      ) {
         setDraft(null)
         setPristine(null)
       }
@@ -427,9 +489,44 @@ export function CustomSkills() {
         skills: [],
       })
     const pluginBuckets = new Map<string, Bucket>()
+    const projectBuckets = new Map<string, Bucket>()
+    let companyBucket: Bucket | null = null
     let builtin: Bucket | null = null
     let ungrouped: Bucket | null = null
     const bucketFor = (skill: SkillSummary): Bucket => {
+      if (skill.scope === "company") {
+        if (!companyBucket) {
+          companyBucket = {
+            key: "scope:company",
+            group: {
+              id: null,
+              label: "Company skills",
+              count: 0,
+              locked: true,
+            },
+            skills: [],
+          }
+        }
+        return companyBucket
+      }
+      if (skill.scope === "project" && skill.projectSlug) {
+        const key = `scope:project:${skill.projectSlug}`
+        let bucket = projectBuckets.get(key)
+        if (!bucket) {
+          bucket = {
+            key,
+            group: {
+              id: null,
+              label: `Project · ${skill.projectName || skill.projectSlug}`,
+              count: 0,
+              locked: true,
+            },
+            skills: [],
+          }
+          projectBuckets.set(key, bucket)
+        }
+        return bucket
+      }
       if (skill.plugin) {
         const key = `plugin:${skill.plugin.id}:${skill.group ?? ""}`
         let bucket = pluginBuckets.get(key)
@@ -479,6 +576,10 @@ export function CustomSkills() {
       bucket.group.count++
     }
     return [
+      ...(companyBucket ? [companyBucket] : []),
+      ...[...projectBuckets.values()].sort((a, b) =>
+        a.group.label.localeCompare(b.group.label),
+      ),
       ...[...pluginBuckets.values()].sort((a, b) =>
         a.group.label.localeCompare(b.group.label),
       ),
@@ -542,77 +643,104 @@ export function CustomSkills() {
     </Stack>
   )
 
-  const skillCard = (skill: SkillSummary) => (
-    <ConfigItemCard
-      key={skill.name}
-      avatar={
-        <ItemAvatar
-          tone={skill.plugin ? "secondary" : skill.seed ? "muted" : "primary"}
-        >
-          <PsychologyIcon width={20} height={20} />
-        </ItemAvatar>
-      }
-      title={skill.name}
-      badge={
-        skill.pending ? (
-          <Chip size="small" color="warning">
-            Pending sync
-          </Chip>
-        ) : skill.plugin ? (
-          <PluginBadge plugin={skill.plugin} />
-        ) : skill.seed ? (
-          <Tip title="Desktop seed skill — updated with open-bot; can be filed into a group but not edited here">
-            <Chip size="small" variant="outlined" sx={{ borderRadius: "8px" }}>
-              Built-in
+  const skillCard = (skill: SkillSummary) => {
+    const rowKey = skillRowKey(skill)
+    const isSharedScope = skill.scope === "company" || skill.scope === "project"
+    const canEdit = !skill.seed && !skill.plugin && skill.writable !== false
+    const canDelete =
+      !skill.seed &&
+      !skill.plugin &&
+      (skill.deletable ?? skill.writable !== false)
+    return (
+      <ConfigItemCard
+        key={rowKey}
+        avatar={
+          <ItemAvatar
+            tone={
+              skill.plugin || isSharedScope
+                ? "secondary"
+                : skill.seed
+                  ? "muted"
+                  : "primary"
+            }
+          >
+            <PsychologyIcon width={20} height={20} />
+          </ItemAvatar>
+        }
+        title={skill.name}
+        badge={
+          skill.pending ? (
+            <Chip size="small" color="warning">
+              Pending sync
             </Chip>
-          </Tip>
-        ) : undefined
-      }
-      description={skill.description}
-      pluginOwned={Boolean(skill.plugin)}
-      actions={
-        <>
-          {skill.seed || skill.plugin ? null : (
-            <Button
-              size="small"
-              variant="text"
-              disabled={busy}
-              onClick={() => void openEdit(skill.name)}
-            >
-              Edit
-            </Button>
-          )}
-          {skill.plugin ? null : (
-            <Button
-              size="small"
-              variant="text"
-              disabled={busy}
-              onClick={() => setMoveSkill(skill.name)}
-            >
-              Move
-            </Button>
-          )}
-          {skill.seed || skill.plugin ? null : (
-            <Button
-              size="small"
-              variant="text"
-              color="error"
-              disabled={busy}
-              onClick={() => {
-                if (confirmName === skill.name) {
-                  void remove(skill.name)
-                  return
-                }
-                setConfirmName(skill.name)
-              }}
-            >
-              {confirmName === skill.name ? "Confirm delete" : "Delete"}
-            </Button>
-          )}
-        </>
-      }
-    />
-  )
+          ) : skill.plugin ? (
+            <PluginBadge plugin={skill.plugin} />
+          ) : skill.scope === "company" ? (
+            <Chip size="small" color="secondary">
+              {skill.writable ? "Company" : "Company · read-only"}
+            </Chip>
+          ) : skill.scope === "project" ? (
+            <Chip size="small" color="secondary">
+              {`${skill.projectSlug ?? "Project"}${skill.writable ? "" : " · read-only"}`}
+            </Chip>
+          ) : skill.seed ? (
+            <Tip title="Desktop seed skill — updated with open-bot; can be filed into a group but not edited here">
+              <Chip
+                size="small"
+                variant="outlined"
+                sx={{ borderRadius: "8px" }}
+              >
+                Built-in
+              </Chip>
+            </Tip>
+          ) : undefined
+        }
+        description={skill.description}
+        pluginOwned={Boolean(skill.plugin)}
+        actions={
+          <>
+            {canEdit ? (
+              <Button
+                size="small"
+                variant="text"
+                disabled={busy}
+                onClick={() => void openEdit(skill)}
+              >
+                Edit
+              </Button>
+            ) : null}
+            {skill.plugin || isSharedScope ? null : (
+              <Button
+                size="small"
+                variant="text"
+                disabled={busy}
+                onClick={() => setMoveSkill(skill.name)}
+              >
+                Move
+              </Button>
+            )}
+            {canDelete ? (
+              <Button
+                size="small"
+                variant="text"
+                color="error"
+                disabled={busy}
+                onClick={() => {
+                  if (confirmName === rowKey) {
+                    void remove(skill)
+                    return
+                  }
+                  setConfirmName(rowKey)
+                }}
+              >
+                {confirmName === rowKey ? "Confirm delete" : "Delete"}
+              </Button>
+            ) : null}
+          </>
+        }
+      />
+    )
+  }
 
   return (
     <ConfigSection
@@ -760,7 +888,9 @@ export function CustomSkills() {
             onClose={requestClose}
           >
             <DialogTitle id={titleId}>
-              {draft.previousName ? "Edit skill" : "New skill"}
+              {draft.previousName
+                ? `Edit skill${draft.scope === "company" ? " (Company)" : draft.scope === "project" && draft.projectSlug ? ` (Project: ${draft.projectSlug})` : ""}`
+                : "New skill"}
             </DialogTitle>
             <DialogContent>
               <Stack spacing={2} sx={{ mt: 1 }}>
@@ -779,6 +909,62 @@ export function CustomSkills() {
                     {detail.warning ||
                       `Missing files: ${detail.danglingRefs?.join(", ")}`}
                   </Alert>
+                ) : null}
+                {sharedViking &&
+                !draft.previousName &&
+                (companyWrite || writableProjects.length > 0) ? (
+                  <Select
+                    name="skill-scope"
+                    label="Scope"
+                    disabled={busy}
+                    value={
+                      draft.scope === "project"
+                        ? `project:${draft.projectSlug}`
+                        : draft.scope
+                    }
+                    onSelect={(value: string) => {
+                      if (value === "company") {
+                        setDraft({
+                          ...draft,
+                          scope: "company",
+                          projectSlug: "",
+                        })
+                      } else if (value.startsWith("project:")) {
+                        setDraft({
+                          ...draft,
+                          scope: "project",
+                          projectSlug: value.slice("project:".length),
+                        })
+                      } else {
+                        setDraft({
+                          ...draft,
+                          scope: "personal",
+                          projectSlug: "",
+                        })
+                      }
+                    }}
+                  >
+                    {[
+                      <option key="personal" value="personal">
+                        Personal (only you)
+                      </option>,
+                      ...(companyWrite
+                        ? [
+                            <option key="company" value="company">
+                              Company (all employees)
+                            </option>,
+                          ]
+                        : []),
+                      ...writableProjects.map((project) => (
+                        <option
+                          key={project.id}
+                          value={`project:${project.slug}`}
+                        >
+                          {`Project: ${project.name} (${project.slug})`}
+                        </option>
+                      )),
+                    ]}
+                  </Select>
                 ) : null}
                 <TextField
                   label="Name"

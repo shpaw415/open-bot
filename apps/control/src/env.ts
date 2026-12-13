@@ -111,3 +111,11 @@ export function names(userId: string) {
     x11: `ob-x11-${key}`,
   }
 }
+
+export function teamVikingNames() {
+  return {
+    container: "ob-vk-team",
+    network: "ob-team-viking",
+    volume: "ob-viking-team",
+  }
+}

@@ -11,12 +11,12 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ob-skill list
-  ob-skill get NAME [--json]
+  ob-skill list [--scope personal|company|project] [--project SLUG]
+  ob-skill get NAME [--scope personal|company|project] [--project SLUG] [--json]
   ob-skill save NAME --description "one line" (--file FILE|- | --body TEXT)
-                      [--group LABEL]
-  ob-skill rename OLD NEW
-  ob-skill delete NAME
+                      [--group LABEL] [--scope personal|company|project] [--project SLUG]
+  ob-skill rename OLD NEW [--scope personal|company|project] [--project SLUG]
+  ob-skill delete NAME [--scope personal|company|project] [--project SLUG]
   ob-skill group NAME --label LABEL | --none
 
 Receipts name a state: state=synced (OpenViking returned the skill) or
@@ -27,6 +27,8 @@ save creates or replaces a skill (same name = replace). --group files it
 into the skill group LABEL, creating the group when missing — the one-call
 "make a skill and put it in its group". rename keeps the group membership.
 group moves one skill between groups (--none back to Ungrouped).
+--scope personal|company|project (with --project SLUG) targets shared
+company or project skills when shared OpenViking is enabled.
 Skill names: kebab-case slugs, 1-64 chars, not a built-in name.
 EOF
 }
@@ -179,6 +181,8 @@ description=""
 group_label=""
 body_text=""
 file=""
+scope=""
+project_slug=""
 json_output="false"
 pos_count=0
 name=""
@@ -198,6 +202,12 @@ while [ $# -gt 0 ]; do
     --file)
       [ $# -ge 2 ] || { usage; exit 2; }
       file="$2"; shift 2 ;;
+    --scope)
+      [ $# -ge 2 ] || { usage; exit 2; }
+      scope="$2"; shift 2 ;;
+    --project)
+      [ $# -ge 2 ] || { usage; exit 2; }
+      project_slug="$2"; shift 2 ;;
     --label)
       [ $# -ge 2 ] || { usage; exit 2; }
       group_label="$2"; shift 2 ;;
@@ -219,22 +229,51 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+if [ -n "$project_slug" ] && [ -z "$scope" ]; then
+  scope="project"
+fi
+if [ -n "$project_slug" ] && [ "$scope" != "project" ]; then
+  echo "ob-skill: --project can only be used with --scope project" >&2
+  exit 2
+fi
+if [ -n "$group_label" ] && [ -n "$scope" ] && [ "$scope" != "personal" ]; then
+  echo "ob-skill: --group applies to personal skills only" >&2
+  exit 2
+fi
+
+scope_query() {
+  sep="$1"
+  q=""
+  if [ -n "$scope" ]; then
+    q="${sep}scope=$(urlencode "$scope")"
+    sep="&"
+  fi
+  if [ -n "$project_slug" ]; then
+    q="${q}${sep}project=$(urlencode "$project_slug")"
+  fi
+  printf '%s' "$q"
+}
+
 case "$cmd" in
   list)
-    out=$(request GET /api/skills)
+    out=$(request GET "/api/skills$(scope_query "?")")
     fail_on_error "$out"
     if [ "$(printf '%s' "$out" | jq -r '.partial // false')" = "true" ]; then
       echo "ob-skill: partial catalog — showing durable pending skills while OpenViking is unavailable" >&2
     fi
     printf '%s' "$out" | jq -r '.skills[]
-      | (if .seed then "[seed] " elif .plugin then "[plugin:" + (if (.plugin | type) == "object" then (.plugin.id // .plugin.name // "plugin") else .plugin end) + "] " else "" end)
+      | (if .seed then "[seed] "
+         elif .plugin then "[plugin:" + (if (.plugin | type) == "object" then (.plugin.id // .plugin.name // "plugin") else .plugin end) + "] "
+         elif .scope == "company" then "[company] "
+         elif .scope == "project" then "[project:" + (.projectSlug // "project") + "] "
+         else "" end)
         + .name
         + (if (.description // "") == "" then "" else " — " + .description end)
         + (if .group then "  (group: " + .group + ")" else "" end)'
     ;;
   get)
     [ -n "$name" ] && [ "$pos_count" -eq 1 ] || { usage; exit 2; }
-    out=$(request_read "/api/skills?name=$(urlencode "$name")")
+    out=$(request_read "/api/skills?name=$(urlencode "$name")$(scope_query "&")")
     msg=$(printf '%s' "$out" | jq -r '.error // empty' 2>/dev/null) || msg=""
     code=$(printf '%s' "$out" | jq -r '.code // empty' 2>/dev/null) || code=""
     if [ "$json_output" = "true" ]; then printf '%s\n' "$out"; fi
@@ -298,7 +337,10 @@ case "$cmd" in
     [ -n "$name" ] && [ "$pos_count" -eq 1 ] && [ -n "$description" ] || { usage; exit 2; }
     content=$(read_body)
     body=$(jq -n --arg name "$name" --arg description "$description" \
-      --arg body "$content" '{name: $name, description: $description, body: $body}')
+      --arg body "$content" --arg scope "$scope" --arg project "$project_slug" \
+      '{name: $name, description: $description, body: $body}
+       + (if $scope != "" then {scope: $scope} else {} end)
+       + (if $project != "" then {project: $project} else {} end)')
     out=$(request PUT /api/skills "$body")
     fail_on_error "$out"
     confirmed=$(printf '%s' "$out" | jq -r 'if .confirmed == false then "false" else "true" end' 2>/dev/null) || confirmed="true"
@@ -332,20 +374,30 @@ case "$cmd" in
   rename)
     [ -n "$name" ] && [ "$pos_count" -eq 2 ] || { usage; exit 2; }
     new_name="$old_name"
-    out=$(request GET "/api/skills?name=$(urlencode "$name")")
+    rename_scope_q=$(scope_query "&")
+    if [ -z "$rename_scope_q" ]; then
+      rename_scope_q="&scope=personal"
+    fi
+    out=$(request GET "/api/skills?name=$(urlencode "$name")${rename_scope_q}")
     fail_on_error "$out"
     prev_description=$(printf '%s' "$out" | jq -r '.description')
     prev_body=$(printf '%s' "$out" | jq -r '.body')
     body=$(jq -n --arg name "$new_name" --arg description "$prev_description" \
       --arg body "$prev_body" --arg previousName "$name" \
-      '{name: $name, description: $description, body: $body, previousName: $previousName}')
+      --arg scope "$scope" --arg project "$project_slug" \
+      '{name: $name, description: $description, body: $body, previousName: $previousName}
+       + (if $scope != "" then {scope: $scope} else {} end)
+       + (if $project != "" then {project: $project} else {} end)')
     out=$(request PUT /api/skills "$body")
     fail_on_error "$out"
     echo "renamed $name to $new_name (group membership kept)"
     ;;
   delete)
     [ -n "$name" ] && [ "$pos_count" -eq 1 ] || { usage; exit 2; }
-    body=$(jq -n --arg name "$name" '{name: $name}')
+    body=$(jq -n --arg name "$name" --arg scope "$scope" --arg project "$project_slug" \
+      '{name: $name}
+       + (if $scope != "" then {scope: $scope} else {} end)
+       + (if $project != "" then {project: $project} else {} end)')
     out=$(request DELETE /api/skills "$body")
     fail_on_error "$out"
     echo "deleted $name"

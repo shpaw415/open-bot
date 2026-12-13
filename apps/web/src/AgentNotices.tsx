@@ -1,12 +1,37 @@
 import Button from "@shpaw415/mui-lite/Button"
 import Snackbar from "@shpaw415/mui-lite/Snackbar"
-import { useCallback, useEffect, useRef, useState } from "react"
+import Typography from "@shpaw415/mui-lite/Typography"
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react"
+import AccessibleDialog, {
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from "./AccessibleDialog"
 import { api } from "./api"
 import type { ChatMessage } from "./chat-view"
+import { formatFrWhen } from "./dashboard-data"
 import { useEventStream, useMobile } from "./hooks"
-import { CloseIcon, NotificationsIcon } from "./icons"
+import {
+  AdminPanelSettingsIcon,
+  ChatIcon,
+  CloseIcon,
+  ExtensionIcon,
+  HelpIcon,
+  KeyIcon,
+  MemoryIcon,
+  NotificationsIcon,
+} from "./icons"
 import {
   type NoticeInput,
+  type NoticeItem,
+  type NoticeKind,
   noticeFromHardwareEvent,
   noticeFromPermissionEvent,
   noticeFromPluginEvent,
@@ -14,6 +39,8 @@ import {
   noticeFromSecurityEvent,
   pushNotice,
   type QuestionNoticeProps,
+  readNotices,
+  subscribeNotices,
 } from "./notices"
 import {
   armsSession,
@@ -25,13 +52,124 @@ import {
   shouldNotify,
 } from "./notify"
 import { playNotifySound } from "./notify-sound"
+import { CONFIG_TAB_LABELS, isConfigTab } from "./routes"
+import Stack from "./stack"
+import { STATES } from "./texts"
 
 type Toast = {
-  id: string
   delivery: string
-  title: string
-  body: string
-  sessionId: string
+  notice: NoticeItem
+}
+
+const NOTICE_KIND_LABELS: Record<NoticeKind, string> = {
+  reply: "Conversation",
+  plugin: "Extension",
+  security: "Sécurité",
+  hardware: "Ressources",
+  permission: "Autorisation",
+  question: "Demande",
+}
+
+export function noticeIcon(kind: NoticeKind, size = 16): React.ReactNode {
+  switch (kind) {
+    case "reply":
+      return <ChatIcon width={size} height={size} />
+    case "plugin":
+      return <ExtensionIcon width={size} height={size} />
+    case "security":
+      return <AdminPanelSettingsIcon width={size} height={size} />
+    case "hardware":
+      return <MemoryIcon width={size} height={size} />
+    case "permission":
+      return <KeyIcon width={size} height={size} />
+    case "question":
+      return <HelpIcon width={size} height={size} />
+  }
+}
+
+function noticeDestinationLabel(href: string): string {
+  const match = href.match(/^\/config\/([^/?#]+)/)
+  if (match && isConfigTab(match[1])) {
+    return `Ouvrir ${CONFIG_TAB_LABELS[match[1]]}`
+  }
+  return "Ouvrir"
+}
+
+export function NoticeDialog({
+  notice,
+  onClose,
+  onNavigate,
+}: {
+  notice: NoticeItem | null
+  onClose: () => void
+  onNavigate?: (href: string) => void
+}) {
+  const titleId = useId()
+  const notices = useSyncExternalStore(
+    subscribeNotices,
+    readNotices,
+    readNotices,
+  )
+  const current = notice
+    ? (notices.find((entry) => entry.id === notice.id) ?? notice)
+    : null
+  const href = current?.href
+  return (
+    <AccessibleDialog
+      open={current != null}
+      onClose={onClose}
+      aria-labelledby={titleId}
+      slotProps={{ paper: { style: { width: "min(560px, 94vw)" } } }}
+    >
+      {current ? (
+        <>
+          <DialogTitle id={titleId} className="ob-notice-dialog-title">
+            <span className="ob-notice-dialog-icon" aria-hidden>
+              {noticeIcon(current.kind, 20)}
+            </span>
+            <span className="ob-notice-dialog-heading">{current.title}</span>
+          </DialogTitle>
+          <DialogContent>
+            <Stack spacing={1.5} className="ob-notice-dialog-content">
+              <Typography variant="caption" color="textSecondary">
+                {NOTICE_KIND_LABELS[current.kind]}
+                {current.at ? ` · ${formatFrWhen(current.at)}` : ""}
+              </Typography>
+              {current.body ? (
+                <Typography
+                  variant="body2"
+                  className="ob-notice-dialog-body"
+                  component="p"
+                >
+                  {current.body}
+                </Typography>
+              ) : (
+                <Typography variant="body2" color="textSecondary" component="p">
+                  Aucun détail supplémentaire.
+                </Typography>
+              )}
+            </Stack>
+          </DialogContent>
+          <DialogActions>
+            {href && onNavigate ? (
+              <Button
+                variant="outlined"
+                onClick={() => {
+                  onNavigate(href)
+                  onClose()
+                }}
+              >
+                {noticeDestinationLabel(href)}
+              </Button>
+            ) : null}
+            <Button variant="contained" onClick={onClose}>
+              {STATES.close}
+            </Button>
+          </DialogActions>
+        </>
+      ) : null}
+    </AccessibleDialog>
+  )
 }
 
 // Several notices of the same kind can arrive in the same millisecond.
@@ -56,10 +194,8 @@ function watching(sessionId: string): boolean {
 }
 
 function showNative(
-  title: string,
-  body: string,
-  sessionId: string,
-  onOpen: (sessionId: string) => void,
+  notice: NoticeItem,
+  onOpenNotice: (notice: NoticeItem) => void,
 ) {
   if (
     typeof window === "undefined" ||
@@ -69,10 +205,13 @@ function showNative(
   )
     return
   try {
-    const note = new Notification(title, { body, tag: `ob-${sessionId}` })
+    const note = new Notification(notice.title, {
+      body: notice.body,
+      tag: `ob-${notice.sessionId ?? notice.id}`,
+    })
     note.onclick = () => {
       window.focus()
-      onOpen(sessionId)
+      onOpenNotice(notice)
       note.close()
     }
   } catch {}
@@ -86,24 +225,21 @@ function showNative(
  */
 function deliver(
   notice: NoticeInput,
-  onOpen: (sessionId: string) => void,
+  onOpenNotice: (notice: NoticeItem) => void,
 ): Toast {
   const stored = pushNotice(notice)
   playNotifySound()
-  showNative(stored.title, stored.body, stored.sessionId ?? "open-bot", onOpen)
+  showNative(stored, onOpenNotice)
   return {
-    id: stored.id,
     delivery: notice.id,
-    title: stored.title,
-    body: stored.body,
-    sessionId: stored.sessionId ?? "",
+    notice: stored,
   }
 }
 
 async function deliverReply(
   sessionId: string,
   armedAt: number,
-  onOpen: (sessionId: string) => void,
+  onOpenNotice: (notice: NoticeItem) => void,
 ): Promise<Toast | null> {
   if (watching(sessionId)) return null
   const [messageBody, sessionBody] = await Promise.all([
@@ -125,18 +261,18 @@ async function deliverReply(
       body: reply.text,
       sessionId,
     },
-    onOpen,
+    onOpenNotice,
   )
 }
 
 export function AgentNotices({
-  onOpen,
+  onOpenNotice,
 }: {
-  onOpen: (sessionId: string) => void
+  onOpenNotice: (notice: NoticeItem) => void
 }) {
   const { subscribe } = useEventStream(true)
   const armed = useRef(new Map<string, number>())
-  const onOpenRef = useRef(onOpen)
+  const onOpenRef = useRef(onOpenNotice)
   const [toasts, setToasts] = useState<Toast[]>([])
   const mobile = useMobile()
   const toast = toasts[0]
@@ -146,15 +282,19 @@ export function AgentNotices({
   const closeToast = useCallback(() => {
     setToasts((current) => (current[0] === toast ? [] : current))
   }, [toast])
-  onOpenRef.current = onOpen
+  onOpenRef.current = onOpenNotice
 
   useEffect(() => {
+    const openFromNative = (notice: NoticeItem) => onOpenRef.current(notice)
     function show(next: Toast) {
       // Refresh repeats in place of their old delivery. Bound interruptions
       // during bursts; the bell keeps the full history independently.
       setToasts((current) =>
         mobile
-          ? [next, ...current.filter((item) => item.id !== next.id)].slice(0, 6)
+          ? [
+              next,
+              ...current.filter((item) => item.notice.id !== next.notice.id),
+            ].slice(0, 6)
           : [next],
       )
     }
@@ -169,7 +309,7 @@ export function AgentNotices({
             }
           | undefined
         const id = `security-notice-${++sequence}`
-        show(deliver(noticeFromSecurityEvent(props, id), () => {}))
+        show(deliver(noticeFromSecurityEvent(props, id), openFromNative))
         return
       }
       if (event.type === "plugin.notice") {
@@ -182,7 +322,7 @@ export function AgentNotices({
             }
           | undefined
         const id = `plugin-notice-${++sequence}`
-        show(deliver(noticeFromPluginEvent(props, id), () => {}))
+        show(deliver(noticeFromPluginEvent(props, id), openFromNative))
         return
       }
       if (event.type === "hardware.notice") {
@@ -194,7 +334,7 @@ export function AgentNotices({
             }
           | undefined
         const id = `hardware-notice-${++sequence}`
-        show(deliver(noticeFromHardwareEvent(props, id), () => {}))
+        show(deliver(noticeFromHardwareEvent(props, id), openFromNative))
         return
       }
       if (event.type === "permission.notice") {
@@ -206,7 +346,7 @@ export function AgentNotices({
             }
           | undefined
         const id = `permission-notice-${++sequence}`
-        show(deliver(noticeFromPermissionEvent(props, id), () => {}))
+        show(deliver(noticeFromPermissionEvent(props, id), openFromNative))
         return
       }
       if (event.type === "question.reminder") {
@@ -230,7 +370,7 @@ export function AgentNotices({
       const armedAt = armed.current.get(idleId)
       if (armedAt == null) return
       armed.current.delete(idleId)
-      void deliverReply(idleId, armedAt, (id) => onOpenRef.current(id))
+      void deliverReply(idleId, armedAt, openFromNative)
         .then((next) => {
           if (next) show(next)
         })
@@ -248,7 +388,7 @@ export function AgentNotices({
             count={toasts.length - index}
             front={index === 0}
             onDismiss={dismiss}
-            onOpen={onOpen}
+            onOpenNotice={onOpenNotice}
           />
         ))}
       </div>
@@ -266,25 +406,29 @@ export function AgentNotices({
       message={
         toast ? (
           <span>
-            <strong>{toast.title}</strong>
-            <br />
-            {toast.body}
+            <strong>{toast.notice.title}</strong>
+            {toast.notice.body ? (
+              <>
+                <br />
+                {toast.notice.body}
+              </>
+            ) : null}
           </span>
         ) : (
           ""
         )
       }
       action={
-        toast?.sessionId ? (
+        toast ? (
           <Button
             size="small"
             variant="text"
             onClick={() => {
-              onOpen(toast.sessionId)
+              onOpenNotice(toast.notice)
               closeToast()
             }}
           >
-            Open
+            Ouvrir
           </Button>
         ) : undefined
       }
@@ -297,13 +441,13 @@ function MobileToast({
   count,
   front,
   onDismiss,
-  onOpen,
+  onOpenNotice,
 }: {
   toast: Toast
   count: number
   front: boolean
   onDismiss: (toast: Toast) => void
-  onOpen: (sessionId: string) => void
+  onOpenNotice: (notice: NoticeItem) => void
 }) {
   const start = useRef<{ id: number; x: number; y: number } | null>(null)
   const moved = useRef(false)
@@ -400,23 +544,23 @@ function MobileToast({
           {count > 1 && <span className="ob-toast-count">{count}</span>}
         </span>
         <span className="ob-notice-main">
-          <strong className="ob-notice-title-text">{toast.title}</strong>
-          {toast.body && <span className="ob-notice-body">{toast.body}</span>}
+          <strong className="ob-notice-title-text">{toast.notice.title}</strong>
+          {toast.notice.body && (
+            <span className="ob-notice-body">{toast.notice.body}</span>
+          )}
         </span>
-        {toast.sessionId && (
-          <button
-            type="button"
-            onClick={() => {
-              setExit("down")
-              onOpen(toast.sessionId)
-            }}
-          >
-            Open
-          </button>
-        )}
         <button
           type="button"
-          aria-label="Dismiss notification"
+          onClick={() => {
+            setExit("down")
+            onOpenNotice(toast.notice)
+          }}
+        >
+          Ouvrir
+        </button>
+        <button
+          type="button"
+          aria-label="Fermer la notification"
           onClick={() => setExit("down")}
         >
           <CloseIcon width={20} height={20} />

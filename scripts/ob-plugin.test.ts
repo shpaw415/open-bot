@@ -33,15 +33,22 @@ ${fail ? "exit 7" : `printf '%s\\n' '${response.replace(/'/g, `'\\''`)}'`}
   return bin
 }
 
-async function run(home: string, args: string[], bin?: string) {
+async function run(
+  home: string,
+  args: string[],
+  bin?: string,
+  extra: Record<string, string> = {},
+) {
   const proc = Bun.spawn(["sh", script, ...args], {
     env: {
       ...process.env,
+      OPEN_BOT_SESSION_ID: "",
       HOME: home,
       OPEN_BOT_LLM_TOKEN: "test",
       ...(bin ? { PATH: `${bin}:${process.env.PATH ?? ""}` } : {}),
       CURL_ARGS: join(home, "curl.args"),
       CURL_BODY: join(home, "curl.body"),
+      ...extra,
     },
     stdout: "pipe",
     stderr: "pipe",
@@ -3192,6 +3199,45 @@ test("an install receipt whose always-on server is not up names the reason, not 
       lazy,
     )
     expect(retried.stderr).toContain("ob-plugin restart portal-pro to retry")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-council-"))
+  try {
+    const dir = join(home, "plug")
+    mkdirSync(dir)
+    const bin = fakeCurl(
+      home,
+      JSON.stringify({
+        name: "review-plug-12345678",
+        revision: "a".repeat(64),
+        members: [
+          { role: "Security", sessionId: "m1" },
+          { role: "Good practices", sessionId: "m2" },
+        ],
+        warning: "--from ses_orig did not match the running session (ses_fork)",
+      }),
+    )
+    const result = await run(
+      home,
+      ["council", "start", dir, "--from", "ses_orig"],
+      bin,
+      { OPEN_BOT_SESSION_ID: "ses_fork" },
+    )
+    expect(result.code).toBe(0)
+    expect(result.stderr).toContain(
+      "did not match the running session (ses_fork)",
+    )
+    const sent = JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
+    expect(sent).toEqual({
+      action: "start",
+      path: dir,
+      from: "ses_orig",
+      callerSessionId: "ses_fork",
+    })
   } finally {
     rmSync(home, { recursive: true, force: true })
   }

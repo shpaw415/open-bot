@@ -5,6 +5,12 @@ import type { EventHub } from "./events"
 import { HttpError, httpErrorResponse } from "./http-error"
 import { seedSkillDescriptions } from "./personas"
 import { pluginOwnership, pluginSkillGroups } from "./plugin-ownership"
+import { sharedVikingActive } from "./team"
+import {
+  accessibleVikingProjects,
+  canWriteCompanySpace,
+  resolveUserProjectAccess,
+} from "./viking-projects"
 import {
   assertSkillInput,
   type createVikingSkills,
@@ -14,10 +20,186 @@ import {
   skillNameError,
 } from "./viking-skills"
 
+export type SkillScopeTarget =
+  | { kind: "personal" }
+  | { kind: "company" }
+  | { kind: "project"; slug: string; accountId: string }
+
 export type VikingSkills = ReturnType<typeof createVikingSkills>
 export type VikingSkillsFactory = (options?: {
   wake?: boolean
+  scope?: SkillScopeTarget
 }) => Promise<VikingSkills>
+
+type ResolvedScope = {
+  target: SkillScopeTarget
+  key: string
+  scope: "personal" | "company" | "project"
+  projectSlug?: string
+  projectName?: string
+  writable: boolean
+  deletable: boolean
+  uriFor: (name: string) => string
+}
+
+function parseStoredScope(
+  db: Db,
+  user: User,
+  scopeKey: string | undefined,
+): SkillScopeTarget | { rejected: string } {
+  if (!scopeKey || scopeKey === "personal") return { kind: "personal" }
+  if (!sharedVikingActive(db)) {
+    return { rejected: "shared OpenViking is disabled" }
+  }
+  if (scopeKey === "company") {
+    if (!canWriteCompanySpace(db, user)) {
+      return { rejected: "company shared skills are read-only for your role" }
+    }
+    return { kind: "company" }
+  }
+  if (scopeKey.startsWith("project:")) {
+    const slug = scopeKey.slice("project:".length)
+    const access = resolveUserProjectAccess(db, user, slug)
+    if (!access) {
+      return {
+        rejected: `project "${slug}" no longer exists or access revoked`,
+      }
+    }
+    if (!access.canWrite) {
+      return {
+        rejected:
+          access.project.archivedAt !== null
+            ? `project "${slug}" is archived and read-only`
+            : `write permission revoked for project "${slug}"`,
+      }
+    }
+    return {
+      kind: "project",
+      slug: access.project.slug,
+      accountId: access.project.accountId,
+    }
+  }
+  return { rejected: `unknown skill scope: ${scopeKey}` }
+}
+
+function resolveSkillScope(
+  db: Db,
+  user: User,
+  rawScope: unknown,
+  rawProject: unknown,
+  action: "read" | "write" | "delete",
+): ResolvedScope {
+  const scopeStr =
+    typeof rawScope === "string" ? rawScope.trim().toLowerCase() : ""
+  const projectStr =
+    typeof rawProject === "string" ? rawProject.trim().toLowerCase() : ""
+
+  if (!scopeStr || scopeStr === "personal") {
+    return {
+      target: { kind: "personal" },
+      key: "personal",
+      scope: "personal",
+      writable: true,
+      deletable: true,
+      uriFor: (name) => `viking://~/skills/${name}/SKILL.md`,
+    }
+  }
+  if (!sharedVikingActive(db)) {
+    throw new HttpError(
+      400,
+      "company and project skill scopes require shared OpenViking in Team mode",
+      "shared_viking_disabled",
+    )
+  }
+  if (scopeStr === "company") {
+    const writable = canWriteCompanySpace(db, user)
+    if (action !== "read" && !writable) {
+      throw new HttpError(
+        403,
+        "company shared skills are read-only for your role",
+        "skill_forbidden",
+      )
+    }
+    return {
+      target: { kind: "company" },
+      key: "company",
+      scope: "company",
+      writable,
+      deletable: writable,
+      uriFor: (name) => `viking://agent/skills/${name}/SKILL.md`,
+    }
+  }
+  if (scopeStr === "project") {
+    if (!projectStr) {
+      throw new HttpError(
+        400,
+        "project slug is required when scope is project",
+        "project_required",
+      )
+    }
+    const access = resolveUserProjectAccess(db, user, projectStr)
+    if (!access) {
+      throw new HttpError(
+        404,
+        `project not found or access denied: ${projectStr}`,
+        "project_not_found",
+      )
+    }
+    if (action === "write" && !access.canWrite) {
+      throw new HttpError(
+        403,
+        access.project.archivedAt !== null
+          ? `project "${access.project.slug}" is archived and read-only`
+          : `read-only access to project "${access.project.slug}"`,
+        "skill_forbidden",
+      )
+    }
+    if (action === "delete" && !access.canDelete) {
+      throw new HttpError(
+        403,
+        access.project.archivedAt !== null
+          ? `project "${access.project.slug}" is archived and read-only`
+          : `deleting project skills in "${access.project.slug}" requires project admin role`,
+        "skill_forbidden",
+      )
+    }
+    return {
+      target: {
+        kind: "project",
+        slug: access.project.slug,
+        accountId: access.project.accountId,
+      },
+      key: `project:${access.project.slug}`,
+      scope: "project",
+      projectSlug: access.project.slug,
+      projectName: access.project.name,
+      writable: access.canWrite,
+      deletable: access.canDelete,
+      uriFor: (name) =>
+        `viking://resources/projects/${access.project.slug}/skills/${name}/SKILL.md`,
+    }
+  }
+  throw new HttpError(
+    400,
+    'scope must be "personal", "company", or "project"',
+    "skill_scope",
+  )
+}
+
+function broadcastCatalogChange(
+  db: Db,
+  hub: EventHub,
+  user: User,
+  resolved: ResolvedScope,
+) {
+  if (resolved.scope === "personal") {
+    hub.emit(user.id, { type: "catalog.changed" })
+    return
+  }
+  for (const row of db.listUsers()) {
+    if (!row.disabled) hub.emit(row.id, { type: "catalog.changed" })
+  }
+}
 
 function json(body: unknown, status = 200) {
   return Response.json(body, { status })
@@ -113,7 +295,7 @@ function serializeSkills<T>(
 }
 
 function currentRevision(db: Db, row: PendingSkillRow): boolean {
-  const current = db.pendingSkill(row.userId, row.name)
+  const current = db.pendingSkill(row.userId, row.name, row.scope ?? "personal")
   return (
     !!current &&
     current.updatedAt === row.updatedAt &&
@@ -189,7 +371,10 @@ async function flushPendingSkill(
       const saved = await skills.save(detail, row.previousName)
       if (saved?.confirmed === false) {
         db.updatePendingSkillAttempt(row, INDEXING)
-        if (currentRevision(db, row))
+        if (
+          currentRevision(db, row) &&
+          (row.scope ?? "personal") === "personal"
+        )
           await mirrorSkill(user.id, detail, row.previousName)
         return false
       }
@@ -212,7 +397,9 @@ async function flushPendingSkill(
   // docker exec (150 ms on an idle host, seconds on a loaded desktop) that
   // must not delay that answer (#234).
   if (!(await db.deletePendingSkillRevision(row))) return false
-  void mirrorSkill(user.id, detail, row.previousName)
+  if ((row.scope ?? "personal") === "personal") {
+    void mirrorSkill(user.id, detail, row.previousName)
+  }
   return true
 }
 
@@ -232,9 +419,25 @@ export function flushPendingSkills(
   const job = serializeSkills(db, user.id, async () => {
     const rows = db.pendingSkills(user.id)
     if (rows.length === 0) return 0
-    const skills = await makeClient({ wake: false })
+    const clients = new Map<string, VikingSkills>()
     let synced = 0
     for (const row of rows) {
+      const key = row.scope ?? "personal"
+      const target = parseStoredScope(db, user, key)
+      if ("rejected" in target) {
+        if (!row.lastError.startsWith(REJECTED)) {
+          db.updatePendingSkillAttempt(
+            row,
+            `${REJECTED}${target.rejected}`.slice(0, 300),
+          )
+        }
+        continue
+      }
+      let skills = clients.get(key)
+      if (!skills) {
+        skills = await makeClient({ wake: false, scope: target })
+        clients.set(key, skills)
+      }
       if (await flushPendingSkill(db, user, skills, row)) synced++
     }
     return synced
@@ -278,65 +481,142 @@ async function skillsRoutes(
 ): Promise<Response> {
   if (req.method === "GET") {
     const name = url.searchParams.get("name")?.trim() ?? ""
+    const rawScope = url.searchParams.get("scope")?.trim() ?? ""
+    const rawProject = url.searchParams.get("project")?.trim() ?? ""
     if (name) {
       const nameError = skillNameError(name)
       if (nameError) return json({ error: nameError }, 400)
     }
+    const explicitScope = rawScope
+      ? resolveSkillScope(db, user, rawScope, rawProject, "read")
+      : null
     if (name) {
-      const pendingResponse = (pending: PendingSkillRow) => {
+      const scope =
+        explicitScope ?? resolveSkillScope(db, user, "personal", "", "read")
+      const pendingResponse = (pending: PendingSkillRow, s: ResolvedScope) => {
         void flushPendingSkills(db, user, makeClient)
           .then((synced) => {
-            if (synced) hub.emit(user.id, { type: "catalog.changed" })
+            if (synced) broadcastCatalogChange(db, hub, user, s)
           })
           .catch(() => {})
         return json(
           withDanglingWarning({
             ...pendingDetail(pending),
-            // Receipt contract: `accepted` = this body is the durable
-            // authored revision (authoritative, reads never wait for
-            // OpenViking); `synced` = OpenViking returned it.
+            scope: s.scope,
+            ...(s.projectSlug ? { projectSlug: s.projectSlug } : {}),
+            writable: s.writable,
+            deletable: s.deletable,
             state: "accepted",
             pending: true,
             revision: pending.updatedAt,
             sync: pendingSync(pending),
-            // The last attempt's raw diagnostic, kept for older callers.
             syncError: pending.lastError || undefined,
           }),
         )
       }
-      const pending = db.pendingSkill(user.id, name)
+      const pending = db.pendingSkill(user.id, name, scope.key)
       if (pending) {
-        // Always answers within the budget, with everything upstream down:
-        // the durable copy never waits for a client, a desktop, or a sync.
         const landed = await quickResult(
           flushPendingSkills(db, user, makeClient)
-            .then(() => db.pendingSkill(user.id, name) === null)
+            .then(() => db.pendingSkill(user.id, name, scope.key) === null)
             .catch(() => false),
           reconcileBudgetMs(),
         )
         if (landed?.value !== true)
-          return pendingResponse(db.pendingSkill(user.id, name) ?? pending)
-        hub.emit(user.id, { type: "catalog.changed" })
+          return pendingResponse(
+            db.pendingSkill(user.id, name, scope.key) ?? pending,
+            scope,
+          )
+        broadcastCatalogChange(db, hub, user, scope)
       }
       let skills: VikingSkills | undefined
       try {
-        skills = await makeClient()
+        skills = await makeClient({ scope: scope.target })
         const remote = await readSkill(skills, name)
-        // A save may have been accepted while the read was in flight. Its
-        // local revision wins over a stale remote body or replacement gap.
-        const latest = db.pendingSkill(user.id, name)
-        if (!latest && remote.name === name)
+        const latest = db.pendingSkill(user.id, name, scope.key)
+        if (!latest && scope.scope === "personal" && remote.name === name)
           reconcilePluginWarnings(db, user.id, remote)
         return latest
-          ? pendingResponse(latest)
-          : json(withDanglingWarning({ ...remote, state: "synced" }))
+          ? pendingResponse(latest, scope)
+          : json(
+              withDanglingWarning({
+                ...remote,
+                scope: scope.scope,
+                ...(scope.projectSlug
+                  ? { projectSlug: scope.projectSlug }
+                  : {}),
+                writable: scope.writable,
+                deletable: scope.deletable,
+                state: "synced",
+              }),
+            )
       } catch (error) {
-        const latest = db.pendingSkill(user.id, name)
-        if (latest) return pendingResponse(latest)
+        const latest = db.pendingSkill(user.id, name, scope.key)
+        if (latest) return pendingResponse(latest, scope)
+        if (
+          error instanceof HttpError &&
+          error.status === 404 &&
+          !explicitScope &&
+          sharedVikingActive(db)
+        ) {
+          const companyScope = resolveSkillScope(
+            db,
+            user,
+            "company",
+            "",
+            "read",
+          )
+          const companyPending = db.pendingSkill(
+            user.id,
+            name,
+            companyScope.key,
+          )
+          if (companyPending)
+            return pendingResponse(companyPending, companyScope)
+          try {
+            const companyClient = await makeClient({
+              scope: companyScope.target,
+            })
+            const remote = await readSkill(companyClient, name)
+            return json(
+              withDanglingWarning({
+                ...remote,
+                scope: "company",
+                writable: companyScope.writable,
+                state: "synced",
+              }),
+            )
+          } catch {
+            // fall through to accessible projects
+          }
+          for (const access of accessibleVikingProjects(db, user, false)) {
+            const projScope = resolveSkillScope(
+              db,
+              user,
+              "project",
+              access.project.slug,
+              "read",
+            )
+            const projPending = db.pendingSkill(user.id, name, projScope.key)
+            if (projPending) return pendingResponse(projPending, projScope)
+            try {
+              const projClient = await makeClient({ scope: projScope.target })
+              const remote = await readSkill(projClient, name)
+              return json(
+                withDanglingWarning({
+                  ...remote,
+                  scope: "project",
+                  projectSlug: access.project.slug,
+                  writable: projScope.writable,
+                  state: "synced",
+                }),
+              )
+            } catch {
+              // continue searching projects
+            }
+          }
+        }
         if (error instanceof HttpError && error.status === 404 && skills) {
-          // A catalog entry without a body is an upstream inconsistency,
-          // not a missing skill (#179). Name it, and never steer the caller
-          // into a blind re-save or delete to recover the read.
           const listed = await skills.list().catch(() => null)
           if (listed?.some((skill) => skill.name === name))
             return json(
@@ -358,30 +638,159 @@ async function skillsRoutes(
     }
     const ownership = pluginOwnership(db, user.id)
     const groups = pluginSkillGroups(db, user.id)
-    // Seed skills ride along read-only: the persona picker catalogs them,
-    // so the Skills tab must list them too — otherwise most picker entries
-    // could never be organized into a directory from the UI.
+    const isShared = sharedVikingActive(db)
+    const includePersonal = !explicitScope || explicitScope.scope === "personal"
+    const includeCompany =
+      isShared && (!explicitScope || explicitScope.scope === "company")
+    const projectScopes = isShared
+      ? explicitScope
+        ? explicitScope.scope === "project"
+          ? [explicitScope]
+          : []
+        : accessibleVikingProjects(db, user, false).map((access) =>
+            resolveSkillScope(db, user, "project", access.project.slug, "read"),
+          )
+      : []
+
+    let sharedListFailed = false
     const catalog = (async () => {
-      const skills = await makeClient()
-      const [listed, seeds] = await Promise.all([
-        skills.list(),
-        seedSkillDescriptions(user.id).catch(() => new Map<string, string>()),
-      ])
-      return { listed, seeds }
+      const [personalListed, seeds, companyListed, projectLists] =
+        await Promise.all([
+          includePersonal
+            ? makeClient({ scope: { kind: "personal" } }).then((c) => c.list())
+            : Promise.resolve([]),
+          includePersonal
+            ? seedSkillDescriptions(user.id).catch(
+                () => new Map<string, string>(),
+              )
+            : Promise.resolve(new Map<string, string>()),
+          includeCompany
+            ? explicitScope
+              ? makeClient({ scope: { kind: "company" } }).then((c) => c.list())
+              : makeClient({ scope: { kind: "company" } })
+                  .then((c) => c.list())
+                  .catch(() => {
+                    sharedListFailed = true
+                    return []
+                  })
+            : Promise.resolve([]),
+          Promise.all(
+            projectScopes.map(async (ps) => ({
+              scope: ps,
+              items: explicitScope
+                ? await makeClient({ scope: ps.target }).then((c) => c.list())
+                : await makeClient({ scope: ps.target })
+                    .then((c) => c.list())
+                    .catch(() => {
+                      sharedListFailed = true
+                      return []
+                    }),
+            })),
+          ),
+        ])
+      return { personalListed, seeds, companyListed, projectLists }
     })()
-    const fetched = db.pendingSkills(user.id).length
+    const pendingRowsAll = db.pendingSkills(user.id)
+    const pendingForRequest = explicitScope
+      ? pendingRowsAll.filter(
+          (row) => (row.scope ?? "personal") === explicitScope.key,
+        )
+      : pendingRowsAll
+    const fetched = pendingForRequest.length
       ? await quickResult(catalog.catch(() => null))
       : { value: await catalog }
-    const partial = !fetched?.value
-    const { listed, seeds } = fetched?.value ?? {
-      listed: [],
-      seeds: new Map<string, string>(),
-    }
-    const pendingRows = db.pendingSkills(user.id)
-    const seen = new Set(listed.map((skill) => skill.name))
-    // Pending saves list like saved ones (marked pending), overriding a
-    // stale upstream copy with the newer authored description (#135).
-    const pendingByName = new Map(pendingRows.map((row) => [row.name, row]))
+    const partial = !fetched?.value || sharedListFailed
+    const { personalListed, seeds, companyListed, projectLists } =
+      fetched?.value ?? {
+        personalListed: [],
+        seeds: new Map<string, string>(),
+        companyListed: [],
+        projectLists: [],
+      }
+    const personalPending = pendingRowsAll.filter(
+      (row) => (row.scope ?? "personal") === "personal",
+    )
+    const seenPersonal = new Set(personalListed.map((skill) => skill.name))
+    const personalPendingByName = new Map(
+      personalPending.map((row) => [row.name, row]),
+    )
+    const companyWritable = isShared ? canWriteCompanySpace(db, user) : false
+    const companyPending = pendingRowsAll.filter(
+      (row) => row.scope === "company",
+    )
+    const companyPendingByName = new Map(
+      companyPending.map((row) => [row.name, row]),
+    )
+    const seenCompany = new Set(companyListed.map((s) => s.name))
+
+    const sharedItems = [
+      ...companyListed.map((skill) => {
+        const pending = companyPendingByName.get(skill.name)
+        return {
+          ...skill,
+          ...(pending
+            ? { description: pending.description, pending: true }
+            : {}),
+          scope: "company" as const,
+          writable: companyWritable,
+          deletable: companyWritable,
+          group: null,
+          seed: false,
+        }
+      }),
+      ...(includeCompany
+        ? companyPending
+            .filter((row) => !seenCompany.has(row.name))
+            .map((row) => ({
+              name: row.name,
+              description: row.description,
+              scope: "company" as const,
+              writable: companyWritable,
+              deletable: companyWritable,
+              group: null,
+              seed: false,
+              pending: true,
+            }))
+        : []),
+      ...projectLists.flatMap(({ scope: ps, items }) => {
+        const projPending = pendingRowsAll.filter((r) => r.scope === ps.key)
+        const projPendingByName = new Map(projPending.map((r) => [r.name, r]))
+        const seenProj = new Set(items.map((s) => s.name))
+        return [
+          ...items.map((skill) => {
+            const pending = projPendingByName.get(skill.name)
+            return {
+              ...skill,
+              ...(pending
+                ? { description: pending.description, pending: true }
+                : {}),
+              scope: "project" as const,
+              projectSlug: ps.projectSlug,
+              projectName: ps.projectName,
+              writable: ps.writable,
+              deletable: ps.deletable,
+              group: null,
+              seed: false,
+            }
+          }),
+          ...projPending
+            .filter((row) => !seenProj.has(row.name))
+            .map((row) => ({
+              name: row.name,
+              description: row.description,
+              scope: "project" as const,
+              projectSlug: ps.projectSlug,
+              projectName: ps.projectName,
+              writable: ps.writable,
+              deletable: ps.deletable,
+              group: null,
+              seed: false,
+              pending: true,
+            })),
+        ]
+      }),
+    ]
+
     return json({
       ...(partial
         ? {
@@ -389,39 +798,55 @@ async function skillsRoutes(
             note: "OpenViking catalog unavailable; showing durable pending skills",
           }
         : {}),
+      sharedViking: isShared,
+      companyWrite: companyWritable,
       skills: [
-        ...listed.map((skill) => {
-          const plugin = ownership.skillByName.get(skill.name)
-          const group = groups.get(skill.name) ?? null
-          const pending = pendingByName.get(skill.name)
-          return {
-            ...skill,
-            ...(pending
-              ? { description: pending.description, pending: true }
-              : {}),
-            group,
-            seed: false,
-            plugin: plugin ?? undefined,
-          }
-        }),
-        ...pendingRows
-          .filter((row) => !seen.has(row.name))
-          .map((row) => ({
-            name: row.name,
-            description: row.description,
-            group: groups.get(row.name) ?? null,
-            seed: false,
-            pending: true,
-          })),
-        ...[...seeds.entries()]
-          .filter(([seedName]) => !seen.has(seedName))
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([seedName, description]) => ({
-            name: seedName,
-            description,
-            group: null,
-            seed: true,
-          })),
+        ...(includePersonal
+          ? [
+              ...personalListed.map((skill) => {
+                const plugin = ownership.skillByName.get(skill.name)
+                const group = groups.get(skill.name) ?? null
+                const pending = personalPendingByName.get(skill.name)
+                return {
+                  ...skill,
+                  ...(pending
+                    ? { description: pending.description, pending: true }
+                    : {}),
+                  scope: "personal" as const,
+                  writable: true,
+                  deletable: true,
+                  group,
+                  seed: false,
+                  plugin: plugin ?? undefined,
+                }
+              }),
+              ...personalPending
+                .filter((row) => !seenPersonal.has(row.name))
+                .map((row) => ({
+                  name: row.name,
+                  description: row.description,
+                  scope: "personal" as const,
+                  writable: true,
+                  deletable: true,
+                  group: groups.get(row.name) ?? null,
+                  seed: false,
+                  pending: true,
+                })),
+              ...[...seeds.entries()]
+                .filter(([seedName]) => !seenPersonal.has(seedName))
+                .sort(([a], [b]) => a.localeCompare(b))
+                .map(([seedName, description]) => ({
+                  name: seedName,
+                  description,
+                  scope: "personal" as const,
+                  writable: false,
+                  deletable: false,
+                  group: null,
+                  seed: true,
+                })),
+            ]
+          : []),
+        ...sharedItems,
       ],
     })
   }
@@ -431,25 +856,43 @@ async function skillsRoutes(
       unknown
     > | null
     if (!body) return json({ error: "invalid json" }, 400)
+    const previousName = String(body.previousName ?? "").trim()
+    const scope = resolveSkillScope(
+      db,
+      user,
+      body.scope,
+      body.project ?? body.projectSlug,
+      previousName && previousName !== String(body.name ?? "").trim()
+        ? "delete"
+        : "write",
+    )
     const input = {
       name: String(body.name ?? "").trim(),
       description: String(body.description ?? "").trim(),
       body: String(body.body ?? ""),
     }
-    const previousName = String(body.previousName ?? "").trim()
     assertSkillInput(input)
     if (body.createOnly === true) {
-      const skills = await makeClient()
+      const skills = await makeClient({ scope: scope.target })
       const [catalog, seeds] = await Promise.all([
         skills.list(),
-        seedSkillDescriptions(user.id),
+        scope.scope === "personal"
+          ? seedSkillDescriptions(user.id)
+          : Promise.resolve(new Map<string, string>()),
       ])
+      const scopePendingExists =
+        scope.scope === "personal"
+          ? Boolean(db.pendingSkill(user.id, input.name, scope.key))
+          : db
+              .pendingSkillsByScope(scope.key)
+              .some((row) => row.name === input.name)
       if (
         previousName ||
         catalog.some((s) => s.name === input.name) ||
         seeds.has(input.name) ||
-        db.pendingSkill(user.id, input.name) ||
-        pluginOwnership(db, user.id).skillByName.has(input.name)
+        scopePendingExists ||
+        (scope.scope === "personal" &&
+          pluginOwnership(db, user.id).skillByName.has(input.name))
       )
         return json(
           {
@@ -463,7 +906,7 @@ async function skillsRoutes(
       const previousError = skillNameError(previousName)
       if (previousError) return json({ error: previousError }, 400)
     }
-    const deleteKey = (name: string) => `${user.id}\0${name}`
+    const deleteKey = (name: string) => `${user.id}\0${scope.key}\0${name}`
     if (
       deleting.get(db)?.has(deleteKey(input.name)) ||
       (previousName && deleting.get(db)?.has(deleteKey(previousName)))
@@ -475,7 +918,7 @@ async function skillsRoutes(
         },
         409,
       )
-    const pendingRenames = db.pendingSkills(user.id)
+    const pendingRenames = db.pendingSkills(user.id, scope.key)
     if (
       pendingRenames.some(
         (row) =>
@@ -485,7 +928,7 @@ async function skillsRoutes(
       ) ||
       (previousName &&
         previousName !== input.name &&
-        db.pendingSkill(user.id, previousName))
+        db.pendingSkill(user.id, previousName, scope.key))
     )
       return json(
         {
@@ -495,24 +938,17 @@ async function skillsRoutes(
         },
         409,
       )
-    // A rename carries the directory membership over: the label points at
-    // the skill, not the name.
     const carriedDir =
-      previousName && previousName !== input.name
+      scope.scope === "personal" && previousName && previousName !== input.name
         ? (db
             .catalogDirItems(user.id, "skill")
             .find((row) => row.name === previousName)?.dirId ?? null)
         : null
-    // Durable acceptance first (#135/#143/#146): park the exact authored
-    // body in the control-plane pending store *before* the upstream save.
-    // The upstream replace overwrites in place (the old body stays readable
-    // until the new one lands), so this covers a control crash mid-save,
-    // an unreadable upstream during the write, and keeps the skill when
-    // OpenViking's model quota 429s the write. Success below clears the row.
-    const priorPending = db.pendingSkill(user.id, input.name)
+    const priorPending = db.pendingSkill(user.id, input.name, scope.key)
     const parkedAt = Math.max(Date.now(), (priorPending?.updatedAt ?? 0) + 1)
     const revision: PendingSkillRow = {
       userId: user.id,
+      scope: scope.key,
       name: input.name,
       previousName: previousName || (priorPending?.previousName ?? ""),
       description: input.description,
@@ -523,10 +959,8 @@ async function skillsRoutes(
       updatedAt: parkedAt,
     }
     db.setPendingSkill(revision)
-    // An open Skills tab never sees agent/CLI writes otherwise — the tab
-    // refreshes everything on catalog.changed, not just its directories.
-    hub.emit(user.id, { type: "catalog.changed" })
-    const uri = `viking://~/skills/${input.name}/SKILL.md`
+    broadcastCatalogChange(db, hub, user, scope)
+    const uri = scope.uriFor(input.name)
     const pendingReceipt = () =>
       json({
         ok: true,
@@ -534,6 +968,8 @@ async function skillsRoutes(
         state: "accepted",
         pending: true,
         confirmed: false,
+        scope: scope.scope,
+        ...(scope.projectSlug ? { projectSlug: scope.projectSlug } : {}),
         uri,
         revision: revision.updatedAt,
         note: `${input.name} is stored durably in the control plane; ob-skill get already returns the accepted body. OpenViking synchronization continues separately and retries on read, periodically while running, and on wake. Do not retry the save.`,
@@ -543,13 +979,10 @@ async function skillsRoutes(
       if (!currentRevision(db, revision)) return pendingReceipt()
       let saved: { confirmed: boolean } | undefined
       try {
-        const skills = await makeClient({ wake: false })
+        const skills = await makeClient({ wake: false, scope: scope.target })
         if (!currentRevision(db, revision)) return pendingReceipt()
         saved = await skills.save(input, revision.previousName)
       } catch (error) {
-        // Before acknowledgement a hard rejection preserves the old contract.
-        // After acknowledgement the accepted body stays readable with the
-        // failure attached, never silently disappearing in the background.
         if (
           !retryableSkillError(error) &&
           !acknowledged &&
@@ -571,17 +1004,19 @@ async function skillsRoutes(
       if (!currentRevision(db, revision)) return pendingReceipt()
       if (saved?.confirmed === false)
         db.updatePendingSkillAttempt(revision, INDEXING)
-      // Mirroring is best-effort. Keep the accepted body during the attempt;
-      // an interrupted sync can reconcile it later without replacing it.
-      await mirrorSkill(user.id, input, revision.previousName)
+      if (scope.scope === "personal") {
+        await mirrorSkill(user.id, input, revision.previousName)
+      }
       if (saved?.confirmed === false) return pendingReceipt()
       if (!db.deletePendingSkillRevision(revision)) return pendingReceipt()
-      hub.emit(user.id, { type: "catalog.changed" })
+      broadcastCatalogChange(db, hub, user, scope)
       return json({
         ok: true,
         status: "committed",
         state: "synced",
         confirmed: true,
+        scope: scope.scope,
+        ...(scope.projectSlug ? { projectSlug: scope.projectSlug } : {}),
         uri,
         revision: revision.updatedAt,
       })
@@ -595,6 +1030,7 @@ async function skillsRoutes(
     const fast = await quickResult(job)
     acknowledged = true
     if (
+      scope.scope === "personal" &&
       (!fast || fast.value.ok) &&
       previousName &&
       previousName !== input.name
@@ -610,12 +1046,19 @@ async function skillsRoutes(
       unknown
     > | null
     if (!body) return json({ error: "invalid json" }, 400)
+    const scope = resolveSkillScope(
+      db,
+      user,
+      body.scope,
+      body.project ?? body.projectSlug,
+      "delete",
+    )
     const name = String(body.name ?? "").trim()
     const nameError = skillNameError(name)
     if (nameError) return json({ error: nameError }, 400)
     if (
       db
-        .pendingSkills(user.id)
+        .pendingSkills(user.id, scope.key)
         .some((row) => row.name !== name && row.previousName === name)
     )
       return json(
@@ -630,7 +1073,7 @@ async function skillsRoutes(
       deletes = new Set()
       deleting.set(db, deletes)
     }
-    const key = `${user.id}\0${name}`
+    const key = `${user.id}\0${scope.key}\0${name}`
     if (deletes.has(key))
       return json(
         { error: "skill deletion is already in progress", code: "skill_busy" },
@@ -638,15 +1081,15 @@ async function skillsRoutes(
       )
     deletes.add(key)
     try {
-      // An explicit delete may wake the desktop, before taking the sync lock:
-      // the wake hook itself flushes pending skills under that same lock.
-      const skills = await makeClient()
+      const skills = await makeClient({ scope: scope.target })
       return await serializeSkills(db, user.id, async () => {
         await skills.remove(name)
-        db.deletePendingSkill(user.id, name)
-        db.removeCatalogDirItems(user.id, "skill", [name])
-        await writeVikingSkillFile(user.id, name, null).catch(() => {})
-        hub.emit(user.id, { type: "catalog.changed" })
+        db.deletePendingSkill(user.id, name, scope.key)
+        if (scope.scope === "personal") {
+          db.removeCatalogDirItems(user.id, "skill", [name])
+          await writeVikingSkillFile(user.id, name, null).catch(() => {})
+        }
+        broadcastCatalogChange(db, hub, user, scope)
         return json({ ok: true })
       })
     } finally {

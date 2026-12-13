@@ -222,12 +222,31 @@ export type TeamProviderOverlay = {
   }
 }
 
+export type SharedVikingDeployment = "managed" | "external"
+export type SharedVikingAuthMode = "trusted" | "api_key"
+export type CompanyWritePolicy = "admin" | "all"
+export type VikingProjectRole = "viewer" | "editor" | "admin"
+export type VikingProjectVisibility = "restricted" | "company"
+
+export type SharedVikingConfig = {
+  enabled: boolean
+  deployment: SharedVikingDeployment
+  externalUrl: string | null
+  externalAuthMode: SharedVikingAuthMode
+  externalRootKey: string | null
+  companyWritePolicy: CompanyWritePolicy
+  autoRecallProjects: boolean
+  memoryMb: number | null
+  cpuCores: number | null
+}
+
 export type TeamAdminConfig = {
   mode: TeamMode
   lockModelPicker: boolean
   lockWatchdog: boolean
   quotaDefaultTokens: number | null
   quotaBehavior: "block" | "warn"
+  sharedViking?: SharedVikingConfig
   providers: TeamProviderOverlay
 }
 
@@ -237,7 +256,61 @@ export type TeamConfigPatch = {
   lockWatchdog?: boolean
   quotaDefaultTokens?: number | null
   quotaBehavior?: "block" | "warn"
+  sharedViking?: Partial<SharedVikingConfig>
   providers?: TeamProviderOverlay
+}
+
+export type AdminVikingProjectMember = {
+  userId: string
+  email: string
+  userRole: string
+  disabled: boolean
+  role: VikingProjectRole
+  addedBy: string | null
+  addedAt: number
+}
+
+export type AdminVikingProject = {
+  id: string
+  slug: string
+  name: string
+  description: string
+  visibility: VikingProjectVisibility
+  accountId: string
+  uri: string
+  createdBy: string | null
+  createdAt: number
+  updatedAt: number
+  archivedAt: number | null
+  members: AdminVikingProjectMember[]
+}
+
+export type AdminVikingProjectsBody = {
+  active: boolean
+  deployment: SharedVikingDeployment
+  running: boolean | null
+  projects: AdminVikingProject[]
+}
+
+export type UserVikingProject = {
+  id: string
+  slug: string
+  name: string
+  description: string
+  visibility: VikingProjectVisibility
+  role: VikingProjectRole
+  canWrite: boolean
+  canDelete: boolean
+  canAdmin: boolean
+  archived: boolean
+  uri: string
+}
+
+export type UserVikingProjectsBody = {
+  shared: boolean
+  deployment: SharedVikingDeployment | null
+  companyWrite: boolean
+  projects: UserVikingProject[]
 }
 
 export type TeamCatalogField = {
@@ -320,16 +393,19 @@ export function fetchTeamAdmin(): Promise<TeamAdminBody> {
   return api<TeamAdminBody>("/api/admin/team")
 }
 
-export function saveTeamAdminConfig(
-  patch: TeamConfigPatch,
-): Promise<{ config: TeamAdminConfig; secrets: TeamSecretMarkers }> {
-  return api<{ config: TeamAdminConfig; secrets: TeamSecretMarkers }>(
-    "/api/admin/team",
-    {
-      method: "PUT",
-      body: JSON.stringify(patch),
-    },
-  )
+export function saveTeamAdminConfig(patch: TeamConfigPatch): Promise<{
+  config: TeamAdminConfig
+  secrets: TeamSecretMarkers
+  sharedVikingError?: string
+}> {
+  return api<{
+    config: TeamAdminConfig
+    secrets: TeamSecretMarkers
+    sharedVikingError?: string
+  }>("/api/admin/team", {
+    method: "PUT",
+    body: JSON.stringify(patch),
+  })
 }
 
 export function saveTeamAdminKey(
@@ -403,6 +479,149 @@ export function saveTeamUserQuota(
   return api("/api/admin/team/quota", {
     method: "PUT",
     body: JSON.stringify({ userId, weeklyTokens, ...limits }),
+  })
+}
+
+export function fetchAdminVikingProjects(): Promise<AdminVikingProjectsBody> {
+  return api<AdminVikingProjectsBody>("/api/admin/team/viking/projects")
+}
+
+export function createAdminVikingProject(body: {
+  slug: string
+  name: string
+  description?: string
+  visibility?: VikingProjectVisibility
+}): Promise<{ project: AdminVikingProject; upstreamProvisioned: boolean }> {
+  return api("/api/admin/team/viking/projects", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function updateAdminVikingProject(
+  id: string,
+  body: {
+    name?: string
+    description?: string
+    visibility?: VikingProjectVisibility
+    archived?: boolean
+  },
+): Promise<{ project: AdminVikingProject }> {
+  return api(`/api/admin/team/viking/projects/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(body),
+  })
+}
+
+export function deleteAdminVikingProject(
+  id: string,
+): Promise<{ ok: boolean; upstreamDeleted: boolean }> {
+  return api(`/api/admin/team/viking/projects/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  })
+}
+
+export function setAdminVikingProjectMember(
+  projectId: string,
+  userId: string,
+  role: VikingProjectRole,
+): Promise<{ project: AdminVikingProject }> {
+  return api(
+    `/api/admin/team/viking/projects/${encodeURIComponent(projectId)}/members`,
+    {
+      method: "PUT",
+      body: JSON.stringify({ userId, role }),
+    },
+  )
+}
+
+export function removeAdminVikingProjectMember(
+  projectId: string,
+  userId: string,
+): Promise<{ ok: boolean }> {
+  return api(
+    `/api/admin/team/viking/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
+    { method: "DELETE" },
+  )
+}
+
+export function testAdminSharedViking(body: {
+  url?: string
+  authMode?: SharedVikingAuthMode
+  rootKey?: string
+}): Promise<{
+  ok: boolean
+  health: boolean
+  adminOk: boolean
+  accounts: number | null
+  error?: string
+}> {
+  return api("/api/admin/team/viking/test", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function restartAdminSharedViking(): Promise<{
+  ok: boolean
+  running: boolean
+}> {
+  return api("/api/admin/team/viking/restart", { method: "POST" })
+}
+
+export function importAdminUserViking(body: {
+  userId: string
+  includeSkills?: boolean
+  includeResources?: boolean
+  targetProjectSlug?: string | null
+}): Promise<{
+  userId: string
+  skillsImported: string[]
+  skillsSkipped: string[]
+  resourcesImported: string[]
+  resourcesFailed: string[]
+}> {
+  return api("/api/admin/team/viking/import-user", {
+    method: "POST",
+    body: JSON.stringify(body),
+  })
+}
+
+export function fetchUserVikingProjects(): Promise<UserVikingProjectsBody> {
+  return api<UserVikingProjectsBody>("/api/viking/projects")
+}
+
+export function fetchThreadVikingProject(sessionId: string): Promise<{
+  shared: boolean
+  project: {
+    id: string
+    slug: string
+    name: string
+    role: VikingProjectRole
+    canWrite: boolean
+    uri: string
+  } | null
+}> {
+  return api(`/api/threads/${encodeURIComponent(sessionId)}/viking-project`)
+}
+
+export function setThreadVikingProject(
+  sessionId: string,
+  project: string | null,
+): Promise<{
+  ok: boolean
+  project: {
+    id: string
+    slug: string
+    name: string
+    role: VikingProjectRole
+    canWrite: boolean
+    uri: string
+  } | null
+}> {
+  return api(`/api/threads/${encodeURIComponent(sessionId)}/viking-project`, {
+    method: "PUT",
+    body: JSON.stringify({ project }),
   })
 }
 

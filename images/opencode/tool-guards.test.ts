@@ -868,3 +868,18 @@ test("the system hook rewrites the prompt in place and notes what it cut", async
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("shell.env injects OPEN_BOT_SESSION_ID from the executing session", async () => {
+  const plugin = (await ToolGuards({})) as unknown as {
+    "shell.env": (
+      input: { cwd?: string; sessionID?: string; callID?: string },
+      output: { env: Record<string, string> },
+    ) => Promise<void>
+  }
+  const env: Record<string, string> = {}
+  await plugin["shell.env"]({ cwd: "/tmp", sessionID: "ses_fork_1" }, { env })
+  expect(env.OPEN_BOT_SESSION_ID).toBe("ses_fork_1")
+  const empty: Record<string, string> = {}
+  await plugin["shell.env"]({ cwd: "/tmp" }, { env: empty })
+  expect(empty.OPEN_BOT_SESSION_ID).toBeUndefined()
+})

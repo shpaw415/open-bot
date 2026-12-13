@@ -11,7 +11,7 @@ rm -f /tmp/.X11-unix/X[0-9]* /tmp/.X11-unix/.X[0-9]*-lock
 if [ -d /opt/image-usr-local ]; then
   mkdir -p /usr/local
   cp -a /opt/image-usr-local/. /usr/local/
-  chmod 755 /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-vnc /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-media /usr/local/bin/ob-improve /usr/local/bin/ob-plugin /usr/local/bin/ob-preview /usr/local/bin/ob-chrome /usr/local/bin/ob-record /usr/local/bin/ob-page /usr/local/bin/ob-process 2>/dev/null || true
+  chmod 755 /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-vnc /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-media /usr/local/bin/ob-improve /usr/local/bin/ob-plugin /usr/local/bin/ob-preview /usr/local/bin/ob-chrome /usr/local/bin/ob-record /usr/local/bin/ob-page /usr/local/bin/ob-process /usr/local/bin/ob-viking 2>/dev/null || true
 fi
 # Muse: seed the launcher (+ image-built binary) into ~/.local/bin and
 # point /usr/local/bin/muse at it. The launcher requires its own
@@ -93,6 +93,7 @@ ovcli_plugin='{"recallLimit":6,"recallMaxTokens":1600,"recallDedupTurns":5,"reca
 cat > /home/agent/.openviking/ovcli.conf <<EOF
 {"url":"${OPENVIKING_URL}","api_key":"${OPENVIKING_API_KEY}","plugin":${ovcli_plugin}}
 EOF
+chmod 600 /home/agent/.openviking/ovcli.conf
 ( bun /opt/open-bot/viking-knobs.ts >>/home/agent/.open-bot/viking-knobs.log 2>&1 || true ) &
 # A full recursive chown of the persistent home is slow (5 GB+), so only the
 # subtrees that root tooling writes get one on every boot. A volume restore

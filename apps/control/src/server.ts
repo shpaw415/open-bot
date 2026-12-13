@@ -232,7 +232,11 @@ import {
 } from "./screens"
 import { secretRequests } from "./secret-requests"
 import { sh } from "./shell"
-import { handleSkills, isSkillsRequest } from "./skills-routes"
+import {
+  handleSkills,
+  isSkillsRequest,
+  type SkillScopeTarget,
+} from "./skills-routes"
 import { hardwareStats } from "./stats"
 import {
   system1EndpointError,
@@ -247,6 +251,7 @@ import {
   getTeamConfig,
   objectHasAnyField,
   resolveQuota,
+  sharedVikingActive,
   teamMode,
   teamWriteLocked,
 } from "./team"
@@ -309,13 +314,27 @@ const vikingHealthAgentAnswers = new Map<
   { at: number; body: ReturnType<typeof vikingHealthSummary> }
 >()
 
+import { handleVikingRestGateway } from "./viking-gateway"
+import { handleVikingMcp } from "./viking-mcp"
 import {
   OPENCODE_VLM_PROVIDERS,
   supportedVlmProviderIds,
   vikingBackendNames,
 } from "./viking-models"
+import {
+  accessibleVikingProjects,
+  canWriteCompanySpace,
+  resolveUserProjectAccess,
+} from "./viking-projects"
+import { resolveDesktopSharedVikingMode } from "./viking-shared"
 import { createVikingSkills } from "./viking-skills"
+import {
+  resolveVikingTargetForUser,
+  vikingPersonalSkillsRoot,
+} from "./viking-target"
+import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
+import { handleVikingUserRoutes, isVikingUserRoute } from "./viking-user-routes"
 import {
   applyVoicePatch,
   canonicalVoiceProviderId,
@@ -496,9 +515,14 @@ function userFromLlmToken(req: Request, db: Db) {
 async function vikingHealthAnswer(
   db: Db,
   userId: string,
-): Promise<VikingHealth> {
+): Promise<
+  VikingHealth & {
+    mode?: "personal" | "shared"
+    deployment?: "managed" | "external"
+    projectsCount?: number
+  }
+> {
   const checkedAt = Date.now()
-  // Which upstream credential a search needs — names only, never a key.
   const backends = vikingBackendNames(
     resolveVikingProvider(db, userId)?.value ?? null,
   )
@@ -515,7 +539,8 @@ async function vikingHealthAnswer(
   const unreachable = (
     status: VikingHealth["status"],
     detail: string,
-  ): VikingHealth => ({
+    extra: Record<string, unknown> = {},
+  ) => ({
     status,
     detail,
     errors: [],
@@ -523,7 +548,63 @@ async function vikingHealthAnswer(
     checkedAt,
     semantic: null,
     ...backendFields,
+    ...extra,
   })
+  if (sharedVikingActive(db)) {
+    const user = db.userById(userId)
+    const cfg = getTeamConfig(db).sharedViking
+    const projectsCount = user
+      ? accessibleVikingProjects(db, user, false).length
+      : 0
+    const sharedMeta = {
+      mode: "shared" as const,
+      deployment: cfg.deployment,
+      projectsCount,
+    }
+    try {
+      const target = await resolveVikingTargetForUser(
+        db,
+        userId,
+        user?.role ?? "user",
+      )
+      const peerId = `user-${names(userId).key}`
+      const semanticHeaders = await target.headersFor({
+        accountId: COMPANY_ACCOUNT_ID,
+        actorPeerId: peerId,
+      })
+      const observerHeaders =
+        target.authMode === "trusted"
+          ? await target.headersFor({
+              accountId: COMPANY_ACCOUNT_ID,
+              role: "admin",
+            })
+          : { "x-api-key": target.rootKey }
+      const health = await probeVikingHealth(
+        target.baseUrl,
+        target.rootKey,
+        fetch,
+        {
+          peerId,
+          observerHeaders,
+          semanticHeaders,
+          sharedMode: true,
+        },
+      )
+      return {
+        ...health,
+        ...(user?.role !== "admin" ? { components: [] } : {}),
+        ...backendFields,
+        ...sharedMeta,
+      }
+    } catch (error) {
+      const why = failureDetail(error)
+      return unreachable(
+        "down",
+        `the shared OpenViking server is unreachable${why ? `: ${why}` : ""}`,
+        sharedMeta,
+      )
+    }
+  }
   const phase = await desktopPhase(userId)
   if (phase !== "running")
     return unreachable(
@@ -539,8 +620,6 @@ async function vikingHealthAnswer(
     const base = await endpoint(userId, "viking", 1933)
     return {
       ...(await probeVikingHealth(base, desktop.vikingKey, fetch, {
-        // The peer id the plugin runs with, so the search probe asks as the
-        // MCP client does.
         peerId: `user-${names(userId).key}`,
       })),
       ...backendFields,
@@ -1177,9 +1256,38 @@ function bodySessionId(body: Record<string, unknown>): string | null {
   return raw.trim()
 }
 
-async function skillsClient(user: User, db: Db, wake = true) {
-  // Background outbox sync must not await startDesktop: its onDesktopUp hook
-  // flushes this same outbox, so waiting on it would deadlock a cold start.
+async function skillsClient(
+  user: User,
+  db: Db,
+  wake = true,
+  scope: SkillScopeTarget = { kind: "personal" },
+) {
+  if (sharedVikingActive(db)) {
+    const target = await resolveVikingTargetForUser(db, user.id, user.role)
+    const accountId =
+      scope.kind === "project" ? scope.accountId : COMPANY_ACCOUNT_ID
+    const effectiveRole: "admin" | "user" =
+      scope.kind === "company"
+        ? canWriteCompanySpace(db, user)
+          ? "admin"
+          : "user"
+        : scope.kind === "project"
+          ? resolveUserProjectAccess(db, user, scope.slug)?.canWrite
+            ? "admin"
+            : "user"
+          : user.role === "admin"
+            ? "admin"
+            : "user"
+    const headers = await target.headersFor({ accountId, role: effectiveRole })
+    const targetUri =
+      scope.kind === "personal"
+        ? vikingPersonalSkillsRoot(user.id)
+        : "viking://agent/skills"
+    return createVikingSkills(target.baseUrl, "", fetch, {
+      headers,
+      targetUri,
+    })
+  }
   const desktop = wake ? await ensure(user, db) : db.desktop(user.id)
   if (!desktop) throw new Error("desktop record missing")
   const base = await endpoint(user.id, "viking", 1933)
@@ -1215,6 +1323,7 @@ async function ensure(user: User, db: Db) {
     auth.model3d,
     auth.chatKeys,
     auth.teamOpencodeAuth,
+    resolveDesktopSharedVikingMode(db),
   )
   opencodeBases.delete(user.id)
   db.touchDesktop(user.id)
@@ -1308,6 +1417,15 @@ export function createServer(
         if (url.pathname.startsWith("/llm/")) {
           server.timeout(req, 0)
           return await handleLlm(req, url, ai, db)
+        }
+        if (url.pathname === "/viking/mcp") {
+          server.timeout(req, 0)
+          return await handleVikingMcp(req, url, db)
+        }
+        if (url.pathname === "/viking" || url.pathname.startsWith("/viking/")) {
+          server.timeout(req, 0)
+          const subpath = url.pathname.slice("/viking".length) || "/"
+          return await handleVikingRestGateway(req, url, subpath, db)
         }
         if (
           req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
@@ -1833,6 +1951,7 @@ async function api(
   )
   const isKeysPath = isKeysRequest(url.pathname, req.method)
   const isOpencodeRead = isOpencodeReadRequest(url.pathname, req.method)
+  const isVikingUserPath = isVikingUserRoute(url.pathname, req.method)
   // The agent token may list sandbox profiles (to launch with one) and
   // export a sandbox workspace to the desktop (the coordinator retrieving
   // results). Creating/widening profiles stays cookie-only below.
@@ -1856,7 +1975,8 @@ async function api(
     isThreadRelayPath ||
     isKeysPath ||
     isOpencodeRead ||
-    isSandboxAgentPath
+    isSandboxAgentPath ||
+    isVikingUserPath
   ) {
     const agent = userFromLlmToken(req, db)
     if (agent) {
@@ -1874,6 +1994,11 @@ async function api(
         isAskPath
       )
         holdOpen?.()
+      if (isVikingUserPath) {
+        const handled = await handleVikingUserRoutes(req, url, db, agent, hub)
+        if (handled) return handled
+        return json({ error: "not found" }, 404)
+      }
       if (isSandboxAgentPath) {
         if (isSandboxProfilesRequest(url.pathname))
           return handleSandboxProfiles(req, url, db, agent)
@@ -1911,7 +2036,8 @@ async function api(
           db,
           agent,
           hub,
-          (options) => skillsClient(agent, db, options?.wake !== false),
+          (options) =>
+            skillsClient(agent, db, options?.wake !== false, options?.scope),
         )
         if (handled) return handled
         return json({ error: "not found" }, 404)
@@ -2320,6 +2446,7 @@ async function api(
         auth.model3d,
         auth.chatKeys,
         auth.teamOpencodeAuth,
+        resolveDesktopSharedVikingMode(db),
       ).catch(() => {})
       db.touchDesktop(user.id)
     }
@@ -2759,6 +2886,10 @@ async function api(
     )
     return json({ ok: true, applied })
   }
+  if (isVikingUserRoute(url.pathname, req.method)) {
+    const handled = await handleVikingUserRoutes(req, url, db, user, hub)
+    if (handled) return handled
+  }
   if (url.pathname === "/api/viking/health" && req.method === "GET") {
     // Passive health read — never wakes a sleeping desktop. Shared with the
     // agent-token route (vikingHealthAnswer). Up to 12 s of upstream work:
@@ -2768,6 +2899,7 @@ async function api(
   }
   if (url.pathname === "/api/viking" && req.method === "GET") {
     const shared = teamMode(db) === "team"
+    const sharedInstance = sharedVikingActive(db)
     const saved = db.getVikingProvider(user.id)
     const resolved = resolveVikingProvider(db, user.id)
     const shown = shared ? resolved?.value : saved
@@ -2787,6 +2919,7 @@ async function api(
       vlmProvider: shown?.vlmProvider ?? "",
       supportedVlmProviders: supportedVlmProviderIds(),
       embedProviders: vikingEmbedCatalogPublic(),
+      sharedViking: sharedInstance,
     })
   }
   if (url.pathname === "/api/viking" && req.method === "PUT") {
@@ -3590,7 +3723,7 @@ async function api(
   if (isSkillsRequest(url.pathname)) {
     holdOpen?.()
     const handled = await handleSkills(req, url, db, user, hub, (options) =>
-      skillsClient(user, db, options?.wake !== false),
+      skillsClient(user, db, options?.wake !== false, options?.scope),
     )
     if (handled) return handled
     return json({ error: "not found" }, 404)

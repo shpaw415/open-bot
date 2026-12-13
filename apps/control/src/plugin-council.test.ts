@@ -372,3 +372,174 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     rmSync(home, { recursive: true, force: true })
   }
 }, 30000)
+
+test("a forked branch starting a plugin review binds watches to the fork even when --from repeats the original thread", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-review-fork-"))
+  const dir = join(home, "example")
+  const parsed = parsePluginManifest(JSON.stringify(manifest))
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  mkdirSync(dir)
+  writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(manifest))
+  writeFileSync(join(dir, "smoke.test.ts"), "// approved")
+  const db = openDatabase(join(home, "control.sqlite"))
+  db.createUser(user)
+  db.setThreadFork({
+    userId: user.id,
+    sessionId: "ses_fork",
+    sourceSessionId: "ses_orig",
+    messageId: "m1",
+    createdAt: 100,
+  })
+  db.setThreadModel({
+    userId: user.id,
+    sessionId: "ses_fork",
+    providerId: "native",
+    modelId: "fork-model",
+    effort: null,
+  })
+  let created = 0
+  const promptModels: Record<string, unknown>[] = []
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname
+      if (route === "/session/ses_orig")
+        return Response.json({ id: "ses_orig", title: "Original" })
+      if (route === "/session/ses_fork")
+        return Response.json({ id: "ses_fork", title: "Original (fork #1)" })
+      if (route === "/session/status")
+        return Response.json({ ses_fork: { type: "busy" } })
+      if (route === "/session") return Response.json({ id: `ses_${++created}` })
+      if (route.endsWith("/prompt_async")) {
+        const body = (await req.json()) as { model?: Record<string, unknown> }
+        if (body.model) promptModels.push(body.model)
+        return new Response(null, { status: 204 })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  const spies = [
+    spyOn(daemon, "resolveDesktopDaemon").mockResolvedValue({
+      ready: true,
+      phase: "running",
+      base: upstream.url.origin,
+      headers: { authorization: "test", "content-type": "application/json" },
+    }),
+    spyOn(local, "readLocalPluginManifest").mockResolvedValue({
+      path,
+      manifest: parsed.manifest,
+      readme: null,
+    }),
+    spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+      const run = Bun.spawnSync([
+        ...args.slice(0, 4),
+        dir,
+        args[5] ? join(home, "snapshots") : "",
+      ])
+      return {
+        code: run.exitCode,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }
+    }),
+  ]
+  const control = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      try {
+        const body = await req.json()
+        if (body.path === dir) body.path = path
+        const request = new Request(req.url, {
+          method: "POST",
+          body: JSON.stringify(body),
+        })
+        return (
+          (await handlePlugins(
+            request,
+            new URL(req.url),
+            db,
+            user,
+            { emit() {} },
+            undefined,
+            true,
+          )) ?? new Response(null, { status: 404 })
+        )
+      } catch (err) {
+        return httpErrorResponse(err)
+      }
+    },
+  })
+  const runCli = async (
+    args: string[],
+    extraEnv: Record<string, string> = {},
+  ) => {
+    const proc = Bun.spawn(
+      ["sh", join(import.meta.dir, "../../../scripts/ob-plugin.sh"), ...args],
+      {
+        stderr: "pipe",
+        stdout: "pipe",
+        env: {
+          HOME: home,
+          PATH: process.env.PATH,
+          OPEN_BOT_CONTROL_URL: control.url.origin,
+          OPEN_BOT_LLM_TOKEN: "fixture",
+          ...extraEnv,
+        },
+      },
+    )
+    const [code, out, err] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ])
+    return { code, out, err }
+  }
+  try {
+    const viaLineage = await runCli([
+      "council",
+      "start",
+      dir,
+      "--from",
+      "ses_orig",
+    ])
+    expect(viaLineage.code, viaLineage.err).toBe(0)
+    expect(viaLineage.err).toContain("related forked thread ses_fork")
+    const first = JSON.parse(viaLineage.out) as { councilId: string }
+    const watches1 = db.delegationWatchesByCouncil(user.id, first.councilId)
+    expect(watches1).toHaveLength(3)
+    expect(watches1.every((w) => w.creatorSessionId === "ses_fork")).toBe(true)
+    expect(promptModels[0]).toEqual({
+      providerID: "native",
+      modelID: "fork-model",
+    })
+    db.deleteCouncil(first.councilId, user.id)
+
+    const viaEnv = await runCli(
+      ["council", "start", dir, "--from", "ses_orig"],
+      { OPEN_BOT_SESSION_ID: "ses_fork" },
+    )
+    expect(viaEnv.code, viaEnv.err).toBe(0)
+    expect(viaEnv.err).toContain("did not match the running session (ses_fork)")
+    const second = JSON.parse(viaEnv.out) as { councilId: string }
+    const watches2 = db.delegationWatchesByCouncil(user.id, second.councilId)
+    expect(watches2).toHaveLength(3)
+    expect(watches2.every((w) => w.creatorSessionId === "ses_fork")).toBe(true)
+    db.deleteCouncil(second.councilId, user.id)
+
+    const envOnly = await runCli(["council", "start", dir], {
+      OPEN_BOT_SESSION_ID: "ses_fork",
+    })
+    expect(envOnly.code, envOnly.err).toBe(0)
+    const third = JSON.parse(envOnly.out) as { councilId: string }
+    const watches3 = db.delegationWatchesByCouncil(user.id, third.councilId)
+    expect(watches3).toHaveLength(3)
+    expect(watches3.every((w) => w.creatorSessionId === "ses_fork")).toBe(true)
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    control.stop(true)
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 30000)

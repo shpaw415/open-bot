@@ -53,6 +53,10 @@ import {
   pluginPathShape,
 } from "./plugin-panel"
 import {
+  PluginSettingsDialog,
+  pluginHasSettings,
+} from "./plugin-settings-dialog"
+import {
   type InstalledPluginInfo,
   type PluginCardSpec,
   PluginCards,
@@ -2187,11 +2191,13 @@ function OpenAppHeader({
   favorite,
   onClose,
   onToggleFavorite,
+  onOpenConfig,
 }: {
   tab: PluginTab
   favorite: boolean
   onClose: () => void
   onToggleFavorite: (tab: PluginTab) => void
+  onOpenConfig?: () => void
 }) {
   return (
     <Stack
@@ -2243,6 +2249,16 @@ function OpenAppHeader({
         </Typography>
       </Box>
       <Box sx={{ flex: 1 }} />
+      {onOpenConfig ? (
+        <IconButton
+          aria-label={APPS_UI.configurePlugin(tab.pluginName)}
+          title={APPS_UI.configurePlugin(tab.pluginName)}
+          onClick={onOpenConfig}
+          size="small"
+        >
+          <SettingsIcon width={20} height={20} />
+        </IconButton>
+      ) : null}
       <IconButton
         aria-label={
           favorite
@@ -2277,6 +2293,7 @@ function OpenAppHeader({
 // the page a chat action opens beside the conversation in the split.
 export function PluginAppsView({
   tabs,
+  plugins = [],
   status,
   selectedKey,
   onSplit,
@@ -2289,6 +2306,7 @@ export function PluginAppsView({
   onPaneWidth,
 }: {
   tabs: PluginTab[]
+  plugins?: InstalledPluginInfo[]
   status: PluginsViewStatus
   /** Key of the route-selected tab ("" when none — the /apps route). */
   selectedKey: string
@@ -2307,10 +2325,20 @@ export function PluginAppsView({
 }) {
   const [favorites, setFavorites] = useState<string[]>(() => readFavorites())
   const [recents, setRecents] = useState<AppRecent[]>(() => readRecents())
+  const [configOpenFor, setConfigOpenFor] = useState<string | null>(null)
   const active = useMemo(
     () => tabs.find((tab) => tab.key === selectedKey) ?? null,
     [tabs, selectedKey],
   )
+  const activePlugin = useMemo(
+    () =>
+      active
+        ? (plugins.find((plugin) => plugin.pluginId === active.pluginId) ??
+          null)
+        : null,
+    [plugins, active],
+  )
+  const canConfigure = Boolean(activePlugin && pluginHasSettings(activePlugin))
   // A chat action opened this page: the pane's URL says which other path
   // to render and which conversation the page is told about.
   const paneNav = usePaneNav()
@@ -2348,6 +2376,12 @@ export function PluginAppsView({
     setRecents(next)
     writeRecents(next)
   }, [activeKey, recents])
+  const activePluginId = active?.pluginId ?? null
+  useEffect(() => {
+    setConfigOpenFor((current) =>
+      current !== null && current !== activePluginId ? null : current,
+    )
+  }, [activePluginId])
   const onToggleFavorite = (tab: PluginTab) => {
     const next = toggleFavorite(favorites, tab.key)
     setFavorites(next)
@@ -2418,6 +2452,11 @@ export function PluginAppsView({
             favorite={favorites.includes(tab.key)}
             onClose={onClose}
             onToggleFavorite={onToggleFavorite}
+            onOpenConfig={
+              canConfigure && activePlugin
+                ? () => setConfigOpenFor(activePlugin.pluginId)
+                : undefined
+            }
           />
         )}
         <AppsStaleBanner status={status} />
@@ -2432,6 +2471,16 @@ export function PluginAppsView({
             onPaneWidth={onPaneWidth}
           />
         </Box>
+        {canConfigure &&
+        activePlugin &&
+        configOpenFor === activePlugin.pluginId ? (
+          <PluginSettingsDialog
+            key={activePlugin.pluginId}
+            plugin={activePlugin}
+            onRefresh={status.refresh}
+            onClose={() => setConfigOpenFor(null)}
+          />
+        ) : null}
       </>
     ) : null
   if (!active) {

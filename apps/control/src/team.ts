@@ -35,6 +35,37 @@ import { type WatchdogProviderId, watchdogProviders } from "./watchdog-catalog"
 
 export type TeamMode = "personal" | "team"
 
+export type SharedVikingDeployment = "managed" | "external"
+export type SharedVikingAuthMode = "trusted" | "api_key"
+export type CompanyWritePolicy = "admin" | "all"
+
+export type SharedVikingConfig = {
+  enabled: boolean
+  deployment: SharedVikingDeployment
+  externalUrl: string | null
+  externalAuthMode: SharedVikingAuthMode
+  externalRootKey: string | null
+  companyWritePolicy: CompanyWritePolicy
+  autoRecallProjects: boolean
+  memoryMb: number | null
+  cpuCores: number | null
+}
+
+export const DEFAULT_SHARED_VIKING: SharedVikingConfig = {
+  enabled: false,
+  deployment: "managed",
+  externalUrl: null,
+  externalAuthMode: "trusted",
+  externalRootKey: null,
+  companyWritePolicy: "admin",
+  autoRecallProjects: true,
+  memoryMb: null,
+  cpuCores: null,
+}
+
+export const SHARED_VIKING_DEFAULT_MEMORY_MB = 3072
+export const SHARED_VIKING_DEFAULT_CPU_CORES = 2
+
 // Provider ids are the catalog unions — `saveTeamConfig` rejects anything
 // else before it can be stored, so the typed overlay cannot carry a
 // hand-typed provider name. Chat stays a string: its providers are the
@@ -108,6 +139,7 @@ export type TeamConfig = {
   lockWatchdog: boolean
   quotaDefaultTokens: number | null
   quotaBehavior: "block" | "warn"
+  sharedViking: SharedVikingConfig
   providers: TeamProviderOverlay
 }
 
@@ -117,6 +149,7 @@ const DEFAULT_CONFIG: TeamConfig = {
   lockWatchdog: false,
   quotaDefaultTokens: null,
   quotaBehavior: "block",
+  sharedViking: { ...DEFAULT_SHARED_VIKING },
   providers: {},
 }
 
@@ -212,17 +245,188 @@ function parseProviders(
   return out as TeamProviderOverlay
 }
 
+export function normalizeExternalVikingUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/\/+$/, "")
+  if (!trimmed) return ""
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new Error("invalid sharedViking.externalUrl")
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("sharedViking.externalUrl must use http or https")
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("sharedViking.externalUrl must not include credentials")
+  }
+  return trimmed
+}
+
+function parseSharedViking(
+  value: unknown,
+  base: SharedVikingConfig,
+  strict: boolean,
+): SharedVikingConfig {
+  if (!isObject(value)) {
+    if (strict) throw new Error("invalid sharedViking")
+    return { ...base }
+  }
+  const allowed = new Set([
+    "enabled",
+    "deployment",
+    "externalUrl",
+    "externalAuthMode",
+    "externalRootKey",
+    "companyWritePolicy",
+    "autoRecallProjects",
+    "memoryMb",
+    "cpuCores",
+  ])
+  if (strict) {
+    for (const key of Object.keys(value)) {
+      if (!allowed.has(key)) throw new Error(`invalid sharedViking.${key}`)
+    }
+  }
+  const next: SharedVikingConfig = { ...base }
+  if (value.enabled !== undefined) {
+    if (typeof value.enabled !== "boolean") {
+      if (strict) throw new Error("invalid sharedViking.enabled")
+    } else {
+      next.enabled = value.enabled
+    }
+  }
+  if (value.deployment !== undefined) {
+    if (value.deployment !== "managed" && value.deployment !== "external") {
+      if (strict) throw new Error("invalid sharedViking.deployment")
+    } else {
+      next.deployment = value.deployment
+    }
+  }
+  if (value.externalUrl !== undefined) {
+    if (value.externalUrl === null || value.externalUrl === "") {
+      next.externalUrl = null
+    } else if (typeof value.externalUrl === "string") {
+      try {
+        next.externalUrl = normalizeExternalVikingUrl(value.externalUrl) || null
+      } catch (error) {
+        if (strict) throw error
+      }
+    } else if (strict) {
+      throw new Error("invalid sharedViking.externalUrl")
+    }
+  }
+  if (value.externalAuthMode !== undefined) {
+    if (
+      value.externalAuthMode !== "trusted" &&
+      value.externalAuthMode !== "api_key"
+    ) {
+      if (strict) throw new Error("invalid sharedViking.externalAuthMode")
+    } else {
+      next.externalAuthMode = value.externalAuthMode
+    }
+  }
+  if (value.externalRootKey !== undefined) {
+    if (value.externalRootKey === null || value.externalRootKey === "") {
+      next.externalRootKey = null
+    } else if (typeof value.externalRootKey === "string") {
+      const trimmed = value.externalRootKey.trim()
+      next.externalRootKey = trimmed || null
+    } else if (strict) {
+      throw new Error("invalid sharedViking.externalRootKey")
+    }
+  }
+  if (value.companyWritePolicy !== undefined) {
+    if (
+      value.companyWritePolicy !== "admin" &&
+      value.companyWritePolicy !== "all"
+    ) {
+      if (strict) throw new Error("invalid sharedViking.companyWritePolicy")
+    } else {
+      next.companyWritePolicy = value.companyWritePolicy
+    }
+  }
+  if (value.autoRecallProjects !== undefined) {
+    if (typeof value.autoRecallProjects !== "boolean") {
+      if (strict) throw new Error("invalid sharedViking.autoRecallProjects")
+    } else {
+      next.autoRecallProjects = value.autoRecallProjects
+    }
+  }
+  if (value.memoryMb !== undefined) {
+    if (value.memoryMb === null || value.memoryMb === "") {
+      next.memoryMb = null
+    } else if (
+      typeof value.memoryMb === "number" &&
+      Number.isInteger(value.memoryMb) &&
+      value.memoryMb >= 512 &&
+      value.memoryMb <= 65536
+    ) {
+      next.memoryMb = value.memoryMb
+    } else if (strict) {
+      throw new Error(
+        "sharedViking.memoryMb must be an integer between 512 and 65536",
+      )
+    }
+  }
+  if (value.cpuCores !== undefined) {
+    if (value.cpuCores === null || value.cpuCores === "") {
+      next.cpuCores = null
+    } else if (
+      typeof value.cpuCores === "number" &&
+      Number.isFinite(value.cpuCores) &&
+      value.cpuCores >= 0.5 &&
+      value.cpuCores <= 64
+    ) {
+      next.cpuCores = value.cpuCores
+    } else if (strict) {
+      throw new Error("sharedViking.cpuCores must be between 0.5 and 64")
+    }
+  }
+  if (strict && next.enabled && next.deployment === "external") {
+    if (!next.externalUrl) {
+      throw new Error(
+        "sharedViking.externalUrl is required for external deployment",
+      )
+    }
+    if (!next.externalRootKey) {
+      throw new Error(
+        "sharedViking.externalRootKey is required for external deployment",
+      )
+    }
+  }
+  return next
+}
+
 export function getTeamConfig(db: Db): TeamConfig {
   const raw = db.getSetting("team_config")
-  if (raw === null) return { ...DEFAULT_CONFIG, providers: {} }
+  if (raw === null)
+    return {
+      ...DEFAULT_CONFIG,
+      sharedViking: { ...DEFAULT_SHARED_VIKING },
+      providers: {},
+    }
   let parsed: unknown
   try {
     parsed = JSON.parse(raw)
   } catch {
-    return { ...DEFAULT_CONFIG, providers: {} }
+    return {
+      ...DEFAULT_CONFIG,
+      sharedViking: { ...DEFAULT_SHARED_VIKING },
+      providers: {},
+    }
   }
-  if (!isObject(parsed)) return { ...DEFAULT_CONFIG, providers: {} }
-  const config: TeamConfig = { ...DEFAULT_CONFIG, providers: {} }
+  if (!isObject(parsed))
+    return {
+      ...DEFAULT_CONFIG,
+      sharedViking: { ...DEFAULT_SHARED_VIKING },
+      providers: {},
+    }
+  const config: TeamConfig = {
+    ...DEFAULT_CONFIG,
+    sharedViking: { ...DEFAULT_SHARED_VIKING },
+    providers: {},
+  }
   if (parsed.mode === "personal" || parsed.mode === "team") {
     config.mode = parsed.mode
   }
@@ -241,6 +445,13 @@ export function getTeamConfig(db: Db): TeamConfig {
   }
   if (parsed.quotaBehavior === "block" || parsed.quotaBehavior === "warn") {
     config.quotaBehavior = parsed.quotaBehavior
+  }
+  if (parsed.sharedViking !== undefined) {
+    config.sharedViking = parseSharedViking(
+      parsed.sharedViking,
+      DEFAULT_SHARED_VIKING,
+      false,
+    )
   }
   const providers = parseProviders(parsed.providers, false)
   if (providers) config.providers = providers
@@ -299,8 +510,21 @@ export function redactTeamConfig(config: TeamConfig): {
     }
     secrets[section] = marker
   }
+  secrets.sharedViking = {
+    hasKey: Boolean(config.sharedViking.externalRootKey),
+    fields: {
+      externalRootKey: Boolean(config.sharedViking.externalRootKey),
+    },
+  }
   return {
-    config: { ...config, providers: providers as TeamProviderOverlay },
+    config: {
+      ...config,
+      sharedViking: {
+        ...config.sharedViking,
+        externalRootKey: null,
+      },
+      providers: providers as TeamProviderOverlay,
+    },
     secrets,
   }
 }
@@ -463,9 +687,17 @@ function normalizeVikingOverlay(
   }
 }
 
-export function saveTeamConfig(db: Db, patch: Partial<TeamConfig>): TeamConfig {
+export type TeamConfigPatch = Omit<Partial<TeamConfig>, "sharedViking"> & {
+  sharedViking?: Partial<SharedVikingConfig>
+}
+
+export function saveTeamConfig(db: Db, patch: TeamConfigPatch): TeamConfig {
   const current = getTeamConfig(db)
-  const next: TeamConfig = { ...current, providers: { ...current.providers } }
+  const next: TeamConfig = {
+    ...current,
+    sharedViking: { ...current.sharedViking },
+    providers: { ...current.providers },
+  }
   if (patch.mode !== undefined) {
     if (patch.mode !== "personal" && patch.mode !== "team") {
       throw new Error("invalid mode")
@@ -504,6 +736,13 @@ export function saveTeamConfig(db: Db, patch: Partial<TeamConfig>): TeamConfig {
     }
     next.quotaBehavior = patch.quotaBehavior
   }
+  if (patch.sharedViking !== undefined) {
+    next.sharedViking = parseSharedViking(
+      patch.sharedViking,
+      current.sharedViking,
+      true,
+    )
+  }
   if (patch.providers !== undefined) {
     const patchProviders = (parseProviders(patch.providers, true) ??
       {}) as Record<string, Record<string, string | null>>
@@ -535,6 +774,11 @@ export function saveTeamConfig(db: Db, patch: Partial<TeamConfig>): TeamConfig {
 
 export function teamMode(db: Db): TeamMode {
   return getTeamConfig(db).mode
+}
+
+export function sharedVikingActive(db: Db): boolean {
+  const config = getTeamConfig(db)
+  return config.mode === "team" && config.sharedViking.enabled
 }
 
 export function teamWriteLocked(db: Db, role: Role): boolean {

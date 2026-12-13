@@ -2,9 +2,13 @@ import type { Db } from "@open-bot/db"
 import {
   type ChatKeyEntry,
   captureOpencodeAuth,
+  desktopBusy,
+  desktopUsesSharedViking,
   removeBrokerOpenAiAuth,
   restartOpencode,
   restoreOpenAiOauthAuth,
+  startDesktop,
+  stopDesktop,
   syncChatAuth,
   syncImageAuth,
   syncModel3dAuth,
@@ -44,11 +48,16 @@ import { system1ProviderById } from "./system1"
 import {
   getTeamOpencodeAuth,
   setTeamOpencodeAuth,
+  sharedVikingActive,
   teamMode,
   teamOpencodeAuthPublic,
 } from "./team"
 import { vikingEmbedVaultSlug } from "./viking-embedding-catalog"
 import { OPENCODE_VLM_PROVIDERS } from "./viking-models"
+import {
+  resolveDesktopSharedVikingMode,
+  syncManagedSharedViking,
+} from "./viking-shared"
 import {
   resolveWatchdogConfig,
   watchdogContainerPayload,
@@ -231,6 +240,42 @@ async function applyTeamChangeForUser(
       }
     }
   }
+  const wantSharedViking = sharedVikingActive(db)
+  if (all) {
+    const desktop = db.desktop(userId)
+    if (desktop) {
+      const currentShared = await desktopUsesSharedViking(userId).catch(
+        () => null,
+      )
+      if (currentShared !== null && currentShared !== wantSharedViking) {
+        const busy = await desktopBusy(userId, desktop).catch(() => true)
+        if (busy) {
+          applied.vikingSwitchPending = true
+        } else {
+          try {
+            await stopDesktop(userId)
+            const auth = resolveDesktopProviders(db, userId)
+            await startDesktop(
+              userId,
+              desktop,
+              auth.viking,
+              auth.image,
+              auth.system1,
+              auth.video,
+              auth.model3d,
+              auth.chatKeys,
+              auth.teamOpencodeAuth,
+              resolveDesktopSharedVikingMode(db),
+            )
+            applied.vikingSwitched = true
+          } catch (error) {
+            applied.vikingSwitchError =
+              error instanceof Error ? error.message : "desktop recycle failed"
+          }
+        }
+      }
+    }
+  }
   const viking = resolveVikingProvider(db, userId)
   const vikingSlugs = viking
     ? [
@@ -242,6 +287,7 @@ async function applyTeamChangeForUser(
       ].filter(Boolean)
     : []
   if (
+    !wantSharedViking &&
     viking &&
     (all ||
       (pushOpencodeAuth && viking.value.vlmSource === "opencode") ||
@@ -429,6 +475,13 @@ export async function applyTeamChange(
 ): Promise<TeamApplyResult[]> {
   const changed = new Set(opts.slugs ?? [])
   const all = opts.configChanged === true
+  if (all || opts.opencodeAuth || changed.size > 0) {
+    await syncManagedSharedViking(db).catch((error: unknown) => {
+      console.error(
+        `team apply shared viking: ${error instanceof Error ? error.message : error}`,
+      )
+    })
+  }
   const targets = db
     .listUsers()
     .filter((user) => !user.disabled && db.desktop(user.id))

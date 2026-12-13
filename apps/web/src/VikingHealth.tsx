@@ -348,6 +348,23 @@ export function VikingHealth() {
         t
       </div>
       <Stack spacing={1.25}>
+        {health?.mode === "shared" ? (
+          <Stack
+            direction="row"
+            spacing={1}
+            alignItems="center"
+            flexWrap="wrap"
+          >
+            <Chip size="small" color="secondary">
+              {`Shared OpenViking · ${health.deployment ?? "managed"}`}
+            </Chip>
+            {typeof health.projectsCount === "number" ? (
+              <Typography variant="caption" color="textSecondary">
+                {`${health.projectsCount} accessible project${health.projectsCount === 1 ? "" : "s"}`}
+              </Typography>
+            ) : null}
+          </Stack>
+        ) : null}
         {error ? <Alert severity="error">{error}</Alert> : null}
         {health?.detail ? (
           <Typography variant="body2" color="textSecondary">
