@@ -75,6 +75,7 @@ function fieldSaved(entry: VaultEntry | undefined, field: string) {
 }
 
 type ProtectedSlot = {
+  binding?: { method: string; destination: string; expiresAt: number }
   label: string
   target: string
   revision: string | null
@@ -142,16 +143,26 @@ function ProtectedKeys() {
           flexWrap="wrap"
         >
           <strong>{row.label}</strong>
+          {row.binding && (
+            <span style={{ overflowWrap: "anywhere" }}>
+              {row.binding.method} {row.binding.destination} ·{" "}
+              {row.binding.expiresAt <= Date.now() ? "Expired" : "Expires"}{" "}
+              {new Date(row.binding.expiresAt).toLocaleString()}
+            </span>
+          )}
           <span>
             {!row.revision
               ? "Not saved"
-              : row.linked
-                ? "Quick Tool linked"
-                : "Saved"}
+              : row.binding && row.binding.expiresAt <= Date.now()
+                ? "Inactive"
+                : row.linked
+                  ? "Quick Tool linked"
+                  : "Saved"}
           </span>
           {row.revision && (
             <>
               <Button
+                disabled={!!row.binding && row.binding.expiresAt <= Date.now()}
                 onClick={() => void change(row, row.linked ? "revoke" : "link")}
               >
                 {row.linked ? "Revoke link" : "Link Quick Tool"}

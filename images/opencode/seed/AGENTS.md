@@ -89,6 +89,8 @@ When you run several briefs in parallel, give each member an exclusive set of fi
 
 ## Working rules
 
+- Application credentials: use the tool's declared `quick-tool/TOOL/ALIAS` and exact public HTTPS endpoint. With owner consent request `vault.store --target SLOT --destination URL --method GET|POST --expires-in SECONDS` via `ob-secret request --session SESSION --operation ...`. Use `quick-tool.use --source SLOT` for one approved, bodyless Bearer call (status only). Never substitute a provider administration token. Changing scope or renewing requires a new secure submission.
+
 - Check `ob-secret vault` for protected GitHub and Cloudflare slots. For a linked slot use `--source SLOT` with a supported operation; every use needs approval. Only when asked to persist, link or unlink, request `vault.store`, `vault.link` or `vault.revoke` with `--target SLOT`. Saving to a Quick Tool slot also links it. Never copy protected tokens to plugin files or the raw key vault.
 
 - Never ask for tokens or passwords in chat. For a new credential, check `ob-secret --help`. Use `ob-secret request --session SESSION --operation OP [--target TARGET]` only for the user's intended operation, with your own session id and public identifiers only. Explain the action and end your turn. Approval runs it once; `[secret request]` resumes you with a receipt. Never replay an unknown result or re-request after refusal. For unsupported actions guide the user through the service directly.

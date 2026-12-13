@@ -4,7 +4,10 @@ import type { useEventStream } from "./hooks"
 type Card = {
   vault?: {
     mode: "store" | "link" | "revoke" | "use"
-    slot: { target: string }
+    slot: {
+      target: string
+      binding?: { method: string; destination: string; expiresAt: number }
+    }
   }
   id: string
   sessionId: string
@@ -115,6 +118,7 @@ function SecretCard({
     }
   }
   const secure = window.isSecureContext && window.top === window.self
+  const binding = card.vault?.slot.binding
   return (
     <section
       aria-label="Secure request"
@@ -142,6 +146,20 @@ function SecretCard({
                 : card.method}{" "}
               {card.url}
             </code>
+            {binding && (
+              <div>
+                {card.vault?.mode !== "use" && (
+                  <code>
+                    {binding.method} {binding.destination}
+                  </code>
+                )}
+                <div>
+                  Bearer token · Access ends{" "}
+                  {new Date(binding.expiresAt).toLocaleString()}
+                </div>
+                Use only a token issued for this application.
+              </div>
+            )}
           </div>
           <small>
             {card.vault
@@ -203,8 +221,12 @@ function SecretCard({
                         revoke: "Revoke link",
                       }[card.vault.mode]
                     : card.method === "POST"
-                      ? "Approve redeploy"
-                      : "Verify once"}
+                      ? binding
+                        ? "Approve POST"
+                        : "Approve redeploy"
+                      : binding
+                        ? "Approve GET"
+                        : "Verify once"}
               </button>
             )}
           </form>

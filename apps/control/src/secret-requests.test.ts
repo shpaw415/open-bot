@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import { executeSecret, SecretRequests } from "./secret-requests"
 
 const origin = "https://dashboard.test"
@@ -20,6 +20,7 @@ function fixture(ttl?: number, vault?: ProtectedVault) {
     },
     ttl,
     vault,
+    async () => ["8.8.8.8"],
   )
   const agent = {
     origin: null,
@@ -166,6 +167,75 @@ test("encrypted Quick Tool links persist, stay provider-bound and invalidate out
     ).toContain("refused")
     expect(f.count()).toBe(0)
   } finally {
+    f.bucket.clear()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+test("application scopes survive reopen and expire during pending approval", async () => {
+  const dir = mkdtempSync(`${tmpdir()}/app-vault-`)
+  const reopen = () => new ProtectedVault(`${dir}/data`, `${dir}/keys`)
+  const f = fixture(undefined, reopen())
+  const target = "quick-tool/inventory/READ_KEY"
+  const store = {
+    sessionId,
+    operation: "vault.store",
+    target,
+    destination: "https://inventory.example.org/api/items",
+    method: "GET",
+    expiresIn: 90,
+  }
+  const use = { sessionId, operation: "quick-tool.use", source: target }
+  async function start(input: unknown) {
+    const res = await f.call("", f.agent, input)
+    expect(res.status).toBe(201)
+    return (await res.json()) as { id: string; url: string; method: string }
+  }
+  try {
+    for (const change of [
+      { target: slots[0].target },
+      { expiresIn: 0 },
+      { method: "PATCH" },
+      { destination: "http://localhost/" },
+      { destination: "https://api.github.com/user" },
+    ])
+      expect((await f.call("", f.agent, { ...store, ...change })).status).toBe(
+        400,
+      )
+    const first = await start(store)
+    expect(reopen().application("u", target)).toBeNull()
+    expect(
+      await (
+        await f.call(`/${first.id}/submit`, f.dashboard, { sessionId, token })
+      ).text(),
+    ).toContain("accepted")
+    const list = reopen().list("u")
+    expect(list).toHaveLength(3)
+    expect(JSON.stringify(list)).not.toContain(token)
+    expect(reopen().application("other", target)).toBeNull()
+    for (const change of [
+      { source: slots[0].target },
+      { method: "POST" },
+      { source: target + "2" },
+    ])
+      expect((await f.call("", f.agent, { ...use, ...change })).status).toBe(
+        400,
+      )
+    const call = await start(use)
+    expect(call.url).toBe(store.destination)
+    expect(call.method).toBe("GET")
+    await f.call(`/${call.id}/submit`, f.dashboard, { sessionId })
+    expect(f.count()).toBe(1)
+    const pending = await start(use)
+    setSystemTime(new Date(Date.now() + 100000))
+    expect(
+      await (
+        await f.call(`/${pending.id}/submit`, f.dashboard, { sessionId })
+      ).text(),
+    ).toContain("refused")
+    expect(f.count()).toBe(1)
+    expect((await f.call("", f.agent, use)).status).toBe(400)
+  } finally {
+    setSystemTime()
     f.bucket.clear()
     rmSync(dir, { recursive: true, force: true })
   }

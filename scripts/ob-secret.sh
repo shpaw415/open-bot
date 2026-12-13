@@ -4,6 +4,9 @@ usage() {
   cat <<'HELP'
 ob-secret request --session SESSION --operation OP [--target TARGET] [--source SLOT]
   vault.store               protected/github, protected/cloudflare or SLOT (save and link)
+    For an application: --target quick-tool/TOOL/ALIAS --destination https://api.example.com/path
+    --method GET|POST --expires-in SECONDS (60..2592000 from request, no query or fragment)
+  quick-tool.use            --source quick-tool/TOOL/ALIAS (Bearer, no body, status only)
   vault.link | vault.revoke SLOT (link or unlink the matching protected token)
 ob-secret vault             List protected slot metadata. Use --source SLOT for a linked operation:
   github.repo.check         OWNER/REPO
@@ -22,6 +25,7 @@ case ${1:-} in
   request)
     shift
     session='' operation='' target='' source=''
+    destination='' method='' expiry=''
     while (( $# )); do
       (( $# >= 2 )) || usage 2
       case $1 in
@@ -29,12 +33,21 @@ case ${1:-} in
         --operation) operation=$2 ;;
         --target) target=$2 ;;
         --source) source=$2 ;;
+        --destination) destination=$2 ;;
+        --method) method=$2 ;;
+        --expires-in) expiry=$2 ;;
         *) usage 2 ;;
       esac
       shift 2
     done
     [[ -n $session && -n $operation ]] || usage 2
-    set -- -H 'Content-Type: application/json' --data "$(jq -cn --arg sessionId "$session" --arg operation "$operation" --arg target "$target" --arg source "$source" '{sessionId:$sessionId,operation:$operation,target:$target,source:$source}')" "$base" ;;
+    if [[ -n $destination$method$expiry ]]; then
+      [[ $operation == vault.store && -n $destination && $method =~ ^(GET|POST)$ && $expiry =~ ^[0-9]{1,7}$ ]] || usage 2
+    fi
+    body=$(jq -cn --arg sessionId "$session" --arg operation "$operation" --arg target "$target" --arg source "$source" \
+      --arg destination "$destination" --arg method "$method" --arg expiry "$expiry" \
+      '{sessionId:$sessionId,operation:$operation,target:$target,source:$source} + (if $expiry == "" then {} else {destination:$destination,method:$method,expiresIn:($expiry|tonumber)} end)')
+    set -- -H 'Content-Type: application/json' --data "$body" "$base" ;;
   status|cancel)
     [[ $# == 2 && $2 =~ ^sr_[a-f0-9-]+$ ]] || usage 2
     method=GET

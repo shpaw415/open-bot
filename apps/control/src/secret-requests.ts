@@ -1,10 +1,56 @@
 // Only the operation and receipt live in the bucket. Approval is also the
 // one-shot dispatch: a desktop bearer is shared, never a thread capability.
-import { protectedVault, slots } from "./protected-vault"
+import { resolve4 } from "node:dns/promises"
+import { isIPv4 } from "node:net"
+import {
+  applicationTarget,
+  protectedVault,
+  type Slot,
+  slots,
+} from "./protected-vault"
+
+function declare(target: unknown, input: Record<string, unknown>): Slot | null {
+  const app = applicationTarget(target)
+  const { destination, method, expiresIn } = input
+  if (
+    !app ||
+    typeof destination !== "string" ||
+    destination.length > 512 ||
+    !/^https:\/\/(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}\/[\w./~-]*$/.test(
+      destination,
+    ) ||
+    URL.parse(destination)?.href !== destination ||
+    (method !== "GET" && method !== "POST") ||
+    typeof expiresIn !== "number" ||
+    !Number.isInteger(expiresIn) ||
+    expiresIn < 60 ||
+    expiresIn > 2592000
+  )
+    return null
+  const host = new URL(destination).hostname
+  if (
+    /(?:^|\.)(localhost|local|internal|github\.com|cloudflare\.com)$/.test(host)
+  )
+    return null
+  return {
+    ...app,
+    binding: { destination, method, expiresAt: Date.now() + expiresIn * 1000 },
+  }
+}
+
+// Pin a public A record for this one connection, retaining TLS host validation.
+export function publicAddress(ip: string) {
+  return (
+    isIPv4(ip) &&
+    !/^(?:(?:0|10|127|22[4-9]|23\d|24\d|25[0-5])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.(?:0|168|88)\.|198\.(?:18|19|51)\.|203\.0\.113\.|168\.63\.129\.16$)/.test(
+      ip,
+    )
+  )
+}
 
 type Operation = {
   vault?: {
-    slot: (typeof slots)[number]
+    slot: Slot
     revision: string | null
     mode: "store" | "link" | "revoke" | "use"
     link: boolean
@@ -59,13 +105,38 @@ function operation(name: unknown, target: unknown): Operation | null {
 export async function executeSecret(
   op: Operation,
   token: string,
+  address?: string,
 ): Promise<Result> {
-  if (op.label === "GitHub token") {
+  const app =
+    op.vault?.slot.provider === "application" ? op.vault.slot.binding : null
+  if (
+    app &&
+    (!address ||
+      !publicAddress(address) ||
+      app.destination !== op.url ||
+      app.method !== op.method ||
+      app.expiresAt <= Date.now())
+  )
+    return "refused"
+  if (app || op.label === "GitHub token") {
     // No shell, startup config, inherited proxies, redirects or response body.
     const proc = Bun.spawn(
       [
         "/usr/bin/curl",
         "-q",
+        ...(app
+          ? [
+              "--proto",
+              "=https",
+              "--globoff",
+              "--noproxy",
+              "*",
+              "--resolve",
+              `${new URL(op.url).hostname}:443:${address}`,
+              "--request",
+              app.method,
+            ]
+          : []),
         "-s",
         "--max-time",
         "12",
@@ -87,7 +158,7 @@ export async function executeSecret(
     )
     const code = await new Response(proc.stdout).text()
     if (await proc.exited) return "unknown"
-    return code === "200"
+    return (app ? code.startsWith("2") : code === "200")
       ? "accepted"
       : code.startsWith("4")
         ? "refused"
@@ -132,6 +203,7 @@ export class SecretRequests {
     private execute = executeSecret,
     private ttl = 600000,
     private vault = protectedVault,
+    private lookup = (host: string) => resolve4(host),
   ) {}
 
   clear(owner?: string, session?: string) {
@@ -172,15 +244,42 @@ export class SecretRequests {
     name: unknown,
     target: unknown,
     source: unknown,
+    input: Record<string, unknown>,
   ): Operation | null {
+    const declaring = ["destination", "method", "expiresIn"].some((k) =>
+      Object.hasOwn(input, k),
+    )
+    if (declaring && (name !== "vault.store" || source)) return null
+    if (name === "quick-tool.use") {
+      const slot = this.vault.application(owner, source)
+      if (!slot || target !== "") return null
+      const { linked, revision } = this.vault.metadata(owner, slot)
+      return linked
+        ? {
+            label: slot.label,
+            action: "Send application token once",
+            url: slot.binding.destination,
+            method: slot.binding.method,
+            vault: { slot, revision, mode: "use", link: true },
+          }
+        : null
+    }
     const op = operation(name, target)
     if (op && !source) return op
-    const slot = slots.find((s) =>
-      op
-        ? s.target === source && s.label === op.label
-        : s.target === target || `protected/${s.provider}` === target,
-    )
+    const slot = declaring
+      ? declare(target, input)
+      : (slots.find((s) =>
+          op
+            ? s.target === source && s.label === op.label
+            : s.target === target || `protected/${s.provider}` === target,
+        ) ?? (!op ? this.vault.application(owner, target) : null))
     if (!slot) return null
+    if (
+      slot.provider === "application" &&
+      name !== "vault.revoke" &&
+      slot.binding.expiresAt <= Date.now()
+    )
+      return null
     const { revision, linked } = this.vault.metadata(owner, slot)
     if (op)
       return linked
@@ -248,14 +347,16 @@ export class SecretRequests {
     )
       return fail(400, "Expected small JSON request")
     if (path === "vault" && req.method === "GET")
-      return reply({ slots: slots.map((s) => this.vault.metadata(userId, s)) })
+      return reply({ slots: this.vault.list(userId) })
     if (!agent && path === "vault" && req.method === "POST") {
       const input = (await req.json()) as {
         target: string
         revision: string
         mode: unknown
       }
-      const slot = slots.find((s) => s.target === input?.target)
+      const slot =
+        slots.find((s) => s.target === input?.target) ??
+        this.vault.application(userId, input?.target)
       if (
         !slot ||
         !input.revision ||
@@ -279,13 +380,23 @@ export class SecretRequests {
         input?.operation,
         input?.target ?? "",
         input?.source,
+        input ?? {},
       )
       if (
         !op ||
         typeof sessionId !== "string" ||
         !/^ses_[\w-]{1,128}$/.test(sessionId) ||
         Object.keys(input ?? {}).some(
-          (k) => !["sessionId", "operation", "target", "source"].includes(k),
+          (k) =>
+            ![
+              "sessionId",
+              "operation",
+              "target",
+              "source",
+              "destination",
+              "method",
+              "expiresIn",
+            ].includes(k),
         )
       )
         return fail(400, "Invalid session, operation or target")
@@ -359,6 +470,18 @@ export class SecretRequests {
       ctx.changed(card.sessionId)
       let result: Result = "unknown"
       try {
+        let address: string | undefined
+        if (v?.slot.provider === "application" && v.mode === "use") {
+          const ips = await Promise.race([
+            this.lookup(new URL(card.url).hostname),
+            Bun.sleep(5000).then(() => []),
+          ])
+          if (!ips[0] || !ips.every(publicAddress) || !this.rows.has(card.id)) {
+            this.finish(ctx, card, "refused")
+            return reply(card)
+          }
+          address = ips[0]
+        }
         const value = v
           ? this.vault.apply(userId, v.slot, v.revision, v.mode, token, v.link)
           : token
@@ -366,7 +489,7 @@ export class SecretRequests {
           value === true
             ? "accepted"
             : typeof value === "string"
-              ? await this.execute(card, value)
+              ? await this.execute(card, value, address)
               : "refused"
       } catch {
         /* never surface a provider or filesystem exception */

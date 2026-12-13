@@ -7,6 +7,7 @@ import {
 import {
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmSync,
@@ -27,8 +28,47 @@ export const slots = [
     target: "quick-tool/cloudflare/CLOUDFLARE_API_TOKEN",
   },
 ] as const
-type Slot = (typeof slots)[number]
-type Entry = { token: string; linked: boolean; revision: string }
+export type Binding = {
+  destination: string
+  method: "GET" | "POST"
+  expiresAt: number
+}
+export type Slot =
+  | (typeof slots)[number]
+  | { provider: "application"; target: string; label: string; binding: Binding }
+type Entry = {
+  token: string
+  linked: boolean
+  revision: string
+  binding?: Binding
+}
+
+export function applicationTarget(target: unknown) {
+  if (typeof target !== "string") return null
+  const match =
+    /^quick-tool\/([a-z][a-z0-9_-]{0,62})\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(
+      target,
+    )
+  if (
+    !match ||
+    slots.some(
+      (s) =>
+        s.provider === match[1] ||
+        s.target.endsWith(`/${match[2]?.toUpperCase()}`),
+    )
+  )
+    return null
+  return {
+    target,
+    label: `Application: ${match[1]} / ${match[2]}`,
+    provider: "application" as const,
+  }
+}
+function filename(slot: Pick<Slot, "provider" | "target">) {
+  return slot.provider === "application"
+    ? `app.${Buffer.from(slot.target).toString("base64url")}`
+    : slot.provider
+}
 
 // One encrypted record per owner and provider. The authenticated payload also
 // covers link state; replacing or revoking invalidates outstanding approvals.
@@ -55,8 +95,11 @@ export class ProtectedVault {
     }
     return readFileSync(path)
   }
-  private read(owner: string, slot: Slot): Entry | null {
-    const file = join(this.dir(owner), slot.provider)
+  private read(
+    owner: string,
+    slot: Pick<Slot, "provider" | "target">,
+  ): Entry | null {
+    const file = join(this.dir(owner), filename(slot))
     if (!existsSync(file)) return null
     const bytes = readFileSync(file)
     const cipher = createDecipheriv(
@@ -73,11 +116,35 @@ export class ProtectedVault {
       ]).toString(),
     )
   }
+  application(owner: string, target: unknown) {
+    const app = applicationTarget(target)
+    if (!app) return null
+    const binding = this.read(owner, app)?.binding
+    return binding ? { ...app, binding } : null
+  }
+  private files(owner: string) {
+    const dir = this.dir(owner)
+    return existsSync(dir)
+      ? readdirSync(dir).filter((f) => /^app\.[\w-]+$/.test(f))
+      : []
+  }
+  list(owner: string) {
+    const all: Slot[] = [...slots]
+    for (const file of this.files(owner)) {
+      const app = this.application(
+        owner,
+        Buffer.from(file.slice(4), "base64url").toString(),
+      )
+      if (app) all.push(app)
+    }
+    return all.map((slot) => this.metadata(owner, slot))
+  }
   metadata(owner: string, slot: Slot) {
     const row = this.read(owner, slot)
     return {
       ...slot,
-      linked: row?.linked ?? false,
+      linked:
+        !!row?.linked && (!row.binding || row.binding.expiresAt > Date.now()),
       revision: row?.revision ?? null,
     }
   }
@@ -91,13 +158,25 @@ export class ProtectedVault {
   ) {
     const old = this.read(owner, slot)
     if ((old?.revision ?? null) !== revision) return null
-    if (mode === "use") return old?.linked ? old.token : null
     const dir = this.dir(owner),
-      file = join(dir, slot.provider)
+      file = join(dir, filename(slot))
     if (mode === "delete") {
       rmSync(file, { force: true })
       return true
     }
+    const binding = slot.provider === "application" ? slot.binding : undefined
+    if (binding) {
+      if (!old && this.files(owner).length >= 64) return null
+      if (mode !== "revoke" && binding.expiresAt <= Date.now()) return null
+      if (
+        mode !== "store" &&
+        (binding.destination !== old?.binding?.destination ||
+          binding.method !== old.binding.method ||
+          binding.expiresAt !== old.binding.expiresAt)
+      )
+        return null
+    }
+    if (mode === "use") return old?.linked ? old.token : null
     const value = mode === "store" ? token : old?.token
     if (!value) return null
     const linked =
@@ -107,7 +186,12 @@ export class ProtectedVault {
     cipher.setAAD(Buffer.from(JSON.stringify([owner, slot.target])))
     const payload = Buffer.concat([
       cipher.update(
-        JSON.stringify({ token: value, linked, revision: crypto.randomUUID() }),
+        JSON.stringify({
+          token: value,
+          linked,
+          revision: crypto.randomUUID(),
+          binding,
+        }),
       ),
       cipher.final(),
     ])
