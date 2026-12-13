@@ -20,6 +20,10 @@ Read this when the ask is any of: a button in the chat that opens your page besi
 
 The buttons render in a row under the chat's title bar — one per action, for every enabled plugin. A label is plain text (max 48), an icon an emoji or a material icon name.
 
+## Optional count on the button
+
+Add `"badge": true` to the action and serve `GET /api/action-badge?action=open-notes` (use your action id). Check the page token as for other private reads. Return only `{"count":3}` (nonnegative integer, response ≤1024 bytes, within 3 seconds). Zero or failure hides the badge; above 99 shows `99+`. This is an automatic read **before opening**, never mark items read here. With `context: ["thread"]` the request carries only `x-open-bot-thread` for conversation context. Use the panel's filter, e.g. `SELECT COUNT(*) FROM notes WHERE thread_id = ?` with the header bound as a parameter. Test two threads including one empty. The visible chat refreshes on plugin database changes and every 30 seconds.
+
 ## What the page is told: `window.openbot`
 
 The dashboard injects `window.openbot` into every plugin frame, ahead of the page's scripts:

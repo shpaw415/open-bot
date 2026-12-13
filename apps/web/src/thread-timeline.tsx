@@ -128,12 +128,14 @@ export function QueueDock({
   items,
   busyId,
   onSendNow,
+  interrupting,
   onRemove,
   onSaveEdit,
 }: {
   items: ThreadQueueItemView[]
   busyId: string
   onSendNow: (id: string) => void
+  interrupting?: boolean
   onRemove: (id: string) => void
   onSaveEdit: (
     item: ThreadQueueItemView,
@@ -266,12 +268,12 @@ export function QueueDock({
                     <Button
                       size="small"
                       variant="text"
-                      title={THREADS_UI.forceSend}
+                      title={interrupting ? THREADS_UI.forceSend : THREADS_UI.sendNow}
                       disabled={busyId !== ""}
                       onClick={() => onSendNow(item.id)}
                       startIcon={<BoltIcon width={14} height={14} />}
                     >
-                      {THREADS_UI.sendNow}
+                      {interrupting ? "Interrompre et envoyer" : THREADS_UI.sendNow}
                     </Button>
                     {!receipt && (
                       <IconButton

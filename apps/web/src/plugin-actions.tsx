@@ -1,7 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react"
+import { useCallback, useEffect, useId, useRef, useState } from "react"
 import { parseFavorites, toggleFavorite } from "./apps-grid"
-import { useBackLayer } from "./back-nav"
-import { AppTileIcon, ChevronDownIcon, StarBorderIcon, StarIcon } from "./icons"
+import { createPortal } from "react-dom"
+import { overlayDepth, useOverlayA11y } from "./dialog-a11y"
+import { normalizeSearchText } from "./search"
+import type { useEventStream } from "./hooks"
+import { AppTileIcon, CloseIcon, StarBorderIcon, StarIcon } from "./icons"
 import { pluginPanelUrl } from "./plugin-panel"
 import type { PluginTab } from "./plugin-tabs"
 import type { InstalledPluginInfo } from "./plugin-ui"
@@ -26,6 +29,7 @@ export type PluginAction = {
   path: string | null
   /** The action is told about the open conversation. */
   thread: boolean
+  badge?: boolean
   /** The share of the window the pane asks for; null for the default. */
   width: number | null
 }
@@ -64,6 +68,7 @@ export function pluginActionsOf(
         tabKey: `${plugin.pluginId}:${action.tab}`,
         path: action.path || null,
         thread: Boolean(action.context?.includes("thread")),
+        ...(action.badge === true && { badge: true }),
         width,
       })
     }
@@ -85,19 +90,100 @@ export function pluginActionUrl(
 
 const LIMIT = 4
 
+type Subscribe = ReturnType<typeof useEventStream>["subscribe"]
+
+function useBadges(
+  actions: PluginAction[],
+  userId: string,
+  threadId: string,
+  subscribe?: Subscribe,
+) {
+  const scope = JSON.stringify([userId, threadId])
+  const [badges, setBadges] = useState<{
+    scope: string
+    counts: Record<string, number>
+  }>({ scope, counts: {} })
+  useEffect(() => {
+    const enabled = actions.filter((a) => a.badge && (!a.thread || threadId))
+    if (!enabled.length) return
+    const controller = new AbortController()
+    const busy = new Set<string>()
+    const pending = new Set<string>()
+    async function load(a: PluginAction) {
+      if (document.hidden || controller.signal.aborted) return
+      if (busy.has(a.key)) {
+        pending.add(a.key)
+        return
+      }
+      busy.add(a.key)
+      let count = 0
+      try {
+        const params = new URLSearchParams({
+          plugin: a.pluginId,
+          action: a.key.slice(a.pluginId.length + 1),
+        })
+        const res = await fetch(`/api/plugin-action-badge?${params}`, {
+          headers: a.thread ? { "x-open-bot-thread": threadId } : {},
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(8000),
+          ]),
+        })
+        if (res.status === 200) {
+          const value = (await res.json())?.count
+          if (Number.isSafeInteger(value) && value > 0) count = value
+        }
+      } catch {
+        /* Counts are optional. */
+      }
+      busy.delete(a.key)
+      if (controller.signal.aborted) return
+      setBadges((old) => ({
+        scope,
+        counts: { ...(old.scope === scope && old.counts), [a.key]: count },
+      }))
+      if (pending.delete(a.key)) void load(a)
+    }
+    const refresh = () => {
+      for (const action of enabled) void load(action)
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 30000)
+    document.addEventListener("visibilitychange", refresh)
+    const unsubscribe = subscribe?.((event) => {
+      if (event.type !== "plugin-db.changed") return
+      const changed = event.properties as { pluginId?: string } | undefined
+      for (const a of enabled)
+        if (a.pluginId === changed?.pluginId) void load(a)
+    })
+    return () => {
+      controller.abort()
+      unsubscribe?.()
+      window.clearInterval(timer)
+      document.removeEventListener("visibilitychange", refresh)
+    }
+  }, [actions, scope, threadId, subscribe])
+  return badges.scope === scope ? badges.counts : {}
+}
+
 export function PluginActionRow({
+  active = true,
   userId,
   actions,
+  subscribe,
   threadId,
   onOpen,
 }: {
+  active?: boolean
   userId: string
   actions: PluginAction[]
+  subscribe?: Subscribe
   /** The conversation open in this chat ("" for the blank composer). */
   threadId: string
   onOpen: (url: string, width: number | null) => void
 }) {
   const storageKey = `ob-plugin-action-favorites:${userId}`
+  const counts = useBadges(actions, userId, threadId, subscribe)
   const [saved, setSaved] = useState<string[]>(() => {
     try {
       return parseFavorites(localStorage.getItem(storageKey))
@@ -111,45 +197,50 @@ export function PluginActionRow({
     ...favorites.map((key) => byKey.get(key) as PluginAction),
     ...actions.filter((a) => !favorites.includes(a.key)),
   ]
-  const visible = ordered.slice(0, LIMIT)
-  const more = actions.length > LIMIT
-  // Keep stars stationary while the user edits the row.
-  const [menuKeys, setMenuKeys] = useState<string[] | null>(null)
-  const open = more && menuKeys !== null
+  const [position, setPosition] = useState<{left: number; bottom: number} | null>(null)
+  const [query, setQuery] = useState("")
+  const open = position !== null && actions.length > 0
   const trigger = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const strip = useRef<HTMLDivElement>(null)
   const id = useId()
-  function close() {
-    setMenuKeys(null)
-    trigger.current?.focus()
-  }
-  useBackLayer(open, close, { name: "menu" })
+  const close = useCallback(() => {
+    setPosition(null)
+    setQuery("")
+  }, [])
+  useOverlayA11y(open, close, panel, false, {backName: "menu"})
+  const showMenu = useCallback(() => {
+    const rect = trigger.current?.getBoundingClientRect()
+    if (!rect) return
+    setPosition({
+      left: Math.max(8, Math.min(rect.left, window.innerWidth - 344)),
+      bottom: Math.max(8, Math.min(window.innerHeight - rect.top + 6, window.innerHeight / 2 - 8)),
+    })
+  }, [])
+  // The active pane owns the shortcut even when focus leaves the draft.
   useEffect(() => {
-    if (!more) setMenuKeys(null)
-    if (!open) return
-    panel.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus()
-    function dismiss(event: Event) {
-      const target = event.target as Node
+    const button = trigger.current
+    const composer = button?.closest<HTMLElement>(".ob-composer")
+    if (!button || !active || open) return
+    function shortcutKey(event: KeyboardEvent) {
       if (
-        !panel.current?.contains(target) &&
-        !trigger.current?.contains(target)
-      )
-        setMenuKeys(null)
+        event.defaultPrevented || event.isComposing || event.altKey ||
+        !event.shiftKey || event.ctrlKey === event.metaKey ||
+        (event.code !== "Space" && event.key !== " ") || overlayDepth()
+      ) return
+      const target = event.target
+      if (target instanceof Element && !composer?.contains(target) &&
+        target.closest('.ob-composer, input, textarea, select, [contenteditable], [role="dialog"], [role="menu"]')) return
+      event.preventDefault()
+      if (!event.repeat) showMenu()
     }
-    document.addEventListener("pointerdown", dismiss)
-    document.addEventListener("focusin", dismiss)
-    return () => {
-      document.removeEventListener("pointerdown", dismiss)
-      document.removeEventListener("focusin", dismiss)
-    }
-  }, [open, more])
+    window.addEventListener("keydown", shortcutKey)
+    return () => window.removeEventListener("keydown", shortcutKey)
+  }, [active, open, actions.length, showMenu])
 
   function star(key: string) {
     const next = toggleFavorite(favorites, key)
     if (next.length > LIMIT) return
     setSaved(next)
-    if (strip.current) strip.current.scrollLeft = 0
     try {
       localStorage.setItem(storageKey, JSON.stringify(next))
     } catch {
@@ -159,19 +250,21 @@ export function PluginActionRow({
 
   function shortcut(action: PluginAction) {
     const waiting = action.thread && !threadId
+    const count = action.badge && !waiting ? counts[action.key] : 0
     return (
       <button
         key={action.key}
         type="button"
         className="ob-plugin-action"
         disabled={waiting}
+        aria-describedby={waiting ? `${id}-waiting` : undefined}
         title={
           waiting
             ? "Ouvrez une conversation pour utiliser cette action"
             : `${action.pluginName} — ${action.label}`
         }
         onClick={() => {
-          setMenuKeys(null)
+          close()
           onOpen(pluginActionUrl(action, threadId), action.width)
         }}
       >
@@ -182,53 +275,67 @@ export function PluginActionRow({
             size={18}
           />
         </span>
-        <span className="ob-plugin-action-label">{action.label}</span>
+        <span className="ob-plugin-action-label">{action.label}<small>{action.pluginName}</small></span>
+        {count ? (
+          <span className="ob-plugin-action-badge" title={String(count)}>
+            {count > 99 ? "99+" : count}
+          </span>
+        ) : null}
       </button>
     )
   }
   if (!actions.length) return null
+  const single = actions.length === 1 ? actions[0] : null
+  const direct = single && (!single.thread || threadId) ? single : null
+  const total = actions.reduce((n,a) => n + (a.badge && (!a.thread || threadId) ? counts[a.key] || 0 : 0),0)
+  const keys = /Mac/i.test(globalThis.navigator?.platform ?? '') ? '⌘⇧Space' : 'Ctrl+Shift+Space'
+  const label = direct ? `Outils : ${direct.label}` : 'Outils'
+  const term = actions.length >= 8 ? normalizeSearchText(query.trim()) : ''
+  const matches = ordered.filter(a => normalizeSearchText(`${a.label} ${a.pluginName}`).includes(term))
   return (
-    <section
-      className="ob-plugin-actions"
-      aria-label="Actions des extensions"
-      onKeyDown={(event) => {
-        if (open && event.key === "Escape") {
-          event.stopPropagation()
-          close()
-        }
-      }}
-    >
-      <div ref={strip} className="ob-plugin-strip">
-        {visible.map(shortcut)}
-      </div>
-      {more && (
-        <button
-          type="button"
-          ref={trigger}
-          className="ob-plugin-action ob-plugin-more"
-          aria-expanded={open}
-          aria-controls={open ? id : undefined}
-          onClick={() =>
-            setMenuKeys(
-              open
-                ? null
-                : [...ordered.slice(LIMIT), ...visible].map((a) => a.key),
-            )
-          }
-        >
-          Voir plus <ChevronDownIcon width={16} height={16} />
-        </button>
+    <>
+      <button ref={trigger} type="button" className="ob-toolbox"
+        aria-label={total ? `${label} (${total})` : label}
+        title={`${label} · ${keys}`}
+        aria-keyshortcuts="Control+Shift+Space Meta+Shift+Space"
+        aria-haspopup={direct ? undefined : 'dialog'}
+        aria-expanded={open}
+        aria-controls={open ? id : undefined}
+        onClick={() => {
+          if (direct) return onOpen(pluginActionUrl(direct, threadId), direct.width)
+          showMenu()
+        }}>
+        <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">
+          <rect x="2" y="7" width="20" height="14" rx="2" />
+          <path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M2 13h20M7 11v4m10-4v4" />
+        </svg>
+        {total > 0 && <span className="ob-plugin-action-badge">{total > 99 ? '99+' : total}</span>}
+      </button>
+      {open && createPortal(<div className="ob-toolbox-layer" onPointerDown={event => {if(event.target === event.currentTarget) close()}}>
+        <div className="ob-plugin-dropdown" role="dialog" aria-modal="true" aria-label="Outils" id={id} ref={panel} style={position}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+            const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('.ob-plugin-action:enabled'))
+            if (!rows.length) return
+            event.preventDefault()
+            const i = rows.indexOf(document.activeElement as HTMLButtonElement)
+            rows[event.key === 'ArrowDown' ? (i+1)%rows.length : i <= 0 ? rows.length-1 : i-1]?.focus()
+          }}>
+          <div className="ob-toolbox-title"><strong>Outils</strong><kbd>{keys}</kbd></div>
+          {actions.length >= 8 && <input type="search" aria-label="Rechercher un outil" placeholder="Rechercher un outil…" value={query} onChange={event => setQuery(event.target.value)} />}
+      {!threadId && actions.some((action) => action.thread) && (
+        <span id={`${id}-waiting`} className="ob-plugin-waiting">
+          Ouvrez un fil pour activer {actions.length === 1 ? "ce raccourci" : "les raccourcis grisés"}.
+        </span>
       )}
-      {open && (
-        <div className="ob-plugin-dropdown" id={id} ref={panel}>
           <div className="ob-plugin-hint" aria-live="polite">
             {favorites.length === LIMIT
               ? "Retirez un favori pour en ajouter un autre."
               : `Favoris · ${favorites.length}/${LIMIT}`}
           </div>
-          {menuKeys.map((key) => {
-            const action = byKey.get(key)
-            if (!action) return null
+          {!matches.length && <p>Aucun outil trouvé.</p>}
+          {matches.map(action => {
+            const key = action.key
             const selected = favorites.includes(key)
             const Star = selected ? StarIcon : StarBorderIcon
             return (
@@ -247,8 +354,9 @@ export function PluginActionRow({
               </div>
             )
           })}
+          <button type="button" className="ob-toolbox-close" aria-label="Fermer" onClick={close}><CloseIcon /></button>
         </div>
-      )}
-    </section>
+      </div>,document.body)}
+    </>
   )
 }

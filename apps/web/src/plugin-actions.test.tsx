@@ -82,7 +82,82 @@ const tabsOf = (plugins: InstalledPluginInfo[]): PluginTab[] =>
   pluginTabs(plugins)
 
 describe("plugin chat actions", () => {
-  test("a starred overflow action stays in the first four for its account", () => {
+  test("only requests a scoped badge with a thread and hides empty counts", async () => {
+    const plugins = [
+      plugin({
+        actions: [
+          {
+            id: "notes",
+            label: "Notes",
+            tab: "board",
+            context: ["thread"],
+            badge: true,
+          },
+        ],
+      }),
+    ]
+    const actions = pluginActionsOf(plugins, tabsOf(plugins))
+    const host = document.createElement("div")
+    const root = createRoot(host)
+    const original = globalThis.fetch
+    const seen: (string | null)[] = []
+    globalThis.fetch = (async (_url, init) => {
+      const thread = new Headers(init?.headers).get("x-open-bot-thread")
+      seen.push(thread)
+      return Response.json({ count: thread === "a" ? 3 : 0 })
+    }) as typeof fetch
+    const show = (threadId: string) =>
+      act(async () => {
+        root.render(
+          <PluginActionRow
+            userId="u"
+            actions={actions}
+            threadId={threadId}
+            onOpen={() => {}}
+          />,
+        )
+      })
+    try {
+      await show("")
+      await show("a")
+      expect(host.querySelector(".ob-plugin-action-badge")?.textContent).toBe(
+        "3",
+      )
+      await show("b")
+      expect(host.querySelector(".ob-plugin-action-badge")).toBeNull()
+      expect(seen).toEqual(["a", "b"])
+    } finally {
+      globalThis.fetch = original
+      act(() => root.unmount())
+    }
+  })
+  test("the shortcut targets only the focused composer and Escape restores its draft", async () => {
+    const actions = pluginActionsOf([plugin({})], tabsOf([plugin({})]))
+    const host = document.body.appendChild(document.createElement("div"))
+    const root = createRoot(host)
+    try {
+      act(() => root.render(<>{["left", "right"].map(threadId => (
+        <div className="ob-composer" key={threadId}>
+          <textarea defaultValue="draft" />
+          <PluginActionRow actions={actions} userId="test" threadId={threadId} onOpen={() => {}} />
+        </div>
+      ))}</>))
+      const input = host.querySelectorAll("textarea")[1]!
+      input.focus()
+      act(() => {input.dispatchEvent(new KeyboardEvent("keydown", {code:"Space", metaKey:true, shiftKey:true, bubbles:true}))})
+      await new Promise(resolve => setTimeout(resolve, 5))
+      expect(Array.from(host.querySelectorAll(".ob-toolbox"), item => item.getAttribute("aria-expanded"))).toEqual(["false", "true"])
+      act(() => {window.dispatchEvent(new KeyboardEvent("keydown", {key:"Escape"}))})
+      expect(document.querySelector(".ob-plugin-dropdown")).toBeNull()
+      expect(document.activeElement === input).toBe(true)
+      expect(input.value).toBe("draft")
+    } finally {
+      act(() => root.unmount())
+      host.remove()
+    }
+  })
+
+  test("the composer shortcut opens favorites first for its account", () => {
     const plugins = [
       plugin({
         actions: Array.from("ABCDE", (label) => ({
@@ -93,7 +168,8 @@ describe("plugin chat actions", () => {
       }),
     ]
     const actions = pluginActionsOf(plugins, tabsOf(plugins))
-    const host = document.createElement("div")
+    const host = document.body.appendChild(document.createElement("div"))
+    host.className = "ob-composer"
     const root = createRoot(host)
     const opened: string[] = []
     function render(userId: string, count = 5) {
@@ -110,30 +186,38 @@ describe("plugin chat actions", () => {
       )
     }
     function click(selector: string) {
-      const button = host.querySelector<HTMLButtonElement>(selector)
+      const button = document.querySelector<HTMLButtonElement>(selector)
       if (!button) throw Error(selector)
       act(() => button.click())
     }
     const main = () =>
       Array.from(
-        host.querySelectorAll(".ob-plugin-strip .ob-plugin-action-label"),
-        (el) => el.textContent,
+        document.querySelectorAll(".ob-plugin-dropdown .ob-plugin-action-label"),
+        (el) => el.firstChild?.textContent,
       ).join("")
-    render("first", 4)
-    expect(host.querySelector("[aria-expanded]")).toBeNull()
+    function open() {
+      act(() => { window.dispatchEvent(new KeyboardEvent('keydown', {key:' ', shiftKey:true, ctrlKey:true})) })
+    }
     render("first")
-    expect(main()).toBe("ABCD")
-    click("[aria-expanded]")
-    click(".ob-plugin-star")
-    expect(main()).toBe("EABC")
+    open()
+    expect(main()).toBe("ABCDE")
+    click('.ob-plugin-option:last-of-type .ob-plugin-star')
+    expect(main()).toBe("EABCD")
     expect(opened).toEqual([])
     click(".ob-plugin-dropdown .ob-plugin-action")
     expect(opened).toEqual(["/notes-pro:board?obaction=E"])
     render("second")
-    expect(main()).toBe("ABCD")
+    open()
+    expect(main()).toBe("ABCDE")
     render("first")
-    expect(main()).toBe("EABC")
+    open()
+    expect(main()).toBe("EABCD")
+    render("single", 1)
+    open()
+    expect(main()).toBe("A")
+    expect(opened).toHaveLength(1)
     act(() => root.unmount())
+    host.remove()
     localStorage.removeItem("ob-plugin-action-favorites:first")
   })
 
@@ -222,7 +306,8 @@ describe("plugin chat actions", () => {
         )
       })
     }
-    const buttons = () => Array.from(container.querySelectorAll("button"))
+    const buttons = () => Array.from(document.querySelectorAll<HTMLButtonElement>(".ob-plugin-dropdown .ob-plugin-action"))
+    const open = () => act(() => { container.querySelector('button')?.click() })
     const click = (label: string) => {
       const target = buttons().find((button) =>
         button.textContent?.includes(label),
@@ -233,6 +318,7 @@ describe("plugin chat actions", () => {
       })
     }
     render("")
+    open()
     expect(buttons()).toHaveLength(2)
     expect(buttons()[0]?.disabled).toBe(true)
     expect(buttons()[0]?.title).toContain("Ouvrez une conversation")
@@ -244,6 +330,7 @@ describe("plugin chat actions", () => {
       ["/notes-pro:board?obpath=%2Ftools&obaction=tools", 0.4],
     ])
     render("ses_a")
+    open()
     expect(buttons()[0]?.disabled).toBe(false)
     click("Board")
     expect(opened.at(-1)).toEqual([

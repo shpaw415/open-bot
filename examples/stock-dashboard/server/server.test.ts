@@ -113,6 +113,10 @@ test("healthz is open and every other route needs the exact page token", async (
 })
 
 test("the notes page and its server-side database read", async () => {
+  const badge = "/api/action-badge?action=open-notes"
+  expect(await status(installed, "GET", badge)).toBe(401)
+  expect(await status(installed, "GET", badge, withOwner)).toBe(401)
+  expect(await status(installed, "GET", badge, withToken)).toBe(400)
   // The page a chat action opens: the same bundle, on /notes. The static
   // page shells ("/" and "/notes") are served before fetch(); every data
   // route behind them needs a credential.

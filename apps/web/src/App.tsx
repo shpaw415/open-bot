@@ -1327,7 +1327,7 @@ function Shell({
   const paneBar = (pane: 1 | 2, title: string) => (
     <Box className="ob-split-bar">
       <Typography variant="caption" className="ob-split-title">
-        {title || "open-bot"}
+        {mobile ? "Affichage" : title || "open-bot"}
       </Typography>
       <Tip title="Échanger les panneaux" placement="bottom">
         <IconButton

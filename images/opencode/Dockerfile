@@ -100,6 +100,7 @@ COPY scripts/ob-report.sh /usr/local/bin/ob-report
 COPY scripts/ob-thread.sh /usr/local/bin/ob-thread
 COPY scripts/ob-media.sh /usr/local/bin/ob-media
 COPY scripts/ob-api-key.sh /usr/local/bin/ob-api-key
+COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret
 COPY scripts/ob-config.sh /usr/local/bin/ob-config
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
 COPY scripts/ob-backup.sh /usr/local/bin/ob-backup

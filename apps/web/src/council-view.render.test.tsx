@@ -462,6 +462,46 @@ function leafWithText(root: ParentNode, text: string): Element | null {
 }
 
 describe("CouncilPane — resizing the split", () => {
+  test("keyboard resizes within budget and loading keeps the fullscreen target", async () => {
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    const sizes: number[] = []
+    const render = (loaded: boolean) =>
+      act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <CouncilPane
+              {...paneProps}
+              data={loaded ? paneProps.data : null}
+              selectedId="nobody"
+              mobile={false}
+              width={420}
+              maxWidth={430}
+              onResize={(w) => sizes.push(w)}
+              maximized={loaded}
+            />
+          </ConversationsProvider>,
+        )
+      })
+    try {
+      await render(false)
+      const target = container.querySelector(".ob-council-pane")
+      const divider = container.querySelector('[role="separator"]')
+      for (const key of ["ArrowLeft", "ArrowRight", "Home", "End"]) {
+        divider?.dispatchEvent(
+          new KeyboardEvent("keydown", { key, bubbles: true }),
+        )
+      }
+      expect(sizes).toEqual([430, 400, 280, 430])
+      await render(true)
+      expect(container.querySelector(".ob-preview-overlay")).toBe(target)
+      expect(container.textContent).toContain("Restore")
+      await render(false)
+      expect(container.querySelector(".ob-council-pane")).toBe(target)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
   test("crossing the breakpoint swaps the rail for the strip without remounting the transcript", async () => {
     const placeholder = "Select a member to see what it is doing."
     let paneWidth = 1200

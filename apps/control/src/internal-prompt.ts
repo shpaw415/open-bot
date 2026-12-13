@@ -50,6 +50,7 @@ const INTERNAL_PROMPT_PREFIXES = [
   /^\[teammate update from \S+\] /,
   // A replaced screen (notifyScreenReplaced in screens.ts).
   /^\[screen\] This thread's screen was re-provisioned: /,
+  /^\[secret request\] sr_[a-f0-9-]+: /,
 ]
 
 // The banners the queue flush stacks in front of a wake (reconcileQueuedMeta

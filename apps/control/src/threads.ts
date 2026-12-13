@@ -72,6 +72,7 @@ import {
   screenProvisionState,
   stopThreadScreen,
 } from "./screens"
+import { secretRequests } from "./secret-requests"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import { parseActivityLimit, threadActivity } from "./thread-activity"
 import {
@@ -832,7 +833,7 @@ function boundedRelayInt(
 // A relay target is deliberately narrower than a manageable thread: one
 // existing top-level ordinary desktop chat. Worker/cron/sandbox/subagent
 // sessions already have their own delivery paths and never become targets.
-async function relayTargetError(
+export async function relayTargetError(
   db: Db,
   user: User,
   targetSessionId: string,
@@ -1075,6 +1076,7 @@ export async function cleanupDeletedThread(
   userId: string,
   sessionId: string,
 ): Promise<void> {
+  secretRequests.clear(userId, sessionId)
   // A branch gives back what it inherited before anything of it is dropped
   // (the queue and the watches go a few lines below).
   await releaseBranchDelegations(db, userId, sessionId).catch(() => {})

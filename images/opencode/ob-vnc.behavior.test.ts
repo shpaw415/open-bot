@@ -63,6 +63,8 @@ function sandbox(opts: {
 last=''
 for a in "$@"; do last=$a; done
 case "$*" in
+  *AbortController*) ans=1 ;;
+  *__obRoute*) ans=2 ;;
   *hasFocus*) ans=$(cat ${join(root, "focus")} 2>/dev/null || echo true) ;;
   *"String(el.value"*) idx=$(cat ${join(root, "len.idx")} 2>/dev/null || echo 0)
      ans=$(python3 -c "import json,sys; r=json.load(open('${join(root, "lengths.json")}')); i=int(sys.argv[1]); print(r[min(i,len(r)-1)])" "$idx")
@@ -274,6 +276,12 @@ describe("drag receipt (#240)", () => {
 })
 
 describe("key receipt (#240)", () => {
+  test("a move that resizes the viewport is not delivered (#373)", () => {
+    const r = sandbox({chrome:["BODY"]}).run(["move", "500", "740"])
+    expect(r.code).toBe(2)
+    expect(JSON.parse(r.out).reason).toBe("viewport_changed")
+  })
+
   test("a pure key sequence prints key, dispatched and activeElement", () => {
     const s = sandbox({ chrome: ["INPUT"] })
     const r = s.run(["key", "Left"])

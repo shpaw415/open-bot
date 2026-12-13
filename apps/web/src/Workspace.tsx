@@ -21,6 +21,7 @@ import {
   useDeferredValue,
   useEffect,
   useId,
+  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -58,7 +59,6 @@ import {
   CouncilGroupSwitcher,
   CouncilOverlay,
   CouncilPane,
-  clampCouncilWidth,
   councilRunning,
   councilRunningIds,
   councilSwitchPatch,
@@ -249,12 +249,14 @@ import {
   ScreenPane,
   ScreenStage,
 } from "./ScreenView"
+import { SecretDock } from "./SecretDock"
 import {
   mergeSandboxSessions,
   type SandboxProfileEntry,
   type SandboxThreadInfo,
   sandboxExpiryLabel,
 } from "./sandbox"
+import { fitSidePanes, minPaneWidth, type SidePane } from "./side-panes"
 import Stack from "./stack"
 import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
@@ -1228,6 +1230,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
 
   return (
     <Paper
+      className="ob-history-panel"
       variant="outlined"
       sx={{
         // Give the chat room on small laptops: below 1200px the history is a
@@ -1236,7 +1239,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
           ? "100%"
           : mid
             ? "min(360px, 100%)"
-            : "clamp(240px, 24vw, 280px)",
+            : "clamp(240px, 19vw, 264px)",
         flexShrink: 0,
         minHeight: 0,
         display: (mobile || mid) && !open ? "none" : "flex",
@@ -1283,8 +1286,12 @@ const ThreadsPanel = memo(function ThreadsPanel({
           </>
         ) : (
           <>
-            <Typography variant="subtitle2" component="h2" sx={{ flex: 1 }}>
-              {THREADS_UI.listTitle}
+            <Typography
+              variant="subtitle2"
+              component="h2"
+              sx={{ flex: 1, fontSize: "17px", fontWeight: 600 }}
+            >
+              Historique
             </Typography>
             <Tip title="Sélectionner les conversations">
               <IconButton
@@ -1323,7 +1330,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
               <input
                 value={threadQuery}
                 onChange={(event) => setThreadQuery(event.currentTarget.value)}
-                placeholder="Filtrer les conversations chargées"
+                placeholder="Filtrer l’historique"
                 aria-label="Filtrer les conversations chargées"
                 type="search"
               />
@@ -1340,11 +1347,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
             </label>
             <Button
               size="small"
-              variant="outlined"
+              variant="contained"
               startIcon={<AddIcon width={16} height={16} />}
               disabled={actionBusy}
               onClick={actions.create}
-              sx={{ justifyContent: "flex-start" }}
+              sx={{ minHeight: 40, borderRadius: "10px", boxShadow: "none" }}
             >
               {THREADS_UI.newThread}
             </Button>
@@ -1363,7 +1370,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
           <Stack spacing={1} sx={{ p: 1.5 }}>
             <Typography variant="body2" color="textSecondary">
               Impossible de charger vos conversations. Vos échanges n’ont pas
-              été supprimés — l’environnement est peut-être en veille.
+              été supprimés. Réessayez dans un instant.
             </Typography>
             <Button size="small" variant="outlined" onClick={onRetryLoad}>
               Réessayer
@@ -1580,6 +1587,8 @@ function scrollRowIntoView(list: HTMLElement | null, index: number) {
 // Owns the composer draft and mention/slash popup state so every keystroke
 // re-renders only this subtree, not the whole workspace.
 function Composer({
+  quickAction,
+  starterRef,
   sessionId,
   running,
   sending,
@@ -1652,6 +1661,8 @@ function Composer({
   pluginAccept: string
   readAloud: boolean
   onToggleReadAloud: () => void
+  starterRef: { current: ((text: string) => void) | null }
+  quickAction: ReactNode
   sharedDraftRef: { current: string }
   migrateDraft: string
   projects: ProjectMention[]
@@ -2214,6 +2225,12 @@ function Composer({
 
   // A running turn no longer removes the Send button: sending joins the
   // waiting list, so Send and Stop coexist while busy.
+  useImperativeHandle(starterRef, () => (text: string) => {
+    if (!running || sending || stopping) return
+    const current = draftRef.current
+    rememberDraft(current ? `${current}\n${text}` : text)
+    messageInputRef.current?.focus()
+  })
   const sendDisabled =
     !running || sending || stopping || (!draft.trim() && joined.length === 0)
   const sendButton = mobile ? (
@@ -2224,8 +2241,8 @@ function Composer({
       onClick={() => void submitFlow()}
       sx={{
         flexShrink: 0,
-        bgcolor: "primary.main",
-        color: "primary.contrastText",
+        bgcolor: sendDisabled ? "var(--ob-border)" : "primary.main",
+        color: sendDisabled ? "var(--ob-muted)" : "primary.contrastText",
       }}
     >
       {sending ? "…" : <SendIcon />}
@@ -2376,9 +2393,7 @@ function Composer({
             />
             {!draft ? (
               <div className="ob-composer-placeholder" aria-hidden="true">
-                {running
-                  ? "Message OpenBot…"
-                  : "Démarrez l’environnement pour discuter"}
+                {running ? "Écrire à Open-bot…" : "Envoi indisponible"}
               </div>
             ) : null}
             <TextField
@@ -2609,6 +2624,7 @@ function Composer({
               >
                 <AttachFileIcon />
               </IconButton>
+              {quickAction}
               <Tip
                 title={
                   recording
@@ -2750,7 +2766,7 @@ function Composer({
               docked beside the IDE): model + effort get their own stable
               row instead of being squeezed into row 1. */}
             {compact ? (
-              <Box className="ob-composer-row ob-composer-row-pickers">
+              <Box className="ob-composer-row ob-composer-row-pickers ob-mobile-model">
                 <ComposerPickers
                   mobile={mobile}
                   models={models}
@@ -2957,7 +2973,8 @@ export function Workspace({
   const [sessionStatus, setSessionStatus] = useState<
     Record<string, SessionStatus>
   >({})
-  const [threadsOpen, setThreadsOpen] = useState(false)
+  const [historyRequested, setThreadsOpen] = useState(false)
+  const [historyInCouncil, setHistoryInCouncil] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const drawerPaperRef = useRef<HTMLDivElement | null>(null)
   // The model/desktop drawer shares the app-wide overlay contract: Escape
@@ -2980,6 +2997,8 @@ export function Workspace({
     setHasBlankDraft(Boolean(readBlankDraft(localStorage, me.id)))
   }, [me.id])
   const [newPersonaId, setNewPersonaId] = useState("assistant")
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const starterRef = useRef<((text: string) => void) | null>(null)
   const [menuThread, setMenuThread] = useState<SessionInfo | null>(null)
   const [dirs, setDirs] = useState<ThreadDirInfo[]>([])
   const [threadDirMap, setThreadDirMap] = useState<Record<string, string>>({})
@@ -3178,7 +3197,7 @@ export function Workspace({
   const [sidePanesRef, sidePanesWidth] = useElementWidth<HTMLDivElement>()
   const previewPaneRef = useRef<HTMLDivElement>(null)
   /** Which side pane opened last — Escape dismisses in Back's order. */
-  const lastPaneRef = useRef<"preview" | "council" | "file" | "screen" | "">("")
+  const [chosenPane, choosePane] = useState<SidePane | "">("")
   // The pane whose UI close is still travelling through history: the URL
   // keeps naming it until the traversal lands, and the URL-sync effects
   // must follow the user, not re-open what was just dismissed.
@@ -3198,6 +3217,22 @@ export function Workspace({
   })
   const councilWidthRef = useRef(councilWidth)
   const councilPaneRef = useRef<HTMLDivElement>(null)
+  const [councilMaximized, setCouncilMaximized] = useState(false)
+  useEffect(() => {
+    if (councilMode !== "pane") {
+      setCouncilMaximized(false)
+      return
+    }
+    const sync = () =>
+      setCouncilMaximized(
+        Boolean(
+          document.fullscreenElement &&
+            document.fullscreenElement === councilPaneRef.current,
+        ),
+      )
+    document.addEventListener("fullscreenchange", sync)
+    return () => document.removeEventListener("fullscreenchange", sync)
+  }, [councilMode])
   const [councilName, setCouncilName] = useState(() =>
     searchParam(locationSearch, PARAM_COUNCIL),
   )
@@ -3266,6 +3301,11 @@ export function Workspace({
   // desktops (single permanent history column only ≥1200px) AND wherever
   // side panes leave the chat too little room for a second column.
   const threadsOverlay = chatMobile || midWidth
+  const threadsOpen =
+    historyRequested && (councilMode === "closed" || historyInCouncil)
+  useLayoutEffect(() => {
+    if (councilMode === "closed") setHistoryInCouncil(false)
+  }, [councilMode])
 
   // Preview/council panes are URL screens (?preview=1, ?council=name,
   // ?member=id): opening pushes, Back/Forward and reload restore them,
@@ -3284,7 +3324,7 @@ export function Workspace({
       closingPaneRef.current === "preview",
     )
     if (action === "open") {
-      lastPaneRef.current = "preview"
+      choosePane("preview")
       setPreviewMode(mobile ? "overlay" : "pane")
     } else if (action === "close") {
       if (document.fullscreenElement) void document.exitFullscreen()
@@ -3299,7 +3339,7 @@ export function Workspace({
       closingPaneRef.current === "screen",
     )
     if (action === "open") {
-      lastPaneRef.current = "screen"
+      choosePane("screen")
       setScreenMode(mobile ? "overlay" : "pane")
     } else if (action === "close") {
       if (document.fullscreenElement) void document.exitFullscreen()
@@ -3323,7 +3363,7 @@ export function Workspace({
       closingPaneRef.current === "council",
     )
     if (action === "open") {
-      lastPaneRef.current = "council"
+      choosePane("council")
       setCouncilMode(mobile ? "overlay" : "pane")
     } else if (action === "close") {
       if (document.fullscreenElement) void document.exitFullscreen()
@@ -3343,7 +3383,7 @@ export function Workspace({
       closingPaneRef.current === "file",
     )
     if (action === "open") {
-      lastPaneRef.current = "file"
+      choosePane("file")
       setFileMode(mobile ? "overlay" : "pane")
     } else if (action === "close") {
       if (document.fullscreenElement) void document.exitFullscreen()
@@ -3360,7 +3400,7 @@ export function Workspace({
       const path = filePathFromSrc(src)
       if (!path) return
       if (fileMode === "closed") {
-        lastPaneRef.current = "file"
+        choosePane("file")
         setFilePath(path)
         setFileMode(mobile ? "overlay" : "pane")
         pushSearch({ [PARAM_FILEVIEW]: path })
@@ -4049,7 +4089,7 @@ export function Workspace({
       screenWidthRef.current = next
       setScreenWidth(next)
       setScreenMode(mobile ? "overlay" : "pane")
-      lastPaneRef.current = "screen"
+      choosePane("screen")
       pushSearch({ [PARAM_SCREEN]: "1" })
     },
     closeScreen: () => closeScreenStage(),
@@ -4061,14 +4101,12 @@ export function Workspace({
       widthRef.current = next
       setPreviewWidth(next)
       setPreviewMode(mobile ? "overlay" : "pane")
-      lastPaneRef.current = "preview"
+      choosePane("preview")
       pushSearch({ [PARAM_PREVIEW]: "1" })
     },
     openCouncil: (name: string) => {
-      const parent = previewRowRef.current?.clientWidth ?? window.innerWidth
-      const next = clampCouncilWidth(councilWidthRef.current, parent)
-      councilWidthRef.current = next
-      setCouncilWidth(next)
+      choosePane("council")
+      setHistoryInCouncil(false)
       if (name.toLowerCase() !== councilName.toLowerCase()) {
         councilLoadGuard.current.begin()
         setCouncilData(null)
@@ -4077,7 +4115,6 @@ export function Workspace({
       }
       setCouncilName(name)
       setCouncilMode(mobile ? "overlay" : "pane")
-      lastPaneRef.current = "council"
       pushSearch({ [PARAM_COUNCIL]: name, [PARAM_MEMBER]: null })
     },
     splitThread: (messageId: string) => void splitThreadAt(messageId),
@@ -4232,16 +4269,32 @@ export function Workspace({
     }
   }, [])
 
+  const startingRef = useRef(false)
   async function start() {
+    if (startingRef.current || stoppingRef.current) return
+    startingRef.current = true
     setError("")
     setPhase("starting")
     try {
-      await api("/api/desktop/start", { method: "POST" })
+      try {
+        await api("/api/desktop/start", { method: "POST" })
+      } catch (caught) {
+        // A lost acknowledgement is not a failed boot. Reconcile without replaying the POST.
+        if (!(caught instanceof TypeError)) throw caught
+        const status = await api<DesktopStatus>("/api/desktop")
+        if (status.phase === "sleeping" || status.error) throw caught
+      }
       await waitForDesktop()
       setPhase("running")
     } catch (caught) {
       setPhase("sleeping")
-      setError(caught instanceof Error ? caught.message : "start failed")
+      setError(
+        caught instanceof Error && !(caught instanceof TypeError)
+          ? caught.message
+          : "Démarrage non confirmé. Vérifiez la connexion et réessayez.",
+      )
+    } finally {
+      startingRef.current = false
     }
   }
 
@@ -4282,7 +4335,8 @@ export function Workspace({
   }, [])
 
   useEffect(() => {
-    if (phase === "running") return
+    if (phase === "running" || startingRef.current) return
+    let cancelled = false
     // Poll while starting, while sleeping (a cron or webhook can wake the
     // desktop behind our back), and on the Projects tab where IDE API calls
     // wake it too. `/api/desktop` never wakes the desktop itself.
@@ -4290,6 +4344,7 @@ export function Workspace({
       () => {
         void api<DesktopStatus>("/api/desktop")
           .then((status) => {
+            if (cancelled || startingRef.current) return
             if (status.error) {
               if (phase === "starting") {
                 setPhase("sleeping")
@@ -4303,7 +4358,10 @@ export function Workspace({
       },
       phase === "starting" ? 2000 : 10_000,
     )
-    return () => clearInterval(timer)
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
   }, [phase])
 
   const loadModels = useCallback(async () => {
@@ -5060,12 +5118,15 @@ export function Workspace({
       return
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || document.fullscreenElement) return
+      if (councilMaximized) {
+        setCouncilMaximized(false)
+        return
+      }
       // One pane at a time, topmost first — the same order Back uses.
-      if (lastPaneRef.current === "file" && fileMode !== "closed")
-        closeFilePane()
-      else if (lastPaneRef.current === "screen" && screenMode !== "closed")
+      if (chosenPane === "file" && fileMode !== "closed") closeFilePane()
+      else if (chosenPane === "screen" && screenMode !== "closed")
         closeScreenStage()
-      else if (lastPaneRef.current === "council" && councilMode !== "closed")
+      else if (chosenPane === "council" && councilMode !== "closed")
         closeCouncilPane()
       else if (previewMode !== "closed") closePreview()
       else if (screenMode !== "closed") closeScreenStage()
@@ -5074,7 +5135,14 @@ export function Workspace({
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
-  }, [previewMode, councilMode, fileMode, screenMode])
+  }, [
+    previewMode,
+    councilMode,
+    fileMode,
+    screenMode,
+    councilMaximized,
+    chosenPane,
+  ])
   // biome-ignore lint/correctness/useExhaustiveDependencies: previewRemint is the pane's wake trigger
   useEffect(() => {
     if (!running || !sessionId || lastPreview < 0) {
@@ -5746,18 +5814,6 @@ export function Workspace({
       })
   }, [sessionId])
 
-  // Display name for a model key ("provider/id" → real name when known).
-  function modelName(key: string): string {
-    const found = models.find(
-      (item) => `${item.providerID}/${item.modelID}` === key,
-    )
-    return found
-      ? found.name
-        ? `${found.name} (${found.providerID})`
-        : key
-      : key
-  }
-
   function personaName(id: string | undefined): string {
     if (!id || id === "assistant") return "Assistant"
     return (
@@ -6237,7 +6293,7 @@ export function Workspace({
   function onPreviewDrag(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault()
     const startX = event.clientX
-    const startW = widthRef.current
+    const startW = panes.widths.preview
     const parent = previewRowRef.current?.clientWidth ?? window.innerWidth
     document.body.classList.add("ob-preview-dragging")
     const move = (next: PointerEvent) => {
@@ -6282,17 +6338,20 @@ export function Workspace({
   function onCouncilDrag(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault()
     const startX = event.clientX
-    const startW = councilWidthRef.current
-    const parent = previewRowRef.current?.clientWidth ?? window.innerWidth
+    const startW = panes.widths.council
     document.body.classList.add("ob-preview-dragging")
     const move = (next: PointerEvent) => {
-      const width = clampCouncilWidth(startW - (next.clientX - startX), parent)
+      const width = Math.max(
+        minPaneWidth,
+        Math.min(panes.limits.council, startW - (next.clientX - startX)),
+      )
       councilWidthRef.current = width
       setCouncilWidth(width)
     }
     const up = () => {
       window.removeEventListener("pointermove", move)
       window.removeEventListener("pointerup", up)
+      window.removeEventListener("pointercancel", up)
       document.body.classList.remove("ob-preview-dragging")
       sessionStorage.setItem(
         "ob-council-width",
@@ -6301,15 +6360,22 @@ export function Workspace({
     }
     window.addEventListener("pointermove", move)
     window.addEventListener("pointerup", up)
+    window.addEventListener("pointercancel", up)
   }
 
   function openCouncilFullscreen() {
     const el = councilPaneRef.current
-    if (!el?.requestFullscreen) {
-      setCouncilMode("overlay")
+    if (!el) return
+    if (councilMaximized) {
+      if (document.fullscreenElement === el) void document.exitFullscreen()
+      else setCouncilMaximized(false)
       return
     }
-    void el.requestFullscreen().catch(() => setCouncilMode("overlay"))
+    const fallback = () => {
+      if (el === councilPaneRef.current) setCouncilMaximized(true)
+    }
+    if (!el.requestFullscreen) fallback()
+    else void el.requestFullscreen().catch(fallback)
   }
 
   function closeCouncilPane() {
@@ -6352,7 +6418,7 @@ export function Workspace({
   function onFileDrag(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault()
     const startX = event.clientX
-    const startW = fileWidthRef.current
+    const startW = panes.widths.file
     const parent = previewRowRef.current?.clientWidth ?? window.innerWidth
     document.body.classList.add("ob-preview-dragging")
     const move = (next: PointerEvent) => {
@@ -6397,7 +6463,7 @@ export function Workspace({
   function onScreenDrag(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault()
     const startX = event.clientX
-    const startW = screenWidthRef.current
+    const startW = panes.widths.screen
     const parent = previewRowRef.current?.clientWidth ?? window.innerWidth
     document.body.classList.add("ob-preview-dragging")
     const move = (next: PointerEvent) => {
@@ -6459,6 +6525,18 @@ export function Workspace({
   // an accepted send waiting for events reads as "thinking"; live turn
   // activity reads as "working". The label stays the factual activity name.
   const orb = orbState(activeActivity, sending)
+  const actionRow =
+    tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
+      <PluginActionRow
+        key={me.id}
+        active={paneNav.active}
+        userId={me.id}
+        actions={pluginActions}
+        subscribe={subscribe}
+        threadId={sessionId}
+        onOpen={onOpenPluginPanel}
+      />
+    ) : null
   const activityLabel = activeActivity ? ACTIVITY_LABEL[activeActivity] : ""
   const threadBar = useMemo(
     () => (
@@ -6473,13 +6551,37 @@ export function Workspace({
     [actionBusy, sessionId, sessions, threadActions],
   )
   const chatDocked = tab === "projects" && threadDock !== null
-  // What the side-panes box renders, spelled the same way: the box is
-  // shown exactly while it holds a pane.
-  const sidePaneOpen =
-    (previewMode === "pane" && Boolean(previewSrc)) ||
-    councilMode === "pane" ||
-    (fileMode === "pane" && Boolean(fileSrc)) ||
-    screenMode === "pane"
+  const panes = fitSidePanes(
+    paneRowWidth,
+    {
+      preview: previewMode === "pane" && previewSrc ? previewWidth : 0,
+      council: councilMode === "pane" ? councilWidth : 0,
+      file: fileMode === "pane" && fileSrc ? fileWidth : 0,
+      screen: screenMode === "pane" ? screenWidth : 0,
+    },
+    councilMaximized ? "council" : chosenPane,
+  )
+  const sidePaneOpen = panes.open.length > 0
+  const councilPlaceholder = !running ? (
+    <Typography variant="body2">
+      Start the desktop to view this council.
+    </Typography>
+  ) : councilError ? (
+    <div role="alert">
+      {councilError}
+      <Button
+        size="small"
+        onClick={() => {
+          setCouncilError("")
+          void loadCouncil()
+        }}
+      >
+        Retry
+      </Button>
+    </div>
+  ) : (
+    <MessageSkeletons rows={4} label="Opening council…" />
+  )
 
   return (
     <ProjectRefsContext.Provider value={projectList}>
@@ -6506,6 +6608,26 @@ export function Workspace({
             className="ob-mobile-bar ob-workspace-top"
             sx={{ minHeight: 40, flexShrink: 0, pr: 0.5 }}
           >
+            {mobile && running && tab === "chat" && (
+              <IconButton
+                aria-label={threadsOpen ? THREADS_UI.hideThreads : "Historique"}
+                aria-expanded={threadsOpen}
+                onClick={() => {
+                  setHistoryInCouncil(councilMode !== "closed")
+                  setThreadsOpen(!threadsOpen)
+                }}
+              >
+                {threadsOpen ? <CloseIcon /> : <ChatIcon />}
+                {!threadsOpen &&
+                  sessions.some((item) => showUnread(item.id)) && (
+                    <span
+                      className="ob-unread-dot"
+                      role="img"
+                      aria-label="Unread"
+                    />
+                  )}
+              </IconButton>
+            )}
             {/* The view's one heading. On the chat tab it always names the
               current context (thread, blank composer, or the view), so the
               outline never depends on a conversation being open — and it is
@@ -6515,6 +6637,8 @@ export function Workspace({
               variant="subtitle2"
               component={tab === "chat" ? "h1" : "p"}
               sx={{
+                fontSize: mobile ? "17px" : "20px",
+                fontWeight: 600,
                 flex: 1,
                 minWidth: 0,
                 overflow: "hidden",
@@ -6530,10 +6654,14 @@ export function Workspace({
                   ? threadTitle(activeThread)
                   : sessionId
                     ? THREAD.untitled
-                    : THREADS_UI.listTitle
+                    : running
+                      ? mobile
+                        ? "Nouveau fil"
+                        : "Nouvelle conversation"
+                      : "Chat"
                 : ""}
             </Typography>
-            {mobile ? null : running ? (
+            {mobile || (tab === "chat" && !running) ? null : running ? (
               <Button
                 size="small"
                 variant="outlined"
@@ -6557,14 +6685,16 @@ export function Workspace({
                 Démarrer
               </Button>
             )}
-            <IconButton
-              size="small"
-              aria-label={tab === "desktop" ? "Back to chat" : "Desktop"}
-              color={tab === "desktop" ? "primary" : undefined}
-              onClick={() => goTab(tab === "desktop" ? "chat" : "desktop")}
-            >
-              {tab === "desktop" ? <ChatIcon /> : <ComputerIcon />}
-            </IconButton>
+            {mobile && tab === "chat" ? null : (
+              <IconButton
+                size="small"
+                aria-label={tab === "desktop" ? "Back to chat" : "Desktop"}
+                color={tab === "desktop" ? "primary" : undefined}
+                onClick={() => goTab(tab === "desktop" ? "chat" : "desktop")}
+              >
+                {tab === "desktop" ? <ChatIcon /> : <ComputerIcon />}
+              </IconButton>
+            )}
             {mobile ? (
               <IconButton
                 size="small"
@@ -6576,7 +6706,10 @@ export function Workspace({
                 <TuneIcon />
               </IconButton>
             ) : null}
-            <Chip size="small" color={phaseColor} sx={{ flexShrink: 0 }}>
+            <span
+              className="ob-phase"
+              data-phase={stopping ? "stopping" : phase}
+            >
               {stopping
                 ? "mise en veille…"
                 : phase === "starting"
@@ -6584,22 +6717,10 @@ export function Workspace({
                   : phase === "running"
                     ? "prêt"
                     : "en veille"}
-            </Chip>
-            {phase === "starting" || stopping ? (
-              <CircularProgress size={1.2} />
-            ) : null}
+            </span>
           </Stack>
           {tab === "chat" && sessionId ? (
             <ThreadQuestions threadId={sessionId} />
-          ) : null}
-          {tab === "chat" && onOpenPluginPanel && pluginActions.length > 0 ? (
-            <PluginActionRow
-              key={me.id}
-              userId={me.id}
-              actions={pluginActions}
-              threadId={sessionId}
-              onOpen={onOpenPluginPanel}
-            />
           ) : null}
 
           {/* Chat */}
@@ -6612,7 +6733,7 @@ export function Workspace({
               gap: mobile ? 0.5 : 1,
             }}
           >
-            {running && threadsOverlay ? (
+            {running && threadsOverlay && !mobile ? (
               <Stack
                 direction="row"
                 spacing={1}
@@ -6622,11 +6743,15 @@ export function Workspace({
               >
                 <Button
                   size="small"
-                  variant="outlined"
-                  startIcon={<ChatIcon />}
-                  onClick={() => setThreadsOpen((open) => !open)}
+                  variant="text"
+                  aria-expanded={threadsOpen}
+                  startIcon={chatMobile ? undefined : <ChatIcon />}
+                  onClick={() => {
+                    setHistoryInCouncil(councilMode !== "closed")
+                    setThreadsOpen(!threadsOpen)
+                  }}
                 >
-                  {threadsOpen ? THREADS_UI.hideThreads : THREADS_UI.listTitle}
+                  {threadsOpen ? THREADS_UI.hideThreads : "Historique"}
                 </Button>
                 {!threadsOpen &&
                 sessions.some((item) => showUnread(item.id)) ? (
@@ -6636,24 +6761,27 @@ export function Workspace({
                     aria-label="Unread"
                   />
                 ) : null}
-                <Typography
-                  variant="caption"
-                  color="textSecondary"
-                  sx={{
-                    flex: 1,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {/* The thread title already sits in the top bar; this row
-                    only adds the persona so nothing is said twice. */}
-                  {activeThread
-                    ? personaName(threadPersona[activeThread.id])
-                    : sessionId
-                      ? "Nouvelle conversation"
-                      : "Aucune conversation sélectionnée"}
-                </Typography>
+              </Stack>
+            ) : null}
+            {panes.stacked ? (
+              <Stack
+                direction="row"
+                spacing={1}
+                sx={{ flexShrink: 0, overflowX: "auto" }}
+              >
+                {panes.open.map((key) => (
+                  <Button
+                    key={key}
+                    size="small"
+                    aria-pressed={key === panes.active}
+                    variant={key === panes.active ? "contained" : "text"}
+                    onClick={() => {
+                      choosePane(key)
+                    }}
+                  >
+                    {key}
+                  </Button>
+                ))}
               </Stack>
             ) : null}
             <Box
@@ -6713,7 +6841,9 @@ export function Workspace({
                     overflow: chatDocked ? "hidden" : undefined,
                   }}
                 >
-                  {sessionId && !chatMobile ? (
+                  {sessionId &&
+                  (!chatMobile ||
+                    personaName(threadPersona[sessionId]) !== "Assistant") ? (
                     <Typography
                       variant="caption"
                       color="textSecondary"
@@ -6753,136 +6883,169 @@ export function Workspace({
                     assistant/folder choice the old new-thread dialog owned.
                     They apply when the first send creates the session. */}
                   {!sessionId && running ? (
-                    <Box
-                      className={chatMobile ? "ob-blank-picks" : undefined}
-                      sx={
-                        chatMobile
-                          ? { mx: "8px", mt: "6px", mb: "2px" }
-                          : {
-                              px: "12px",
-                              pt: "6px",
-                              display: "flex",
-                              alignItems: "center",
-                              flexWrap: "wrap",
-                              columnGap: "8px",
-                              rowGap: "4px",
-                            }
-                      }
-                    >
-                      <div className="ob-blank-pick">
-                        <span className="ob-blank-pick-label">Assistant</span>
-                        <Select
-                          name="blank-persona"
-                          label=""
-                          value={newPersonaId}
-                          disabled={actionBusy}
-                          sx={
-                            chatMobile
-                              ? { flex: 1, minWidth: 0 }
-                              : { width: 190 }
-                          }
-                          onSelect={setNewPersonaId}
-                        >
-                          {(personas.length
-                            ? personas
-                            : [
-                                {
-                                  id: "assistant",
-                                  name: "Assistant",
-                                  instruction: "",
-                                  builtin: true,
-                                },
-                              ]
-                          ).map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.name}
-                            </option>
-                          ))}
-                        </Select>
-                      </div>
-                      <div className="ob-blank-pick">
-                        <span className="ob-blank-pick-label">Dossier</span>
-                        <Select
-                          name="blank-folder"
-                          label=""
-                          value={newSandboxProfile ? "" : newThreadDir}
-                          disabled={actionBusy || Boolean(newSandboxProfile)}
-                          sx={
-                            chatMobile
-                              ? { flex: 1, minWidth: 0 }
-                              : { width: 190 }
-                          }
-                          onSelect={setNewThreadDir}
-                        >
-                          {[
-                            <option key="none" value="">
-                              Aucun dossier
-                            </option>,
-                            ...dirs.map((dir) => (
-                              <option key={dir.id} value={dir.id}>
-                                {dir.name}
-                              </option>
-                            )),
-                          ]}
-                        </Select>
-                      </div>
-                      <label
-                        className={`ob-blank-pick ob-blank-pick-toggle${
-                          newUnlimitedSteps && !newSandboxProfile
-                            ? " ob-blank-pick-on"
-                            : ""
-                        }`}
+                    <div className="ob-context-bar">
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        aria-expanded={optionsOpen}
+                        onClick={() => setOptionsOpen(true)}
                       >
-                        <CheckBox
-                          checked={
-                            newSandboxProfile ? false : newUnlimitedSteps
-                          }
-                          aria-label="Sans limite d'étapes"
-                          disabled={actionBusy || Boolean(newSandboxProfile)}
-                          onChange={() =>
-                            setNewUnlimitedSteps((value) => !value)
-                          }
-                          sx={chatMobile ? { flexShrink: 0 } : undefined}
-                        />
-                        <span
-                          className="ob-blank-pick-label"
-                          title="Sans la limite d'étapes par tour (512 par défaut, réglable dans Config → Chat) — pour les longues tâches (conseils, gros builds)"
+                        <TuneIcon width={18} height={18} />
+                        <span>{personaName(newPersonaId)}</span>
+                        {newSandboxProfile ? (
+                          <strong>Bac à sable : {newSandboxProfile}</strong>
+                        ) : (
+                          <>
+                            {newThreadDir && (
+                              <span>
+                                {
+                                  dirs.find((dir) => dir.id === newThreadDir)
+                                    ?.name
+                                }
+                              </span>
+                            )}
+                            {newUnlimitedSteps && <strong>Sans limite</strong>}
+                          </>
+                        )}
+                        Options
+                      </button>
+                    </div>
+                  ) : null}
+                  {optionsOpen && !sessionId && running ? (
+                    <AccessibleDialog
+                      open
+                      aria-label="Options du fil"
+                      onClose={() => setOptionsOpen(false)}
+                    >
+                      <DialogTitle>Options du fil</DialogTitle>
+                      <DialogContent>
+                        <Box className="ob-blank-picks ob-thread-settings">
+                          <div className="ob-blank-pick">
+                            <span className="ob-blank-pick-label">
+                              Assistant
+                            </span>
+                            <select
+                              name="blank-persona"
+                              aria-label="Assistant"
+                              value={newPersonaId}
+                              disabled={actionBusy}
+                              onChange={(event) =>
+                                setNewPersonaId(event.currentTarget.value)
+                              }
+                            >
+                              {(personas.length
+                                ? personas
+                                : [
+                                    {
+                                      id: "assistant",
+                                      name: "Assistant",
+                                      instruction: "",
+                                      builtin: true,
+                                    },
+                                  ]
+                              ).map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="ob-blank-pick">
+                            <span className="ob-blank-pick-label">Dossier</span>
+                            <select
+                              name="blank-folder"
+                              aria-label="Dossier"
+                              value={newSandboxProfile ? "" : newThreadDir}
+                              disabled={
+                                actionBusy || Boolean(newSandboxProfile)
+                              }
+                              onChange={(event) =>
+                                setNewThreadDir(event.currentTarget.value)
+                              }
+                            >
+                              {[
+                                <option key="none" value="">
+                                  Aucun dossier
+                                </option>,
+                                ...dirs.map((dir) => (
+                                  <option key={dir.id} value={dir.id}>
+                                    {dir.name}
+                                  </option>
+                                )),
+                              ]}
+                            </select>
+                          </div>
+                          <label
+                            className={`ob-blank-pick ob-blank-pick-toggle${
+                              newUnlimitedSteps && !newSandboxProfile
+                                ? " ob-blank-pick-on"
+                                : ""
+                            }`}
+                          >
+                            <CheckBox
+                              checked={
+                                newSandboxProfile ? false : newUnlimitedSteps
+                              }
+                              aria-label="Sans limite d'étapes"
+                              disabled={
+                                actionBusy || Boolean(newSandboxProfile)
+                              }
+                              onChange={() =>
+                                setNewUnlimitedSteps((value) => !value)
+                              }
+                              sx={chatMobile ? { flexShrink: 0 } : undefined}
+                            />
+                            <span
+                              className="ob-blank-pick-label"
+                              title="Sans la limite d'étapes par tour (512 par défaut, réglable dans Config → Chat) — pour les longues tâches (conseils, gros builds)"
+                            >
+                              Sans limite d'étapes
+                            </span>
+                          </label>
+                          <div className="ob-blank-pick">
+                            <span
+                              className="ob-blank-pick-label"
+                              title="Exécute ce fil dans un conteneur jetable, isolé du bureau — pour un prompt non fiable (texte collé, instructions inconnues). Profils dans Config → Bac à sable."
+                            >
+                              Bac à sable
+                            </span>
+                            <select
+                              name="blank-sandbox"
+                              aria-label="Bac à sable"
+                              value={newSandboxProfile}
+                              disabled={actionBusy}
+                              onChange={(event) =>
+                                setNewSandboxProfile(event.currentTarget.value)
+                              }
+                            >
+                              {[
+                                <option key="none" value="">
+                                  Aucun
+                                </option>,
+                                ...sandboxProfiles.map((entry) => (
+                                  <option key={entry.id} value={entry.name}>
+                                    {entry.name}
+                                  </option>
+                                )),
+                              ]}
+                            </select>
+                          </div>
+                        </Box>
+                        <Typography variant="body2">
+                          Le bac à sable isole ce fil du bureau. Son profil fixe
+                          la limite d’étapes et désactive le classement par
+                          dossier.
+                        </Typography>
+                      </DialogContent>
+                      <DialogActions>
+                        <Button
+                          variant="contained"
+                          onClick={() => setOptionsOpen(false)}
                         >
-                          Sans limite d'étapes
-                        </span>
-                      </label>
-                      <div className="ob-blank-pick">
-                        <span
-                          className="ob-blank-pick-label"
-                          title="Exécute ce fil dans un conteneur jetable, isolé du bureau — pour un prompt non fiable (texte collé, instructions inconnues). Profils dans Config → Bac à sable."
-                        >
-                          Bac à sable
-                        </span>
-                        <Select
-                          name="blank-sandbox"
-                          label=""
-                          value={newSandboxProfile}
-                          disabled={actionBusy}
-                          sx={
-                            chatMobile
-                              ? { flex: 1, minWidth: 0 }
-                              : { width: 190 }
-                          }
-                          onSelect={setNewSandboxProfile}
-                        >
-                          {[
-                            <option key="none" value="">
-                              Aucun
-                            </option>,
-                            ...sandboxProfiles.map((entry) => (
-                              <option key={entry.id} value={entry.name}>
-                                {entry.name}
-                              </option>
-                            )),
-                          ]}
-                        </Select>
-                      </div>
-                    </Box>
+                          Terminé
+                        </Button>
+                      </DialogActions>
+                    </AccessibleDialog>
                   ) : null}
                   {stopping ? (
                     <Stack
@@ -6925,18 +7088,30 @@ export function Workspace({
                       setReadingMode((current) => nextReadingMode(gap, current))
                     }}
                   >
-                    {phase === "sleeping" ? (
+                    {phase === "starting" ? (
+                      <div className="ob-welcome">
+                        <CircularProgress size="32px" />
+                        <output>Préparation de votre environnement…</output>
+                      </div>
+                    ) : phase === "sleeping" ? (
                       <Stack
                         alignItems="center"
                         justifyContent="center"
                         sx={{ flex: 1, minHeight: 160, textAlign: "center" }}
                         spacing={1}
                       >
+                        <img
+                          src="/logo-mark.png"
+                          width="52"
+                          height="52"
+                          alt=""
+                        />
                         <Typography variant="subtitle1" component="p">
                           {THREADS_UI.screenAsleep}
                         </Typography>
                         <Typography variant="body2" color="textSecondary">
-                          {THREADS_UI.screenAsleepBody}
+                          Démarrez votre bureau pour retrouver vos
+                          conversations.
                         </Typography>
                         <Button
                           variant="contained"
@@ -6983,38 +7158,60 @@ export function Workspace({
                         </Button>
                       </Stack>
                     ) : shown.length === 0 && !pageMetaState.hasMore ? (
-                      <Stack
-                        alignItems="center"
-                        justifyContent="center"
-                        sx={{ flex: 1, minHeight: 160, textAlign: "center" }}
-                        spacing={1}
-                      >
-                        <Typography variant="subtitle1" component="p">
-                          {phase === "starting"
-                            ? "L’environnement démarre"
-                            : "Aucun message pour l’instant"}
-                        </Typography>
-                        <Typography variant="body2" color="textSecondary">
-                          {phase === "starting"
-                            ? "Le modèle n’est utilisable qu’une fois l’environnement démarré."
-                            : model
-                              ? `Avec ${modelName(model)}. Demandez ce que vous voulez.`
-                              : "Choisissez un modèle, puis demandez ce que vous voulez."}
-                        </Typography>
-                        {phase !== "starting" && !model ? (
+                      <div className="ob-welcome">
+                        <img
+                          src="/logo-mark.png"
+                          width="56"
+                          height="56"
+                          alt=""
+                        />
+                        <h2>Que souhaitez-vous faire ?</h2>
+                        {model ? (
+                          <div className="ob-starter-block">
+                            <p>Choisissez un exemple à personnaliser.</p>
+                            <div className="ob-starters">
+                              {[
+                                [
+                                  "Résumer un texte en 5 points",
+                                  "Résume ce texte en cinq points et relève les décisions à prendre : ",
+                                ],
+                                [
+                                  "Comparer deux devis en tableau",
+                                  "Compare ces deux devis dans un tableau : prix, délais et prestations incluses. Voici les devis : ",
+                                ],
+                                [
+                                  "Planifier un projet en 3 étapes",
+                                  "Propose un plan en trois étapes pour ce projet, avec un livrable par étape : ",
+                                ],
+                              ].map(([label, text]) => (
+                                <button
+                                  key={label}
+                                  type="button"
+                                  disabled={sending || stopping}
+                                  onClick={() => starterRef.current?.(text)}
+                                >
+                                  {label}
+                                  <span aria-hidden="true">↓</span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        ) : (
                           <Button
                             size="small"
                             variant="contained"
                             onClick={() => {
-                              document
-                                .getElementById("ob-composer-model")
+                              workspaceRef.current
+                                ?.querySelector<HTMLElement>(
+                                  "#ob-composer-model",
+                                )
                                 ?.focus()
                             }}
                           >
                             Choisir un modèle
                           </Button>
-                        ) : null}
-                      </Stack>
+                        )}
+                      </div>
                     ) : (
                       <MediaScopeProvider value={mediaScope}>
                         <div className="ob-chat-log-inner" ref={attachLogInner}>
@@ -7110,6 +7307,7 @@ export function Workspace({
                             />
                           ) : null}
                           <QueueDock
+                            interrupting={canStop}
                             items={queueItems}
                             busyId={queueBusyId}
                             onSendNow={(id) => void sendNowQueued(id)}
@@ -7249,7 +7447,7 @@ export function Workspace({
                     same animation lives inside the composer pill (mini
                     orb + status on the field line) — one surface, no
                     separate row or divider competing with it. */}
-                  {orb && (!readingMode || orbRowLeaving) ? (
+                  {running && orb && (!readingMode || orbRowLeaving) ? (
                     <Stack
                       direction="row"
                       spacing={1}
@@ -7284,8 +7482,16 @@ export function Workspace({
                       </Typography>
                     </Stack>
                   ) : null}
-                  {readingMode ? null : <Divider />}
+                  {sessionId && (
+                    <SecretDock
+                      key={`secret:${sessionId}`}
+                      sessionId={sessionId}
+                      subscribe={subscribe}
+                      reconnects={reconnects}
+                    />
+                  )}
                   <Composer
+                    quickAction={actionRow}
                     key={sessionId}
                     sessionId={sessionId}
                     running={running}
@@ -7311,6 +7517,7 @@ export function Workspace({
                     readAloud={readAloud}
                     onToggleReadAloud={toggleReadAloud}
                     sharedDraftRef={draftRef}
+                    starterRef={starterRef}
                     migrateDraft={migrateDraft}
                     projects={projectList}
                     onEnsureProjects={ensureProjects}
@@ -7354,10 +7561,10 @@ export function Workspace({
                   minHeight: 0,
                 }}
               >
-                {previewMode === "pane" && previewSrc ? (
+                {panes.widths.preview && previewSrc ? (
                   <PreviewPane
                     src={previewSrc}
-                    width={previewWidth}
+                    width={panes.widths.preview}
                     paneRef={previewPaneRef}
                     onClose={closePreview}
                     onFullscreen={openPreviewFullscreen}
@@ -7366,12 +7573,20 @@ export function Workspace({
                     onWake={wakePreview}
                   />
                 ) : null}
-                {councilMode === "pane" && councilData ? (
+                {panes.widths.council > 0 ? (
                   <CouncilPane
                     data={councilData}
                     selectedId={councilMemberId}
                     statusOf={councilStatusOf}
-                    width={councilWidth}
+                    width={panes.widths.council}
+                    maxWidth={panes.limits.council}
+                    onResize={(width) => {
+                      councilWidthRef.current = width
+                      setCouncilWidth(width)
+                      sessionStorage.setItem("ob-council-width", String(width))
+                    }}
+                    maximized={councilMaximized}
+                    placeholder={councilPlaceholder}
                     paneRef={councilPaneRef}
                     onClose={closeCouncilPane}
                     onFullscreen={openCouncilFullscreen}
@@ -7387,56 +7602,18 @@ export function Workspace({
                     onStop={stopCouncil}
                   />
                 ) : null}
-                {councilMode === "pane" && !councilData ? (
-                  <div
-                    className="ob-preview-pane"
-                    style={{ width: councilWidth }}
-                  >
-                    <Stack
-                      direction="row"
-                      spacing={1}
-                      alignItems="center"
-                      className="ob-preview-bar"
-                    >
-                      <Typography variant="caption" sx={{ flex: 1 }}>
-                        Council{councilName ? ` ${councilName}` : ""}
-                      </Typography>
-                      <Button
-                        size="small"
-                        variant="text"
-                        onClick={closeCouncilPane}
-                      >
-                        Close
-                      </Button>
-                    </Stack>
-                    <CouncilGroupSwitcher
-                      councils={councilSwitcherRows}
-                      selectedName={councilName}
-                      onSelect={switchCouncil}
-                    />
-                    <Typography
-                      variant="body2"
-                      color="textSecondary"
-                      sx={{ p: 2 }}
-                    >
-                      {!running
-                        ? "Start the desktop to view this council."
-                        : councilError || "Opening council…"}
-                    </Typography>
-                  </div>
-                ) : null}
-                {fileMode === "pane" && fileSrc ? (
+                {panes.widths.file && fileSrc ? (
                   <FilePreviewPane
                     path={filePath}
                     src={fileSrc}
-                    width={fileWidth}
+                    width={panes.widths.file}
                     paneRef={filePaneRef}
                     onClose={closeFilePane}
                     onFullscreen={openFileFullscreen}
                     onDrag={onFileDrag}
                   />
                 ) : null}
-                {screenMode === "pane" ? (
+                {panes.widths.screen ? (
                   <ScreenPane
                     title={screenTitle}
                     path={screen?.sessionId === sessionId ? screen.path : ""}
@@ -7449,7 +7626,7 @@ export function Workspace({
                     onToggleControl={toggleStageControl}
                     onReload={() => setDesktopKey((key) => key + 1)}
                     apps={screenApps}
-                    width={screenWidth}
+                    width={panes.widths.screen}
                     paneRef={screenPaneRef}
                     onClose={closeScreenStage}
                     onFullscreen={openScreenFullscreen}
@@ -7517,11 +7694,7 @@ export function Workspace({
                 selectedName={councilName}
                 onSelect={switchCouncil}
               />
-              <Typography variant="body2" sx={{ color: "#fff", p: 2 }}>
-                {!running
-                  ? "Start the desktop to view this council."
-                  : councilError || "Opening council…"}
-              </Typography>
+              {councilPlaceholder}
             </div>
           ) : null}
           {fileMode === "overlay" && fileSrc ? (
@@ -7646,6 +7819,17 @@ export function Workspace({
                         : "en veille"}
                 </Chip>
               </Stack>
+              {tab === "chat" && (
+                <Button
+                  startIcon={<ComputerIcon />}
+                  onClick={() => {
+                    setDrawerOpen(false)
+                    goTab("desktop")
+                  }}
+                >
+                  Ouvrir le bureau
+                </Button>
+              )}
               {running ? (
                 <Button
                   size="small"

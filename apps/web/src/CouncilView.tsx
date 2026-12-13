@@ -40,6 +40,7 @@ import {
   pageMeta,
 } from "./message-page"
 import { MessageSkeletons } from "./message-skeletons"
+import { minPaneWidth } from "./side-panes"
 import { clampPreviewWidth } from "./PreviewView"
 import { PARAM_COUNCIL, PARAM_MEMBER } from "./routes"
 import Stack from "./stack"
@@ -1034,6 +1035,10 @@ function councilBody(
 
 export function CouncilPane({
   data,
+  placeholder,
+  maximized,
+  onResize,
+  maxWidth,
   selectedId,
   statusOf,
   width,
@@ -1051,7 +1056,11 @@ export function CouncilPane({
   onSelectCouncil,
   onStop,
 }: {
-  data: CouncilData
+  data: CouncilData | null
+  placeholder?: React.ReactNode
+  maximized?: boolean
+  onResize?: (width: number) => void
+  maxWidth?: number
   selectedId: string
   statusOf: (sessionId: string) => { type?: string } | undefined
   width: number
@@ -1071,7 +1080,7 @@ export function CouncilPane({
   /** Aborts every running member/subagent turn (see CouncilStopButton). */
   onStop?: () => Promise<void>
 }) {
-  const runningCount = councilRunningIds(data, statusOf).length
+  const runningCount = data ? councilRunningIds(data, statusOf).length : 0
   // The pane's format follows the pane's own width, like any split pane:
   // dragged small it folds its member rail into the chip strip. Seeded
   // with the styled width so the first render is already right; the live
@@ -1081,13 +1090,34 @@ export function CouncilPane({
   const compact = mobile || isNarrowPane(paneWidth)
   return (
     <>
-      <div className="ob-preview-split" onPointerDown={onDrag} />
+      {/* biome-ignore lint/a11y/useSemanticElements: interactive window splitter, not a thematic break */}
+      <div
+        className="ob-preview-split ob-council-split"
+        onPointerDown={onDrag}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize council"
+        aria-valuemin={minPaneWidth}
+        aria-valuenow={width}
+        aria-valuemax={Number.isFinite(maxWidth) ? maxWidth : undefined}
+        tabIndex={maximized ? -1 : 0}
+        onKeyDown={(event) => {
+          if (!onResize || !maxWidth || !Number.isFinite(maxWidth)) return
+          const next = {
+            ArrowLeft: width + 20,
+            ArrowRight: width - 20,
+            Home: minPaneWidth,
+            End: maxWidth,
+          }[event.key]
+          if (typeof next !== "number") return
+          event.preventDefault()
+          onResize(Math.max(minPaneWidth, Math.min(next, maxWidth)))
+        }}
+      />
       <div
         ref={paneRef}
-        className={
-          compact ? "ob-preview-pane ob-council-narrow" : "ob-preview-pane"
-        }
-        style={{ width }}
+        className={`ob-preview-pane ob-council-pane${compact ? " ob-council-narrow" : ""}${maximized ? " ob-preview-overlay" : ""}`}
+        style={{ width: maximized ? undefined : width }}
       >
         <Stack
           direction="row"
@@ -1096,37 +1126,51 @@ export function CouncilPane({
           className="ob-preview-bar"
         >
           <Typography variant="caption" sx={{ flex: 1 }}>
-            Council {data.name}
+            Council {data?.name ?? selectedCouncilName}
             {runningCount > 0 ? ` — ${runningCount} working` : ""}
           </Typography>
           {onStop ? (
             <CouncilStopButton runningCount={runningCount} onStop={onStop} />
           ) : null}
           <Button size="small" variant="text" onClick={onFullscreen}>
-            Full screen
+            {maximized ? "Restore" : "Full screen"}
           </Button>
           <Button size="small" variant="text" onClick={onClose}>
             Close
           </Button>
         </Stack>
-        {councilBody(
-          data,
-          selectedId,
-          statusOf,
-          onSelect,
-          subscribe,
-          live,
-          reconnects,
-          compact,
-          onSelectCouncil ? (
-            <CouncilGroupSwitcher
-              councils={councils ?? []}
-              selectedName={selectedCouncilName ?? data.name}
-              onSelect={onSelectCouncil}
-            />
-          ) : null,
-          bodyRef,
-        )}
+        <div ref={bodyRef} className="ob-council-content">
+          {data ? (
+            councilBody(
+              data,
+              selectedId,
+              statusOf,
+              onSelect,
+              subscribe,
+              live,
+              reconnects,
+              compact,
+              onSelectCouncil ? (
+                <CouncilGroupSwitcher
+                  councils={councils ?? []}
+                  selectedName={selectedCouncilName ?? data.name}
+                  onSelect={onSelectCouncil}
+                />
+              ) : null,
+            )
+          ) : (
+            <>
+              {onSelectCouncil && (
+                <CouncilGroupSwitcher
+                  councils={councils ?? []}
+                  selectedName={selectedCouncilName ?? ""}
+                  onSelect={onSelectCouncil}
+                />
+              )}
+              {placeholder}
+            </>
+          )}
+        </div>
       </div>
     </>
   )

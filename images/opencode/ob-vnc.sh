@@ -908,6 +908,45 @@ done <<KEYS
 $(key_tokens)
 KEYS
 paste_before=""
+# Observe a single page-directed move or Tab without recording typed data.
+# A WM grab can swallow both even while document.hasFocus() is true.
+probe_event=""
+if [ "$dialog_mode" = 0 ]; then
+  case "$#:${1:-}:${2:-}" in
+    3:move:*) probe_event=pointermove ;;
+    2:key:tab|2:key:Tab|2:key:shift-tab) probe_event=keydown ;;
+  esac
+fi
+if [ -n "$probe_event" ]; then
+  probe_key="__obRoute$$"
+  armed=$(ob-chrome --session "$session" eval "(() => {
+    const size = () => [innerWidth,innerHeight,outerWidth,outerHeight].join(',');
+    const before = size(), controller = new AbortController();
+    let seen = false;
+    window.addEventListener('$probe_event', e => {
+      if (e.isTrusted && (e.type !== 'keydown' || e.key === 'Tab')) seen = true;
+    }, {capture:true, signal:controller.signal});
+    const clear = () => { controller.abort(); delete window.$probe_key };
+    const timer = setTimeout(clear, 10000);
+    window.$probe_key = () => { clearTimeout(timer); clear(); return size() !== before ? 2 : seen ? 1 : 0 };
+    return 1;
+  })()" --raw 2>/dev/null) || armed=""
+else
+  armed=""
+fi
+check_route() {
+  [ "$armed" = 1 ] || return 0
+  sleep 0.08
+  observed=$(ob-chrome --session "$session" eval "window.$probe_key?.()" --raw 2>/dev/null) || observed=""
+  case "$observed" in
+    1) return 0 ;;
+    2) reason=viewport_changed ;;
+    0) reason=no_trusted_event ;;
+    *) reason=observation_lost ;;
+  esac
+  printf '{"dispatched":true,"delivery":"unverified","event":"%s","reason":"%s","hint":"Inspect the active window and any window-manager resize grab; cancel the grab and remeasure before further input. Do not replay automatically."}\n' "$probe_event" "$reason"
+  exit 2
+}
 if [ "$only_keys" = "1" ] && [ "$paste_chord" = 1 ]; then
   paste_before=$(clean_length "$(focused_length)")
 fi
@@ -926,6 +965,7 @@ if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
     printf '{"key":[%s],"dispatched":false,"activeElement":%s,"hint":"xdotool refused the sequence (status %s) — an unknown key name? the keys before the refused one were sent, none after it"}\n' "$key_list" "$key_active" "$key_status"
     exit 1
   fi
+  check_route
   # The paste postcondition (#207) replaces the plain key receipt: it
   # states whether the page took the clipboard, and exits 2 when it did not.
   if [ "$paste_chord" = 1 ]; then
@@ -937,6 +977,7 @@ if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
 fi
 
 if vnc_input "$@"; then
+  check_route
   # Click receipt (#230): where did page focus land after the click? A
   # BODY answer means the click did not focus anything — actionable
   # instead of a silent exit 0.

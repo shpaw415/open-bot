@@ -2148,6 +2148,63 @@ export async function pluginPageJson<T>(
   return (await res.json()) as T
 }
 
+// Unlike navigating to a page, checking a count must never wake a desktop.
+export async function handlePluginActionBadge(
+  db: Db,
+  user: User,
+  req: Request,
+  url: URL,
+) {
+  const pluginId = url.searchParams.get("plugin") ?? ""
+  const row = db.installedPlugin(user.id, pluginId)
+  const dashboard = (row?.manifest as PluginManifest | undefined)?.dashboard
+  const action = dashboard?.actions?.find(
+    (a) => a.id === url.searchParams.get("action"),
+  )
+  if (!row?.enabled || !dashboard?.pages || action?.badge !== true)
+    return new Response(null, { status: 404 })
+  const scoped = action.context?.includes("thread")
+  const thread = scoped ? threadContextOf(req.headers)?.thread : null
+  if (scoped && !thread) return new Response(null, { status: 400 })
+  const headers = { "Cache-Control": "private, no-store" }
+  try {
+    await ensurePluginPageServer(user.id, row, undefined, { waitMs: 2000 })
+    const state = pageStateFor(user.id, pluginId)
+    if (!state) return new Response(null, { status: 204, headers })
+    const base = await endpoint(user.id, "opencode", state.port)
+    const target = new URL("/api/action-badge", base)
+    target.searchParams.set("action", action.id)
+    const upstream = strippedHeaders(
+      new Headers(),
+      state.token,
+      undefined,
+      state.ownerToken,
+    )
+    if (thread) upstream.set("x-open-bot-thread", thread)
+    const res = await fetch(target, {
+      headers: upstream,
+      redirect: "error",
+      signal: AbortSignal.timeout(3000),
+    })
+    if (res.ok && res.body) {
+      const bytes = new Uint8Array(1024)
+      let size = 0
+      for await (const chunk of res.body) {
+        bytes.set(chunk, size)
+        size += chunk.length
+      }
+      const count = JSON.parse(
+        new TextDecoder().decode(bytes.subarray(0, size)),
+      )?.count
+      if (Number.isSafeInteger(count) && count >= 0)
+        return Response.json({ count }, { headers })
+    } else await res.body?.cancel()
+  } catch {
+    // Offline, still starting, oversized or malformed: leave the button usable.
+  }
+  return new Response(null, { status: 204, headers })
+}
+
 export function parsePageFramePath(
   pathname: string,
 ): { token: string; rest: string } | null {

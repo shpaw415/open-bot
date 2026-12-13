@@ -10,6 +10,7 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
+import { AppPages } from "./app-pages"
 import {
   type AppRecent,
   favoriteTabs,
@@ -88,6 +89,7 @@ export type PluginTab = {
   cards?: PluginCardSpec[]
   /** The plugin declares a synced database: its frame gets `openbot.db`. */
   hasDatabase?: boolean
+  imageActions?: string[]
 }
 
 export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
@@ -108,6 +110,8 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
         dataUrl: tab.dataUrl,
         pollSeconds: tab.pollSeconds,
         cards: tab.cards,
+        imageActions: plugin.manifest.dashboard?.actions?.filter(a =>
+          a.tab === tab.id && a.threadImages && a.context?.includes("thread")).map(a => a.id),
         hasDatabase: Boolean(
           plugin.manifest.dashboard?.database?.tables?.length,
         ),
@@ -359,6 +363,7 @@ type FrameInbound = {
   path?: unknown
   width?: unknown
   sql?: unknown
+  item?: unknown
   params?: unknown
   stmts?: unknown
   limit?: unknown
@@ -973,7 +978,31 @@ function AppTab({
   // word (and a periodic pull) keep the browser's copy current.
   const dbRef = useRef<PluginDbClient | null>(null)
   const hasDatabase = Boolean(tab.hasDatabase) && identity !== ""
-  const { subscribe, reconnects } = useEventStream(hasDatabase)
+  const imageScope = followedThread && launch?.actionId && tab.imageActions?.includes(launch.actionId)
+    ? new URLSearchParams({plugin:tab.pluginId, tab:tab.tabId, action:launch.actionId, thread:followedThread}).toString()
+    : ""
+  const imageScopeRef = useRef(imageScope)
+  imageScopeRef.current = imageScope
+  const { subscribe, reconnects } = useEventStream(hasDatabase || !!imageScope)
+  useEffect(() => {
+    if (!imageScope) return
+    let version = 0
+    let previous: string | undefined
+    const refresh = async () => {
+      const current = ++version
+      try {
+        const res = await fetch(`/api/plugin-thread-images?${imageScope}`)
+        if (!res.ok) return
+        const snapshot = await res.text()
+        if (current !== version || imageScope !== imageScopeRef.current) return
+        if (snapshot !== previous) postToFrame({source:"open-bot-shell",type:"images-changed"})
+        previous = snapshot
+      } catch { /* reconnect refreshes the snapshot */ }
+    }
+    void refresh()
+    const stop = subscribe(event => { if (event.type === "media.changed") void refresh() })
+    return () => { version++; stop() }
+  }, [imageScope, subscribe, reconnects, postToFrame])
   useEffect(() => {
     if (!hasDatabase) return
     const client = acquirePluginDb({ pluginId: tab.pluginId, identity })
@@ -1027,6 +1056,21 @@ function AppTab({
       return
     }
     if (!id) return
+    if (data.type === "images-list" || data.type === "images-read") {
+      const scope = imageScopeRef.current
+      const read = data.type === "images-read"
+      const denied = new PluginDbError("images_unavailable", "Thread image access unavailable")
+      if (!scope || (read && typeof data.item !== "string")) return refuse(denied)
+      const query = new URLSearchParams(scope)
+      if (read) query.set("item", String(data.item))
+      void fetch(`/api/plugin-thread-images?${query}`).then(async res => {
+        if (!res.ok) throw denied
+        const value = read ? await res.blob() : await res.json()
+        if (scope !== imageScopeRef.current || event.source !== frameRef.current?.contentWindow) throw denied
+        reply(value)
+      }).catch(refuse)
+      return
+    }
     if (data.type === "pane-navigate") {
       const path = pluginPathShape(String(data.path ?? ""))
       if (!path || !onNavigateRef.current) {
@@ -1107,6 +1151,7 @@ function AppTab({
       if (!data || data.source !== "open-bot-frame") return
       if (
         data.type === "ob-ready" ||
+        data.type?.startsWith("images-") ||
         data.type?.startsWith("db-") ||
         data.type?.startsWith("pane-")
       ) {
@@ -1812,6 +1857,7 @@ function AppsLauncher({
           <div className="ob-scroll ob-library">
             <div
               className="ob-library-body"
+              data-paged={mobile && !list && !tools && !showSearch}
               data-quiet={mobile && !tools && !list}
               data-view={list ? "list" : "grid"}
             >
@@ -2001,7 +2047,10 @@ function AppsLauncher({
                     </h2>
                   </div>
                 )}
-                <div className="ob-app-grid">
+                <AppPages
+                  key={current?.id ?? ""}
+                  enabled={mobile && !list && !tools && !showSearch}
+                >
                   {entries.map((item) => {
                     if (item.type === "folder")
                       return (
@@ -2050,7 +2099,7 @@ function AppsLauncher({
                       Ajouter
                     </button>
                   )}
-                </div>
+                </AppPages>
               </section>
               {details && (
                 <AccessibleDialog

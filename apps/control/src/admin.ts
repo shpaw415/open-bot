@@ -32,7 +32,9 @@ import {
 } from "./openai-oauth-broker"
 import { randomToken } from "./passwords"
 import { deleteUserPluginDatabases } from "./plugin-db"
+import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
+import { secretRequests } from "./secret-requests"
 import { DISK_CAP_KEY, desktopDiskMaxGb, MAX_DISK_CAP_GB } from "./stats"
 import { system1ProviderById, system1ProviderPublic } from "./system1"
 import {
@@ -692,6 +694,8 @@ export async function handleAdmin(
     deleteUserMedia(db, target.id)
     deleteUserVault(db, target.id)
     deleteUserPluginDatabases(target.id)
+    secretRequests.clear(target.id)
+    protectedVault.clear(target.id)
     db.deleteUser(target.id)
     return json({ ok: true })
   }

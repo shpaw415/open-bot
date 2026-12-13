@@ -22,7 +22,9 @@ import {
   deleteAllPluginDatabases,
   deleteUserPluginDatabases,
 } from "./plugin-db"
+import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
+import { secretRequests } from "./secret-requests"
 import { deleteUserMedia } from "./workspace-snapshots"
 
 export type ControlOp = {
@@ -91,6 +93,7 @@ export async function resetDesktop(
   deleteUserMedia(db, userId)
   deleteUserVault(db, userId)
   deleteUserPluginDatabases(userId)
+  secretRequests.clear(userId)
   db.resetDesktopState(userId)
   db.rotateDesktopTokens(userId, {
     llmToken: randomToken(),
@@ -222,6 +225,8 @@ export async function factoryResetControl(db: Db): Promise<string> {
   }
   db.close()
   deleteAllPluginDatabases()
+  secretRequests.clear()
+  protectedVault.clear()
   rmSync(join(dataDir, "workspace-media"), { force: true, recursive: true })
   rmSync(VAULT_DIR, { force: true, recursive: true })
   for (const name of [

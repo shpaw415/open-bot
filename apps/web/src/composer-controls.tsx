@@ -171,6 +171,7 @@ export function ComposerPickers({
         endIcon={<ChevronDownIcon width={16} height={16} />}
         className="ob-composer-picker"
         title={modelLabel}
+        aria-label={`Modèle : ${modelLabel}`}
         sx={{
           maxWidth: mobile ? 150 : 220,
           minWidth: 0,
@@ -179,7 +180,7 @@ export function ComposerPickers({
         }}
       >
         <Box Element="span" className="ob-composer-picker-label">
-          {modelLabel}
+          {selected?.name || selected?.modelID || model.split('/').pop() || 'Modèle'}
         </Box>
       </Button>
       <Menu
@@ -187,11 +188,18 @@ export function ComposerPickers({
         anchorEl={modelBtnRef}
         placement="top"
         onClose={closeModel}
-        sx={{ width: "min(360px, 92vw)" }}
+        // mui-lite checks the menu itself for wheel overflow, not a nested list.
+        sx={{
+          width: "min(360px, 92vw)",
+          maxHeight: "min(396px, 60dvh)",
+          overflowY: "auto",
+          overscrollBehavior: "contain",
+          scrollPaddingTop: 76,
+        }}
       >
         <Box
           data-ob-menu-root=""
-          sx={{ display: "flex", flexDirection: "column", minHeight: 0 }}
+          sx={{ flexShrink: 0 }}
           onKeyDown={(event) => {
             if (
               event.key === "ArrowDown" &&
@@ -206,7 +214,15 @@ export function ComposerPickers({
             menuKeyNav(closeModel)(event)
           }}
         >
-          <Box sx={{ px: 1, pt: 1 }}>
+          <Box
+            sx={{
+              p: 1,
+              position: "sticky",
+              top: 0,
+              zIndex: 1,
+              backgroundColor: "var(--ob-surface)",
+            }}
+          >
             <TextField
               label="Search models"
               value={query}
@@ -215,11 +231,7 @@ export function ComposerPickers({
               sx={{ width: "100%" }}
             />
           </Box>
-          <List
-            dense
-            disablePadding
-            sx={{ maxHeight: 320, overflowY: "auto", py: 0.5 }}
-          >
+          <List dense disablePadding sx={{ py: 0.5, isolation: "isolate" }}>
             {filtered.map((item) => {
               const id = modelKey(item)
               const favorite = ids.includes(id)
@@ -304,7 +316,8 @@ export function ComposerPickers({
         }}
       >
         <Box Element="span" className="ob-composer-picker-label">
-          {noVariants
+          {mobile && <span className="ob-effort-caption">Réflexion</span>}
+          {mobile ? (noVariants || !effort ? 'Auto' : effortLabel(effort)) : noVariants
             ? "Réflexion : défaut"
             : `Réflexion : ${effort ? effortLabel(effort).toLowerCase() : "défaut"}`}
         </Box>

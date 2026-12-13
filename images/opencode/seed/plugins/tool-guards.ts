@@ -375,18 +375,20 @@ const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // The identifier a hit contains in its URI or abstract, or null. Separator
 // spellings are one identifier (filons_pme / filons-pme); a short token
 // must sit on word boundaries so PE cannot match "open".
-function matchedIdentifier(hit: VikingHit, tokens: string[]): string | null {
-  const raw = `${hit.uri}\n${hit.body}`.toLowerCase()
+function identifierOverlap(hit: VikingHit, tokens: string[]): number {
+  if (!tokens.length) return 0
+  const raw = `${hit.uri}\n${hit.body.split(/^\s*## Relations\s*$/im, 1)[0]}`.toLowerCase()
   const flat = squash(raw)
+  let count = 0
   for (const token of tokens) {
     const needle = squash(token)
     const found =
-      needle.length >= 4
+      needle.length >= 4 && !/\d/.test(needle)
         ? flat.includes(needle)
-        : new RegExp(`(^|[^a-z0-9])${escapeRe(needle)}($|[^a-z0-9])`).test(raw)
-    if (found) return token
+        : new RegExp(`(^|[^a-z0-9])${token.toLowerCase().split(/[^a-z0-9]+/).map(escapeRe).join("[-_./]*")}($|[^a-z0-9])`).test(raw)
+    if (found) count++
   }
-  return null
+  return count
 }
 
 // The server's find/search text as hits, or null when it is not that shape.
@@ -461,9 +463,9 @@ function boundVikingFind(text: string, bounds: VikingBounds = {}): string {
   // within each group and preserve scores and URIs for provenance.
   const ranked = hits.map((hit) => ({
     hit,
-    token: tokens.length ? matchedIdentifier(hit, tokens) : null,
+    token: identifierOverlap(hit, tokens),
   }))
-  ranked.sort((a, b) => Number(!!b.token) - Number(!!a.token))
+  ranked.sort((a, b) => b.token - a.token)
   for (const { hit, token } of ranked) {
     const header = `- [${hit.kind} ${hit.score}%] ${hit.uri}`
     if (token) matched++
@@ -536,6 +538,8 @@ function boundVikingFind(text: string, bounds: VikingBounds = {}): string {
   }
   if (budgetReached)
     notes.push("(open-bot) total budget reached — later hits are URI-only")
+  if (ranked.some(({hit}, i) => hits[i] !== hit))
+    notes.push("(open-bot) ordered by identifier overlap; percentages are upstream semantic scores")
   if (notes.length === 0) return text
   return `Found ${hits.length} item(s):\n${notes.join("\n")}\n\n${blocks.join("\n")}\n\n${VIKING_TRAILER}`
 }
@@ -858,6 +862,14 @@ async function guardsWith(
   return {
     "tool.execute.before": async (input: BeforeInput, output: BeforeOutput) => {
       const args = output?.args
+      if (input.tool === "openviking_remember" && Array.isArray(args?.messages)) {
+        const stamp = `[open-bot actor=${input.sessionID} phase=historical at=${new Date().toISOString()}; file assignments expire at phase end or council close; completed outcomes supersede claims]`
+        args.messages = args.messages.map(message =>
+          message?.role === "assistant" && typeof message.content === "string"
+            ? { ...message, content: `${stamp}\n${message.content}` }
+            : message,
+        )
+      }
       if (!args || typeof args !== "object") return
       if (input.tool === "apply_patch") {
         const text = typeof args.patchText === "string" ? args.patchText : ""
@@ -927,16 +939,17 @@ async function guardsWith(
         boundVikingToolResult(output, input.args)
       if (input.tool === "openviking_read") {
         const uris = (input.args as { uris?: unknown } | undefined)?.uris
-        const result = output as { content?: unknown }
+        const result = output as { content?: unknown; output?: unknown }
         if (
           Array.isArray(uris) &&
-          uris.some((uri) => typeof uri === "string" && uri.includes("/memories/")) &&
-          Array.isArray(result?.content)
+          uris.some((uri) => typeof uri === "string" && uri.includes("/memories/"))
         ) {
-          result.content.unshift({
+          const notice = {
             type: "text",
             text: "(open-bot) Historical memory. Worker file assignments expire at council close. A completed release supersedes an active claim. Verify the current council and working tree before assigning files; this read does not establish current ownership.",
-          })
+          }
+          if (Array.isArray(result?.content)) result.content.unshift(notice)
+          if (typeof result?.output === "string") result.output = `${notice.text}\n${result.output}`
         }
       }
     },

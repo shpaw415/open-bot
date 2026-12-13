@@ -1,0 +1,124 @@
+import {
+  createCipheriv,
+  createDecipheriv,
+  createHash,
+  randomBytes,
+} from "node:crypto"
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
+import { join } from "node:path"
+import { dataDir } from "./env"
+
+export const slots = [
+  {
+    provider: "github",
+    label: "GitHub token",
+    target: "quick-tool/github/GITHUB_TOKEN",
+  },
+  {
+    provider: "cloudflare",
+    label: "Cloudflare API token",
+    target: "quick-tool/cloudflare/CLOUDFLARE_API_TOKEN",
+  },
+] as const
+type Slot = (typeof slots)[number]
+type Entry = { token: string; linked: boolean; revision: string }
+
+// One encrypted record per owner and provider. The authenticated payload also
+// covers link state; replacing or revoking invalidates outstanding approvals.
+export class ProtectedVault {
+  constructor(
+    private root = join(dataDir, "protected-v1"),
+    private keys = process.env.OPEN_BOT_VAULT_DIR ??
+      join(dataDir, "private-keys"),
+  ) {}
+  private dir(owner: string) {
+    return join(this.root, createHash("sha256").update(owner).digest("hex"))
+  }
+  clear(owner?: string) {
+    rmSync(owner ? this.dir(owner) : this.root, {
+      recursive: true,
+      force: true,
+    })
+  }
+  private key(create = false) {
+    const path = join(this.keys, "protected-v1.key")
+    if (create && !existsSync(path)) {
+      mkdirSync(this.keys, { recursive: true, mode: 0o700 })
+      writeFileSync(path, randomBytes(32), { flag: "wx", mode: 0o600 })
+    }
+    return readFileSync(path)
+  }
+  private read(owner: string, slot: Slot): Entry | null {
+    const file = join(this.dir(owner), slot.provider)
+    if (!existsSync(file)) return null
+    const bytes = readFileSync(file)
+    const cipher = createDecipheriv(
+      "aes-256-gcm",
+      this.key(),
+      bytes.subarray(0, 12),
+    )
+    cipher.setAAD(Buffer.from(JSON.stringify([owner, slot.target])))
+    cipher.setAuthTag(bytes.subarray(12, 28))
+    return JSON.parse(
+      Buffer.concat([
+        cipher.update(bytes.subarray(28)),
+        cipher.final(),
+      ]).toString(),
+    )
+  }
+  metadata(owner: string, slot: Slot) {
+    const row = this.read(owner, slot)
+    return {
+      ...slot,
+      linked: row?.linked ?? false,
+      revision: row?.revision ?? null,
+    }
+  }
+  apply(
+    owner: string,
+    slot: Slot,
+    revision: string | null,
+    mode: "store" | "link" | "revoke" | "delete" | "use",
+    token?: string,
+    linkOnSave = false,
+  ) {
+    const old = this.read(owner, slot)
+    if ((old?.revision ?? null) !== revision) return null
+    if (mode === "use") return old?.linked ? old.token : null
+    const dir = this.dir(owner),
+      file = join(dir, slot.provider)
+    if (mode === "delete") {
+      rmSync(file, { force: true })
+      return true
+    }
+    const value = mode === "store" ? token : old?.token
+    if (!value) return null
+    const linked =
+      mode === "store" ? linkOnSave || !!old?.linked : mode === "link"
+    const iv = randomBytes(12),
+      cipher = createCipheriv("aes-256-gcm", this.key(true), iv)
+    cipher.setAAD(Buffer.from(JSON.stringify([owner, slot.target])))
+    const payload = Buffer.concat([
+      cipher.update(
+        JSON.stringify({ token: value, linked, revision: crypto.randomUUID() }),
+      ),
+      cipher.final(),
+    ])
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const temp = `${file}.${crypto.randomUUID()}`
+    writeFileSync(temp, Buffer.concat([iv, cipher.getAuthTag(), payload]), {
+      flag: "wx",
+      mode: 0o600,
+    })
+    renameSync(temp, file)
+    return true
+  }
+}
+export const protectedVault = new ProtectedVault()

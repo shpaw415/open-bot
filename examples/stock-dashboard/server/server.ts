@@ -132,6 +132,10 @@ const server = Bun.serve({
     const url = new URL(req.url)
 
     if (url.pathname === "/healthz") return new Response("ok")
+    const badge =
+      url.pathname === "/api/action-badge" &&
+      url.searchParams.get("action") === "open-notes" &&
+      req.method === "GET"
     if (url.pathname !== "/api/notes" && !authorized(req))
       return new Response("unauthorized", { status: 401 })
 
@@ -158,7 +162,7 @@ const server = Bun.serve({
     // is the page's own statement: the dashboard's frame bridge puts the
     // conversation the page was opened for on its requests
     // (x-open-bot-thread; the title and persona ride along, percent-encoded).
-    if (url.pathname === "/api/notes") {
+    if (badge || url.pathname === "/api/notes") {
       if (!notesAuthorized(req))
         return new Response("unauthorized", { status: 401 })
       const thread = req.headers.get("x-open-bot-thread") ?? ""
@@ -166,6 +170,13 @@ const server = Bun.serve({
         return Response.json({ error: "thread is required" }, { status: 400 })
       }
       try {
+        if (badge) {
+          const result = (await db("query", {
+            sql: "SELECT COUNT(*) FROM notes WHERE thread_id = ?",
+            params: [thread],
+          })) as { rows?: [number][] }
+          return Response.json({ count: result.rows?.[0]?.[0] })
+        }
         const reply = (await db("query", {
           sql: "SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC, id",
           params: [thread],

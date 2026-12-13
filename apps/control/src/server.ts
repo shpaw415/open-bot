@@ -133,7 +133,7 @@ import {
   parseLocalCallbackUrl,
 } from "./login-urls"
 import { handleMcp } from "./mcp"
-import { handleMedia, isMediaRequest } from "./media-vault"
+import { handleMedia, isMediaRequest, pluginThreadImages } from "./media-vault"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
@@ -161,6 +161,7 @@ import {
 } from "./plugin-db"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
+  handlePluginActionBadge,
   handlePluginPagesStatus,
   mintPageFrameToken,
   proxyPluginPage,
@@ -227,6 +228,7 @@ import {
   screenHeld,
   setScreenHold,
 } from "./screens"
+import { secretRequests } from "./secret-requests"
 import { sh } from "./shell"
 import { handleSkills, isSkillsRequest } from "./skills-routes"
 import { hardwareStats } from "./stats"
@@ -248,6 +250,7 @@ import {
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handleThreadDirs } from "./thread-dirs"
 import { handleThreadQueue, isThreadQueuePath } from "./thread-queue"
+import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
 import {
   cleanupDeletedThread,
@@ -261,6 +264,7 @@ import {
   isThreadRequest,
   type RecentThreadSummary,
   recentRowFromSession,
+  relayTargetError,
   visibleRecentThreads,
 } from "./threads"
 import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
@@ -1365,6 +1369,14 @@ export function createServer(
             new Response("not found", { status: 404 })
           )
         }
+        if (
+          url.pathname === "/api/plugin-action-badge" &&
+          req.method === "GET"
+        ) {
+          const user = userFrom(req, db)
+          if (!user) return json({ error: "unauthorized" }, 401)
+          return handlePluginActionBadge(db, user, req, url)
+        }
         if (url.pathname === "/api/pages") {
           const pageUser = userFrom(req, db)
           if (!pageUser) return json({ error: "unauthorized" }, 401)
@@ -1939,6 +1951,32 @@ async function api(
       return json(body)
     }
   }
+  if (url.pathname.startsWith("/api/secrets/")) {
+    const bearer = req.headers.has("authorization")
+    const actor = bearer ? userFromLlmToken(req, db) : userFrom(req, db)
+    if (!actor || actor.disabled || actor.mustChangePassword)
+      return json({ error: "unauthorized" }, 401)
+    holdOpen?.()
+    const userId = actor.id
+    return secretRequests.handle(req, url, {
+      userId,
+      origin: bearer ? null : rpInfoFor(req, url, db).origin,
+      valid: async (id) =>
+        !((await relayTargetError(db, actor, id)) instanceof Response),
+      changed: (sessionId) =>
+        hub.emit(userId, { type: "secret.changed", properties: { sessionId } }),
+      wake: (id, text) => {
+        try {
+          enqueueDelegationMessage(db, userId, id, text, hub, {
+            kind: "notice",
+            emittedAt: Date.now(),
+          })
+        } catch {
+          console.warn("Secret receipt could not be queued")
+        }
+      },
+    })
+  }
   const user = userFrom(req, db)
   if (!user)
     return json(
@@ -2058,6 +2096,8 @@ async function api(
   }
   // The dashboard's routes for a plugin database (a frame's mirror pulls
   // and pushes here), before the rest of the plugin routes.
+  if (url.pathname === "/api/plugin-thread-images" && req.method === "GET")
+    return pluginThreadImages(db, user.id, url.searchParams)
   if (isPluginDbPath(url.pathname)) {
     const handled = await handlePluginDb(req, url, db, user, hub)
     if (handled) return handled

@@ -107,7 +107,13 @@ describe("handleSkills", () => {
       type: "catalog.changed",
     })
 
+    db.createInstalledPlugin({
+      id: "demo", pluginId: "demo", userId: user.id, enabled: true, version: "1.0.0",
+      createdAt: 1, updatedAt: 1, readme: null, manifest: "{}",
+      applied: JSON.stringify({warnings: ['persona "Art" allows unknown skill "logo-cutout"', 'persona "Art" allows unknown skill "other"']}),
+    })
     const detail = await call("/api/skills?name=logo-cutout", "GET")
+    expect(db.installedPlugin(user.id, "demo")?.applied.warnings).toEqual(['persona "Art" allows unknown skill "other"'])
     expect(await detail.json()).toMatchObject({
       name: "logo-cutout",
       description: "Cut a logo out",

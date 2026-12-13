@@ -69,6 +69,8 @@ A plugin with a page server can add dynamic entries to the chat composer's `@` m
 
 ## Chat actions, thread context and the synced database
 
+For a count on a quick action, add `"badge": true` to that action. Implement `GET /api/action-badge?action=<action-id>` on the plugin page server with the usual page authentication. Return a small JSON object like `{"count":3}` (nonnegative integer, at most 1024 bytes, within 3 seconds). Zero or an unavailable count hides the badge; counts over 99 display as `99+`. With `context: ["thread"]`, the server receives the current conversation ID in `x-open-bot-thread` **before the panel opens**. Use the same filters as the panel. Keep the request read-only: visible chats refresh on plugin database changes and every 30 seconds.
+
 A plugin with a page server can add **action buttons to the chat** (`dashboard.actions[]`, max 8). Each button opens one of the plugin's `kind: "app"` pages in the **split screen**, beside the conversation — the pane is resizable, restorable (its URL names the page and the conversation it was opened for, so reload and Back/Forward restore it) and, with `context: ["thread"]`, it **follows the conversation** open in the other pane without reloading. The buttons sit in a row under the chat's title bar, one per action of every enabled plugin; an action that needs a conversation is disabled until one is open.
 
 Inside the pane the page gets `window.openbot` (injected by the control plane ahead of the page's scripts):

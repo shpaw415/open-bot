@@ -1,0 +1,80 @@
+.ob-library-body[data-paged="true"] {
+  height: 100%;
+  box-sizing: border-box;
+  padding-bottom: calc(6px + env(safe-area-inset-bottom));
+}
+[data-paged="true"] section {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 144px;
+}
+.ob-page-track {
+  display: flex;
+  flex: 1;
+  overflow-x: auto;
+  scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+}
+.ob-page-track::-webkit-scrollbar {
+  display: none;
+}
+.ob-library-body[data-paged="true"] section .ob-page-track .ob-app-grid {
+  flex: 0 0 100%;
+  min-width: 0;
+  align-content: start;
+  grid-auto-rows: 104px;
+  gap: 4px;
+  margin: 0;
+  scroll-snap-align: start;
+  scroll-snap-stop: always;
+}
+.ob-page-dots {
+  display: flex;
+  justify-content: safe center;
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex: none;
+}
+.ob-page-dots button {
+  display: grid;
+  place-items: center;
+  flex: 0 0 26px;
+  height: 36px;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.ob-page-dots button::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ob-muted);
+  opacity: 0.5;
+}
+.ob-page-dots button[aria-current]::before {
+  background: var(--ob-accent);
+  opacity: 1;
+  transform: scale(1.35);
+}
+.ob-page-track .ob-app-grid .ob-app-tile {
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0 0;
+  gap: 8px;
+  text-align: center;
+  min-height: 0;
+  border: 0;
+  background: none;
+  user-select: none;
+}
+.ob-page-track .ob-app-name {
+  font-size: 13px;
+  max-width: 100%;
+}
+.ob-page-track :is(small, .ob-app-description) {
+  display: none;
+}

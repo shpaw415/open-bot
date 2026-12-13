@@ -17,6 +17,7 @@ services:
       OPEN_BOT_IN_DOCKER: "1"
       CONTROL_CONTAINER: open-bot
       DATA_DIR: /data
+      OPEN_BOT_VAULT_DIR: /vault-keys
       OPEN_BOT_AI_CONFIG: /app/config/ai.ts
       BIND_HOST: "0.0.0.0"
       COOKIE_SECURE: ${COOKIE_SECURE:-1}
@@ -33,7 +34,9 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - open-bot-data:/data
+      - open-bot-vault-keys:/vault-keys
       - ../config/ai.ts:/app/config/ai.ts:ro
 
 volumes:
   open-bot-data:
+  open-bot-vault-keys:

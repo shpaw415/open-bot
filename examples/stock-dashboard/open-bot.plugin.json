@@ -44,6 +44,7 @@
         "tab": "stock",
         "path": "/notes",
         "context": ["thread"],
+        "badge": true,
         "width": 0.4
       }
     ],

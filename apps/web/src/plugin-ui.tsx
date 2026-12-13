@@ -149,6 +149,8 @@ export type InstalledPluginInfo = {
         path?: string
         context?: "thread"[]
         width?: number
+        badge?: boolean
+        threadImages?: boolean
       }[]
       // The plugin's synced database (plugin-db.ts): declared tables.
       database?: {

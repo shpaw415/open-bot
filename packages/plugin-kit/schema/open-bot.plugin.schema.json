@@ -559,6 +559,14 @@
                 "items": { "enum": ["thread"] },
                 "description": "What the page is told about: \"thread\" = the conversation open when the button is used (its id, title and persona, through window.openbot.context and the x-open-bot-thread* request headers). The button then needs a conversation open."
               },
+              "threadImages": {
+                "type": "boolean",
+                "description": "Read images from the current thread album through openbot.images. Requires thread context."
+              },
+              "badge": {
+                "type": "boolean",
+                "description": "GET /api/action-badge?action=<id> returns {count}. Thread actions receive x-open-bot-thread before the panel opens."
+              },
               "width": {
                 "type": "number",
                 "minimum": 0.25,

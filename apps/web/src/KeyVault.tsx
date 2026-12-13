@@ -74,6 +74,102 @@ function fieldSaved(entry: VaultEntry | undefined, field: string) {
   return false
 }
 
+type ProtectedSlot = {
+  label: string
+  target: string
+  revision: string | null
+  linked: boolean
+}
+function ProtectedKeys() {
+  const [rows, setRows] = useState<ProtectedSlot[]>([])
+  const [error, setError] = useState(false)
+  const [version, reload] = useState(0)
+  const path = "/api/secrets/vault"
+  useEffect(() => {
+    void version
+    let active = true
+    fetch(path, { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) throw Error()
+        const data = (await res.json()) as { slots: ProtectedSlot[] }
+        if (active) setRows(data.slots)
+      })
+      .catch(() => {
+        if (active) setError(true)
+      })
+    return () => {
+      active = false
+    }
+  }, [version])
+  async function change(row: ProtectedSlot, mode: string) {
+    if (
+      mode === "delete" &&
+      !window.confirm(`Delete protected ${row.label} and unlink it?`)
+    )
+      return
+    setError(false)
+    try {
+      const res = await fetch(path, {
+        method: "POST",
+        redirect: "error",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          mode,
+          target: row.target,
+          revision: row.revision,
+        }),
+      })
+      setError(!res.ok)
+    } catch {
+      setError(true)
+    } finally {
+      reload((v) => v + 1)
+    }
+  }
+  return (
+    <Stack spacing={1}>
+      <Typography variant="h6">Protected secrets</Typography>
+      <Typography variant="body2">
+        Save or replace a token through a secure chat request. Quick Tools
+        require approval for every use.
+      </Typography>
+      {rows.map((row) => (
+        <Stack
+          key={row.target}
+          direction="row"
+          spacing={1}
+          alignItems="center"
+          flexWrap="wrap"
+        >
+          <strong>{row.label}</strong>
+          <span>
+            {!row.revision
+              ? "Not saved"
+              : row.linked
+                ? "Quick Tool linked"
+                : "Saved"}
+          </span>
+          {row.revision && (
+            <>
+              <Button
+                onClick={() => void change(row, row.linked ? "revoke" : "link")}
+              >
+                {row.linked ? "Revoke link" : "Link Quick Tool"}
+              </Button>
+              <Button onClick={() => void change(row, "delete")}>Delete</Button>
+            </>
+          )}
+        </Stack>
+      ))}
+      {error && (
+        <div role="alert">
+          Unable to confirm vault state. Refresh and check your connection.
+        </div>
+      )}
+    </Stack>
+  )
+}
+
 export function VaultShortcut({
   language = "en",
   isAdmin = false,
@@ -388,6 +484,7 @@ export function KeyVault({
 
   const content = (
     <Stack spacing={3}>
+      <ProtectedKeys />
       <ConfigSection
         icon={<VpnKeyIcon />}
         title="Provider keys"

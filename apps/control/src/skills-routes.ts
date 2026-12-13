@@ -1,4 +1,5 @@
 import type { Db, PendingSkillRow, User } from "@open-bot/db"
+import type { PluginManifest } from "@open-bot/plugin-kit"
 import { writeVikingSkillFile } from "./docker"
 import type { EventHub } from "./events"
 import { HttpError, httpErrorResponse } from "./http-error"
@@ -324,6 +325,7 @@ async function skillsRoutes(
         // A save may have been accepted while the read was in flight. Its
         // local revision wins over a stale remote body or replacement gap.
         const latest = db.pendingSkill(user.id, name)
+        if (!latest && remote.name === name) reconcilePluginWarnings(db, user.id, remote)
         return latest
           ? pendingResponse(latest)
           : json(withDanglingWarning({ ...remote, state: "synced" }))
@@ -630,6 +632,35 @@ async function skillsRoutes(
     }
   }
   return json({ error: "not found" }, 404)
+}
+
+// A persona reference only needs a readable name. A timed-out install
+// needs proof of the actual revision before recording uninstall ownership.
+function reconcilePluginWarnings(db: Db, userId: string, remote: SkillDetail) {
+  const rows = db.installedPlugins(userId)
+  for (const row of rows) {
+    const { warnings, skills } = row.applied
+    if (!row.enabled || !warnings?.length) continue
+    const declared = (row.manifest as PluginManifest).skills?.find(s => s.name === remote.name)
+    const confirmed = declared && declared.body.trim() === remote.body.trim() &&
+      declared.description.trim() === remote.description.trim() &&
+      !rows.some(other => other !== row && other.applied.skills.includes(remote.name))
+    let recovered = false
+    const remaining = warnings.filter(w => {
+      if (w.startsWith('persona "') && w.endsWith(`" allows unknown skill "${remote.name}"`)) return false
+      if (confirmed && w.startsWith(`plugin skill ${remote.name} could not be synced to OpenViking:`)) {
+        recovered = true
+        return false
+      }
+      return true
+    })
+    if (remaining.length === warnings.length) continue
+    db.setInstalledPluginApplied(userId, row.pluginId, {
+      ...row.applied, warnings: remaining,
+      skills: recovered && !skills.includes(remote.name) ? [...skills, remote.name] : skills,
+    })
+    if (recovered) void writeVikingSkillFile(userId, remote.name, skillFileContent(remote)).catch(() => {})
+  }
 }
 
 export type { SkillDetail }

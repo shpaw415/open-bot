@@ -119,6 +119,8 @@ Save the working harness (ports, commands, assertions) as a `shortcut` skill so 
 
 ## Chat actions, thread context and the synced database
 
+Optional `badge: true` on an action asks the page server for `GET /api/action-badge?action=<id>` before opening the panel. Return `{"count":3}` or zero to hide it. Thread actions receive the conversation id in `x-open-bot-thread`. See the creator's `panels.md`.
+
 Three building blocks for a plugin that works *on the conversation* — each needs a page server (`dashboard.pages`) and an app tab (`kind: "app"`):
 
 - `dashboard.actions[]` (max 8) — buttons in the chat, in a row under the title bar. Each is `{id, label, icon?, tab, path?, context?, width?}`: `tab` names one of this plugin's app tabs (the page the split pane renders), `path` opens another route of that tab, `context: ["thread"]` says the page is told which conversation is open (the button then waits, disabled, until one is), `width` (0.25-0.75) is the share of the window the pane asks for (the person can still drag the divider). The pane follows the open conversation while it stays open — switching threads in the chat switches what the page is told, without reloading it — and its URL names the page and the conversation, so reload and Back restore it. An action without `context` opens the page for nothing in particular and binds to no conversation.
