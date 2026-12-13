@@ -1084,6 +1084,7 @@ export async function cleanupDeletedThread(
   await destroySandboxBySession(db, userId, sessionId).catch(() => {})
   db.clearThreadPersona(userId, sessionId)
   db.clearThreadModel(userId, sessionId)
+  db.clearThreadVikingProject?.(userId, sessionId)
   db.clearThreadQueue(userId, sessionId)
   db.clearThreadQuestions(userId, sessionId)
   db.clearThreadTitle(userId, sessionId)
@@ -1360,6 +1361,13 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
   if (body.from !== undefined && typeof body.from !== "string")
     return json({ error: "from must be a string" }, 400)
   const fromRaw = typeof body.from === "string" ? body.from.trim() : ""
+  if (
+    body.callerSessionId !== undefined &&
+    typeof body.callerSessionId !== "string"
+  )
+    return json({ error: "callerSessionId must be a string" }, 400)
+  const callerSessionId =
+    typeof body.callerSessionId === "string" ? body.callerSessionId.trim() : ""
 
   // Sandbox threads run on their own ephemeral container, not the
   // desktop: separate launch path (docs/sandbox-threads-spec.md).
@@ -1419,7 +1427,11 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
     Boolean(persona && persona.persona.id !== ASSISTANT_ID) ||
     Boolean(fromRaw)
   const delegation = watchesDelegation
-    ? await resolveDelegationCreator(base, headers, fromRaw)
+    ? await resolveDelegationCreator(base, headers, fromRaw, {
+        callerSessionId,
+        db,
+        userId: agent.id,
+      })
     : { creator: null, warning: null }
 
   // Model inheritance: a delegated member with no explicit --model runs the

@@ -10,6 +10,7 @@ import {
 import {
   desktopPhase,
   destroyDesktop,
+  destroySharedViking,
   startDesktop,
   stopDesktop,
 } from "./docker"
@@ -25,6 +26,7 @@ import {
 import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
+import { resolveDesktopSharedVikingMode } from "./viking-shared"
 import { deleteUserMedia } from "./workspace-snapshots"
 
 export type ControlOp = {
@@ -114,6 +116,7 @@ export async function resetDesktop(
         auth.model3d,
         auth.chatKeys,
         auth.teamOpencodeAuth,
+        resolveDesktopSharedVikingMode(db),
       ).catch(() => {})
     }
   }
@@ -222,6 +225,13 @@ export async function factoryResetControl(db: Db): Promise<string> {
     } catch (error) {
       errors.push(error instanceof Error ? error.message : "destroy failed")
     }
+  }
+  try {
+    await destroySharedViking()
+  } catch (error) {
+    errors.push(
+      error instanceof Error ? error.message : "shared viking destroy failed",
+    )
   }
   db.close()
   deleteAllPluginDatabases()

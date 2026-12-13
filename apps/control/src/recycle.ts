@@ -18,6 +18,10 @@ import {
   captureAdminOpenAiOauthIfNeeded,
   pushTeamOpencodeAuth,
 } from "./team-apply"
+import {
+  resolveDesktopSharedVikingMode,
+  syncManagedSharedViking,
+} from "./viking-shared"
 
 if (!existsSync("/.dockerenv") && process.env.OPEN_BOT_IN_DOCKER !== "1") {
   console.error("recycle runs inside the open-bot container")
@@ -31,6 +35,11 @@ for (const admin of db
   .filter((user) => user.role === "admin" && !user.disabled)) {
   if (await captureAdminOpenAiOauthIfNeeded(db, admin.id)) break
 }
+await syncManagedSharedViking(db).catch((error: unknown) => {
+  console.error(
+    `shared viking sync failed: ${error instanceof Error ? error.message : error}`,
+  )
+})
 onDesktopReady((userId) => reapplyPluginSetup(db, userId))
 // --force restarts busy desktops too: in-flight runs die with the container,
 // sessions survive on the volume. For updates that must land now.
@@ -87,6 +96,7 @@ for (const userId of db.desktopUserIds()) {
       auth.model3d,
       auth.chatKeys,
       auth.teamOpencodeAuth,
+      resolveDesktopSharedVikingMode(db),
     )
     await pushTeamOpencodeAuth(db, userId).catch(() => null)
     db.touchDesktop(userId)

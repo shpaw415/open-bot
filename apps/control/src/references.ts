@@ -6,7 +6,14 @@ import { listPersonas } from "./personas"
 import { pluginPageJson } from "./plugin-pages"
 import { slugifyName } from "./projects"
 import { desktopReports, summarizeByPlugin } from "./reports"
+import { sharedVikingActive } from "./team"
+import { accessibleVikingProjects } from "./viking-projects"
 import { createVikingSkills } from "./viking-skills"
+import {
+  resolveVikingTargetForUser,
+  vikingPersonalSkillsRoot,
+} from "./viking-target"
+import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
 
 export type RefItem = {
@@ -40,6 +47,58 @@ export const refSectionLabels: Record<string, string> = {
   plugin: "plugin",
 }
 async function skillItems(db: Db, userId: string): Promise<RefItem[]> {
+  if (sharedVikingActive(db)) {
+    const user = db.userById(userId)
+    if (!user || user.disabled) return []
+    const target = await resolveVikingTargetForUser(db, userId, user.role)
+    const items: RefItem[] = []
+    const seen = new Set<string>()
+    const addFrom = async (
+      accountId: string,
+      targetUri: string,
+      scopeLabel: string,
+      scopeFlag: string,
+    ) => {
+      const headers = await target.headersFor({ accountId })
+      const client = createVikingSkills(target.baseUrl, "", fetch, {
+        headers,
+        targetUri,
+      })
+      for (const skill of await client.list().catch(() => [])) {
+        const key = `${scopeLabel}:${skill.name}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        const flag = scopeFlag ? ` ${scopeFlag}` : ""
+        items.push({
+          id: skill.name,
+          name: skill.name,
+          detail: `${scopeLabel} skill: ${skill.description}`,
+          hint: `read or replace with ob-skill (get ${skill.name}${flag} / save ${skill.name}${flag})`,
+        })
+      }
+    }
+    await addFrom(
+      COMPANY_ACCOUNT_ID,
+      vikingPersonalSkillsRoot(userId),
+      "personal",
+      "",
+    )
+    await addFrom(
+      COMPANY_ACCOUNT_ID,
+      "viking://agent/skills",
+      "company",
+      "--scope company",
+    )
+    for (const access of accessibleVikingProjects(db, user, false)) {
+      await addFrom(
+        access.project.accountId,
+        "viking://agent/skills",
+        `project:${access.project.slug}`,
+        `--scope project --project ${access.project.slug}`,
+      )
+    }
+    return items
+  }
   const desktop = db.desktop(userId)
   if (!desktop) return []
   const base = await endpoint(userId, "viking", 1933)
@@ -49,7 +108,7 @@ async function skillItems(db: Db, userId: string): Promise<RefItem[]> {
     id: skill.name,
     name: skill.name,
     detail: `custom skill: ${skill.description}`,
-    hint: `read or replace with ob-skill (get ${skill.name} / save ${skill.name}); raw API: POST http://viking:1933/api/v1/skills with {data:{name,description,content},wait:false} replaces in place — no delete first, PUT can hang)`,
+    hint: `read or replace with ob-skill (get ${skill.name} / save ${skill.name})`,
   }))
 }
 

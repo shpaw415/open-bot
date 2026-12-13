@@ -72,6 +72,10 @@ import {
   drainThreadQueues,
   flushThreadQueuesForUser,
 } from "./thread-queue"
+import {
+  ensureManagedSharedViking,
+  resolveDesktopSharedVikingMode,
+} from "./viking-shared"
 import { resolveWatchdogConfig, watchdogContainerPayload } from "./watchdog"
 import { onUpstreamEvent } from "./workspace-snapshots"
 
@@ -82,6 +86,7 @@ if (!loaded.default) {
   throw new Error(`${aiConfigPath} must export default`)
 }
 const ai = defineAi(loaded.default as AiConfigInput)
+
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
 ensureTeamVikingOverlay(db)
 
@@ -261,7 +266,15 @@ startStuckWatch(db, hub)
 startModelCatalogRefresh(db, hub)
 startBackupScheduler(db)
 startStatsSampler(db, hub)
-void reconnectDesktopNetworks()
+void reconnectDesktopNetworks().then(() =>
+  ensureManagedSharedViking(db).catch((error: unknown) => {
+    console.error(
+      `shared viking boot ensure failed: ${
+        error instanceof Error ? error.message : error
+      }`,
+    )
+  }),
+)
 
 // Backstop for the persisted message queue: the idle-driven flush is
 // single-shot, so one missed session.idle or failed send would strand a
@@ -340,6 +353,7 @@ setInterval(() => {
           auth.model3d,
           auth.chatKeys,
           auth.teamOpencodeAuth,
+          resolveDesktopSharedVikingMode(db),
         ).catch((error: unknown) => {
           console.error(
             `desktop restart failed: ${

@@ -19,8 +19,9 @@ import {
   screenHeld,
 } from "./screens"
 import { staleWakeLineFor } from "./stale-wake"
-import { forkHandoverLine } from "./thread-handover"
+import { forkHandoverLine, forkIdentityLine } from "./thread-handover"
 import { claimThreadTitle, promptText, refineThreadTitle } from "./thread-title"
+import { sharedVikingSystemLine } from "./viking-projects"
 import { FILE_REPLY } from "./workspace-file"
 import { IMAGE_REPLY } from "./workspace-image"
 import { MODEL3D_REPLY } from "./workspace-model3d"
@@ -76,9 +77,11 @@ export async function prepareDashboardPrompt(
   const line = [
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
     teamSystemLine(db, user.id, root),
+    sharedVikingSystemLine(db, user, root),
     screenLine,
     // How this conversation's agent asks its user and stops for the answer.
     askLine(sessionId),
+    forkIdentityLine(db, user.id, root),
     // A split conversation: a branch holding inherited delegations, or the
     // thread a branch took them from, is told where the wakes go.
     forkHandoverLine(db, user.id, root),

@@ -53,6 +53,31 @@ export function forkLineage(
   return lineage
 }
 
+export function forkAncestors(
+  sessionId: string,
+  forks: readonly ThreadFork[],
+): string[] {
+  const bySession = new Map(forks.map((row) => [row.sessionId, row]))
+  const seen = new Set([sessionId])
+  const ancestors: string[] = []
+  let cur = bySession.get(sessionId)
+  while (cur && !seen.has(cur.sourceSessionId)) {
+    seen.add(cur.sourceSessionId)
+    ancestors.push(cur.sourceSessionId)
+    cur = bySession.get(cur.sourceSessionId)
+  }
+  return ancestors
+}
+
+export function forkFamily(
+  sessionId: string,
+  forks: readonly ThreadFork[],
+): ReadonlySet<string> {
+  const ancestors = forkAncestors(sessionId, forks)
+  const root = ancestors[ancestors.length - 1] ?? sessionId
+  return forkLineage(root, forks)
+}
+
 /**
  * The newest a delegation can be and still have reached each branch from
  * the source's shared history: no later than every split on the path down
@@ -255,6 +280,25 @@ export async function releaseBranchDelegations(
 
 const memberList = (rows: readonly DelegationWatch[]) =>
   [...new Set(rows.map((row) => row.subjectSessionId))].join(", ")
+
+export function forkIdentityLine(
+  db: Db,
+  userId: string,
+  sessionId: string,
+): string {
+  if (typeof db.threadForks !== "function") return ""
+  const forks = db.threadForks(userId)
+  if (forks.length === 0) return ""
+  const ancestors = forkAncestors(sessionId, forks)
+  if (ancestors.length === 0) return ""
+  const stale = ancestors.join(", ")
+  const plural = ancestors.length > 1
+  return (
+    `Forked thread: this conversation was split from ${ancestors[0]} and now has its own session id ${sessionId}. ` +
+    `Earlier tool calls in the copied history still show ${stale}; never reuse ${plural ? "those old session ids" : stale} for --from or --session — ` +
+    `always pass ${sessionId} so councils, previews, and browser commands stay bound to this thread.`
+  )
+}
 
 /**
  * The system line that keeps a split conversation coherent, for whichever

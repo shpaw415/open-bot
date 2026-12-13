@@ -20,6 +20,7 @@ import {
 import { provisionScreenPrompt } from "./screens"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
+import { sharedVikingSystemLine } from "./viking-projects"
 
 // Follow-up prompts into a managed thread. An immediate `ob-thread post`
 // sends here and now; `--at TIME` schedules the same prompt as a durable
@@ -138,9 +139,11 @@ export async function threadPromptSystem(
   persona: PersonaView | null,
 ): Promise<string> {
   const screenLine = await provisionScreenPrompt(db, userId, sessionId)
+  const user = db.userById(userId)
   return [
     await personaSystemLine(db, userId, persona),
     teamSystemLine(db, userId, sessionId),
+    user ? sharedVikingSystemLine(db, user, sessionId) : null,
     screenLine,
   ]
     .filter((item): item is string => Boolean(item))

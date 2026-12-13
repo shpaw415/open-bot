@@ -1,0 +1,484 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  test,
+} from "bun:test"
+import { act, useState } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { AgentNotices, NoticeDialog } from "./AgentNotices"
+import { AppHeader } from "./AppHeader"
+import type { Me } from "./api"
+import {
+  clearNotices,
+  markNoticeRead,
+  type NoticeItem,
+  noticeFromHardwareEvent,
+  noticeFromPermissionEvent,
+  noticeFromPluginEvent,
+  noticeFromSecurityEvent,
+  pushNotice,
+  readNotices,
+} from "./notices"
+
+const origWebSocket = globalThis.WebSocket
+const origNotification = globalThis.Notification
+const origMatchMedia = window.matchMedia
+const origIsSecureContext = Object.getOwnPropertyDescriptor(
+  window,
+  "isSecureContext",
+)
+
+let activeSockets: FakeWebSocket[] = []
+
+class FakeWebSocket {
+  onopen: (() => void) | null = null
+  onclose: (() => void) | null = null
+  onerror: (() => void) | null = null
+  onmessage: ((event: { data: string }) => void) | null = null
+  closed = false
+  constructor(public url: string) {
+    activeSockets.push(this)
+  }
+  emit(payload: unknown) {
+    this.onmessage?.({ data: JSON.stringify(payload) })
+  }
+  close() {
+    this.closed = true
+    this.onclose?.()
+  }
+}
+
+const baseUser: Me = {
+  id: "u1",
+  email: "casey@example.com",
+  role: "user",
+  language: "fr",
+}
+
+const roots: Array<{ root: Root; container: HTMLElement }> = []
+
+async function mount(node: React.ReactNode) {
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  roots.push({ root, container })
+  await act(async () => {
+    root.render(node)
+  })
+  return { container, root }
+}
+
+async function click(el: Element) {
+  await act(async () => {
+    el.dispatchEvent(new window.MouseEvent("click", { bubbles: true }))
+  })
+}
+
+function setViewport(mobile: boolean) {
+  Object.defineProperty(window, "innerWidth", {
+    configurable: true,
+    value: mobile ? 390 : 1280,
+  })
+  window.matchMedia = ((query: string) => ({
+    matches: query.includes("max-width") ? mobile : false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  })) as typeof window.matchMedia
+}
+
+beforeEach(() => {
+  clearNotices()
+  activeSockets = []
+  setViewport(false)
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket
+})
+
+afterEach(async () => {
+  while (roots.length > 0) {
+    const entry = roots.pop()
+    if (!entry) continue
+    await act(async () => {
+      entry.root.unmount()
+    })
+    entry.container.remove()
+  }
+  clearNotices()
+  globalThis.WebSocket = origWebSocket
+  globalThis.Notification = origNotification
+  window.matchMedia = origMatchMedia
+  if (origIsSecureContext) {
+    Object.defineProperty(window, "isSecureContext", origIsSecureContext)
+  }
+})
+
+afterAll(() => {
+  if (registeredHere) GlobalRegistrator.unregister()
+})
+
+describe("non-thread dashboard notifications modal", () => {
+  test("clicking a plugin notification in the bell panel opens a modal with its full information", async () => {
+    const body =
+      "Ligne 1 : alerte de seuil atteinte.\nLigne 2 : détail complet sans troncature."
+    pushNotice(
+      noticeFromPluginEvent(
+        {
+          pluginId: "stock",
+          name: "Stock Tracker",
+          title: "AAPL dépassé",
+          body,
+        },
+        "p-1",
+      ),
+      Date.UTC(2026, 11, 13, 14, 30),
+    )
+
+    const openedThreads: string[] = []
+    const navigated: string[] = []
+    const { container } = await mount(
+      <AppHeader
+        me={baseUser}
+        mobile={false}
+        pageContext="Accueil"
+        themeMode="dark"
+        onToggleTheme={() => {}}
+        onToggleNav={() => {}}
+        appTabs={[]}
+        onOpenThread={(id) => openedThreads.push(id)}
+        onNewThread={() => {}}
+        go={(path) => navigated.push(path)}
+        onLogout={() => {}}
+      />,
+    )
+
+    const bell = container.querySelector(
+      'button[aria-haspopup="dialog"]',
+    ) as HTMLButtonElement
+    expect(bell).toBeTruthy()
+    await click(bell)
+
+    const row = container.querySelector(".ob-notice-row") as HTMLButtonElement
+    expect(row).toBeTruthy()
+    await click(row)
+
+    expect(openedThreads).toEqual([])
+    expect(navigated).toEqual([])
+    expect(readNotices()[0]?.read).toBe(true)
+    expect(container.querySelector(".ob-notice-panel")).toBeNull()
+
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog).toBeTruthy()
+    expect(dialog?.textContent).toContain("Stock Tracker: AAPL dépassé")
+    expect(dialog?.textContent).toContain("Extension")
+    expect(dialog?.textContent).toContain(body)
+
+    const closeBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+      (btn) => btn.textContent === "Fermer",
+    )
+    expect(closeBtn).toBeTruthy()
+    if (closeBtn) await click(closeBtn)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  test("security and hardware notifications open in a modal with a destination action", async () => {
+    pushNotice(
+      noticeFromHardwareEvent(
+        {
+          title: "Desktop memory pressure",
+          body: "RAM at 93% of the container cap — crashed tabs are being swept.",
+          percent: 93,
+        },
+        "h-1",
+      ),
+      Date.UTC(2026, 11, 13, 15, 0),
+    )
+    pushNotice(
+      noticeFromSecurityEvent(
+        {
+          findingId: 7,
+          severity: "high",
+          title: "Attempted write to ~/.ssh/authorized_keys",
+          action: "stopped",
+        },
+        "s-1",
+      ),
+      Date.UTC(2026, 11, 13, 15, 5),
+    )
+
+    const navigated: string[] = []
+    const { container } = await mount(
+      <AppHeader
+        me={baseUser}
+        mobile={false}
+        pageContext="Accueil"
+        themeMode="dark"
+        onToggleTheme={() => {}}
+        onToggleNav={() => {}}
+        appTabs={[]}
+        onOpenThread={() => {}}
+        onNewThread={() => {}}
+        go={(path) => navigated.push(path)}
+        onLogout={() => {}}
+      />,
+    )
+
+    const bell = container.querySelector(
+      'button[aria-haspopup="dialog"]',
+    ) as HTMLButtonElement
+    await click(bell)
+
+    const rows = Array.from(container.querySelectorAll(".ob-notice-row"))
+    expect(rows).toHaveLength(2)
+    await click(rows[0])
+
+    let dialog = container.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Watchdog (high) — turn stopped")
+    expect(dialog?.textContent).toContain(
+      "Attempted write to ~/.ssh/authorized_keys",
+    )
+    const securityBtn = Array.from(
+      dialog?.querySelectorAll("button") ?? [],
+    ).find((btn) => btn.textContent === "Ouvrir Protection de l'agent")
+    expect(securityBtn).toBeTruthy()
+    if (securityBtn) await click(securityBtn)
+    expect(navigated).toEqual(["/config/security"])
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    await click(bell)
+    const hardwareRow = container.querySelectorAll(".ob-notice-row")[1]
+    await click(hardwareRow)
+
+    dialog = container.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Desktop memory pressure (93%)")
+    expect(dialog?.textContent).toContain("crashed tabs are being swept")
+    const hardwareBtn = Array.from(
+      dialog?.querySelectorAll("button") ?? [],
+    ).find((btn) => btn.textContent === "Ouvrir Utilisation des ressources")
+    expect(hardwareBtn).toBeTruthy()
+    if (hardwareBtn) await click(hardwareBtn)
+    expect(navigated).toEqual(["/config/security", "/config/hardware"])
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+  })
+
+  test("thread-related notices open the thread directly while session-less permission notices open the modal", async () => {
+    pushNotice(
+      {
+        id: "r-1",
+        kind: "reply",
+        title: "Thread A",
+        body: "Done",
+        sessionId: "ses_123",
+      },
+      1000,
+    )
+    pushNotice(
+      noticeFromPermissionEvent(
+        {
+          title: "Permission rejected",
+          body: "Tool outside denylist",
+        },
+        "perm-1",
+      ),
+      2000,
+    )
+
+    const openedThreads: string[] = []
+    const { container } = await mount(
+      <AppHeader
+        me={baseUser}
+        mobile={false}
+        pageContext="Accueil"
+        themeMode="dark"
+        onToggleTheme={() => {}}
+        onToggleNav={() => {}}
+        appTabs={[]}
+        onOpenThread={(id) => openedThreads.push(id)}
+        onNewThread={() => {}}
+        go={() => {}}
+        onLogout={() => {}}
+      />,
+    )
+
+    const bell = container.querySelector(
+      'button[aria-haspopup="dialog"]',
+    ) as HTMLButtonElement
+    await click(bell)
+
+    const rows = Array.from(container.querySelectorAll(".ob-notice-row"))
+    await click(rows[1])
+    expect(openedThreads).toEqual(["ses_123"])
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    await click(bell)
+    const permRow = container.querySelectorAll(".ob-notice-row")[0]
+    await click(permRow)
+    expect(openedThreads).toEqual(["ses_123"])
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Permission rejected")
+    expect(dialog?.textContent).toContain("Tool outside denylist")
+  })
+
+  test("desktop toast, mobile toast, and native notification all open non-thread notices in the modal", async () => {
+    const createdNative: Array<{
+      title: string
+      options?: NotificationOptions
+      onclick: (() => void) | null
+      closed: boolean
+      close(): void
+    }> = []
+
+    class FakeNotification {
+      static permission: NotificationPermission = "granted"
+      onclick: (() => void) | null = null
+      closed = false
+      constructor(
+        public title: string,
+        public options?: NotificationOptions,
+      ) {
+        createdNative.push(this)
+      }
+      close() {
+        this.closed = true
+      }
+    }
+
+    Object.defineProperty(window, "isSecureContext", {
+      configurable: true,
+      value: true,
+    })
+    globalThis.Notification = FakeNotification as unknown as typeof Notification
+
+    function Harness() {
+      const [active, setActive] = useState<NoticeItem | null>(null)
+      return (
+        <>
+          <AgentNotices
+            onOpenNotice={(notice) => {
+              markNoticeRead(notice.id)
+              if (!notice.sessionId) setActive(notice)
+            }}
+          />
+          <NoticeDialog notice={active} onClose={() => setActive(null)} />
+        </>
+      )
+    }
+
+    const { container } = await mount(<Harness />)
+    expect(activeSockets.length).toBeGreaterThan(0)
+    const socket = activeSockets[activeSockets.length - 1]
+
+    await act(async () => {
+      socket.emit({
+        type: "plugin.notice",
+        properties: {
+          pluginId: "alerts",
+          name: "Alerts",
+          title: "Build finished",
+          body: "All checks green on main.",
+        },
+      })
+    })
+
+    const snackBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Ouvrir",
+    )
+    expect(snackBtn).toBeTruthy()
+    if (snackBtn) await click(snackBtn)
+
+    let dialog = container.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Alerts: Build finished")
+    expect(dialog?.textContent).toContain("All checks green on main.")
+    expect(readNotices()[0]?.read).toBe(true)
+
+    const closeBtn = Array.from(dialog?.querySelectorAll("button") ?? []).find(
+      (btn) => btn.textContent === "Fermer",
+    )
+    if (closeBtn) await click(closeBtn)
+    expect(container.querySelector('[role="dialog"]')).toBeNull()
+
+    expect(createdNative).toHaveLength(1)
+    expect(createdNative[0]?.options?.tag).toMatch(/^ob-plugin-notice-/)
+    await act(async () => {
+      createdNative[0]?.onclick?.()
+    })
+    expect(createdNative[0]?.closed).toBe(true)
+    dialog = container.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Alerts: Build finished")
+  })
+
+  test("mobile toast offers Open for non-thread notifications", async () => {
+    setViewport(true)
+    const opened: NoticeItem[] = []
+    const { container } = await mount(
+      <AgentNotices onOpenNotice={(notice) => opened.push(notice)} />,
+    )
+    const socket = activeSockets[activeSockets.length - 1]
+    await act(async () => {
+      socket.emit({
+        type: "plugin.notice",
+        properties: {
+          pluginId: "sync",
+          name: "Sync",
+          title: "Backup done",
+          body: "Uploaded 42 files.",
+        },
+      })
+    })
+
+    const openBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Ouvrir",
+    )
+    expect(openBtn).toBeTruthy()
+    if (openBtn) await click(openBtn)
+    expect(opened).toHaveLength(1)
+    expect(opened[0]?.title).toBe("Sync: Backup done")
+    expect(opened[0]?.body).toBe("Uploaded 42 files.")
+  })
+
+  test("NoticeDialog refreshes live on deduped repeats and shows fallback when body is empty", async () => {
+    const first = pushNotice(
+      {
+        id: "dup-1",
+        kind: "plugin",
+        title: "Sync: Running",
+        body: "",
+        dedupeKey: "plugin-notice:sync:Running",
+      },
+      1000,
+    )
+    const { container } = await mount(
+      <NoticeDialog notice={first} onClose={() => {}} />,
+    )
+    const dialog = container.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain("Aucun détail supplémentaire.")
+
+    await act(async () => {
+      pushNotice(
+        {
+          id: "dup-2",
+          kind: "plugin",
+          title: "Sync: Running",
+          body: "Updated details arrived.",
+          dedupeKey: "plugin-notice:sync:Running",
+        },
+        2000,
+      )
+    })
+    expect(dialog?.textContent).toContain("Updated details arrived.")
+  })
+})

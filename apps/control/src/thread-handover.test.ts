@@ -3,7 +3,10 @@ import { type Db, openDatabase } from "@open-bot/db"
 import { delegationCreatorOf, handleDelegationIdle } from "./delegations"
 import * as docker from "./docker"
 import {
+  forkAncestors,
+  forkFamily,
   forkHandoverLine,
+  forkIdentityLine,
   forkLineage,
   handOverDelegations,
   handoverWatches,
@@ -555,6 +558,47 @@ describe("forkHandoverLine", () => {
 
   test("a control plane without the lineage table is silent", () => {
     expect(forkHandoverLine({} as Db, "u1", "branch")).toBe("")
+  })
+})
+
+describe("forkIdentityLine", () => {
+  let db: Db
+  afterEach(() => db?.close())
+
+  test("warns any forked branch about stale ancestor session ids even with no active watches", () => {
+    db = openDatabase(":memory:")
+    db.setThreadFork(fork("branch", "source", 1000))
+    const line = forkIdentityLine(db, "u1", "branch")
+    expect(line).toContain("Forked thread:")
+    expect(line).toContain("split from source")
+    expect(line).toContain("own session id branch")
+    expect(line).toContain("never reuse source for --from or --session")
+    expect(forkIdentityLine(db, "u1", "source")).toBe("")
+    expect(forkIdentityLine(db, "u1", "stranger")).toBe("")
+  })
+
+  test("lists all ancestor ids across multi-level splits and computes connected fork family", () => {
+    db = openDatabase(":memory:")
+    db.setThreadFork(fork("a", "source", 100))
+    db.setThreadFork(fork("b", "a", 200))
+    db.setThreadFork(fork("c", "source", 300))
+    const forks = db.threadForks("u1")
+    expect(forkAncestors("b", forks)).toEqual(["a", "source"])
+    expect([...forkFamily("b", forks)].sort()).toEqual([
+      "a",
+      "b",
+      "c",
+      "source",
+    ])
+    expect([...forkFamily("stranger", forks)]).toEqual(["stranger"])
+    const line = forkIdentityLine(db, "u1", "b")
+    expect(line).toContain("split from a")
+    expect(line).toContain("a, source")
+    expect(line).toContain("always pass b")
+  })
+
+  test("a control plane without the lineage table is silent", () => {
+    expect(forkIdentityLine({} as Db, "u1", "branch")).toBe("")
   })
 })
 

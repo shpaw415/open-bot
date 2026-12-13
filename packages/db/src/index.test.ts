@@ -1003,7 +1003,10 @@ describe("personas", () => {
     const source = db.personaById("designer", "a")
     if (!source) throw new Error("lost legacy persona")
     expect(source).toMatchObject({
-      skills: ["media"], skillsExtra: ["preview"], mcpNone: true, createdAt: 100,
+      skills: ["media"],
+      skillsExtra: ["preview"],
+      mcpNone: true,
+      createdAt: 100,
     })
     db.setThreadPersona("a", "chat", "designer")
     db.createPersona({ ...source, userId: "b", instruction: "sketch" })
@@ -1837,5 +1840,99 @@ describe("project rename", () => {
     })
     expect(db.renameProject("p1", "other", "Nope")).toBe(false)
     expect(db.renameProject("missing", "a", "Nope")).toBe(false)
+  })
+})
+
+describe("shared viking projects and scoped pending skills", () => {
+  test("creates projects, manages members and thread bindings, and cascades user deletion", () => {
+    const db = openDatabase(":memory:")
+    db.createUser({
+      id: "u-admin",
+      email: "admin@acme.test",
+      passwordHash: "h",
+      role: "admin",
+      createdAt: 1,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    db.createUser({
+      id: "u-emp",
+      email: "emp@acme.test",
+      passwordHash: "h",
+      role: "user",
+      createdAt: 2,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    const project = db.createVikingProject({
+      id: "vp-1",
+      slug: "core-api",
+      name: "Core API",
+      description: "Main backend",
+      visibility: "restricted",
+      accountId: "proj_core-api",
+      createdBy: "u-admin",
+      createdAt: 10,
+      updatedAt: 10,
+      archivedAt: null,
+    })
+    expect(db.vikingProjectBySlug("core-api")?.id).toBe(project.id)
+    db.setVikingProjectMember({
+      projectId: project.id,
+      userId: "u-emp",
+      role: "viewer",
+      addedBy: "u-admin",
+      addedAt: 20,
+    })
+    expect(db.vikingProjectMember(project.id, "u-emp")?.role).toBe("viewer")
+    db.setVikingProjectMember({
+      projectId: project.id,
+      userId: "u-emp",
+      role: "editor",
+      addedBy: "u-admin",
+      addedAt: 30,
+    })
+    expect(db.vikingProjectMember(project.id, "u-emp")?.role).toBe("editor")
+    db.setThreadVikingProject("u-emp", "ses-1", project.id)
+    expect(db.threadVikingProject("u-emp", "ses-1")?.projectId).toBe(project.id)
+
+    db.setPendingSkill({
+      userId: "u-emp",
+      scope: "personal",
+      name: "deploy",
+      previousName: "",
+      description: "personal deploy",
+      body: "# personal",
+      attempts: 0,
+      lastError: "",
+      createdAt: 1,
+      updatedAt: 1,
+    })
+    db.setPendingSkill({
+      userId: "u-emp",
+      scope: "project:core-api",
+      name: "deploy",
+      previousName: "",
+      description: "project deploy",
+      body: "# project",
+      attempts: 0,
+      lastError: "",
+      createdAt: 2,
+      updatedAt: 2,
+    })
+    expect(db.pendingSkill("u-emp", "deploy", "personal")?.description).toBe(
+      "personal deploy",
+    )
+    expect(
+      db.pendingSkill("u-emp", "deploy", "project:core-api")?.description,
+    ).toBe("project deploy")
+
+    db.deleteUser("u-emp")
+    expect(db.vikingProjectMember(project.id, "u-emp")).toBeNull()
+    expect(db.threadVikingProject("u-emp", "ses-1")).toBeNull()
+    expect(db.vikingProjectById(project.id)).not.toBeNull()
+
+    db.deleteVikingProject(project.id)
+    expect(db.vikingProjectById(project.id)).toBeNull()
   })
 })

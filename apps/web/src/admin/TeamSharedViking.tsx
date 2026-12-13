@@ -1,0 +1,509 @@
+import Alert from "@shpaw415/mui-lite/Alert"
+import Button from "@shpaw415/mui-lite/Button"
+import CheckBox from "@shpaw415/mui-lite/CheckBox"
+import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
+import Select from "@shpaw415/mui-lite/Select"
+import TextField from "@shpaw415/mui-lite/TextField"
+import Typography from "@shpaw415/mui-lite/Typography"
+import { useEffect, useState } from "react"
+import AccessibleDialog, {
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from "../AccessibleDialog"
+import {
+  ApiHttpError,
+  type CompanyWritePolicy,
+  restartAdminSharedViking,
+  type SharedVikingAuthMode,
+  type SharedVikingConfig,
+  type SharedVikingDeployment,
+  saveTeamAdminConfig,
+  type TeamAdminBody,
+  testAdminSharedViking,
+} from "../api"
+import { Chip } from "../chip"
+import { useDirtyFlag } from "../dirty-form"
+import Stack from "../stack"
+import { resetTeamModeCache } from "../team"
+import { Actions, Panel, useOperation } from "./TeamSections"
+
+type Props = {
+  data: TeamAdminBody
+  busy: boolean
+  defaultOpen?: boolean
+  onDirtyChange?: (dirty: boolean) => void
+  onUpdated: (patch: {
+    config: TeamAdminBody["config"]
+    secrets: TeamAdminBody["secrets"]
+  }) => void
+}
+
+const DEFAULT_SHARED: SharedVikingConfig = {
+  enabled: false,
+  deployment: "managed",
+  externalUrl: null,
+  externalAuthMode: "trusted",
+  externalRootKey: null,
+  companyWritePolicy: "admin",
+  autoRecallProjects: true,
+  memoryMb: null,
+  cpuCores: null,
+}
+
+export function TeamSharedViking({
+  data,
+  busy: parentBusy,
+  defaultOpen = false,
+  onDirtyChange,
+  onUpdated,
+}: Props) {
+  const saved = data.config.sharedViking ?? DEFAULT_SHARED
+  const hasStoredKey = Boolean(data.secrets?.sharedViking?.hasKey)
+  const op = useOperation()
+  const [draft, setDraft] = useState<{
+    enabled?: boolean
+    deployment?: SharedVikingDeployment
+    externalUrl?: string
+    externalAuthMode?: SharedVikingAuthMode
+    externalRootKey?: string
+    clearRootKey?: boolean
+    companyWritePolicy?: CompanyWritePolicy
+    autoRecallProjects?: boolean
+    memoryMb?: string
+    cpuCores?: string
+  }>({})
+  const [confirmToggle, setConfirmToggle] = useState<boolean | null>(null)
+  const [testResult, setTestResult] = useState<{
+    ok: boolean
+    message: string
+  } | null>(null)
+
+  const enabled = draft.enabled ?? saved.enabled
+  const deployment = draft.deployment ?? saved.deployment
+  const externalUrl = draft.externalUrl ?? saved.externalUrl ?? ""
+  const externalAuthMode = draft.externalAuthMode ?? saved.externalAuthMode
+  const externalRootKey = draft.externalRootKey ?? ""
+  const clearRootKey = Boolean(draft.clearRootKey)
+  const companyWritePolicy =
+    draft.companyWritePolicy ?? saved.companyWritePolicy
+  const autoRecallProjects =
+    draft.autoRecallProjects ?? saved.autoRecallProjects
+  const savedMem = saved.memoryMb !== null ? String(saved.memoryMb) : ""
+  const savedCpu = saved.cpuCores !== null ? String(saved.cpuCores) : ""
+  const memoryMb = draft.memoryMb ?? savedMem
+  const cpuCores = draft.cpuCores ?? savedCpu
+
+  const dirty =
+    enabled !== saved.enabled ||
+    deployment !== saved.deployment ||
+    externalUrl.trim() !== (saved.externalUrl ?? "") ||
+    externalAuthMode !== saved.externalAuthMode ||
+    externalRootKey.trim() !== "" ||
+    clearRootKey ||
+    companyWritePolicy !== saved.companyWritePolicy ||
+    autoRecallProjects !== saved.autoRecallProjects ||
+    memoryMb.trim() !== savedMem ||
+    cpuCores.trim() !== savedCpu
+
+  const busy = parentBusy || op.busy
+  const team = data.config.mode === "team"
+
+  useDirtyFlag(dirty || op.busy)
+  useEffect(() => {
+    onDirtyChange?.(dirty || op.busy)
+  }, [dirty, op.busy, onDirtyChange])
+
+  function reset() {
+    setDraft({})
+    setTestResult(null)
+    op.clear("shared")
+    op.clear("test")
+  }
+
+  function buildPatch(): Partial<SharedVikingConfig> {
+    const patch: Partial<SharedVikingConfig> = {}
+    if (enabled !== saved.enabled) patch.enabled = enabled
+    if (deployment !== saved.deployment) patch.deployment = deployment
+    if (externalUrl.trim() !== (saved.externalUrl ?? "")) {
+      patch.externalUrl = externalUrl.trim() || null
+    }
+    if (externalAuthMode !== saved.externalAuthMode) {
+      patch.externalAuthMode = externalAuthMode
+    }
+    if (clearRootKey) {
+      patch.externalRootKey = null
+    } else if (externalRootKey.trim()) {
+      patch.externalRootKey = externalRootKey.trim()
+    }
+    if (companyWritePolicy !== saved.companyWritePolicy) {
+      patch.companyWritePolicy = companyWritePolicy
+    }
+    if (autoRecallProjects !== saved.autoRecallProjects) {
+      patch.autoRecallProjects = autoRecallProjects
+    }
+    if (memoryMb.trim() !== savedMem) {
+      const trimmed = memoryMb.trim()
+      if (!trimmed) patch.memoryMb = null
+      else {
+        const parsed = Number(trimmed)
+        if (!Number.isInteger(parsed) || parsed < 512 || parsed > 65536) {
+          throw new Error(
+            "Memory limit must be an integer between 512 and 65536 MB.",
+          )
+        }
+        patch.memoryMb = parsed
+      }
+    }
+    if (cpuCores.trim() !== savedCpu) {
+      const trimmed = cpuCores.trim()
+      if (!trimmed) patch.cpuCores = null
+      else {
+        const parsed = Number(trimmed)
+        if (!Number.isFinite(parsed) || parsed < 0.5 || parsed > 64) {
+          throw new Error(
+            "CPU limit must be a number between 0.5 and 64 cores.",
+          )
+        }
+        patch.cpuCores = parsed
+      }
+    }
+    return patch
+  }
+
+  async function commitSave() {
+    const patch = buildPatch()
+    const toggledOff = patch.enabled === false && saved.enabled
+    const toggledOn = patch.enabled === true && !saved.enabled
+    const updated = await saveTeamAdminConfig({ sharedViking: patch })
+    onUpdated({ config: updated.config, secrets: updated.secrets })
+    resetTeamModeCache()
+    setDraft({})
+    setTestResult(null)
+    if (updated.sharedVikingError) {
+      return {
+        warning: true,
+        message: `Saved, but syncing Shared OpenViking failed: ${updated.sharedVikingError}`,
+      }
+    }
+    if (toggledOff) {
+      return "Shared OpenViking disabled. Existing volumes were kept."
+    }
+    if (toggledOn && team) {
+      return "Shared OpenViking enabled. Idle desktops switch automatically; busy desktops switch on next restart."
+    }
+    return "Shared OpenViking settings saved."
+  }
+
+  function onSaveClick() {
+    if (enabled !== saved.enabled) {
+      setConfirmToggle(enabled)
+      return
+    }
+    void op.run("shared", commitSave)
+  }
+
+  const hint = saved.enabled
+    ? `${team ? "Active" : "Configured (Team mode off)"} · ${saved.deployment}`
+    : "Off (per-desktop OpenViking)"
+
+  return (
+    <Panel
+      title="Shared OpenViking (Company memory)"
+      hint={hint}
+      dirty={dirty}
+      defaultOpen={defaultOpen}
+    >
+      <Stack spacing={1}>
+        <Typography variant="body2">
+          Run one shared OpenViking server for the whole company in Team mode.
+          Each employee keeps private personal memory and sessions, while
+          sharing company knowledge, shared skills, and role-scoped projects.
+        </Typography>
+        {!team && (
+          <Alert severity="info">
+            Shared OpenViking takes effect only while Application mode is set to
+            Team. You can configure it now before switching.
+          </Alert>
+        )}
+        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+          <FormControlLabel
+            label="Enable shared OpenViking for Team mode"
+            control={
+              <CheckBox
+                disabled={busy}
+                checked={enabled}
+                onChange={(e) => {
+                  op.clear("shared")
+                  setDraft((prev) => ({
+                    ...prev,
+                    enabled: e.currentTarget.checked,
+                  }))
+                }}
+              />
+            }
+          />
+          {saved.enabled && team && (
+            <Chip size="small" color="success">
+              Active
+            </Chip>
+          )}
+        </Stack>
+        <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
+          <Select
+            name="shared-viking-deployment"
+            label="Deployment"
+            value={deployment}
+            disabled={busy}
+            sx={{ width: 240 }}
+            onSelect={(value: string) =>
+              setDraft((prev) => ({
+                ...prev,
+                deployment: value === "external" ? "external" : "managed",
+              }))
+            }
+          >
+            <option value="managed">Managed container (ob-vk-team)</option>
+            <option value="external">External OpenViking server</option>
+          </Select>
+          <Select
+            name="shared-viking-company-write"
+            label="Company-wide write policy"
+            value={companyWritePolicy}
+            disabled={busy}
+            sx={{ width: 240 }}
+            onSelect={(value: string) =>
+              setDraft((prev) => ({
+                ...prev,
+                companyWritePolicy: value === "all" ? "all" : "admin",
+              }))
+            }
+          >
+            <option value="admin">Admins only</option>
+            <option value="all">All employees</option>
+          </Select>
+        </Stack>
+        <FormControlLabel
+          label="Include accessible/active project context in automatic session recall"
+          control={
+            <CheckBox
+              disabled={busy}
+              checked={autoRecallProjects}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  autoRecallProjects: e.currentTarget.checked,
+                }))
+              }
+            />
+          }
+        />
+        {deployment === "managed" ? (
+          <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
+            <TextField
+              label="Container RAM (MB)"
+              type="number"
+              placeholder="3072"
+              value={memoryMb}
+              disabled={busy}
+              sx={{ width: 180 }}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  memoryMb: e.currentTarget.value,
+                }))
+              }
+            />
+            <TextField
+              label="Container CPU cores"
+              type="number"
+              placeholder="2"
+              value={cpuCores}
+              disabled={busy}
+              sx={{ width: 180 }}
+              onChange={(e) =>
+                setDraft((prev) => ({
+                  ...prev,
+                  cpuCores: e.currentTarget.value,
+                }))
+              }
+            />
+            {saved.enabled && team && (
+              <Button
+                variant="outlined"
+                disabled={busy || dirty}
+                onClick={() =>
+                  void op.run("shared", async () => {
+                    const res = await restartAdminSharedViking()
+                    return res.running
+                      ? "Shared OpenViking container restarted."
+                      : "Restart requested, but container is not running yet."
+                  })
+                }
+              >
+                Restart ob-vk-team
+              </Button>
+            )}
+          </Stack>
+        ) : (
+          <Stack spacing={1}>
+            <Stack
+              direction="row"
+              spacing={1}
+              flexWrap="wrap"
+              sx={{ rowGap: 1 }}
+            >
+              <TextField
+                label="External OpenViking URL"
+                placeholder="https://viking.company.internal"
+                value={externalUrl}
+                disabled={busy}
+                sx={{ width: 280 }}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    externalUrl: e.currentTarget.value,
+                  }))
+                }
+              />
+              <Select
+                name="shared-viking-auth-mode"
+                label="Upstream auth mode"
+                value={externalAuthMode}
+                disabled={busy}
+                sx={{ width: 200 }}
+                onSelect={(value: string) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    externalAuthMode:
+                      value === "api_key" ? "api_key" : "trusted",
+                  }))
+                }
+              >
+                <option value="trusted">Trusted gateway mode</option>
+                <option value="api_key">API key mode</option>
+              </Select>
+              <TextField
+                label="Root API key"
+                type="password"
+                placeholder={
+                  clearRootKey
+                    ? "(will be cleared on save)"
+                    : hasStoredKey
+                      ? "(stored — leave blank to keep)"
+                      : "Required"
+                }
+                value={externalRootKey}
+                disabled={busy}
+                sx={{ width: 240 }}
+                onChange={(e) =>
+                  setDraft((prev) => ({
+                    ...prev,
+                    externalRootKey: e.currentTarget.value,
+                    clearRootKey: false,
+                  }))
+                }
+              />
+            </Stack>
+            <Stack direction="row" spacing={1} flexWrap="wrap">
+              <Button
+                variant="outlined"
+                disabled={busy || !externalUrl.trim()}
+                onClick={() =>
+                  void op.run("test", async () => {
+                    setTestResult(null)
+                    try {
+                      const res = await testAdminSharedViking({
+                        url: externalUrl.trim(),
+                        authMode: externalAuthMode,
+                        rootKey: externalRootKey.trim() || undefined,
+                      })
+                      const msg = res.ok
+                        ? `Connected — health ok, admin API ok${res.accounts !== null ? ` (${res.accounts} accounts)` : ""}.`
+                        : res.error || "Connection test failed."
+                      setTestResult({ ok: res.ok, message: msg })
+                      return { message: msg, warning: !res.ok }
+                    } catch (error) {
+                      const detail =
+                        error instanceof ApiHttpError &&
+                        error.body &&
+                        typeof error.body === "object" &&
+                        typeof (error.body as { error?: unknown }).error ===
+                          "string"
+                          ? (error.body as { error: string }).error
+                          : error instanceof Error
+                            ? error.message
+                            : "Connection test failed."
+                      setTestResult({ ok: false, message: detail })
+                      throw new Error(detail)
+                    }
+                  })
+                }
+              >
+                Test connection
+              </Button>
+              {hasStoredKey && !clearRootKey && (
+                <Button
+                  variant="text"
+                  color="error"
+                  disabled={busy}
+                  onClick={() =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      externalRootKey: "",
+                      clearRootKey: true,
+                    }))
+                  }
+                >
+                  Clear stored key
+                </Button>
+              )}
+            </Stack>
+            {testResult ? (
+              <Alert severity={testResult.ok ? "success" : "error"}>
+                {testResult.message}
+              </Alert>
+            ) : (
+              op.feedback("test")
+            )}
+          </Stack>
+        )}
+        <Actions
+          label="Save shared OpenViking"
+          busy={busy}
+          dirty={dirty}
+          cancel={reset}
+          save={onSaveClick}
+        />
+        {op.feedback("shared")}
+      </Stack>
+      {confirmToggle !== null && (
+        <AccessibleDialog open onClose={() => setConfirmToggle(null)}>
+          <DialogTitle>
+            {confirmToggle
+              ? "Enable Shared OpenViking?"
+              : "Disable Shared OpenViking?"}
+          </DialogTitle>
+          <DialogContent>
+            {confirmToggle
+              ? "All Team desktops will route memory through the shared OpenViking gateway with per-employee private memory and project access control. Idle desktops restart onto the shared endpoint; busy desktops switch on their next restart. Existing per-desktop OpenViking volumes are kept intact."
+              : "Desktops will return to individual per-desktop OpenViking containers on their next idle restart. The shared OpenViking volume is kept intact."}
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setConfirmToggle(null)}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={busy}
+              onClick={() => {
+                setConfirmToggle(null)
+                void op.run("shared", commitSave)
+              }}
+            >
+              {confirmToggle ? "Enable" : "Disable"}
+            </Button>
+          </DialogActions>
+        </AccessibleDialog>
+      )}
+    </Panel>
+  )
+}

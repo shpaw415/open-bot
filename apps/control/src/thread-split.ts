@@ -236,6 +236,9 @@ export async function splitThread(opts: {
       .threadDirAssignments(userId)
       .find((row) => row.sessionId === sessionId)
     if (assignment) db.setThreadDir(userId, newId, assignment.dirId)
+    const vikingProject = db.threadVikingProject?.(userId, sessionId)
+    if (vikingProject)
+      db.setThreadVikingProject?.(userId, newId, vikingProject.projectId)
   } catch {
     // bindings re-derive on later prompts; never fail the split for them
   }

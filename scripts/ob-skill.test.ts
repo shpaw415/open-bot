@@ -198,7 +198,7 @@ test(
   "rename fetches the old skill and PUTs with previousName",
   withHome(async (home) => {
     fakeCurl(home, {
-      "GET /api/skills?name=old-name":
+      "GET /api/skills?name=old-name&scope=personal":
         '{"name":"old-name","description":"d","body":"b"}',
     })
     const result = await run(home, ["rename", "old-name", "new-name"])

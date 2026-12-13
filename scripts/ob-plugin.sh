@@ -869,7 +869,15 @@ review_check() {
 case "$cmd" in
   council)
     case "${1:-}" in
-      start) [ "$#" -eq 4 ] && [ "$3" = --from ] && [ -n "$4" ] || { usage; exit 2; } ;;
+      start)
+        if [ "$#" -eq 4 ] && [ "$3" = --from ] && [ -n "$4" ]; then
+          :
+        elif [ "$#" -eq 2 ] && [ -n "${OPEN_BOT_SESSION_ID:-}" ]; then
+          :
+        else
+          usage; exit 2
+        fi
+        ;;
       finish|check|history|test) [ "$#" -eq 2 ] || { usage; exit 2; } ;;
       *) usage; exit 2 ;;
     esac
@@ -878,9 +886,15 @@ case "$cmd" in
       printf '%s\n' "$review_result"
     else
       dir=$(realpath -e -- "$2") || exit 1
-      body=$(jq -cn --arg path "$dir" --arg action "$1" --arg from "${4:-}" '{action:$action,path:$path,from:$from}')
+      caller="${OPEN_BOT_SESSION_ID:-}"
+      body=$(jq -cn --arg path "$dir" --arg action "$1" --arg from "${4:-}" --arg caller "$caller" \
+        '{action:$action,path:$path,from:$from} + (if $caller != "" then {callerSessionId:$caller} else {} end)')
       out=$(request POST /api/plugins/council "$body" 100)
       fail_on_error "$out"
+      warning=$(printf '%s' "$out" | jq -r '.warning // empty' 2>/dev/null) || warning=""
+      if [ -n "$warning" ]; then
+        echo "ob-plugin: $warning" >&2
+      fi
       if [ "$1" = history ]; then
         printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")'
         exit 0

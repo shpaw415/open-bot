@@ -59,8 +59,19 @@ import {
 } from "./plugin-pages"
 import { discardSnapshot } from "./plugin-revision"
 import { refreshMentionClashes } from "./references"
-import { flushPendingSkills } from "./skills-routes"
+import { flushPendingSkills, type SkillScopeTarget } from "./skills-routes"
+import { sharedVikingActive } from "./team"
+import {
+  accessibleVikingProjects,
+  canWriteCompanySpace,
+  resolveUserProjectAccess,
+} from "./viking-projects"
 import { createVikingSkills, skillFileContent } from "./viking-skills"
+import {
+  resolveVikingTargetForUser,
+  vikingPersonalSkillsRoot,
+} from "./viking-target"
+import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
 
 const INIT_OUTPUT_LIMIT = 8 * 1024
@@ -177,31 +188,59 @@ export async function ensureAgentDesktop(user: User, db: Db) {
   return desktop
 }
 
-async function vikingSkills(user: User, db: Db) {
+async function vikingSkills(
+  user: User,
+  db: Db,
+  scope: SkillScopeTarget = { kind: "personal" },
+) {
+  if (sharedVikingActive(db)) {
+    const target = await resolveVikingTargetForUser(db, user.id, user.role)
+    const accountId =
+      scope.kind === "project" ? scope.accountId : COMPANY_ACCOUNT_ID
+    const effectiveRole: "admin" | "user" =
+      scope.kind === "company"
+        ? canWriteCompanySpace(db, user)
+          ? "admin"
+          : "user"
+        : scope.kind === "project"
+          ? resolveUserProjectAccess(db, user, scope.slug)?.canWrite
+            ? "admin"
+            : "user"
+          : user.role === "admin"
+            ? "admin"
+            : "user"
+    const headers = await target.headersFor({ accountId, role: effectiveRole })
+    const targetUri =
+      scope.kind === "personal"
+        ? vikingPersonalSkillsRoot(user.id)
+        : "viking://agent/skills"
+    return createVikingSkills(target.baseUrl, "", fetch, {
+      headers,
+      targetUri,
+    })
+  }
   const desktop = await ensureAgentDesktop(user, db)
   const base = await endpoint(user.id, "viking", 1933)
   return createVikingSkills(base, vikingUserKey(desktop.vikingKey))
 }
 
-// Pending skill saves (accepted while OpenViking was quota-blocked, #135)
-// sync upstream on wake — before the mirror resync below reads the list.
 export async function flushPendingVikingSkills(db: Db, userId: string) {
   const user = db.userById(userId)
   if (!user) return
-  return await flushPendingSkills(db, user, () => vikingSkills(user, db))
+  return await flushPendingSkills(db, user, (options) =>
+    vikingSkills(user, db, options?.scope),
+  )
 }
 
-// A failed sync otherwise waits indefinitely for another read or desktop wake.
-// The periodic drain recovers accepted revisions after a control restart while
-// leaving sleeping desktops asleep.
 export async function drainPendingVikingSkills(
   db: Db,
   onSynced?: (userId: string) => void,
 ) {
+  const shared = sharedVikingActive(db)
   for (const userId of db.pendingSkillUserIds()) {
     try {
       if (
-        (await desktopPhase(userId)) === "running" &&
+        (shared || (await desktopPhase(userId)) === "running") &&
         (await flushPendingVikingSkills(db, userId))
       )
         onSynced?.(userId)
@@ -217,11 +256,33 @@ export async function drainPendingVikingSkills(
 export async function resyncVikingSkillFiles(db: Db, userId: string) {
   const user = db.userById(userId)
   if (!user) return
-  const skills = await vikingSkills(user, db)
-  for (const summary of await skills.list()) {
-    const detail = await skills.get(summary.name).catch(() => null)
-    if (detail)
-      await writeVikingSkillFile(userId, detail.name, skillFileContent(detail))
+  const scopes: SkillScopeTarget[] = [{ kind: "personal" }]
+  if (sharedVikingActive(db)) {
+    scopes.push({ kind: "company" })
+    for (const access of accessibleVikingProjects(db, user, false)) {
+      scopes.push({
+        kind: "project",
+        slug: access.project.slug,
+        accountId: access.project.accountId,
+      })
+    }
+  }
+  const seen = new Set<string>()
+  for (const scope of scopes) {
+    const skills = await vikingSkills(user, db, scope).catch(() => null)
+    if (!skills) continue
+    for (const summary of await skills.list().catch(() => [])) {
+      if (seen.has(summary.name)) continue
+      const detail = await skills.get(summary.name).catch(() => null)
+      if (detail) {
+        seen.add(summary.name)
+        await writeVikingSkillFile(
+          userId,
+          detail.name,
+          skillFileContent(detail),
+        )
+      }
+    }
   }
 }
 

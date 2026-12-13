@@ -64,6 +64,8 @@ export type VikingSkillsOptions = {
   postAttempts?: number
   postRetryDelayMs?: number
   callTimeoutMs?: number
+  headers?: Record<string, string>
+  targetUri?: string
 }
 
 // A timeout is not "not reachable": the request may have landed server-side
@@ -221,6 +223,10 @@ function isPrivateSkill(uri: string) {
   return uri.startsWith("viking://user/") && uri.includes("/skills/")
 }
 
+function isAgentSkill(uri: string) {
+  return uri.startsWith("viking://agent/skills/")
+}
+
 export function createVikingSkills(
   baseUrl: string,
   apiKey: string,
@@ -239,7 +245,15 @@ export function createVikingSkills(
     options.postRetryDelayMs ?? DEFAULT_POST_RETRY_DELAY_MS
   const callTimeoutMs = options.callTimeoutMs ?? DEFAULT_CALL_TIMEOUT_MS
   const confirmBudgetMs = options.confirmBudgetMs ?? DEFAULT_CONFIRM_BUDGET_MS
+  const extraHeaders = options.headers
+  const targetUri = options.targetUri
   const root = baseUrl.replace(/\/$/, "")
+
+  function targetQuery(prefix: "?" | "&") {
+    return targetUri
+      ? `${prefix}target_uri=${encodeURIComponent(targetUri)}`
+      : ""
+  }
 
   async function call(path: string, init?: RequestInit, deadline?: number) {
     // Deadline-aware: a call inside a save never outlives the save budget
@@ -260,7 +274,8 @@ export function createVikingSkills(
         ...init,
         headers: {
           "content-type": "application/json",
-          "x-api-key": apiKey,
+          ...(apiKey ? { "x-api-key": apiKey } : {}),
+          ...extraHeaders,
           ...init?.headers,
         },
         signal: AbortSignal.timeout(remaining),
@@ -300,14 +315,38 @@ export function createVikingSkills(
     return unwrapVikingResult(body)
   }
 
+  function matchesRequestedScope(rootUri: string): boolean {
+    if (!targetUri || !rootUri) return true
+    if (targetUri === "viking://agent/skills") {
+      return isAgentSkill(rootUri)
+    }
+    if (targetUri.startsWith("viking://user/")) {
+      return isPrivateSkill(rootUri)
+    }
+    return true
+  }
+
   async function get(name: string, deadline?: number): Promise<SkillDetail> {
     const nameError = skillNameError(name)
     if (nameError) throw new HttpError(400, nameError, "skill_name")
     const result = await call(
-      `/api/v1/skills/${encodeURIComponent(name)}?include_content=true&include_files=false`,
+      `/api/v1/skills/${encodeURIComponent(name)}?include_content=true&include_files=false${targetQuery("&")}`,
       undefined,
       deadline,
     )
+    const returnedRoot =
+      isRecord(result) && typeof result.root_uri === "string"
+        ? result.root_uri
+        : isRecord(result) && typeof result.uri === "string"
+          ? result.uri
+          : ""
+    if (!matchesRequestedScope(returnedRoot)) {
+      throw new HttpError(
+        404,
+        `skill not found in scope: ${name}`,
+        "viking_skills",
+      )
+    }
     const content =
       isRecord(result) && typeof result.content === "string"
         ? result.content
@@ -339,7 +378,7 @@ export function createVikingSkills(
     let result: unknown
     try {
       result = await call(
-        `/api/v1/skills/${encodeURIComponent(name)}?include_content=false&include_files=true`,
+        `/api/v1/skills/${encodeURIComponent(name)}?include_content=false&include_files=true${targetQuery("&")}`,
         undefined,
         deadline,
       )
@@ -348,6 +387,13 @@ export function createVikingSkills(
       throw error
     }
     if (!isRecord(result) || !Array.isArray(result.files)) return []
+    const returnedRoot =
+      typeof result.root_uri === "string"
+        ? result.root_uri
+        : typeof result.uri === "string"
+          ? result.uri
+          : ""
+    if (!matchesRequestedScope(returnedRoot)) return null
     return result.files.flatMap((item) =>
       isRecord(item) && typeof item.path === "string" ? [item.path] : [],
     )
@@ -374,9 +420,13 @@ export function createVikingSkills(
   ) {
     const limit = Math.min(Date.now() + deleteWaitMs, deadline)
     for (let attempt = 0; ; attempt++) {
+      if (targetUri?.startsWith("viking://user/")) {
+        const existsInPersonal = await files(name, limit)
+        if (existsInPersonal === null) return null
+      }
       try {
         return await call(
-          `/api/v1/skills/${encodeURIComponent(name)}`,
+          `/api/v1/skills/${encodeURIComponent(name)}${targetQuery("?")}`,
           { method: "DELETE" },
           limit,
         )
@@ -538,9 +588,11 @@ export function createVikingSkills(
 
   return {
     async list(): Promise<SkillSummary[]> {
-      const result = await call("/api/v1/skills")
+      const result = await call(`/api/v1/skills${targetQuery("?")}`)
       const skills = isRecord(result) ? result.skills : result
       if (!Array.isArray(skills)) return []
+      const matchUri =
+        targetUri === "viking://agent/skills" ? isAgentSkill : isPrivateSkill
       return skills.flatMap((item) => {
         if (!isRecord(item) || typeof item.name !== "string") return []
         const uri =
@@ -549,7 +601,7 @@ export function createVikingSkills(
             : typeof item.root_uri === "string"
               ? item.root_uri
               : ""
-        if (!isPrivateSkill(uri)) return []
+        if (!matchUri(uri)) return []
         return [
           {
             name: item.name,
@@ -596,7 +648,11 @@ export function createVikingSkills(
           .join("; ")
         throw new HttpError(400, message || "skill is invalid", "skill_invalid")
       }
-      const payload = JSON.stringify({ data: data(input), wait: false })
+      const payload = JSON.stringify({
+        data: data(input),
+        wait: false,
+        ...(targetUri ? { target_uri: targetUri } : {}),
+      })
       if (previousName && previousName !== input.name) {
         // Rename keeps the loss-proof order: the new name lands first, the
         // old one is removed only after — a failure here leaves a duplicate,
@@ -660,7 +716,11 @@ export function createVikingSkills(
             let restored = false
             try {
               await postSkill(
-                JSON.stringify({ data: data(snapshot), wait: false }),
+                JSON.stringify({
+                  data: data(snapshot),
+                  wait: false,
+                  ...(targetUri ? { target_uri: targetUri } : {}),
+                }),
                 deadline + 5_000,
                 () => bodyLanded(snapshot),
               )

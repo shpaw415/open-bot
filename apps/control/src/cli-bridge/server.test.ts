@@ -775,6 +775,44 @@ test("a thread that is not a known one's continuation starts another session", a
   ).toContain("a different reply")
 })
 
+test("a tail-forked thread with a new session id in system starts a fresh ACP session", async () => {
+  const { log, fetch } = acpBridge("acp-tail-fork")
+  const sysFor = (id: string) => ({
+    role: "system",
+    content: `This thread's screen id (also your session id, for ob-thread --from) is ${id}.`,
+  })
+  const first = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [sysFor("ses_orig"), user("hello")],
+    }),
+  )
+  const firstReply = (
+    (await first.json()) as { choices: { message: { content: string } }[] }
+  ).choices[0]?.message.content
+  const forked = await fetch(
+    req("/v1/chat/completions", {
+      model: AGY_MODEL,
+      messages: [
+        sysFor("ses_fork"),
+        user("hello"),
+        { role: "assistant", content: firstReply ?? "" },
+        user("follow up in fork"),
+      ],
+    }),
+  )
+  expect(forked.status).toBe(200)
+  const created = of(log, "session/new")
+  expect(created).toHaveLength(2)
+  expect(
+    (
+      created[1]?.params as {
+        _meta?: { antigravity?: { systemPrompt?: { append?: string } } }
+      }
+    )?._meta?.antigravity?.systemPrompt?.append,
+  ).toContain("ses_fork")
+})
+
 test("a follow-up's images ride as content blocks", async () => {
   const { log, fetch } = acpBridge("acp-image")
   await fetch(

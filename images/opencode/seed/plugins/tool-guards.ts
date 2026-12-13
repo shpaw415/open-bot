@@ -377,7 +377,8 @@ const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
 // must sit on word boundaries so PE cannot match "open".
 function identifierOverlap(hit: VikingHit, tokens: string[]): number {
   if (!tokens.length) return 0
-  const raw = `${hit.uri}\n${hit.body.split(/^\s*## Relations\s*$/im, 1)[0]}`.toLowerCase()
+  const raw =
+    `${hit.uri}\n${hit.body.split(/^\s*## Relations\s*$/im, 1)[0]}`.toLowerCase()
   const flat = squash(raw)
   let count = 0
   for (const token of tokens) {
@@ -385,7 +386,13 @@ function identifierOverlap(hit: VikingHit, tokens: string[]): number {
     const found =
       needle.length >= 4 && !/\d/.test(needle)
         ? flat.includes(needle)
-        : new RegExp(`(^|[^a-z0-9])${token.toLowerCase().split(/[^a-z0-9]+/).map(escapeRe).join("[-_./]*")}($|[^a-z0-9])`).test(raw)
+        : new RegExp(
+            `(^|[^a-z0-9])${token
+              .toLowerCase()
+              .split(/[^a-z0-9]+/)
+              .map(escapeRe)
+              .join("[-_./]*")}($|[^a-z0-9])`,
+          ).test(raw)
     if (found) count++
   }
   return count
@@ -538,8 +545,10 @@ function boundVikingFind(text: string, bounds: VikingBounds = {}): string {
   }
   if (budgetReached)
     notes.push("(open-bot) total budget reached — later hits are URI-only")
-  if (ranked.some(({hit}, i) => hits[i] !== hit))
-    notes.push("(open-bot) ordered by identifier overlap; percentages are upstream semantic scores")
+  if (ranked.some(({ hit }, i) => hits[i] !== hit))
+    notes.push(
+      "(open-bot) ordered by identifier overlap; percentages are upstream semantic scores",
+    )
   if (notes.length === 0) return text
   return `Found ${hits.length} item(s):\n${notes.join("\n")}\n\n${blocks.join("\n")}\n\n${VIKING_TRAILER}`
 }
@@ -860,11 +869,27 @@ async function guardsWith(
   }
 
   return {
+    "shell.env": async (
+      input: { cwd?: string; sessionID?: string; callID?: string },
+      output: { env?: Record<string, string> },
+    ) => {
+      if (
+        typeof input?.sessionID === "string" &&
+        input.sessionID &&
+        output?.env &&
+        typeof output.env === "object"
+      ) {
+        output.env.OPEN_BOT_SESSION_ID = input.sessionID
+      }
+    },
     "tool.execute.before": async (input: BeforeInput, output: BeforeOutput) => {
       const args = output?.args
-      if (input.tool === "openviking_remember" && Array.isArray(args?.messages)) {
+      if (
+        input.tool === "openviking_remember" &&
+        Array.isArray(args?.messages)
+      ) {
         const stamp = `[open-bot actor=${input.sessionID} phase=historical at=${new Date().toISOString()}; file assignments expire at phase end or council close; completed outcomes supersede claims]`
-        args.messages = args.messages.map(message =>
+        args.messages = args.messages.map((message) =>
           message?.role === "assistant" && typeof message.content === "string"
             ? { ...message, content: `${stamp}\n${message.content}` }
             : message,
@@ -942,14 +967,17 @@ async function guardsWith(
         const result = output as { content?: unknown; output?: unknown }
         if (
           Array.isArray(uris) &&
-          uris.some((uri) => typeof uri === "string" && uri.includes("/memories/"))
+          uris.some(
+            (uri) => typeof uri === "string" && uri.includes("/memories/"),
+          )
         ) {
           const notice = {
             type: "text",
             text: "(open-bot) Historical memory. Worker file assignments expire at council close. A completed release supersedes an active claim. Verify the current council and working tree before assigning files; this read does not establish current ownership.",
           }
           if (Array.isArray(result?.content)) result.content.unshift(notice)
-          if (typeof result?.output === "string") result.output = `${notice.text}\n${result.output}`
+          if (typeof result?.output === "string")
+            result.output = `${notice.text}\n${result.output}`
         }
       }
     },
