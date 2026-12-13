@@ -14,15 +14,37 @@ export const PERSONAL_TEAM: TeamInfo = {
 }
 
 let teamCache: Promise<TeamInfo> | null = null
+// Mounted `useTeamMode` consumers, re-resolved whenever the cache resets so a
+// team change made in another view (or announced by the control plane)
+// reaches views already rendered with the previous mode/lock.
+const teamListeners = new Set<() => void>()
+let notifyQueued = false
 
+function notifyTeamListeners() {
+  // One read per burst, however many views reset the cache in the same tick.
+  if (notifyQueued) return
+  notifyQueued = true
+  queueMicrotask(() => {
+    notifyQueued = false
+    for (const listener of teamListeners) listener()
+  })
+}
+
+/** Drop the cached mode/locks; every mounted `useTeamMode` re-reads them. */
 export function resetTeamModeCache() {
   teamCache = null
+  notifyTeamListeners()
 }
 
 export function loadTeamMode(): Promise<TeamInfo> {
   teamCache ??= api<{ team?: TeamInfo }>("/api/keys")
     .then((body) => body.team ?? PERSONAL_TEAM)
-    .catch(() => PERSONAL_TEAM)
+    .catch(() => {
+      // A failed read must not freeze "personal" for the whole page session:
+      // forget it so the next mount (or reset) asks again.
+      teamCache = null
+      return PERSONAL_TEAM
+    })
   return teamCache
 }
 
@@ -30,11 +52,16 @@ export function useTeamMode(): TeamInfo {
   const [team, setTeam] = useState<TeamInfo>(PERSONAL_TEAM)
   useEffect(() => {
     let alive = true
-    void loadTeamMode().then((next) => {
-      if (alive) setTeam(next)
-    })
+    const load = () => {
+      void loadTeamMode().then((next) => {
+        if (alive) setTeam(next)
+      })
+    }
+    load()
+    teamListeners.add(load)
     return () => {
       alive = false
+      teamListeners.delete(load)
     }
   }, [])
   return team

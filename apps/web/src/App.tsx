@@ -24,14 +24,14 @@ import {
   useLocationSearch,
 } from "./back-nav"
 import { Config } from "./Config"
-import { ConversationsProvider } from "./conversations"
 import { CronView } from "./CronView"
+import { ConversationsProvider } from "./conversations"
 import { Dashboard } from "./Dashboard"
 import { clearComposerSeed, setComposerSeed } from "./dashboard-data"
 import { useOverlayA11y } from "./dialog-a11y"
 import { dirtyForms } from "./dirty-form"
 import { Help } from "./Help"
-import { useMobile } from "./hooks"
+import { useEventStream, useMobile } from "./hooks"
 import {
   AdminPanelSettingsIcon,
   AppsIcon,
@@ -83,6 +83,7 @@ import {
 } from "./split"
 import Stack from "./stack"
 import { Tip } from "./Tip"
+import { resetTeamModeCache } from "./team"
 import { NAV } from "./texts"
 import { useThemeMode } from "./theme"
 import { Workspace } from "./Workspace"
@@ -311,6 +312,21 @@ export function App() {
   )
   const mobile = useMobile()
   const { mode, toggle } = useThemeMode()
+  // The admin changed the team config while this tab was open: drop the
+  // cached mode/locks (Config's model selector, Keys, Watchdog, Voice) and
+  // re-read the effective model, which the team lock can change.
+  const { subscribe: subscribeStream } = useEventStream(me !== null)
+  useEffect(
+    () =>
+      subscribeStream((event) => {
+        if (event.type !== "team.changed") return
+        resetTeamModeCache()
+        void api<Me>("/api/me")
+          .then(setMe)
+          .catch(() => {})
+      }),
+    [subscribeStream],
+  )
 
   const announce = useCallback(() => {
     window.dispatchEvent(new CustomEvent("ob-navigate"))

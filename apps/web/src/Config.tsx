@@ -812,7 +812,10 @@ export function Config({
           me,
           onChanged,
           readOnly,
-          team.lockModelPicker,
+          // Same rule as the server (`effectiveSelection`, PUT /api/model):
+          // the team lock binds non-admins only, so an admin's own default
+          // model stays editable while the lock is on.
+          team.lockModelPicker && me.role !== "admin",
         )}
       </Stack>
     </Box>

@@ -31,6 +31,7 @@ import { destroyUserSandboxes } from "./sandbox"
 import { DISK_CAP_KEY, desktopDiskMaxGb, MAX_DISK_CAP_GB } from "./stats"
 import { system1ProviderById, system1ProviderPublic } from "./system1"
 import {
+  announceTeamChange,
   getTeamConfig,
   getTeamOpencodeAuth,
   redactTeamConfig,
@@ -393,6 +394,9 @@ export async function handleAdmin(
           console.error(`team fan-out ${result.userId}: ${result.error}`)
         }
       }
+      // Mode and lock changes reach already-open dashboards: they drop the
+      // cached lock state and re-read their effective model.
+      announceTeamChange(db, hub)
     }
     const { config, secrets } = redactTeamConfig(saved)
     return json({ config, secrets })
@@ -440,6 +444,7 @@ export async function handleAdmin(
       providers: providerOverlayFromUser(db, actor.id),
     })
     await applyTeamChange(db, hub, { configChanged: true })
+    announceTeamChange(db, hub)
     const { config, secrets } = redactTeamConfig(saved)
     return json({
       config,

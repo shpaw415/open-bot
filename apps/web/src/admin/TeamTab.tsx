@@ -49,6 +49,7 @@ import {
   parseCpuCoresInput,
   parseMemoryInput,
   parseQuotaCapInput,
+  resetTeamModeCache,
   TEAM_OVERLAY_SECTIONS,
   teamKeysPayload,
 } from "../team"
@@ -417,6 +418,9 @@ export function TeamTab({
       setData((prev) =>
         prev ? { ...prev, config: body.config, secrets: body.secrets } : prev,
       )
+      // Mode and lock changes apply to views already open in this page
+      // session (Config's default-model selector, Keys, Watchdog, Voice).
+      resetTeamModeCache()
       setNotice(message)
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "save failed")
@@ -455,6 +459,7 @@ export function TeamTab({
           : prev,
       )
       setOverlay(overlayDraft(body.config.providers))
+      resetTeamModeCache()
       setNotice("Imported your keys and provider config as the shared set.")
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "import failed")
