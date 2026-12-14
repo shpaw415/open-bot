@@ -1,13 +1,13 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
-import Paper from "@shpaw415/mui-lite/Paper"
-import Tabs, { Tab } from "@shpaw415/mui-lite/Tabs"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
+import AgentOrb from "./AgentOrb"
+import "./login.css"
 import { ApiHttpError, api, type Me } from "./api"
-import { DarkModeIcon, LightModeIcon, LoginIcon, PersonAddIcon } from "./icons"
+import { DarkModeIcon, LightModeIcon } from "./icons"
 import Stack from "./stack"
 import { Tip } from "./Tip"
 import { useThemeMode } from "./theme"
@@ -32,20 +32,51 @@ function ThemeToggle() {
   )
 }
 
-function Centered({ children }: { children: React.ReactNode }) {
+function SignInLayout({ children, action }: {
+  children: React.ReactNode
+  action?: React.ReactNode
+}) {
   return (
-    <Stack
-      alignItems="center"
-      justifyContent="center"
-      sx={{ minHeight: "100dvh", overflow: "auto", p: 2 }}
-    >
-      <Paper
-        elevation={2}
-        sx={{ p: 3, width: "100%", maxWidth: 400, my: "auto" }}
-      >
-        {children}
-      </Paper>
-    </Stack>
+    <main className="ob-login">
+      <div className="ob-login-entry">
+        <div className="ob-login-dust" aria-hidden="true">
+          {Array.from({ length: 48 }, (_, i) => (
+            <i key={i} style={{
+              left: `${(i * 37 + 9) % 101}%`,
+              top: `${(i * i * 13 + 17) % 103}%`,
+              animationDelay: `${-i * 1.7}s`,
+            }} />
+          ))}
+        </div>
+        <div className="ob-login-panel">
+          <header>
+            <img src="/logo-mark.png" alt="" width={28} height={28} />
+            <strong>open-bot</strong>
+            {action}
+            <ThemeToggle />
+          </header>
+          {children}
+        </div>
+      </div>
+      <aside className="ob-login-welcome">
+        <div className="ob-login-orbit" aria-hidden="true">
+          <svg viewBox="-220 -220 440 440" fill="none" stroke="currentColor">
+            <circle r="200" opacity=".23" />
+            <circle r="188" pathLength="180" strokeDasharray=".17 .83" strokeWidth="6" opacity=".48" />
+            <circle r="162" opacity=".32" />
+            <g className="ob-login-dial">
+              <circle r="175" pathLength="100" strokeDasharray="17 2 3 20 6 2" strokeWidth="2" />
+              <circle r="200" pathLength="100" strokeDasharray="7 43" strokeWidth="3" />
+              <circle cy="-200" r="4" fill="white" />
+              <circle cy="200" r="4" fill="white" />
+            </g>
+            <path d="M0 -218 5 -208H-5Z M0 218 5 208H-5Z M-218 0h28 M218 0h-28" />
+          </svg>
+          <AgentOrb state="working" size={320} />
+        </div>
+        <p>Bienvenue <span>dans votre espace de travail</span></p>
+      </aside>
+    </main>
   )
 }
 
@@ -86,7 +117,7 @@ export function SetCredentials({
   }
 
   return (
-    <Centered>
+    <SignInLayout>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -94,7 +125,6 @@ export function SetCredentials({
         }}
       >
         <Stack spacing={2}>
-          <ThemeToggle />
           <Stack spacing={0.5}>
             <Typography variant="h5" component="h1">
               Définir la connexion
@@ -138,7 +168,7 @@ export function SetCredentials({
           </Button>
         </Stack>
       </form>
-    </Centered>
+    </SignInLayout>
   )
 }
 
@@ -214,7 +244,7 @@ function SecondFactorStep({
   }
 
   return (
-    <Centered>
+    <SignInLayout>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -227,7 +257,6 @@ function SecondFactorStep({
         }}
       >
         <Stack spacing={2}>
-          <ThemeToggle />
           <Stack spacing={0.5}>
             <Typography variant="h5" component="h1">
               Vérification en deux étapes
@@ -272,7 +301,7 @@ function SecondFactorStep({
           </Button>
         </Stack>
       </form>
-    </Centered>
+    </SignInLayout>
   )
 }
 
@@ -356,50 +385,29 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
   }
 
   return (
-    <Centered>
-      {/* A real form: Enter submits, password managers fill correctly. */}
+    <SignInLayout
+      action={
+        <button
+          className="ob-login-mode"
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            setMode(mode === "login" ? "register" : "login")
+            setError("")
+          }}
+        >
+          {mode === "login" ? "Créer un compte" : "Se connecter"}
+        </button>
+      }
+    >
       <form
+        aria-label={mode === "login" ? "Se connecter" : "Créer un compte"}
         onSubmit={(event) => {
           event.preventDefault()
           void submit()
         }}
       >
-        <Stack spacing={2}>
-          <ThemeToggle />
-          <Stack spacing={0.5}>
-            <img
-              src="/logo.png"
-              alt=""
-              width={58}
-              height={58}
-              style={{
-                marginLeft: "auto",
-                marginRight: "auto",
-                scale: 2.3,
-              }}
-            />
-            <Typography variant="h5" component="h1">
-              open-bot
-            </Typography>
-            <Typography variant="body2" color="textSecondary">
-              Votre assistant pour déléguer des tâches : conversations,
-              fichiers, applications et automatisations.
-            </Typography>
-          </Stack>
-          <Tabs
-            value={mode}
-            onChange={(_event, value) => {
-              setMode(String(value) as "login" | "register")
-              setError("")
-            }}
-          >
-            <Tab label="Connexion" value="login" icon={<LoginIcon />} />
-            <Tab
-              label="Créer un compte"
-              value="register"
-              icon={<PersonAddIcon />}
-            />
-          </Tabs>
+        <Stack spacing={1.5}>
           {error ? (
             <Alert severity="error" role="alert">
               {error}
@@ -464,8 +472,7 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
           </Button>
           {mode === "login" ? (
             <Typography variant="caption" color="textSecondary">
-              Mot de passe oublié? Contactez l’administrateur de votre instance
-              Open-bot.
+              Mot de passe oublié? Contactez votre administrateur.
             </Typography>
           ) : (
             <Typography variant="caption" color="textSecondary">
@@ -491,6 +498,6 @@ export function Login({ onLogin }: { onLogin: (me: Me) => void }) {
           </details>
         </Stack>
       </form>
-    </Centered>
+    </SignInLayout>
   )
 }
