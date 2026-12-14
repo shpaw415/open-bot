@@ -250,9 +250,13 @@ export function TeamTab(props: Props) {
                         const result = await saveTeamAdminKey(
                           teamKeysPayload(id, entry.fields, values),
                         )
-                        setData({ ...data, ...result })
+                        setData((prev) =>
+                          prev ? { ...prev, ...result } : prev,
+                        )
                         clear()
-                        return `Shared ${entry.label} key saved.`
+                        return result.applying
+                          ? `Shared ${entry.label} key saved. Applying changes in the background…`
+                          : `Shared ${entry.label} key saved.`
                       })
                     }
                   />
@@ -433,16 +437,45 @@ export function TeamTab(props: Props) {
                             throw new Error(
                               "Enter a non-blank value or cancel the edit.",
                             )
-                          setData({
-                            ...data,
-                            ...(await saveTeamAdminConfig({ providers })),
+                          const updated = await saveTeamAdminConfig({
+                            providers,
                           })
+                          setData((prev) =>
+                            prev ? { ...prev, ...updated } : prev,
+                          )
                           clearProvider(id)
+                          if (updated.sharedVikingError) {
+                            return {
+                              warning: true,
+                              message: `${title} settings saved, but syncing Shared OpenViking failed: ${updated.sharedVikingError}`,
+                            }
+                          }
+                          if (
+                            updated.applying ||
+                            updated.sharedVikingApplying
+                          ) {
+                            return `${title} settings saved. Applying container changes in the background…`
+                          }
                           return `${title} settings saved.`
                         })
                       }
                     />
                     {op.feedback(id)}
+                    {id === "viking" && data.sharedVikingStatus?.applying && (
+                      <Alert severity="info">
+                        {data.sharedVikingStatus.phase === "restarting"
+                          ? "Restarting ob-vk-team in the background…"
+                          : "Applying OpenViking container changes in the background…"}
+                      </Alert>
+                    )}
+                    {id === "viking" &&
+                      !data.sharedVikingStatus?.applying &&
+                      data.sharedVikingStatus?.lastError && (
+                        <Alert severity="error">
+                          Shared OpenViking sync failed:{" "}
+                          {data.sharedVikingStatus.lastError}
+                        </Alert>
+                      )}
                   </Panel>
                 )
               },

@@ -352,6 +352,18 @@ export type TeamQuotaUser = {
   cpuCores: number | null
 }
 
+export type SharedVikingStatus = {
+  enabled: boolean
+  active: boolean
+  deployment: SharedVikingDeployment
+  applying: boolean
+  phase: "idle" | "syncing" | "restarting"
+  running: boolean | null
+  lastError: string | null
+  lastErrorCode: string | null
+  updatedAt: number | null
+}
+
 export type TeamAdminBody = {
   config: TeamAdminConfig
   secrets: TeamSecretMarkers
@@ -363,6 +375,7 @@ export type TeamAdminBody = {
   keys: TeamKeyState[]
   opencodeAuth?: TeamOpencodeAuthState
   openaiOauth?: TeamOpenAiOauthState
+  sharedVikingStatus?: SharedVikingStatus
 }
 
 export type TeamOpencodeAuthState = {
@@ -396,22 +409,36 @@ export function fetchTeamAdmin(): Promise<TeamAdminBody> {
 export function saveTeamAdminConfig(patch: TeamConfigPatch): Promise<{
   config: TeamAdminConfig
   secrets: TeamSecretMarkers
+  applying?: boolean
+  sharedVikingApplying?: boolean
   sharedVikingError?: string
+  sharedVikingErrorCode?: string
+  sharedVikingStatus?: SharedVikingStatus
 }> {
   return api<{
     config: TeamAdminConfig
     secrets: TeamSecretMarkers
+    applying?: boolean
+    sharedVikingApplying?: boolean
     sharedVikingError?: string
+    sharedVikingErrorCode?: string
+    sharedVikingStatus?: SharedVikingStatus
   }>("/api/admin/team", {
     method: "PUT",
     body: JSON.stringify(patch),
   })
 }
 
-export function saveTeamAdminKey(
-  payload: Record<string, string>,
-): Promise<{ keys: TeamKeyState[] }> {
-  return api<{ keys: TeamKeyState[] }>("/api/admin/team/keys", {
+export function saveTeamAdminKey(payload: Record<string, string>): Promise<{
+  keys: TeamKeyState[]
+  applying?: boolean
+  sharedVikingStatus?: SharedVikingStatus
+}> {
+  return api<{
+    keys: TeamKeyState[]
+    applying?: boolean
+    sharedVikingStatus?: SharedVikingStatus
+  }>("/api/admin/team/keys", {
     method: "PUT",
     body: JSON.stringify(payload),
   })
@@ -423,6 +450,8 @@ export function importTeamAdmin(): Promise<{
   keys: TeamKeyState[]
   opencodeAuth?: TeamOpencodeAuthState
   openaiOauth?: TeamOpenAiOauthState
+  sharedVikingStatus?: SharedVikingStatus
+  applying?: boolean
 }> {
   return api<{
     config: TeamAdminConfig
@@ -430,6 +459,8 @@ export function importTeamAdmin(): Promise<{
     keys: TeamKeyState[]
     opencodeAuth?: TeamOpencodeAuthState
     openaiOauth?: TeamOpenAiOauthState
+    sharedVikingStatus?: SharedVikingStatus
+    applying?: boolean
   }>("/api/admin/team/import", { method: "POST" })
 }
 
@@ -562,9 +593,15 @@ export function testAdminSharedViking(body: {
   })
 }
 
+export function fetchAdminSharedVikingStatus(): Promise<SharedVikingStatus> {
+  return api<SharedVikingStatus>("/api/admin/team/viking/status")
+}
+
 export function restartAdminSharedViking(): Promise<{
   ok: boolean
   running: boolean
+  applying?: boolean
+  status?: SharedVikingStatus
 }> {
   return api("/api/admin/team/viking/restart", { method: "POST" })
 }

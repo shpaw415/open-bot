@@ -5,7 +5,7 @@ import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -14,10 +14,12 @@ import AccessibleDialog, {
 import {
   ApiHttpError,
   type CompanyWritePolicy,
+  fetchAdminSharedVikingStatus,
   restartAdminSharedViking,
   type SharedVikingAuthMode,
   type SharedVikingConfig,
   type SharedVikingDeployment,
+  type SharedVikingStatus,
   saveTeamAdminConfig,
   type TeamAdminBody,
   testAdminSharedViking,
@@ -34,8 +36,9 @@ type Props = {
   defaultOpen?: boolean
   onDirtyChange?: (dirty: boolean) => void
   onUpdated: (patch: {
-    config: TeamAdminBody["config"]
-    secrets: TeamAdminBody["secrets"]
+    config?: TeamAdminBody["config"]
+    secrets?: TeamAdminBody["secrets"]
+    sharedVikingStatus?: SharedVikingStatus
   }) => void
 }
 
@@ -108,11 +111,31 @@ export function TeamSharedViking({
 
   const busy = parentBusy || op.busy
   const team = data.config.mode === "team"
+  const liveStatus = data.sharedVikingStatus
+  const onUpdatedRef = useRef(onUpdated)
+  onUpdatedRef.current = onUpdated
 
   useDirtyFlag(dirty || op.busy)
   useEffect(() => {
     onDirtyChange?.(dirty || op.busy)
   }, [dirty, op.busy, onDirtyChange])
+
+  useEffect(() => {
+    if (!liveStatus?.applying) return
+    let active = true
+    const poll = () => {
+      void fetchAdminSharedVikingStatus()
+        .then((next) => {
+          if (active) onUpdatedRef.current({ sharedVikingStatus: next })
+        })
+        .catch(() => {})
+    }
+    const timer = setInterval(poll, 2_000)
+    return () => {
+      active = false
+      clearInterval(timer)
+    }
+  }, [liveStatus?.applying])
 
   function reset() {
     setDraft({})
@@ -176,7 +199,13 @@ export function TeamSharedViking({
     const toggledOff = patch.enabled === false && saved.enabled
     const toggledOn = patch.enabled === true && !saved.enabled
     const updated = await saveTeamAdminConfig({ sharedViking: patch })
-    onUpdated({ config: updated.config, secrets: updated.secrets })
+    onUpdated({
+      config: updated.config,
+      secrets: updated.secrets,
+      ...(updated.sharedVikingStatus
+        ? { sharedVikingStatus: updated.sharedVikingStatus }
+        : {}),
+    })
     resetTeamModeCache()
     setDraft({})
     setTestResult(null)
@@ -185,6 +214,15 @@ export function TeamSharedViking({
         warning: true,
         message: `Saved, but syncing Shared OpenViking failed: ${updated.sharedVikingError}`,
       }
+    }
+    if (updated.sharedVikingApplying || updated.applying) {
+      if (toggledOn && team) {
+        return "Shared OpenViking enabled. Starting ob-vk-team and switching idle desktops in the background…"
+      }
+      if (toggledOff) {
+        return "Shared OpenViking disabled. Applying changes in the background…"
+      }
+      return "Shared OpenViking settings saved. Applying changes in the background…"
     }
     if (toggledOff) {
       return "Shared OpenViking disabled. Existing volumes were kept."
@@ -203,8 +241,28 @@ export function TeamSharedViking({
     void op.run("shared", commitSave)
   }
 
+  const runtimeTag = liveStatus?.applying
+    ? liveStatus.phase === "restarting"
+      ? "Restarting…"
+      : "Syncing…"
+    : liveStatus?.lastError
+      ? "Error"
+      : saved.enabled && team && saved.deployment === "managed"
+        ? liveStatus?.running === true
+          ? "Running"
+          : liveStatus?.running === false
+            ? "Stopped"
+            : null
+        : null
+
   const hint = saved.enabled
-    ? `${team ? "Active" : "Configured (Team mode off)"} · ${saved.deployment}`
+    ? [
+        team ? "Active" : "Configured (Team mode off)",
+        saved.deployment,
+        runtimeTag,
+      ]
+        .filter(Boolean)
+        .join(" · ")
     : "Off (per-desktop OpenViking)"
 
   return (
@@ -248,7 +306,42 @@ export function TeamSharedViking({
               Active
             </Chip>
           )}
+          {liveStatus?.applying && (
+            <Chip size="small" color="primary">
+              {liveStatus.phase === "restarting" ? "Restarting…" : "Syncing…"}
+            </Chip>
+          )}
+          {!liveStatus?.applying &&
+            saved.enabled &&
+            team &&
+            saved.deployment === "managed" &&
+            liveStatus?.running === true && (
+              <Chip size="small" color="success">
+                Running
+              </Chip>
+            )}
+          {!liveStatus?.applying &&
+            saved.enabled &&
+            team &&
+            saved.deployment === "managed" &&
+            liveStatus?.running === false && (
+              <Chip size="small" color="warning">
+                Stopped
+              </Chip>
+            )}
         </Stack>
+        {liveStatus?.applying && (
+          <Alert severity="info">
+            {liveStatus.phase === "restarting"
+              ? "Restarting ob-vk-team in the background… Status updates automatically."
+              : "Applying Shared OpenViking container changes in the background… Status updates automatically."}
+          </Alert>
+        )}
+        {!liveStatus?.applying && liveStatus?.lastError && (
+          <Alert severity="error">
+            Shared OpenViking sync failed: {liveStatus.lastError}
+          </Alert>
+        )}
         <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
           <Select
             name="shared-viking-deployment"
@@ -331,17 +424,25 @@ export function TeamSharedViking({
             {saved.enabled && team && (
               <Button
                 variant="outlined"
-                disabled={busy || dirty}
+                disabled={busy || dirty || Boolean(liveStatus?.applying)}
                 onClick={() =>
                   void op.run("shared", async () => {
                     const res = await restartAdminSharedViking()
+                    if (res.status) {
+                      onUpdated({ sharedVikingStatus: res.status })
+                    }
+                    if (res.applying) {
+                      return "Restart started for ob-vk-team. Waiting for container health…"
+                    }
                     return res.running
                       ? "Shared OpenViking container restarted."
                       : "Restart requested, but container is not running yet."
                   })
                 }
               >
-                Restart ob-vk-team
+                {liveStatus?.applying && liveStatus.phase === "restarting"
+                  ? "Restarting ob-vk-team…"
+                  : "Restart ob-vk-team"}
               </Button>
             )}
           </Stack>

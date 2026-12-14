@@ -89,4 +89,54 @@ describe("TeamSharedViking", () => {
     expect(html).toContain("Clear stored key")
     expect(html).toContain("(stored — leave blank to keep)")
   })
+
+  test("renders live applying and error states for managed shared OpenViking", () => {
+    const syncingHtml = renderToStaticMarkup(
+      <TeamSharedViking
+        data={{
+          ...baseData,
+          sharedVikingStatus: {
+            enabled: true,
+            active: true,
+            deployment: "managed",
+            applying: true,
+            phase: "restarting",
+            running: false,
+            lastError: null,
+            lastErrorCode: null,
+            updatedAt: 1_700_000_000_000,
+          },
+        }}
+        busy={false}
+        defaultOpen
+        onUpdated={() => {}}
+      />,
+    )
+    expect(syncingHtml).toContain("Restarting…")
+    expect(syncingHtml).toContain("Restarting ob-vk-team in the background")
+
+    const errorHtml = renderToStaticMarkup(
+      <TeamSharedViking
+        data={{
+          ...baseData,
+          sharedVikingStatus: {
+            enabled: true,
+            active: true,
+            deployment: "managed",
+            applying: false,
+            phase: "idle",
+            running: false,
+            lastError: "embedding dimension mismatch (1024 vs 1536)",
+            lastErrorCode: "viking_embedding_rebuild_required",
+            updatedAt: 1_700_000_000_000,
+          },
+        }}
+        busy={false}
+        defaultOpen
+        onUpdated={() => {}}
+      />,
+    )
+    expect(errorHtml).toContain("Stopped")
+    expect(errorHtml).toContain("embedding dimension mismatch (1024 vs 1536)")
+  })
 })

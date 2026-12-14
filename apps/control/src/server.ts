@@ -2418,7 +2418,7 @@ async function api(
     return json(resolveQuota(db, user.id, Date.now()))
   }
   if (url.pathname.startsWith("/api/admin/")) {
-    return handleAdmin(req, url, db, user, hub)
+    return handleAdmin(req, url, db, user, hub, holdOpen)
   }
   if (url.pathname === "/api/invites" && req.method === "POST") {
     if (user.role !== "admin") return json({ error: "admin only" }, 403)

@@ -21,8 +21,13 @@ import {
   projectVirtualRoot,
 } from "./viking-projects"
 import {
+  adminApplyWaitMs,
   ensureManagedSharedViking,
+  getSharedVikingStatus,
+  resolveSharedVikingSpec,
+  scheduleSharedVikingJob,
   testSharedVikingConnection,
+  waitForJob,
 } from "./viking-shared"
 import {
   buildUpstreamHeaders,
@@ -132,10 +137,19 @@ export async function handleAdminViking(
   db: Db,
   actor: User,
   hub?: EventHub,
+  holdOpen?: () => void,
 ): Promise<Response | null> {
   if (!url.pathname.startsWith("/api/admin/team/viking")) return null
 
+  if (
+    url.pathname === "/api/admin/team/viking/status" &&
+    req.method === "GET"
+  ) {
+    return json(await getSharedVikingStatus(db))
+  }
+
   if (url.pathname === "/api/admin/team/viking/test" && req.method === "POST") {
+    holdOpen?.()
     const body = await readJson(req)
     const cfg = getTeamConfig(db).sharedViking
     const rawUrl =
@@ -183,6 +197,7 @@ export async function handleAdminViking(
     url.pathname === "/api/admin/team/viking/restore" &&
     req.method === "POST"
   ) {
+    holdOpen?.()
     const body = await readJson(req)
     const backupId = String(body.backupId ?? "").trim()
     if (!backupIdOk(backupId)) {
@@ -190,14 +205,27 @@ export async function handleAdminViking(
     }
     const wasRunning = await sharedVikingRunning().catch(() => false)
     let restored = false
-    await withRestoreSource(backupId, async () => {
-      if (wasRunning) await stopSharedViking()
-      restored = await restoreSharedVikingVolume(backupId)
-      resetVikingAccountCache()
-      if (restored && sharedVikingActive(db)) {
-        await ensureManagedSharedViking(db)
+    try {
+      await withRestoreSource(backupId, async () => {
+        if (wasRunning) await stopSharedViking()
+        restored = await restoreSharedVikingVolume(backupId)
+        resetVikingAccountCache()
+        if (restored && sharedVikingActive(db)) {
+          await ensureManagedSharedViking(db)
+        }
+      })
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          error.status,
+        )
       }
-    })
+      return json(
+        { error: error instanceof Error ? error.message : "restore failed" },
+        500,
+      )
+    }
     if (!restored) {
       return json(
         { error: "backup does not contain a shared OpenViking volume" },
@@ -211,6 +239,7 @@ export async function handleAdminViking(
     url.pathname === "/api/admin/team/viking/restart" &&
     req.method === "POST"
   ) {
+    holdOpen?.()
     if (!sharedVikingActive(db)) {
       return json({ error: "shared OpenViking is not enabled" }, 400)
     }
@@ -221,16 +250,54 @@ export async function handleAdminViking(
         400,
       )
     }
-    await stopSharedViking()
-    resetVikingAccountCache()
-    await ensureManagedSharedViking(db)
-    return json({ ok: true, running: await sharedVikingRunning() })
+    try {
+      resolveSharedVikingSpec(db)
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          error.status,
+        )
+      }
+      return json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "shared OpenViking configuration is incomplete",
+        },
+        400,
+      )
+    }
+    const job = scheduleSharedVikingJob(db, { hub, restart: true })
+    const settled = await waitForJob(job, adminApplyWaitMs())
+    const status = await getSharedVikingStatus(db)
+    if (settled && status.lastError) {
+      return json(
+        {
+          ok: false,
+          running: Boolean(status.running),
+          applying: false,
+          error: status.lastError,
+          ...(status.lastErrorCode ? { code: status.lastErrorCode } : {}),
+          status,
+        },
+        502,
+      )
+    }
+    return json({
+      ok: true,
+      running: Boolean(status.running),
+      applying: !settled || status.applying,
+      status,
+    })
   }
 
   if (
     url.pathname === "/api/admin/team/viking/import-user" &&
     req.method === "POST"
   ) {
+    holdOpen?.()
     const body = await readJson(req)
     const userId = String(body.userId ?? "").trim()
     if (!userId) return json({ error: "userId is required" }, 400)
@@ -293,6 +360,7 @@ export async function handleAdminViking(
     url.pathname === "/api/admin/team/viking/projects" &&
     req.method === "POST"
   ) {
+    holdOpen?.()
     const body = await readJson(req)
     let parsed: ReturnType<typeof assertProjectInput>
     try {
@@ -497,6 +565,7 @@ export async function handleAdminViking(
   }
 
   if (projectMatch && req.method === "DELETE") {
+    holdOpen?.()
     const projectId = decodeURIComponent(projectMatch[1] ?? "")
     const existing = db.vikingProjectById(projectId)
     if (!existing) return json({ error: "project not found" }, 404)

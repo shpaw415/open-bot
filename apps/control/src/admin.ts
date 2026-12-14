@@ -49,6 +49,7 @@ import {
   resolveQuota,
   saveTeamConfig,
   setTeamOpencodeAuth,
+  sharedVikingActive,
   type TeamConfig,
   type TeamProviderOverlay,
   teamOpencodeAuthPublic,
@@ -70,8 +71,11 @@ import {
 } from "./viking-embedding-catalog"
 import { supportedVlmProviderIds } from "./viking-models"
 import {
+  adminApplyWaitMs,
+  getSharedVikingStatus,
   resolveSharedVikingSpec,
-  syncManagedSharedViking,
+  scheduleSharedVikingJob,
+  waitForJob,
 } from "./viking-shared"
 import { voiceProviderForKind, voiceProvidersPublic } from "./voice-catalog"
 import {
@@ -210,6 +214,7 @@ export async function handleAdmin(
   db: Db,
   actor: User,
   hub?: EventHub,
+  holdOpen?: () => void,
 ) {
   if (actor.role !== "admin") return json({ error: "admin only" }, 403)
   if (url.pathname === "/api/admin/settings" && req.method === "GET") {
@@ -363,7 +368,14 @@ export async function handleAdmin(
     if (!db.revokeInvite(code)) return json({ error: "invite not found" }, 404)
     return json({ ok: true })
   }
-  const vikingAdmin = await handleAdminViking(req, url, db, actor, hub)
+  const vikingAdmin = await handleAdminViking(
+    req,
+    url,
+    db,
+    actor,
+    hub,
+    holdOpen,
+  )
   if (vikingAdmin) return vikingAdmin
   if (url.pathname === "/api/admin/team" && req.method === "GET") {
     const { config, secrets } = redactTeamConfig(getTeamConfig(db))
@@ -386,18 +398,21 @@ export async function handleAdmin(
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
       openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
+      sharedVikingStatus: await getSharedVikingStatus(db),
     })
   }
   if (
     url.pathname === "/api/admin/team/openai-oauth" &&
     req.method === "DELETE"
   ) {
+    holdOpen?.()
     return json(await disconnectTeamOpenAiOauth(db, hub))
   }
   if (
     url.pathname === "/api/admin/team/opencode-auth/sync" &&
     req.method === "POST"
   ) {
+    holdOpen?.()
     const refreshed = await refreshTeamOpencodeAuth(db, actor.id, hub)
     if (!refreshed) {
       return json(
@@ -414,6 +429,7 @@ export async function handleAdmin(
     })
   }
   if (url.pathname === "/api/admin/team" && req.method === "PUT") {
+    holdOpen?.()
     const body = (await readJson(req)) as Partial<TeamConfig> & {
       sharedViking?: Partial<TeamConfig["sharedViking"]>
     }
@@ -449,36 +465,81 @@ export async function handleAdmin(
         )
       }
     }
-    let sharedVikingError: string | undefined
-    const quotaOnly = Object.keys(body).every(
+    const bodyKeys = Object.keys(body)
+    const quotaOnly = bodyKeys.every(
       (key) => key === "quotaDefaultTokens" || key === "quotaBehavior",
     )
-    if (!quotaOnly) {
-      try {
-        await syncManagedSharedViking(db)
-      } catch (error) {
-        sharedVikingError =
-          error instanceof Error
-            ? error.message
-            : "shared OpenViking sync failed"
-        console.error(`team shared viking sync: ${sharedVikingError}`)
-      }
-      const results = await applyTeamChange(db, hub, { configChanged: true })
-      for (const result of results) {
-        if (!result.ok) {
-          console.error(`team fan-out ${result.userId}: ${result.error}`)
-        }
-      }
+    const locksOnly =
+      !quotaOnly &&
+      bodyKeys.length > 0 &&
+      bodyKeys.every(
+        (key) => key === "lockModelPicker" || key === "lockWatchdog",
+      )
+    const providerKeys =
+      body.providers && typeof body.providers === "object"
+        ? Object.keys(body.providers)
+        : []
+    const vikingOnly =
+      !quotaOnly &&
+      !locksOnly &&
+      bodyKeys.length > 0 &&
+      bodyKeys.every(
+        (key) =>
+          key === "sharedViking" ||
+          (key === "providers" &&
+            providerKeys.length > 0 &&
+            providerKeys.every((section) => section === "viking")),
+      )
+    let applying = false
+    if (locksOnly) {
+      announceTeamChange(db, hub)
+    } else if (!quotaOnly) {
+      const job = scheduleSharedVikingJob(db, {
+        hub,
+        afterSync: async (syncFailed) => {
+          const results = await applyTeamChange(db, hub, {
+            configChanged: !vikingOnly,
+            vikingOnly,
+            skipSharedViking: true,
+            sharedVikingFailed: syncFailed,
+          })
+          for (const result of results) {
+            if (!result.ok) {
+              console.error(`team fan-out ${result.userId}: ${result.error}`)
+            }
+          }
+        },
+      })
+      const settled = await waitForJob(job, adminApplyWaitMs())
+      applying = !settled
       announceTeamChange(db, hub)
     }
     const { config, secrets } = redactTeamConfig(saved)
+    const sharedVikingStatus = await getSharedVikingStatus(db)
+    const sharedVikingError =
+      !applying && sharedVikingStatus.lastError
+        ? sharedVikingStatus.lastError
+        : undefined
+    const sharedVikingErrorCode =
+      !applying && sharedVikingStatus.lastErrorCode
+        ? sharedVikingStatus.lastErrorCode
+        : undefined
     return json({
       config,
       secrets,
+      sharedVikingStatus,
+      ...(applying
+        ? {
+            applying: true,
+            sharedVikingApplying: sharedVikingStatus.applying,
+          }
+        : {}),
       ...(sharedVikingError ? { sharedVikingError } : {}),
+      ...(sharedVikingErrorCode ? { sharedVikingErrorCode } : {}),
     })
   }
   if (url.pathname === "/api/admin/team/keys" && req.method === "PUT") {
+    holdOpen?.()
     const body = await readJson(req)
     const slug = String(body.slug ?? "").trim()
     if (!keyVaultSpecById(slug))
@@ -502,10 +563,34 @@ export async function handleAdmin(
       return json({ error: "at least one field is required" }, 400)
     }
     db.setTeamKey(slug, fields)
-    await applyTeamChange(db, hub, { slugs: [slug] })
-    return json({ keys: teamKeysPublic(db) })
+    const runApply = async (syncFailed = false) => {
+      const results = await applyTeamChange(db, hub, {
+        slugs: [slug],
+        skipSharedViking: true,
+        sharedVikingFailed: syncFailed,
+      })
+      for (const result of results) {
+        if (!result.ok) {
+          console.error(`team key fan-out ${result.userId}: ${result.error}`)
+        }
+      }
+    }
+    const job = sharedVikingActive(db)
+      ? scheduleSharedVikingJob(db, { hub, afterSync: runApply })
+      : runApply().catch((error) => {
+          console.error(
+            `team key apply: ${error instanceof Error ? error.message : error}`,
+          )
+        })
+    const settled = await waitForJob(job, adminApplyWaitMs())
+    return json({
+      keys: teamKeysPublic(db),
+      ...(!settled ? { applying: true } : {}),
+      sharedVikingStatus: await getSharedVikingStatus(db),
+    })
   }
   if (url.pathname === "/api/admin/team/import" && req.method === "POST") {
+    holdOpen?.()
     for (const spec of keyVault) {
       const key = db.getUserKey(actor.id, spec.id)
       if (!key) continue
@@ -525,7 +610,17 @@ export async function handleAdmin(
       mode: "team",
       providers: providerOverlayFromUser(db, actor.id),
     })
-    await applyTeamChange(db, hub, { configChanged: true })
+    const job = scheduleSharedVikingJob(db, {
+      hub,
+      afterSync: async (syncFailed) => {
+        await applyTeamChange(db, hub, {
+          configChanged: true,
+          skipSharedViking: true,
+          sharedVikingFailed: syncFailed,
+        })
+      },
+    })
+    const settled = await waitForJob(job, adminApplyWaitMs())
     announceTeamChange(db, hub)
     const { config, secrets } = redactTeamConfig(saved)
     return json({
@@ -534,6 +629,8 @@ export async function handleAdmin(
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
       openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
+      sharedVikingStatus: await getSharedVikingStatus(db),
+      ...(!settled ? { applying: true } : {}),
     })
   }
   if (url.pathname === "/api/admin/team/quotas" && req.method === "GET") {
@@ -566,6 +663,7 @@ export async function handleAdmin(
     })
   }
   if (url.pathname === "/api/admin/team/quota" && req.method === "PUT") {
+    holdOpen?.()
     const body = await readJson(req)
     const userId = String(body.userId ?? "").trim()
     if (!db.userById(userId)) return json({ error: "user not found" }, 404)
@@ -693,6 +791,7 @@ export async function handleAdmin(
   if (!target) return json({ error: "user not found" }, 404)
   const action = userMatch[2]
   if (req.method === "POST" && action === "disable") {
+    holdOpen?.()
     const error = accountActionError(
       actor.id,
       target,
@@ -732,6 +831,7 @@ export async function handleAdmin(
     return json({ ok: true })
   }
   if (req.method === "DELETE" && !action) {
+    holdOpen?.()
     const error = accountActionError(
       actor.id,
       target,
