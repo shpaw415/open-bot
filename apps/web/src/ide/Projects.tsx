@@ -481,6 +481,7 @@ export function Projects({
           <button
             type="button"
             className="project-primary"
+            data-ob-tour="projects.add"
             onClick={() => setAction({ kind: "create" })}
           >
             <AddIcon /> Nouveau projet

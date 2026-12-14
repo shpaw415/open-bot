@@ -600,6 +600,7 @@ function ProfileButton({
           ref={buttonRef}
           size="medium"
           aria-label={`Compte — ${me.email}`}
+          data-ob-tour="account"
           aria-haspopup="menu"
           aria-expanded={open}
           onClick={() => setOpen((current) => !current)}
@@ -636,6 +637,9 @@ function ProfileButton({
           </Typography>
         </Box>
         <Divider sx={{ my: 0.5 }} />
+        <Button variant="text" data-ob-tour="account.help" onClick={()=>{setOpen(false);window.dispatchEvent(new Event('ob-tour'))}}>
+          {me.language==='en'?'Guided Tours':'Visites guidées'}
+        </Button>
         {me.role === "admin" ? (
           <Button
             variant="text"
@@ -1276,6 +1280,7 @@ export function AppHeader({
                   splitOpen ? "Quitter l'écran partagé" : "Écran partagé"
                 }
                 aria-pressed={Boolean(splitOpen)}
+                data-ob-tour="split"
                 onClick={onToggleSplit}
               >
                 <SplitScreenIcon width={20} height={20} />

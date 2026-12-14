@@ -12,6 +12,7 @@ import {
   type ShellTheme,
   validateShell,
 } from "./shell"
+import {tourRefs,type TourRef} from './tours'
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
 import {
   duplicateFileSourceError,
@@ -554,6 +555,7 @@ export type PluginManifest = {
     pages?: PluginDashboardPages
     tabs?: PluginTab[]
     mentions?: PluginMentionSection[]
+    tours?: TourRef[]
     actions?: PluginAction[]
     commands?: ShellCommand[]
     fileHandlers?: FileHandler[]
@@ -1766,6 +1768,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
 
       // Dynamic @mention sections: each one needs the page server (that is
       // where the entry list function runs) and a fresh non-reserved slug.
+      if (dashboard.tours !== undefined && !tourRefs(dashboard.tours, files)) issues.push({path:'dashboard.tours',message:'Expected up to 12 unique tours with id, title and a non-executable files[].source'})
       const mentions = dashboard.mentions ?? []
       if (!Array.isArray(mentions) || mentions.length > 4) {
         issues.push({
@@ -2186,6 +2189,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
             ? (input.dashboard.pages as PluginDashboardPages)
             : undefined,
           tabs: (input.dashboard.tabs ?? []) as PluginTab[],
+          ...(input.dashboard.tours ? {tours: input.dashboard.tours as TourRef[]} : {}),
           mentions: (input.dashboard.mentions ?? []) as PluginMentionSection[],
           actions: (input.dashboard.actions ?? []) as PluginAction[],
           commands: input.dashboard.commands as ShellCommand[] | undefined,

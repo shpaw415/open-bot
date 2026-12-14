@@ -726,6 +726,8 @@ function cronSchedule(job: CronJobInfo): string {
 
 type BubbleViewProps = {
   entry: TranscriptEntry
+  tourThread?: string
+  tourFr?: boolean
   index: number
   bubbleKey: string
   speechKey: string | null
@@ -772,6 +774,8 @@ type BubbleViewProps = {
 }
 
 const MessageBubble = memo(function MessageBubble({
+  tourThread,
+  tourFr,
   entry,
   index,
   bubbleKey,
@@ -816,6 +820,7 @@ const MessageBubble = memo(function MessageBubble({
 }: BubbleViewProps) {
   const message = entry.message
   const role = message.info?.role ?? "message"
+  const visit = role==='assistant' && message.text.trim().match(/\[\[ob-tour:([a-z0-9.-]+)(?:\/([a-z0-9-]+))?(?::(highlight|continue))?\]\]$/)
   const mine = role === "user"
   const stamp = handoffStamp(message)
   const cardState = screenCardState({
@@ -916,8 +921,9 @@ const MessageBubble = memo(function MessageBubble({
           }}
         >
           {message.text.trim() ? (
-            <PluginSegments text={message.text} renderers={renderers} />
+            <PluginSegments text={visit?message.text.trim().slice(0,-visit[0].length):message.text} renderers={renderers} />
           ) : null}
+          {visit&&<button className="tour-entry" onClick={()=>window.dispatchEvent(new CustomEvent('ob-tour',{detail:{id:visit[1],step:visit[2],highlight:visit[3]==='highlight',thread:visit[3]==='continue'?tourThread:undefined}}))}>▷ {tourFr?'Montre-moi':'Show me'}</button>}
           {message.images.map((src) => (
             <MediaImage key={src} src={src} />
           ))}
@@ -2455,6 +2461,7 @@ function Composer({
             </>
           ) : null}
           <Box
+            data-ob-tour="chat.write"
             className="ob-composer-field"
             sx={{ position: "relative", width: "100%" }}
           >
@@ -2683,7 +2690,7 @@ function Composer({
             {/* Row 1 — designed, never wrapped by accident: secondary tools on
               the left, Send/Stop pinned to the right edge of the same row.
               Wide desks keep the pickers inline between the two. */}
-            <Box className="ob-composer-row">
+            <Box className="ob-composer-row" data-ob-tour="chat.tools">
               <IconButton
                 size="medium"
                 aria-label="Ajouter un contexte"
@@ -4939,6 +4946,7 @@ export function Workspace({
         return
       }
       if (type === "session.idle" && eventTouchesSession(event, sessionId)) {
+        window.dispatchEvent(new CustomEvent('ob-tour-idle',{detail:sessionId}))
         scheduleTick()
         scheduleMediaLoad()
       }
@@ -7405,6 +7413,8 @@ export function Workspace({
                                 <WorkLine key={row.key} work={row.work} />
                               ) : (
                                 <MessageBubble
+                                  tourThread={sessionId}
+                                  tourFr={fr}
                                   key={bubbleKeys[row.index]}
                                   entry={row.entry}
                                   index={row.index}

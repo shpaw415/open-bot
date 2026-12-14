@@ -801,6 +801,8 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
       )
     if (manifest.dashboard.tabs?.length)
       parts.push(`${manifest.dashboard.tabs.length} dashboard tab(s)`)
+    if (manifest.dashboard.tours?.length)
+      parts.push(`Guided tours included: ${manifest.dashboard.tours.map(t=>t.title).join(' · ')}`)
     if (mentions?.length)
       parts.push(`@mentions: ${mentions.map((m) => m.section).join(", ")}`)
     const actions = (
@@ -1081,6 +1083,7 @@ export default function PluginDetail() {
             </Card>
           ) : null}
 
+          {manifest.dashboard?.tours?.length ? <span className="rounded-full bg-surface px-3 py-1 text-sm">✧ Guided tour included</span> : null}
           <CapabilitiesPanel manifest={manifest} />
 
           <Card className="p-5">

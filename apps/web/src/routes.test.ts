@@ -44,6 +44,13 @@ describe("parseRoute — home, chat, and workspace", () => {
   test("/help parses as its own view", () => {
     expect(parseRoute("/help", tabs).route).toEqual({ view: "help" })
   })
+  test("/setup parses as its own view and plugins cannot shadow it", () => {
+    expect(parseRoute("/setup", tabs).route).toEqual({ view: "setup" })
+    expect(parseRoute("/someplugin/setup", tabs).route).toEqual({
+      view: "not-found",
+      path: "/someplugin/setup",
+    })
+  })
   for (const t of ["desktop", "projects", "media"] as const) {
     test(`/${t} maps to its workspace tab`, () => {
       expect(parseRoute(`/${t}`, tabs).route).toEqual({

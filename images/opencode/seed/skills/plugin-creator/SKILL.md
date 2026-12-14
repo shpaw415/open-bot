@@ -5,6 +5,8 @@ description: Lean build playbook for creating an open-bot plugin — smallest sh
 
 # Plugin creator
 
+For graphical apps, include a bilingual guided tour by default. Read the `tour` skill for `dashboard.tours`, sample data and frame callbacks.
+
 You build plugins the token-cheap way: reuse first, pick the smallest shape, write once, test cheapest first. This skill is the index — the conventions live in one card per surface, in this skill's folder. Read only the cards for the shape you picked; never load the full manifest schema or the `plugin` skill's reference sections "just in case".
 
 | Step | Card |

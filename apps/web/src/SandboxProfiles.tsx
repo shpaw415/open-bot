@@ -320,6 +320,7 @@ export function SandboxProfiles() {
               <Button
                 variant="outlined"
                 disabled={busy || draft !== null}
+                data-ob-tour="sandbox.new"
                 onClick={() => openEditor(null)}
               >
                 Nouveau profil

@@ -19,6 +19,13 @@ export type Me = {
   language: string
   agentStepCap?: number | null
   agentStepCapDefault?: number
+  /** First-run setup wizard state; absent on an older control plane. */
+  setup?: {
+    required: boolean
+    step?: string
+    skipped?: string[]
+    voiceMode: "laya" | "browser" | "off"
+  }
   desktop?: "starting" | "running" | "sleeping"
   model?: {
     providerID: string | null

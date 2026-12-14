@@ -767,6 +767,7 @@ export function CronView({
           method: "POST",
           body: JSON.stringify({ ...fields, ...schedule }),
         })
+        window.dispatchEvent(new Event('ob-tour-job-created'))
       }
       setFeedback(
         `« ${name.trim()} » : automatisation ${editId ? "mise à jour" : "créée"}.`,
@@ -1056,6 +1057,7 @@ export function CronView({
             size="small"
             variant="contained"
             startIcon={<AddIcon />}
+            data-ob-tour="job.new"
             onClick={() => openForm()}
           >
             Nouvelle automatisation
@@ -1347,6 +1349,7 @@ export function CronView({
                 label="Nom"
                 value={name}
                 autoFocus
+                data-ob-tour="job.form"
                 onChange={(event) => setName(event.currentTarget.value)}
               />
               {lessonPrefix && (

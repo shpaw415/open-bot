@@ -17,6 +17,7 @@ import { Admin } from "./Admin"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
+import {Tours} from './Tours'
 import { api, type Me } from "./api"
 import {
   backNav,
@@ -57,6 +58,7 @@ import {
   SwapHorizIcon,
 } from "./icons"
 import { Login, LoginArrival, SetCredentials } from "./Login"
+import { SetupWizard } from "./Setup"
 import { createPopGuard } from "./nav-guard"
 import {
   clearNotices,
@@ -92,6 +94,7 @@ import {
   parseRoute,
   pluginPath,
   type Route,
+  SETUP_PATH,
   WORKSPACE_TABS,
   workspacePath,
 } from "./routes"
@@ -255,6 +258,7 @@ function NavLink({
   if (rail)
     return (
       <a
+        data-ob-tour={entry.view==='help'?'nav.help':undefined}
         className={`ob-nav-item${active ? " ob-nav-active" : ""}`}
         href={entry.path}
         title={entry.label}
@@ -270,6 +274,7 @@ function NavLink({
     )
   return (
     <a
+      data-ob-tour={entry.view==='help'?'nav.help':undefined}
       className={`ob-nav-item${active ? " ob-nav-active" : ""}`}
       href={entry.path}
       aria-current={active ? "page" : undefined}
@@ -670,10 +675,9 @@ export function App() {
     )
   }
   function signedIn(next: Me) {
-    setArriving(
-      !next.mustChangePassword &&
-        window.matchMedia("(prefers-reduced-motion: no-preference)").matches,
-    )
+    const setup = next.role === "admin" && (next.setup?.required || path === SETUP_PATH)
+    setArriving(!next.mustChangePassword && !setup &&
+      window.matchMedia("(prefers-reduced-motion: no-preference)").matches)
     setMe(next)
   }
 
@@ -685,6 +689,19 @@ export function App() {
   )
   if (!me) return login
   if (me.mustChangePassword) return <SetCredentials me={me} onSaved={setMe} />
+
+  // First-run setup: a brand-new instance hands its admin the wizard before
+  // the shell exists. /setup relaunches it for any admin (Config link, URL).
+  if (me.role === "admin" && (me.setup?.required || path.replace(/\/+$/, "") === SETUP_PATH || (path === HOME_PATH && new URLSearchParams(location.search).get("setup") === "1")))
+    return (
+      <SetupWizard
+        me={me}
+        onExit={(next, chat) => {
+          setMe(next)
+          replace(chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH)
+        }}
+      />
+    )
 
   // One shared, authenticated plugin list for the whole shell: the Apps view,
   // Settings → Plugins, Endpoints, and the chat composer all read this same
@@ -757,6 +774,11 @@ function Shell({
     return () => setShellTheme(null)
   }, [selectedTheme, setShellTheme])
   const [navOpen, setNavOpen] = useState(false)
+  useEffect(()=>{
+    function navigation(e:Event){if(mobile)setNavOpen((e as CustomEvent).detail===true)}
+    window.addEventListener('ob-tour-nav',navigation)
+    return ()=>window.removeEventListener('ob-tour-nav',navigation)
+  },[mobile])
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null)
   const { rail, setRailPersisted } = useRailPreference()
   const navPaperRef = useRef<HTMLDivElement | null>(null)
@@ -1093,7 +1115,10 @@ function Shell({
   // explicitly opens a thread or the first send creates one. A voluntary
   // notification open clears it; a slow history load never can. One ref
   // per pane so a split's two composers never share the intent.
-  const blankChatRef = useRef(false)
+  const blankChatRef = useRef(path === CHAT_PATH && new URLSearchParams(location.search).get("welcome") === "1")
+  useEffect(() => {
+    if (path === CHAT_PATH && location.search === "?welcome=1") replace(CHAT_PATH)
+  }, [path, replace])
   const blankChatRef2 = useRef(false)
   const makeOpenNewThread =
     (
@@ -1306,10 +1331,26 @@ function Shell({
     if (route.view === "help")
       return (
         <Help
+          en={me.language==='en'}
           go={paneGo}
           onNewThread={paneOpenNewThread}
           isAdmin={me.role === "admin"}
         />
+      )
+    if (route.view === "setup")
+      return me.role === "admin" ? (
+        <SetupWizard
+          me={me}
+          onExit={(next, chat) => {
+            setMe(next)
+            if (chat) paneOpenNewThread()
+            else paneGo(HOME_PATH)
+          }}
+        />
+      ) : (
+        <Box className="ob-scroll" sx={{ p: 2 }}>
+          <Alert severity="error">Configuration réservée aux admins</Alert>
+        </Box>
       )
     if (route.view === "not-found") {
       return (
@@ -1517,6 +1558,7 @@ function Shell({
       {/* One permanent shell header for every authenticated view: brand,
           nav control, page context on the left; Profile · Theme ·
           Notifications · Search on the right (in that exact order). */}
+      <Tours key={me.id} me={me} path={path} go={goExact} plugins={pluginsState.plugins} />
       <AppHeader
         me={me}
         mobile={mobile}
@@ -1603,6 +1645,7 @@ function Shell({
                 className="ob-content"
                 key={routeViewKey(parsed.route)}
                 id="ob-main"
+                data-ob-tour="page"
                 tabIndex={-1}
               >
                 <PaneNavContext.Provider value={primaryPaneNav}>

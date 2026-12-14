@@ -36,6 +36,7 @@ export type AnyConfigTab = ConfigTab | LegacyConfigTab
 export type Route =
   | { view: "home" }
   | { view: "help" }
+  | { view: "setup" }
   | { view: "workspace"; tab: WorkspaceTab }
   | { view: "apps" }
   | { view: "plugin"; tab: PluginTab }
@@ -198,6 +199,7 @@ function isReservedSegment(segment: string): boolean {
     segment === "plugins" ||
     segment === "dashboard" ||
     segment === "help" ||
+    segment === "setup" ||
     workspaceTab(segment) !== null
   )
 }
@@ -246,6 +248,8 @@ export function parseRoute(
   if (segments[0] === "automations") return { route: { view: "automations" } }
 
   if (segments[0] === "help") return { route: { view: "help" } }
+
+  if (segments[0] === "setup") return { route: { view: "setup" } }
 
   if (segments[0] === "admin") return { route: { view: "admin" } }
 
@@ -303,6 +307,8 @@ export function workspacePath(tab: WorkspaceTab): string {
 export const HOME_PATH = "/"
 export const CHAT_PATH = workspacePath("chat")
 export const HELP_PATH = "/help"
+/** First-run setup wizard (relaunchable from the URL or Config). */
+export const SETUP_PATH = "/setup"
 
 export function configPath(tab: ConfigTab | ""): string {
   return tab ? `/config/${tab}` : "/config"

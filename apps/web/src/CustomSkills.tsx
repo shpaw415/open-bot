@@ -1133,6 +1133,7 @@ export function CustomSkills() {
           <Button
             variant="contained"
             disabled={busy || loading}
+            data-ob-tour="skill.new"
             onClick={openNew}
           >
             Add skill

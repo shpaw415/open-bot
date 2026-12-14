@@ -171,11 +171,13 @@ export function helpResults(query: string, isAdmin: boolean) {
 }
 
 export function Help({
+  en,
   go,
   onNewThread,
   isAdmin = false,
 }: {
   go: (path: string) => void
+  en?: boolean
   onNewThread: (seed?: string) => void
   isAdmin?: boolean
 }) {
@@ -187,6 +189,7 @@ export function Help({
   return (
     <div className="ob-scroll ob-view-enter ob-guide" lang="fr">
       <div className="ob-guide-inner">
+        <button className="tour-entry" data-ob-tour="library" onClick={()=>window.dispatchEvent(new Event('ob-tour'))}>✧ {en?'Guided Tours':'Visites guidées'} →</button>
         <h1>{NAV.help}</h1>
         <p>
           Recherchez une réponse ou ouvrez directement l’outil dont vous avez

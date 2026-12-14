@@ -459,6 +459,7 @@ function StepCapSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
         <TextField
           label={CONFIG_CHAT.stepCapLabel}
           disabled={saving}
+          data-ob-tour="chat.limit"
           type="number"
           value={value}
           placeholder={CONFIG_CHAT.stepCapPlaceholder}
@@ -624,11 +625,14 @@ function renderSection(
   switch (tab) {
     case "providers":
       return (
+        <>
+        {me.role === "admin" && <a href="/setup">{me.language === "fr" ? "Relancer la configuration avec Laya" : "Run setup with Laya"}</a>}
         <Providers
           language={me.language}
           onChanged={() => onChanged()}
           onChat={onChat}
         />
+        </>
       )
     case "keys":
       return (

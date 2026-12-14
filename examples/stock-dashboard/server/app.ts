@@ -303,6 +303,13 @@ function stockFiles() {
   const preview = document.getElementById("preview") as HTMLElement
   const name = document.getElementById("name-input") as HTMLInputElement
   const qty = document.getElementById("qty-input") as HTMLInputElement
+  const tours=(openbot as {tours?:{simulate:(id:string,fn:(ctx:{sample:string})=>()=>void)=>void}}|undefined)?.tours
+  tours?.simulate('example',({sample})=>{
+    const draft=[name.value,qty.value]
+    name.value=sample
+    qty.value='12'
+    return ()=>{[name.value,qty.value]=draft}
+  })
   ;(document.getElementById("csv") as HTMLElement).hidden = false
   pick.textContent = t.pick
   share.textContent = t.share

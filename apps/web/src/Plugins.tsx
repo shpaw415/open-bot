@@ -525,6 +525,7 @@ function InstalledTable({
                           size="small"
                           variant="text"
                           disabled={rowBusy}
+                          data-ob-tour="plugin.settings" data-tour-owner={plugin.pluginId}
                           onClick={() => onSettings(plugin)}
                         >
                           Settings
@@ -2142,6 +2143,7 @@ function PluginManager({
             <TextField
               label="Search plugins"
               value={query}
+              data-ob-tour="plugins.search"
               onChange={(event) => setQuery(event.currentTarget.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") void loadMarket(query, category)

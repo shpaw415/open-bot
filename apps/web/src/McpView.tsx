@@ -907,6 +907,7 @@ export function McpView() {
           <Button
             variant="contained"
             disabled={busy || loading || !live}
+            data-ob-tour="mcp.new"
             onClick={openNew}
           >
             Add MCP server

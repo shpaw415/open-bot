@@ -58,6 +58,7 @@ import {
 } from "./plugins-apply"
 import { reconcileSandboxes, startSandboxSweeper } from "./sandbox"
 import { createServer, eventTarget } from "./server"
+import { initializeSetup } from "./setup"
 import {
   drainPendingSharedProjectMounts,
   resolveUserSharedProjectMounts,
@@ -92,10 +93,13 @@ if (!loaded.default) {
 const ai = defineAi(loaded.default as AiConfigInput)
 
 const db = openDatabase(join(dataDir, "open-bot.sqlite"))
+// A first sign-in may happen long after an invitation was accepted.
+if (!db.getSetting('guided_tours_since')) db.setSetting('guided_tours_since',String(Date.now()))
 ensureTeamVikingOverlay(db)
 
 const defaultEmail = "admin@localhost"
 if (db.userCount() === 0) {
+  initializeSetup(db)
   const defaultPassword = randomToken()
   console.log(
     `open-bot bootstrap admin ${defaultEmail} password: ${defaultPassword}`,

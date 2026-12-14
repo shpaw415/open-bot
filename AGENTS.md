@@ -1,5 +1,9 @@
 # open-bot
 
+## Guided Tours
+
+Help → Guided Tours and the account menu share one player. See [decisions](docs/guided-tours-spec.md), the `tour` seed skill and `examples/stock-dashboard/tour.json`. The control plane stores account progress and organization lessons in existing settings; plugin definitions are validated at installation and saved in the applied log. Ship control + dashboard together, then refresh the desktop image for `ob-tour`, skill and schema; marketplace listing ships separately. No migration.
+
 Self-hosted conversational bot. The in-container agent is not a coding agent.
 
 ## First-wave backlog reliability (2026-12-04)

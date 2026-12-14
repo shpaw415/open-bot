@@ -416,6 +416,7 @@ export function VikingHealth() {
           <Button
             variant="outlined"
             disabled={loading}
+            data-ob-tour="memory.health"
             onClick={() => void check()}
             startIcon={<RefreshIcon />}
           >

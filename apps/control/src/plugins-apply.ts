@@ -25,6 +25,7 @@ import {
   syncPluginTools,
   writeVikingSkillFile,
 } from "./docker"
+import {parseTour} from '../../../packages/plugin-kit/src/tours'
 import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
@@ -466,6 +467,17 @@ export async function applyPluginInstall(
             options.archive,
           )
 
+    if (manifest.dashboard?.tours?.length) {
+      const tabs = manifest.dashboard.tabs?.filter(t=>t.kind==='app').map(t=>t.id)
+      applied.tours = manifest.dashboard.tours.map(ref=>{
+        const name=manifest.files?.find(f=>f.source===ref.source && f.exec===false)?.name
+        try {
+          const tour=parseTour(JSON.parse(payloadFiles.find(f=>f.name===name)?.content??''),'plugins',manifest.id,tabs)
+          if(tour.id!==`plugin.${manifest.id}.${ref.id}`)throw Error('id mismatch')
+          return {...tour,trigger:ref.trigger==='install'&&existing||ref.trigger==='update'&&!existing?'manual':ref.trigger}
+        } catch(e){throw new HttpError(400,`Tour ${ref.source}: ${String(e)}`,'invalid_tour')}
+      })
+    }
     // Saved settings survive an upgrade/reinstall: request-provided values
     // win, then everything the user configured keeps its value.
     progress?.("applying_settings_and_personas")

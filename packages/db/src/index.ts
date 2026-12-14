@@ -865,6 +865,7 @@ export type PluginAppliedLog = {
   opencode: boolean
   agentsMd?: boolean
   configGuide?: boolean
+  tours?: unknown[]
   init?: { ranAt: number; ok: boolean; output: string }
   // Legacy snapshots only; effective names now live in per-account settings.
   mentionClashes?: { section: string; owner: string }[]
@@ -4828,7 +4829,7 @@ export function openDatabase(path: string) {
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings)
-          .where(eq(appSettings.key, `plugin_names:${userId}`))
+          .where(inArray(appSettings.key, [`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`]))
           .run()
         tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
         tx.delete(appSettings)
@@ -4866,7 +4867,7 @@ export function openDatabase(path: string) {
     deleteUser(userId: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings)
-          .where(eq(appSettings.key, `plugin_names:${userId}`))
+          .where(inArray(appSettings.key, [`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`]))
           .run()
         tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
         tx.delete(appSettings)

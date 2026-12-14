@@ -1655,6 +1655,7 @@ export function Personalities() {
         <Button
           variant="contained"
           disabled={busy || loading}
+          data-ob-tour="persona.new"
           onClick={openNew}
         >
           Add personality

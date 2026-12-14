@@ -1514,6 +1514,7 @@ function AppTab({
           the frame mint above — not from this event. No cross-origin probing
           happens here: the frame's interior is the plugin's business. */}
       <iframe
+        data-tour-frame={tab.pluginId}
         ref={frameRef}
         title={tab.title}
         src={src}
@@ -1987,6 +1988,7 @@ function AppsLauncher({
                     <label className="ob-filter-field">
                       <SearchIcon width={16} height={16} />
                       <input
+                        data-ob-tour="apps.search"
                         ref={field}
                         value={query}
                         onChange={(event) =>

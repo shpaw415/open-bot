@@ -10,6 +10,7 @@
   "tags": ["example", "dashboard", "stock"],
   "permissions": {"notifications":true},
   "files": [
+    {"name":"tour.json","source":"tour.json","exec":false},
     { "name": "server.ts", "source": "server/server.ts", "exec": true },
     { "name": "index.html", "source": "server/index.html", "exec": false },
     { "name": "app.ts", "source": "server/app.ts", "exec": false },
@@ -25,6 +26,7 @@
     }]
   },
   "dashboard": {
+    "tours":[{"id":"inventory","title":"Inventory · Inventaire","source":"tour.json","trigger":"first-open"}],
     "pages": { "entry": "server.ts", "ui": "server/index.html" },
     "resources": ["pickFile", "share"],
     "fileHandlers": [

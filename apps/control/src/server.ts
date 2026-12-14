@@ -23,6 +23,7 @@ import { questionAnswer, waitingForAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { handleBackupApi } from "./backup-api"
+import {handleTours} from './tours'
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
   type CliId,
@@ -32,6 +33,7 @@ import {
   isCliProviderId,
 } from "./cli-bridge/providers"
 import { handleCouncils, isCouncilPath } from "./councils"
+import { handleSetup, isSetupPath, setupMe } from "./setup"
 import {
   cleanupGuardSharedThread,
   cronModelFields,
@@ -1367,6 +1369,7 @@ const types: Record<string, string> = {
   ".css": "text/css; charset=utf-8",
   ".svg": "image/svg+xml",
   ".png": "image/png",
+  ".mp3": "audio/mpeg",
   ".ico": "image/x-icon",
   ".webmanifest": "application/manifest+json",
   ".json": "application/json",
@@ -1407,7 +1410,7 @@ async function staticFile(pathname: string, requestHeaders?: Headers) {
         "content-type": types[ext] ?? "application/octet-stream",
         ...(messageWorker ? { etag } : {}),
         "cache-control":
-          ext === ".html" || messageWorker
+          ext === ".html" || ext === ".mp3" || messageWorker
             ? "no-cache"
             : "public, max-age=31536000",
       },
@@ -2079,6 +2082,7 @@ async function api(
     url.pathname === "/api/thread-dirs" ||
     url.pathname.startsWith("/api/thread-dirs/")
   const isCatalogDirsPath = url.pathname.startsWith("/api/catalog/dirs")
+  const toursPath = url.pathname === '/api/tours'
   const isSkillsPath = isSkillsRequest(url.pathname)
   const isCouncilsPath = isCouncilPath(url.pathname)
   const isDelegations = isDelegationsPath(url.pathname)
@@ -2109,6 +2113,7 @@ async function api(
     isPersonaPath ||
     isThreadDirsPath ||
     isCatalogDirsPath ||
+    toursPath ||
     isSkillsPath ||
     isCouncilsPath ||
     isDelegations ||
@@ -2169,6 +2174,7 @@ async function api(
         if (handled) return handled
         return json({ error: "not found" }, 404)
       }
+      if(toursPath)return handleTours(req,url,db,agent,true)
       if (isCatalogDirsPath) {
         const handled = handleCatalogDirs(req, url, db, agent, hub)
         if (handled) return handled
@@ -2332,6 +2338,11 @@ async function api(
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
+  if (isSetupPath(url.pathname)) {
+    holdOpen?.()
+    return handleSetup(req, url, db, user)
+  }
+  if(toursPath){holdOpen?.();return handleTours(req,url,db,user)}
   if (isCatalogDirsPath) {
     const handled = handleCatalogDirs(req, url, db, user, hub)
     if (handled) return handled
@@ -2529,7 +2540,7 @@ async function api(
     db.setCredentials(user.id, email, hashPassword(password))
     const next = db.userById(user.id)
     if (!next) return json({ error: "user missing" }, 500)
-    return json(publicUser(next))
+    return json(publicUser(next, db))
   }
   if (url.pathname === "/api/auth/logout" && req.method === "POST") {
     const token = readCookie(req)
@@ -2548,6 +2559,7 @@ async function api(
       mustChangePassword: user.mustChangePassword,
       twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
+      ...(user.role === "admin" ? { setup: setupMe(db) } : {}),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
       desktop: phase,
@@ -5733,8 +5745,10 @@ function freshDesktop(userId: string) {
   }
 }
 
-function publicUser(user: User) {
+function publicUser(user: User, db: Db) {
   return {
+    language: instanceLanguage(db),
+    ...(user.role === "admin" ? { setup: setupMe(db) } : {}),
     id: user.id,
     email: user.email,
     role: user.role,
@@ -5817,7 +5831,7 @@ function sessionResponse(req: Request, url: URL, db: Db, user: User) {
     tokenHash: sha256(token),
     expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
   })
-  return json(publicUser(user), 200, {
+  return json(publicUser(user, db), 200, {
     "set-cookie": cookie(token, 30 * 24 * 60 * 60),
   })
 }

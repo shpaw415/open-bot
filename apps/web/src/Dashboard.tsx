@@ -461,6 +461,7 @@ export function Dashboard({
               variant="contained"
               size="large"
               startIcon={<ChatIcon width={18} height={18} />}
+              data-ob-tour="home.start"
               onClick={() => onNewThread()}
               sx={{ alignSelf: "flex-start" }}
             >

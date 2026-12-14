@@ -16,6 +16,25 @@ const bodies = (html: string) =>
     (match) => match[1] ?? "",
   )
 
+test('a late callback cannot advance the next step and demo cleanup runs once',async()=>{
+  const {api,posted,answer}=run('',false)
+  const tours=(api as unknown as {tours:{register:(name:string,fn:()=>Promise<void>)=>void;simulate:(name:string,fn:()=>()=>void)=>void}}).tours
+  let restore=0
+  const deferred=Promise.withResolvers<void>()
+  tours.register('stock',()=>deferred.promise)
+  tours.simulate('stock',()=>()=>{restore++})
+  const msg={source:'open-bot-shell',type:'ob-tour-watch',names:['page'],callback:'stock'}
+  answer({...msg,token:'one'})
+  await Bun.sleep(1)
+  answer({...msg,token:'two',demo:true})
+  deferred.resolve()
+  await Bun.sleep(1)
+  answer({...msg,token:'two',stop:true})
+  answer({...msg,token:'two',stop:true})
+  expect(restore).toBe(1)
+  expect(posted.filter(m=>m.kind==='event').map(m=>m.token)).toEqual(['two'])
+})
+
 // The injected script, run for real against a small fake of what a frame
 // has: a window, a location, a document, the parent and an XHR.
 function run(search: string, db: boolean) {
