@@ -73,9 +73,12 @@ cd open-bot
 bun run setup
 ```
 
-Choose `127.0.0.1` as the publish host and `8787` as the port. Let the wizard
-write `deploy/.env`, then answer **no** to the install and start prompt so you
-can configure sign-in before the first launch.
+The wizard asks for the publish host and port, then a public URL — the https
+origin users open (your domain or reverse-proxy host), written as
+`OPEN_BOT_PUBLIC_URL` in `deploy/.env`. Choose `127.0.0.1` as the host and
+`8787` as the port; leave the public URL empty for a local trial. Let the
+wizard write `deploy/.env`, then answer **no** to the install and start
+prompt so you can configure sign-in before the first launch.
 
 ### Choose how you'll connect
 
@@ -83,11 +86,11 @@ Append the setting for **one** of these setups to `deploy/.env`:
 
 - **Local trial on this computer:** add `COOKIE_SECURE=0` and open
   `http://127.0.0.1:8787` after startup. Keep this HTTP setup bound to loopback.
-- **HTTPS through a reverse proxy:** keep the default secure cookies and add
-  `OPEN_BOT_PUBLIC_URL=https://bot.example.com`, replacing the example with
-  your dashboard origin. Have the proxy forward to `http://127.0.0.1:8787`,
-  preserve `Host`, set `X-Forwarded-Proto: https` and support WebSockets.
-  Open the HTTPS address after startup.
+- **HTTPS through a reverse proxy:** enter your dashboard origin (e.g.
+  `https://bot.example.com`) at the wizard's public URL prompt. Have the proxy
+  forward to `http://127.0.0.1:8787`, preserve `Host`, set
+  `X-Forwarded-Proto: https` and support WebSockets. Open the HTTPS address
+  after startup.
 
 ### Start the services and sign in
 
