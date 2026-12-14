@@ -21,9 +21,13 @@ import {
   projectVirtualRoot,
 } from "./viking-projects"
 import {
+  getSharedVikingFullStatus,
+  getSharedVikingRebuildStatus,
+  startSharedVikingRebuild,
+} from "./viking-rebuild"
+import {
   adminApplyWaitMs,
   ensureManagedSharedViking,
-  getSharedVikingStatus,
   resolveSharedVikingSpec,
   scheduleSharedVikingJob,
   testSharedVikingConnection,
@@ -145,7 +149,55 @@ export async function handleAdminViking(
     url.pathname === "/api/admin/team/viking/status" &&
     req.method === "GET"
   ) {
-    return json(await getSharedVikingStatus(db))
+    return json(await getSharedVikingFullStatus(db))
+  }
+
+  if (
+    url.pathname === "/api/admin/team/viking/rebuild" &&
+    req.method === "POST"
+  ) {
+    holdOpen?.()
+    let job: Promise<void>
+    try {
+      job = startSharedVikingRebuild(db, hub)
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          error.status,
+        )
+      }
+      return json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "cannot start shared memory index rebuild",
+        },
+        400,
+      )
+    }
+    const settled = await waitForJob(job, adminApplyWaitMs())
+    const rebuild = getSharedVikingRebuildStatus()
+    const status = await getSharedVikingFullStatus(db)
+    if (settled && rebuild.lastError) {
+      return json(
+        {
+          ok: false,
+          rebuilding: false,
+          error: rebuild.lastError,
+          rebuild,
+          status,
+        },
+        502,
+      )
+    }
+    return json({
+      ok: true,
+      rebuilding: !settled || rebuild.rebuilding,
+      rebuild,
+      status,
+    })
   }
 
   if (url.pathname === "/api/admin/team/viking/test" && req.method === "POST") {
@@ -271,7 +323,7 @@ export async function handleAdminViking(
     }
     const job = scheduleSharedVikingJob(db, { hub, restart: true })
     const settled = await waitForJob(job, adminApplyWaitMs())
-    const status = await getSharedVikingStatus(db)
+    const status = await getSharedVikingFullStatus(db)
     if (settled && status.lastError) {
       return json(
         {

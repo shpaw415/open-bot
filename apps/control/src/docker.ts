@@ -49,7 +49,10 @@ import {
   resolveVikingVlm,
 } from "./viking-models"
 import {
+  checkVikingEmbeddingCompatibility,
   diagnoseVikingStartupLog,
+  parseVikingIndexEmbedding,
+  type VikingIndexEmbedding,
   vikingCrashLoopError,
   vikingRebuildRequiredError,
 } from "./viking-startup"
@@ -534,10 +537,191 @@ export async function syncSharedVikingCodexAuth(
   return written.code === 0
 }
 
-async function diagnoseSharedVikingFailure(
-  container: string,
+const BACKUP_DIR_RE = /^context\.reindex-[a-zA-Z0-9._-]+$/
+
+async function volumeExists(volume: string): Promise<boolean> {
+  const result = await sh(
+    ["docker", "volume", "inspect", volume],
+    undefined,
+    15_000,
+  ).catch(() => ({ code: 1, stdout: "", stderr: "" }))
+  return result.code === 0
+}
+
+export async function readVikingIndexEmbeddingFromVolume(
+  volume: string,
+): Promise<VikingIndexEmbedding | null> {
+  if (!(await volumeExists(volume))) return null
+  if (!(await imageReady(vikingImage))) return null
+  const result = await sh(
+    [
+      "docker",
+      "run",
+      "--rm",
+      "--entrypoint",
+      "cat",
+      "-v",
+      `${volume}:/data:ro`,
+      vikingImage,
+      "/data/vectordb/context/collection_meta.json",
+    ],
+    undefined,
+    15_000,
+  ).catch(() => null)
+  if (!result || result.code !== 0 || !result.stdout.trim()) return null
+  return parseVikingIndexEmbedding(result.stdout)
+}
+
+export async function readDesktopVikingIndexEmbedding(
+  userId: string,
+): Promise<VikingIndexEmbedding | null> {
+  return readVikingIndexEmbeddingFromVolume(names(userId).vikingData)
+}
+
+export async function readSharedVikingIndexEmbedding(): Promise<VikingIndexEmbedding | null> {
+  return readVikingIndexEmbeddingFromVolume(teamVikingNames().volume)
+}
+
+export async function rotateVikingVectorIndex(
+  volume: string,
+  backupTag: string,
+): Promise<{ rotated: boolean; backupDir: string | null }> {
+  const safeTag = backupTag.replace(/[^a-zA-Z0-9._-]/g, "")
+  if (!safeTag) throw new Error("invalid backup tag")
+  const backupDir = `context.reindex-${safeTag}`
+  if (!BACKUP_DIR_RE.test(backupDir)) throw new Error("invalid backup dir")
+  if (!(await volumeExists(volume))) {
+    return { rotated: false, backupDir: null }
+  }
+  const result = await sh(
+    [
+      "docker",
+      "run",
+      "--rm",
+      "--entrypoint",
+      "sh",
+      "-v",
+      `${volume}:/data`,
+      vikingImage,
+      "-c",
+      `if [ -d /data/vectordb/context ]; then mv /data/vectordb/context "/data/vectordb/${backupDir}" && printf rotated; else printf empty; fi`,
+    ],
+    undefined,
+    30_000,
+  )
+  if (result.code !== 0) {
+    throw new Error(
+      result.stderr.trim() ||
+        result.stdout.trim() ||
+        "could not rotate OpenViking vector index",
+    )
+  }
+  return result.stdout.trim() === "rotated"
+    ? { rotated: true, backupDir }
+    : { rotated: false, backupDir: null }
+}
+
+export async function restoreVikingVectorIndex(
+  volume: string,
+  backupDir: string,
+): Promise<boolean> {
+  if (!BACKUP_DIR_RE.test(backupDir)) return false
+  if (!(await volumeExists(volume))) return false
+  const result = await sh(
+    [
+      "docker",
+      "run",
+      "--rm",
+      "--entrypoint",
+      "sh",
+      "-v",
+      `${volume}:/data`,
+      vikingImage,
+      "-c",
+      `if [ -d "/data/vectordb/${backupDir}" ]; then rm -rf /data/vectordb/context && mv "/data/vectordb/${backupDir}" /data/vectordb/context && printf restored; fi`,
+    ],
+    undefined,
+    30_000,
+  ).catch(() => null)
+  return Boolean(
+    result && result.code === 0 && result.stdout.trim() === "restored",
+  )
+}
+
+export async function cleanupVikingVectorBackup(
+  volume: string,
+  backupDir: string,
+): Promise<void> {
+  if (!BACKUP_DIR_RE.test(backupDir)) return
+  if (!(await volumeExists(volume))) return
+  await sh(
+    [
+      "docker",
+      "run",
+      "--rm",
+      "--entrypoint",
+      "sh",
+      "-v",
+      `${volume}:/data`,
+      vikingImage,
+      "-c",
+      `rm -rf "/data/vectordb/${backupDir}"`,
+    ],
+    undefined,
+    30_000,
+  ).catch(() => {})
+}
+
+async function checkVikingDimensionBeforeStart(
+  volume: string,
   viking: VikingProvider,
+  surface: "memory" | "team",
+): Promise<void> {
+  const existing = await readVikingIndexEmbeddingFromVolume(volume)
+  if (!existing) return
+  const embed = resolveVikingEmbedding(viking)
+  const mismatch = checkVikingEmbeddingCompatibility(existing, {
+    provider: embed.provider,
+    model: embed.model,
+    dimension: embed.dimension,
+  })
+  if (mismatch && mismatch.kind === "dimension") {
+    throw vikingRebuildRequiredError({
+      existing,
+      existingDimension: existing.dimension,
+      expectedModel: embed.model,
+      expectedDimension: embed.dimension,
+      surface,
+    })
+  }
+}
+
+async function diagnoseVikingFailure(
+  container: string,
+  volume: string,
+  viking: VikingProvider,
+  surface: "memory" | "team",
 ): Promise<HttpError | null> {
+  const embed = resolveVikingEmbedding(viking)
+  const existing = await readVikingIndexEmbeddingFromVolume(volume)
+  const mismatch = checkVikingEmbeddingCompatibility(existing, {
+    provider: embed.provider,
+    model: embed.model,
+    dimension: embed.dimension,
+  })
+  if (mismatch) {
+    await sh(["docker", "stop", "-t", "5", container], undefined, 30_000).catch(
+      () => {},
+    )
+    forgetRunning(container)
+    return vikingRebuildRequiredError({
+      existing,
+      existingDimension: existing?.dimension ?? 0,
+      expectedModel: embed.model,
+      expectedDimension: embed.dimension,
+      surface,
+    })
+  }
   const logs = await sh(
     ["docker", "logs", "--tail", "200", container],
     undefined,
@@ -548,16 +732,35 @@ async function diagnoseSharedVikingFailure(
   const diagnosis = diagnoseVikingStartupLog(combined)
   if (!diagnosis) return null
   if (diagnosis.kind === "rebuild_required") {
+    await sh(["docker", "stop", "-t", "5", container], undefined, 30_000).catch(
+      () => {},
+    )
+    forgetRunning(container)
     return vikingRebuildRequiredError({
-      existing: null,
+      existing,
       existingDimension: diagnosis.existingDimension,
-      expectedModel: viking.embedModel,
+      expectedModel: embed.model,
       expectedDimension: diagnosis.expectedDimension,
+      surface,
+    })
+  }
+  if (diagnosis.kind === "metadata_rebuild_required") {
+    await sh(["docker", "stop", "-t", "5", container], undefined, 30_000).catch(
+      () => {},
+    )
+    forgetRunning(container)
+    return vikingRebuildRequiredError({
+      existing,
+      existingDimension: existing?.dimension ?? embed.dimension,
+      expectedModel: embed.model,
+      expectedDimension: embed.dimension,
+      surface,
     })
   }
   await sh(["docker", "stop", "-t", "5", container], undefined, 30_000).catch(
     () => {},
   )
+  forgetRunning(container)
   return vikingCrashLoopError(diagnosis.detail)
 }
 
@@ -573,6 +776,7 @@ export async function ensureSharedViking(
       )
     }
     const tv = teamVikingNames()
+    await checkVikingDimensionBeforeStart(tv.volume, spec.viking, "team")
     await ensureNetwork(tv.network)
     await ensureVolume(tv.volume)
     const args = sharedVikingContainerArgs(spec)
@@ -601,9 +805,11 @@ export async function ensureSharedViking(
         args,
       )
     } catch (error) {
-      const diagnosed = await diagnoseSharedVikingFailure(
+      const diagnosed = await diagnoseVikingFailure(
         tv.container,
+        tv.volume,
         spec.viking,
+        "team",
       )
       if (diagnosed) throw diagnosed
       throw error
@@ -651,6 +857,7 @@ export async function syncSharedViking(
         "viking_image_missing",
       )
     }
+    await checkVikingDimensionBeforeStart(tv.volume, spec.viking, "team")
     await ensureNetwork(tv.network)
     await ensureVolume(tv.volume)
     const args = sharedVikingContainerArgs(spec)
@@ -667,9 +874,11 @@ export async function syncSharedViking(
         args,
       )
     } catch (error) {
-      const diagnosed = await diagnoseSharedVikingFailure(
+      const diagnosed = await diagnoseVikingFailure(
         tv.container,
+        tv.volume,
         spec.viking,
+        "team",
       )
       if (diagnosed) throw diagnosed
       throw error
@@ -684,6 +893,65 @@ export async function syncSharedViking(
       "ob_admin",
     )
     return true
+  })
+}
+
+export async function rotateAndStartSharedViking(
+  spec: SharedVikingSpec,
+  backupTag: string,
+): Promise<{ baseUrl: string; volume: string; backupDir: string | null }> {
+  return withLifecycle(SHARED_VIKING_LOCK_KEY, async () => {
+    if (!(await imageReady(vikingImage))) {
+      throw new HttpError(
+        503,
+        `OpenViking image ${vikingImage} is not present. Pull it, then try again.`,
+        "viking_image_missing",
+      )
+    }
+    const tv = teamVikingNames()
+    forgetRunning(tv.container)
+    await sh(["docker", "stop", "-t", "15", tv.container], undefined, 90_000)
+    forgetRunning(tv.container)
+    await ensureNetwork(tv.network)
+    await ensureVolume(tv.volume)
+    const { backupDir } = await rotateVikingVectorIndex(tv.volume, backupTag)
+    const args = sharedVikingContainerArgs(spec)
+    try {
+      await removeAndRunDetached(tv.container, args)
+      const ready = await waitReadyWithHeal(
+        tv.container,
+        tv.network,
+        1933,
+        "/health",
+        undefined,
+        180_000,
+        args,
+      )
+      if (spec.vlm.backend === "openai-codex" && spec.codexBootstrap) {
+        await syncSharedVikingCodexAuth(spec.codexBootstrap).catch(() => false)
+      }
+      const baseUrl = `http://${ready.ip}:1933`
+      await ensureVikingAccount(baseUrl, spec.rootKey, "company", "ob_admin")
+      return { baseUrl, volume: tv.volume, backupDir }
+    } catch (error) {
+      const diagnosed = await diagnoseVikingFailure(
+        tv.container,
+        tv.volume,
+        spec.viking,
+        "team",
+      )
+      await sh(
+        ["docker", "stop", "-t", "5", tv.container],
+        undefined,
+        30_000,
+      ).catch(() => {})
+      forgetRunning(tv.container)
+      if (backupDir) {
+        await restoreVikingVectorIndex(tv.volume, backupDir)
+      }
+      if (diagnosed) throw diagnosed
+      throw error
+    }
   })
 }
 
@@ -980,22 +1248,124 @@ export async function syncViking(
       }
       return false
     }
+    await checkVikingDimensionBeforeStart(n.vikingData, viking, "memory")
     const args = vikingContainerArgs(n, desktop, viking, resolution.vlm)
     await removeAndRunDetached(n.viking, args)
-    const ready = await waitReadyWithHeal(
-      n.viking,
-      n.network,
-      1933,
-      "/health",
-      undefined,
-      180_000,
-      args,
-    )
+    let ready: { ip: string; healed: boolean }
+    try {
+      ready = await waitReadyWithHeal(
+        n.viking,
+        n.network,
+        1933,
+        "/health",
+        undefined,
+        180_000,
+        args,
+      )
+    } catch (error) {
+      const diagnosed = await diagnoseVikingFailure(
+        n.viking,
+        n.vikingData,
+        viking,
+        "memory",
+      )
+      if (diagnosed) throw diagnosed
+      throw error
+    }
     if (resolution.vlm.backend === "openai-codex") {
       await syncVikingCodexAuth(userId).catch(() => false)
     }
     await ensureVikingUser(`http://${ready.ip}:1933`, desktop.vikingKey)
     return true
+  })
+}
+
+export async function rotateAndStartDesktopViking(
+  userId: string,
+  desktop: Desktop,
+  viking: VikingProvider | null,
+  backupTag: string,
+  chatKeys: ChatKeyEntry[] = [],
+  teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
+): Promise<{ baseUrl: string; volume: string; backupDir: string | null }> {
+  if (!vikingProviderReady(viking)) {
+    throw new HttpError(
+      503,
+      "Set OpenViking models in Config before rebuilding the memory index.",
+      "viking_models_missing",
+    )
+  }
+  return withLifecycle(userId, async () => {
+    if (!(await imageReady(vikingImage))) {
+      throw new HttpError(
+        503,
+        `OpenViking image ${vikingImage} is not present. Pull it, then try again.`,
+        "viking_image_missing",
+      )
+    }
+    const n = names(userId)
+    const auth =
+      viking.vlmSource === "opencode"
+        ? mergeOpencodeAuth(
+            ((await captureOpencodeAuth(userId).catch(() => null)) as Record<
+              string,
+              OpencodeAuthEntry
+            > | null) ?? (await readOpencodeAuthFromVolume(userId)),
+            teamOpencodeAuth,
+            desktop.llmToken,
+          )
+        : null
+    const resolution = resolveVikingVlm(
+      viking,
+      auth,
+      (slug) => chatKeys.find((entry) => entry.slug === slug)?.key ?? "",
+    )
+    if ("error" in resolution) {
+      throw new HttpError(503, resolution.error, "viking_vlm_unresolved")
+    }
+    forgetRunning(n.viking)
+    await sh(["docker", "stop", "-t", "15", n.viking], undefined, 90_000)
+    forgetRunning(n.viking)
+    await ensureNetwork(n.network)
+    await ensureVolume(n.vikingData)
+    const { backupDir } = await rotateVikingVectorIndex(n.vikingData, backupTag)
+    const args = vikingContainerArgs(n, desktop, viking, resolution.vlm)
+    try {
+      await removeAndRunDetached(n.viking, args)
+      const ready = await waitReadyWithHeal(
+        n.viking,
+        n.network,
+        1933,
+        "/health",
+        undefined,
+        180_000,
+        args,
+      )
+      if (resolution.vlm.backend === "openai-codex") {
+        await syncVikingCodexAuth(userId).catch(() => false)
+      }
+      const baseUrl = `http://${ready.ip}:1933`
+      await ensureVikingUser(baseUrl, desktop.vikingKey)
+      return { baseUrl, volume: n.vikingData, backupDir }
+    } catch (error) {
+      const diagnosed = await diagnoseVikingFailure(
+        n.viking,
+        n.vikingData,
+        viking,
+        "memory",
+      )
+      await sh(
+        ["docker", "stop", "-t", "5", n.viking],
+        undefined,
+        30_000,
+      ).catch(() => {})
+      forgetRunning(n.viking)
+      if (backupDir) {
+        await restoreVikingVectorIndex(n.vikingData, backupDir)
+      }
+      if (diagnosed) throw diagnosed
+      throw error
+    }
   })
 }
 
@@ -1243,17 +1613,34 @@ async function startDesktopInner(
       return vikingArgsPromise
     }
     if (!(await isRunning(n.viking))) {
+      if (vikingProviderReady(viking)) {
+        await checkVikingDimensionBeforeStart(n.vikingData, viking, "memory")
+      }
       await removeAndRunDetached(n.viking, await vikingArgs())
     }
-    const vikingReady = await waitReadyWithHeal(
-      n.viking,
-      n.network,
-      1933,
-      "/health",
-      undefined,
-      180000,
-      await vikingArgs(),
-    )
+    let vikingReady: { ip: string; healed: boolean }
+    try {
+      vikingReady = await waitReadyWithHeal(
+        n.viking,
+        n.network,
+        1933,
+        "/health",
+        undefined,
+        180000,
+        await vikingArgs(),
+      )
+    } catch (error) {
+      if (vikingProviderReady(viking)) {
+        const diagnosed = await diagnoseVikingFailure(
+          n.viking,
+          n.vikingData,
+          viking,
+          "memory",
+        )
+        if (diagnosed) throw diagnosed
+      }
+      throw error
+    }
     if (resolvedVlm.current?.backend === "openai-codex") {
       await syncVikingCodexAuth(userId).catch(() => false)
     }

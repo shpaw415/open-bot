@@ -70,9 +70,9 @@ import {
   vikingEmbedVaultSlug,
 } from "./viking-embedding-catalog"
 import { supportedVlmProviderIds } from "./viking-models"
+import { getSharedVikingFullStatus } from "./viking-rebuild"
 import {
   adminApplyWaitMs,
-  getSharedVikingStatus,
   resolveSharedVikingSpec,
   scheduleSharedVikingJob,
   waitForJob,
@@ -398,7 +398,7 @@ export async function handleAdmin(
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
       openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
-      sharedVikingStatus: await getSharedVikingStatus(db),
+      sharedVikingStatus: await getSharedVikingFullStatus(db),
     })
   }
   if (
@@ -515,7 +515,7 @@ export async function handleAdmin(
       announceTeamChange(db, hub)
     }
     const { config, secrets } = redactTeamConfig(saved)
-    const sharedVikingStatus = await getSharedVikingStatus(db)
+    const sharedVikingStatus = await getSharedVikingFullStatus(db)
     const sharedVikingError =
       !applying && sharedVikingStatus.lastError
         ? sharedVikingStatus.lastError
@@ -586,7 +586,7 @@ export async function handleAdmin(
     return json({
       keys: teamKeysPublic(db),
       ...(!settled ? { applying: true } : {}),
-      sharedVikingStatus: await getSharedVikingStatus(db),
+      sharedVikingStatus: await getSharedVikingFullStatus(db),
     })
   }
   if (url.pathname === "/api/admin/team/import" && req.method === "POST") {
@@ -629,7 +629,7 @@ export async function handleAdmin(
       keys: teamKeysPublic(db),
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
       openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
-      sharedVikingStatus: await getSharedVikingStatus(db),
+      sharedVikingStatus: await getSharedVikingFullStatus(db),
       ...(!settled ? { applying: true } : {}),
     })
   }

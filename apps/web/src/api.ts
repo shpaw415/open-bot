@@ -352,6 +352,42 @@ export type TeamQuotaUser = {
   cpuCores: number | null
 }
 
+export type VikingIndexEmbedding = {
+  model: string
+  dimension: number
+  provider: string
+}
+
+export type VikingEmbeddingMismatch = {
+  kind: "dimension" | "model"
+  existing: VikingIndexEmbedding
+  expected: VikingIndexEmbedding
+}
+
+export type VikingRebuildPhase =
+  | "idle"
+  | "stopping"
+  | "starting"
+  | "reindexing"
+  | "cleaning"
+  | "done"
+  | "error"
+
+export type VikingRebuildStatus = {
+  rebuilding: boolean
+  phase: VikingRebuildPhase
+  accountsTotal: number
+  accountsDone: number
+  scanned: number
+  rebuilt: number
+  failed: number
+  warnings: string[]
+  backupKept: boolean
+  lastError: string | null
+  startedAt: number | null
+  finishedAt: number | null
+}
+
 export type SharedVikingStatus = {
   enabled: boolean
   active: boolean
@@ -362,6 +398,9 @@ export type SharedVikingStatus = {
   lastError: string | null
   lastErrorCode: string | null
   updatedAt: number | null
+  indexEmbedding?: VikingIndexEmbedding | null
+  embeddingMismatch?: VikingEmbeddingMismatch | null
+  rebuild?: VikingRebuildStatus
 }
 
 export type TeamAdminBody = {
@@ -604,6 +643,34 @@ export function restartAdminSharedViking(): Promise<{
   status?: SharedVikingStatus
 }> {
   return api("/api/admin/team/viking/restart", { method: "POST" })
+}
+
+export function rebuildAdminSharedViking(): Promise<{
+  ok: boolean
+  rebuilding: boolean
+  rebuild: VikingRebuildStatus
+  status?: SharedVikingStatus
+}> {
+  return api("/api/admin/team/viking/rebuild", { method: "POST" })
+}
+
+export function fetchDesktopVikingRebuildStatus(): Promise<{
+  status: VikingRebuildStatus
+  sharedViking?: boolean
+  indexEmbedding?: VikingIndexEmbedding | null
+  embeddingMismatch?: VikingEmbeddingMismatch | null
+}> {
+  return api("/api/viking/rebuild")
+}
+
+export function rebuildDesktopVikingIndex(): Promise<{
+  ok: boolean
+  rebuilding: boolean
+  status: VikingRebuildStatus
+  indexEmbedding?: VikingIndexEmbedding | null
+  embeddingMismatch?: VikingEmbeddingMismatch | null
+}> {
+  return api("/api/viking/rebuild", { method: "POST" })
 }
 
 export function importAdminUserViking(body: {

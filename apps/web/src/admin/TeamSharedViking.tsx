@@ -15,6 +15,7 @@ import {
   ApiHttpError,
   type CompanyWritePolicy,
   fetchAdminSharedVikingStatus,
+  rebuildAdminSharedViking,
   restartAdminSharedViking,
   type SharedVikingAuthMode,
   type SharedVikingConfig,
@@ -77,6 +78,7 @@ export function TeamSharedViking({
     cpuCores?: string
   }>({})
   const [confirmToggle, setConfirmToggle] = useState<boolean | null>(null)
+  const [confirmRebuild, setConfirmRebuild] = useState(false)
   const [testResult, setTestResult] = useState<{
     ok: boolean
     message: string
@@ -112,6 +114,9 @@ export function TeamSharedViking({
   const busy = parentBusy || op.busy
   const team = data.config.mode === "team"
   const liveStatus = data.sharedVikingStatus
+  const liveRebuild = liveStatus?.rebuild
+  const mismatch = liveStatus?.embeddingMismatch ?? null
+  const inProgress = Boolean(liveStatus?.applying || liveRebuild?.rebuilding)
   const onUpdatedRef = useRef(onUpdated)
   onUpdatedRef.current = onUpdated
 
@@ -121,7 +126,7 @@ export function TeamSharedViking({
   }, [dirty, op.busy, onDirtyChange])
 
   useEffect(() => {
-    if (!liveStatus?.applying) return
+    if (!inProgress) return
     let active = true
     const poll = () => {
       void fetchAdminSharedVikingStatus()
@@ -135,7 +140,7 @@ export function TeamSharedViking({
       active = false
       clearInterval(timer)
     }
-  }, [liveStatus?.applying])
+  }, [inProgress])
 
   function reset() {
     setDraft({})
@@ -241,19 +246,23 @@ export function TeamSharedViking({
     void op.run("shared", commitSave)
   }
 
-  const runtimeTag = liveStatus?.applying
-    ? liveStatus.phase === "restarting"
-      ? "Restarting…"
-      : "Syncing…"
-    : liveStatus?.lastError
-      ? "Error"
-      : saved.enabled && team && saved.deployment === "managed"
-        ? liveStatus?.running === true
-          ? "Running"
-          : liveStatus?.running === false
-            ? "Stopped"
+  const runtimeTag = liveRebuild?.rebuilding
+    ? "Rebuilding index…"
+    : liveStatus?.applying
+      ? liveStatus.phase === "restarting"
+        ? "Restarting…"
+        : "Syncing…"
+      : mismatch
+        ? "Rebuild required"
+        : liveStatus?.lastError
+          ? "Error"
+          : saved.enabled && team && saved.deployment === "managed"
+            ? liveStatus?.running === true
+              ? "Running"
+              : liveStatus?.running === false
+                ? "Stopped"
+                : null
             : null
-        : null
 
   const hint = saved.enabled
     ? [
@@ -306,12 +315,16 @@ export function TeamSharedViking({
               Active
             </Chip>
           )}
-          {liveStatus?.applying && (
+          {inProgress && (
             <Chip size="small" color="primary">
-              {liveStatus.phase === "restarting" ? "Restarting…" : "Syncing…"}
+              {liveRebuild?.rebuilding
+                ? "Rebuilding index…"
+                : liveStatus?.phase === "restarting"
+                  ? "Restarting…"
+                  : "Syncing…"}
             </Chip>
           )}
-          {!liveStatus?.applying &&
+          {!inProgress &&
             saved.enabled &&
             team &&
             saved.deployment === "managed" &&
@@ -320,7 +333,7 @@ export function TeamSharedViking({
                 Running
               </Chip>
             )}
-          {!liveStatus?.applying &&
+          {!inProgress &&
             saved.enabled &&
             team &&
             saved.deployment === "managed" &&
@@ -330,17 +343,66 @@ export function TeamSharedViking({
               </Chip>
             )}
         </Stack>
-        {liveStatus?.applying && (
+        {mismatch && !liveRebuild?.rebuilding && (
+          <Alert severity="warning">
+            <strong>Shared memory index rebuild required:</strong> the existing
+            index was built with{" "}
+            <code>{mismatch.existing.model || "unknown model"}</code> (
+            {mismatch.existing.dimension} dimensions), while Team OpenViking
+            models now selects <code>{mismatch.expected.model}</code> (
+            {mismatch.expected.dimension} dimensions). Documents, memories, and
+            skills stay intact; click <strong>Rebuild memory index</strong>{" "}
+            below to re-embed all accounts.
+          </Alert>
+        )}
+        {liveRebuild?.rebuilding && (
+          <Alert severity="info">
+            Rebuilding shared memory index ({liveRebuild.phase})…{" "}
+            {liveRebuild.accountsTotal > 0
+              ? `accounts ${liveRebuild.accountsDone}/${liveRebuild.accountsTotal}`
+              : "preparing container"}
+            {liveRebuild.scanned > 0
+              ? ` · ${liveRebuild.rebuilt}/${liveRebuild.scanned} record(s) re-embedded`
+              : ""}
+            . Status updates automatically.
+          </Alert>
+        )}
+        {!liveRebuild?.rebuilding && liveRebuild?.phase === "done" && (
+          <Alert severity={liveRebuild.failed > 0 ? "warning" : "success"}>
+            Shared memory index rebuilt across {liveRebuild.accountsDone}{" "}
+            account(s) ({liveRebuild.rebuilt} of {liveRebuild.scanned} record(s)
+            re-embedded
+            {liveRebuild.failed > 0 ? `, ${liveRebuild.failed} failed` : ""}).
+            {liveRebuild.backupKept
+              ? " Previous index backup was kept because some records failed."
+              : ""}
+          </Alert>
+        )}
+        {!liveRebuild?.rebuilding &&
+          liveRebuild?.phase === "error" &&
+          liveRebuild.lastError && (
+            <Alert severity="error">
+              Shared memory index rebuild failed: {liveRebuild.lastError}
+            </Alert>
+          )}
+        {!liveRebuild?.rebuilding && liveStatus?.applying && (
           <Alert severity="info">
             {liveStatus.phase === "restarting"
               ? "Restarting ob-vk-team in the background… Status updates automatically."
               : "Applying Shared OpenViking container changes in the background… Status updates automatically."}
           </Alert>
         )}
-        {!liveStatus?.applying && liveStatus?.lastError && (
+        {!inProgress && liveStatus?.lastError && (
           <Alert severity="error">
             Shared OpenViking sync failed: {liveStatus.lastError}
           </Alert>
+        )}
+        {liveStatus?.indexEmbedding && !mismatch && (
+          <Typography variant="caption" color="textSecondary">
+            Active shared index:{" "}
+            <code>{liveStatus.indexEmbedding.model || "legacy"}</code> (
+            {liveStatus.indexEmbedding.dimension} dimensions)
+          </Typography>
         )}
         <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
           <Select
@@ -422,28 +484,40 @@ export function TeamSharedViking({
               }
             />
             {saved.enabled && team && (
-              <Button
-                variant="outlined"
-                disabled={busy || dirty || Boolean(liveStatus?.applying)}
-                onClick={() =>
-                  void op.run("shared", async () => {
-                    const res = await restartAdminSharedViking()
-                    if (res.status) {
-                      onUpdated({ sharedVikingStatus: res.status })
-                    }
-                    if (res.applying) {
-                      return "Restart started for ob-vk-team. Waiting for container health…"
-                    }
-                    return res.running
-                      ? "Shared OpenViking container restarted."
-                      : "Restart requested, but container is not running yet."
-                  })
-                }
-              >
-                {liveStatus?.applying && liveStatus.phase === "restarting"
-                  ? "Restarting ob-vk-team…"
-                  : "Restart ob-vk-team"}
-              </Button>
+              <>
+                <Button
+                  variant="outlined"
+                  disabled={busy || dirty || inProgress}
+                  onClick={() =>
+                    void op.run("shared", async () => {
+                      const res = await restartAdminSharedViking()
+                      if (res.status) {
+                        onUpdated({ sharedVikingStatus: res.status })
+                      }
+                      if (res.applying) {
+                        return "Restart started for ob-vk-team. Waiting for container health…"
+                      }
+                      return res.running
+                        ? "Shared OpenViking container restarted."
+                        : "Restart requested, but container is not running yet."
+                    })
+                  }
+                >
+                  {liveStatus?.applying && liveStatus.phase === "restarting"
+                    ? "Restarting ob-vk-team…"
+                    : "Restart ob-vk-team"}
+                </Button>
+                <Button
+                  variant={mismatch ? "contained" : "outlined"}
+                  color={mismatch ? "warning" : "primary"}
+                  disabled={busy || dirty || inProgress}
+                  onClick={() => setConfirmRebuild(true)}
+                >
+                  {liveRebuild?.rebuilding
+                    ? "Rebuilding memory index…"
+                    : "Rebuild memory index"}
+                </Button>
+              </>
             )}
           </Stack>
         ) : (
@@ -601,6 +675,40 @@ export function TeamSharedViking({
               }}
             >
               {confirmToggle ? "Enable" : "Disable"}
+            </Button>
+          </DialogActions>
+        </AccessibleDialog>
+      )}
+      {confirmRebuild && (
+        <AccessibleDialog open onClose={() => setConfirmRebuild(false)}>
+          <DialogTitle>Rebuild shared OpenViking memory index?</DialogTitle>
+          <DialogContent>
+            <code>ob-vk-team</code> will restart with a fresh vector collection
+            matching the configured Team embedding model, and re-embed every
+            company and project account. All stored documents, memories, and
+            skills stay intact, and the previous vector index is backed up until
+            the new container boots cleanly.
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setConfirmRebuild(false)}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={busy || inProgress}
+              onClick={() => {
+                setConfirmRebuild(false)
+                void op.run("shared", async () => {
+                  const res = await rebuildAdminSharedViking()
+                  if (res.status) {
+                    onUpdated({ sharedVikingStatus: res.status })
+                  }
+                  if (res.rebuilding) {
+                    return "Shared memory index rebuild started in the background…"
+                  }
+                  return `Shared memory index rebuilt (${res.rebuild.rebuilt} of ${res.rebuild.scanned} record(s) re-embedded).`
+                })
+              }}
+            >
+              Rebuild index
             </Button>
           </DialogActions>
         </AccessibleDialog>

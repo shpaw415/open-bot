@@ -326,8 +326,20 @@ import {
   canWriteCompanySpace,
   resolveUserProjectAccess,
 } from "./viking-projects"
-import { resolveDesktopSharedVikingMode } from "./viking-shared"
+import {
+  getDesktopVikingRebuildStatus,
+  inspectDesktopVikingEmbedding,
+  inspectSharedVikingEmbedding,
+  invalidateVikingIndexCache,
+  startDesktopVikingRebuild,
+} from "./viking-rebuild"
+import {
+  adminApplyWaitMs,
+  resolveDesktopSharedVikingMode,
+  waitForJob,
+} from "./viking-shared"
 import { createVikingSkills } from "./viking-skills"
+import { VIKING_REBUILD_REQUIRED } from "./viking-startup"
 import {
   resolveVikingTargetForUser,
   vikingPersonalSkillsRoot,
@@ -2897,6 +2909,70 @@ async function api(
     holdOpen?.()
     return json(await vikingHealthAnswer(db, user.id))
   }
+  if (url.pathname === "/api/viking/rebuild" && req.method === "GET") {
+    const inspected = sharedVikingActive(db)
+      ? await inspectSharedVikingEmbedding(db)
+      : await inspectDesktopVikingEmbedding(db, user.id)
+    return json({
+      status: getDesktopVikingRebuildStatus(user.id),
+      sharedViking: sharedVikingActive(db),
+      ...inspected,
+    })
+  }
+  if (url.pathname === "/api/viking/rebuild" && req.method === "POST") {
+    holdOpen?.()
+    if (sharedVikingActive(db)) {
+      return json(
+        {
+          error:
+            "Memory is shared across the team — an admin can rebuild the shared memory index in Admin → Team → Shared OpenViking.",
+          code: "shared_viking_active",
+        },
+        409,
+      )
+    }
+    let job: Promise<void>
+    try {
+      job = startDesktopVikingRebuild(db, user.id, hub)
+    } catch (error) {
+      if (error instanceof HttpError) {
+        return json(
+          { error: error.message, ...(error.code ? { code: error.code } : {}) },
+          error.status,
+        )
+      }
+      return json(
+        {
+          error:
+            error instanceof Error
+              ? error.message
+              : "cannot start memory index rebuild",
+        },
+        400,
+      )
+    }
+    const settled = await waitForJob(job, adminApplyWaitMs())
+    const status = getDesktopVikingRebuildStatus(user.id)
+    const inspected = await inspectDesktopVikingEmbedding(db, user.id)
+    if (settled && status.lastError) {
+      return json(
+        {
+          ok: false,
+          rebuilding: false,
+          error: status.lastError,
+          status,
+          ...inspected,
+        },
+        502,
+      )
+    }
+    return json({
+      ok: true,
+      rebuilding: !settled || status.rebuilding,
+      status,
+      ...inspected,
+    })
+  }
   if (url.pathname === "/api/viking" && req.method === "GET") {
     const shared = teamMode(db) === "team"
     const sharedInstance = sharedVikingActive(db)
@@ -2904,6 +2980,9 @@ async function api(
     const resolved = resolveVikingProvider(db, user.id)
     const shown = shared ? resolved?.value : saved
     const vaulted = resolved?.keySource === "vault"
+    const inspected = sharedInstance
+      ? await inspectSharedVikingEmbedding(db)
+      : await inspectDesktopVikingEmbedding(db, user.id)
     return json({
       baseURL: shown?.baseURL ?? "",
       hasKey: hasKey(shared, saved?.apiKey ?? "", resolved?.value.apiKey ?? ""),
@@ -2920,9 +2999,13 @@ async function api(
       supportedVlmProviders: supportedVlmProviderIds(),
       embedProviders: vikingEmbedCatalogPublic(),
       sharedViking: sharedInstance,
+      indexEmbedding: inspected.indexEmbedding,
+      embeddingMismatch: inspected.embeddingMismatch,
+      rebuild: getDesktopVikingRebuildStatus(user.id),
     })
   }
   if (url.pathname === "/api/viking" && req.method === "PUT") {
+    holdOpen?.()
     if (teamMode(db) === "team") {
       return json({ error: "team_locked" }, 403)
     }
@@ -2996,9 +3079,12 @@ async function api(
       )
     }
     db.setUserVikingProvider(user.id, next)
+    invalidateVikingIndexCache(`desktop:${user.id}`)
     const resolved = resolveVikingProvider(db, user.id)
     const desktop = db.desktop(user.id)
     let applied = false
+    let rebuildRequired = false
+    let warning: string | undefined
     if (desktop) {
       try {
         const auth = resolveDesktopProviders(db, user.id)
@@ -3009,14 +3095,39 @@ async function api(
           auth.chatKeys,
           auth.teamOpencodeAuth,
         )
-      } catch {
+      } catch (error) {
         applied = false
+        if (
+          error instanceof HttpError &&
+          error.code === VIKING_REBUILD_REQUIRED
+        ) {
+          rebuildRequired = true
+          warning = error.message
+        }
       }
     }
-    if (!applied && vlmSource === "opencode" && vlmProvider === "openai") {
+    if (
+      !applied &&
+      !rebuildRequired &&
+      vlmSource === "opencode" &&
+      vlmProvider === "openai"
+    ) {
       void syncVikingCodexAuth(user.id).catch(() => false)
     }
-    return json({ ok: true, applied, keySource: resolved?.keySource ?? null })
+    invalidateVikingIndexCache(`desktop:${user.id}`)
+    const inspected = await inspectDesktopVikingEmbedding(db, user.id)
+    return json({
+      ok: true,
+      applied,
+      keySource: resolved?.keySource ?? null,
+      ...(rebuildRequired ? { rebuildRequired: true, warning } : {}),
+      ...(inspected.indexEmbedding
+        ? { indexEmbedding: inspected.indexEmbedding }
+        : {}),
+      ...(inspected.embeddingMismatch
+        ? { embeddingMismatch: inspected.embeddingMismatch }
+        : {}),
+    })
   }
   if (url.pathname === "/api/image" && req.method === "GET") {
     const saved = db.getImageProvider(user.id)

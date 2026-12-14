@@ -461,11 +461,44 @@ export function TeamTab(props: Props) {
                       }
                     />
                     {op.feedback(id)}
+                    {id === "viking" &&
+                      data.sharedVikingStatus?.embeddingMismatch &&
+                      !data.sharedVikingStatus.rebuild?.rebuilding && (
+                        <Alert severity="warning">
+                          Shared memory index built with{" "}
+                          <code>
+                            {data.sharedVikingStatus.embeddingMismatch.existing
+                              .model || "unknown"}
+                          </code>{" "}
+                          (
+                          {
+                            data.sharedVikingStatus.embeddingMismatch.existing
+                              .dimension
+                          }{" "}
+                          dim), configured{" "}
+                          <code>
+                            {
+                              data.sharedVikingStatus.embeddingMismatch.expected
+                                .model
+                            }
+                          </code>{" "}
+                          (
+                          {
+                            data.sharedVikingStatus.embeddingMismatch.expected
+                              .dimension
+                          }{" "}
+                          dim). Open{" "}
+                          <strong>Shared OpenViking (Company memory)</strong>{" "}
+                          below and click <strong>Rebuild memory index</strong>.
+                        </Alert>
+                      )}
                     {id === "viking" && data.sharedVikingStatus?.applying && (
                       <Alert severity="info">
-                        {data.sharedVikingStatus.phase === "restarting"
-                          ? "Restarting ob-vk-team in the background…"
-                          : "Applying OpenViking container changes in the background…"}
+                        {data.sharedVikingStatus.rebuild?.rebuilding
+                          ? `Rebuilding shared memory index (${data.sharedVikingStatus.rebuild.phase})…`
+                          : data.sharedVikingStatus.phase === "restarting"
+                            ? "Restarting ob-vk-team in the background…"
+                            : "Applying OpenViking container changes in the background…"}
                       </Alert>
                     )}
                     {id === "viking" &&

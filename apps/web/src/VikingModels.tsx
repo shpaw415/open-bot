@@ -4,10 +4,20 @@ import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
+import AccessibleDialog, {
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+} from "./AccessibleDialog"
 import {
   api,
+  fetchDesktopVikingRebuildStatus,
   fetchUserVikingProjects,
+  rebuildDesktopVikingIndex,
   type UserVikingProjectsBody,
+  type VikingEmbeddingMismatch,
+  type VikingIndexEmbedding,
+  type VikingRebuildStatus,
 } from "./api"
 import { Chip } from "./chip"
 import { MemoryIcon } from "./icons"
@@ -33,6 +43,9 @@ type VikingForm = {
   vlmProvider?: string
   supportedVlmProviders?: string[]
   sharedViking?: boolean
+  indexEmbedding?: VikingIndexEmbedding | null
+  embeddingMismatch?: VikingEmbeddingMismatch | null
+  rebuild?: VikingRebuildStatus
 }
 
 type OpencodeModel = {
@@ -107,6 +120,45 @@ function VikingDraft({
   const [sharedInfo, setSharedInfo] = useState<UserVikingProjectsBody | null>(
     null,
   )
+  const [indexEmbedding, setIndexEmbedding] =
+    useState<VikingIndexEmbedding | null>(initial.indexEmbedding ?? null)
+  const [embeddingMismatch, setEmbeddingMismatch] =
+    useState<VikingEmbeddingMismatch | null>(initial.embeddingMismatch ?? null)
+  const [rebuild, setRebuild] = useState<VikingRebuildStatus | null>(
+    initial.rebuild ?? null,
+  )
+  const [rebuildBusy, setRebuildBusy] = useState(false)
+  const [rebuildError, setRebuildError] = useState("")
+  const [confirmRebuild, setConfirmRebuild] = useState(false)
+
+  useEffect(() => {
+    setIndexEmbedding(initial.indexEmbedding ?? null)
+    setEmbeddingMismatch(initial.embeddingMismatch ?? null)
+    setRebuild(initial.rebuild ?? null)
+  }, [initial.indexEmbedding, initial.embeddingMismatch, initial.rebuild])
+
+  useEffect(() => {
+    if (!rebuild?.rebuilding) return
+    let alive = true
+    const timer = setInterval(() => {
+      void fetchDesktopVikingRebuildStatus()
+        .then((body) => {
+          if (!alive) return
+          setRebuild(body.status)
+          if (body.indexEmbedding !== undefined) {
+            setIndexEmbedding(body.indexEmbedding)
+          }
+          if (body.embeddingMismatch !== undefined) {
+            setEmbeddingMismatch(body.embeddingMismatch)
+          }
+        })
+        .catch(() => {})
+    }, 2_000)
+    return () => {
+      alive = false
+      clearInterval(timer)
+    }
+  }, [rebuild?.rebuilding])
 
   useEffect(() => {
     if (!initial.sharedViking) {
@@ -183,7 +235,11 @@ function VikingDraft({
   async function save() {
     const body = await api<{
       applied?: boolean
+      rebuildRequired?: boolean
+      warning?: string
       keySource?: "setup" | "vault" | null
+      indexEmbedding?: VikingIndexEmbedding | null
+      embeddingMismatch?: VikingEmbeddingMismatch | null
     }>(endpoint, {
       method: "PUT",
       body: JSON.stringify({
@@ -198,12 +254,47 @@ function VikingDraft({
         vlmProvider: vlmSource === "opencode" ? vlmProvider : "",
       }),
     })
+    if (body.indexEmbedding !== undefined)
+      setIndexEmbedding(body.indexEmbedding)
+    setEmbeddingMismatch(body.embeddingMismatch ?? null)
+    if (body.rebuildRequired) {
+      saved(
+        body.warning ||
+          "Saved, but the existing memory index uses a different embedding model/dimension. Click Rebuild memory index below to re-embed.",
+        true,
+      )
+      return
+    }
     saved(
       body.applied
         ? "Saved and applied to your running OpenViking instance."
         : "Saved. Restart a running desktop to apply.",
       !body.applied,
     )
+  }
+
+  async function startRebuild() {
+    setConfirmRebuild(false)
+    setRebuildBusy(true)
+    setRebuildError("")
+    try {
+      const body = await rebuildDesktopVikingIndex()
+      setRebuild(body.status)
+      if (body.indexEmbedding !== undefined) {
+        setIndexEmbedding(body.indexEmbedding)
+      }
+      if (body.embeddingMismatch !== undefined) {
+        setEmbeddingMismatch(body.embeddingMismatch)
+      }
+    } catch (caught) {
+      setRebuildError(
+        caught instanceof Error
+          ? caught.message
+          : "Could not start memory index rebuild.",
+      )
+    } finally {
+      setRebuildBusy(false)
+    }
   }
 
   const keyKept = hasKey && embedProvider === savedProvider
@@ -271,6 +362,66 @@ function VikingDraft({
             )}
           </Stack>
         </Alert>
+      ) : null}
+      {embeddingMismatch ? (
+        <Alert severity="warning">
+          <Stack spacing={0.75}>
+            <Typography variant="body2">
+              <strong>Memory index rebuild required:</strong> the existing index
+              was built with{" "}
+              <code>{embeddingMismatch.existing.model || "unknown model"}</code>{" "}
+              ({embeddingMismatch.existing.dimension} dimensions), while the
+              configured embedder is{" "}
+              <code>{embeddingMismatch.expected.model}</code> (
+              {embeddingMismatch.expected.dimension} dimensions).
+              {initial.sharedViking
+                ? " An admin can rebuild the shared memory index in Admin → Team → Shared OpenViking."
+                : " Documents, memories, and skills stay intact; rebuilding only re-embeds vectors for the configured model."}
+            </Typography>
+            {!initial.sharedViking ? (
+              <Stack direction="row" spacing={1}>
+                <Button
+                  variant="contained"
+                  color="warning"
+                  disabled={busy || rebuildBusy || Boolean(rebuild?.rebuilding)}
+                  onClick={() => setConfirmRebuild(true)}
+                >
+                  {rebuild?.rebuilding
+                    ? "Rebuilding memory index…"
+                    : "Rebuild memory index"}
+                </Button>
+              </Stack>
+            ) : null}
+          </Stack>
+        </Alert>
+      ) : null}
+      {rebuildError ? <Alert severity="error">{rebuildError}</Alert> : null}
+      {rebuild?.rebuilding ? (
+        <Alert severity="info">
+          Rebuilding memory index ({rebuild.phase})…{" "}
+          {rebuild.scanned > 0
+            ? `${rebuild.rebuilt}/${rebuild.scanned} record(s) re-embedded`
+            : "Documents and skills are kept intact."}
+        </Alert>
+      ) : rebuild?.phase === "error" && rebuild.lastError ? (
+        <Alert severity="error">
+          Memory index rebuild failed: {rebuild.lastError}
+        </Alert>
+      ) : rebuild?.phase === "done" ? (
+        <Alert severity={rebuild.failed > 0 ? "warning" : "success"}>
+          Memory index rebuilt ({rebuild.rebuilt} of {rebuild.scanned} record(s)
+          re-embedded
+          {rebuild.failed > 0 ? `, ${rebuild.failed} failed` : ""}).
+          {rebuild.backupKept
+            ? " Previous index backup was kept because some records failed."
+            : ""}
+        </Alert>
+      ) : null}
+      {indexEmbedding && !embeddingMismatch ? (
+        <Typography variant="caption" color="textSecondary">
+          Active memory index: <code>{indexEmbedding.model || "legacy"}</code> (
+          {indexEmbedding.dimension} dimensions)
+        </Typography>
       ) : null}
       {error ? <Alert severity="error">{error}</Alert> : null}
       <div inert={busy} style={{ display: "contents" }}>
@@ -475,8 +626,22 @@ function VikingDraft({
           </>
         )}
       </div>
-      {shared ? null : (
-        <Stack direction="row" spacing={1}>
+      {shared ? (
+        !initial.sharedViking && indexEmbedding ? (
+          <Stack direction="row" spacing={1}>
+            <Button
+              variant="outlined"
+              disabled={busy || rebuildBusy || Boolean(rebuild?.rebuilding)}
+              onClick={() => setConfirmRebuild(true)}
+            >
+              {rebuild?.rebuilding
+                ? "Rebuilding memory index…"
+                : "Rebuild memory index"}
+            </Button>
+          </Stack>
+        ) : null
+      ) : (
+        <Stack direction="row" spacing={1} flexWrap="wrap">
           <Button
             variant="contained"
             disabled={saveDisabled}
@@ -490,8 +655,41 @@ function VikingDraft({
               Cancel
             </Button>
           )}
+          {!initial.sharedViking && indexEmbedding && !dirty ? (
+            <Button
+              variant="outlined"
+              disabled={busy || rebuildBusy || Boolean(rebuild?.rebuilding)}
+              onClick={() => setConfirmRebuild(true)}
+            >
+              {rebuild?.rebuilding
+                ? "Rebuilding memory index…"
+                : "Rebuild memory index"}
+            </Button>
+          ) : null}
         </Stack>
       )}
+      {confirmRebuild ? (
+        <AccessibleDialog open onClose={() => setConfirmRebuild(false)}>
+          <DialogTitle>Rebuild OpenViking memory index?</DialogTitle>
+          <DialogContent>
+            Your OpenViking container will restart with a fresh vector
+            collection matching the configured embedding model, and re-embed all
+            existing memories, documents, and skills. All stored files stay
+            untouched, and the previous vector index is backed up until the new
+            server boots cleanly.
+          </DialogContent>
+          <DialogActions>
+            <Button onClick={() => setConfirmRebuild(false)}>Cancel</Button>
+            <Button
+              variant="contained"
+              disabled={rebuildBusy}
+              onClick={() => void startRebuild()}
+            >
+              Rebuild index
+            </Button>
+          </DialogActions>
+        </AccessibleDialog>
+      ) : null}
     </Stack>
   )
 }

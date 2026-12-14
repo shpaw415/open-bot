@@ -138,5 +138,50 @@ describe("TeamSharedViking", () => {
     )
     expect(errorHtml).toContain("Stopped")
     expect(errorHtml).toContain("embedding dimension mismatch (1024 vs 1536)")
+
+    const mismatchHtml = renderToStaticMarkup(
+      <TeamSharedViking
+        data={{
+          ...baseData,
+          sharedVikingStatus: {
+            enabled: true,
+            active: true,
+            deployment: "managed",
+            applying: false,
+            phase: "idle",
+            running: false,
+            lastError: null,
+            lastErrorCode: null,
+            updatedAt: 1_700_000_000_000,
+            indexEmbedding: {
+              model: "@cf/baai/bge-base-en-v1.5",
+              dimension: 768,
+              provider: "openai",
+            },
+            embeddingMismatch: {
+              kind: "dimension",
+              existing: {
+                model: "@cf/baai/bge-base-en-v1.5",
+                dimension: 768,
+                provider: "openai",
+              },
+              expected: {
+                model: "@cf/qwen/qwen3-embedding-0.6b",
+                dimension: 1024,
+                provider: "openai",
+              },
+            },
+          },
+        }}
+        busy={false}
+        defaultOpen
+        onUpdated={() => {}}
+      />,
+    )
+    expect(mismatchHtml).toContain("Shared memory index rebuild required")
+    expect(mismatchHtml).toContain("@cf/baai/bge-base-en-v1.5")
+    expect(mismatchHtml).toContain("768 dimensions")
+    expect(mismatchHtml).toContain("1024 dimensions")
+    expect(mismatchHtml).toContain("Rebuild memory index")
   })
 })
