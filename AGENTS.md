@@ -6,6 +6,10 @@ Help → Guided Tours and the account menu share one player. See [decisions](doc
 
 Self-hosted conversational bot. The in-container agent is not a coding agent.
 
+## Experience learning (2026-12-14)
+
+The `experience` seed replaces automatic `refine` and `shortcut` skill creation. `ob-experience SESSION find|learn|result` uses the active desktop turn and the personal OpenViking experiences directory, including on shared hosts. Config → Memory → Experiences controls helper recall, review, migration and promotion. See [experience learning](docs/experience-learning.md). Control + dashboard first, then the desktop image and update; no database migration.
+
 ## First-wave backlog reliability (2026-12-04)
 
 Browser metadata uses shared output/retention sanitizers in `apps/control/src/nav/privacy.ts`: navigation/read receipts and recorder URLs omit query, fragment, and userinfo; unknown application header values are redacted before recorder persistence and again when older logs are read. Explicit `tab list --full` and agent-authored eval results retain their opt-in contracts. Text verification/security/authenticator-code fields are sensitive even without autocomplete metadata. Tests: `nav/privacy.test.ts`, `nav/devtools.test.ts`.

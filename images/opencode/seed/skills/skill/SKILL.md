@@ -1,6 +1,6 @@
 ---
 name: skill
-description: Create, update, rename, or delete the user's custom skills with ob-skill, and file them into dashboard skill groups. Use when the user asks to save, create, or organize a skill ("make a skill", "put it in a group"), or to list what exists. The refine skill remains the path for saving job corrections.
+description: Create, update, rename, or delete the user's custom skills with ob-skill, and file them into dashboard skill groups. Use when the user asks to save, create, or organize a skill ("make a skill", "put it in a group"), or to list what exists.
 ---
 
 # Custom skills
@@ -50,13 +50,12 @@ ob-skill group logo-cutout --none
 
 Notes:
 - Names are kebab-case slugs, 1-64 chars, never a built-in name
-  (`desktop`, `cron`, `cf-ai`, `shortcut`, `refine`, `skill`).
+  (`desktop`, `cron`, `cf-ai`, `shortcut`, `refine`, `experience`, `skill`).
 - The description is one line: when to load the skill, including the words
   the user would say.
 - `save` replaces by design — read the current body with `get` first when
   editing by hand.
-- Saving a job correction after the user fixes a deliverable is the
-  `refine` skill's workflow; it uses `ob-skill save` too.
+- Learn routine corrections via `experience`.
 - Receipts name a state. `save` ends with `state=synced` (OpenViking
   confirmed the write) or `state=accepted` (pending sync: the body is stored
   durably, `get` already returns it, and synchronization retries by itself —

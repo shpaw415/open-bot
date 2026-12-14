@@ -4828,6 +4828,7 @@ export function openDatabase(path: string) {
     },
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, [`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`]))
           .run()
@@ -4866,6 +4867,7 @@ export function openDatabase(path: string) {
     },
     deleteUser(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
           .where(inArray(appSettings.key, [`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`]))
           .run()
