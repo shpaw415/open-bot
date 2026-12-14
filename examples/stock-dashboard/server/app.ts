@@ -11,6 +11,8 @@
 // injects into an installed plugin's frame (feature-check: the ob-preview
 // embed and a plugin without a database have none).
 
+import { inventoryFile, inventoryRows } from "./csv"
+
 type StockItem = { id: number; name: string; qty: number }
 
 // Language comes from the dashboard (Config page → Langue): the control
@@ -20,6 +22,11 @@ type StockItem = { id: number; name: string; qty: number }
 const STRINGS = {
   en: {
     title: "Stock",
+    pick: "Preview CSV",
+    share: "Share inventory",
+    preview: "Choose a row to fill the Add form.",
+    badFile: "Use a CSV with a name,qty header and up to 500 rows (1 MiB).",
+    unavailable: "File action unavailable.",
     itemName: "Item name",
     qty: "Qty",
     add: "Add",
@@ -28,9 +35,22 @@ const STRINGS = {
     threadNone: "No conversation open",
     offline: "The dashboard is out of reach — showing what was last loaded.",
     failed: "The note could not be saved",
+    ask: "Improve with AI",
+    task: "Rewrite this inventory note concisely. Put the revised text in data.note:",
+    sent: "Check the reply in chat. Choose Stock notes on the card to bring it back here.",
+    cancelled: "Cancelled. Your note is still here.",
+    check: "Open the conversation to check whether your request was sent.",
+    tooLong: "Shorten the note before asking the assistant.",
+    invalid: "This card has no note text.",
   },
   fr: {
     title: "Stock",
+    pick: "Aperçu CSV",
+    share: "Partager le stock",
+    preview: "Choisissez une ligne pour remplir le formulaire d’ajout.",
+    badFile:
+      "Choisissez un CSV avec l’en-tête name,qty et 500 lignes maximum (1 Mio).",
+    unavailable: "Action indisponible.",
     itemName: "Nom de l’article",
     qty: "Quantité",
     add: "Ajouter",
@@ -39,6 +59,13 @@ const STRINGS = {
     threadNone: "Aucune conversation ouverte",
     offline: "Le tableau de bord est injoignable — dernier état chargé.",
     failed: "La note n’a pas pu être enregistrée",
+    ask: "Améliorer avec l’IA",
+    task: "Reformule cette note de stock en quelques mots. Place le texte révisé dans data.note :",
+    sent: "Consultez la réponse dans la conversation. Choisissez Stock notes sur la carte pour la reprendre ici.",
+    cancelled: "Demande annulée. Votre note est toujours ici.",
+    check: "Ouvrez la conversation pour vérifier si la demande a été envoyée.",
+    tooLong: "Raccourcissez la note avant de consulter l’assistant.",
+    invalid: "Cette carte ne contient pas de note.",
   },
 } as const
 
@@ -56,9 +83,37 @@ const t = STRINGS[pageLang()]
 // context and the synced database"): the action's context and the plugin's
 // synced database.
 type OpenBot = {
+  resources?: {
+    pickFile(): Promise<ReturnType<typeof inventoryFile>>
+    share(file: ReturnType<typeof inventoryFile>): Promise<boolean>
+    drag(event: DragEvent, file: ReturnType<typeof inventoryFile>): void
+  }
+  window?: {
+    state: { visible: boolean } | null
+    onChange(listener: (state: { visible: boolean }) => void): () => void
+    save(value: unknown): Promise<boolean>
+    restore(): Promise<unknown>
+    status(command: string, label: string): Promise<boolean>
+  }
+  onInput?(
+    listener: (input: {
+      threadId: string
+      kind: string
+      text?: string
+      resource?: ReturnType<typeof inventoryFile>
+      data?: { note?: unknown }
+    }) => void,
+  ): () => void
+  agent?: {
+    request(
+      text: string,
+      options: { resultType: string },
+    ): Promise<{ status: string }>
+  }
   context: { thread: { id: string; title: string } | null }
   onContext(listener: (context: OpenBot["context"]) => void): () => void
   db?: {
+    status: string
     all(sql: string, params?: unknown[]): Promise<Record<string, unknown>[]>
     run(
       sql: string,
@@ -92,8 +147,92 @@ function startNotes() {
     return
   }
   const thread = () => openbot.context.thread?.id ?? ""
+  const draft = document.getElementById("note-input") as HTMLTextAreaElement
+  const ask = document.getElementById("ask-note") as HTMLButtonElement
+  const feedback = document.getElementById("ask-status") as HTMLElement
+  const drafts = new Map<string, string>()
+  let owner = thread()
+  let submitted = ""
+  ask.textContent = t.ask
+  ask.hidden = !openbot.agent
+  function updateAsk() {
+    ask.disabled = !thread() || !draft.value.trim()
+  }
+  let revision = 0
+  function rememberDraft() {
+    revision++
+    updateAsk()
+    if (owner && thread() === owner) {
+      void openbot?.window?.save(draft.value || null).catch(() => {})
+    }
+  }
+  function restoreDraft() {
+    const version = ++revision
+    if (!owner || drafts.has(owner)) return
+    void openbot?.window
+      ?.restore()
+      .then((value) => {
+        if (version !== revision || typeof value !== "string" || draft.value)
+          return
+        draft.value = value
+        updateAsk()
+      })
+      .catch(() => {})
+  }
+  draft.addEventListener("input", rememberDraft)
+  restoreDraft()
+  updateAsk()
+  openbot.onInput?.((input) => {
+    if (input.threadId !== thread()) return
+    const note = input.kind === "card" ? input.data?.note : input.text
+    if (typeof note !== "string" || !note.trim()) {
+      feedback.textContent = t.invalid
+      return
+    }
+    const replace = input.kind === "card" && draft.value === submitted
+    draft.value = !draft.value || replace ? note : `${draft.value}\n${note}`
+    submitted = ""
+    feedback.textContent = ""
+    rememberDraft()
+    draft.focus()
+  })
+  ask.addEventListener("click", async () => {
+    const id = thread()
+    if (!id || !openbot.agent || !draft.value.trim()) return
+    const text = `${t.task}\n${draft.value}`
+    if (text.length > 8000) {
+      feedback.textContent = t.tooLong
+      return
+    }
+    const original = draft.value
+    ask.disabled = true
+    try {
+      await openbot.agent.request(text, { resultType: "stock-note" })
+      if (thread() !== id) return
+      submitted = original
+      feedback.textContent = t.sent
+    } catch (error) {
+      if (thread() === id)
+        feedback.textContent =
+          (error as { code?: string }).code === "cancelled"
+            ? t.cancelled
+            : t.check
+    } finally {
+      updateAsk()
+    }
+  })
   const render = async () => {
     const id = thread()
+    if (id !== owner) {
+      drafts.set(owner, draft.value)
+      owner = id
+      draft.value = drafts.get(id) ?? ""
+      restoreDraft()
+      submitted = ""
+      feedback.textContent = ""
+      list.replaceChildren()
+      updateAsk()
+    }
     threadName.textContent = openbot.context.thread
       ? openbot.context.thread.title
       : t.threadNone
@@ -107,6 +246,7 @@ function startNotes() {
       "SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC, id",
       [id],
     )) as Note[]
+    if (id !== thread()) return
     list.replaceChildren(
       ...notes.map((note) => {
         const item = document.createElement("li")
@@ -132,12 +272,16 @@ function startNotes() {
     event.preventDefault()
     const body = String(new FormData(form).get("body") ?? "").trim()
     if (!body || !thread()) return
+    const id = thread()
     try {
       await db.run(
         "INSERT INTO notes (id, thread_id, body, updated_at) VALUES (?, ?, ?, ?)",
         [crypto.randomUUID(), thread(), body, Date.now()],
       )
-      form.reset()
+      if (thread() === id && draft.value.trim() === body) {
+        form.reset()
+        rememberDraft()
+      }
     } catch {
       status.textContent = t.failed
     }
@@ -149,6 +293,55 @@ function startNotes() {
 }
 
 // ---- The stock page (served on "/") ---------------------------------------
+
+function stockFiles() {
+  const resources = openbot?.resources
+  if (!resources) return
+  const pick = document.getElementById("pick") as HTMLButtonElement
+  const share = document.getElementById("share") as HTMLButtonElement
+  const status = document.getElementById("file-status") as HTMLElement
+  const preview = document.getElementById("preview") as HTMLElement
+  const name = document.getElementById("name-input") as HTMLInputElement
+  const qty = document.getElementById("qty-input") as HTMLInputElement
+  ;(document.getElementById("csv") as HTMLElement).hidden = false
+  pick.textContent = t.pick
+  share.textContent = t.share
+  function show(file: ReturnType<typeof inventoryFile>) {
+    preview.replaceChildren()
+    try {
+      const rows = inventoryRows(file)
+      status.textContent = `${file.name} (${rows.length}) ${rows.length ? t.preview : ""}`
+      for (const item of rows) {
+        const button = document.createElement("button")
+        button.type = "button"
+        button.textContent = `${item.name} · ${item.qty}`
+        button.onclick = () => {
+          name.value = item.name
+          qty.value = String(item.qty)
+          name.focus()
+        }
+        preview.append(button)
+      }
+    } catch {
+      status.textContent = t.badFile
+    }
+  }
+  openbot?.onInput?.(({ kind, resource }) => {
+    if (kind === "resource" && resource) show(resource)
+  })
+  function failed(error: { code?: string }) {
+    if (error.code !== "cancelled") status.textContent = t.unavailable
+  }
+  pick.onclick = () => void resources.pickFile().then(show).catch(failed)
+  let current: StockItem[] = []
+  share.onclick = () =>
+    void resources.share(inventoryFile(current)).catch(failed)
+  share.ondragstart = (event) => resources.drag(event, inventoryFile(current))
+  return (items: StockItem[]) => {
+    current = items
+    share.disabled = !items.length
+  }
+}
 
 function startStock() {
   ;(document.getElementById("stock") as HTMLElement).hidden = false
@@ -164,8 +357,15 @@ function startStock() {
   ;(document.getElementById("th-qty") as HTMLElement).textContent = t.qty
 
   const rows = document.getElementById("rows") as HTMLElement
+  const updateFiles = stockFiles()
 
   function render(items: StockItem[]) {
+    updateFiles?.(items)
+    const total = items.reduce((sum, item) => sum + item.qty, 0)
+    const units = pageLang() === "fr" ? "unités en stock" : "units in stock"
+    void openbot?.window
+      ?.status("inventory", `${total} ${units}`)
+      .catch(() => {})
     rows.innerHTML = items
       .map(
         (item) =>
@@ -202,12 +402,21 @@ function startStock() {
     if (id) await fetch(`api/items/${id}`, { method: "DELETE" })
   })
 
-  const live = new EventSource("api/live")
-  live.onmessage = (event) => {
-    render((JSON.parse(event.data) as { items: StockItem[] }).items)
+  let live: EventSource | null = null
+  function sync(visible: boolean) {
+    if (!visible) {
+      live?.close()
+      live = null
+    } else if (!live) {
+      live = new EventSource("api/live")
+      live.onmessage = (event) => {
+        render((JSON.parse(event.data) as { items: StockItem[] }).items)
+      }
+      void refresh()
+    }
   }
-
-  void refresh()
+  openbot?.window?.onChange(({ visible }) => sync(visible))
+  sync(openbot?.window?.state?.visible ?? true)
 }
 
 // The page server serves this bundle on "/" and on "/notes": the path

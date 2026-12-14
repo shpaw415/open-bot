@@ -45,6 +45,13 @@ Usage:
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
   ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
   ob-plugin list                     list installed plugins
+  ob-plugin conflicts [--all]        resolved chat names and keys (--all: bindings, theme, dock and layout choices)
+  ob-plugin overrides preview KEY CURRENT NAME   check a name or preference without saving
+      Example: ob-plugin overrides preview file:.csv default stock-dashboard:inventory
+  ob-plugin overrides set KEY CURRENT NAME       save and verify a free name
+  ob-plugin overrides reset KEY CURRENT          use automatic naming
+  ob-plugin overrides undo UNDO_ID               restore a previous name
+  ob-plugin overrides history                    recent undoable changes
   ob-plugin outdated                 installed plugins with a newer marketplace version
   ob-plugin update ID [VERSION]      update an installed plugin (defaults to the newest known stable)
   ob-plugin remove ID                uninstall a plugin
@@ -75,6 +82,7 @@ Usage:
                                       Settings -> Vault keys
   ob-plugin issue ID TITLE [BODY]    file a GitHub issue on the plugin repo
   ob-plugin notify ID TITLE [BODY]   post a dashboard notification as an installed plugin (needs permissions.notifications)
+    [--command ID] [--tag NAME] [--progress 0-100] before BODY; use -- before a literal flag
   ob-plugin comments ID              read marketplace discussion
   ob-plugin comment ID TEXT          post to marketplace discussion
 
@@ -870,6 +878,31 @@ review_check() {
 }
 
 case "$cmd" in
+  conflicts|overrides)
+    case "$cmd:${1:-}:$#" in
+      conflicts::0|conflicts:--all:1|overrides:history:1)
+        out=$(request GET /api/plugins/conflicts '' 10)
+        fail_on_error "$out"
+        case "${1:-}" in
+          --all) field=names ;;
+          history) field=history ;;
+          *) field=conflicts ;;
+        esac
+        printf '%s' "$out" | jq -e --arg field "$field" '.[$field] | arrays'
+        exit $?
+        ;;
+      overrides:preview:4|overrides:set:4|overrides:reset:3)
+        body=$(jq -cn --arg action "$1" --arg key "$2" --arg expected "$3" --arg alias "${4:-}" '{action:$action,key:$key,expected:$expected,alias:$alias}')
+        ;;
+      overrides:undo:2)
+        body=$(jq -cn --arg undoId "$2" '{action:"undo",undoId:$undoId}')
+        ;;
+      *) usage; exit 2 ;;
+    esac
+    out=$(request POST /api/plugins/overrides "$body" 10)
+    fail_on_error "$out"
+    printf '%s\n' "$out" | jq .
+    ;;
   council)
     case "${1:-}" in
       start)
@@ -1059,6 +1092,14 @@ EOF
     --danger: #f97066;
   }
 }
+:root[data-ob-theme] {
+  --bg: var(--ob-background);
+  --surface: var(--ob-surface);
+  --text: var(--ob-text);
+  --muted: var(--ob-muted);
+  --border: var(--ob-border);
+  --accent: var(--ob-primary);
+}
 body {
   font-family: system-ui, sans-serif;
   margin: 0;
@@ -1155,6 +1196,11 @@ Manifest quick reference:
 - dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
 - hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
+- dashboard.commands: up to 16 {id, title, action OR tab, shortcut?, keywords?}; dashboard.contributions: up to 32 {slot, command} for thread.contextMenu, chat.toolbar, message.actions or selection.actions. Shortcuts use Alt+Shift+N or another letter/digit.
+- Workspace contributions: home.widget and status.tray take thread-independent commands; workspace.dock can also use thread actions (four per slot). Use openbot.window.status(command, label, progress?) for live summaries and openbot.window.onChange for visibility.
+- dashboard.fileHandlers: up to 16 {command, extensions: [".csv"], mode: "open" or "send"} for thread-independent commands. Register openbot.onInput for resource copies. dashboard.resources: pickFile, pickFolder and/or share for openbot.resources. Provide a click alternative to drag. See the plugin skill's dashboard-pages.md.
+- Thread actions receive reviewed message/selection or card data with openbot.onInput. With agentRequests:true they can propose an editable prompt through openbot.agent.request. For result cards set textbox.renderers[].commands to your thread command IDs (up to four).
+- dashboard.themes: up to 4 {id, name, light, dark} color sets. See the plugin-creator pages-theme card for the live openbot.theme bridge.
 - Optional dashboard action badge: set badge: true and serve GET /api/action-badge?action=<action-id> returning {"count":3} (zero hides it). Thread actions receive x-open-bot-thread before opening; authenticate like other private page reads.
 - dashboard.actions[]: {id, label, icon?, tab, path?, context?, width?} — up to 8 chat buttons (plugin-creator skill, panels.md); each opens one of your app tabs (tab: an app tab id; path: another route of it) in the split screen beside the conversation; context: ["thread"] tells the page which conversation is open (it reads window.openbot.context, and its requests to your server carry x-open-bot-thread*); width (0.25-0.75) is the share of the window the pane asks for
 - dashboard.database: {tables: [{name, columns: [{name, type: text|integer|real|blob|numeric, primaryKey?, notNull?, unique?, default?}], indexes?: [{name, columns, unique?}]}]} — a synced SQLite database for the plugin's own data (1-32 tables, each with a primary key): the page uses window.openbot.db (reads from the browser's copy, writes through the server), the page server POSTs to \$OPEN_BOT_CONTROL_URL/api/plugins/db/query or /exec with its x-open-bot-page-token; uninstalling the plugin deletes it
@@ -2113,7 +2159,7 @@ EOF
     init_warn "$out"
     mcp_warn "$out"
     warnings_warn "$out"
-    printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, name: .plugin.name, source: (.plugin.source // "marketplace"), page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null)}'
+    printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, name: .plugin.name, source: (.plugin.source // "marketplace"), page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null), shortcuts: [.plugin.shortcuts[]? | select(.name != .declared)]}'
     ;;
   install-status)
     [ $# -eq 1 ] || { usage; exit 2; }
@@ -2396,8 +2442,27 @@ EOF
     plugin_id="$1"
     title="$2"
     shift 2
+    command_id='' tag='' progress=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --command|--tag|--progress)
+          [ $# -ge 2 ] && [ -n "$2" ] || { usage; exit 2; }
+          case "$1" in
+            --command) command_id="$2" ;;
+            --tag) tag="$2" ;;
+            --progress) case "$2" in [0-9]|[1-9][0-9]|100) progress="$2" ;; *) usage; exit 2 ;; esac ;;
+          esac
+          shift 2 ;;
+        --) shift; break ;;
+        *) break ;;
+      esac
+    done
     text="$*"
-    body=$(jq -n --arg id "$plugin_id" --arg t "$title" --arg b "$text" '{pluginId: $id, title: $t, body: $b}')
+    body=$(jq -n --arg id "$plugin_id" --arg t "$title" --arg b "$text" --arg cmd "$command_id" --arg tag "$tag" --arg pct "$progress" '
+      {pluginId: $id, title: $t, body: $b}
+      + (if $cmd != "" then {command:$cmd} else {} end)
+      + (if $tag != "" then {tag:$tag} else {} end)
+      + (if $pct != "" then {progress:($pct|tonumber)} else {} end)')
     out=$(request POST /api/plugins/notice "$body")
     fail_on_error "$out"
     echo "notification sent"

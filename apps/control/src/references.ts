@@ -1,8 +1,8 @@
 import type { CronJob, Db, InstalledPlugin, User } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
-import { RESERVED_MENTION_SECTIONS, SLUG_PATTERN } from "@open-bot/plugin-kit"
 import { endpoint } from "./docker"
 import { listPersonas } from "./personas"
+import { composerNames } from "./plugin-names"
 import { pluginPageJson } from "./plugin-pages"
 import { slugifyName } from "./projects"
 import { desktopReports, summarizeByPlugin } from "./reports"
@@ -260,7 +260,7 @@ export async function pluginItems(db: Db, userId: string): Promise<RefItem[]> {
   })
 }
 
-const referencePattern = /(?<=^|\s)@([a-z][a-z0-9_-]*)\/([^\n@]*)/gi
+const referencePattern = /(?<=^|\s)@([a-z0-9][a-z0-9_-]*)\/([^\n@]*)/gi
 
 // --- Plugin-declared dynamic mention sections (@<section>/<name>) ---------
 // A plugin's manifest declares dashboard.mentions entries; its page server
@@ -274,8 +274,6 @@ export type PluginMentionBinding = {
   label: string
   path: string
 }
-
-export type MentionClash = { section: string; owner: string }
 
 type PluginMentionPayload = {
   items?: {
@@ -299,78 +297,29 @@ function mentionText(value: unknown, max: number): string {
   return value.replace(/\s+/g, " ").trim().slice(0, max)
 }
 
-function mentionDecl(
-  mention: { section?: string; label?: string; path?: string } | undefined,
-): { section: string; label: string; path: string } | null {
-  const section = typeof mention?.section === "string" ? mention.section : ""
-  if (!section || !SLUG_PATTERN.test(section)) return null
-  if (RESERVED_MENTION_SECTIONS.has(section) || refSections[section])
-    return null
-  const label =
-    typeof mention?.label === "string" && mention.label.trim()
-      ? mention.label
-      : section
-  const path =
-    typeof mention?.path === "string" && mention.path.startsWith("/")
-      ? mention.path
-      : "/mentions"
-  return { section, label, path }
-}
-
-/**
- * Enabled plugins' mention claims, plus the sections a later plugin lost to
- * an earlier one. First enabled install wins. Reserved slugs are ignored.
- * Control-DB only, so it answers while the desktop sleeps.
- */
-export function pluginMentionClaims(
-  db: Db,
-  userId: string,
-): { bindings: PluginMentionBinding[]; clashes: Map<string, MentionClash[]> } {
-  const claimed = new Map<string, PluginMentionBinding>()
-  const clashes = new Map<string, MentionClash[]>()
-  for (const row of db.installedPlugins(userId)) {
-    if (!clashes.has(row.pluginId)) clashes.set(row.pluginId, [])
-    if (!row.enabled) continue
-    const manifest = row.manifest as PluginManifest
-    if (!manifest.dashboard?.pages) continue
-    for (const mention of manifest.dashboard.mentions ?? []) {
-      const decl = mentionDecl(mention)
-      if (!decl) continue
-      const owner = claimed.get(decl.section)
-      if (owner) {
-        if (owner.row.pluginId !== row.pluginId) {
-          clashes.get(row.pluginId)?.push({
-            section: decl.section,
-            owner: owner.row.pluginId,
-          })
-        }
-        continue
-      }
-      claimed.set(decl.section, { row, ...decl })
-    }
-  }
-  return { bindings: [...claimed.values()], clashes }
-}
-
 export function pluginMentionBindings(
   db: Db,
   userId: string,
 ): PluginMentionBinding[] {
-  return pluginMentionClaims(db, userId).bindings
-}
-
-/** Rewrite each installed row's clash warning so the Plugins tab stays current. */
-export function refreshMentionClashes(db: Db, userId: string) {
-  const { clashes } = pluginMentionClaims(db, userId)
-  for (const row of db.installedPlugins(userId)) {
-    const next = clashes.get(row.pluginId) ?? []
-    const prev = row.applied.mentionClashes ?? []
-    if (JSON.stringify(prev) === JSON.stringify(next)) continue
-    db.setInstalledPluginApplied(userId, row.pluginId, {
-      ...row.applied,
-      mentionClashes: next.length ? next : undefined,
+  const rows = db.installedPlugins(userId)
+  const plugins = new Map(rows.map((row) => [row.pluginId, row]))
+  const bindings: PluginMentionBinding[] = []
+  for (const item of composerNames(db, userId, rows)) {
+    if (item.kind !== "mention") continue
+    const row = plugins.get(item.pluginId)
+    if (!row) continue
+    const mention = (row.manifest as PluginManifest).dashboard?.mentions?.[
+      item.index
+    ]
+    if (!mention) continue
+    bindings.push({
+      row,
+      section: item.name,
+      label: mention.label?.trim() || item.name,
+      path: mention.path?.startsWith("/") ? mention.path : "/mentions",
     })
   }
+  return bindings
 }
 
 // Tiny TTL cache so keystroke bursts (popup open per @) and a busy turn with

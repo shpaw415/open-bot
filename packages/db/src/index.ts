@@ -866,8 +866,7 @@ export type PluginAppliedLog = {
   agentsMd?: boolean
   configGuide?: boolean
   init?: { ranAt: number; ok: boolean; output: string }
-  // Mention slugs this plugin declared that another enabled plugin already
-  // owns. First enabled install wins; the loser keeps the warning.
+  // Legacy snapshots only; effective names now live in per-account settings.
   mentionClashes?: { section: string; owner: string }[]
   // Non-blocking install notes, e.g. persona skill names that did not
   // resolve against the live skill catalog.
@@ -4828,6 +4827,9 @@ export function openDatabase(path: string) {
     },
     resetDesktopState(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(appSettings)
+          .where(eq(appSettings.key, `plugin_names:${userId}`))
+          .run()
         tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
         tx.delete(appSettings)
           .where(eq(appSettings.key, `plugin_reviews:${userId}`))
@@ -4863,6 +4865,9 @@ export function openDatabase(path: string) {
     },
     deleteUser(userId: string) {
       orm.transaction((tx) => {
+        tx.delete(appSettings)
+          .where(eq(appSettings.key, `plugin_names:${userId}`))
+          .run()
         tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
         tx.delete(appSettings)
           .where(eq(appSettings.key, `plugin_reviews:${userId}`))

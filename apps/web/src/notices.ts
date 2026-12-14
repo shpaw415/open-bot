@@ -15,7 +15,13 @@ export type NoticeKind =
   | "permission"
   | "question"
 
-export type NoticeItem = {
+type PluginDestination = {
+  command?: string
+  installId?: string
+  progress?: number
+}
+
+export type NoticeItem = PluginDestination & {
   id: string
   kind: NoticeKind
   title: string
@@ -30,7 +36,7 @@ export type NoticeItem = {
   dedupeKey?: string
 }
 
-export type NoticeInput = {
+export type NoticeInput = PluginDestination & {
   id: string
   kind: NoticeKind
   title: string
@@ -91,7 +97,9 @@ export function pushNotice(input: NoticeInput, now = Date.now()): NoticeItem {
   if (input.dedupeKey) {
     const existing = items.find(
       (item) =>
-        item.dedupeKey === input.dedupeKey && now - item.at < NOTICE_DEDUPE_MS,
+        item.dedupeKey === input.dedupeKey &&
+        (input.dedupeKey?.startsWith("plugin-job:") ||
+          now - item.at < NOTICE_DEDUPE_MS),
     )
     if (existing) {
       const updated: NoticeItem = {
@@ -101,6 +109,13 @@ export function pushNotice(input: NoticeInput, now = Date.now()): NoticeItem {
         at,
         sessionId: input.sessionId ?? existing.sessionId,
         href: input.href ?? existing.href,
+        ...(input.kind === "plugin" && {
+          command: input.command,
+          installId: input.installId,
+          progress: input.progress,
+        }),
+        ...(input.progress === 100 &&
+          existing.progress !== 100 && { read: false }),
       }
       items = [updated, ...items.filter((item) => item !== existing)]
       emit()
@@ -117,6 +132,11 @@ export function pushNotice(input: NoticeInput, now = Date.now()): NoticeItem {
     href: input.href,
     read: false,
     dedupeKey: input.dedupeKey,
+    ...(input.command && {
+      command: input.command,
+      installId: input.installId,
+    }),
+    ...(input.progress !== undefined && { progress: input.progress }),
   }
   items = [notice, ...items]
   if (items.length > NOTICE_CAP) {
@@ -197,17 +217,17 @@ export function noticeFromSecurityEvent(
 }
 
 export type PluginNoticeProps = {
+  command?: unknown
+  installId?: unknown
+  tag?: unknown
+  progress?: unknown
   pluginId?: unknown
   name?: unknown
   title?: unknown
   body?: unknown
 }
 
-/**
- * Plugin notice → notice. Plugins have no documented conversation
- * destination, so no sessionId and no fake open action — the entry is
- * informational.
- */
+/** Only command ids cross this boundary. The shell resolves them at click time. */
 export function noticeFromPluginEvent(
   props: PluginNoticeProps | undefined,
   id: string,
@@ -232,7 +252,19 @@ export function noticeFromPluginEvent(
     kind: "plugin",
     title: `${name}: ${heading}`,
     body: detail,
-    dedupeKey: `plugin-notice:${pluginId}:${heading}`,
+    dedupeKey:
+      typeof props?.tag === "string" && props.tag
+        ? `plugin-job:${pluginId}:${props.tag}`
+        : `plugin-notice:${pluginId}:${heading}`,
+    ...(typeof props?.command === "string" &&
+      typeof props.installId === "string" && {
+        command: `${pluginId}:${props.command}`,
+        installId: props.installId,
+      }),
+    ...(typeof props?.progress === "number" &&
+      Number.isInteger(props.progress) &&
+      props.progress >= 0 &&
+      props.progress <= 100 && { progress: props.progress }),
   }
 }
 

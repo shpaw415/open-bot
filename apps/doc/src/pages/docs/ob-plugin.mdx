@@ -50,6 +50,17 @@ ob-plugin restart ID                  # bounce the page server (wakes a sleeping
 
 When a task needs a capability you lack, `ob-plugin search` first and install a fit — only scaffold with `ob-plugin new` when nothing suitable exists.
 
+## Preferred file viewers
+
+Run `ob-plugin conflicts --all` to see active `file:` keys, their current `name` and available `choices`. For example, if `file:.csv` is currently `default` and Stock Dashboard is listed:
+
+```sh
+ob-plugin overrides preview file:.csv default stock-dashboard:inventory
+ob-plugin overrides set file:.csv default stock-dashboard:inventory
+```
+
+Check `verified` and keep the returned `undoId` for `ob-plugin overrides undo UNDO_ID`. `ob-plugin overrides reset file:.csv stock-dashboard:inventory` restores Open-bot. Explicit user choices take priority. The preferred viewer is offered first; sharing the file still requires a user action.
+
 ## Config guide
 
 Every plugin ships a repo-root `CONFIG.md` (`ob-plugin new` scaffolds the template). It is the instructions the **installing** agent follows when configuring the plugin with the user: settings, vault slugs, ask → fill → verify order, and verification. At install it lands on the desktop as `~/.config/open-bot/plugin-<id>.CONFIG.md`; `ob-plugin guide ID` prints it, and `settings`/`vault` listings point at it when present. Removed on disable/uninstall, restored on enable and boot. See [Plugin system](/docs/plugins#config-guide-configmd) for authoring guidance.

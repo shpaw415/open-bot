@@ -27,7 +27,7 @@ Read this before writing any `dashboard` section. If the user only needs to *see
 
 ## Theme (the convention)
 
-Pages follow the dashboard, which follows the OS. No theme toggle, no persisted theme choice, no single hardcoded palette. Start from these variables and extend only what you use:
+Pages follow the dashboard. Use `prefers-color-scheme` as a fallback until the dashboard sends `openbot.theme.mode` and `.tokens`. `openbot.theme.onChange(listener)` returns an unsubscribe function. No page-level toggle. After the media rule, map the live variables as shown below:
 
 ```css
 /* Light is the default; dark is an override. Every color goes through a
@@ -54,6 +54,14 @@ Pages follow the dashboard, which follows the OS. No theme toggle, no persisted 
     --danger: #f97066;
   }
 }
+:root[data-ob-theme] {
+  --bg: var(--ob-background);
+  --surface: var(--ob-surface);
+  --text: var(--ob-text);
+  --muted: var(--ob-muted);
+  --border: var(--ob-border);
+  --accent: var(--ob-primary);
+}
 body {
   font-family: system-ui, sans-serif;
   margin: 0;
@@ -64,6 +72,20 @@ body {
 ```
 
 `system-ui` only (no webfonts — they bloat the bundle, which must stay under the 8 MB cap and the 1,000,000-char per-file review window, and they break offline), muted text via `--muted`, one accent per view, controls `border: 1px solid var(--border)` on `var(--surface)`. Verify **both** schemes before shipping: `ob-chrome` click-testing under each `prefers-color-scheme` (see `testing.md`).
+
+## Dashboard contributions
+
+- `dashboard.fileHandlers` accepts up to 16 entries like `{"command":"inventory","extensions":[".csv"],"mode":"open"}`. Use your own thread-independent command and 1–16 distinct lowercase extensions (`.` plus 1–16 letters or digits). Use `open` for previews and `send` for import workflows. Register `openbot.onInput` on startup: `kind: "resource"` carries `command`, `mode`, empty `threadId` and `resource` (file copy with name, mime, bytes as ArrayBuffer, source and opaque uri). Pending copies expire in 60 s. Validate before rendering; make changes explicit.
+- `dashboard.resources` is a list of distinct capabilities. `pickFile` enables `await openbot.resources.pickFile()` for a chosen workspace copy; `pickFolder` enables `await openbot.resources.pickFolder()` for a selected folder path only. `share` enables `await openbot.resources.share({name,mime,bytes})` and `openbot.resources.drag(event,file)` during dragstart. Always offer a button. Max 25 MiB per file, no URL or path as file input. Handle cancellation, expiry (two-minute review), missing bridge and unavailable targets. Test your parser with fixtures; the signed-in dashboard owns the review.
+
+- `home.widget`, `status.tray`, `workspace.dock` slots take up to four command references each. Only the dock accepts thread commands. `openbot.window.status(commandId, label, progress?)` updates your widget/tray from a live frame without polling (100 characters, optional integer 0–100). Use generic summaries, never personal text. For background work, `ob-plugin notify ID TITLE --command COMMAND --tag JOB --progress 100 BODY` needs `permissions.notifications`; use sparse milestones, 30/hour including quiet updates.
+- `openbot.window` methods: `open(ownAppTabId)`, `focus()`, `maximize()`, `close()`. `state` and `onChange(listener)` report `visible`, `active`, `split`; pause streams while hidden. `save(value)` / `restore()` checkpoint small UI state (16,384 JSON characters, null to clear, session-only per account/installation/tab/action/thread); catch failures, keep secrets out, use `openbot.db` for durable data. Feature-check when previewing.
+
+- `dashboard.commands[]` (max 16): unique `id`, `title` (≤48), exactly one `action` (your action id, inherits its context) or `tab` (your app tab id, no thread). Optional `keywords` (8 × 32), `shortcut` (`Alt+Shift+N`, uppercase letter or digit). All commands are searchable. The host resolves collisions; never hardcode the effective key in the page.
+- `dashboard.contributions[]` (max 32): `{slot: "thread.contextMenu" | "chat.toolbar" | "message.actions" | "selection.actions", command: "your-command-id"}`. Reuse a command across slots. The thread menu is available via right-click or the thread's overflow button.
+- Message/selection slots require a command targeting a `context: ["thread"]` action. Subscribe early with `openbot.onInput(listener)` (returns unsubscribe). A person shares one reviewed `{threadId,command,kind:"selection"|"message",text}` or `{threadId,command,kind:"card",type,data}` at a time (16,000 characters, 60 s to collect). Validate inputs, show an editable draft, preserve unsaved edits by thread. Don't assume every launch carries input.
+- An action with thread context and `agentRequests:true` may propose `openbot.agent.request(text, {resultType:"stock-note"})` on a click. Limit text to 8,000 characters. The host offers edit/send/cancel for two minutes. Resolve `{status:"sent"|"queued"}` as a receipt only. Never retry uncertain sends. `resultType` is optional and must be a declared `textbox.renderers[].type` with `commands` (up to four distinct own thread command IDs). Tell the agent which fields to fill. The requested `plugin-card` reply names `plugin`, `type`, `data`; the person's review sends the fields to `onInput`. Test with a mock host and the installed pane as described in `panels.md`.
+- `dashboard.themes[]` (max 4): `{id, name, light, dark}`. Each variant requires `background`, `surface`, `border`, `text`, `muted`, `accent` (links), `primary` (buttons), each `#RRGGBB`. Text, muted and links on both backgrounds and white on primary require 4.5:1 contrast. Themes are optional, selected in Config → Plugins.
 
 ## Frame rules (the sandbox decides these, not you)
 

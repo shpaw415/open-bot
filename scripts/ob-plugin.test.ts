@@ -61,6 +61,82 @@ async function run(
   return { code, stdout, stderr }
 }
 
+test("notify sends a numeric progress and keeps old free-form bodies", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-notify-"))
+  try {
+    const bin = fakeCurl(home, '{"ok":true}')
+    const body = () => JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
+    const args = ["notify", "stock-dashboard", "Sync"]
+    expect(
+      (
+        await run(
+          home,
+          [
+            ...args,
+            "--command",
+            "inventory",
+            "--tag",
+            "sync",
+            "--progress",
+            "0",
+            "First",
+            "step",
+          ],
+          bin,
+        )
+      ).code,
+    ).toBe(0)
+    expect(body()).toEqual({
+      pluginId: "stock-dashboard",
+      title: "Sync",
+      command: "inventory",
+      tag: "sync",
+      progress: 0,
+      body: "First step",
+    })
+    expect((await run(home, [...args, "--progress", "101"], bin)).code).toBe(2)
+    expect((await run(home, [...args, "All", "done"], bin)).code).toBe(0)
+    expect(body()).toEqual({
+      pluginId: "stock-dashboard",
+      title: "Sync",
+      body: "All done",
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("shortcut overrides preview, commit and undo without replaying failed edits", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-names-"))
+  try {
+    const bin = fakeCurl(home, '{"conflicts":[],"names":[{"name":"notes"}]}')
+    const list = await run(home, ["conflicts", "--all"], bin)
+    expect(list.code).toBe(0)
+    expect(JSON.parse(list.stdout)).toEqual([{ name: "notes" }])
+    for (const action of ["preview", "set"]) {
+      const response = await run(
+        home,
+        ["overrides", action, "key", "notes", "memo"],
+        bin,
+      )
+      expect(response.code).toBe(0)
+      expect(JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))).toEqual(
+        { action, key: "key", expected: "notes", alias: "memo" },
+      )
+    }
+    fakeCurl(home, '{"error":"Already in use"}')
+    const undo = await run(home, ["overrides", "undo", "change"], bin)
+    expect(undo.code).toBe(1)
+    expect(undo.stderr).toContain("Already in use")
+    expect(JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))).toEqual({
+      action: "undo",
+      undoId: "change",
+    })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
 function installCurl(
   home: string,
   mode: "complete" | "pending" | "lost" | "failed",

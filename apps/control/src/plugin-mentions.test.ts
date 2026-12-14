@@ -3,10 +3,10 @@ import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
+import { inspectPluginNames, reconcilePluginNames } from "./plugin-names"
 import {
   extractReferences,
   pluginMentionBindings,
-  refreshMentionClashes,
   resolveReferenceLine,
 } from "./references"
 
@@ -84,7 +84,7 @@ describe("plugin mention bindings", () => {
     expect(pluginMentionBindings(db, "u")).toEqual([])
   })
 
-  test("first enabled plugin wins a section and reserved slugs are ignored", () => {
+  test("first enabled plugin keeps its section; both plugins can be addressed", async () => {
     const db = memoryDb()
     installPluginRow(db, {
       pluginId: "first",
@@ -111,16 +111,25 @@ describe("plugin mention bindings", () => {
     const bindings = pluginMentionBindings(db, "u")
     expect(bindings.map((binding) => binding.section)).toEqual([
       "stocks",
+      "stocks-second",
       "bonds",
     ])
     expect(bindings[0]?.label).toBe("First")
-    expect(bindings[1]?.label).toBe("bonds")
-    expect(bindings[1]?.path).toBe("/mentions/bonds")
+    expect(bindings[2]?.label).toBe("bonds")
+    expect(bindings[2]?.path).toBe("/mentions/bonds")
+    payload = { items: [{ name: "AAPL" }] }
+    const line = await resolveReferenceLine(
+      db,
+      { id: "u" } as never,
+      "@stocks-second/AAPL",
+    )
+    expect(line).toContain("served live by the second plugin")
+    expect(line).not.toContain("served live by the first plugin")
   })
 })
 
-describe("mention clash warnings", () => {
-  test("records the loser and clears it when the owner is gone", () => {
+describe("mention conflict resolution", () => {
+  test("a pause clears the conflict without renaming an existing shortcut", () => {
     const db = memoryDb()
     installPluginRow(db, {
       id: "ip-owner",
@@ -144,21 +153,16 @@ describe("mention clash warnings", () => {
         },
       }),
     })
-    refreshMentionClashes(db, "u")
-    expect(db.installedPlugin("u", "loser")?.applied.mentionClashes).toEqual([
-      { section: "stocks", owner: "owner" },
+    reconcilePluginNames(db, "u")
+    expect(inspectPluginNames(db, "u").conflicts).toMatchObject([
+      { declared: "stocks", owner: "owner", name: "stocks-loser" },
     ])
-    expect(
-      db.installedPlugin("u", "owner")?.applied.mentionClashes,
-    ).toBeUndefined()
     db.setInstalledPluginEnabled("u", "owner", false)
-    refreshMentionClashes(db, "u")
-    expect(
-      db.installedPlugin("u", "loser")?.applied.mentionClashes,
-    ).toBeUndefined()
+    reconcilePluginNames(db, "u")
+    expect(inspectPluginNames(db, "u").conflicts).toEqual([])
     expect(
       pluginMentionBindings(db, "u").map((binding) => binding.section),
-    ).toEqual(["stocks", "bonds"])
+    ).toEqual(["stocks-loser", "bonds"])
   })
 })
 

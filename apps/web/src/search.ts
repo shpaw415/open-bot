@@ -27,6 +27,8 @@ export type SearchEntry = {
   group: SearchGroupId
   title: string
   hint?: string
+  run?: () => void
+  shortcut?: string
   /** In-app destination for the shell's go(). */
   path?: string
   /** Conversations open through the thread pipeline, not a path. */

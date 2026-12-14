@@ -23,6 +23,36 @@ function reset() {
 beforeEach(reset)
 
 describe("notices — store", () => {
+  test("tagged progress updates one job through completion; other plugins stay separate", () => {
+    const job = {
+      pluginId: "notes",
+      installId: "install-a",
+      tag: "sync",
+      command: "open",
+      progress: 0,
+    }
+    pushNotice(noticeFromPluginEvent(job, "first"), 1)
+    markNoticeRead("first")
+    pushNotice(
+      noticeFromPluginEvent({ ...job, pluginId: "calendar" }, "second"),
+      2,
+    )
+    pushNotice(
+      noticeFromPluginEvent(
+        { ...job, title: "All synced", progress: 100 },
+        "third",
+      ),
+      3600000,
+    )
+    expect(readNotices()).toHaveLength(2)
+    expect(readNotices()[0]).toMatchObject({
+      id: "first",
+      progress: 100,
+      read: false,
+      command: "notes:open",
+      installId: "install-a",
+    })
+  })
   test("push prepends, unread count tracks new entries", () => {
     pushNotice({ id: "a", kind: "reply", title: "A", body: "a" }, 1000)
     pushNotice({ id: "b", kind: "plugin", title: "B", body: "b" }, 2000)

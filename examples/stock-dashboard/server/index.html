@@ -11,6 +11,12 @@
          ("" the stock list, "/notes" the notes a chat action opens). -->
     <section id="stock" hidden>
       <h1 id="title">Stock</h1>
+      <div id="csv" hidden>
+        <button id="pick" type="button">Preview CSV</button>
+        <button id="share" type="button" draggable="true" disabled>Share inventory</button>
+        <output id="file-status"></output>
+        <div id="preview"></div>
+      </div>
       <form id="add">
         <input name="name" id="name-input" placeholder="Item name" required />
         <input
@@ -39,9 +45,11 @@
       <p id="thread-name" class="muted"></p>
       <p id="notes-status" class="muted" role="status"></p>
       <form id="note-add">
-        <input name="body" id="note-input" placeholder="Note" required />
+        <textarea name="body" id="note-input" placeholder="Note" aria-label="Note" rows="4" required></textarea>
         <button id="note-button">Add</button>
+        <button type="button" id="ask-note" hidden>Ask assistant</button>
       </form>
+      <p role="status" id="ask-status" class="muted"></p>
       <ul id="note-list"></ul>
     </section>
     <script type="module" src="./app.ts"></script>

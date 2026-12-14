@@ -797,8 +797,29 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
       parts.push(`${manifest.dashboard.tabs.length} dashboard tab(s)`)
     if (mentions?.length)
       parts.push(`@mentions: ${mentions.map((m) => m.section).join(", ")}`)
-    const actions = (manifest.dashboard as { actions?: unknown[] }).actions
+    const actions = (manifest.dashboard as { actions?: {agentRequests?:boolean}[] }).actions
     if (actions?.length) parts.push(`${actions.length} chat action button(s)`)
+    if (actions?.some(a => a.agentRequests)) parts.push("assistant requests you review before sending")
+    const slots = (manifest.dashboard as {contributions?:{slot:string}[]}).contributions
+    if (slots?.some(c => c.slot === "home.widget")) parts.push("Home widgets")
+    if (slots?.some(c => c.slot === "status.tray")) parts.push("workspace status updates")
+    if (slots?.some(c => c.slot === "workspace.dock")) parts.push("dockable panels")
+    if (slots?.some(c => c.slot === "message.actions" || c.slot === "selection.actions")) parts.push("receives text you share from chat")
+    const shell = manifest.dashboard as {
+      commands?: unknown[]
+      themes?: unknown[]
+      fileHandlers?: { mode: string; extensions: string[] }[]
+      resources?: string[]
+    }
+    for (const mode of ["open", "send"]) {
+      const types = shell.fileHandlers?.filter(h => h.mode === mode).flatMap(h => h.extensions)
+      if (types?.length) parts.push(`${mode === "open" ? "Open with" : "Send to"}: ${[...new Set(types)].join(", ")}`)
+    }
+    if (shell.resources?.includes("pickFile")) parts.push("reads copies of files you choose")
+    if (shell.resources?.includes("pickFolder")) parts.push("receives folder paths you choose")
+    if (shell.resources?.includes("share")) parts.push("shares files with apps you select")
+    if (shell.commands?.length) parts.push(`${shell.commands.length} app command(s)`)
+    if (shell.themes?.length) parts.push(`${shell.themes.length} optional theme(s)`)
     const tables = (manifest.dashboard as { database?: { tables?: unknown[] } })
       .database?.tables
     if (tables?.length)

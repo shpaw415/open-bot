@@ -5,6 +5,13 @@ import {
   type PluginDbContext,
   validatePluginDatabase,
 } from "./database"
+import {
+  type FileHandler,
+  type ShellCommand,
+  type ShellContribution,
+  type ShellTheme,
+  validateShell,
+} from "./shell"
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
 import {
   duplicateFileSourceError,
@@ -441,7 +448,7 @@ export type PluginTab = {
 // Users type "@<section>/<name>"; the plugin's page server (dashboard.pages)
 // serves the live entry list as JSON at `path` (default "/mentions"):
 // { "items": [{ "name": "...", "description": "...", "aliases": ["..."],
-// "hint": "..." }] }. First enabled plugin claiming a section wins.
+// "hint": "..." }] }. The host assigns a distinct name to overlapping claims.
 export type PluginMentionSection = {
   // The section slug typed after @ (e.g. "stocks" → "@stocks/…").
   section: string
@@ -480,6 +487,7 @@ export type PluginAction = {
   /** Ask GET /api/action-badge?action=<id> for {count} before opening. */
   badge?: boolean
   threadImages?: boolean
+  agentRequests?: boolean
 }
 
 export const PLUGIN_ACTION_WIDTH_MIN = 0.25
@@ -490,6 +498,7 @@ export type PluginTextbox = {
     type: string
     title: string
     spec: PluginCard[]
+    commands?: string[]
   }[]
   commands?: {
     command: string
@@ -546,6 +555,11 @@ export type PluginManifest = {
     tabs?: PluginTab[]
     mentions?: PluginMentionSection[]
     actions?: PluginAction[]
+    commands?: ShellCommand[]
+    fileHandlers?: FileHandler[]
+    resources?: ("pickFile" | "pickFolder" | "share")[]
+    contributions?: ShellContribution[]
+    themes?: ShellTheme[]
     database?: PluginDatabase
   }
   textbox?: PluginTextbox
@@ -656,6 +670,25 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
       `Runs agent sessions on thread events (${manifest.hooks.map((hook) => hook.event).join(", ")}) in hidden worker threads`,
     )
   if (manifest.dashboard?.tabs?.length) summary.push("Adds dashboard tabs")
+  if (manifest.dashboard?.fileHandlers?.length) summary.push("Can receive files you open or send to this app")
+  if (manifest.dashboard?.resources?.includes("pickFile")) summary.push("Reads files you choose in the workspace picker")
+  if (manifest.dashboard?.resources?.includes("pickFolder")) summary.push("Receives the path of a folder you choose")
+  if (manifest.dashboard?.resources?.includes("share")) summary.push("Offers documents to other apps when you share them")
+  if (manifest.dashboard?.contributions?.some(c => c.slot === "home.widget" || c.slot === "status.tray" || c.slot === "workspace.dock"))
+    summary.push("Offers dashboard widgets, status updates or dockable panels")
+  if (manifest.dashboard?.actions?.some(a => a.agentRequests))
+    summary.push("Can propose a message to the open conversation for you to review and send")
+  if (manifest.dashboard?.contributions?.some(c => c.slot === "message.actions" || c.slot === "selection.actions"))
+    summary.push("Receives a message or selected text when you share it")
+  if (manifest.textbox?.renderers?.some(r => r.commands?.length))
+    summary.push("Receives card data when you approve sharing a result")
+  if (manifest.dashboard?.commands?.length) {
+    summary.push("Adds app commands to dashboard search and declared menus")
+    if (manifest.dashboard.commands.some((cmd) => cmd.shortcut))
+      summary.push("Adds keyboard shortcuts for opening app panels")
+  }
+  if (manifest.dashboard?.themes?.length)
+    summary.push("Offers optional dashboard color themes")
   if (manifest.dashboard?.pages)
     summary.push(
       "Serves a live dashboard page (API + UI) from the desktop to the dashboard",
@@ -1933,6 +1966,8 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
               path: `${path}.badge`,
               message: "action.badge must be a boolean",
             })
+          if (action?.agentRequests !== undefined && (typeof action.agentRequests !== "boolean" || (action.agentRequests && !(Array.isArray(context) && context.includes("thread")))))
+            issues.push({path:`${path}.agentRequests`,message:"agentRequests must be boolean and requires thread context when enabled"})
           const width = action?.width
           if (
             width !== undefined &&
@@ -1971,6 +2006,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   if (input.textbox !== undefined) validateTextbox(input.textbox, issues)
+  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox)
 
   if (input.opencode !== undefined) {
     const opencode = input.opencode
@@ -2152,6 +2188,11 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
           tabs: (input.dashboard.tabs ?? []) as PluginTab[],
           mentions: (input.dashboard.mentions ?? []) as PluginMentionSection[],
           actions: (input.dashboard.actions ?? []) as PluginAction[],
+          commands: input.dashboard.commands as ShellCommand[] | undefined,
+          fileHandlers: input.dashboard.fileHandlers as FileHandler[] | undefined,
+          resources: input.dashboard.resources as ("pickFile" | "pickFolder" | "share")[] | undefined,
+          contributions: input.dashboard.contributions as ShellContribution[] | undefined,
+          themes: input.dashboard.themes as ShellTheme[] | undefined,
           database: isRecord(input.dashboard.database)
             ? (input.dashboard.database as PluginDatabase)
             : undefined,

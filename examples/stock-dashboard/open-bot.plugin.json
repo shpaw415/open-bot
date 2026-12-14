@@ -8,15 +8,49 @@
   "repo": "shpaw415/open-bot-plugin-stock-dashboard",
   "category": "utilities",
   "tags": ["example", "dashboard", "stock"],
+  "permissions": {"notifications":true},
   "files": [
     { "name": "server.ts", "source": "server/server.ts", "exec": true },
     { "name": "index.html", "source": "server/index.html", "exec": false },
     { "name": "app.ts", "source": "server/app.ts", "exec": false },
+    { "name": "csv.ts", "source": "server/csv.ts", "exec": false },
     { "name": "styles.css", "source": "server/styles.css", "exec": false }
   ],
+  "textbox": {
+    "renderers": [{
+      "type": "stock-note",
+      "title": "Suggested stock note",
+      "spec": [{ "kind": "markdown", "text": "$.note" }],
+      "commands": ["notes"]
+    }]
+  },
   "dashboard": {
     "pages": { "entry": "server.ts", "ui": "server/index.html" },
+    "resources": ["pickFile", "share"],
+    "fileHandlers": [
+      { "command": "inventory", "extensions": [".csv"], "mode": "open" },
+      { "command": "inventory", "extensions": [".csv"], "mode": "send" }
+    ],
     "mentions": [{ "section": "stock", "label": "Stock", "path": "/mentions" }],
+    "commands": [
+      { "id": "notes", "title": "Stock notes", "action": "open-notes", "shortcut": "Alt+Shift+N", "keywords": ["inventory", "inventaire"] },
+      { "id": "inventory", "title": "Open inventory", "tab": "stock" }
+    ],
+    "contributions": [
+      { "slot": "thread.contextMenu", "command": "notes" },
+      { "slot": "home.widget", "command": "inventory" },
+      { "slot": "status.tray", "command": "inventory" },
+      { "slot": "workspace.dock", "command": "inventory" },
+      { "slot": "workspace.dock", "command": "notes" },
+      { "slot": "message.actions", "command": "notes" },
+      { "slot": "selection.actions", "command": "notes" },
+      { "slot": "chat.toolbar", "command": "inventory" }
+    ],
+    "themes": [{
+      "id": "forest", "name": "Forest",
+      "light": { "background": "#edf5ef", "surface": "#ffffff", "text": "#11251d", "muted": "#405f52", "border": "#c6dace", "accent": "#146443", "primary": "#136644" },
+      "dark": { "background": "#0d1d19", "surface": "#162d25", "text": "#effff8", "muted": "#aac6bc", "border": "#39534a", "accent": "#71e3af", "primary": "#136644" }
+    }],
     "tabs": [
       { "id": "stock", "title": "Stock", "icon": "store", "kind": "app" },
       {
@@ -44,6 +78,7 @@
         "tab": "stock",
         "path": "/notes",
         "context": ["thread"],
+        "agentRequests": true,
         "badge": true,
         "width": 0.4
       }
