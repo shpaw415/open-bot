@@ -3,7 +3,15 @@ import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -56,6 +64,10 @@ import {
   PluginSettingsDialog,
   pluginHasSettings,
 } from "./plugin-settings-dialog"
+import { FrameTheme } from "./plugin-theme"
+import { usePluginHandoff } from "./plugin-handoff"
+import { useResourceFrame } from "./plugin-resources"
+import { usePluginWindow } from "./plugin-window"
 import {
   type InstalledPluginInfo,
   type PluginCardSpec,
@@ -94,6 +106,11 @@ export type PluginTab = {
   /** The plugin declares a synced database: its frame gets `openbot.db`. */
   hasDatabase?: boolean
   imageActions?: string[]
+  agentActions?: string[]
+  resultTypes?: string[]
+  installId?: string
+  statusCommands?: string[]
+  resources?: string[]
 }
 
 export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
@@ -103,6 +120,9 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
       (plugin.manifest.dashboard?.tabs ?? []).map((tab) => ({
         key: `${plugin.pluginId}:${tab.id}`,
         pluginId: plugin.pluginId,
+        installId: plugin.id,
+        resources:plugin.manifest.dashboard?.resources,
+        statusCommands: plugin.manifest.dashboard?.contributions?.filter(c => c.slot === "home.widget" || c.slot === "status.tray").map(c => c.command),
         pluginName: plugin.name,
         pluginDescription: plugin.description,
         tabId: tab.id,
@@ -114,6 +134,9 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
         dataUrl: tab.dataUrl,
         pollSeconds: tab.pollSeconds,
         cards: tab.cards,
+        agentActions: plugin.manifest.dashboard?.actions?.filter(a =>
+          a.tab === tab.id && a.agentRequests === true && a.context?.includes("thread")).map(a => a.id),
+        resultTypes: plugin.manifest.textbox?.renderers?.filter(r => r.commands?.length).map(r => r.type),
         imageActions: plugin.manifest.dashboard?.actions?.filter(a =>
           a.tab === tab.id && a.threadImages && a.context?.includes("thread")).map(a => a.id),
         hasDatabase: Boolean(
@@ -571,6 +594,7 @@ function AppTab({
   const postToFrame = useCallback((msg: Record<string, unknown>) => {
     frameRef.current?.contentWindow?.postMessage(msg, "*")
   }, [])
+  const appWindow = usePluginWindow(tab,identity,launch,Boolean(onPaneWidth),postToFrame)
   const denyPost = (req: MediaAsk, error: string) => {
     if (req.kind === "geo") {
       postToFrame({
@@ -957,6 +981,20 @@ function AppTab({
   const launchRef = useRef<PluginPanelLaunch | null>(launch)
   launchRef.current = launch
   const followedThread = launch?.threadId || ""
+  const theme = useContext(FrameTheme)
+  const themeRef = useRef(theme)
+  const postTheme = useCallback(() => {
+    if (themeRef.current)
+      postToFrame({
+        source: "open-bot-shell",
+        type: "ob-theme",
+        ...themeRef.current,
+      })
+  }, [postToFrame])
+  useEffect(() => {
+    themeRef.current = theme
+    postTheme()
+  }, [theme, postTheme])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,
@@ -970,6 +1008,9 @@ function AppTab({
     postContext()
     return subscribeThreadInfo(postContext)
   }, [launch, postContext])
+  // Send updated conversation context before any one-shot input for it.
+  const review = usePluginHandoff(tab, launch, frameRef, src)
+  useResourceFrame(tab, frameRef, src)
   const onNavigateRef = useRef(onNavigate)
   onNavigateRef.current = onNavigate
   const onCloseRef = useRef(onClose)
@@ -1056,6 +1097,8 @@ function AppTab({
         error: bridgeRefusal(error),
       })
     if (data.type === "ob-ready") {
+      appWindow.announce()
+      postTheme()
       postContext()
       return
     }
@@ -1104,6 +1147,11 @@ function AppTab({
       }
       onPaneWidthRef.current(share)
       reply(true)
+      return
+    }
+    if (data.type?.startsWith("pane-")) {
+      try { reply(appWindow.handle(data)) }
+      catch (error) { refuse(new PluginDbError("pane_refused",error instanceof Error ? error.message : "Window unavailable")) }
       return
     }
     const client = dbRef.current
@@ -1290,6 +1338,7 @@ function AppTab({
     )
   return (
     <Box sx={{ height: "100%", width: "100%", position: "relative" }}>
+      {review}
       {mediaAsk ? (
         <Stack
           direction="row"
@@ -1473,6 +1522,8 @@ function AppTab({
         style={{ width: "100%", height: "100%", border: "none" }}
         onLoad={() => {
           setFrameLoaded(true)
+          appWindow.announce()
+          postTheme()
           // The bridge announces itself when its script runs; a document
           // that never asks still gets the conversation it was opened for.
           postContext()
@@ -2462,7 +2513,7 @@ export function PluginAppsView({
         <AppsStaleBanner status={status} />
         <Box sx={{ flex: 1, minHeight: 0, minWidth: 0 }}>
           <PluginTabView
-            key={tab.key}
+            key={JSON.stringify([tab.installId, tab.key, tab.path])}
             tab={tab}
             launch={launch}
             identity={meId}

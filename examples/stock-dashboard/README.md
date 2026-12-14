@@ -33,6 +33,18 @@ files, and state that may be lost on restart.
   with the page token) on `GET /api/notes`, taking the conversation from the
   `x-open-bot-thread` header the dashboard puts on a frame's requests.
 
+## Try a CSV in the installed app
+
+Save `inventory.csv` in your desktop workspace:
+
+```csv
+name,qty
+Gear,12
+"Bolt, small",7
+```
+
+Choose **Preview CSV** in Stock, or use **Open with / Send to** in a chat file preview and choose Stock Dashboard. Select a row to fill the form; only **Add** changes stock. Both routes accept UTF-8 CSVs with a `name,qty` header, one item per line, nonnegative integer quantities, up to 500 rows and 1 MiB. Use **Share inventory** or drag that button to offer a fresh CSV to another installed CSV handler. The dashboard asks before sending the copy.
+
 ## Try it
 
 ```sh

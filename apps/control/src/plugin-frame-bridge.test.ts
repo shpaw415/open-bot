@@ -20,7 +20,7 @@ const bodies = (html: string) =>
 // has: a window, a location, a document, the parent and an XHR.
 function run(search: string, db: boolean) {
   const posted: Record<string, unknown>[] = []
-  const listeners: ((event: { data: unknown }) => void)[] = []
+  const listeners: ((event: { data: unknown; source?: unknown }) => void)[] = []
   const xhrHeaders: [string, string][] = []
   const fetchCalls: { input: unknown; init: RequestInit | undefined }[] = []
   class FakeXHR {
@@ -53,7 +53,16 @@ function run(search: string, db: boolean) {
     origin: "http://localhost",
     href: `http://localhost/api/pages/_frame/tok/page${search}`,
   }
-  const document = { baseURI: "http://localhost/api/pages/_frame/tok/" }
+  const css = new Map<string, string>()
+  const document = {
+    baseURI: "http://localhost/api/pages/_frame/tok/",
+    documentElement: {
+      dataset: {},
+      style: {
+        setProperty: (key: string, value: string) => css.set(key, value),
+      },
+    },
+  }
   const parent = {
     postMessage(message: Record<string, unknown>, target: string) {
       posted.push({ ...message, target })
@@ -70,10 +79,11 @@ function run(search: string, db: boolean) {
     body,
   )(window, location, document, parent, FakeXHR)
   const answer = (data: Record<string, unknown>) => {
-    for (const listener of [...listeners]) listener({ data })
+    for (const listener of [...listeners]) listener({ data, source: parent })
   }
   return {
     posted,
+    css,
     fetchCalls,
     xhrHeaders,
     fetch: window.fetch as (
@@ -91,8 +101,56 @@ function run(search: string, db: boolean) {
   }
 }
 
+test("live host colors update the app without reloading; subscriptions detach", () => {
+  const { api, answer, css } = run("", false)
+  const tokens = {
+    background: "#112233",
+    surface: "#112233",
+    text: "#ffffff",
+    muted: "#eeeeee",
+    border: "#222222",
+    accent: "#cccccc",
+    primary: "#332211",
+  }
+  const update = {
+    source: "open-bot-shell",
+    type: "ob-theme",
+    mode: "dark",
+    tokens,
+  }
+  let updates = 0
+  const off = api.theme.onChange(() => {
+    updates++
+  })
+  answer(update)
+  answer(update)
+  expect(api.theme.mode).toBe("dark")
+  expect(css.get("--ob-background")).toBe("#112233")
+  expect(updates).toBe(1)
+  off()
+  answer({ ...update, mode: "light" })
+  expect(api.theme.mode).toBe("light")
+  expect(updates).toBe(1)
+})
+
 type ThreadContext = { id: string; title: string; persona: string | null }
 type Api = {
+  resources: {
+    pickFile(): Promise<unknown>
+    share(file: unknown): Promise<boolean>
+  }
+  window: {
+    state: unknown
+    onChange: (fn: (state: unknown) => void) => () => void
+    save: (data: unknown) => Promise<unknown>
+    restore: () => Promise<unknown>
+    status: (cmd: string, label: string, progress?: number) => Promise<unknown>
+  }
+  onInput(listener: (input: unknown) => void): () => void
+  agent: {
+    request(text: string, options?: { resultType: string }): Promise<unknown>
+  }
+  theme: { mode: string | null; onChange: (callback: () => void) => () => void }
   context: {
     plugin: { id: string | null }
     action: { id: string | null }
@@ -122,6 +180,88 @@ const SEARCH =
   "?obthread=ses_1&obtitle=Notes%20de%20r%C3%A9union&obpersona=Assistant&obaction=open-board&obplugin=notes-pro"
 
 describe("the plugin frame bridge (window.openbot)", () => {
+  test("picker, share receipt and resource inputs work outside a conversation", async () => {
+    const { api, answer, reply, posted } = run("", false)
+    const file = { name: "inventory.csv", bytes: new ArrayBuffer(3) }
+    const pick = api.resources.pickFile()
+    reply("resource-pickFile", file)
+    expect(await pick).toEqual(file)
+    const send = api.resources.share(file)
+    expect(posted.at(-1)).toMatchObject({ type: "resource-share", file })
+    reply("resource-share", true)
+    expect(await send).toBe(true)
+    const inputs: unknown[] = []
+    const off = api.onInput((input) => inputs.push(input))
+    const input = { kind: "resource", threadId: "", resource: file }
+    const event = { source: "open-bot-shell", type: "ob-input", input }
+    answer({ ...event, input: { ...input, threadId: "ses_a" } })
+    answer(event)
+    off()
+    expect(inputs).toEqual([input])
+    expect(posted.at(-1)?.type).toBe("input-closed")
+  })
+  test("window lifecycle detaches; state requests carry the current thread", async () => {
+    const { api, posted, answer, reply } = run(SEARCH, false)
+    const changes: unknown[] = []
+    const off = api.window.onChange((state) => changes.push(state))
+    const event = {
+      source: "open-bot-shell",
+      type: "ob-window",
+      state: { active: true, visible: true, split: true },
+    }
+    answer(event)
+    off()
+    answer({ ...event, state: { active: false, visible: false, split: true } })
+    expect(changes).toEqual([event.state])
+    expect(api.window.state).toMatchObject({ visible: false })
+    const save = api.window.save({ view: "compact" })
+    expect(posted.at(-1)).toMatchObject({
+      type: "pane-save",
+      thread: "ses_1",
+      value: { view: "compact" },
+    })
+    reply("pane-save", true)
+    await save
+    const restore = api.window.restore()
+    reply("pane-restore", { view: "compact" })
+    expect(await restore).toEqual({ view: "compact" })
+    const tick = api.window.status("inventory", "Sync", 45)
+    expect(posted.at(-1)).toMatchObject({
+      type: "pane-status",
+      command: "inventory",
+      label: "Sync",
+      progress: 45,
+    })
+    reply("pane-status", true)
+    await tick
+  })
+  test("one-shot inputs follow the thread and an agent request returns only its receipt", async () => {
+    const { api, posted, answer, reply } = run(SEARCH, false)
+    const inputs: unknown[] = []
+    const off = api.onInput((input) => inputs.push(input))
+    expect(posted.at(-1)?.type).toBe("input-ready")
+    const input = {
+      kind: "selection",
+      command: "notes",
+      threadId: "ses_1",
+      text: "order 12",
+    }
+    const event = { source: "open-bot-shell", type: "ob-input", input }
+    answer({ ...event, input: { ...input, threadId: "ses_2" } })
+    answer(event)
+    off()
+    answer(event)
+    expect(inputs).toEqual([input])
+    const response = api.agent.request("Rewrite", { resultType: "stock-note" })
+    expect(posted.at(-1)).toMatchObject({
+      type: "agent-request",
+      thread: "ses_1",
+      text: "Rewrite",
+      resultType: "stock-note",
+    })
+    reply("agent-request", { status: "queued" })
+    expect(await response).toEqual({ status: "queued" })
+  })
   test("is two scripts that parse, booting with the database flag", () => {
     const boot = bodies(pluginFrameBridge({ db: true }))[0]
     expect(boot).toBe('window.__openBotBoot={"db":true};')

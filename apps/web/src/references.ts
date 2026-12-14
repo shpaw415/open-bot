@@ -367,27 +367,61 @@ export type PluginMentionSource = {
   path: string
 }
 
-/** First enabled plugin with a page server wins a section slug. */
+type ComposerPlugin = {
+  pluginId: string
+  enabled: boolean
+  shortcuts?: { kind: string; index: number; name: string }[]
+}
+
+export function collectPluginCommands(
+  plugins: (ComposerPlugin & {
+    manifest: {
+      textbox?: {
+        commands?: { command: string; title: string; template: string }[]
+      }
+    }
+  })[],
+) {
+  return plugins.flatMap((plugin) => {
+    if (!plugin.enabled) return []
+    return (plugin.manifest.textbox?.commands ?? []).flatMap((item, index) => {
+      const command = plugin.shortcuts
+        ? plugin.shortcuts.find(
+            (s) => s.kind === "command" && s.index === index,
+          )?.name
+        : item.command.replace(/^\//, "")
+      return command ? [{ ...item, command, plugin: plugin.pluginId }] : []
+    })
+  })
+}
+
+/** The server owns the names; older servers still use first-claim wins. */
 export function collectPluginMentionSources(
-  plugins: {
-    pluginId: string
-    enabled: boolean
+  plugins: (ComposerPlugin & {
     manifest?: {
       dashboard?: {
         pages?: { entry?: string }
         mentions?: { section?: string; label?: string; path?: string }[]
       }
     }
-  }[],
+  })[],
 ): PluginMentionSource[] {
   const claimed = new Map<string, PluginMentionSource>()
   for (const plugin of plugins) {
     if (!plugin.enabled) continue
     const dashboard = plugin.manifest?.dashboard
     if (!dashboard?.pages?.entry) continue
-    for (const mention of dashboard.mentions ?? []) {
-      const section = mention.section ?? ""
-      if (!mentionSlug.test(section) || reservedMentionSections.has(section))
+    for (const [index, mention] of (dashboard.mentions ?? []).entries()) {
+      const section = plugin.shortcuts
+        ? plugin.shortcuts.find(
+            (s) => s.kind === "mention" && s.index === index,
+          )?.name
+        : mention.section
+      if (
+        !section ||
+        !mentionSlug.test(section) ||
+        reservedMentionSections.has(section)
+      )
         continue
       if (claimed.has(section)) continue
       claimed.set(section, {

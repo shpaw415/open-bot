@@ -47,6 +47,7 @@ import {
   readLocalPluginConfigGuide,
   readLocalPluginFiles,
 } from "./plugin-local"
+import { reconcilePluginNames } from "./plugin-names"
 import { pluginOwnership } from "./plugin-ownership"
 import {
   launchPluginPageServer,
@@ -58,7 +59,6 @@ import {
   stopPluginPageServer,
 } from "./plugin-pages"
 import { discardSnapshot } from "./plugin-revision"
-import { refreshMentionClashes } from "./references"
 import { flushPendingSkills, type SkillScopeTarget } from "./skills-routes"
 import { sharedVikingActive } from "./team"
 import {
@@ -917,6 +917,7 @@ export async function applyPluginInstall(
     })
   }
   db.setInstalledPluginApplied(user.id, manifest.id, applied)
+  reconcilePluginNames(db, user.id)
   if (previous?.review && previous.review.snapshot !== options.review?.snapshot)
     await discardSnapshot(user.id, previous.review.snapshot)
   // Lazy lifecycle: installs never boot the page server — the first
@@ -954,7 +955,6 @@ export async function applyPluginInstall(
       }
     }
   }
-  refreshMentionClashes(db, user.id)
   const row = db.installedPlugin(user.id, manifest.id)
   if (!row) throw new Error("plugin row disappeared after install")
   return { ...row, page }
@@ -1091,8 +1091,8 @@ export async function applyPluginUninstall(
   // The plugin's database goes with it: what it stored was its own.
   deletePluginDatabase(user.id, row.pluginId)
   db.deleteInstalledPlugin(user.id, row.pluginId)
+  reconcilePluginNames(db, user.id)
   await discardSnapshot(user.id, row.applied.review?.snapshot)
-  refreshMentionClashes(db, user.id)
   return { leftoverSkills }
 }
 
@@ -1254,6 +1254,7 @@ export async function setPluginEnabled(
   }
 
   const updated = db.setInstalledPluginEnabled(user.id, row.pluginId, enable)
+  reconcilePluginNames(db, user.id)
 
   for (const jobId of row.applied.cronJobIds) {
     const job = db.cronJobById(jobId, user.id)
@@ -1373,7 +1374,6 @@ export async function setPluginEnabled(
     })
   }
 
-  refreshMentionClashes(db, user.id)
   return db.installedPlugin(user.id, pluginId) ?? updated ?? row
 }
 

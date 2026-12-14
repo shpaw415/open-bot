@@ -35,6 +35,11 @@ import {
   readLocalPluginManifest,
 } from "./plugin-local"
 import {
+  changePluginName,
+  composerNames,
+  inspectPluginNames,
+} from "./plugin-names"
+import {
   type PluginPageStartStatus,
   pluginPageOwnerToken,
   pluginPageRuntime,
@@ -482,7 +487,9 @@ function publicInstalled(
     updatedAt: number
     page?: PluginPageStartStatus
   },
+  names = composerNames(db, row.userId),
 ) {
+  const shortcuts = names.filter((item) => item.pluginId === row.pluginId)
   const manifest = row.manifest as PluginManifest
   const setupCommands = Array.isArray(manifest.setup?.commands)
     ? manifest.setup.commands
@@ -504,7 +511,12 @@ function publicInstalled(
     permissions: pluginPermissionSummary(manifest),
     setupCommands,
     init: row.applied?.init ?? null,
-    mentionClashes: row.applied?.mentionClashes ?? [],
+    shortcuts,
+    mentionClashes: shortcuts.flatMap((item) =>
+      item.kind === "mention" && item.owner
+        ? [{ section: item.declared, owner: item.owner }]
+        : [],
+    ),
     warnings: row.applied?.warnings ?? [],
     mcp: row.applied?.mcp ?? null,
     settings,
@@ -1498,12 +1510,32 @@ export function handlePlugins(
       .catch(() => json({ error: "invalid json" }, 400))
   }
 
+  if (path === "/api/plugins/conflicts" && req.method === "GET") {
+    return json(inspectPluginNames(db, user.id))
+  }
+  if (path === "/api/plugins/overrides" && req.method === "POST") {
+    return req.json().then(
+      (body) => {
+        if (!body || typeof body !== "object" || Array.isArray(body))
+          return json({ error: "Expected a shortcut change" }, 400)
+        return changePluginName(db, user.id, agent, body, () =>
+          hub.emit(user.id, { type: "plugins.changed" }),
+        )
+      },
+      () => json({ error: "invalid json" }, 400),
+    )
+  }
+
   if (path === "/api/plugins/installed" && req.method === "GET") {
     void refreshPluginUpdates(db, user, hub)
+    const rows = db.installedPlugins(user.id)
+    const names = composerNames(db, user.id, rows)
     return json({
-      plugins: db
-        .installedPlugins(user.id)
-        .map((row) => publicInstalled(db, row)),
+      theme: names.find((item) => item.kind === "theme"),
+      dock: names.find((item) => item.kind === "dock"),
+      layout: names.find((item) => item.kind === "layout"),
+      fileDefaults: names.filter((item) => item.kind === "file"),
+      plugins: rows.map((row) => publicInstalled(db, row, names)),
       policy: policy(db),
       autoUpdate: autoUpdate(db),
       publicOrigin: instancePublicOrigin(db),
@@ -2640,6 +2672,43 @@ export function handlePlugins(
             403,
           )
         }
+        const { command, tag, progress } = body
+        if (command !== undefined) {
+          const target = manifest.dashboard?.commands?.find(
+            (c) => c.id === command,
+          )
+          const action = manifest.dashboard?.actions?.find(
+            (a) => a.id === target?.action,
+          )
+          if (
+            !target ||
+            (!target.tab && !action) ||
+            action?.context?.includes("thread")
+          )
+            return json(
+              {
+                error:
+                  "Choose an app command that works without a conversation",
+              },
+              400,
+            )
+        }
+        if (
+          tag !== undefined &&
+          (typeof tag !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(tag))
+        )
+          return json({ error: "Invalid notification tag" }, 400)
+        if (
+          progress !== undefined &&
+          (typeof progress !== "number" ||
+            !Number.isInteger(progress) ||
+            progress < 0 ||
+            progress > 100)
+        )
+          return json(
+            { error: "Progress must be a whole percentage (0–100)" },
+            400,
+          )
         if (!recentLimiter(noticeLog, `${user.id}:${pluginId}`, 30)) {
           return json(
             { error: "too many notices from this plugin, try again later" },
@@ -2653,6 +2722,9 @@ export function handlePlugins(
             name: typeof manifest.name === "string" ? manifest.name : pluginId,
             title: title.slice(0, 120),
             body: text.slice(0, 500),
+            ...(command !== undefined && { command, installId: installed.id }),
+            ...(tag !== undefined && { tag }),
+            ...(progress !== undefined && { progress }),
           },
         })
         return json({ ok: true })

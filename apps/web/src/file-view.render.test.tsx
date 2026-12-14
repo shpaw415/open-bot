@@ -1,10 +1,10 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
+const registeredHere = !GlobalRegistrator.isRegistered
+if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { ChatMarkdown } from "./chat-markdown"
@@ -20,6 +20,9 @@ async function flush(ms = 30) {
 }
 
 const realFetch = globalThis.fetch
+afterAll(() => {
+  if (registeredHere) GlobalRegistrator.unregister()
+})
 
 afterEach(() => {
   globalThis.fetch = realFetch
@@ -75,6 +78,12 @@ describe("split file previewer", () => {
       expect(decodeURIComponent(href)).toContain(
         "/home/agent/projects/site/docs/guide.md",
       )
+      // happy-dom has no layout. Give the deferred image and its clippers
+      // a visible box so the real near-viewport check can run after settling.
+      for (const el of [container, ...container.querySelectorAll("*")]) {
+        el.getBoundingClientRect = () => new DOMRect(0, 0, 200, 100)
+      }
+      await flush(150)
       const img = container.querySelector("img")?.getAttribute("src") ?? ""
       expect(decodeURIComponent(img)).toContain(
         "/home/agent/projects/site/docs/diagram.png",
@@ -130,6 +139,12 @@ describe("split file previewer", () => {
       ])
       expect(click.defaultPrevented).toBe(true)
       // modifier clicks keep the browser behavior (new tab) untouched
+      // Observe the event after React, then stop happy-dom navigating for real.
+      const prevented: boolean[] = []
+      container.addEventListener("click", (event) => {
+        prevented.push(event.defaultPrevented)
+        event.preventDefault()
+      })
       const ctrl = new MouseEvent("click", {
         bubbles: true,
         cancelable: true,
@@ -138,7 +153,7 @@ describe("split file previewer", () => {
       act(() => {
         file?.dispatchEvent(ctrl)
       })
-      expect(ctrl.defaultPrevented).toBe(false)
+      expect(prevented).toEqual([false])
       expect(opened).toHaveLength(1)
       const webClick = new MouseEvent("click", {
         bubbles: true,
@@ -147,7 +162,7 @@ describe("split file previewer", () => {
       act(() => {
         web?.dispatchEvent(webClick)
       })
-      expect(webClick.defaultPrevented).toBe(false)
+      expect(prevented).toEqual([false, false])
     } finally {
       act(() => root.unmount())
       container.remove()

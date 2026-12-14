@@ -11,6 +11,12 @@ import {
   useReducer,
   useRef,
 } from "react"
+import type {
+  FileHandler,
+  ShellCommand,
+  ShellContribution,
+  ShellTheme,
+} from "../../../packages/plugin-kit/src/shell"
 import { api } from "./api"
 import { Chip } from "./chip"
 import { useEventStream } from "./hooks"
@@ -21,6 +27,7 @@ export type PluginTextboxManifest = {
     type: string
     title: string
     spec: PluginCardSpec[]
+    commands?: string[]
   }[]
   commands?: {
     command: string
@@ -102,6 +109,15 @@ export type InstalledPluginInfo = {
   setupCommands?: string[]
   init?: { ranAt: number; ok: boolean; output: string } | null
   mentionClashes?: { section: string; owner: string }[]
+  shortcuts?: {
+    key: string
+    kind: "mention" | "command" | "keyboard"
+    index: number
+    declared: string
+    name: string
+    source: "automatic" | "agent" | "user"
+    undoId?: string
+  }[]
   warnings?: string[]
   settings?: Record<string, string>
   updateAvailable?: string | null
@@ -119,6 +135,11 @@ export type InstalledPluginInfo = {
       vaultCreate?: string[]
     }
     dashboard?: {
+      commands?: ShellCommand[]
+      fileHandlers?: FileHandler[]
+      resources?: ("pickFile" | "pickFolder" | "share")[]
+      contributions?: ShellContribution[]
+      themes?: ShellTheme[]
       pages?: {
         entry: string
         public?: boolean
@@ -151,6 +172,7 @@ export type InstalledPluginInfo = {
         width?: number
         badge?: boolean
         threadImages?: boolean
+        agentRequests?: boolean
       }[]
       // The plugin's synced database (plugin-db.ts): declared tables.
       database?: {
@@ -176,6 +198,16 @@ export type InstalledPluginInfo = {
 }
 
 export type InstalledResponse = {
+  fileDefaults?: {
+    key: string
+    name: string
+    source: "user" | "agent" | "automatic"
+    undoId?: string
+    choices: string[]
+  }[]
+  dock?: { name: string; undoId?: string; choices: string[] }
+  layout?: { name: string; undoId?: string; choices: string[] }
+  theme?: { name: string; undoId?: string }
   plugins: InstalledPluginInfo[]
   policy: "manual" | "auto"
   autoUpdate?: "off" | "stable"
@@ -211,6 +243,10 @@ export function pluginsAwaitingRoute(
 }
 
 export type InstalledPluginsState = {
+  fileDefaults?: InstalledResponse["fileDefaults"]
+  dock?: InstalledResponse["dock"]
+  layout?: InstalledResponse["layout"]
+  theme?: InstalledResponse["theme"]
   plugins: InstalledPluginInfo[]
   policy: "manual" | "auto"
   autoUpdate: "off" | "stable"
@@ -261,10 +297,22 @@ export function parseInstalledBody(
   body: InstalledResponse,
 ): Pick<
   InstalledPluginsState,
-  "plugins" | "policy" | "autoUpdate" | "publicOrigin" | "configured"
+  | "plugins"
+  | "policy"
+  | "autoUpdate"
+  | "publicOrigin"
+  | "configured"
+  | "theme"
+  | "dock"
+  | "layout"
+  | "fileDefaults"
 > {
   return {
     plugins: Array.isArray(body.plugins) ? body.plugins : [],
+    theme: body.theme,
+    dock: body.dock,
+    layout: body.layout,
+    fileDefaults: body.fileDefaults,
     policy: body.policy === "auto" ? "auto" : "manual",
     autoUpdate: body.autoUpdate === "stable" ? "stable" : "off",
     publicOrigin:

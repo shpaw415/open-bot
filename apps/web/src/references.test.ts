@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import {
+  collectPluginCommands,
   collectPluginMentionSources,
   detectMention,
   findProjectReferenceTokens,
@@ -431,6 +432,35 @@ describe("mention suggestions", () => {
 })
 
 describe("plugin mention sources", () => {
+  test("assigned names point at the correct page and command template", () => {
+    const plugins = ["notes", "quick-notes"].map((id) => ({
+      pluginId: id,
+      enabled: true,
+      shortcuts: [
+        { kind: "mention", index: 0, name: id },
+        { kind: "command", index: 0, name: `save-${id}` },
+      ],
+      manifest: {
+        dashboard: {
+          pages: { entry: "server" },
+          mentions: [{ section: "notes", path: `/${id}` }],
+        },
+        textbox: {
+          commands: [
+            { command: "/save", title: "Save", template: `Save in ${id}` },
+          ],
+        },
+      },
+    }))
+    expect(collectPluginMentionSources(plugins)[1]).toMatchObject({
+      section: "quick-notes",
+      path: "/quick-notes",
+    })
+    expect(collectPluginCommands(plugins)[1]).toMatchObject({
+      command: "save-quick-notes",
+      template: "Save in quick-notes",
+    })
+  })
   test("first enabled plugin with a page server wins; reserved slugs are dropped", () => {
     const sources = collectPluginMentionSources([
       {

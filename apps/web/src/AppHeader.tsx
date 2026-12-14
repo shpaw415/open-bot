@@ -297,6 +297,16 @@ function NoticeRow({
           <span className="ob-notice-body">{notice.body}</span>
         ) : null}
         <span className="ob-notice-time">{formatAgo(notice.at)}</span>
+        {notice.progress !== undefined && (
+          <span>
+            <progress
+              aria-label={notice.title}
+              max={100}
+              value={notice.progress}
+            />{" "}
+            {notice.progress}%
+          </span>
+        )}
       </span>
     </button>
   )
@@ -803,14 +813,15 @@ function useSearchEntries(
   me: Me,
   appTabs: { key: string; title: string; pluginName: string }[],
   data: SearchDataState,
+  commands?: SearchEntry[],
 ): SearchEntry[] {
   return useMemo(() => {
     const nav = searchNavEntries(me.role)
     const apps = searchAppEntries(appTabs)
     const threads = searchThreadEntries(data.sessions)
     const projects = searchProjectEntries(data.projects)
-    return [...nav, ...apps, ...threads, ...projects]
-  }, [me.role, appTabs, data.sessions, data.projects])
+    return [...nav, ...(commands ?? []), ...apps, ...threads, ...projects]
+  }, [me.role, commands, appTabs, data.sessions, data.projects])
 }
 
 /**
@@ -821,6 +832,7 @@ function useSearchEntries(
 function SearchControl({
   me,
   appTabs,
+  commands,
   data,
   onRetry,
   onOpenThread,
@@ -833,6 +845,7 @@ function SearchControl({
 }: {
   me: Me
   appTabs: { key: string; title: string; pluginName: string }[]
+  commands?: SearchEntry[]
   data: SearchDataState
   onRetry: () => void
   onOpenThread: (sessionId: string) => void
@@ -879,7 +892,7 @@ function SearchControl({
       .catch(() => onRetry())
   }, [onRetry])
 
-  const entries = useSearchEntries(me, appTabs, data)
+  const entries = useSearchEntries(me, appTabs, data, commands)
   // Search off the critical path: the input stays live, runSearch recomputes
   // at a lower priority so a large entry set can never block typing.
   const deferredQuery = useDeferredValue(query)
@@ -896,6 +909,7 @@ function SearchControl({
       const entry = flat[index]
       if (!entry) return
       close()
+      if (entry.run) return entry.run()
       if (entry.newThread) {
         // Same shell intent as Home/Help/the thread list: a blank composer,
         // nothing created server-side until the first send.
@@ -1115,6 +1129,7 @@ export type AppHeaderProps = {
   onToggleNav: () => void
   /** True when the desktop nav is collapsed (rail). Undefined on mobile. */
   navCollapsed?: boolean
+  commands?: SearchEntry[]
   appTabs: { key: string; title: string; pluginName: string }[]
   onOpenThread: (sessionId: string) => void
   onOpenNotice?: (notice: NoticeItem) => void
@@ -1136,6 +1151,7 @@ export function AppHeader({
   onToggleNav,
   navCollapsed,
   appTabs,
+  commands,
   onOpenThread,
   onOpenNotice,
   onNewThread,
@@ -1290,6 +1306,7 @@ export function AppHeader({
           <SearchControl
             me={me}
             appTabs={appTabs}
+            commands={commands}
             data={data}
             onRetry={load}
             onOpenThread={onOpenThread}

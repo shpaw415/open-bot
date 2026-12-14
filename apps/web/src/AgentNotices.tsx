@@ -37,6 +37,7 @@ import {
   noticeFromPluginEvent,
   noticeFromQuestionEvent,
   noticeFromSecurityEvent,
+  type PluginNoticeProps,
   pushNotice,
   type QuestionNoticeProps,
   readNotices,
@@ -147,6 +148,13 @@ export function NoticeDialog({
                 <Typography variant="body2" color="textSecondary" component="p">
                   Aucun détail supplémentaire.
                 </Typography>
+              )}
+              {current.progress !== undefined && (
+                <progress
+                  aria-label={current.title}
+                  value={current.progress}
+                  max={100}
+                />
               )}
             </Stack>
           </DialogContent>
@@ -313,16 +321,13 @@ export function AgentNotices({
         return
       }
       if (event.type === "plugin.notice") {
-        const props = event.properties as
-          | {
-              pluginId?: unknown
-              name?: unknown
-              title?: unknown
-              body?: unknown
-            }
-          | undefined
+        const props = event.properties as PluginNoticeProps | undefined
         const id = `plugin-notice-${++sequence}`
-        show(deliver(noticeFromPluginEvent(props, id), openFromNative))
+        const notice = noticeFromPluginEvent(props, id)
+        // Progress ticks refresh the bell silently; completion gets the alert.
+        if (notice.progress !== undefined && notice.progress < 100)
+          pushNotice(notice)
+        else show(deliver(notice, openFromNative))
         return
       }
       if (event.type === "hardware.notice") {

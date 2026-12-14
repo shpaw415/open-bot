@@ -1,4 +1,5 @@
 export * from "./database"
 export * from "./manifest"
+export * from "./shell"
 export * from "./unknown-fields"
 export * from "./vendored-npm"

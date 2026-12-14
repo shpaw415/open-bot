@@ -18,6 +18,7 @@ import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   useCallback,
+  useContext,
   useDeferredValue,
   useEffect,
   useId,
@@ -38,6 +39,7 @@ import {
   ThreadQuestionCards,
   ThreadQuestions,
   ThreadWaitingMark,
+  useQuestions,
 } from "./AgentQuestions"
 import {
   ApiHttpError,
@@ -119,7 +121,7 @@ import {
   parseDelegationWatches,
   threadCouncils,
 } from "./delegations"
-import { useOverlayA11y } from "./dialog-a11y"
+import { overlayDepth, useOverlayA11y } from "./dialog-a11y"
 import {
   blankDraftKey,
   clearBlankDraft,
@@ -130,6 +132,7 @@ import {
 } from "./draft"
 import { FilePreviewOverlay, FilePreviewPane } from "./FileView"
 import { FilePreviewContext, filePathFromSrc } from "./file-view"
+import { usePreferredViewer } from "./plugin-resources"
 import {
   chatColumnWidth,
   isNarrowPane,
@@ -223,12 +226,20 @@ import {
   usePreviewPower,
 } from "./PreviewView"
 import { Providers } from "./Providers"
-import { PluginActionRow, pluginActionsOf } from "./plugin-actions"
+import { PluginActionRow, pluginActionUrl } from "./plugin-actions"
+import { type Command, shellRegistry } from "./plugin-commands"
+import {
+  CardActions,
+  ChatSharing,
+  Handoff,
+  useMessageSharing,
+} from "./plugin-handoff"
 import { pluginTabs } from "./plugin-tabs"
 import { type PluginCardSpec, PluginCards, usePlugins } from "./plugin-ui"
 import { ProjectRefsContext } from "./project-refs"
 import ReferenceOverlay from "./ReferenceOverlay"
 import {
+  collectPluginCommands,
   collectPluginMentionSources,
   detectMention,
   mentionSuggestions,
@@ -504,7 +515,11 @@ function AppLauncher({
   )
 }
 
-type PluginRenderer = { title: string; spec: PluginCardSpec[] }
+type PluginRenderer = {
+  title: string
+  spec: PluginCardSpec[]
+  commands: Command[]
+}
 
 function PluginCardBlockView({
   block,
@@ -513,9 +528,16 @@ function PluginCardBlockView({
   block: PluginCardBlock
   renderers: Map<string, PluginRenderer>
 }) {
-  const renderer = renderers.get(block.type)
+  const renderer = renderers.get(
+    block.plugin ? `${block.plugin}:${block.type}` : block.type,
+  )
   if (renderer) {
-    return <PluginCards spec={renderer.spec} data={block.data} />
+    return (
+      <>
+        <PluginCards spec={renderer.spec} data={block.data} />
+        <CardActions block={block} commands={renderer.commands} />
+      </>
+    )
   }
   return (
     <Paper variant="outlined" sx={{ p: 1.5 }}>
@@ -810,6 +832,10 @@ const MessageBubble = memo(function MessageBubble({
   })
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const sharing = useMessageSharing(
+    message.text,
+    Boolean(message.text.trim() && !entry.pendingId && message.lastMessageId),
+  )
   if (mine && !message.images.length && !entry.pendingId) {
     const receipt = councilReceipt(message.text)
     if (receipt) return receipt
@@ -876,7 +902,19 @@ const MessageBubble = memo(function MessageBubble({
         title={mine ? "You" : "Agent"}
         className={`ob-bubble ${mine ? "ob-bubble-user" : "ob-bubble-assistant"}`}
       >
-        <div className="ob-md">
+        <Box
+          className="ob-md"
+          ref={sharing.content}
+          onContextMenu={(event) => {
+            if (
+              event.shiftKey ||
+              (event.target instanceof Element &&
+                event.target.closest("a,button,input,textarea,img,video,audio"))
+            )
+              return
+            if (sharing.show?.()) event.preventDefault()
+          }}
+        >
           {message.text.trim() ? (
             <PluginSegments text={message.text} renderers={renderers} />
           ) : null}
@@ -954,18 +992,20 @@ const MessageBubble = memo(function MessageBubble({
               )}
             </div>
           ))}
-        </div>
+        </Box>
       </Box>
       {mine ? (
         <div className="ob-msg-meta ob-msg-meta-user">
           {entry.mark ? <SendMark mark={entry.mark} /> : null}
           {timeMark}
           {copyButton}
+          {sharing.button}
           {splitButton}
         </div>
       ) : message.text.trim() ? (
         <div className="ob-msg-meta">
           {copyButton}
+          {sharing.button}
           {splitButton}
           {onTeach && message.lastMessageId && !entry.pendingId && (
             <Tip title={teachLabel}>
@@ -1167,6 +1207,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
     <Box
       key={item.id}
       draggable={!selectMode}
+      onContextMenu={(event) => {
+        if (selectMode) return
+        event.preventDefault()
+        actions.menu(item, event.currentTarget)
+      }}
       onDragStart={(event) => {
         event.dataTransfer.setData("application/x-ob-thread", item.id)
         event.dataTransfer.setData("text/plain", item.id)
@@ -1579,6 +1624,17 @@ type ComposerValidator = {
   message: string
 }
 
+function validationMessage(text: string, validators: ComposerValidator[]) {
+  for (const validator of validators) {
+    try {
+      if (new RegExp(validator.pattern).test(text)) return validator.message
+    } catch {
+      // Ignore malformed legacy plugin patterns.
+    }
+  }
+  return null
+}
+
 const DRAFT_WRITE_DELAY = 400
 
 const READ_ALOUD_KEY = "ob-read-aloud"
@@ -1950,15 +2006,15 @@ function Composer({
   >({})
   const pluginMentionFetchedAt = useRef<Record<string, number>>({})
   useEffect(() => {
-    for (const source of pluginMentionSources) {
-      delete pluginMentionFetchedAt.current[source.section]
-    }
-    pluginMentionFetchedAt.current = {}
+    pluginMentionFetchedAt.current = Object.fromEntries(
+      pluginMentionSources.map(({ section }) => [section, 0]),
+    )
     setPluginMentionItems({})
   }, [pluginMentionSources])
 
   function ensurePluginMentions() {
     const now = Date.now()
+    const generation = pluginMentionFetchedAt.current
     for (const source of pluginMentionSources) {
       const at = pluginMentionFetchedAt.current[source.section] ?? 0
       if (now - at < 30_000) continue
@@ -1968,6 +2024,7 @@ function Composer({
         items?: { name?: unknown; description?: unknown; aliases?: unknown }[]
       }>(path)
         .then((body) => {
+          if (generation !== pluginMentionFetchedAt.current) return
           const items = (Array.isArray(body.items) ? body.items : [])
             .slice(0, 100)
             .flatMap((entry): RefItemView[] => {
@@ -2002,7 +2059,7 @@ function Composer({
           }))
         })
         .catch(() => {
-          pluginMentionFetchedAt.current[source.section] = 0
+          generation[source.section] = 0
         })
     }
   }
@@ -2105,9 +2162,9 @@ function Composer({
       return null
     }
     const typed = draft.slice(1).toLowerCase()
-    const matches = pluginCommands.filter((command) =>
-      command.command.startsWith(typed),
-    )
+    const matches = pluginCommands
+      .filter((command) => command.command.startsWith(typed))
+      .sort((a, b) => Number(b.command === typed) - Number(a.command === typed))
     return matches.length > 0 ? matches : null
   }, [draft, pluginCommands])
   const mentionListRef = useRef<HTMLDivElement | null>(null)
@@ -2186,16 +2243,8 @@ function Composer({
   async function submitFlow(textOverride?: string) {
     const text = (textOverride ?? draft).trim()
     if (!text && joined.length === 0) return
-    for (const validator of pluginValidators) {
-      try {
-        if (new RegExp(validator.pattern).test(text)) {
-          onError(validator.message)
-          return
-        }
-      } catch {
-        // ignore malformed plugin patterns
-      }
-    }
+    const issue = validationMessage(text, pluginValidators)
+    if (issue !== null) return onError(issue)
     const sentText = text
     rememberDraft("")
     persistDraftNow("")
@@ -3428,7 +3477,8 @@ export function Workspace({
   // desktop file opens it in the split previewer instead of a new tab.
   // First open pushes a history entry (Back closes); following another
   // file link inside the pane swaps it in place.
-  const openChatFile = useCallback(
+  const openPreferred = usePreferredViewer()
+  const previewChatFile = useCallback(
     (src: string) => {
       const path = filePathFromSrc(src)
       if (!path) return
@@ -3445,6 +3495,14 @@ export function Workspace({
     [fileMode, filePath, mobile, pushSearch],
   )
   const fileSrc = filePath ? (chatLinkUrl(filePath) ?? "") : ""
+  const openChatFile = useCallback(
+    (src: string) => {
+      const path = filePathFromSrc(src)
+      if (path && !openPreferred(path, () => previewChatFile(src)))
+        previewChatFile(src)
+    },
+    [openPreferred, previewChatFile],
+  )
 
   const selectCouncilMember = useCallback(
     (id: string) => {
@@ -3499,8 +3557,12 @@ export function Workspace({
   const { plugins: installedPlugins } = usePlugins()
   // Plugins' chat actions (dashboard.actions): each opens a page of its own
   // in the split beside the conversation.
-  const pluginActions = useMemo(
-    () => pluginActionsOf(installedPlugins, pluginTabs(installedPlugins)),
+  const {
+    toolbar: pluginActions,
+    menu: threadCommands,
+    commands: shellCommands,
+  } = useMemo(
+    () => shellRegistry(installedPlugins, pluginTabs(installedPlugins)),
     [installedPlugins],
   )
   // What a plugin page opened beside this chat is told about the open
@@ -3523,21 +3585,21 @@ export function Workspace({
     for (const plugin of installedPlugins) {
       if (!plugin.enabled) continue
       for (const renderer of plugin.manifest.textbox?.renderers ?? []) {
-        map.set(renderer.type, { title: renderer.title, spec: renderer.spec })
+        const commands = (renderer.commands ?? []).flatMap((id) =>
+          shellCommands.filter(
+            (cmd) => cmd.id === `${plugin.pluginId}:${id}` && cmd.target.thread,
+          ),
+        )
+        const view = { title: renderer.title, spec: renderer.spec, commands }
+        map.set(`${plugin.pluginId}:${renderer.type}`, view)
+        // Legacy fences without a plugin id keep their display-only renderer.
+        map.set(renderer.type, view)
       }
     }
     return map
-  }, [installedPlugins])
+  }, [installedPlugins, shellCommands])
   const pluginCommands = useMemo(
-    () =>
-      installedPlugins
-        .filter((plugin) => plugin.enabled)
-        .flatMap((plugin) =>
-          (plugin.manifest.textbox?.commands ?? []).map((command) => ({
-            plugin: plugin.pluginId,
-            ...command,
-          })),
-        ),
+    () => collectPluginCommands(installedPlugins),
     [installedPlugins],
   )
   const pluginButtons = useMemo(
@@ -5174,7 +5236,7 @@ export function Workspace({
     )
       return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || document.fullscreenElement) return
+      if (event.key !== "Escape" || document.fullscreenElement || overlayDepth()) return
       if (councilMaximized) {
         setCouncilMaximized(false)
         return
@@ -5646,14 +5708,18 @@ export function Workspace({
   resumePromptRef.current = prompt
 
   // sends one message; the composer owns draft/joined restore on failure
-  async function submit(text: string, files: JoinedFile[]): Promise<boolean> {
-    rememberJoined([])
+  async function submit(
+    text: string,
+    files: JoinedFile[],
+    fromApp = false,
+  ): Promise<boolean> {
+    if (!fromApp) rememberJoined([])
     // A running turn no longer blocks the composer: the message joins
     // the server-persisted waiting list and the control plane sends it
     // when the turn ends. Queued messages render in the dock from the
     // server mirror — never as receipts or bubbles — so nothing can
     // orphan a ghost "En attente" bubble.
-    if (sessionId && canStop) {
+    if (sessionId && (canStop || (fromApp && queueItems.length > 0))) {
       try {
         await api(`/api/thread-queue/${encodeURIComponent(sessionId)}`, {
           method: "POST",
@@ -5661,16 +5727,47 @@ export function Workspace({
         })
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : "queue failed")
-        rememberJoined(files)
+        if (!fromApp) rememberJoined(files)
         return false
       }
       void loadQueue(sessionId)
       return true
     }
     const accepted = await prompt(text, files)
-    if (!accepted) rememberJoined(files)
+    if (!accepted && !fromApp) rememberJoined(files)
     return accepted
   }
+
+  // Both panes stay mounted on mobile. Only an actual paired chat can
+  // accept a reviewed request, with the same model, queue and validators.
+  const handoff = useContext(Handoff)
+  const { pending: pendingQuestions } = useQuestions()
+  const shareThread =
+    tab === "chat" &&
+    threadParam === sessionId &&
+    !sandboxBySession.has(sessionId) &&
+    sessions.some((s) => s.id === sessionId && !s.parentID)
+      ? sessionId
+      : ""
+  useLayoutEffect(() => {
+    if (
+      !handoff ||
+      !shareThread ||
+      !running ||
+      stopping ||
+      pendingQuestions.some((q) => q.threadId === shareThread)
+    )
+      return
+    return handoff.register(shareThread, async (text) => {
+      const issue = validationMessage(text, pluginValidators)
+      if (issue !== null) {
+        setError(issue)
+        throw new Error("validation")
+      }
+      if (!(await submit(text, [], true))) throw new Error("unconfirmed")
+      return canStop || queueItems.length > 0 ? "queued" : "sent"
+    })
+  })
 
   /**
    * Every "Nouvelle conversation" entry (thread list, drawer, folder "+",
@@ -7298,67 +7395,73 @@ export function Workspace({
                               )}
                             </div>
                           ) : null}
-                          {timeline.map((row) =>
-                            row.kind === "work" ? (
-                              <WorkLine key={row.key} work={row.work} />
-                            ) : (
-                              <MessageBubble
-                                key={bubbleKeys[row.index]}
-                                entry={row.entry}
-                                index={row.index}
-                                bubbleKey={bubbleKeys[row.index] ?? ""}
-                                speechKey={speakingKey}
-                                speechLoading={speechLoadingKey}
-                                lastHandoff={lastHandoff}
-                                held={held}
-                                screenOutcome={screenOutcome}
-                                screenLive={screenLive}
-                                screenPath={screen?.path ?? ""}
-                                screenError={screenError}
-                                screenOpened={screenMode !== "closed"}
-                                screenReloadKey={desktopKey}
-                                running={running}
-                                sending={sending}
-                                stopping={stopping}
-                                controlBusy={controlBusy}
-                                renderers={pluginRenderers}
-                                onTakeControl={bubbleActions.takeControl}
-                                onScreenDone={bubbleActions.screenDone}
-                                onReleaseSilent={bubbleActions.releaseSilent}
-                                onScreenLater={bubbleActions.screenLater}
-                                onScreenResume={bubbleActions.screenResume}
-                                onOpenScreen={bubbleActions.openScreen}
-                                onCloseScreen={bubbleActions.closeScreen}
-                                onScreenRetry={bubbleActions.screenRetry}
-                                onStartDesktop={bubbleActions.startDesktop}
-                                onOpenPreview={bubbleActions.openPreview}
-                                onOpenCouncil={bubbleActions.openCouncil}
-                                openedCouncil={
-                                  councilMode !== "closed" ? councilName : ""
-                                }
-                                previewLive={showLivePreview({
-                                  preview: Boolean(row.entry.message.preview),
-                                  isLast: row.index === lastPreview,
-                                })}
-                                previewOpened={previewMode !== "closed"}
-                                previewSrc={previewSrc}
-                                previewError={previewError}
-                                onSpeak={speakText}
-                                onStopSpeak={stopSpeaking}
-                                onSplit={bubbleActions.splitThread}
-                                teachLabel={teachLabel}
-                                onTeach={canTeach ? teachFromChat : undefined}
-                                splitting={
-                                  splittingId !== "" &&
-                                  splittingId ===
-                                    row.entry.message.lastMessageId
-                                }
-                                splitDisabled={
-                                  splittingId !== "" || sending || stopping
-                                }
-                              />
-                            ),
-                          )}
+                          <ChatSharing
+                            thread={shareThread}
+                            commands={shellCommands}
+                            open={onOpenPluginPanel}
+                          >
+                            {timeline.map((row) =>
+                              row.kind === "work" ? (
+                                <WorkLine key={row.key} work={row.work} />
+                              ) : (
+                                <MessageBubble
+                                  key={bubbleKeys[row.index]}
+                                  entry={row.entry}
+                                  index={row.index}
+                                  bubbleKey={bubbleKeys[row.index] ?? ""}
+                                  speechKey={speakingKey}
+                                  speechLoading={speechLoadingKey}
+                                  lastHandoff={lastHandoff}
+                                  held={held}
+                                  screenOutcome={screenOutcome}
+                                  screenLive={screenLive}
+                                  screenPath={screen?.path ?? ""}
+                                  screenError={screenError}
+                                  screenOpened={screenMode !== "closed"}
+                                  screenReloadKey={desktopKey}
+                                  running={running}
+                                  sending={sending}
+                                  stopping={stopping}
+                                  controlBusy={controlBusy}
+                                  renderers={pluginRenderers}
+                                  onTakeControl={bubbleActions.takeControl}
+                                  onScreenDone={bubbleActions.screenDone}
+                                  onReleaseSilent={bubbleActions.releaseSilent}
+                                  onScreenLater={bubbleActions.screenLater}
+                                  onScreenResume={bubbleActions.screenResume}
+                                  onOpenScreen={bubbleActions.openScreen}
+                                  onCloseScreen={bubbleActions.closeScreen}
+                                  onScreenRetry={bubbleActions.screenRetry}
+                                  onStartDesktop={bubbleActions.startDesktop}
+                                  onOpenPreview={bubbleActions.openPreview}
+                                  onOpenCouncil={bubbleActions.openCouncil}
+                                  openedCouncil={
+                                    councilMode !== "closed" ? councilName : ""
+                                  }
+                                  previewLive={showLivePreview({
+                                    preview: Boolean(row.entry.message.preview),
+                                    isLast: row.index === lastPreview,
+                                  })}
+                                  previewOpened={previewMode !== "closed"}
+                                  previewSrc={previewSrc}
+                                  previewError={previewError}
+                                  onSpeak={speakText}
+                                  onStopSpeak={stopSpeaking}
+                                  onSplit={bubbleActions.splitThread}
+                                  teachLabel={teachLabel}
+                                  onTeach={canTeach ? teachFromChat : undefined}
+                                  splitting={
+                                    splittingId !== "" &&
+                                    splittingId ===
+                                      row.entry.message.lastMessageId
+                                  }
+                                  splitDisabled={
+                                    splittingId !== "" || sending || stopping
+                                  }
+                                />
+                              ),
+                            )}
+                          </ChatSharing>
                           {messagesLoading ? (
                             <MessageSkeletons
                               rows={2}
@@ -7996,6 +8099,30 @@ export function Workspace({
                     <MicIcon />
                     <ListItemText primary={THREADS_UI.voiceRelay} />
                   </ListItemButton>
+                ) : null}
+                {onOpenPluginPanel && threadCommands.length > 0 ? (
+                  <Box sx={{ maxHeight: "32vh", overflowY: "auto" }}>
+                    {threadCommands.map((cmd) => (
+                      <ListItemButton
+                        key={cmd.id}
+                        onClick={() => {
+                          setMenuThread(null)
+                          selectThread(menuThread.id)
+                          onOpenPluginPanel(
+                            pluginActionUrl(cmd.target, menuThread.id),
+                            cmd.target.width,
+                          )
+                        }}
+                      >
+                        <ListItemText
+                          primary={cmd.title}
+                          secondary={[cmd.target.pluginName, cmd.shortcut]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        />
+                      </ListItemButton>
+                    ))}
+                  </Box>
                 ) : null}
                 {threadBusy(menuThread.id) ? (
                   <ListItemButton

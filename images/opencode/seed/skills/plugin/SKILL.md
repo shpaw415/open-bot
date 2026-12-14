@@ -13,7 +13,7 @@ This skill is the operator's manual — finding, installing, using, publishing a
 | --- | --- |
 | To build a plugin: shape, scaffold, manifest, testing, review, publish | the `plugin-creator` skill (a lean index and one card per surface — `pages-theme.md`, `payloads.md`, `panels.md`, `review.md`…) |
 | A manifest field or limit a card does not cover: cron `run` modes, hooks, permissions, `opencode.*`, setup commands, tools/files, configs | `reference/manifest-fields.md` |
-| A dashboard page, `@mentions`, a chat action button or the synced database | `reference/dashboard-pages.md` |
+| Dashboard pages, file viewers, `@mentions`, chat actions or the synced database | `reference/dashboard-pages.md` |
 | To find, install, configure, update, pause or remove plugins, or report a problem | *Using plugins*, below |
 | To publish, stage a dev tag, read a review, or run a plugin's guard cron | below |
 
@@ -30,6 +30,12 @@ Nothing fits: build it with the **`plugin-creator`** skill. Scaffold the smalles
 A local checkout installs with `ob-plugin install --path ~/plugins-create/<slug>` — it lands in the installed list with (local) beside the name; re-run that command, or Re-install on the Plugins page, to pick up edits. It follows the receipt contract under *Install*, below.
 
 ## Using plugins
+
+**Workspace.** For “keep notes beside chat”, choose `dock` and `layout` from `ob-plugin conflicts --all` and preview/set them as below. Respect user choices, verify the receipt and explain what opens on the next split. See `reference/dashboard-pages.md` for examples, progress and Undo.
+
+**Keyboard shortcuts and appearance.** `ob-plugin conflicts --all` includes `keyboard` bindings (commandId, actual Alt+Shift+letter/digit; empty means search only) and, when themes are available, a `theme` entry listing `choices`. Use the override workflow below for both. For example, to apply Forest from the default, preview then set with `ob-plugin overrides preview theme default stock-dashboard:forest` and `ob-plugin overrides set theme default stock-dashboard:forest` only if listed. Do not change appearance just because a plugin installed. Respect explicit user choices. Commands also appear in dashboard search; a thread action needs an open conversation.
+
+**Chat shortcut conflicts.** The host already gives overlapping @mentions and /commands distinct names. `ob-plugin conflicts` shows adjusted claims, `ob-plugin conflicts --all` every active binding. Use `name` (without @ or /), not `declared`. No user decision is needed. For a clearer name or a requested change, choose a short free alias yourself, run `ob-plugin overrides preview KEY CURRENT NAME`, then `ob-plugin overrides set KEY CURRENT NAME` with the same key and current name. Respect user-set names. If a name is taken, pick a different one; never rename a working shortcut just to free it up. Check `verified` or read back with `conflicts --all` after uncertain delivery. `ob-plugin overrides reset KEY CURRENT` returns to automatic naming; `ob-plugin overrides undo UNDO_ID` restores the last change (use the binding's `undoId`). Explain only the shortcut people need, e.g. “Your old notes still use @notes. Quick Notes uses @quick-notes.” No technical choices or reinstall.
 
 ```sh
 ob-plugin search weather       # search the marketplace (no query lists it all)

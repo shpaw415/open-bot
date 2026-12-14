@@ -4,6 +4,7 @@ import { type PointerEvent, type Ref, useEffect, useState } from "react"
 import { ChatMarkdown } from "./chat-markdown"
 import { filePreviewKind, truncateTextPreview } from "./file-view"
 import { Model3dView } from "./Model3dView"
+import { FileActions } from "./plugin-resources"
 import Stack from "./stack"
 
 function fileName(path: string): string {
@@ -219,6 +220,7 @@ export function FilePreviewPane({
           onClose={onClose}
           onFullscreen={onFullscreen}
         />
+        <FileActions path={path} />
         <FilePreviewBody path={path} src={src} />
       </div>
     </>
@@ -237,6 +239,7 @@ export function FilePreviewOverlay({
   return (
     <div className="ob-preview-overlay">
       <FileBar path={path} src={src} dark onClose={onClose} />
+      <FileActions path={path} />
       <div className="ob-file-overlay-body">
         <FilePreviewBody path={path} src={src} />
       </div>

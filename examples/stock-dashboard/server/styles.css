@@ -25,6 +25,15 @@
   }
 }
 
+:root[data-ob-theme] {
+  --bg: var(--ob-background);
+  --surface: var(--ob-surface);
+  --text: var(--ob-text);
+  --muted: var(--ob-muted);
+  --border: var(--ob-border);
+  --accent: var(--ob-primary);
+}
+
 body {
   font-family: system-ui, sans-serif;
   margin: 0;
@@ -38,6 +47,12 @@ h1 {
   margin: 0 0 16px;
 }
 
+#csv { margin-bottom: 16px; }
+#csv output { display: block; overflow-wrap: anywhere; }
+#preview { max-height: 200px; overflow: auto; }
+#preview button { display: block; margin-top: 4px; overflow-wrap: anywhere; }
+button:disabled { opacity: 0.6; cursor: default; }
+
 form {
   display: flex;
   gap: 8px;
@@ -45,7 +60,7 @@ form {
   flex-wrap: wrap;
 }
 
-input {
+input, textarea {
   padding: 8px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
@@ -116,6 +131,10 @@ td button {
   padding: 4px 10px;
 }
 
-input[name="body"] {
-  flex: 1;
+textarea[name="body"] {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  font: inherit;
+  resize: vertical;
 }

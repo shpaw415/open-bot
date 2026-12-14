@@ -4,7 +4,15 @@ import Button from "@shpaw415/mui-lite/Button"
 import Drawer from "@shpaw415/mui-lite/Drawer"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { Admin } from "./Admin"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
 import { QuestionsProvider } from "./AgentQuestions"
@@ -57,12 +65,19 @@ import {
   type NoticeItem,
 } from "./notices"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
+import { shellRegistry, useShellCommands } from "./plugin-commands"
+import { HandoffProvider } from "./plugin-handoff"
+import { ResourcePane, ResourceProvider } from "./plugin-resources"
+import { pluginActionUrl } from "./plugin-actions"
+import { WindowContext, type WindowHost } from "./plugin-window"
+import { dockPair, HomeWidgets, WorkspaceBar, useAppStatus } from "./plugin-workspace"
 import { followPluginPanels } from "./plugin-panel"
 import {
   PluginAppsView,
   type PluginsViewStatus,
   pluginTabs,
 } from "./plugin-tabs"
+import { pluginThemes, SetShellTheme } from "./plugin-theme"
 import { PluginsProvider, pluginsAwaitingRoute, usePlugins } from "./plugin-ui"
 import { ResetApprovals } from "./ResetApprovals"
 import {
@@ -653,18 +668,20 @@ export function App() {
     <ConversationsProvider key={me.id} identity={me.id}>
       <QuestionsProvider>
         <PluginsProvider active={Boolean(me)} identity={me.id}>
-          <Shell
-            me={me}
-            setMe={setMe}
-            path={path}
-            mobile={mobile}
-            go={go}
-            goExact={goExact}
-            replace={replace}
-            confirmDirty={confirmDirty}
-            onToggleTheme={toggle}
-            themeMode={mode}
-          />
+          <HandoffProvider fr={me.language === "fr"}>
+            <Shell
+              me={me}
+              setMe={setMe}
+              path={path}
+              mobile={mobile}
+              go={go}
+              goExact={goExact}
+              replace={replace}
+              confirmDirty={confirmDirty}
+              onToggleTheme={toggle}
+              themeMode={mode}
+            />
+          </HandoffProvider>
         </PluginsProvider>
       </QuestionsProvider>
     </ConversationsProvider>
@@ -695,6 +712,18 @@ function Shell({
   themeMode: "dark" | "light"
 }) {
   const pluginsState = usePlugins()
+  const setShellTheme = useContext(SetShellTheme)
+  const selectedTheme = useMemo(
+    () =>
+      pluginThemes(pluginsState.plugins).find(
+        (t) => t.key === pluginsState.theme?.name,
+      )?.theme,
+    [pluginsState.plugins, pluginsState.theme?.name],
+  )
+  useLayoutEffect(() => {
+    setShellTheme(selectedTheme ?? null)
+    return () => setShellTheme(null)
+  }, [selectedTheme, setShellTheme])
   const [navOpen, setNavOpen] = useState(false)
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null)
   const { rail, setRailPersisted } = useRailPreference()
@@ -766,11 +795,12 @@ function Shell({
   useEffect(() => {
     if (!secondaryUrl) return
     try {
-      localStorage.setItem(SPLIT_LAST_KEY, secondaryUrl)
+      const { pathname, search } = splitUrl(secondaryUrl)
+      localStorage.setItem(`${SPLIT_LAST_KEY}:${me.id}`, pathname + patchSearch(search, {obshare:null}))
     } catch {
       // session-only pairing is fine
     }
-  }, [secondaryUrl])
+  }, [secondaryUrl, me.id])
 
   const secondaryParsed = useMemo(
     () =>
@@ -858,9 +888,16 @@ function Shell({
     : null
 
   function openSplit() {
+    const favorite = registry.commands.find(cmd => cmd.id === pluginsState.dock?.name && cmd.slots.includes("workspace.dock"))
+    if (favorite && (!favorite.target.thread || commandThread) && pluginActionUrl(favorite.target,commandThread) !== currentFullUrl()) {
+      openDock(favorite)
+      return
+    }
     let last = HOME_PATH
     try {
-      last = localStorage.getItem(SPLIT_LAST_KEY) || HOME_PATH
+      last = localStorage.getItem(`${SPLIT_LAST_KEY}:${me.id}`) || HOME_PATH
+      const dest = parseRoute(splitUrl(last).pathname, tabs)
+      if (dest.route.view === "not-found" || dest.route.view === "plugin-pending" || (searchParam(splitUrl(last).search,"obthread") && !commandThread)) last = HOME_PATH
     } catch {
       // default pairing is fine
     }
@@ -903,6 +940,7 @@ function Shell({
 
   /** A chat action opens a plugin page in the split, beside the chat. */
   function openPluginPane(url: string, width: number | null, from: 1 | 2) {
+    if (from === 1 && parseSplit(location.search) && !confirmDirty()) return false
     if (width !== null) setPaneShare(from === 1 ? 2 : 1, width)
     const secondary = parseSplit(location.search)
     if (from === 1) {
@@ -919,6 +957,53 @@ function Shell({
       // first, and the chat stays where the person left it.
       goExact(buildSplitUrl(url, secondary ?? currentFullUrl()))
       setFocusPane(1)
+    }
+    return from === 1 ? parseSplit(location.search) === url : stripSplit(currentFullUrl()) === url
+  }
+
+  const registry = useMemo(
+    () => shellRegistry(pluginsState.plugins, tabs),
+    [pluginsState.plugins, tabs],
+  )
+  const focusedSearch =
+    splitOpen && focusPane === 2 && secondaryUrl
+      ? splitUrl(secondaryUrl).search
+      : locationSearch
+  const commandThread =
+    focusedParsed.route.view === "workspace" && focusedParsed.route.tab === "chat"
+      ? searchParam(focusedSearch, "thread")
+      : ""
+  const commands = useShellCommands(registry, commandThread, (url, width) => {
+    openPluginPane(url, width, splitOpen ? focusPane : 1)
+  })
+  const {statuses,publish} = useAppStatus(registry.commands,pluginsState.plugins)
+  function openDock(cmd: (typeof registry.commands)[number]) {
+    if (cmd.target.thread && !commandThread) return
+    const app = pluginActionUrl(cmd.target,commandThread)
+    const primary = stripSplit(currentFullUrl())
+    const base = secondaryUrl && (primary === app || (focusPane === 2 && secondaryUrl !== app)) ? secondaryUrl : primary
+    if (base === app) return
+    const pair = dockPair(base,app,pluginsState.layout?.name)
+    if (!parseSplit(splitUrl(pair.url).search)) return
+    if (splitOpen && splitUrl(pair.url).pathname === location.pathname && !confirmDirty()) return
+    goExact(pair.url)
+    if (currentFullUrl() !== followPluginPanels(pair.url)) return
+    setPaneShare(pair.pane,pair.share)
+    setFocusPane(pair.pane)
+    try {localStorage.setItem(SPLIT_RATIO_KEY,String(splitRatioRef.current))} catch {}
+  }
+  function windowHost(pane:1|2): WindowHost {
+    return {
+      focus:()=>setFocusPane(pane),
+      maximize:splitOpen ? ()=>maximizePane(pane) : undefined,
+      open:(key)=>{
+        const tab=tabs.find(item=>item.key===key && item.kind==="app")
+        if(!tab) return false
+        const navigate=pane===1 ? primaryGo : secondaryGo
+        navigate(pluginPath(tab))
+        return true
+      },
+      publish,
     }
   }
 
@@ -994,6 +1079,14 @@ function Shell({
   const openReply = makeOpenReply(focusPane, navGo)
   const openNotice = (notice: NoticeItem) => {
     markNoticeRead(notice.id)
+    if (notice.command) {
+      const destination = registry.commands.find(c=>c.id===notice.command && !c.target.thread && pluginsState.plugins.some(p=>p.id===notice.installId && p.enabled && p.pluginId===c.target.pluginId))
+      if (destination) {
+        setActiveNotice(null)
+        navGo(pluginActionUrl(destination.target,""))
+        return
+      }
+    }
     if (notice.sessionId) {
       setActiveNotice(null)
       openReply(notice.sessionId)
@@ -1171,6 +1264,7 @@ function Shell({
       return (
         <Dashboard
           me={me}
+          widgets={<HomeWidgets commands={registry.commands} statuses={statuses} go={paneGo} fr={me.language==="fr"}/>}
           tabs={tabs}
           go={paneGo}
           onOpenThread={paneOpenReply}
@@ -1221,6 +1315,7 @@ function Shell({
     // Home shortcut and a search hit land on the same page.
     if (route.view === "apps" || route.view === "plugin")
       return (
+        <WindowContext.Provider value={windowHost(pane)}>
         <PluginAppsView
           tabs={tabs}
           plugins={pluginsState.plugins}
@@ -1239,6 +1334,7 @@ function Shell({
             splitOpen ? (share) => setPaneShare(pane, share) : undefined
           }
         />
+        </WindowContext.Provider>
       )
     if (route.view === "plugin-pending") {
       // The URL may name a plugin page. While the install list is in flight
@@ -1384,6 +1480,7 @@ function Shell({
   )
 
   return (
+    <ResourceProvider commands={registry.commands} open={openPluginPane}>
     <Box className="ob-shell">
       {/* One permanent shell header for every authenticated view: brand,
           nav control, page context on the left; Profile · Theme ·
@@ -1400,6 +1497,7 @@ function Shell({
         }}
         navCollapsed={mobile ? undefined : rail}
         appTabs={tabs}
+        commands={commands}
         onOpenThread={openReply}
         onOpenNotice={openNotice}
         onNewThread={() => openNewThread()}
@@ -1476,7 +1574,7 @@ function Shell({
                 tabIndex={-1}
               >
                 <PaneNavContext.Provider value={primaryPaneNav}>
-                  {primaryContent}
+                  <ResourcePane.Provider value={1}>{primaryContent}</ResourcePane.Provider>
                 </PaneNavContext.Provider>
               </main>
             </section>
@@ -1536,7 +1634,7 @@ function Shell({
                   tabIndex={-1}
                 >
                   <PaneNavContext.Provider value={secondaryPaneNav}>
-                    {secondaryContent}
+                    <ResourcePane.Provider value={2}>{secondaryContent}</ResourcePane.Provider>
                   </PaneNavContext.Provider>
                 </div>
               </section>
@@ -1567,6 +1665,7 @@ function Shell({
         </Box>
       </Drawer>
 
+      <WorkspaceBar commands={registry.commands} statuses={statuses} go={navGo} thread={commandThread} openDock={openDock} fr={me.language==="fr"}/>
       <AgentNotices onOpenNotice={openNotice} />
       <NoticeDialog
         notice={activeNotice}
@@ -1577,5 +1676,6 @@ function Shell({
 
       <ResetApprovals />
     </Box>
+    </ResourceProvider>
   )
 }

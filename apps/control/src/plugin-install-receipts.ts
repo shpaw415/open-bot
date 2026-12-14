@@ -136,6 +136,7 @@ export function startInstall(
               page: plugin.page,
               mcp: plugin.mcp,
               warnings: plugin.warnings ?? [],
+              shortcuts: plugin.shortcuts,
               init: plugin.init
                 ? { ok: (plugin.init as { ok: boolean }).ok }
                 : null,

@@ -6,10 +6,16 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useState,
 } from "react"
 import "@shpaw415/mui-lite/style.css"
+import type {
+  ShellPalette,
+  ShellTheme,
+} from "../../../packages/plugin-kit/src/shell"
+import { applyShellColors, FrameTheme, SetShellTheme } from "./plugin-theme"
 
 export type ThemeMode = "light" | "dark"
 
@@ -200,15 +206,47 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
     meta.content = mode
   }, [mode])
 
-  const theme = useMemo(
-    () =>
-      ({
-        ...DefaultTheme,
-        ...PALETTE,
-        theme: mode,
-      }) as typeof DefaultTheme,
-    [mode],
+  const [selected, setSelected] = useState<ShellTheme | null>(null)
+  const palette = selected?.[mode]
+  useLayoutEffect(() => {
+    if (palette)
+      return applyShellColors(document.documentElement.style, palette)
+  }, [palette])
+  const frameTheme = useMemo(
+    () => ({
+      mode,
+      tokens: palette ?? {
+        background: PALETTE["bg-main"][mode],
+        surface: PALETTE["bg-surface"][mode],
+        text: PALETTE["text-main"][mode],
+        muted: mode === "light" ? "#5c6675" : "#8d96a5",
+        border: mode === "light" ? "#d4d9e2" : "#2b303b",
+        primary: PALETTE["bg-primary"][mode],
+        accent: PALETTE["text-primary"][mode],
+      },
+    }),
+    [mode, palette],
   )
+  const theme = useMemo(() => {
+    const token = (key: keyof ShellPalette) => ({
+      light: selected?.light[key],
+      dark: selected?.dark[key],
+      main: selected?.[mode][key],
+    })
+    return {
+      ...DefaultTheme,
+      ...PALETTE,
+      ...(selected && {
+        "bg-main": token("background"),
+        "bg-surface": token("surface"),
+        "bg-primary": token("primary"),
+        "text-main": token("text"),
+        "text-secondary": token("muted"),
+        "text-primary": token("accent"),
+      }),
+      theme: mode,
+    } as typeof DefaultTheme
+  }, [mode, selected])
   const value = useMemo(
     () => ({ mode, toggle, setMode }),
     [mode, toggle, setMode],
@@ -227,7 +265,11 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
         }}
       >
         <CssBaseline />
-        {children}
+        <SetShellTheme.Provider value={setSelected}>
+          <FrameTheme.Provider value={frameTheme}>
+            {children}
+          </FrameTheme.Provider>
+        </SetShellTheme.Provider>
       </ThemeProvider>
     </ThemeModeContext.Provider>
   )

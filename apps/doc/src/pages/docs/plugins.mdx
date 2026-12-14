@@ -65,7 +65,62 @@ The proxy strips cookies/auth toward the plugin and injects `x-open-bot-page-tok
 
 ## Composer @mentions
 
-A plugin with a page server can add dynamic entries to the chat composer's `@` menu. `dashboard.mentions[]` (max 4, requires `dashboard.pages`) declares `{section, label?, path?}` — users type `@<section>/<name>` (e.g. `@stock/Widget`). The page server answers `GET <path>` (default `/mentions`) with `{items: [...]}` (max 100; ≤ 5 aliases each). The composer lists the section when the menu opens; send-time resolution injects the same "Message references:" line as the built-in sections, and a down server degrades to a graceful "list is unavailable". Sections must not shadow the built-in ones (`personas`, `cron`, `skills`, `projects`, `reports`, `plugins`); the first enabled plugin to claim a slug wins and losers are flagged on the Plugins tab.
+A plugin with a page server can add dynamic entries to the chat composer's `@` menu. `dashboard.mentions[]` (max 4, requires `dashboard.pages`) declares `{section, label?, path?}` — users type `@<section>/<name>` (e.g. `@stock/Widget`). The page server answers `GET <path>` (default `/mentions`) with `{items: [...]}` (max 100; ≤ 5 aliases each). The composer lists the section when the menu opens; send-time resolution injects the same "Message references:" line as the built-in sections, and a down server degrades to a graceful "list is unavailable". Sections must not shadow the built-in ones (`personas`, `cron`, `skills`, `projects`, `reports`, `plugins`).
+
+When two plugins ask for the same `@mention` or `/command`, open-bot keeps the working shortcut and gives the other plugin a distinct one. For example, Notes keeps `@notes` and Quick Notes gets `@quick-notes`. Use the chat picker to see both. You can ask the agent to shorten a shortcut or undo a change. **Config → Plugins** also shows changed shortcuts and an **Undo** button for recent edits. Names are personal to your account and persist across updates.
+
+## Dashboard commands and themes
+
+Search for a command with **Ctrl/Cmd+K**. Right-click a conversation or tap its **…** menu on mobile to use actions on that thread. The chat toolbox also works without a keyboard. The host chooses a free alternative for duplicate plugin shortcuts. If all 36 are taken, the command still appears in search. Shortcuts are inactive while typing or using an editor or dialog.
+
+In `dashboard`, declare up to 16 `commands` with a unique `id`, `title` (48 characters), and either an `action` ID or an app `tab` ID from the same plugin. Actions retain their existing path, width and conversation permissions; a tab opens without thread context. Optional `keywords` (8 × 32) help search, and `shortcut` accepts Alt+Shift plus one uppercase letter or digit. Place commands with up to 32 `contributions`, each pairing a `slot` (`thread.contextMenu` or `chat.toolbar`) and `command` ID. See `examples/stock-dashboard` for a complete manifest.
+
+Choose **Config → Plugins → Dashboard theme** or ask the agent to apply an installed theme. You can undo a change; disabling the active theme's plugin restores the built-in palette. Each `dashboard.themes` entry (max 4) provides `id`, `name`, `light`, and `dark`. Both modes require seven `#RRGGBB` colors: `background`, `surface`, `border`, `text`, `muted`, `accent` (links), `primary` (buttons). Text, muted text and links must contrast at least 4.5:1 against both surfaces, as must white against primary.
+
+App frames receive live colors as `--ob-background`, `--ob-surface`, `--ob-border`, `--ob-text`, `--ob-muted`, `--ob-accent`, `--ob-primary`. Use CSS fallbacks until the first update. For drawing code read `openbot.theme.mode` (initially null) and `openbot.theme.tokens`; `openbot.theme.onChange(listener)` returns an unsubscribe function.
+
+## Workspace, Home widgets and progress
+
+Open **Workspace** at the bottom of the dashboard to put an app next to the current page. **Pin** makes its command the default for the split-screen button. Choose the left or right side and 30%, 40% or 50% of the available width, or ask the assistant: “Keep Stock notes on the left and leave more room for chat.” The preference applies when you next open the panel. On phones the pane switcher shows one side at a time. **Undo** restores the previous choice.
+
+Add a command to `dashboard.contributions` using `workspace.dock`, `home.widget` or `status.tray` (four per slot per plugin). Only the dock can target a thread action. Home and the tray show the latest update received in this dashboard session. Viewing these summaries does not start the app. The full list is available in Workspace, and Home offers **Show all** after four widgets.
+
+- `openbot.window.status("inventory", "12 units in stock", 75)` publishes a label (up to 100 characters) and optional whole percentage for your widget or tray command. Use short text suitable for display outside the app.
+- `openbot.window.open(tabId)` switches to another of your app tabs in the current pane. `focus()`, `maximize()` and `close()` request shell controls. Check `state` and subscribe with `onChange(listener)` for `active`, `visible` and `split`; the subscription returns an unsubscribe function. Pause expensive work when hidden.
+- `await openbot.window.save(value)` stores up to 16,384 serialized JSON characters in this browser tab, per account, installation, app tab, action and thread. `await openbot.window.restore()` reads it; `save(null)` clears it. Handle unavailable storage and use the synced database for permanent records.
+- With `permissions.notifications`, `ob-plugin notify stock-dashboard Sync --command inventory --tag sync --progress 50 "Checking stock"` updates one bell entry. Reuse the tag at 100 to announce completion. The command must belong to the plugin and work without a conversation. Each update counts towards the 30/hour limit. For frequent updates use `window.status` on the bridge.
+
+## Open and share files
+
+From a chat file preview, choose **Open with / Send to** or drag that button onto a compatible app. **Preferred app** puts a viewer first when you follow a matching file link. You can still preview in Open-bot, cancel, or undo a preference change. Each transfer requires a choice of destination.
+
+Under `dashboard`, add `fileHandlers` for your own commands that work without a conversation. For example, Stock Dashboard uses `{"command":"inventory","mode":"open","extensions":[".csv"]}`. Use `open` to preview and `send` to offer an import. You can declare up to 16 handlers, each with 1–16 distinct lowercase extensions (a dot and 1–16 letters or digits).
+
+```js
+window.openbot?.onInput?.((input) => {
+  if (input.kind !== "resource" || input.resource.kind !== "file") return
+  const { name, bytes } = input.resource
+  preview(name, new TextDecoder().decode(bytes), input.mode)
+})
+```
+
+The app gets a single copy through `onInput` with `command`, `mode`, and an empty `threadId`. Register the listener on startup: the pending copy expires after 60 seconds and cannot be replayed from history. The resource's `uri` is an opaque identifier. File resources include `source`, `name`, `mime`, and `bytes` (an `ArrayBuffer` up to 25 MiB).
+
+Declare only the `dashboard.resources` capabilities you use:
+
+- `pickFile`: `await openbot.resources.pickFile()` returns a file copy from the desktop workspace. Existing file access and format restrictions apply.
+- `pickFolder`: `await openbot.resources.pickFolder()` returns the selected folder's name and path, without listing its contents to the app.
+- `share`: offer `await openbot.resources.share({ name, mime, bytes })` or call `openbot.resources.drag(event, file)` during `dragstart`. Provide a clickable share option for touch and keyboard users. A successful share means the destination was opened; the receiving app decides how to handle the copy.
+
+Handle cancellation and unavailable apps. The dashboard closes unanswered requests after two minutes. The installed Stock Dashboard example shows how to validate a CSV and preview rows before adding items.
+
+## Share a message and ask the assistant
+
+In a regular conversation, highlight a passage and use **… → Share selection** or right-click the text. With nothing selected, the message menu shares the whole message. Review the text and choose the destination. In the Stock Dashboard example, **Improve with AI** opens an editable message. Choose **Send** to ask the assistant, review the reply in chat, then use **Stock notes** on the reply card to return the result to the note editor. The note stays a draft until you add it.
+
+- Add `message.actions` or `selection.actions` to `dashboard.contributions`, targeting a command that opens your own action with `context: ["thread"]`. Register `openbot.onInput(listener)` when the page loads. It returns an unsubscribe function. Each delivery includes `command`, `threadId` and either `kind: "message" | "selection"` with `text`, or `kind: "card"` with `type` and `data`. The dashboard holds one pending share for up to a minute. The 16,000-character limit applies to text or serialized card data. Reload and Back do not replay a delivered share.
+- Set `agentRequests: true` on the thread action to call `openbot.agent.request(text, {resultType: "stock-note"})`. The user can edit or cancel the request (up to 8,000 characters; two-minute review). An accepted request returns a `sent` or `queued` status. A timeout or `unconfirmed` response calls for checking the conversation before trying again.
+- `resultType` is optional. It asks the assistant for a `plugin-card` block, for example `{"plugin":"stock-dashboard","type":"stock-note","data":{"note":"Order twelve boxes"}}`. To offer actions, give the corresponding `textbox.renderers[]` entry a `commands` array of up to four distinct thread command IDs. The renderer matches both plugin and type. The user reviews the fields before sharing them with the app. Validate incoming data before using it. A plain-text reply can still be shared through the message menu.
 
 ## Chat actions, thread context and the synced database
 

@@ -28,6 +28,7 @@ import type { ThreadInfo } from "./thread-info"
  */
 
 export type PluginPanelLaunch = {
+  shareId?: string
   /** Path the page renders instead of the tab's own; null for the tab's. */
   path: string | null
   /** Id of the action that opened the pane; null for a plain app tab. */
@@ -62,9 +63,11 @@ export function parsePluginLaunch(search: string): PluginPanelLaunch | null {
   const path = params.get(PARAM_PLUGIN_PATH)
   const action = params.get(PARAM_PLUGIN_ACTION)
   const bound = params.has(PARAM_PLUGIN_THREAD)
-  if (!path && !action && !bound) return null
+  if (!path && !action && !bound && !params.get("obshare")) return null
   const thread = params.get(PARAM_PLUGIN_THREAD) ?? ""
+  const shareId = params.get("obshare")
   return {
+    ...(shareId && { shareId }),
     path: path ? pluginPathShape(path) : null,
     actionId: action && ACTION_ID_SHAPE.test(action) ? action : null,
     threadId: bound ? (THREAD_ID_SHAPE.test(thread) ? thread : "") : null,
@@ -100,6 +103,7 @@ function withBoundThread(
 ): { pathname: string; search: string } {
   const params = new URLSearchParams(part.search)
   params.set(PARAM_PLUGIN_THREAD, thread)
+  params.delete("obshare")
   const search = params.toString()
   return { pathname: part.pathname, search: search ? `?${search}` : "" }
 }

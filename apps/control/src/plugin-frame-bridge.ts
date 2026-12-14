@@ -99,6 +99,12 @@ var context = {
     : null,
 };
 var contextListeners = [];
+var inputListeners = new Set();
+var windowListeners = new Set();
+var windowState = null;
+var themeListeners = new Set();
+var themeMode = null;
+var themeTokens = Object.freeze({});
 var changeListeners = [];
 var imageListeners = new Set();
 function emitContext() {
@@ -122,7 +128,7 @@ function failure(code, message) {
   return error;
 }
 var CALL_TIMEOUT_MS = 30000;
-function call(type, args) {
+function call(type, args, timeout) {
   return new Promise(function (resolve, reject) {
     var id = "ob" + ++seq + "." + Math.random().toString(36).slice(2);
     args = args || {};
@@ -136,14 +142,43 @@ function call(type, args) {
         if (!waiter) return;
         delete pending[id];
         waiter.reject(failure("timeout", "the dashboard did not answer"));
-      }, CALL_TIMEOUT_MS),
+      }, timeout || CALL_TIMEOUT_MS),
     };
     say(args);
   });
 }
 window.addEventListener("message", function (event) {
   var data = event.data;
-  if (!data || data.source !== "open-bot-shell") return;
+  if (event.source !== parent || !data || data.source !== "open-bot-shell") return;
+  if (data.type === "ob-window") {
+    windowState = Object.freeze(data.state);
+    windowListeners.forEach(function (listener) { try { listener(windowState); } catch (_) {} });
+    return;
+  }
+  if (data.type === "ob-input") {
+    if (data.input?.kind === "resource" ? (context.thread || data.input.threadId !== "") : (!context.thread || data.input?.threadId !== context.thread.id)) return;
+    inputListeners.forEach(function (listener) { try { listener(data.input); } catch (_) {} });
+    return;
+  }
+  if (data.type === "ob-theme") {
+    if (!data.tokens || (data.mode !== "light" && data.mode !== "dark")) return;
+    var colors = {};
+    var keys = ["background", "surface", "text", "muted", "border", "accent", "primary"];
+    for (var key of keys) {
+      var color = data.tokens[key];
+      if (typeof color !== "string" || !/^#[a-f0-9]{6}$/i.test(color)) return;
+      colors[key] = color;
+    }
+    if (themeMode === data.mode && keys.every(function (k) { return colors[k] === themeTokens[k]; })) return;
+    themeMode = data.mode;
+    themeTokens = Object.freeze(colors);
+    var root = document.documentElement;
+    root.style.colorScheme = themeMode;
+    root.dataset.obTheme = themeMode;
+    for (var token of keys) root.style.setProperty("--ob-" + token, colors[token]);
+    themeListeners.forEach(function (listener) { try { listener(api.theme); } catch (_) {} });
+    return;
+  }
   if (data.type === "ob-context" && data.context && typeof data.context === "object") {
     context = data.context;
     emitContext();
@@ -249,6 +284,55 @@ XMLHttpRequest.prototype.send = function () {
   return nativeSend.apply(this, arguments);
 };
 var api = {
+  resources: {
+    pickFile: function () { return call("resource-pickFile", {}, 180000); },
+    pickFolder: function () { return call("resource-pickFolder", {}, 180000); },
+    share: function (file) { return call("resource-share", { file: file }, 180000); },
+    drag: function (event, file) {
+      var key = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      event.dataTransfer.setData("application/x-openbot-resource", key);
+      event.dataTransfer.effectAllowed = "copy";
+      say({ type:"resource-drag", key:key, file:file });
+      window.addEventListener("dragend", function (end) {
+        say({ type:"resource-dragend", key:key, x:end.clientX, y:end.clientY });
+      }, { once:true });
+    },
+  },
+  window: {
+    get state() { return windowState; },
+    onChange: function (listener) {
+      windowListeners.add(listener);
+      return function () { windowListeners.delete(listener); };
+    },
+    open: function (tab) { return call("pane-open", { tab: tab }); },
+    focus: function () { return call("pane-focus", {}); },
+    maximize: function () { return call("pane-maximize", {}); },
+    close: function () { return call("pane-close", {}); },
+    save: function (value) { return call("pane-save", { value: value, thread: context.thread && context.thread.id }); },
+    restore: function () { return call("pane-restore", {thread: context.thread && context.thread.id}); },
+    status: function (command, label, progress) { return call("pane-status", {command:command,label:label,progress:progress}); },
+  },
+  agent: {
+    request: function (text, options) {
+      return call("agent-request", { text: text, thread: context.thread && context.thread.id,
+        resultType: options && options.resultType }, 180000);
+    },
+  },
+  onInput: function (listener) {
+    inputListeners.add(listener);
+    say({ type: "input-ready" });
+    return function () {
+      if (inputListeners.delete(listener) && !inputListeners.size) say({ type: "input-closed" });
+    };
+  },
+  theme: {
+    get mode() { return themeMode; },
+    get tokens() { return themeTokens; },
+    onChange: function (listener) {
+      themeListeners.add(listener);
+      return function () { themeListeners.delete(listener); };
+    },
+  },
   onContext: function (listener) {
     contextListeners.push(listener);
     return function () {

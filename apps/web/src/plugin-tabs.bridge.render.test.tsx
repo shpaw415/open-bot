@@ -12,7 +12,13 @@ import { afterAll, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { type PaneNav, PaneNavContext } from "./back-nav"
+import { shellRegistry } from "./plugin-commands"
+import { createHandoff, Handoff } from "./plugin-handoff"
+import { offeredFile } from "./plugin-resources"
 import { PluginAppsView, type PluginTab } from "./plugin-tabs"
+import { FrameTheme } from "./plugin-theme"
+import type { InstalledPluginInfo } from "./plugin-ui"
+import { WindowContext, type WindowHost } from "./plugin-window"
 import { APPS_UI } from "./texts"
 import { publishThreadInfos } from "./thread-info"
 
@@ -59,7 +65,12 @@ class FakeSocket {
 function mount(
   search = PANE_SEARCH,
   // `split: false` is the pane maximized out of the split.
-  options: { split?: boolean } = {},
+  options: {
+    split?: boolean
+    noDatabase?: boolean
+    handoff?: ReturnType<typeof createHandoff>
+    windowHost?: WindowHost
+  } = {},
 ) {
   const realFetch = globalThis.fetch
   const realSocket = globalThis.WebSocket
@@ -177,40 +188,73 @@ function mount(
       return width
     },
     frameWindow,
-    async open() {
+    setSearch(next: string) {
+      paneNav.search = next
+    },
+    async open(mode: "light" | "dark" = "dark") {
       await act(async () => {
         root.render(
-          <PaneNavContext.Provider value={paneNav}>
-            <PluginAppsView
-              tabs={[tab]}
-              status={{
-                status: "ready",
-                error: "",
-                refreshing: false,
-                refresh: async () => {},
-              }}
-              selectedKey="notes:board"
-              onOpen={() => {}}
-              onClose={() => {}}
-              onAddPlugin={() => {}}
-              onManagePlugins={() => {}}
-              meId="user-a"
-              onCloseSplit={
-                options.split === false
-                  ? undefined
-                  : () => {
-                      closed++
+          <FrameTheme.Provider
+            value={{
+              mode,
+              tokens: {
+                background: "#101010",
+                surface: "#000000",
+                text: "#ffffff",
+                muted: "#dddddd",
+                accent: "#eeeeee",
+                border: "#333333",
+                primary: "#0000cc",
+              },
+            }}
+          >
+            <Handoff.Provider value={options.handoff ?? null}>
+              <WindowContext.Provider value={options.windowHost ?? null}>
+                <PaneNavContext.Provider value={paneNav}>
+                  <PluginAppsView
+                    tabs={[
+                      options.noDatabase
+                        ? {
+                            ...tab,
+                            hasDatabase: false,
+                            installId: "test-install",
+                            statusCommands: ["summary"],
+                            agentActions: ["open-board"],
+                            resultTypes: ["stock-note"],
+                          }
+                        : tab,
+                    ]}
+                    status={{
+                      status: "ready",
+                      error: "",
+                      refreshing: false,
+                      refresh: async () => {},
+                    }}
+                    selectedKey="notes:board"
+                    onOpen={() => {}}
+                    onClose={() => {}}
+                    onAddPlugin={() => {}}
+                    onManagePlugins={() => {}}
+                    meId="user-a"
+                    onCloseSplit={
+                      options.split === false
+                        ? undefined
+                        : () => {
+                            closed++
+                          }
                     }
-              }
-              onPaneWidth={
-                options.split === false
-                  ? undefined
-                  : (share) => {
-                      width = share
+                    onPaneWidth={
+                      options.split === false
+                        ? undefined
+                        : (share) => {
+                            width = share
+                          }
                     }
-              }
-            />
-          </PaneNavContext.Provider>,
+                  />
+                </PaneNavContext.Provider>
+              </WindowContext.Provider>
+            </Handoff.Provider>
+          </FrameTheme.Provider>,
         )
         await new Promise((resolve) => setTimeout(resolve, 80))
       })
@@ -262,6 +306,247 @@ const repliesTo = (posted: FrameMessage[], id: unknown) =>
   )
 
 describe("a plugin page opened beside a chat (the frame host)", () => {
+  test("standalone files reach the intended install once, including a second launch into a ready frame", async () => {
+    const host = createHandoff()
+    const plugin = {
+      id: "test-install",
+      pluginId: "notes",
+      name: "Notes",
+      enabled: true,
+      manifest: {
+        dashboard: { commands: [{ id: "view", title: "View", tab: "board" }] },
+      },
+    } as InstalledPluginInfo
+    const command = shellRegistry([plugin], [tab]).commands[0]
+    const view = mount("", { noDatabase: true, handoff: host })
+    try {
+      await view.open()
+      await view.send({ type: "input-ready" })
+      for (const name of ["first.csv", "second.csv"]) {
+        const resource = offeredFile("workspace", {
+          name,
+          bytes: new ArrayBuffer(7),
+        })
+        if (!resource) throw new Error("expected file")
+        const url = host.stage(command, "", {
+          kind: "resource",
+          mode: "open",
+          resource,
+        })
+        expect(url).toMatch(/^\/notes:board\?obshare=[\d-]+$/)
+        const { search, searchParams } = new URL(url, "http://localhost")
+        expect(
+          host.take(
+            searchParams.get("obshare") ?? "",
+            tab.key,
+            "notes:",
+            "",
+            "replacement",
+          ),
+        ).toBeNull()
+        view.setSearch(search)
+        expect(await view.open()).not.toContain("obshare")
+        expect(
+          view.posted.filter((m) => m.type === "ob-input").at(-1)?.input,
+        ).toMatchObject({ resource, threadId: "", command: "view" })
+        await view.send({ type: "input-ready" })
+      }
+      expect(view.posted.filter((m) => m.type === "ob-input")).toHaveLength(2)
+    } finally {
+      host.clear()
+      view.close()
+    }
+  })
+  test("a window restores only its own draft and publishes declared statuses", async () => {
+    const events: string[] = []
+    const view = mount(PANE_SEARCH, {
+      noDatabase: true,
+      windowHost: {
+        focus: () => events.push("focus"),
+        maximize: () => events.push("maximize"),
+        open: (key) => {
+          events.push(key)
+          return true
+        },
+        publish: (id, status) => events.push(`${id} ${status.progress}`),
+      },
+    })
+    try {
+      await view.open()
+      await view.send({ type: "ob-ready" })
+      expect(
+        view.posted.find((m) => m.type === "ob-window")?.state,
+      ).toMatchObject({ split: true, active: true })
+      await view.send({
+        type: "pane-save",
+        id: "save",
+        thread: "ses_a",
+        value: { draft: "hello" },
+      })
+      expect(repliesTo(view.posted, "save")[0]).toMatchObject({ ok: true })
+      await view.send({ type: "pane-restore", id: "restore", thread: "ses_a" })
+      expect(repliesTo(view.posted, "restore")[0]).toMatchObject({
+        value: { draft: "hello" },
+      })
+      view.setSearch(PANE_SEARCH.replace("ses_a", "ses_b"))
+      await view.open()
+      await view.send({ type: "pane-restore", id: "other", thread: "ses_b" })
+      expect(repliesTo(view.posted, "other")[0]).toMatchObject({
+        ok: true,
+        value: null,
+      })
+      await view.send({ type: "pane-restore", id: "stale", thread: "ses_a" })
+      expect(repliesTo(view.posted, "stale")[0]).toMatchObject({ ok: false })
+      await view.send({
+        type: "pane-status",
+        id: "bad",
+        command: "other",
+        label: "other",
+      })
+      await view.send({
+        type: "pane-status",
+        id: "tick",
+        command: "summary",
+        label: "progress",
+        progress: 45,
+      })
+      await view.send({ type: "pane-focus", id: "focus" })
+      await view.send({ type: "pane-open", id: "open", tab: "extra" })
+      await view.send({ type: "pane-maximize", id: "max" })
+      expect(events).toEqual([
+        "notes:summary 45",
+        "focus",
+        "notes:extra",
+        "maximize",
+      ])
+    } finally {
+      view.close()
+    }
+  })
+  test("delivers reviewed content once and cancels an app proposal on a thread switch", async () => {
+    const host = createHandoff()
+    const plugin = {
+      pluginId: "notes",
+      name: "Notes",
+      enabled: true,
+      manifest: {
+        dashboard: {
+          actions: [
+            {
+              id: "open-board",
+              label: "Notes",
+              tab: "board",
+              context: ["thread"],
+              path: "/board",
+            },
+          ],
+          commands: [{ id: "add", action: "open-board", title: "Add" }],
+        },
+      },
+    } as InstalledPluginInfo
+    const command = shellRegistry([plugin], [tab]).commands[0]
+    const input = { kind: "selection" as const, text: "order twelve" }
+    const url = host.stage(command, "ses_a", input)
+    expect(url).not.toContain("twelve")
+    const params = new URL(url, "http://localhost").searchParams
+    const share = params.get("obshare") ?? ""
+    expect(host.take(share, tab.key, command.target.key, "ses_b")).toBeNull()
+    const prompts: string[] = []
+    host.register("ses_a", async (text) => {
+      prompts.push(text)
+      return "sent"
+    })
+    const view = mount(`?${params}`, { noDatabase: true, handoff: host })
+    try {
+      const src = await view.open()
+      expect(src).not.toContain("obshare")
+      await view.send({ type: "input-ready" })
+      await view.send({ type: "input-ready" })
+      expect(view.posted.filter((m) => m.type === "ob-input")).toMatchObject([
+        { input: { ...input, threadId: "ses_a", command: "add" } },
+      ])
+      const ask = {
+        type: "agent-request",
+        id: "ask",
+        thread: "ses_a",
+        text: "Improve",
+        resultType: "stock-note",
+      }
+      await view.send({ ...ask, id: "unknown", resultType: "other" })
+      expect(repliesTo(view.posted, "unknown")[0]).toMatchObject({ ok: false })
+      await view.send(ask)
+      expect(repliesTo(view.posted, "ask")).toEqual([])
+      const draft =
+        view.dom.querySelector("textarea") ?? document.querySelector("textarea")
+      expect(draft?.value).toBe("Improve")
+      expect(prompts).toEqual([])
+      view.setSearch(PANE_SEARCH.replace("ses_a", "ses_b"))
+      await view.open()
+      expect(repliesTo(view.posted, "ask")[0]).toMatchObject({
+        ok: false,
+        error: { code: "cancelled" },
+      })
+      expect(prompts).toEqual([])
+    } finally {
+      view.close()
+      host.clear()
+    }
+  })
+
+  test("a reviewed request is submitted once and returns a queue receipt", async () => {
+    const host = createHandoff()
+    const prompts: string[] = []
+    host.register("ses_a", async (text) => {
+      prompts.push(text)
+      return "queued"
+    })
+    const view = mount(PANE_SEARCH, { noDatabase: true, handoff: host })
+    try {
+      await view.open()
+      await view.send({
+        type: "agent-request",
+        id: "q",
+        thread: "ses_a",
+        text: "Rewrite",
+        resultType: "stock-note",
+      })
+      expect(repliesTo(view.posted, "q")).toEqual([])
+      const send = [
+        ...view.dom.querySelectorAll("button"),
+        ...document.querySelectorAll("button"),
+      ].find((b) => b.textContent === "Send")
+      expect(send).toBeDefined()
+      await act(async () => {
+        send?.click()
+        send?.click()
+      })
+      expect(prompts).toHaveLength(1)
+      expect(prompts[0]).toContain('"type":"stock-note"')
+      expect(repliesTo(view.posted, "q")).toMatchObject([
+        { ok: true, value: { status: "queued" } },
+      ])
+    } finally {
+      view.close()
+    }
+  })
+  test("a mounted app receives live palette changes and the latest mode on ready", async () => {
+    const view = mount(PANE_SEARCH, { noDatabase: true })
+    try {
+      await view.open()
+      const frame = view.iframe()
+      await view.send({ type: "ob-ready" })
+      const modes = () =>
+        view.posted.filter((m) => m.type === "ob-theme").map((m) => m.mode)
+      expect(modes().at(-1)).toBe("dark")
+      await view.open("light")
+      expect(view.iframe()).toBe(frame)
+      expect(modes().at(-1)).toBe("light")
+      await view.send({ type: "ob-ready" })
+      expect(modes().at(-1)).toBe("light")
+    } finally {
+      view.close()
+    }
+  })
   test("is opened on the action's page, told its conversation, and reaches its database", async () => {
     publishThreadInfos([
       {

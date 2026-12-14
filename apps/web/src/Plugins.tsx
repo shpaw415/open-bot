@@ -31,6 +31,7 @@ import {
   PluginSettingsDialog,
   pluginHasSettings,
 } from "./plugin-settings-dialog"
+import { pluginThemes } from "./plugin-theme"
 import { type InstalledPluginInfo, PluginBadges, usePlugins } from "./plugin-ui"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
@@ -305,8 +306,8 @@ function InstallDialog({
               {hasMarketKey === false ? (
                 <Alert severity="error">
                   This account has no personal marketplace key — paid installs
-                  check <strong>your</strong> key and never the instance key,
-                  so the install is refused even if a purchase exists elsewhere.
+                  check <strong>your</strong> key and never the instance key, so
+                  the install is refused even if a purchase exists elsewhere.
                   Create one at market.open-bot.app/account and paste it under
                   Settings → Keys → Marketplace account.
                 </Alert>
@@ -324,8 +325,8 @@ function InstallDialog({
                   Buy on the marketplace
                 </Button>
                 <Typography variant="caption" color="textSecondary">
-                  Paid installs check the marketplace account your personal
-                  key belongs to — set it under Keys (or Policies).
+                  Paid installs check the marketplace account your personal key
+                  belongs to — set it under Keys (or Policies).
                 </Typography>
               </Stack>
             </Stack>
@@ -405,6 +406,7 @@ function InstalledTable({
   rowsPerPage,
   onPageChange,
   onRowsPerPageChange,
+  onUndoShortcut,
   onToggle,
   onRemove,
   onSettings,
@@ -424,6 +426,7 @@ function InstalledTable({
   rowsPerPage: 10 | 25 | 50 | 100
   onPageChange: (next: number) => void
   onRowsPerPageChange: (next: 10 | 25 | 50 | 100) => void
+  onUndoShortcut: (plugin: InstalledPluginInfo, undoId: string) => void
   onToggle: (plugin: InstalledPluginInfo) => void
   onRemove: (plugin: InstalledPluginInfo) => void
   onSettings: (plugin: InstalledPluginInfo) => void
@@ -560,7 +563,59 @@ function InstalledTable({
                           {plugin.description || "—"}
                         </Typography>
                       </Tip>
-                      {plugin.mentionClashes?.length ? (
+                      {plugin.shortcuts?.map((shortcut) => {
+                        if (
+                          shortcut.name === shortcut.declared &&
+                          !shortcut.undoId
+                        )
+                          return null
+                        const prefix =
+                          shortcut.kind === "mention"
+                            ? "@"
+                            : shortcut.kind === "command"
+                              ? "/"
+                              : ""
+                        const command =
+                          shortcut.kind === "keyboard"
+                            ? plugin.manifest.dashboard?.commands?.[
+                                shortcut.index
+                              ]
+                            : undefined
+                        const label = `${prefix}${shortcut.name}`
+                        const undoId = shortcut.undoId
+                        return (
+                          <Box
+                            key={shortcut.key}
+                            sx={{ mt: 0.5, overflowWrap: "anywhere" }}
+                          >
+                            <Typography variant="caption">
+                              {command ? (
+                                <>
+                                  {command.title}:{" "}
+                                  <strong>
+                                    {label || "Available in search"}
+                                  </strong>
+                                </>
+                              ) : (
+                                <>
+                                  Use <strong>{label}</strong> in chat.
+                                </>
+                              )}
+                            </Typography>
+                            {undoId ? (
+                              <Button
+                                size="small"
+                                disabled={blocked || !!actionId}
+                                aria-label={`Undo shortcut change for ${label}`}
+                                onClick={() => onUndoShortcut(plugin, undoId)}
+                              >
+                                Undo
+                              </Button>
+                            ) : null}
+                          </Box>
+                        )
+                      })}
+                      {!plugin.shortcuts && plugin.mentionClashes?.length ? (
                         <Typography
                           variant="caption"
                           color="warning"
@@ -1271,9 +1326,9 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
           <>
             <Divider />
             <Typography variant="caption" color="textSecondary">
-              Instance fallback key (admin) — used for free-plugin installs
-              when a user has no personal key. It never licenses a paid
-              install: paid installs check each user's own key below.
+              Instance fallback key (admin) — used for free-plugin installs when
+              a user has no personal key. It never licenses a paid install: paid
+              installs check each user's own key below.
             </Typography>
             <Stack direction="row" spacing={1} alignItems="center">
               <TextField
@@ -1333,10 +1388,12 @@ function PluginManager({
     publicOrigin,
     configured,
     status: pluginsStatus,
+    theme,
     error: pluginsError,
     refresh,
   } = usePlugins()
   const installation = usePluginInstall(account, refresh)
+  const themes = useMemo(() => pluginThemes(plugins), [plugins])
   const [section, setSection] = useState<
     "Installed" | "Catalogue" | "Updates" | "Policies"
   >("Installed")
@@ -1477,7 +1534,7 @@ function PluginManager({
       if (
         attention &&
         !plugin.warnings?.length &&
-        !plugin.mentionClashes?.length &&
+        (plugin.shortcuts || !plugin.mentionClashes?.length) &&
         plugin.init?.ok !== false
       )
         return false
@@ -1813,6 +1870,77 @@ function PluginManager({
 
       {section === "Installed" || updates ? (
         <>
+          {!updates && theme && themes.length > 0 && (
+            <Box
+              sx={{
+                display: "flex",
+                gap: 1,
+                alignItems: "center",
+                flexWrap: "wrap",
+              }}
+            >
+              <Typography variant="subtitle2">Dashboard theme</Typography>
+              <select
+                aria-label="Dashboard theme"
+                value={theme.name}
+                style={{
+                  maxWidth: "100%",
+                  padding: "8px",
+                  background: "var(--ob-surface)",
+                  color: "var(--ob-text)",
+                  border: "1px solid var(--ob-border)",
+                  borderRadius: 8,
+                }}
+                disabled={Boolean(actionId) || pluginsStatus !== "ready"}
+                onChange={(event) => {
+                  const alias = event.target.value
+                  void act(
+                    "theme",
+                    () =>
+                      api("/api/plugins/overrides", {
+                        method: "POST",
+                        body: JSON.stringify({
+                          action: "set",
+                          key: "theme",
+                          expected: theme.name,
+                          alias,
+                        }),
+                      }),
+                    "Theme applied",
+                  )
+                }}
+              >
+                <option value="default">Open-bot</option>
+                {themes.map((item) => (
+                  <option key={item.key} value={item.key}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              {theme.undoId && (
+                <Button
+                  size="small"
+                  disabled={Boolean(actionId)}
+                  onClick={() =>
+                    void act(
+                      "theme",
+                      () =>
+                        api("/api/plugins/overrides", {
+                          method: "POST",
+                          body: JSON.stringify({
+                            action: "undo",
+                            undoId: theme.undoId,
+                          }),
+                        }),
+                      "Previous theme restored",
+                    )
+                  }
+                >
+                  Undo
+                </Button>
+              )}
+            </Box>
+          )}
           <Stack direction="row" alignItems="center" spacing={1}>
             <Typography variant="subtitle2">
               {section} (
@@ -1926,6 +2054,17 @@ function PluginManager({
             rowsPerPage={installedRowsPerPage}
             onPageChange={setInstalledPage}
             onRowsPerPageChange={setInstalledRowsPerPage}
+            onUndoShortcut={(target, undoId) =>
+              void act(
+                target.pluginId,
+                () =>
+                  api("/api/plugins/overrides", {
+                    method: "POST",
+                    body: JSON.stringify({ action: "undo", undoId }),
+                  }),
+                "Previous shortcut restored",
+              )
+            }
             onToggle={(target) =>
               void act(
                 target.pluginId,

@@ -25,6 +25,7 @@ export type PluginAction = {
   icon?: string
   /** The app tab the pane renders. */
   tabKey: string
+  plainTab?: boolean
   /** Another page of that tab to render; null for the tab's own. */
   path: string | null
   /** The action is told about the open conversation. */
@@ -83,7 +84,7 @@ export function pluginActionUrl(
 ): string {
   return pluginPanelUrl(action.tabKey, {
     path: action.path,
-    actionId: action.key.split(":").slice(1).join(":"),
+    actionId: action.plainTab ? null : action.key.split(":").slice(1).join(":"),
     threadId: action.thread ? threadId : null,
   })
 }

@@ -142,12 +142,14 @@ function StaleNote({ at, onRetry }: { at: number; onRetry: () => void }) {
 
 export function Dashboard({
   me,
+  widgets,
   tabs,
   go,
   onOpenThread,
   onNewThread,
 }: {
   me: Me
+  widgets?: React.ReactNode
   tabs: PluginTab[]
   go: (path: string) => void
   onOpenThread: (sessionId: string) => void
@@ -535,6 +537,7 @@ export function Dashboard({
           </Stack>
         </Stack>
 
+        {widgets}
         {/* Attention requise — real, actionable problems only */}
         {alerts.length > 0 ? (
           <Stack spacing={1}>
