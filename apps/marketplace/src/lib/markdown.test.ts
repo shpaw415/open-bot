@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { parseBlocks, safeUrl, tokenizeInline } from "./markdown"
+import { parseBlocks, safeImageUrl, safeUrl, tokenizeInline } from "./markdown"
+
+const PNG_PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
 
 describe("safeUrl", () => {
   test("allows https, relative, anchor, and root-relative urls", () => {
@@ -62,6 +65,73 @@ describe("tokenizeInline", () => {
   })
 })
 
+describe("safeImageUrl", () => {
+  test("allows strict base64 image data uris", () => {
+    expect(safeImageUrl(`data:image/png;base64,${PNG_PIXEL}`)).toBe(
+      `data:image/png;base64,${PNG_PIXEL}`,
+    )
+    expect(safeImageUrl("data:image/jpeg;base64,/9j/4AAQSkZJRg==")).toBe(
+      "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+    )
+    expect(safeImageUrl("data:image/gif;base64,R0lGODlhAQ==")).toBe(
+      "data:image/gif;base64,R0lGODlhAQ==",
+    )
+    expect(safeImageUrl("data:image/webp;base64,UklGRg==")).toBe(
+      "data:image/webp;base64,UklGRg==",
+    )
+  })
+
+  test("rejects svg, non-image data uris, url-encoded and whitespace payloads", () => {
+    expect(safeImageUrl("data:image/svg+xml;base64,PHN2Zy8+")).toBeNull()
+    expect(safeImageUrl("data:image/svg+xml,%3Csvg/%3E")).toBeNull()
+    expect(safeImageUrl("data:text/html;base64,AAAA")).toBeNull()
+    expect(safeImageUrl("data:image/png;base64,AA AA")).toBeNull()
+    expect(safeImageUrl("data:image/png;base64,AAAA;charset=x")).toBeNull()
+    expect(safeImageUrl("javascript:alert(1)")).toBeNull()
+    expect(safeImageUrl("https://example.com/x.png")).toBeNull()
+  })
+
+  test("rejects oversized payloads", () => {
+    const huge = `data:image/png;base64,${"A".repeat(400_001)}`
+    expect(safeImageUrl(huge)).toBeNull()
+  })
+})
+
+describe("image tokens", () => {
+  test("a base64 data-URI image becomes an image token", () => {
+    const tokens = tokenizeInline(
+      `before ![shot](data:image/png;base64,${PNG_PIXEL}) after`,
+    )
+    expect(tokens.map((token) => token.kind)).toEqual(["text", "image", "text"])
+    const image = tokens[1] as { alt: string; url: string }
+    expect(image.alt).toBe("shot")
+    expect(image.url).toBe(`data:image/png;base64,${PNG_PIXEL}`)
+  })
+
+  test("a remote image keeps the no-remote-loads policy: plain link", () => {
+    const tokens = tokenizeInline("![logo](https://example.com/logo.png)")
+    expect(tokens.map((token) => token.kind)).toEqual(["link"])
+    expect(tokens[0]).toEqual({
+      kind: "link",
+      text: "logo",
+      url: "https://example.com/logo.png",
+    })
+  })
+
+  test("an unsafe image target degrades to its label text", () => {
+    const tokens = tokenizeInline("![x](data:image/svg+xml;base64,PHN2Zy8+)")
+    expect(tokens).toHaveLength(1)
+    expect(tokens[0]?.kind).toBe("text")
+    expect((tokens[0] as { text: string }).text).toBe("x")
+  })
+
+  test("empty-alt images still tokenize", () => {
+    const tokens = tokenizeInline(`![](data:image/png;base64,${PNG_PIXEL})`)
+    expect(tokens).toHaveLength(1)
+    expect(tokens[0]?.kind).toBe("image")
+  })
+})
+
 describe("parseBlocks", () => {
   test("parses headings, paragraphs, lists, quote, code, and hr", () => {
     const blocks = parseBlocks(
@@ -99,6 +169,12 @@ describe("parseBlocks", () => {
 
   test("image syntax degrades to a plain paragraph (no remote loads)", () => {
     const blocks = parseBlocks("![logo](https://example.com/logo.png)")
+    expect(blocks).toHaveLength(1)
+    expect(blocks[0]?.kind).toBe("p")
+  })
+
+  test("base64 data-URI images stay paragraphs too", () => {
+    const blocks = parseBlocks(`![shot](data:image/png;base64,${PNG_PIXEL})`)
     expect(blocks).toHaveLength(1)
     expect(blocks[0]?.kind).toBe("p")
   })

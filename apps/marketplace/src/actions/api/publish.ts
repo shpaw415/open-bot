@@ -8,6 +8,7 @@ import {
 import { marketplaceWriteAuth, touchApiKey } from "../../lib/auth"
 import { getPluginRow, getVersionRow, pluginFromRow } from "../../lib/db"
 import { revalidatePluginPage } from "../../lib/page-cache"
+import { inlineReadmeImages } from "../../lib/readme-images"
 import { publishOwnerAllowed, shouldQueueReview } from "../../lib/review-state"
 import {
   applySecurityReview,
@@ -95,10 +96,20 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
     `v${manifest.version}`,
     context.env.GITHUB_TOKEN,
   )
+  // The listing stores the README with images inlined as base64 data URIs
+  // (the marketplace renderer never loads remote images). The review still
+  // reads the raw text.
+  const displayReadme = readme
+    ? await inlineReadmeImages(readme, {
+        repo: manifest.repo,
+        tag: `v${manifest.version}`,
+        githubToken: context.env.GITHUB_TOKEN,
+      })
+    : null
   const queued = await enqueueSecurityReview(
     context.env,
     manifest,
-    readme,
+    displayReadme,
     notes,
     existing ? null : writer.userId,
     writer.userId,
@@ -122,7 +133,7 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
         manifest,
         enqueueError,
         queued.enqueuedAt,
-        readme,
+        displayReadme,
       )
       return Response.json(
         { error: "failed to enqueue security review" },
@@ -143,7 +154,7 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       manifest,
       review,
       queued.enqueuedAt,
-      readme,
+      displayReadme,
     )
   }
   const row = await getPluginRow(DB, manifest.id)

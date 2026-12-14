@@ -7,8 +7,11 @@ import type { ReactNode } from "react"
 //   by the block/inline parsers below (React escapes all text nodes).
 // - Links allow only http(s) and same-site relative URLs; `javascript:`,
 //   `data:`, `vbscript:`, and unknown schemes are stripped down to plain text.
-// - Images are NOT loaded: `![alt](src)` renders as a plain link to the
-//   source, so no remote requests happen from marketplace pages.
+// - Images are NOT loaded from the network: a `![alt](src)` whose source is a
+//   plain (http/relative) URL renders as a plain link to the source, so no
+//   remote requests happen from marketplace pages. A base64 data-URI image
+//   (`data:image/png;base64,...` and friends) IS self-contained — no request —
+//   so it renders as an actual <img>.
 // - Fenced code blocks render as <pre><code>; inline code as <code>.
 
 const MAX_BLOCKS = 2000
@@ -22,19 +25,38 @@ export function safeUrl(raw: string): string | null {
   return null
 }
 
+// Only strict, self-contained base64 image data URIs render as <img>.
+// The type allowlist excludes svg (can carry scripts), the base64 alphabet
+// excludes whitespace and URL-encoding, and a length cap keeps one stored
+// README from blowing up the DOM. Exported for tests.
+export function safeImageUrl(raw: string): string | null {
+  const url = raw.trim()
+  if (url.length > MAX_DATA_URL_CHARS) return null
+  return /^data:image\/(png|jpeg|jpg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(
+    url,
+  )
+    ? url
+    : null
+}
+
+const MAX_DATA_URL_CHARS = 400_000
+
 type InlineToken =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
   | { kind: "strong"; text: string }
   | { kind: "em"; text: string }
   | { kind: "link"; text: string; url: string }
+  | { kind: "image"; alt: string; url: string }
 
 // Exported for tests.
 export function tokenizeInline(input: string): InlineToken[] {
   const tokens: InlineToken[] = []
-  // Order matters: code spans first so formatting inside them stays literal.
+  // Order matters: code spans first so formatting inside them stays literal,
+  // and the image form `![alt](url)` is matched before the link form so its
+  // inner `[alt](url)` is never taken for a link.
   const pattern =
-    /(`[^`]+`)|(\*\*[^*]+\*\*)|(__[^_]+__)|(\*[^*\s][^*]*\*)|(_[^_\s][^_]*_)|(\[[^\]]+\]\((?:[^()]|\([^()]*\))+\))|(https?:\/\/[^\s<>()[\]]+)/g
+    /(`[^`]+`)|(\*\*[^*]+\*\*)|(__[^_]+__)|(\*[^*\s][^*]*\*)|(_[^_\s][^_]*_)|(!\[[^\]]*\]\((?:[^()]|\([^()]*\))+\))|(\[[^\]]+\]\((?:[^()]|\([^()]*\))+\))|(https?:\/\/[^\s<>()[\]]+)/g
   let last = 0
   for (const match of input.matchAll(pattern)) {
     const start = match.index
@@ -47,6 +69,22 @@ export function tokenizeInline(input: string): InlineToken[] {
       tokens.push({ kind: "strong", text: raw.slice(2, -2) })
     } else if (raw.startsWith("*") || raw.startsWith("_")) {
       tokens.push({ kind: "em", text: raw.slice(1, -1) })
+    } else if (raw.startsWith("![")) {
+      const split = raw.indexOf("](")
+      const alt = raw.slice(2, split)
+      const url = raw.slice(split + 2, -1)
+      if (safeImageUrl(url)) {
+        tokens.push({ kind: "image", alt, url: url.trim() })
+      } else {
+        // Policy unchanged for remote images: render as a plain link to the
+        // source (data URIs an <img> may not show degrade to their label).
+        const link = safeUrl(url)
+        if (link) {
+          tokens.push({ kind: "link", text: alt || link, url: link })
+        } else {
+          tokens.push({ kind: "text", text: alt })
+        }
+      }
     } else if (raw.startsWith("[")) {
       const split = raw.indexOf("](")
       const label = raw.slice(1, split)
@@ -99,6 +137,16 @@ function renderInline(input: string, keyPrefix: string): ReactNode[] {
           >
             {renderInline(token.text, key)}
           </a>
+        )
+      case "image":
+        return (
+          <img
+            key={key}
+            src={token.url}
+            alt={token.alt}
+            loading="lazy"
+            className="my-1 max-h-[420px] max-w-full rounded-[8px] border border-line align-middle"
+          />
         )
       default:
         return token.text

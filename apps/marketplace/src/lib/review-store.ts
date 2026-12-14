@@ -7,7 +7,7 @@ import {
   type VersionRow,
 } from "./db"
 import { syncListingPrice } from "./purchases"
-import { requestVendor, findVendor } from "./vendor-review"
+import { inlineReadmeImages, stripInlineImages } from "./readme-images"
 import {
   emptyReview,
   highestSeverity,
@@ -31,6 +31,7 @@ import {
   type SecurityNote,
   type SecurityReview,
 } from "./security"
+import { findVendor, requestVendor } from "./vendor-review"
 
 type ReviewEnv = ReviewRuntime & {
   DB: D1Database
@@ -581,10 +582,19 @@ export async function processSecurityReview(
   }
   const plugin = await getPluginRow(env.DB, manifest.id)
   const tag = `v${manifest.version}`
+  // The review prompt reads the raw README (never the base64-inlined listing
+  // variant, which would crowd the excerpt window); the listing stores the
+  // inlined variant so the plugin page can show the images.
+  const rawReadme = await fetchReadme(manifest.repo, tag, env.GITHUB_TOKEN)
   const readme =
-    (await fetchReadme(manifest.repo, tag, env.GITHUB_TOKEN)) ??
-    plugin?.readme ??
-    null
+    rawReadme ?? (plugin?.readme ? stripInlineImages(plugin.readme) : null)
+  const displayReadme = rawReadme
+    ? await inlineReadmeImages(rawReadme, {
+        repo: manifest.repo,
+        tag,
+        githubToken: env.GITHUB_TOKEN,
+      })
+    : (plugin?.readme ?? null)
   let review: SecurityReview
   try {
     let waiting = false
@@ -646,7 +656,7 @@ export async function processSecurityReview(
     manifest,
     review,
     message.enqueuedAt,
-    readme,
+    displayReadme,
     attemptId,
   )
 }
