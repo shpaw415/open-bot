@@ -3252,7 +3252,7 @@ body.ob-preview-dragging iframe {
   gap: 4px;
 }
 
-/* The line a card leaves behind once it is answered, and history rows. */
+/* Settled requests in the request center's history. */
 .ob-question-receipt {
   border-inline-start-color: var(--ob-border);
 }

@@ -60,9 +60,19 @@ function isCompaction(message: ChatMessage): boolean {
   return message.info?.summary === true
 }
 
+/** A question's answer as the thread's next prompt: the control plane posts
+ * `[ob-answer:<id>]` + the human wording + delivery rules + a JSON payload.
+ * Display keeps only the human wording — the raw prompt is machine text. */
+export function answerReplyText(text: string): string | null {
+  if (!text.startsWith("[ob-answer:")) return null
+  const split = text.indexOf("\n")
+  const head = (split === -1 ? text : text.slice(0, split)).trim()
+  return head.replace(/^\[ob-answer:[^\]]*\]\s*/, "") || null
+}
+
 export function visibleText(message: ChatMessage): string {
   if (isCompaction(message)) return ""
-  return (message.parts ?? [])
+  const text = (message.parts ?? [])
     .filter(
       (part) =>
         !part.synthetic &&
@@ -72,6 +82,7 @@ export function visibleText(message: ChatMessage): string {
     )
     .map((part) => part.text ?? "")
     .join("\n\n")
+  return answerReplyText(text) ?? text
 }
 
 // Speakable prose for read-aloud: plugin-card payloads, screen handoffs, code

@@ -67,20 +67,6 @@ const SETTLED_LABEL: Record<string, string> = {
   expired: "Expirée",
 }
 
-const clip = (value: string, max: number) =>
-  value.length > max ? `${value.slice(0, max)}…` : value
-
-/** What the user answered on this visit: a card answered in place leaves a
- * line behind instead of vanishing from the conversation. */
-export type AnswerReceipt = {
-  id: string
-  threadId: string
-  /** The conversation the request was shown in (its coordinator's, if any). */
-  owner: string
-  title: string
-  text: string
-}
-
 /** A screen the user was handed for a request, and gave back. */
 type Takeover = { question: Question } | null
 
@@ -88,7 +74,6 @@ type InboxValue = {
   pending: Question[]
   /** Pending requests claimed since the last visit: the popup's list. */
   visible: Question[]
-  receipts: AnswerReceipt[]
   /** Counts inbox reads: views of settled requests refetch on it. */
   revision: number
   /** Requests whose screen the user took and gave back: the card now asks
@@ -101,13 +86,12 @@ type InboxValue = {
   markShown: (ids: string[]) => void
   /** Hands the user the asking thread's screen, over everything. */
   takeScreen: (question: Question) => void
-  answered: (id: string, text?: string) => void
+  answered: (id: string) => void
 }
 
 const Inbox = createContext<InboxValue>({
   pending: [],
   visible: [],
-  receipts: [],
   revision: 0,
   handedBack: [],
   open: () => {},
@@ -122,7 +106,6 @@ export const useQuestions = () => useContext(Inbox)
 export function QuestionsProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Question[]>([])
   const [shown, setShown] = useState<string[]>([])
-  const [receipts, setReceipts] = useState<AnswerReceipt[]>([])
   const [revision, setRevision] = useState(0)
   const [takeover, setTakeover] = useState<Takeover>(null)
   const [handedBack, setHandedBack] = useState<string[]>([])
@@ -175,25 +158,14 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
       body: JSON.stringify({ ids }),
     }).catch(() => {})
   }, [])
-  function answered(id: string, text = "") {
-    const request = pending.find((q) => q.id === id)
+  // The card leaves the conversation once the answer is accepted: what
+  // became of it is the thread's own continuation message and the request
+  // center's history — never a stuck box at the bottom of the chat.
+  function answered(id: string) {
     version.current++
     setPending((items) => items.filter((q) => q.id !== id))
     setShown((ids) => ids.filter((key) => key !== id))
     setRevision((count) => count + 1)
-    if (request)
-      setReceipts((rows) =>
-        [
-          ...rows.filter((row) => row.id !== id),
-          {
-            id,
-            threadId: request.threadId,
-            owner: request.coordinator ?? request.threadId,
-            title: request.spec.title,
-            text,
-          },
-        ].slice(-20),
-      )
     void sync(false).catch(() => {})
   }
   return (
@@ -201,7 +173,6 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
       value={{
         pending,
         visible: pending.filter((q) => shown.includes(q.id)),
-        receipts,
         revision,
         handedBack,
         claim,
@@ -258,32 +229,22 @@ export function ThreadQuestions({ threadId }: { threadId: string }) {
 }
 
 /** The open conversation's requests — its own agent's and its councils'
- * members' — answered in place at the end of its log, with what was
- * answered on this visit. Reading a card is seeing it: it is marked shown
- * so the notification popup does not repeat it. */
+ * members' — answered in place at the end of its log. Reading a card is
+ * seeing it: it is marked shown so the notification popup does not repeat
+ * it. An answered card leaves at once; the answer's readable trace is the
+ * thread's own continuation message. */
 export function ThreadQuestionCards({ threadId }: { threadId: string }) {
-  const { pending, receipts, markShown } = useQuestions()
+  const { pending, markShown } = useQuestions()
   const own = pending.filter((q) => askedOf(q, threadId))
   const key = own.map((q) => q.id).join("\n")
   useEffect(() => {
     if (key) markShown(key.split("\n"))
   }, [key, markShown])
-  const done = receipts.filter(
-    (row) => row.owner === threadId || row.threadId === threadId,
-  )
-  if (!own.length && !done.length) return null
+  if (!own.length) return null
   return (
     <div className="ob-thread-questions">
       {own.map((q) => (
         <QuestionCard key={q.id} item={q} />
-      ))}
-      {done.map((row) => (
-        <article className="ob-question ob-question-receipt" key={row.id}>
-          <Typography variant="subtitle1" component="h3">
-            {row.title}
-          </Typography>
-          <p>Votre réponse : {row.text}</p>
-        </article>
       ))}
     </div>
   )
@@ -330,18 +291,6 @@ export function QuestionCard({
   const screen = spec.screen === true
   const free = !screen && (spec.kind === "information" || choice === -1)
   const gaveBack = screen && handedBack.includes(item.id)
-  // What the user said, for the line the card leaves behind; a long reply
-  // keeps its first characters.
-  const said = (action: "approve" | "reject" | "reply" | "choice") =>
-    action === "approve"
-      ? "approuvé une fois"
-      : action === "reject"
-        ? "refusé"
-        : action === "choice"
-          ? (spec.options[choice ?? -1] ?? "")
-          : screen
-            ? "l’écran a été pris puis rendu"
-            : clip(text.trim(), 200)
   async function send(action: "approve" | "reject" | "reply" | "choice") {
     if (busy) return
     setBusy(true)
@@ -357,7 +306,7 @@ export function QuestionCard({
         method: "POST",
         body: JSON.stringify(body),
       })
-      answered(item.id, said(action))
+      answered(item.id)
     } catch (e) {
       if (e instanceof ApiHttpError && (e.status === 409 || e.status === 404))
         answered(item.id)
