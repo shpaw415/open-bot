@@ -79,4 +79,4 @@ test("server answers healthz and the main route on a throwaway instance", async 
 
 - A real plugin bug: fix in the checkout, re-run the ladder from rung 1 for that surface. Never patch the installed payload — it hides the bug and the next install resurrects it.
 - Work left after this thread: `ob-report add --plugin <slug> --kind bug --title "..." --detail "Expected: ... Actual: ... Repeat: ..."`. A defect in open-bot itself surfaced by the test: `ob-improve add`. No secrets in any report.
-- Save a working harness (ports, commands, assertions) as a `shortcut` skill so the next session reuses it instead of re-deriving it.
+- Record reusable harness checks via `experience`.

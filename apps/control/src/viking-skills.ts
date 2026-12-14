@@ -6,6 +6,7 @@ export const reservedSkillNames = new Set([
   "cf-ai",
   "shortcut",
   "refine",
+  "experience",
   // Seed skill that teaches ob-skill itself — a custom skill with this
   // name would shadow the tooling docs in every catalog.
   "skill",

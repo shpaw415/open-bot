@@ -68,6 +68,7 @@ import { QuotaMeter } from "./team-quota"
 import { CONFIG_CHAT } from "./texts"
 import { VideoProvider } from "./VideoProvider"
 import { VikingHealth } from "./VikingHealth"
+import { Experiences } from "./Experiences"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
 import { Watchdog } from "./Watchdog"
@@ -655,6 +656,7 @@ function renderSection(
       return (
         <>
           <VikingHealth />
+          <Experiences />
           <VikingModels endpoint="/api/viking" isAdmin={me.role === "admin"} />
         </>
       )

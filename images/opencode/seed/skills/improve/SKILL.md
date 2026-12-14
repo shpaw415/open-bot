@@ -1,6 +1,6 @@
 ---
 name: improve
-description: File a product bug, repeated friction, or missing capability in open-bot — or in a plugin it references — when you observe it during real work. Use ob-improve (add --plugin SLUG for a plugin defect). Do not use for user mistakes, secrets, one-offs, a faster path a shortcut can cover, or a finish the refine skill should save.
+description: File a product bug, repeated friction, or missing capability in open-bot — or in a plugin it references — when you observe it during real work. Use ob-improve (add --plugin SLUG for a plugin defect). Do not use for user mistakes, secrets, one-offs or routine lessons.
 ---
 
 # Product reports
@@ -22,7 +22,7 @@ File when all of these are true:
 
 - You observed a product defect, repeated friction, or a missing capability while doing real work.
 - It is about this bot product (chat, desktop, nav, cron, persona, config) or about a plugin you were using, not the user's task content.
-- A shortcut cannot cover it, and the refine skill cannot save it.
+- It is more than a routine execution lesson.
 - It is not a secret, not a user mistake, and not a one-off.
 
 Where it lands: the report always files into the local product-report queue. A new report is also relayed to the marketplace, which dedupes it against reports from every other instance and pushes it to GitHub — the open-bot repo by default, or the referenced plugin's repo with `--plugin SLUG`. When the marketplace cannot take it (unconfigured, unreachable, plugin not listed), this instance files the GitHub issue directly instead; when every external path is down, the report stays local and the output prints a `warning` saying so. A duplicate title opens nothing new — it bumps the existing report and reprints its issue.

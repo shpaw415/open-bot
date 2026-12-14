@@ -100,6 +100,7 @@ COPY --chmod=755 scripts/ob-viking.sh /usr/local/bin/ob-viking
 COPY scripts/ob-report.sh /usr/local/bin/ob-report
 COPY scripts/ob-thread.sh /usr/local/bin/ob-thread
 COPY --chmod=755 scripts/ob-ask.sh /usr/local/bin/ob-ask
+COPY --chmod=755 scripts/ob-experience.sh /usr/local/bin/ob-experience
 COPY scripts/ob-media.sh /usr/local/bin/ob-media
 COPY scripts/ob-api-key.sh /usr/local/bin/ob-api-key
 COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret

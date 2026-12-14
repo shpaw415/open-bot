@@ -115,7 +115,7 @@ Developing a dashboard page (the dev loop):
 
 Owner-route verification without the user's browser: `ob-plugin owner-token <id>` prints `{port, base, header, ownerToken}` for the running server — call owner-only routes directly with `curl -H "x-open-bot-owner-token: <ownerToken>" http://127.0.0.1:<port>/...`. The token is owner-equivalent on this desktop's page server only (never a dashboard session); `ob-plugin owner-token <id> --rotate` revokes it and mints a fresh one.
 
-Save the working harness (ports, commands, assertions) as a `shortcut` skill so the next stress-test reuses it.
+Record reusable harness checks via `experience`.
 
 ## Chat actions, thread context and the synced database
 

@@ -363,6 +363,7 @@ import {
 } from "./viking-target"
 import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
+import { experiences } from "./experiences"
 import { handleVikingUserRoutes, isVikingUserRoute } from "./viking-user-routes"
 import {
   applyVoicePatch,
@@ -2080,6 +2081,7 @@ async function api(
     url.pathname.startsWith("/api/thread-dirs/")
   const isCatalogDirsPath = url.pathname.startsWith("/api/catalog/dirs")
   const isSkillsPath = isSkillsRequest(url.pathname)
+  const isExperienceAgent = url.pathname === "/api/experiences/agent" && req.method === "POST"
   const isCouncilsPath = isCouncilPath(url.pathname)
   const isDelegations = isDelegationsPath(url.pathname)
   const isPluginPath =
@@ -2109,6 +2111,7 @@ async function api(
     isPersonaPath ||
     isThreadDirsPath ||
     isCatalogDirsPath ||
+    isExperienceAgent ||
     isSkillsPath ||
     isCouncilsPath ||
     isDelegations ||
@@ -2139,6 +2142,10 @@ async function api(
         isAskPath
       )
         holdOpen?.()
+      if (isExperienceAgent) {
+        holdOpen?.()
+        return experiences(req, db, agent, true)
+      }
       if (isVikingUserPath) {
         const handled = await handleVikingUserRoutes(req, url, db, agent, hub)
         if (handled) return handled
@@ -3986,6 +3993,10 @@ async function api(
       .map((line) => line.trim())
       .filter((line) => line.startsWith(`${project.path}/`))
     return json({ files })
+  }
+  if (url.pathname === "/api/experiences") {
+    holdOpen?.()
+    return experiences(req, db, user)
   }
   if (isSkillsRequest(url.pathname)) {
     holdOpen?.()

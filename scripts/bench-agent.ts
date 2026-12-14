@@ -168,7 +168,15 @@ type Scenario = {
   }) => { pass: boolean; note: string }
 }
 
-type Timeline = { wall: number; steps: number; perStep: string[] }
+type Timeline = {
+  wall: number
+  steps: number
+  perStep: string[]
+  tools: number
+  input: number
+  output: number
+  learningCalls: number
+}
 
 const SCREEN_MARKER = "![screen](open-bot://screen)"
 
@@ -290,7 +298,11 @@ async function messageTexts(sessionId: string): Promise<string> {
     `/api/opencode/session/${encodeURIComponent(sessionId)}/message`,
   )
   const body = (await res.json()) as {
-    info?: { role?: string; time?: { created?: number; completed?: number } }
+    info?: {
+      role?: string
+      tokens?: { input?: number; output?: number }
+      time?: { created?: number; completed?: number }
+    }
     parts?: {
       type?: string
       text?: string
@@ -304,6 +316,10 @@ async function messageTexts(sessionId: string): Promise<string> {
   let first = 0
   let last = 0
   let steps = 0
+  let tools = 0,
+    input = 0,
+    output = 0,
+    learningCalls = 0
   for (const m of body) {
     const info = m.info ?? {}
     const created = info.time?.created ?? 0
@@ -312,8 +328,13 @@ async function messageTexts(sessionId: string): Promise<string> {
     if (completed > last) last = completed
     if (info.role !== "assistant") continue
     steps += 1
+    input += info.tokens?.input ?? 0
+    output += info.tokens?.output ?? 0
     for (const p of m.parts ?? []) {
+      if (p.type === "tool") tools++
       if (p.type === "tool" && p.tool === "bash") {
+        if (/\bob-experience\b/.test(p.state?.input?.command ?? ""))
+          learningCalls++
         commands.push(p.state?.input?.command ?? "")
         commands.push(p.state?.output ?? "")
       }
@@ -328,6 +349,10 @@ async function messageTexts(sessionId: string): Promise<string> {
     wall: first ? (last - first) / 1000 : 0,
     steps,
     perStep: [],
+    tools,
+    input,
+    output,
+    learningCalls,
   }
   return JSON.stringify({
     final,
@@ -384,7 +409,8 @@ async function runScenario(scenario: Scenario) {
 }
 
 async function main() {
-  const requested = process.argv.slice(2)
+  const repeat = process.argv.includes("--repeat")
+  const requested = process.argv.slice(2).filter((x) => x !== "--repeat")
   const chosen = requested.length
     ? scenarios.filter((s) => requested.includes(s.name))
     : scenarios
@@ -400,7 +426,9 @@ async function main() {
       `agent bench on ${oc}: ${chosen.map((s) => s.name).join(", ")} (real model runs, minutes each)`,
     )
     const rows: string[] = []
-    for (const scenario of chosen) {
+    for (const scenario of repeat
+      ? [...chosen, ...chosen, ...chosen]
+      : chosen) {
       process.stdout.write(`running ${scenario.name} ...`)
       try {
         const result = await runScenario(scenario)
@@ -408,7 +436,7 @@ async function main() {
           ` ${result.pass ? "PASS" : "FAIL"} wall=${result.timeline.wall.toFixed(0)}s steps=${result.timeline.steps}`,
         )
         rows.push(
-          `${scenario.name}\t${result.pass ? "PASS" : "FAIL"}\t${result.timeline.wall.toFixed(0)}s\t${result.timeline.steps}\t${result.note}\t${result.sessionId}`,
+          `${scenario.name}\t${result.pass ? "PASS" : "FAIL"}\t${result.timeline.wall.toFixed(0)}s\t${result.timeline.steps}\t${result.timeline.tools}\t${result.timeline.input}\t${result.timeline.output}\t${result.timeline.learningCalls}\t${result.note}\t${result.sessionId}`,
         )
       } catch (error) {
         console.log(` ERROR ${error instanceof Error ? error.message : error}`)
@@ -417,7 +445,9 @@ async function main() {
         )
       }
     }
-    console.log(`\nscenario\tpass\twall\tsteps\tnote\tsession`)
+    console.log(
+      `\nscenario\tpass\twall\tsteps\ttools\tinput\toutput\tlearningCalls\tnote\tsession`,
+    )
     for (const row of rows) console.log(row.replace(/\t/g, "\t"))
   } finally {
     stopPages()
