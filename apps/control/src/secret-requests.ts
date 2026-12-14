@@ -4,8 +4,8 @@ import { resolve4 } from "node:dns/promises"
 import { isIPv4 } from "node:net"
 import {
   applicationTarget,
-  canonicalTarget,
   type Binding,
+  canonicalTarget,
   protectedVault,
   type Slot,
   slots,
@@ -101,12 +101,40 @@ type Operation = {
     mode: "store" | "link" | "revoke" | "use"
     link: boolean
   }
+  plugin?: {
+    target: PluginSecretTarget
+    account?: string
+    baseUrl?: string
+  }
   label: string
   action: string
   url: string
   method: "GET" | "POST"
 }
-type Result = "accepted" | "refused" | "unknown"
+export type PluginSecretTarget = {
+  pluginId: string
+  pluginName: string
+  kind: "vault" | "config"
+  key: string
+  // Fingerprint of the stored value at request time; a moved fingerprint at
+  // submit refuses, so a stale approval never clobbers a newer secret.
+  revision: string
+}
+export type PluginSecretsAdapter = {
+  target(
+    owner: string,
+    pluginId: string,
+    kind: "vault" | "config",
+    key: string,
+  ): PluginSecretTarget | null
+  apply(
+    owner: string,
+    target: PluginSecretTarget,
+    token: string,
+    meta: { account?: string; baseUrl?: string },
+  ): Promise<{ result: Result; note?: string }>
+}
+export type Result = "accepted" | "refused" | "unknown"
 type Card = Operation & {
   id: string
   sessionId: string
@@ -260,6 +288,7 @@ type Context = {
   valid: (session: string) => Promise<boolean>
   changed: (session: string) => void
   wake: (session: string, message: string) => void
+  plugins: PluginSecretsAdapter
 }
 const reply = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "cache-control": "no-store" } })
@@ -292,7 +321,12 @@ export class SecretRequests {
     else if (!session) this.starts.delete(owner)
   }
 
-  private finish(ctx: Context, card: Card, status: Card["status"]) {
+  private finish(
+    ctx: Context,
+    card: Card,
+    status: Card["status"],
+    note?: string,
+  ) {
     const row = this.rows.get(card.id)
     if (!row) return
     clearTimeout(row.timer)
@@ -306,7 +340,7 @@ export class SecretRequests {
           : "Do not retry or ask for credentials in chat."
       ctx.wake(
         card.sessionId,
-        `[secret request] ${card.id}: ${status}. Emitted at ${new Date().toISOString()}. ${instruction}`,
+        `[secret request] ${card.id}: ${status}. Emitted at ${new Date().toISOString()}. ${instruction}${note ? ` ${note}` : ""}`,
       )
     }
   }
@@ -317,6 +351,7 @@ export class SecretRequests {
     target: unknown,
     source: unknown,
     input: Record<string, unknown>,
+    plugins: PluginSecretsAdapter,
   ): Operation | null {
     if (name !== "api.request" && ("query" in input || "json" in input))
       return null
@@ -329,6 +364,52 @@ export class SecretRequests {
       "endpoints",
     ].some((k) => Object.hasOwn(input, k))
     if (declaring && (name !== "vault.store" || source)) return null
+    if (name === "plugin.store") {
+      const id =
+        typeof target === "string"
+          ? (/^plugin\/([a-z0-9][a-z0-9-]{1,62})$/.exec(target)?.[1] ?? null)
+          : null
+      const raw = typeof source === "string" ? source : ""
+      const kind = raw.startsWith("config/")
+        ? ("config" as const)
+        : ("vault" as const)
+      const key = kind === "config" ? raw.slice("config/".length) : raw
+      if (
+        !id ||
+        !key ||
+        key.length > 128 ||
+        (kind === "vault" && raw.includes("/"))
+      )
+        return null
+      if (kind === "config" && ("account" in input || "baseUrl" in input))
+        return null
+      const meta = (value: unknown, cap: number) => {
+        if (typeof value !== "string") return null
+        const trimmed = value.trim()
+        return trimmed && trimmed.length <= cap && !/[\s\0]/.test(trimmed)
+          ? trimmed
+          : null
+      }
+      const account = "account" in input ? meta(input.account, 128) : undefined
+      const baseUrl = "baseUrl" in input ? meta(input.baseUrl, 512) : undefined
+      if (account === null || baseUrl === null) return null
+      const found = plugins.target(owner, id, kind, key)
+      if (!found) return null
+      return {
+        label: `${found.pluginName} · ${kind === "vault" ? "vault key" : "setting"}`,
+        action:
+          kind === "vault"
+            ? `Save API key for ${found.pluginName} (${found.key})`
+            : `Save secret setting ${found.key} for ${found.pluginName}`,
+        url: `plugin/${found.pluginId}/${found.key}`,
+        method: "POST",
+        plugin: {
+          target: found,
+          ...(account ? { account } : {}),
+          ...(baseUrl ? { baseUrl } : {}),
+        },
+      }
+    }
     if (name === "api.request") {
       const slot = this.vault.application(owner, source)
       if (!slot || target !== "") return null
@@ -489,6 +570,7 @@ export class SecretRequests {
         canonicalTarget(input?.target ?? ""),
         canonicalTarget(input?.source),
         input ?? {},
+        ctx.plugins,
       )
       if (
         !op ||
@@ -509,6 +591,8 @@ export class SecretRequests {
               "endpoint",
               "query",
               "json",
+              "account",
+              "baseUrl",
             ].includes(k),
         )
       )
@@ -582,32 +666,58 @@ export class SecretRequests {
       card.status = "running"
       ctx.changed(card.sessionId)
       let result: Result = "unknown"
+      let note: string | undefined
       try {
-        let address: string | undefined
-        if (v?.slot.provider === "application" && v.mode === "use") {
-          const ips = await Promise.race([
-            this.lookup(new URL(card.url).hostname),
-            Bun.sleep(5000).then(() => []),
-          ])
-          if (!ips[0] || !ips.every(publicAddress) || !this.rows.has(card.id)) {
-            this.finish(ctx, card, "refused")
-            return reply(card)
+        if (card.plugin) {
+          // The write is the operation: the user-typed value goes straight
+          // into the plugin's own configuration. It is never dispatched to a
+          // URL and never reaches the agent.
+          const applied = await ctx.plugins.apply(
+            row.owner,
+            card.plugin.target,
+            token as string,
+            { account: card.plugin.account, baseUrl: card.plugin.baseUrl },
+          )
+          result = applied.result
+          note = applied.note
+        } else {
+          let address: string | undefined
+          if (v?.slot.provider === "application" && v.mode === "use") {
+            const ips = await Promise.race([
+              this.lookup(new URL(card.url).hostname),
+              Bun.sleep(5000).then(() => []),
+            ])
+            if (
+              !ips[0] ||
+              !ips.every(publicAddress) ||
+              !this.rows.has(card.id)
+            ) {
+              this.finish(ctx, card, "refused")
+              return reply(card)
+            }
+            address = ips[0]
           }
-          address = ips[0]
+          const value = v
+            ? this.vault.apply(
+                userId,
+                v.slot,
+                v.revision,
+                v.mode,
+                token,
+                v.link,
+              )
+            : token
+          result =
+            value === true
+              ? "accepted"
+              : typeof value === "string"
+                ? await this.execute(card, value, address)
+                : "refused"
         }
-        const value = v
-          ? this.vault.apply(userId, v.slot, v.revision, v.mode, token, v.link)
-          : token
-        result =
-          value === true
-            ? "accepted"
-            : typeof value === "string"
-              ? await this.execute(card, value, address)
-              : "refused"
       } catch {
         /* never surface a provider or filesystem exception */
       }
-      this.finish(ctx, card, result)
+      this.finish(ctx, card, result, note)
     }
     return reply(card)
   }

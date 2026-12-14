@@ -16,6 +16,14 @@ type Card = {
       }
     }
   }
+  plugin?: {
+    target: {
+      pluginId: string
+      pluginName: string
+      kind: "vault" | "config"
+      key: string
+    }
+  }
   id: string
   sessionId: string
   label: string
@@ -85,7 +93,7 @@ export function SecretDock({
   )
 }
 
-function SecretCard({
+export function SecretCard({
   card,
   refresh,
   dismiss,
@@ -148,10 +156,14 @@ function SecretCard({
         <>
           <div>
             <code>
-              {card.vault && card.vault.mode !== "use"
-                ? "Destination:"
-                : card.method}{" "}
-              {card.url}
+              {card.plugin
+                ? "Saving into:"
+                : card.vault && card.vault.mode !== "use"
+                  ? "Destination:"
+                  : card.method}{" "}
+              {card.plugin
+                ? `${card.plugin.target.pluginId} · ${card.plugin.target.kind === "vault" ? "vault key" : "setting"} ${card.plugin.target.key}`
+                : card.url}
             </code>
             {binding && (
               <div>
@@ -186,11 +198,13 @@ function SecretCard({
             )}
           </div>
           <small>
-            {card.vault
-              ? card.vault.mode === "use"
-                ? `Use ${card.vault.slot.target} once`
-                : "Persistent change · Each use requires approval"
-              : "One use"}{" "}
+            {card.plugin
+              ? "Persistent change · Saved into the plugin's own configuration; the agent never sees the value"
+              : card.vault
+                ? card.vault.mode === "use"
+                  ? `Use ${card.vault.slot.target} once`
+                  : "Persistent change · Each use requires approval"
+                : "One use"}{" "}
             · Request expires {new Date(card.expiresAt).toLocaleTimeString()}.
             Only the result goes to chat.
           </small>
@@ -238,19 +252,21 @@ function SecretCard({
               <button type="submit" disabled={busy}>
                 {busy
                   ? "Sending…"
-                  : card.vault && card.vault.mode !== "use"
-                    ? {
-                        store: "Save securely",
-                        link: "Enable API access",
-                        revoke: "Disable API access",
-                      }[card.vault.mode]
-                    : card.method === "POST"
-                      ? binding
-                        ? "Approve POST"
-                        : "Approve redeploy"
-                      : binding
-                        ? "Approve GET"
-                        : "Verify once"}
+                  : card.plugin
+                    ? "Save to plugin"
+                    : card.vault && card.vault.mode !== "use"
+                      ? {
+                          store: "Save securely",
+                          link: "Enable API access",
+                          revoke: "Disable API access",
+                        }[card.vault.mode]
+                      : card.method === "POST"
+                        ? binding
+                          ? "Approve POST"
+                          : "Approve redeploy"
+                        : binding
+                          ? "Approve GET"
+                          : "Verify once"}
               </button>
             )}
           </form>

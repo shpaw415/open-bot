@@ -68,8 +68,11 @@ Usage:
   ob-plugin vault ID                 list the plugin's vaultCreate slugs (hasKey only, never values)
   ob-plugin vault ID SLUG=value [--account ACCOUNT] [--url URL]
                                       fill or clear one of the plugin's vaultCreate slugs (write-only).
-                                      The user can also set these (and the plugin's vaultRead slugs)
-                                      on the dashboard: Plugins tab -> Settings -> Vault keys
+                                      For a value only the user holds, request it through
+                                      'ob-secret request --operation plugin.store' instead (the agent
+                                      never sees the value). The user can also set these (and the
+                                      plugin's vaultRead slugs) on the dashboard: Plugins tab ->
+                                      Settings -> Vault keys
   ob-plugin issue ID TITLE [BODY]    file a GitHub issue on the plugin repo
   ob-plugin notify ID TITLE [BODY]   post a dashboard notification as an installed plugin (needs permissions.notifications)
   ob-plugin comments ID              read marketplace discussion
@@ -1212,7 +1215,15 @@ Change with \`ob-plugin settings $name KEY=value\` (or the Plugins page).
 
 ## Vault keys
 
-Fill with \`ob-plugin vault $name SLUG=value\` (write-only; never echo the value).
+Fill with \`ob-plugin vault $name SLUG=value\` (write-only; never echo the value)
+when you generated or obtained the value yourself. For a value only the user
+holds, request it through the secure flow instead — the user types it into a
+dashboard card and it lands in the plugin's configuration without ever passing
+through you:
+
+    ob-secret request --session SESSION --operation plugin.store \
+      --target plugin/$name --source SLUG [--account A --base-url URL]
+
 The user can also set them on the dashboard: Plugins tab → Settings →
 Vault keys (the agent never sees the values either way).
 
@@ -1220,7 +1231,7 @@ Vault keys (the agent never sees the values either way).
 - Keys the plugin only reads (vaultRead) are the user's own: shared provider
   slugs live on the Config page Keys tab; plugin-specific slugs can be set
   from the Vault keys section above. Point them there, do not ask for the
-  value in chat.
+  value in chat, and never request a vaultRead slug through ob-secret.
 
 ## Language
 
