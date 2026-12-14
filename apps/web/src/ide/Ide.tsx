@@ -584,6 +584,10 @@ export function Ide({
     const snapshot = stateRef.current
     const path = snapshot.active
     if (!path || snapshot.saving) return
+    if (snapshot.project.readOnly) {
+      showToast("This shared project is read-only for your role", true)
+      return
+    }
     const value = snapshot.draft[path]
     if (value === undefined) return
     if (value === snapshot.saved[path]) return

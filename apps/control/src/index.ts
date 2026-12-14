@@ -58,6 +58,10 @@ import {
 } from "./plugins-apply"
 import { reconcileSandboxes, startSandboxSweeper } from "./sandbox"
 import { createServer, eventTarget } from "./server"
+import {
+  drainPendingSharedProjectMounts,
+  resolveUserSharedProjectMounts,
+} from "./shared-projects"
 import { startStatsSampler } from "./stats"
 import { startStuckWatch } from "./stuck"
 import {
@@ -281,6 +285,9 @@ void reconnectDesktopNetworks().then(() =>
 // queue until the next desktop sleep/wake. The drain re-runs the
 // self-gated flush for every queued session on a timer.
 setInterval(() => drainThreadQueues(db, hub), 30_000)
+setInterval(() => {
+  void drainPendingSharedProjectMounts(db, hub).catch(console.error)
+}, 30_000)
 // Answers the answer route could not deliver yet (the agent's turn still
 // running, a desktop waking): read again until delivered or given up.
 setInterval(() => resumeThreadAnswers(db, hub), 10_000)
@@ -357,6 +364,7 @@ setInterval(() => {
           auth.chatKeys,
           auth.teamOpencodeAuth,
           resolveDesktopSharedVikingMode(db),
+          resolveUserSharedProjectMounts(db, row.userId),
         ).catch((error: unknown) => {
           console.error(
             `desktop restart failed: ${

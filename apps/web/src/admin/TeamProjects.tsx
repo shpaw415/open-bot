@@ -109,9 +109,11 @@ export function TeamProjects({
     >
       <Stack spacing={1.25}>
         <Typography variant="body2">
-          Organize shared knowledge into isolated OpenViking project spaces
-          under <code>viking://resources/projects/&lt;slug&gt;/</code>. Assign
-          employees with Viewer, Editor, or Admin permissions.
+          Organize shared knowledge and desktop folders into isolated company
+          projects. Every user with access gets a live-synced folder at{" "}
+          <code>~/workspace/shared/&lt;slug&gt;</code> (mounted read-only for
+          Viewers and archived projects) plus shared OpenViking memory under{" "}
+          <code>viking://resources/projects/&lt;slug&gt;/</code>.
         </Typography>
         {state && !state.active && (
           <Alert severity="info">
@@ -181,6 +183,10 @@ export function TeamProjects({
                     flexWrap="wrap"
                   >
                     <strong>{project.name}</strong>
+                    <code>
+                      {project.desktopPath ??
+                        `/home/agent/workspace/shared/${project.slug}`}
+                    </code>
                     <code>{project.uri}/</code>
                     <Chip
                       size="small"

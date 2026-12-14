@@ -31,6 +31,7 @@ import {
   stopThreadScreen,
 } from "./screens"
 import { parseSessionStatusMap } from "./session-state"
+import { resolveUserSharedProjectMounts } from "./shared-projects"
 import {
   DEFERRED_POST_MESSAGE_LIMIT,
   deferredPostPreludeFailure,
@@ -1310,6 +1311,7 @@ export async function fireCronJob(
       auth.chatKeys,
       auth.teamOpencodeAuth,
       resolveDesktopSharedVikingMode(db),
+      resolveUserSharedProjectMounts(db, job.userId),
     )
     db.touchDesktop(job.userId)
     const headers = {

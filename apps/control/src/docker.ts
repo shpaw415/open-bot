@@ -462,6 +462,150 @@ export type DesktopSharedVikingMode =
   | { mode: "external" }
   | null
 
+export type SharedProjectVolumeMount = {
+  slug: string
+  volume: string
+  mountPath: string
+  readOnly: boolean
+}
+
+const SHARED_PROJECT_SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+const SHARED_PROJECT_MOUNT_PREFIX = "/home/agent/workspace/shared/"
+
+export async function ensureSharedProjectVolume(slug: string): Promise<string> {
+  if (!SHARED_PROJECT_SLUG_RE.test(slug)) {
+    throw new Error(`invalid shared project slug: ${slug}`)
+  }
+  const volume = `ob-proj-${slug}`
+  const existed = await volumeExists(volume)
+  if (!existed) {
+    await docker(["volume", "create", volume], undefined, 30_000)
+    const helperImage = (await imageReady(opencodeImage))
+      ? opencodeImage
+      : (await imageReady(vikingImage))
+        ? vikingImage
+        : null
+    if (helperImage) {
+      await sh(
+        [
+          "docker",
+          "run",
+          "--rm",
+          "--entrypoint",
+          "sh",
+          "-v",
+          `${volume}:/proj`,
+          helperImage,
+          "-c",
+          "chown 1000:1000 /proj && chmod 755 /proj",
+        ],
+        undefined,
+        30_000,
+      ).catch(() => {})
+    }
+  }
+  return volume
+}
+
+export async function destroySharedProjectVolume(slug: string): Promise<void> {
+  if (!SHARED_PROJECT_SLUG_RE.test(slug)) return
+  const volume = `ob-proj-${slug}`
+  if (!(await volumeExists(volume))) return
+  const helperImage = (await imageReady(opencodeImage))
+    ? opencodeImage
+    : (await imageReady(vikingImage))
+      ? vikingImage
+      : null
+  if (helperImage) {
+    await sh(
+      [
+        "docker",
+        "run",
+        "--rm",
+        "--entrypoint",
+        "sh",
+        "-v",
+        `${volume}:/proj`,
+        helperImage,
+        "-c",
+        "find /proj -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +",
+      ],
+      undefined,
+      60_000,
+    ).catch(() => {})
+  }
+  await sh(["docker", "volume", "rm", "-f", volume], undefined, 60_000).catch(
+    () => {},
+  )
+}
+
+export async function destroyAllSharedProjectVolumes(): Promise<void> {
+  const listed = await sh(
+    ["docker", "volume", "ls", "-q", "--filter", "name=^ob-proj-"],
+    undefined,
+    30_000,
+  ).catch(() => ({ code: 1, stdout: "", stderr: "" }))
+  if (listed.code !== 0) return
+  for (const raw of listed.stdout.split("\n")) {
+    const vol = raw.trim()
+    if (!vol.startsWith("ob-proj-")) continue
+    const slug = vol.slice("ob-proj-".length)
+    if (SHARED_PROJECT_SLUG_RE.test(slug)) {
+      await destroySharedProjectVolume(slug)
+    }
+  }
+}
+
+export async function desktopSharedProjectMounts(
+  userId: string,
+): Promise<Array<{
+  volume: string
+  mountPath: string
+  readOnly: boolean
+}> | null> {
+  const n = names(userId)
+  const result = await sh(
+    ["docker", "inspect", "--format", "{{json .Mounts}}", n.opencode],
+    undefined,
+    15_000,
+  )
+  if (result.code !== 0) return null
+  try {
+    const parsed = JSON.parse(result.stdout) as unknown
+    if (!Array.isArray(parsed)) return null
+    const mounts: Array<{
+      volume: string
+      mountPath: string
+      readOnly: boolean
+    }> = []
+    for (const item of parsed) {
+      if (!item || typeof item !== "object") continue
+      const row = item as {
+        Type?: unknown
+        Name?: unknown
+        Destination?: unknown
+        RW?: unknown
+      }
+      if (
+        row.Type === "volume" &&
+        typeof row.Name === "string" &&
+        row.Name.startsWith("ob-proj-") &&
+        typeof row.Destination === "string" &&
+        row.Destination.startsWith(SHARED_PROJECT_MOUNT_PREFIX)
+      ) {
+        mounts.push({
+          volume: row.Name,
+          mountPath: row.Destination,
+          readOnly: row.RW === false,
+        })
+      }
+    }
+    return mounts.sort((a, b) => a.mountPath.localeCompare(b.mountPath))
+  } catch {
+    return null
+  }
+}
+
 const SHARED_VIKING_LOCK_KEY = "__shared_viking__"
 const DEFAULT_SHARED_VIKING_MEM_MB = 3072
 const DEFAULT_SHARED_VIKING_CPUS = 2
@@ -1380,6 +1524,7 @@ export async function startDesktop(
   chatKeys: ChatKeyEntry[] = [],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null = null,
   sharedViking: DesktopSharedVikingMode = null,
+  sharedProjectMounts: SharedProjectVolumeMount[] = [],
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
@@ -1408,6 +1553,7 @@ export async function startDesktop(
       chatKeys,
       teamOpencodeAuth,
       sharedViking,
+      sharedProjectMounts,
     )
   })
     .catch((error: unknown) => {
@@ -1522,6 +1668,7 @@ async function startDesktopInner(
   chatKeys: ChatKeyEntry[],
   teamOpencodeAuth: Record<string, OpencodeAuthEntry> | null,
   sharedViking: DesktopSharedVikingMode = null,
+  sharedProjectMounts: SharedProjectVolumeMount[] = [],
 ) {
   const n = names(userId)
   if (
@@ -1654,6 +1801,15 @@ async function startDesktopInner(
     ? desktop.llmToken
     : vikingUserKey(desktop.vikingKey)
 
+  const sharedProjectVolumeArgs: string[] = []
+  for (const mount of sharedProjectMounts) {
+    await ensureSharedProjectVolume(mount.slug)
+    sharedProjectVolumeArgs.push(
+      "-v",
+      `${mount.volume}:${mount.mountPath}${mount.readOnly ? ":ro" : ""}`,
+    )
+  }
+
   let createdOpencode = false
   const opencodeArgs = [
     "--name",
@@ -1707,6 +1863,7 @@ async function startDesktopInner(
     `${n.usrLocal}:/usr/local`,
     "-v",
     `${n.home}:/home/agent`,
+    ...sharedProjectVolumeArgs,
     "-v",
     `${n.x11}:/tmp/.X11-unix`,
     opencodeImage,

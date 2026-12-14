@@ -57,6 +57,7 @@ import {
   disconnectOpencodeProvider,
   enableOpencodeProvider,
   endpoint,
+  ensureSharedProjectVolume,
   isRunning,
   opencodeDisabledProviders,
   opencodeExec,
@@ -197,6 +198,7 @@ import {
 } from "./processes"
 import {
   isProjectManageRequest,
+  isSharedProjectPath,
   opencodeFileUrl,
   projectCategory,
   projectDir,
@@ -314,6 +316,15 @@ const vikingHealthAgentAnswers = new Map<
   { at: number; body: ReturnType<typeof vikingHealthSummary> }
 >()
 
+import {
+  listUserProjectsWithShared,
+  parseSharedProjectApiId,
+  resolveUserProject,
+  resolveUserSharedProjectMounts,
+  scheduleSharedProjectSync,
+  sharedProjectApiId,
+  usersWithSharedProjectAccess,
+} from "./shared-projects"
 import { handleVikingRestGateway } from "./viking-gateway"
 import { handleVikingMcp } from "./viking-mcp"
 import {
@@ -323,7 +334,9 @@ import {
 } from "./viking-models"
 import {
   accessibleVikingProjects,
+  assertProjectInput,
   canWriteCompanySpace,
+  projectAccountId,
   resolveUserProjectAccess,
 } from "./viking-projects"
 import {
@@ -341,7 +354,10 @@ import {
 import { createVikingSkills } from "./viking-skills"
 import { VIKING_REBUILD_REQUIRED } from "./viking-startup"
 import {
+  ensureUpstreamAccountIdentity,
+  resolveSharedVikingUpstream,
   resolveVikingTargetForUser,
+  vikingEmployeeUserId,
   vikingPersonalSkillsRoot,
 } from "./viking-target"
 import { COMPANY_ACCOUNT_ID } from "./viking-uri"
@@ -1336,6 +1352,7 @@ async function ensure(user: User, db: Db) {
     auth.chatKeys,
     auth.teamOpencodeAuth,
     resolveDesktopSharedVikingMode(db),
+    resolveUserSharedProjectMounts(db, user.id),
   )
   opencodeBases.delete(user.id)
   db.touchDesktop(user.id)
@@ -1639,21 +1656,114 @@ async function handleProjectManage(
 ): Promise<Response | null> {
   if (url.pathname === "/api/projects" && req.method === "GET") {
     return json({
-      projects: db.projects(user.id).map(({ id, name, path, createdAt }) => ({
-        id,
-        name,
-        path,
-        category: projectCategory(path),
-        createdAt,
-      })),
+      projects: listUserProjectsWithShared(db, user),
+      canCreateShared: user.role === "admin" && teamMode(db) === "team",
     })
   }
   if (url.pathname === "/api/projects" && req.method === "POST") {
     const body = await readJson(req)
+    if (body.shared === true) {
+      if (teamMode(db) !== "team" || user.role !== "admin") {
+        return json(
+          {
+            error:
+              "only admins in Team mode can create shared company projects",
+          },
+          403,
+        )
+      }
+      const rawName = String(body.name ?? "")
+      const rawSlug =
+        typeof body.slug === "string" && body.slug.trim()
+          ? body.slug
+          : (slugifyName(rawName) ?? "")
+      let parsed: ReturnType<typeof assertProjectInput>
+      try {
+        parsed = assertProjectInput({
+          slug: rawSlug,
+          name: rawName,
+          description:
+            typeof body.description === "string" ? body.description : "",
+          visibility: body.visibility === "company" ? "company" : "restricted",
+          requireSlug: true,
+        })
+      } catch (error) {
+        if (error instanceof HttpError) {
+          return json({ error: error.message, code: error.code }, error.status)
+        }
+        return json({ error: "invalid project input" }, 400)
+      }
+      if (!parsed.name)
+        return json({ error: "a project name is required" }, 400)
+      if (db.vikingProjectBySlug(parsed.slug)) {
+        return json(
+          { error: `a shared project "${parsed.slug}" already exists` },
+          409,
+        )
+      }
+      const now = Date.now()
+      const accountId = projectAccountId(parsed.slug)
+      const created = db.createVikingProject({
+        id: crypto.randomUUID(),
+        slug: parsed.slug,
+        name: parsed.name,
+        description: parsed.description ?? "",
+        visibility: parsed.visibility ?? "restricted",
+        accountId,
+        createdBy: user.id,
+        createdAt: now,
+        updatedAt: now,
+        archivedAt: null,
+      })
+      await ensureSharedProjectVolume(created.slug).catch((error) => {
+        console.error(
+          `shared project volume init ${created.slug}: ${error instanceof Error ? error.message : error}`,
+        )
+      })
+      if (sharedVikingActive(db)) {
+        try {
+          const upstream = await resolveSharedVikingUpstream(db)
+          await ensureUpstreamAccountIdentity(
+            upstream,
+            accountId,
+            vikingEmployeeUserId(user.id),
+            "admin",
+          )
+        } catch {
+          // best-effort: account also provisions lazily on first memory access
+        }
+      }
+      scheduleSharedProjectSync(
+        db,
+        hub,
+        db
+          .listUsers()
+          .filter((u) => !u.disabled)
+          .map((u) => u.id),
+      )
+      for (const u of db.listUsers()) {
+        if (!u.disabled) hub.emit(u.id, { type: "team.changed" })
+      }
+      const resolved = resolveUserProject(
+        db,
+        user,
+        sharedProjectApiId(created.id),
+      )
+      return json({ project: resolved })
+    }
     let name = projectName(body.name)
     const requested = resolveCustomProjectPath(body.path)
     if (!requested && body.path !== undefined && body.path !== "")
       return json({ error: "the folder must be under /home/agent" }, 400)
+    if (requested && isSharedProjectPath(requested)) {
+      return json(
+        {
+          error:
+            "folders under /home/agent/workspace/shared are managed as shared company projects",
+        },
+        400,
+      )
+    }
     if (!name && !requested)
       return json({ error: "a project name is required" }, 400)
     await ensure(user, db)
@@ -1697,12 +1807,23 @@ async function handleProjectManage(
         path: project.path,
         category: projectCategory(project.path),
         createdAt: project.createdAt,
+        shared: false,
+        readOnly: false,
       },
     })
   }
   const projectIdMatch = url.pathname.match(/^\/api\/projects\/([^/]+)$/)
   if (projectIdMatch && req.method === "DELETE") {
     const id = decodeURIComponent(projectIdMatch[1] ?? "")
+    if (parseSharedProjectApiId(id)) {
+      return json(
+        {
+          error:
+            "shared company projects are managed in Admin → Team → Company projects",
+        },
+        403,
+      )
+    }
     if (!db.deleteProject(id, user.id)) return json({ error: "not found" }, 404)
     hub.emit(user.id, { type: "projects.changed" })
     return json({ ok: true })
@@ -1711,6 +1832,15 @@ async function handleProjectManage(
     // Rename in place (#95): the id — and every reference to it — survives;
     // only the display name changes. The folder on disk never moves.
     const id = decodeURIComponent(projectIdMatch[1] ?? "")
+    if (parseSharedProjectApiId(id)) {
+      return json(
+        {
+          error:
+            "shared company projects are managed in Admin → Team → Company projects",
+        },
+        403,
+      )
+    }
     const body = await readJson(req)
     const name = projectName(body.name)
     if (!name) return json({ error: "a project name is required" }, 400)
@@ -1728,6 +1858,8 @@ async function handleProjectManage(
         path: existing.path,
         category: projectCategory(existing.path),
         createdAt: existing.createdAt,
+        shared: false,
+        readOnly: false,
       },
     })
   }
@@ -2459,6 +2591,7 @@ async function api(
         auth.chatKeys,
         auth.teamOpencodeAuth,
         resolveDesktopSharedVikingMode(db),
+        resolveUserSharedProjectMounts(db, user.id),
       ).catch(() => {})
       db.touchDesktop(user.id)
     }
@@ -3742,9 +3875,10 @@ async function api(
     /^\/api\/projects\/([^/]+)\/(files|file)$/,
   )
   if (projectRef && (req.method === "GET" || req.method === "PUT")) {
-    const project = db.projectById(
+    const project = resolveUserProject(
+      db,
+      user,
       decodeURIComponent(projectRef[1] ?? ""),
-      user.id,
     )
     if (!project) return json({ error: "not found" }, 404)
     const kind = projectRef[2]
@@ -3797,6 +3931,12 @@ async function api(
       })
     }
     if (kind === "file" && req.method === "PUT") {
+      if (project.readOnly) {
+        return json(
+          { error: "this shared project is read-only for your role" },
+          403,
+        )
+      }
       const path = projectSubpath(
         project.path,
         url.searchParams.get("path") ?? "",
@@ -3809,14 +3949,28 @@ async function api(
         return json({ error: "binary files cannot be saved here" }, 400)
       await ensure(user, db)
       await writeProjectFile(user.id, path, new TextEncoder().encode(raw))
+      if (project.shared && project.projectId) {
+        for (const peerId of usersWithSharedProjectAccess(
+          db,
+          project.projectId,
+        )) {
+          if (peerId !== user.id) {
+            hub.emit(peerId, {
+              type: "project.files",
+              properties: { files: [path] },
+            })
+          }
+        }
+      }
       return json({ ok: true })
     }
   }
   const projectSearch = url.pathname.match(/^\/api\/projects\/([^/]+)\/search$/)
   if (projectSearch && req.method === "GET") {
-    const project = db.projectById(
+    const project = resolveUserProject(
+      db,
+      user,
       decodeURIComponent(projectSearch[1] ?? ""),
-      user.id,
     )
     if (!project) return json({ error: "not found" }, 404)
     await ensure(user, db)
@@ -5397,7 +5551,11 @@ async function termUpgrade(
   if (!user) return json({ error: "unauthorized" }, 401)
   const match = url.pathname.match(/^\/api\/projects\/([^/]+)\/terminal$/)
   if (!match) return json({ error: "not found" }, 404)
-  const project = db.projectById(decodeURIComponent(match[1] ?? ""), user.id)
+  const project = resolveUserProject(
+    db,
+    user,
+    decodeURIComponent(match[1] ?? ""),
+  )
   if (!project) return json({ error: "not found" }, 404)
   await ensure(user, db)
   db.touchDesktop(user.id)

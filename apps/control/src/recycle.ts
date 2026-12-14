@@ -14,6 +14,7 @@ import { stopFileWatch } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { reapplyPluginSetup } from "./plugins-apply"
 import { fetchSessionStatusMap } from "./session-state"
+import { resolveUserSharedProjectMounts } from "./shared-projects"
 import {
   captureAdminOpenAiOauthIfNeeded,
   pushTeamOpencodeAuth,
@@ -97,6 +98,7 @@ for (const userId of db.desktopUserIds()) {
       auth.chatKeys,
       auth.teamOpencodeAuth,
       resolveDesktopSharedVikingMode(db),
+      resolveUserSharedProjectMounts(db, userId),
     )
     await pushTeamOpencodeAuth(db, userId).catch(() => null)
     db.touchDesktop(userId)
