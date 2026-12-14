@@ -6,10 +6,11 @@ export const vikingImage = "ghcr.io/volcengine/openviking:latest"
 export type PublishAnswers = {
   publishHost: string
   publishPort: number
+  publicUrl: string
 }
 
 export function renderDeployEnv(input: PublishAnswers) {
-  return `PUBLISH_HOST=${input.publishHost}\nPUBLISH_PORT=${input.publishPort}\n`
+  return `PUBLISH_HOST=${input.publishHost}\nPUBLISH_PORT=${input.publishPort}\nOPEN_BOT_PUBLIC_URL=${input.publicUrl}\n`
 }
 
 export function parseDeployEnv(source: string): Partial<PublishAnswers> {
@@ -26,7 +27,27 @@ export function parseDeployEnv(source: string): Partial<PublishAnswers> {
   return {
     publishHost: publishHost || undefined,
     publishPort: Number.isInteger(port) ? port : undefined,
+    publicUrl: values.get("OPEN_BOT_PUBLIC_URL"),
   }
+}
+
+export function validatePublicUrl(url: string) {
+  if (url === "") return []
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return [
+      "public url must be a full http(s) origin, e.g. https://bot.example.com",
+    ]
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    return ["public url must use http or https"]
+  }
+  if (parsed.pathname !== "/" || parsed.search !== "" || parsed.hash !== "") {
+    return ["public url must be the origin only — no path, query, or fragment"]
+  }
+  return []
 }
 
 export function validatePublish(input: PublishAnswers) {
@@ -41,6 +62,7 @@ export function validatePublish(input: PublishAnswers) {
   ) {
     errors.push("publish port must be 1-65535")
   }
+  errors.push(...validatePublicUrl(input.publicUrl))
   return errors
 }
 

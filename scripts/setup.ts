@@ -50,6 +50,11 @@ async function main() {
 
   step(3, "Write")
   console.log(`  url: http://${publish.publishHost}:${publish.publishPort}`)
+  console.log(
+    publish.publicUrl
+      ? `  public url: ${publish.publicUrl}`
+      : "  public url: none (local HTTP)",
+  )
   console.log("  OpenViking models and chat providers are set in the web UI.")
   if (!(await confirm("  Write deploy/.env?", true))) {
     console.log("aborted; nothing written")
@@ -96,7 +101,9 @@ async function main() {
     const code = await runInherit(command, args)
     if (code !== 0) process.exit(code)
   }
-  console.log(`\nopen http://${publish.publishHost}:${publish.publishPort}`)
+  console.log(
+    `\nopen ${publish.publicUrl || `http://${publish.publishHost}:${publish.publishPort}`}`,
+  )
   console.log("login: admin@localhost / changeme")
   console.log("the first login must set a new password")
   console.log("then set OpenViking models in Admin")
@@ -112,19 +119,39 @@ function loadPublish(): PublishAnswers {
   return {
     publishHost: parsed.publishHost || defaultPublishHost,
     publishPort: parsed.publishPort || defaultPublishPort,
+    publicUrl: parsed.publicUrl || "",
   }
 }
 
 async function collectPublish(
   current: PublishAnswers,
+  answered: Partial<PublishAnswers> = {},
 ): Promise<PublishAnswers> {
-  const publishHost = await ask("Host", current.publishHost)
-  const publishPort = await askInt("Port", current.publishPort, 1, 65535)
-  const next = { publishHost, publishPort }
+  const publishHost = await ask(
+    "Host",
+    answered.publishHost ?? current.publishHost,
+  )
+  const publishPort = await askInt(
+    "Port",
+    answered.publishPort ?? current.publishPort,
+    1,
+    65535,
+  )
+  console.log(
+    "  Public URL is the https origin users open (reverse proxy or domain);",
+  )
+  console.log(
+    "  leave empty for a local HTTP trial. Written as OPEN_BOT_PUBLIC_URL.",
+  )
+  const publicUrl = await ask(
+    "Public URL",
+    answered.publicUrl ?? current.publicUrl,
+  )
+  const next = { publishHost, publishPort, publicUrl }
   const errors = validatePublish(next)
   if (errors.length === 0) return next
   for (const error of errors) console.log(`  ${error}`)
-  return collectPublish(current)
+  return collectPublish(current, next)
 }
 
 async function missingTools() {
