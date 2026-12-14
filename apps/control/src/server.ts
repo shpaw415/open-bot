@@ -176,6 +176,7 @@ import {
   wakeDesktopForPage,
   withFrameQuery,
 } from "./plugin-pages"
+import { pluginSecretsFor } from "./plugin-secret-store"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
 import {
@@ -2254,6 +2255,7 @@ async function api(
     return secretRequests.handle(req, url, {
       userId,
       origin: bearer ? null : rpInfoFor(req, url, db).origin,
+      plugins: pluginSecretsFor(db, actor, hub),
       valid: async (id) =>
         !((await relayTargetError(db, actor, id)) instanceof Response),
       changed: (sessionId) =>

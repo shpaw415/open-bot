@@ -1,4 +1,5 @@
 import { expect, setSystemTime, test } from "bun:test"
+import type { PluginSecretTarget } from "./secret-requests"
 import { executeSecret, SecretRequests } from "./secret-requests"
 
 const origin = "https://dashboard.test"
@@ -9,6 +10,96 @@ const request = { sessionId, operation: "cloudflare.token.verify" }
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { ProtectedVault, slots } from "./protected-vault"
+
+type PluginRow = {
+  pluginId: string
+  pluginName: string
+  vaultSlugs: string[]
+  configKeys: string[]
+  state: { vault: Record<string, string>; config: Record<string, string> }
+  gone?: boolean
+}
+const pluginFixture = () => {
+  const plugins = new Map<string, PluginRow>()
+  const writes: { target: PluginSecretTarget; token: string; meta: unknown }[] =
+    []
+  let moveRevision = false
+  const adapter = {
+    target: (
+      owner: string,
+      pluginId: string,
+      kind: "vault" | "config",
+      key: string,
+    ): PluginSecretTarget | null => {
+      const row = plugins.get(`${owner}/${pluginId}`)
+      if (!row || row.gone) return null
+      if (
+        kind === "vault"
+          ? !row.vaultSlugs.includes(key)
+          : !row.configKeys.includes(key)
+      )
+        return null
+      const stored =
+        kind === "vault" ? row.state.vault[key] : row.state.config[key]
+      const suffix = moveRevision ? "!moved" : ""
+      return {
+        pluginId,
+        pluginName: row.pluginName,
+        kind,
+        key,
+        revision: `${stored ? "set" : "empty"}:0${suffix}`,
+      }
+    },
+    apply: async (
+      owner: string,
+      target: PluginSecretTarget,
+      token: string,
+      meta: unknown,
+    ) => {
+      writes.push({ target, token, meta })
+      const row = plugins.get(`${owner}/${target.pluginId}`)
+      if (!row || row.gone)
+        return { result: "refused" as const, note: "unavailable" }
+      const stored =
+        target.kind === "vault"
+          ? row.state.vault[target.key]
+          : row.state.config[target.key]
+      if (
+        `${stored ? "set" : "empty"}:0${moveRevision ? "!moved" : ""}` !==
+        target.revision
+      )
+        return { result: "refused" as const, note: "moved" }
+      if (target.kind === "vault") row.state.vault[target.key] = token
+      else row.state.config[target.key] = token
+      return { result: "accepted" as const }
+    },
+  }
+  return {
+    plugins,
+    writes,
+    adapter,
+    add: (
+      owner: string,
+      pluginId: string,
+      pluginName = "Weather Pro",
+      vaultSlugs: string[] = ["weather-key"],
+      configKeys: string[] = ["apiKey"],
+    ) => {
+      const row: PluginRow = {
+        pluginId,
+        pluginName,
+        vaultSlugs,
+        configKeys,
+        state: { vault: {}, config: {} },
+      }
+      plugins.set(`${owner}/${pluginId}`, row)
+      return row
+    },
+    moved: (value: boolean) => {
+      moveRevision = value
+    },
+  }
+}
 
 function fixture(ttl?: number, vault?: ProtectedVault) {
   const notices: string[] = []
@@ -22,12 +113,14 @@ function fixture(ttl?: number, vault?: ProtectedVault) {
     vault,
     async () => ["8.8.8.8"],
   )
+  const pf = pluginFixture()
   const agent = {
     origin: null,
     userId: "u",
     valid: async () => true,
     changed: () => {},
     wake: (_: string, text: string) => notices.push(text),
+    plugins: pf.adapter,
   }
   const dashboard = { ...agent, origin }
   async function call(
@@ -56,7 +149,16 @@ function fixture(ttl?: number, vault?: ProtectedVault) {
     expect(res.status).toBe(201)
     return `/${((await res.json()) as { id: string }).id}`
   }
-  return { call, create, bucket, agent, dashboard, notices, count: () => count }
+  return {
+    call,
+    create,
+    bucket,
+    agent,
+    dashboard,
+    notices,
+    count: () => count,
+    pf,
+  }
 }
 
 test("approval is atomic; exception text cannot reach a wake, response or listing", async () => {
@@ -219,7 +321,7 @@ test("application scopes survive reopen and expire during pending approval", asy
     for (const change of [
       { source: slots[0].target },
       { method: "POST" },
-      { source: target + "2" },
+      { source: `${target}2` },
     ])
       expect((await f.call("", f.agent, { ...use, ...change })).status).toBe(
         400,
@@ -386,4 +488,134 @@ test("trusted curl reads stdin and discards a reflected credential", async () =>
   } finally {
     server.stop(true)
   }
+})
+test("plugin.store saves into the plugin's own configuration and never dispatches", async () => {
+  const f = fixture()
+  const row = f.pf.add("u", "weather-pro")
+  const vaultRequest = {
+    sessionId,
+    operation: "plugin.store",
+    target: "plugin/weather-pro",
+    source: "weather-key",
+    account: "acct_1",
+  }
+  const configRequest = {
+    sessionId,
+    operation: "plugin.store",
+    target: "plugin/weather-pro",
+    source: "config/apiKey",
+  }
+  for (const bad of [
+    { ...vaultRequest, target: "plugin/Weather_Pro" },
+    { ...vaultRequest, target: "weather-pro" },
+    { ...vaultRequest, source: "undeclared" },
+    { ...vaultRequest, source: "vault/other" },
+    { ...configRequest, source: "config/notSecret", account: "a" },
+    { ...vaultRequest, source: "", target: "plugin/weather-pro" },
+    { ...vaultRequest, account: "bad account\n" },
+    { ...vaultRequest, target: "plugin/missing-plugin" },
+    {
+      ...vaultRequest,
+      destination: "https://api.example.org/x",
+      expiresIn: 3600,
+    },
+  ])
+    expect((await f.call("", f.agent, bad)).status).toBe(400)
+  expect(f.count()).toBe(0)
+  const res = await f.call("", f.agent, vaultRequest)
+  expect(res.status).toBe(201)
+  const card = (await res.json()) as {
+    id: string
+    label: string
+    action: string
+    url: string
+    method: string
+  }
+  expect(card.label).toBe("Weather Pro · vault key")
+  expect(card.action).toBe("Save API key for Weather Pro (weather-key)")
+  expect(card.url).toBe("plugin/weather-pro/weather-key")
+  expect(card.method).toBe("POST")
+  expect(JSON.stringify(card)).not.toContain(token)
+  const submit = await f.call(`/${card.id}/submit`, f.dashboard, {
+    sessionId,
+    token,
+  })
+  expect((await submit.json()).status).toBe("accepted")
+  expect(row.state.vault["weather-key"]).toBe(token)
+  expect(f.pf.writes[0]?.meta).toEqual({
+    account: "acct_1",
+    baseUrl: undefined,
+  })
+  expect(f.notices[0]).toContain("accepted")
+  expect(f.notices[0]).not.toContain(token)
+
+  // Secret-typed config setting path, plus the token never reaches execute.
+  const configRes = await f.call("", f.agent, configRequest)
+  expect(configRes.status).toBe(201)
+  const configCard = (await configRes.json()) as { id: string; label: string }
+  expect(configCard.label).toBe("Weather Pro · setting")
+  await f.call(`/${configCard.id}/submit`, f.dashboard, { sessionId, token })
+  expect(row.state.config.apiKey).toBe(token)
+  expect(f.count()).toBe(0)
+  f.bucket.clear()
+})
+test("plugin.store refuses stale values, unavailable plugins and bad tokens", async () => {
+  const f = fixture()
+  const row = f.pf.add("u", "weather-pro")
+  const input = {
+    sessionId,
+    operation: "plugin.store",
+    target: "plugin/weather-pro",
+    source: "weather-key",
+  }
+  const make = async () => {
+    const res = await f.call("", f.agent, input)
+    expect(res.status).toBe(201)
+    return `/${((await res.json()) as { id: string }).id}`
+  }
+  // Invalid token format refuses before anything is written and leaves the
+  // request pending (a mistyped value must not burn the approval).
+  let path = await make()
+  expect(
+    (
+      await f.call(`${path}/submit`, f.dashboard, {
+        sessionId,
+        token: "bad token!",
+      })
+    ).status,
+  ).toBe(400)
+  expect(row.state.vault["weather-key"]).toBeUndefined()
+  await f.call(`${path}/decline`, f.dashboard, { sessionId })
+  // A value that moved between request and submit refuses without a write.
+  path = await make()
+  f.pf.moved(true)
+  const stale = await f.call(`${path}/submit`, f.dashboard, {
+    sessionId,
+    token,
+  })
+  expect((await stale.json()).status).toBe("refused")
+  expect(f.notices.at(-1)).toContain("moved")
+  expect(row.state.vault["weather-key"]).toBeUndefined()
+  f.pf.moved(false)
+  // Plugin uninstalled between request and submit refuses without a write.
+  path = await make()
+  row.gone = true
+  const gone = await f.call(`${path}/submit`, f.dashboard, { sessionId, token })
+  expect((await gone.json()).status).toBe("refused")
+  expect(row.state.vault["weather-key"]).toBeUndefined()
+  // Another owner's plugin is invisible to the request.
+  row.gone = false
+  expect(
+    (
+      await f.call(
+        "",
+        { ...f.agent, userId: "other" },
+        {
+          ...input,
+          sessionId: "ses_other",
+        },
+      )
+    ).status,
+  ).toBe(400)
+  f.bucket.clear()
 })

@@ -14,6 +14,11 @@ ob-secret request --session SESSION --operation OP [--target TARGET] [--source S
     GET: repeat --query 'name=value' (unencoded). POST: --json '{"count":2}'
     Query and JSON are public request data. Never put credentials in them.
   vault.link | vault.revoke SLOT (link or unlink the matching protected token)
+  plugin.store               --target plugin/PLUGIN_ID --source SLUG|config/KEY
+    SLUG is one of the plugin's manifest vaultCreate keys; config/KEY is one of
+    its secret-typed settings. Optional --account A and --base-url URL ride a
+    vault slug (never a config key). Approval saves the token straight into the
+    plugin's own configuration; the agent never sees the value.
 ob-secret vault             List protected slot metadata. Use --source SLOT for a linked operation:
   github.repo.check         OWNER/REPO
   cloudflare.token.verify   (no target)
@@ -33,6 +38,7 @@ case ${1:-} in
     session='' operation='' target='' source=''
     destination='' method='' expiry=''
     auth_header='' json='' query=()
+    account='' base_url=''
     endpoints=()
     while (( $# )); do
       (( $# >= 2 )) || usage 2
@@ -48,11 +54,19 @@ case ${1:-} in
         --query) query+=("$2") ;;
         --endpoint) [[ -n $2 ]] || usage 2; endpoints+=("$2") ;;
         --json) [[ -n $2 ]] || usage 2; json=$2 ;;
+        --account) [[ -n $2 ]] || usage 2; account=$2 ;;
+        --base-url) [[ -n $2 ]] || usage 2; base_url=$2 ;;
         *) usage 2 ;;
       esac
       shift 2
     done
     [[ -n $session && -n $operation ]] || usage 2
+    if [[ $operation == plugin.store ]]; then
+      [[ $target =~ ^plugin/[a-z0-9][a-z0-9-]{1,62}$ && -n $source ]] || usage 2
+      [[ -z $destination$method$expiry$auth_header$json ]] || usage 2
+      (( ${#endpoints[@]} == 0 && ${#query[@]} == 0 )) || usage 2
+      [[ -z $account$base_url || $source != config/* ]] || usage 2
+    fi
     if [[ -n $destination$method$expiry$auth_header ]]; then
       [[ $operation == vault.store && $expiry =~ ^[0-9]{1,7}$ ]] || usage 2
       if [[ -n $destination$method ]]; then
@@ -65,13 +79,16 @@ case ${1:-} in
     routes=$(jq -cn --args '$ARGS.positional' -- "${endpoints[@]}")
     body=$(jq -cn --arg sessionId "$session" --arg operation "$operation" --arg target "$target" --arg source "$source" \
       --arg destination "$destination" --arg method "$method" --arg expiry "$expiry" \
-      --arg authHeader "$auth_header" --arg json "$json" --argjson routes "$routes" --args \
+      --arg authHeader "$auth_header" --arg json "$json" --argjson routes "$routes" \
+      --arg account "$account" --arg baseUrl "$base_url" --args \
       '{sessionId:$sessionId,operation:$operation,target:$target,source:$source}
        + (if $expiry == "" then {} else {expiresIn:($expiry|tonumber)} end)
        + (if $destination == "" then {} else {destination:$destination,method:$method} end)
        + (if ($routes|length)==0 then {} elif $operation=="vault.store" then {endpoints:$routes} else {endpoint:$routes[0]} end)
        + (if $authHeader == "" then {} else {authHeader:$authHeader} end)
        + (if $json == "" then {} else {json:$json} end)
+       + (if $account == "" then {} else {account:$account} end)
+       + (if $baseUrl == "" then {} else {baseUrl:$baseUrl} end)
        + (if ($ARGS.positional|length)>0 then {query:$ARGS.positional} else {} end)' -- "${query[@]}")
     set -- -H 'Content-Type: application/json' --data "$body" "$base" ;;
   status|cancel)

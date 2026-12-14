@@ -30,7 +30,7 @@ import { sh } from "./shell"
 
 // Minimal hub shape so routes holding a plain {emit} can defer restarts too
 // (EventHub satisfies it structurally).
-type PageHub = {
+export type PageHub = {
   emit: (userId: string, event: { type: string; properties?: unknown }) => void
 }
 
