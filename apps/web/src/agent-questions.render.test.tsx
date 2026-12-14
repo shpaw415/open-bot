@@ -23,7 +23,7 @@ import { noticeFromQuestionEvent } from "./notices"
 
 /**
  * A conversation's agent files a request (`ob-ask`): it is answered in
- * place at the end of the conversation and leaves a receipt, the thread
+ * place at the end of the conversation and its card leaves, the thread
  * list and bar say the conversation waits, and the request center gathers
  * every request with its history.
  */
@@ -125,7 +125,7 @@ afterAll(() => {
   if (registeredHere) GlobalRegistrator.unregister()
 })
 
-test("a conversation's request is answered in place, marks the thread, and leaves a receipt", async () => {
+test("a conversation's request is answered in place, marks the thread, and its card leaves", async () => {
   const net = install([question()])
   const view = await mount(
     <QuestionsProvider>
@@ -164,11 +164,10 @@ test("a conversation's request is answered in place, marks the thread, and leave
     expect(
       container.querySelector('[aria-label="En attente de votre réponse"]'),
     ).toBeNull()
-    // The card leaves the request's title and the answer behind instead of
-    // vanishing.
-    expect(view.container.querySelector("article")?.textContent).toBe(
-      "Publier le rapportVotre réponse : approuvé une fois",
-    )
+    // The card leaves at once: what became of the answer is the thread's
+    // own continuation message, never a stuck box in the conversation.
+    expect(container.querySelector(".ob-thread-questions")).toBeNull()
+    expect(container.textContent).not.toContain("Votre réponse")
   } finally {
     await view.close()
     net.restore()
@@ -209,7 +208,7 @@ test("a choice is sent as chosen, and an automation's request keeps its wording"
       path: "/api/questions/qc/answer",
       body: { action: "choice", index: 1 },
     })
-    expect(container.textContent).toContain("Votre réponse : B")
+    expect(container.querySelector(".ob-thread-questions")).toBeNull()
   } finally {
     await view.close()
     net.restore()
@@ -246,7 +245,7 @@ test("a choice is sent as chosen, and an automation's request keeps its wording"
       path: "/api/questions/qr/answer",
       body: { action: "reject" },
     })
-    expect(container.textContent).toContain("Votre réponse : refusé")
+    expect(container.querySelector(".ob-thread-questions")).toBeNull()
   } finally {
     await other.close()
     cron.restore()
@@ -416,8 +415,9 @@ test("a council member's request is the coordinator conversation's too: its log,
       path: "/api/questions/qm/answer",
       body: { action: "approve" },
     })
-    // Answered from the center, the receipt still lands in that log.
-    expect(container.textContent).toContain("Votre réponse : approuvé une fois")
+    // Answered from the center, the card leaves that log too.
+    expect(container.querySelector(".ob-thread-questions")).toBeNull()
+    expect(container.textContent).not.toContain("Votre réponse")
     expect(
       container.querySelector('[aria-label="En attente de votre réponse"]'),
     ).toBeNull()
@@ -533,9 +533,7 @@ test("an attention request hands over the agent's screen, then takes what the us
         text: "L’utilisateur a pris l’écran et indique avoir fait ce qui était demandé.",
       },
     })
-    expect(container.textContent).toContain(
-      "Votre réponse : l’écran a été pris puis rendu",
-    )
+    expect(container.querySelector(".ob-thread-questions")).toBeNull()
   } finally {
     await view.close()
     net.restore()

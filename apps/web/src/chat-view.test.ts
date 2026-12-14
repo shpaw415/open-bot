@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   agentFilePath,
+  answerReplyText,
   applyMessageDelta,
   type ChatMessage,
   chatImageUrl,
@@ -20,10 +21,40 @@ import {
   transcriptBubbles,
   turnError,
   visibleMessages,
+  visibleText,
   workspaceFileSrc,
   workspaceModel3dPath,
   workspaceModel3dSrc,
 } from "./chat-view"
+
+test("an answer continuation shows the user's wording, not the machine prompt", () => {
+  const continuation = (given: string) =>
+    `[ob-answer:q1] Réponse du tableau de bord : ${given}.\nDashboard response for this run only. Resume the original task from where you stopped.\n${JSON.stringify({ request: { title: "T" }, response: given })}`
+  expect(answerReplyText(continuation("Oui, publie-le"))).toBe(
+    "Réponse du tableau de bord : Oui, publie-le.",
+  )
+  expect(answerReplyText("normal message")).toBeNull()
+  const message: ChatMessage = {
+    info: { id: "m1", role: "user", time: { created: 1_000 } },
+    parts: [{ type: "text", text: continuation("approuvé une fois") }],
+  }
+  // The transcript, read-aloud and teach see the clean answer only — never
+  // the marker, the rules or the JSON payload.
+  expect(visibleText(message)).toBe(
+    "Réponse du tableau de bord : approuvé une fois.",
+  )
+  const bubbles = visibleMessages([message])
+  expect(bubbles).toHaveLength(1)
+  expect(bubbles[0]?.text).toBe(
+    "Réponse du tableau de bord : approuvé une fois.",
+  )
+  // A user message whose first part is other text is untouched.
+  const plain: ChatMessage = {
+    info: { id: "m2", role: "user", time: { created: 2_000 } },
+    parts: [{ type: "text", text: "plain words" }],
+  }
+  expect(visibleText(plain)).toBe("plain words")
+})
 
 test("modelActivity keeps the orb through the send-to-reply gap", () => {
   const running = {
