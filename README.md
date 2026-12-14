@@ -76,9 +76,17 @@ bun run setup
 The wizard asks for the publish host and port, then a public URL — the https
 origin users open (your domain or reverse-proxy host), written as
 `OPEN_BOT_PUBLIC_URL` in `deploy/.env`. Choose `127.0.0.1` as the host and
-`8787` as the port; leave the public URL empty for a local trial. Let the
-wizard write `deploy/.env`, then answer **no** to the install and start
-prompt so you can configure sign-in before the first launch.
+`8787` as the port; leave the public URL empty for a local trial. It then asks
+for every service setting compose consumes: the plugin **marketplace URL and
+instance token** (the catalogue, security reviews, and paid installs ride
+them — leave both empty only to run without the marketplace), a **GitHub
+token** for the desktop agents' gh/git identity, the **GitHub repo** plugin
+issues file to, the **Pages origin** serving app-tab frames, and whether
+session cookies are **Secure-only** (derived from the public URL: on for
+https, off for a plain-HTTP trial). Values are re-offered on a re-run and
+hand-added `deploy/.env` lines survive. Let the wizard write `deploy/.env`,
+then answer **no** to the install and start prompt so you can configure
+sign-in before the first launch.
 
 ### Choose how you'll connect
 

@@ -168,6 +168,8 @@ function InstallDialog({
     (target.priceCents ?? 0) > 0 ? (target.purchaseUrl ? true : null) : false,
   )
   const [checkoutUrl, setCheckoutUrl] = useState(target.purchaseUrl ?? "")
+  // null = unknown (older control plane or check failed).
+  const [hasMarketKey, setHasMarketKey] = useState<boolean | null>(null)
   const dev = isDevVersion(version)
 
   // Paid listings: check the requesting user's marketplace license so the
@@ -187,6 +189,7 @@ function InstallDialog({
         if (!alive) return
         setCheckoutUrl(license.checkoutUrl ?? target.purchaseUrl ?? "")
         setNeedsPurchase(!license.licensed)
+        setHasMarketKey(license.hasMarketplaceKey ?? null)
       })
       .catch(() => {
         // License check failure: let the install attempt surface the real
@@ -299,6 +302,15 @@ function InstallDialog({
                 marketplace (lifetime license, updates included). Buy it with
                 your marketplace account, then install here.
               </Typography>
+              {hasMarketKey === false ? (
+                <Alert severity="error">
+                  This account has no personal marketplace key — paid installs
+                  check <strong>your</strong> key and never the instance key,
+                  so the install is refused even if a purchase exists elsewhere.
+                  Create one at market.open-bot.app/account and paste it under
+                  Settings → Keys → Marketplace account.
+                </Alert>
+              ) : null}
               <Stack direction="row" spacing={1} alignItems="center">
                 <Button
                   variant="contained"
@@ -312,8 +324,8 @@ function InstallDialog({
                   Buy on the marketplace
                 </Button>
                 <Typography variant="caption" color="textSecondary">
-                  Paid installs use your personal marketplace key — set it under
-                  Policies.
+                  Paid installs check the marketplace account your personal
+                  key belongs to — set it under Keys (or Policies).
                 </Typography>
               </Stack>
             </Stack>
@@ -1052,6 +1064,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
+  const [warn, setWarn] = useState("")
   const [userKey, setUserKey] = useState<UserKeyInfo | null>(null)
   const [userValue, setUserValue] = useState("")
   const [userBusy, setUserBusy] = useState(false)
@@ -1079,13 +1092,21 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
     setBusy(true)
     setError("")
     setNotice("")
+    setWarn("")
     try {
-      await api("/api/plugins/marketplace/key", {
+      const body = (await api<{
+        ok?: boolean
+        verified?: boolean
+        warning?: string
+      }>("/api/plugins/marketplace/key", {
         method: "PUT",
         body: JSON.stringify({ key: value.trim() }),
-      })
+      })) as { ok?: boolean; verified?: boolean; warning?: string }
       setValue("")
-      setNotice("marketplace API key saved")
+      setNotice(
+        "instance fallback key saved — your own paid installs still need your personal key below",
+      )
+      if (body?.warning) setWarn(body.warning)
       void refresh()
       await load()
     } catch (caught) {
@@ -1115,13 +1136,23 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
     setUserBusy(true)
     setUserError("")
     setNotice("")
+    setWarn("")
     try {
-      await api("/api/plugins/marketplace/user-key", {
+      const body = (await api<{
+        ok?: boolean
+        verified?: boolean
+        warning?: string
+      }>("/api/plugins/marketplace/user-key", {
         method: "PUT",
         body: JSON.stringify({ key: userValue.trim() }),
-      })
+      })) as { ok?: boolean; verified?: boolean; warning?: string }
       setUserValue("")
-      setNotice("your marketplace key is saved — paid installs will use it")
+      setNotice(
+        body?.verified === false
+          ? "your marketplace key was saved, but the marketplace did not verify it — see the warning"
+          : "your marketplace key is saved — paid installs will use it",
+      )
+      if (body?.warning) setWarn(body.warning)
       await load()
     } catch (caught) {
       setUserError(caught instanceof Error ? caught.message : "failed to save")
@@ -1180,10 +1211,12 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
           </a>{" "}
           and create an API key under Account. Paste it below as{" "}
           <strong>your</strong> key — paid plugin installs ride your license,
-          and agent publishes attribute to your account.
+          and agent publishes attribute to your account. The same keys are
+          editable on the Keys tab.
         </Typography>
         {error ? <Alert severity="error">{error}</Alert> : null}
         {notice ? <Alert severity="success">{notice}</Alert> : null}
+        {warn ? <Alert severity="warning">{warn}</Alert> : null}
         <Stack
           direction="row"
           spacing={1}
@@ -1238,12 +1271,13 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
           <>
             <Divider />
             <Typography variant="caption" color="textSecondary">
-              Instance fallback key (admin) — used for free-plugin installs when
-              a user has no personal key.
+              Instance fallback key (admin) — used for free-plugin installs
+              when a user has no personal key. It never licenses a paid
+              install: paid installs check each user's own key below.
             </Typography>
             <Stack direction="row" spacing={1} alignItems="center">
               <TextField
-                label="Instance API key (obm_…)"
+                label="Instance fallback key (obm_…, not your personal key)"
                 type="password"
                 value={value}
                 onChange={(event) => setValue(event.currentTarget.value)}
@@ -1756,7 +1790,7 @@ function PluginManager({
       (section === "Catalogue" || section === "Policies") ? (
         <Alert severity="info">
           The marketplace is not configured on this instance. Paste a
-          marketplace API key under Policies (admin), or set
+          marketplace API key under Keys (admin), or set
           OPEN_BOT_MARKETPLACE_URL and OPEN_BOT_MARKETPLACE_TOKEN on the control
           plane.
         </Alert>

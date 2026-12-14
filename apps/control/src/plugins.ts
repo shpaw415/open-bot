@@ -931,6 +931,70 @@ async function licenseFor(
   }
 }
 
+// Proves a marketplace key is live before storing it: the marketplace's
+// license endpoint answers any listed plugin with 200 for a valid key and
+// 401/403 for an unknown or revoked one. A key the marketplace cannot vouch
+// for never licenses a paid install, so a silent save would only move the
+// failure downstream ("entered a key, still cannot download"). Unverified
+// when the marketplace itself cannot answer — that saves with a warning
+// instead of blocking on an outage.
+async function verifyMarketKey(
+  db: Db,
+  key: string,
+): Promise<{ state: "verified" | "rejected" | "unverified"; detail?: string }> {
+  // The key itself is the credential here: the marketplace's license
+  // endpoint authenticates a user key alone, so an instance without its own
+  // token can still verify personal keys.
+  if (marketplaceUrl === "") return { state: "unverified" }
+  let probe: Response
+  try {
+    const list = await marketplace(db, "/api/plugins?limit=1")
+    const body = (await list.json().catch(() => null)) as {
+      plugins?: { id?: string }[]
+    } | null
+    const id = body?.plugins?.[0]?.id
+    if (!id) return { state: "unverified" }
+    probe = await marketplace(
+      db,
+      `/api/plugins/${encodeURIComponent(id)}/license`,
+      {},
+      key,
+    )
+  } catch (error) {
+    if (
+      error instanceof HttpError &&
+      (error.status === 401 || error.status === 403)
+    )
+      return {
+        state: "rejected",
+        detail: `the marketplace rejected this key (${error.status})`,
+      }
+    return { state: "unverified" }
+  }
+  return probe.ok
+    ? { state: "verified" }
+    : {
+        state: "rejected",
+        detail: `the marketplace rejected this key (HTTP ${probe.status})`,
+      }
+}
+
+function marketKeyVerifyAnswer(
+  verify: Awaited<ReturnType<typeof verifyMarketKey>>,
+  hint: string,
+): { ok: true; hint: string; verified: boolean; warning?: string } {
+  if (verify.state === "verified") return { ok: true, hint, verified: true }
+  return {
+    ok: true,
+    hint,
+    verified: false,
+    warning:
+      verify.state === "rejected"
+        ? `${verify.detail ?? "the marketplace rejected this key"} — copy the whole obm_ string from market.open-bot.app/account and paste it again; this saved key will not license paid installs`
+        : "the marketplace could not be reached to verify this key — it was saved unverified and may not license paid installs",
+  }
+}
+
 export function guardMessage(manifest: PluginManifest): string {
   const name = GUARD_CRON_NAME(manifest.id)
   return [
@@ -1477,9 +1541,10 @@ export function handlePlugins(
 
   if (path === "/api/plugins/marketplace/key" && req.method === "PUT") {
     if (user.role !== "admin") return json({ error: "admin only" }, 403)
+    keepAlive()
     return req
       .json()
-      .then((body: Record<string, unknown>) => {
+      .then(async (body: Record<string, unknown>) => {
         const key = String(body.key ?? "").trim()
         if (!/^obm_[A-Za-z0-9_-]{24,120}$/.test(key)) {
           return json(
@@ -1487,8 +1552,11 @@ export function handlePlugins(
             400,
           )
         }
+        const verify = await verifyMarketKey(db, key)
+        if (verify.state === "rejected")
+          return json({ error: marketKeyVerifyAnswer(verify, "").warning }, 400)
         db.setSetting(MARKET_KEY_SETTING, key)
-        return json({ ok: true, hint: key.slice(-4) })
+        return json(marketKeyVerifyAnswer(verify, key.slice(-4)))
       })
       .catch(() => json({ error: "invalid json" }, 400))
   }
@@ -1508,9 +1576,10 @@ export function handlePlugins(
   }
 
   if (path === "/api/plugins/marketplace/user-key" && req.method === "PUT") {
+    keepAlive()
     return req
       .json()
-      .then((body: Record<string, unknown>) => {
+      .then(async (body: Record<string, unknown>) => {
         const key = String(body.key ?? "").trim()
         if (!/^obm_[A-Za-z0-9_-]{24,120}$/.test(key)) {
           return json(
@@ -1518,8 +1587,11 @@ export function handlePlugins(
             400,
           )
         }
+        const verify = await verifyMarketKey(db, key)
+        if (verify.state === "rejected")
+          return json({ error: marketKeyVerifyAnswer(verify, "").warning }, 400)
         db.setMarketplaceKey(user.id, key)
-        return json({ ok: true, hint: key.slice(-4) })
+        return json(marketKeyVerifyAnswer(verify, key.slice(-4)))
       })
       .catch(() => json({ error: "invalid json" }, 400))
   }
@@ -1600,6 +1672,8 @@ export function handlePlugins(
       .catch(() => json({ error: "license check failed" }, 502))
   }
 
+  // Proves a marketplace key is live before storing it — module scope below,
+  // beside licenseFor.
   const comments = path.match(/^\/api\/plugins\/market\/([^/]+)\/comments$/)
   if (comments && req.method === "GET") {
     const id = decodeURIComponent(comments[1] ?? "")
@@ -1820,10 +1894,25 @@ export function handlePlugins(
           )
         }
         // Paid premium plugins need a purchase on the requesting user's
-        // marketplace account (lifetime license, updates included). The 402
-        // carries the marketplace page so the dashboard can offer the Buy
-        // flow; agents get the same pointer in the error text.
+        // marketplace account (lifetime license, updates included). The
+        // marketplace never licenses the instance token — it cannot map it to
+        // a user — so an account without its own key is refused with the
+        // fix named, not the buy flow a purchase cannot satisfy.
         if ((detail.plugin.priceCents ?? 0) > 0) {
+          const hasOwnKey = userMarketKey(db, user.id) !== null
+          if (!hasOwnKey) {
+            return json(
+              {
+                error:
+                  "this premium plugin checks YOUR marketplace key, and your account has none — the instance key never licenses an install. Create one at market.open-bot.app/account, then paste it under Settings → Keys → Marketplace account.",
+                needsPurchase: true,
+                priceCents: detail.plugin.priceCents ?? null,
+                checkoutUrl: `${marketplaceUrl}/plugins/${encodeURIComponent(pluginId)}`,
+                hasMarketplaceKey: false,
+              },
+              402,
+            )
+          }
           const license = await licenseFor(db, pluginId, user.id).catch(
             () => null,
           )
@@ -1831,11 +1920,11 @@ export function handlePlugins(
             return json(
               {
                 error:
-                  "this premium plugin requires a one-time purchase — buy it on the marketplace page, then install again",
+                  "this premium plugin requires a purchase on the marketplace account your personal key belongs to — buy it on the marketplace page with that account, then install again",
                 needsPurchase: true,
                 priceCents: detail.plugin.priceCents ?? null,
                 checkoutUrl: `${marketplaceUrl}/plugins/${encodeURIComponent(pluginId)}`,
-                hasMarketplaceKey: userMarketKey(db, user.id) !== null,
+                hasMarketplaceKey: true,
               },
               402,
             )
