@@ -3,6 +3,7 @@ import {
   type ChatKeyEntry,
   captureOpencodeAuth,
   desktopBusy,
+  desktopSharedProjectMounts,
   desktopUsesSharedViking,
   removeBrokerOpenAiAuth,
   restartOpencode,
@@ -44,6 +45,10 @@ import {
   setTeamOpenAiOauth,
   teamOpenAiOauthPublic,
 } from "./openai-oauth-broker"
+import {
+  resolveUserSharedProjectMounts,
+  sharedProjectMountsMatch,
+} from "./shared-projects"
 import { system1ProviderById } from "./system1"
 import {
   getTeamOpencodeAuth,
@@ -262,8 +267,18 @@ async function applyTeamChangeForUser(
       const currentShared = await desktopUsesSharedViking(userId).catch(
         () => null,
       )
-      if (currentShared !== null && currentShared !== wantSharedViking) {
-        if (wantSharedViking && sharedVikingFailed) {
+      const desiredMounts = resolveUserSharedProjectMounts(db, userId)
+      const currentMounts = await desktopSharedProjectMounts(userId).catch(
+        () => null,
+      )
+      const vikingModeChanged =
+        currentShared !== null && currentShared !== wantSharedViking
+      const mountsChanged =
+        all &&
+        currentMounts !== null &&
+        !sharedProjectMountsMatch(currentMounts, desiredMounts)
+      if (vikingModeChanged || mountsChanged) {
+        if (vikingModeChanged && wantSharedViking && sharedVikingFailed) {
           applied.vikingSwitchSkipped = "shared_viking_failed"
         } else {
           const busy = await desktopBusy(userId, desktop).catch(() => true)
@@ -284,8 +299,10 @@ async function applyTeamChangeForUser(
                 auth.chatKeys,
                 auth.teamOpencodeAuth,
                 resolveDesktopSharedVikingMode(db),
+                desiredMounts,
               )
               applied.vikingSwitched = true
+              hub?.emit(userId, { type: "projects.changed" })
             } catch (error) {
               applied.vikingSwitchError =
                 error instanceof Error

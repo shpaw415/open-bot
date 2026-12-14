@@ -42,7 +42,12 @@ const labels = {
   rename: "Renommer le projet",
   remove: "Retirer de la liste",
 }
-const categories = { all: "Tous", general: "Généraux", plugins: "Extensions" }
+const categories = {
+  all: "Tous",
+  shared: "Partagés",
+  general: "Généraux",
+  plugins: "Extensions",
+}
 const collator = new Intl.Collator("fr", { numeric: true, sensitivity: "base" })
 const date = new Intl.DateTimeFormat("fr", { dateStyle: "medium" })
 
@@ -87,19 +92,26 @@ export function projectDraft(name: string, folder: string) {
 function ProjectDialog({
   action,
   projects,
+  canCreateShared,
   close,
   commit,
 }: {
   action: Action
   projects: ProjectInfo[]
+  canCreateShared: boolean
   close: () => void
   commit: (project: ProjectInfo, action: Action) => void
 }) {
   const target = "project" in action ? action.project : null
   const link = action.kind === "link"
   const remove = action.kind === "remove"
+  const create = action.kind === "create"
   const [name, setName] = useState(target?.name ?? "")
   const [folder, setFolder] = useState("")
+  const [shared, setShared] = useState(false)
+  const [visibility, setVisibility] = useState<"restricted" | "company">(
+    "restricted",
+  )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const heading = useId()
@@ -109,7 +121,9 @@ function ProjectDialog({
     (link
       ? draft.path
       : draft.slug
-        ? `/home/agent/workspace/${draft.slug}`
+        ? shared
+          ? `/home/agent/workspace/shared/${draft.slug}`
+          : `/home/agent/workspace/${draft.slug}`
         : "")
   const stale =
     target &&
@@ -124,7 +138,11 @@ function ProjectDialog({
       : draft.error ||
         (projects.some((p) => p.id !== target?.id && p.path === path)
           ? "Ce dossier est déjà lié."
-          : projects.some((p) => p.id !== target?.id && p.name === draft.name)
+          : !shared &&
+              projects.some(
+                (p) =>
+                  !p.shared && p.id !== target?.id && p.name === draft.name,
+              )
             ? "Ce nom est déjà utilisé."
             : "")
   const disabled =
@@ -149,6 +167,7 @@ function ProjectDialog({
           body: JSON.stringify({
             name: draft.name,
             ...(link ? { path: draft.path } : {}),
+            ...(create && shared ? { shared: true, visibility } : {}),
           }),
         })
         commit(project, action)
@@ -212,6 +231,42 @@ function ProjectDialog({
               />
             </label>
           )}
+          {create && canCreateShared && (
+            <>
+              <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <input
+                  type="checkbox"
+                  disabled={busy}
+                  checked={shared}
+                  onChange={(e) => setShared(e.currentTarget.checked)}
+                />
+                Partager avec l’équipe (dossier synchronisé sur les bureaux)
+              </label>
+              {shared && (
+                <label>
+                  Accès par défaut
+                  <select
+                    disabled={busy}
+                    value={visibility}
+                    onChange={(e) =>
+                      setVisibility(
+                        e.currentTarget.value === "company"
+                          ? "company"
+                          : "restricted",
+                      )
+                    }
+                  >
+                    <option value="restricted">
+                      Restreint (membres ajoutés dans Admin → Team)
+                    </option>
+                    <option value="company">
+                      Lecture pour toute l’entreprise
+                    </option>
+                  </select>
+                </label>
+              )}
+            </>
+          )}
           {remove ? (
             <p>
               « {target?.name} » disparaîtra de la liste et des mentions
@@ -224,7 +279,9 @@ function ProjectDialog({
                 ? "Seul le nom affiché change. Le dossier reste à son emplacement actuel."
                 : link
                   ? "Le dossier doit déjà exister sous /home/agent. Sans nom, le projet reprend celui du dossier."
-                  : "Open-bot crée ce dossier sur le bureau ou utilise son contenu s’il existe déjà."}
+                  : shared
+                    ? "Crée un volume partagé synchronisé automatiquement sur le bureau de chaque utilisateur ayant accès (gérez les membres dans Admin → Team)."
+                    : "Open-bot crée ce dossier sur le bureau ou utilise son contenu s’il existe déjà."}
             </p>
           )}
           {!remove && (
@@ -277,6 +334,7 @@ export function Projects({
   const visible = pathname === workspacePath("projects")
   const id = visible ? searchParam(nav.search, PARAM_PROJECT) : ""
   const [projects, setProjects] = useState<ProjectInfo[] | null>(null)
+  const [canCreateShared, setCanCreateShared] = useState(false)
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
   const [notice, setNotice] = useState("")
@@ -294,10 +352,14 @@ export function Projects({
     const request = ++generation.current
     setLoading(true)
     try {
-      const body = await api<{ projects: ProjectInfo[] }>("/api/projects")
+      const body = await api<{
+        projects: ProjectInfo[]
+        canCreateShared?: boolean
+      }>("/api/projects")
       if (request !== generation.current) return
       if (!Array.isArray(body.projects)) throw new Error("Invalid project list")
       setProjects(body.projects)
+      setCanCreateShared(Boolean(body.canCreateShared))
       setFailed(false)
     } catch {
       if (request === generation.current) setFailed(true)
@@ -356,7 +418,8 @@ export function Projects({
     )
     return groupProjects(filtered)
   }, [projects, sort, deferred])
-  const count = groups.general.length + groups.plugins.length
+  const count =
+    groups.shared.length + groups.general.length + groups.plugins.length
   function commit(project: ProjectInfo, change: Action) {
     generation.current++
     setProjects((old) => {
@@ -508,17 +571,19 @@ export function Projects({
               </button>
             </div>
             <div className="project-tools">
-              {(["all", "general", "plugins"] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  aria-pressed={category === key}
-                  onClick={() => setCategory(key)}
-                >
-                  {categories[key]} ·{" "}
-                  {key === "all" ? count : groups[key].length}
-                </button>
-              ))}
+              {(["all", "shared", "general", "plugins"] as const)
+                .filter((key) => key !== "shared" || groups.shared.length > 0)
+                .map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={category === key}
+                    onClick={() => setCategory(key)}
+                  >
+                    {categories[key]} ·{" "}
+                    {key === "all" ? count : groups[key].length}
+                  </button>
+                ))}
             </div>
             {!(category === "all" ? count : groups[category].length) && (
               <div className="project-empty">
@@ -534,7 +599,7 @@ export function Projects({
                 </button>
               </div>
             )}
-            {(["general", "plugins"] as const).map(
+            {(["shared", "general", "plugins"] as const).map(
               (key) =>
                 (category === "all" || category === key) &&
                 groups[key].length > 0 && (
@@ -558,7 +623,24 @@ export function Projects({
                             <code>{p.path}</code>
                           </span>
                         </button>
-                        <small>Créé le {date.format(p.createdAt)}</small>
+                        <small>
+                          {p.shared
+                            ? [
+                                p.archived
+                                  ? "Archivé · lecture seule"
+                                  : p.readOnly
+                                    ? "Lecture seule"
+                                    : p.role === "admin"
+                                      ? "Admin"
+                                      : "Éditeur",
+                                p.mountPending
+                                  ? "Montage en attente (tour actif)"
+                                  : null,
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")
+                            : `Créé le ${date.format(p.createdAt)}`}
+                        </small>
                         <div className="project-actions">
                           <button
                             type="button"
@@ -568,25 +650,29 @@ export function Projects({
                           >
                             <ContentCopyIcon />
                           </button>
-                          <button
-                            type="button"
-                            title="Renommer"
-                            aria-label={`Renommer ${p.name}`}
-                            onClick={() =>
-                              setAction({ kind: "rename", project: p })
-                            }
-                          >
-                            <EditIcon />
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={`Retirer ${p.name} de la liste`}
-                            onClick={() =>
-                              setAction({ kind: "remove", project: p })
-                            }
-                          >
-                            Retirer
-                          </button>
+                          {!p.shared && (
+                            <>
+                              <button
+                                type="button"
+                                title="Renommer"
+                                aria-label={`Renommer ${p.name}`}
+                                onClick={() =>
+                                  setAction({ kind: "rename", project: p })
+                                }
+                              >
+                                <EditIcon />
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Retirer ${p.name} de la liste`}
+                                onClick={() =>
+                                  setAction({ kind: "remove", project: p })
+                                }
+                              >
+                                Retirer
+                              </button>
+                            </>
+                          )}
                         </div>
                       </article>
                     ))}
@@ -600,6 +686,7 @@ export function Projects({
         <ProjectDialog
           action={action}
           projects={projects ?? []}
+          canCreateShared={canCreateShared}
           close={() => setAction(null)}
           commit={commit}
         />

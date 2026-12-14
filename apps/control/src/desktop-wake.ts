@@ -1,6 +1,7 @@
 import type { Db } from "@open-bot/db"
 import { startDesktop } from "./docker"
 import { resolveDesktopProviders } from "./key-vault"
+import { resolveUserSharedProjectMounts } from "./shared-projects"
 import { resolveDesktopSharedVikingMode } from "./viking-shared"
 
 export async function wakeDesktop(db: Db, userId: string): Promise<boolean> {
@@ -18,6 +19,7 @@ export async function wakeDesktop(db: Db, userId: string): Promise<boolean> {
     auth.chatKeys,
     auth.teamOpencodeAuth,
     resolveDesktopSharedVikingMode(db),
+    resolveUserSharedProjectMounts(db, userId),
   )
   db.touchDesktop(userId)
   return true

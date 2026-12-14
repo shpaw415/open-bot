@@ -124,6 +124,12 @@ find \
   '(' ! -user agent -o ! -group agent ')' \
   -exec chown -h agent:agent {} +
 chmod 1777 /tmp/.X11-unix
+if [ -d /home/agent/workspace/shared ]; then
+  chown agent:agent /home/agent/workspace/shared 2>/dev/null || true
+  for d in /home/agent/workspace/shared/*; do
+    [ -d "$d" ] && ! mountpoint -q "$d" && rmdir "$d" 2>/dev/null || true
+  done
+fi
 # Package restore can download for minutes on a slow mirror; run it in the
 # background so the desktop reports ready first. The delay lets plugin setup
 # commands grab the dpkg lock first; restore-apt waits for the lock too.

@@ -47,7 +47,24 @@ describe("group projects", () => {
     expect(grouped.general.map((p) => p.id)).toEqual(["3"])
   })
 
+  test("separates shared company projects from general and plugin projects", () => {
+    const grouped = groupProjects([
+      project({
+        id: "shared-1",
+        category: "shared",
+        shared: true,
+        path: "/home/agent/workspace/shared/acme",
+      }),
+      project({ id: "2", path: "/home/agent/workspace/shared/legacy" }),
+      project({ id: "3", path: "/home/agent/workspace/app" }),
+      project({ id: "4", path: "/home/agent/plugins-create/demo" }),
+    ])
+    expect(grouped.shared.map((p) => p.id)).toEqual(["shared-1", "2"])
+    expect(grouped.general.map((p) => p.id)).toEqual(["3"])
+    expect(grouped.plugins.map((p) => p.id)).toEqual(["4"])
+  })
+
   test("handles an empty list", () => {
-    expect(groupProjects([])).toEqual({ plugins: [], general: [] })
+    expect(groupProjects([])).toEqual({ shared: [], plugins: [], general: [] })
   })
 })

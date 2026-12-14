@@ -4,9 +4,14 @@ import {
   restoreSharedVikingVolume,
   withRestoreSource,
 } from "./backup"
-import { sharedVikingRunning, stopSharedViking } from "./docker"
+import {
+  ensureSharedProjectVolume,
+  sharedVikingRunning,
+  stopSharedViking,
+} from "./docker"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { scheduleSharedProjectSync, sharedProjectPath } from "./shared-projects"
 import {
   announceTeamChange,
   getTeamConfig,
@@ -127,6 +132,7 @@ function projectWithMembers(
     visibility: project.visibility,
     accountId: project.accountId,
     uri: projectVirtualRoot(project.slug),
+    desktopPath: sharedProjectPath(project.slug),
     createdBy: project.createdBy,
     createdAt: project.createdAt,
     updatedAt: project.updatedAt,
@@ -449,6 +455,11 @@ export async function handleAdminViking(
       updatedAt: now,
       archivedAt: null,
     })
+    await ensureSharedProjectVolume(project.slug).catch((error) => {
+      console.error(
+        `shared project volume init ${project.slug}: ${error instanceof Error ? error.message : error}`,
+      )
+    })
     let upstreamProvisioned = false
     if (sharedVikingActive(db)) {
       try {
@@ -464,14 +475,18 @@ export async function handleAdminViking(
         upstreamProvisioned = false
       }
     }
+    const allUsers = db.listUsers()
+    scheduleSharedProjectSync(
+      db,
+      hub,
+      allUsers.filter((u) => !u.disabled).map((u) => u.id),
+    )
     announceTeamChange(db, hub)
     const userMap = new Map(
-      db
-        .listUsers()
-        .map((u) => [
-          u.id,
-          { email: u.email, role: u.role, disabled: u.disabled },
-        ]),
+      allUsers.map((u) => [
+        u.id,
+        { email: u.email, role: u.role, disabled: u.disabled },
+      ]),
     )
     return json(
       {
@@ -508,6 +523,7 @@ export async function handleAdminViking(
     }
     hub?.emit(userId, { type: "team.changed" })
     hub?.emit(userId, { type: "catalog.changed" })
+    scheduleSharedProjectSync(db, hub, [userId])
     return json({ ok: true })
   }
 
@@ -551,6 +567,7 @@ export async function handleAdminViking(
     }
     hub?.emit(targetUser.id, { type: "team.changed" })
     hub?.emit(targetUser.id, { type: "catalog.changed" })
+    scheduleSharedProjectSync(db, hub, [targetUser.id])
     const userMap = new Map(
       db
         .listUsers()
@@ -604,14 +621,18 @@ export async function handleAdminViking(
       updatedAt: now,
     })
     if (!updated) return json({ error: "project not found" }, 404)
+    const allUsers = db.listUsers()
+    scheduleSharedProjectSync(
+      db,
+      hub,
+      allUsers.filter((u) => !u.disabled).map((u) => u.id),
+    )
     announceTeamChange(db, hub)
     const userMap = new Map(
-      db
-        .listUsers()
-        .map((u) => [
-          u.id,
-          { email: u.email, role: u.role, disabled: u.disabled },
-        ]),
+      allUsers.map((u) => [
+        u.id,
+        { email: u.email, role: u.role, disabled: u.disabled },
+      ]),
     )
     return json({ project: projectWithMembers(db, updated, userMap) })
   }
@@ -636,6 +657,15 @@ export async function handleAdminViking(
         upstreamDeleted = false
       }
     }
+    scheduleSharedProjectSync(
+      db,
+      hub,
+      db
+        .listUsers()
+        .filter((u) => !u.disabled)
+        .map((u) => u.id),
+      { destroyVolumeSlug: existing.slug },
+    )
     announceTeamChange(db, hub)
     return json({ ok: true, upstreamDeleted })
   }

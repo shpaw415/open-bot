@@ -9,6 +9,7 @@ import {
 } from "./backup"
 import {
   desktopPhase,
+  destroyAllSharedProjectVolumes,
   destroyDesktop,
   destroySharedViking,
   startDesktop,
@@ -26,6 +27,7 @@ import {
 import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
+import { resolveUserSharedProjectMounts } from "./shared-projects"
 import { resolveDesktopSharedVikingMode } from "./viking-shared"
 import { deleteUserMedia } from "./workspace-snapshots"
 
@@ -117,6 +119,7 @@ export async function resetDesktop(
         auth.chatKeys,
         auth.teamOpencodeAuth,
         resolveDesktopSharedVikingMode(db),
+        resolveUserSharedProjectMounts(db, userId),
       ).catch(() => {})
     }
   }
@@ -169,6 +172,8 @@ export async function restoreDesktopVolumes(
           auth.model3d,
           auth.chatKeys,
           auth.teamOpencodeAuth,
+          resolveDesktopSharedVikingMode(db),
+          resolveUserSharedProjectMounts(db, userId),
         ).catch(() => {})
       }
     }
@@ -231,6 +236,15 @@ export async function factoryResetControl(db: Db): Promise<string> {
   } catch (error) {
     errors.push(
       error instanceof Error ? error.message : "shared viking destroy failed",
+    )
+  }
+  try {
+    await destroyAllSharedProjectVolumes()
+  } catch (error) {
+    errors.push(
+      error instanceof Error
+        ? error.message
+        : "shared project volume destroy failed",
     )
   }
   db.close()

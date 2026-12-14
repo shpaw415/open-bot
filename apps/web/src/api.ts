@@ -278,6 +278,7 @@ export type AdminVikingProject = {
   visibility: VikingProjectVisibility
   accountId: string
   uri: string
+  desktopPath?: string
   createdBy: string | null
   createdAt: number
   updatedAt: number

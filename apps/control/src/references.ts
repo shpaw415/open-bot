@@ -6,6 +6,10 @@ import { listPersonas } from "./personas"
 import { pluginPageJson } from "./plugin-pages"
 import { slugifyName } from "./projects"
 import { desktopReports, summarizeByPlugin } from "./reports"
+import {
+  resolveUserSharedProjectMounts,
+  sharedProjectApiId,
+} from "./shared-projects"
 import { sharedVikingActive } from "./team"
 import { accessibleVikingProjects } from "./viking-projects"
 import { createVikingSkills } from "./viking-skills"
@@ -150,7 +154,7 @@ export const refSections: Record<string, RefSection> = {
 }
 
 async function projectItems(db: Db, userId: string): Promise<RefItem[]> {
-  return db.projects(userId).map((project) => {
+  const personal: RefItem[] = db.projects(userId).map((project) => {
     const aliases = new Set<string>()
     const base = project.path.replace(/\/+$/g, "").split("/").pop() ?? ""
     if (base) aliases.add(base)
@@ -165,6 +169,29 @@ async function projectItems(db: Db, userId: string): Promise<RefItem[]> {
       hint: `the project root directory is ${project.path} in the desktop container; create, read and edit files there`,
     }
   })
+  const shared: RefItem[] = resolveUserSharedProjectMounts(db, userId).map(
+    (mount) => {
+      const aliases = new Set<string>([mount.slug])
+      const nameSlug = slugifyName(mount.name)
+      if (nameSlug) aliases.add(nameSlug)
+      aliases.delete(mount.name)
+      const accessLabel = mount.archived
+        ? "shared, archived read-only"
+        : mount.readOnly
+          ? `shared, ${mount.role} read-only`
+          : `shared, ${mount.role} read-write`
+      return {
+        id: sharedProjectApiId(mount.projectId),
+        name: mount.name,
+        aliases: [...aliases],
+        detail: `shared project directory ${mount.mountPath} (${accessLabel})`,
+        hint: mount.readOnly
+          ? `the shared company project directory is ${mount.mountPath} in the desktop container (mounted read-only for your role; read files there)`
+          : `the shared company project directory is ${mount.mountPath} in the desktop container (synced live with team members who have access; create, read and edit files there)`,
+      }
+    },
+  )
+  return [...shared, ...personal]
 }
 
 function compact(text: string, max = 200): string {

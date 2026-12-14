@@ -1,16 +1,29 @@
 export const PROJECTS_ROOT = "/home/agent/workspace"
 
+export const SHARED_PROJECTS_ROOT = "/home/agent/workspace/shared"
+
 export const PLUGINS_ROOT = "/home/agent/plugins-create"
 
-export type ProjectCategory = "plugins" | "general"
+export type ProjectCategory = "shared" | "plugins" | "general"
 
-// Plugin scaffolds (ob-plugin new) live under ~/plugins-create; projects
-// pointing there are grouped under the "plugins" sub-category in the
-// dashboard project list.
+// Plugin scaffolds (ob-plugin new) live under ~/plugins-create; shared company
+// projects live under ~/workspace/shared/<slug>.
 export function projectCategory(path: string): ProjectCategory {
+  if (
+    path === SHARED_PROJECTS_ROOT ||
+    path.startsWith(`${SHARED_PROJECTS_ROOT}/`)
+  ) {
+    return "shared"
+  }
   return path === PLUGINS_ROOT || path.startsWith(`${PLUGINS_ROOT}/`)
     ? "plugins"
     : "general"
+}
+
+export function isSharedProjectPath(path: string): boolean {
+  return (
+    path === SHARED_PROJECTS_ROOT || path.startsWith(`${SHARED_PROJECTS_ROOT}/`)
+  )
 }
 
 const SLUG_MAX = 64
