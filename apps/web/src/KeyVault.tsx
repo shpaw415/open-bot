@@ -14,7 +14,7 @@ import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
-import { ExtensionIcon, VpnKeyIcon } from "./icons"
+import { ExtensionIcon, StoreIcon, VpnKeyIcon } from "./icons"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { useTeamMode } from "./team"
@@ -215,6 +215,226 @@ export function VaultShortcut({
       </Button>
       {open && <KeyVault isAdmin={isAdmin} onClose={() => setOpen(false)} />}
     </>
+  )
+}
+
+type MarketKeyInfo = {
+  configured: boolean
+  hint: string | null
+  source: "account" | "instance"
+}
+
+type MarketUserKeyInfo = { set: boolean; hint: string | null }
+
+const noVerifyNote =
+  "your key was saved, but the marketplace did not verify it — it may not license paid installs"
+
+// The marketplace keys are not vault entries (they live in their own store on
+// the control plane), but they belong here so every key has one home. Both
+// write through the same routes the Plugins tab's Policies section uses, so
+// the two surfaces cannot drift.
+function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
+  const [info, setInfo] = useState<MarketKeyInfo | null>(null)
+  const [userKey, setUserKey] = useState<MarketUserKeyInfo | null>(null)
+  const [userValue, setUserValue] = useState("")
+  const [instanceValue, setInstanceValue] = useState("")
+  const [busy, setBusy] = useState("")
+  const [error, setError] = useState("")
+  const [saved, setSaved] = useState("")
+  const [warn, setWarn] = useState("")
+  useDirtyFlag(!!userValue || !!instanceValue || !!busy)
+
+  const load = useCallback(() => {
+    return Promise.all([
+      api<MarketKeyInfo>("/api/plugins/marketplace/key").catch(() => null),
+      api<MarketUserKeyInfo>("/api/plugins/marketplace/user-key").catch(
+        () => null,
+      ),
+    ]).then(([keyInfo, ownKey]) => {
+      setInfo(keyInfo)
+      setUserKey(ownKey)
+    })
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  async function run(
+    step: string,
+    action: () => Promise<void | { warning?: string; verified?: boolean }>,
+    note: string,
+  ) {
+    setBusy(step)
+    setError("")
+    setSaved("")
+    setWarn("")
+    try {
+      const body = await action()
+      setUserValue("")
+      setInstanceValue("")
+      await load()
+      if (body?.warning) setWarn(body.warning)
+      else if (body?.verified === false) setWarn(noVerifyNote)
+      else setSaved(note)    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "request failed")
+    } finally {
+      setBusy("")
+    }
+  }
+
+  const userRow = (
+    <Stack spacing={1}>
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+        <Chip
+          size="small"
+          color={userKey?.set ? "success" : undefined}
+          label={userKey?.set ? `Your key …${userKey.hint ?? ""}` : "Not set"}
+        />
+        <Typography variant="body2" color="textSecondary">
+          Paid plugin installs check the marketplace account this key belongs
+          to, and agent publishes attribute to it — the instance fallback key
+          never licenses a paid install. Stays personal in team mode.
+        </Typography>
+      </Stack>
+      <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+        <TextField
+          label="Your marketplace key (obm_…)"
+          type="password"
+          value={userValue}
+          disabled={busy !== ""}
+          onChange={(event) => setUserValue(event.currentTarget.value)}
+          sx={{ flex: 1, minWidth: 220 }}
+        />
+        <Button
+          variant="contained"
+          disabled={busy !== "" || !userValue.trim()}
+          onClick={() =>
+            void run(
+              "user",
+              () =>
+                api<{ warning?: string; verified?: boolean }>(
+                  "/api/plugins/marketplace/user-key",
+                  {
+                    method: "PUT",
+                    body: JSON.stringify({ key: userValue.trim() }),
+                  },
+                ),
+              "Saved your marketplace key.",
+            )
+          }
+        >
+          Save
+        </Button>
+        {userKey?.set ? (
+          <Button
+            variant="text"
+            disabled={busy !== ""}
+            onClick={() =>
+              void run(
+                "user",
+                () =>
+                  api("/api/plugins/marketplace/user-key", {
+                    method: "DELETE",
+                  }).then(() => undefined),
+                "Removed your marketplace key.",
+              )
+            }
+          >
+            Remove
+          </Button>
+        ) : null}
+      </Stack>
+    </Stack>
+  )
+
+  return (
+    <ConfigSection
+      icon={<StoreIcon />}
+      title="Marketplace account"
+      description="Sign in at market.open-bot.app → Account to create an API key, then paste it here. Same keys as the Plugins tab's Policies section."
+    >
+      <Stack spacing={1.5}>
+        {error ? <Alert severity="error">{error}</Alert> : null}
+        {saved ? <Alert severity="success">{saved}</Alert> : null}
+        {warn ? <Alert severity="warning">{warn}</Alert> : null}
+        {userRow}
+        {isAdmin ? (
+          <Stack spacing={1}>
+            <Divider />
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+              <Chip
+                size="small"
+                variant="outlined"
+                label={
+                  info?.configured && info.source === "account"
+                    ? `Instance key …${info.hint ?? ""}`
+                    : info?.configured
+                      ? "env token"
+                      : "Not set"
+                }
+              />
+              <Typography variant="body2" color="textSecondary">
+                Instance fallback key (admin) — used for free-plugin installs
+                when a user has no personal key. It never licenses a paid
+                install. Empty falls back to the OPEN_BOT_MARKETPLACE_TOKEN
+                control-plane env.
+              </Typography>
+            </Stack>
+            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+              <TextField
+                label="Instance fallback key (obm_…, not your personal key)"
+                type="password"
+                value={instanceValue}
+                disabled={busy !== ""}
+                onChange={(event) =>
+                  setInstanceValue(event.currentTarget.value)
+                }
+                sx={{ flex: 1, minWidth: 220 }}
+              />
+              <Button
+                variant="contained"
+                disabled={busy !== "" || !instanceValue.trim()}
+                onClick={() =>
+                  void run(
+                    "instance",
+                    () =>
+                      api<{ warning?: string; verified?: boolean }>(
+                        "/api/plugins/marketplace/key",
+                        {
+                          method: "PUT",
+                          body: JSON.stringify({ key: instanceValue.trim() }),
+                        },
+                      ),
+                    "Saved the instance fallback key — your own paid installs still need your personal key above.",
+                  )
+                }
+              >
+                Save
+              </Button>
+              {info?.source === "account" ? (
+                <Button
+                  variant="text"
+                  disabled={busy !== ""}
+                  onClick={() =>
+                    void run(
+                      "instance",
+                      () =>
+                        api("/api/plugins/marketplace/key", {
+                          method: "DELETE",
+                        }).then(() => undefined),
+                      "Removed the instance fallback key.",
+                    )
+                  }
+                >
+                  Remove
+                </Button>
+              ) : null}
+            </Stack>
+          </Stack>
+        ) : null}
+      </Stack>
+    </ConfigSection>
   )
 }
 
@@ -592,6 +812,7 @@ export function KeyVault({
           </Stack>
         </ConfigSection>
       ) : null}
+      <MarketplaceKeys isAdmin={isAdmin} />
     </Stack>
   )
   if (!onClose) return content

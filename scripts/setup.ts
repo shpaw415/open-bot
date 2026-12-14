@@ -4,14 +4,18 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { networkInterfaces } from "node:os"
 import { join } from "node:path"
 import {
+  defaultGithubRepo,
+  defaultMarketplaceUrl,
   defaultPublishHost,
   defaultPublishPort,
   manualCommands,
-  type PublishAnswers,
+  type DeployAnswers,
+  type ParsedDeployEnv,
   parseDeployEnv,
   renderDeployEnv,
   stubAiSource,
   validatePublish,
+  validateServices,
   vikingImage,
 } from "./setup-config.ts"
 
@@ -43,17 +47,39 @@ async function main() {
   }
   console.log("  bun, docker, compose, daemon ok")
 
+  const env = loadDeployEnv()
   step(2, "Publish address")
   const hints = ipv4Hosts()
   if (hints.length > 0) console.log(`  addresses: ${hints.join(", ")}`)
-  const publish = await collectPublish(loadPublish())
+  const publish = await collectPublish(env.answers)
+  step(3, "Services")
+  const services = await collectServices(publish.publicUrl, env.answers)
+  const answers: DeployAnswers = { ...publish, ...services }
 
-  step(3, "Write")
-  console.log(`  url: http://${publish.publishHost}:${publish.publishPort}`)
+  step(4, "Write")
+  console.log(`  url: http://${answers.publishHost}:${answers.publishPort}`)
   console.log(
-    publish.publicUrl
-      ? `  public url: ${publish.publicUrl}`
+    answers.publicUrl
+      ? `  public url: ${answers.publicUrl}`
       : "  public url: none (local HTTP)",
+  )
+  console.log(
+    answers.marketplaceUrl
+      ? `  marketplace: ${answers.marketplaceUrl} (token …${answers.marketplaceToken.slice(-4)})`
+      : "  marketplace: off (no catalogue, installs, or paid plugins)",
+  )
+  console.log(
+    answers.githubToken
+      ? `  github token: set (repo ${answers.githubRepo})`
+      : "  github token: none (desktop agents get no gh/git identity)",
+  )
+  console.log(
+    answers.pagesOrigin
+      ? `  pages origin: ${answers.pagesOrigin}`
+      : "  pages origin: none (app-tab frames run sandboxed)",
+  )
+  console.log(
+    `  secure cookies: ${answers.cookieSecure ? "on (https origins only)" : "off (plain HTTP works)"}`,
   )
   console.log("  OpenViking models and chat providers are set in the web UI.")
   if (!(await confirm("  Write deploy/.env?", true))) {
@@ -61,14 +87,19 @@ async function main() {
     return
   }
   mkdirSync(join(root, "deploy"), { recursive: true })
-  writeFileSync(envPath, renderDeployEnv(publish), { mode: 0o600 })
+  writeFileSync(
+    envPath,
+    renderDeployEnv(answers, env.others),
+    { mode: 0o600 },
+  )
   console.log(`  wrote ${envPath}`)
   if (!existsSync(aiPath)) {
+    mkdirSync(join(root, "config"), { recursive: true })
     writeFileSync(aiPath, stubAiSource(), { mode: 0o600 })
     console.log(`  wrote ${aiPath}`)
   }
 
-  step(4, "Bring up")
+  step(5, "Bring up")
   const start = await confirm(
     "  Install, build images, pull OpenViking, and start Compose?",
     true,
@@ -102,7 +133,7 @@ async function main() {
     if (code !== 0) process.exit(code)
   }
   console.log(
-    `\nopen ${publish.publicUrl || `http://${publish.publishHost}:${publish.publishPort}`}`,
+    `\nopen ${answers.publicUrl || `http://${answers.publishHost}:${answers.publishPort}`}`,
   )
   console.log("login: admin@localhost / changeme")
   console.log("the first login must set a new password")
@@ -111,29 +142,24 @@ async function main() {
 }
 
 function step(n: number, title: string) {
-  console.log(`\n${n}/4 ${title}`)
+  console.log(`\n${n}/5 ${title}`)
 }
 
-function loadPublish(): PublishAnswers {
-  const parsed = parseDeployEnv(readText(envPath) ?? "")
-  return {
-    publishHost: parsed.publishHost || defaultPublishHost,
-    publishPort: parsed.publishPort || defaultPublishPort,
-    publicUrl: parsed.publicUrl || "",
-  }
+function loadDeployEnv(): ParsedDeployEnv {
+  return parseDeployEnv(readText(envPath) ?? "")
 }
 
 async function collectPublish(
-  current: PublishAnswers,
-  answered: Partial<PublishAnswers> = {},
-): Promise<PublishAnswers> {
+  saved: Partial<DeployAnswers>,
+  answered: Partial<DeployAnswers> = {},
+): Promise<PublishAnswersShape> {
   const publishHost = await ask(
     "Host",
-    answered.publishHost ?? current.publishHost,
+    answered.publishHost ?? saved.publishHost ?? defaultPublishHost,
   )
   const publishPort = await askInt(
     "Port",
-    answered.publishPort ?? current.publishPort,
+    answered.publishPort ?? saved.publishPort ?? defaultPublishPort,
     1,
     65535,
   )
@@ -145,13 +171,120 @@ async function collectPublish(
   )
   const publicUrl = await ask(
     "Public URL",
-    answered.publicUrl ?? current.publicUrl,
+    answered.publicUrl ?? saved.publicUrl ?? "",
   )
   const next = { publishHost, publishPort, publicUrl }
   const errors = validatePublish(next)
   if (errors.length === 0) return next
   for (const error of errors) console.log(`  ${error}`)
-  return collectPublish(current, next)
+  return collectPublish(saved, { ...answered, ...next })
+}
+
+type PublishAnswersShape = {
+  publishHost: string
+  publishPort: number
+  publicUrl: string
+}
+
+async function collectServices(
+  publicUrl: string,
+  saved: Partial<DeployAnswers>,
+  answered: Partial<DeployAnswers> = {},
+): Promise<ServiceAnswersShape> {
+  console.log(
+    "  The marketplace serves the plugin catalogue, security reviews, and",
+  )
+  console.log(
+    "  paid installs. Without it, plugins only install from local paths.",
+  )
+  const marketplaceUrl = await ask(
+    "Marketplace URL",
+    answered.marketplaceUrl ??
+      saved.marketplaceUrl ??
+      defaultMarketplaceUrl,
+  )
+  console.log(
+    "  Its instance token (MARKETPLACE_TOKEN on the marketplace deployment)",
+  )
+  console.log("  rides publish relays and download counting. Input is masked.")
+  const marketplaceToken = await askSecret(
+    "Marketplace token",
+    answered.marketplaceToken ?? saved.marketplaceToken ?? "",
+  )
+  if (marketplaceUrl !== "" && marketplaceToken !== "") {
+    await checkMarketplace(marketplaceUrl, marketplaceToken)
+  }
+  console.log(
+    "  GitHub token gives the desktop agents their gh/git identity; empty skips.",
+  )
+  const githubToken = await askSecret(
+    "GitHub token",
+    answered.githubToken ?? saved.githubToken ?? "",
+  )
+  const githubRepo = await ask(
+    "GitHub repo for plugin issues",
+    answered.githubRepo ?? saved.githubRepo ?? defaultGithubRepo,
+  )
+  console.log(
+    "  Pages origin is the https origin serving plugin app-tab frames,",
+  )
+  console.log("  when one exists; usually empty.")
+  const pagesOrigin = await ask(
+    "Pages origin",
+    answered.pagesOrigin ?? saved.pagesOrigin ?? "",
+  )
+  const secureDefault = publicUrl.startsWith("https://")
+  console.log(
+    secureDefault
+      ? "  Secure-only session cookies suit an https public URL."
+  : "  Plain HTTP origins need cookies without the Secure flag or no login sticks.",
+  )
+  const cookieSecure = await confirm(
+    `  Secure-only session cookies`,
+    secureDefault,
+  )
+  const next = {
+    marketplaceUrl,
+    marketplaceToken,
+    githubToken,
+    githubRepo,
+    pagesOrigin,
+    cookieSecure,
+  }
+  const errors = validateServices(next)
+  if (errors.length === 0) return next
+  for (const error of errors) console.log(`  ${error}`)
+  return collectServices(publicUrl, saved, { ...answered, ...next })
+}
+
+type ServiceAnswersShape = {
+  marketplaceUrl: string
+  marketplaceToken: string
+  githubToken: string
+  githubRepo: string
+  pagesOrigin: string
+  cookieSecure: boolean
+}
+
+// Best-effort proof the marketplace answers before it is written to .env:
+// a wrong URL or token would otherwise surface only as catalogue and paid
+// install failures after bring-up.
+async function checkMarketplace(url: string, token: string) {
+  let response: Response
+  try {
+    response = await fetch(`${url.replace(/\/$/, "")}/api/plugins?limit=1`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(4_000),
+    })
+  } catch {
+    console.log("  could not reach the marketplace — continuing anyway")
+    return
+  }
+  if (response.ok) console.log("  marketplace answered ok")
+  else
+    console.log(
+      `  marketplace answered HTTP ${response.status} — check the URL and token, continuing anyway`,
+    )
 }
 
 async function missingTools() {
@@ -208,6 +341,19 @@ async function ask(label: string, current: string) {
   return answer === "" ? current : answer
 }
 
+// Secret input: keystrokes echo as *, the stored value never reprints. The
+// shown default is the saved token's tail so re-running setup can keep it
+// without exposing it.
+async function askSecret(label: string, current: string) {
+  const shown = current === "" ? " [empty]" : ` […${maskToken(current)}]`
+  const answer = await readLineHidden(`  ${label}${shown}: `)
+  return answer === "" ? current : answer.trim()
+}
+
+function maskToken(value: string) {
+  return value.length <= 4 ? "••••" : `••••${value.slice(-4)}`
+}
+
 async function askInt(
   label: string,
   current: number,
@@ -234,6 +380,14 @@ async function confirm(label: string, fallback: boolean): Promise<boolean> {
 }
 
 function readLine(prompt: string) {
+  return readLineRaw(prompt, false)
+}
+
+function readLineHidden(prompt: string) {
+  return readLineRaw(prompt, true)
+}
+
+function readLineRaw(prompt: string, hidden: boolean) {
   return new Promise<string>((resolve) => {
     const stdin = process.stdin
     const stdout = process.stdout
@@ -280,7 +434,7 @@ function readLine(prompt: string) {
           continue
         }
         value += char
-        stdout.write(char)
+        stdout.write(hidden ? "*" : char)
         rest = rest.slice(char.length)
       }
     }

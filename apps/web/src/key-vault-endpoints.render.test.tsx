@@ -64,6 +64,140 @@ test("vault save only sends the selected draft and preserves the other after ref
     host.remove()
   }
 })
+function passwordInput(container: ParentNode, label: string) {
+  const inputs = Array.from(
+    container.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+  )
+  const el = inputs.find((input) => {
+    // mui-lite renders <label> as a sibling of the input's wrapper div, so
+    // walk up to the field container before matching the label text.
+    let node: HTMLElement | null = input
+    for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement)
+      if (node.textContent?.includes(label)) return true
+    return false
+  })
+  if (!el) throw new Error(`Missing ${label}`)
+  return el
+}
+
+function enabledButton(label: string) {
+  const el = Array.from(document.querySelectorAll("button")).find(
+    (b) => b.textContent?.trim() === label && !b.disabled,
+  )
+  if (!el) throw new Error(`Missing enabled ${label}`)
+  return el
+}
+
+test("the Keys tab carries the marketplace account keys and saves through the marketplace routes", async () => {
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const original = globalThis.fetch
+  const writes: { url: string; body: unknown }[] = []
+  const deletes: string[] = []
+  globalThis.fetch = (async (url, init) => {
+    const path = String(url)
+    if (path.endsWith("/api/secrets/vault")) return Response.json({ slots: [] })
+    if (path.endsWith("/api/keys"))
+      return Response.json({
+        catalog: [
+          {
+            id: "cloudflare",
+            label: "Cloudflare",
+            usedBy: [],
+            fields: [{ id: "apiKey", secret: true, label: "API token" }],
+          },
+        ],
+        entries: [],
+        sources: {},
+      })
+    if (path.endsWith("/api/plugins/marketplace/key")) {
+      if (init?.method === "PUT") {
+        writes.push({ url: path, body: JSON.parse(String(init.body)) })
+        return Response.json({ ok: true })
+      }
+      if (init?.method === "DELETE") {
+        deletes.push("instance")
+        return Response.json({ ok: true })
+      }
+      return Response.json({
+        configured: true,
+        hint: "AB12",
+        source: "account",
+      })
+    }
+    if (path.endsWith("/api/plugins/marketplace/user-key")) {
+      if (init?.method === "PUT") {
+        writes.push({ url: path, body: JSON.parse(String(init.body)) })
+        return Response.json({ ok: true })
+      }
+      if (init?.method === "DELETE") {
+        deletes.push("user")
+        return Response.json({ ok: true })
+      }
+      return Response.json({ set: true, hint: "CD34" })
+    }
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    await act(async () => root.render(<KeyVault isAdmin />))
+    expect(document.body.innerText).toContain("Marketplace account")
+    expect(document.body.innerText).toContain(
+      "Instance fallback key (obm_…, not your personal key)",
+    )
+    const user = passwordInput(host, "Your marketplace key")
+    await type(user, "obm_userkey123456789012345678")
+    await act(async () => enabledButton("Save").click())
+    expect(writes.length).toBe(1)
+    expect(writes[0].url.endsWith("/api/plugins/marketplace/user-key")).toBe(
+      true,
+    )
+    expect(writes[0].body).toEqual({
+      key: "obm_userkey123456789012345678",
+    })
+    await act(async () => enabledButton("Remove").click())
+    expect(deletes).toEqual(["user"])
+    const instance = passwordInput(host, "Instance fallback key")
+    await type(instance, "obm_instkey123456789012345678")
+    await act(async () => enabledButton("Save").click())
+    expect(writes.length).toBe(2)
+    expect(writes[1].url.endsWith("/api/plugins/marketplace/key")).toBe(true)
+    expect(writes[1].body).toEqual({
+      key: "obm_instkey123456789012345678",
+    })
+  } finally {
+    globalThis.fetch = original
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})
+
+test("a non-admin sees no instance marketplace row on the Keys tab", async () => {
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const original = globalThis.fetch
+  globalThis.fetch = (async (url) => {
+    const path = String(url)
+    if (path.endsWith("/api/secrets/vault")) return Response.json({ slots: [] })
+    if (path.endsWith("/api/keys"))
+      return Response.json({ catalog: [], entries: [], sources: {} })
+    if (path.endsWith("/api/plugins/marketplace/key"))
+      return Response.json({ configured: false, hint: null, source: "instance" })
+    if (path.endsWith("/api/plugins/marketplace/user-key"))
+      return Response.json({ set: false, hint: null })
+    return Response.json({})
+  }) as typeof fetch
+  try {
+    await act(async () => root.render(<KeyVault />))
+    expect(document.body.innerText).toContain("Marketplace account")
+    expect(document.body.innerText).toContain("Your marketplace key")
+    expect(document.body.innerText).not.toContain("Instance fallback key")
+  } finally {
+    globalThis.fetch = original
+    await act(async () => root.unmount())
+    host.remove()
+  }
+})
+
 test("blank replacement, cancelled removal and cancelled test never issue requests", async () => {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
