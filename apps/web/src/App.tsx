@@ -56,7 +56,7 @@ import {
   SettingsIcon,
   SwapHorizIcon,
 } from "./icons"
-import { Login, SetCredentials } from "./Login"
+import { Login, LoginArrival, SetCredentials } from "./Login"
 import { createPopGuard } from "./nav-guard"
 import {
   clearNotices,
@@ -339,6 +339,18 @@ function ConfigCategories({
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null)
+  const [arriving, setArriving] = useState(false)
+  useEffect(() => {
+    if (!arriving) return
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
+    const finish = () => setArriving(false)
+    const timer = window.setTimeout(finish, 3450)
+    motion.addEventListener("change", finish)
+    return () => {
+      window.clearTimeout(timer)
+      motion.removeEventListener("change", finish)
+    }
+  }, [arriving])
   const [ready, setReady] = useState(false)
   const [path, setPath] = useState(
     typeof location !== "undefined" ? location.pathname : "/",
@@ -657,14 +669,28 @@ export function App() {
       </Stack>
     )
   }
-  if (!me) return <Login onLogin={setMe} />
+  function signedIn(next: Me) {
+    setArriving(
+      !next.mustChangePassword &&
+        window.matchMedia("(prefers-reduced-motion: no-preference)").matches,
+    )
+    setMe(next)
+  }
+
+  // Keep the active form and its live canvas mounted over the incoming shell.
+  const login = (
+    <LoginArrival.Provider value={arriving && me ? (me.language ?? "fr") : null}>
+      <Login onLogin={signedIn} />
+    </LoginArrival.Provider>
+  )
+  if (!me) return login
   if (me.mustChangePassword) return <SetCredentials me={me} onSaved={setMe} />
 
   // One shared, authenticated plugin list for the whole shell: the Apps view,
   // Settings → Plugins, Endpoints, and the chat composer all read this same
   // account-scoped state instead of each fetching (or not fetching) on their
   // own.
-  return (
+  const dashboard = (
     <ConversationsProvider key={me.id} identity={me.id}>
       <QuestionsProvider>
         <PluginsProvider active={Boolean(me)} identity={me.id}>
@@ -685,6 +711,12 @@ export function App() {
         </PluginsProvider>
       </QuestionsProvider>
     </ConversationsProvider>
+  )
+  return (
+    <>
+      {arriving && login}
+      {dashboard}
+    </>
   )
 }
 

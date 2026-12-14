@@ -106,15 +106,27 @@ html[data-theme="light"] .ob-login-dust i:nth-child(3n) {
 .ob-login-panel details { border-top: 1px solid #779bd94d; padding-top: 8px; }
 
 .ob-login-welcome {
+  container-type: inline-size;
   position: relative;
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  color: #243e5c;
+  text-align: center;
+}
+
+.ob-login-stage {
+  position: relative;
+  --orb-radius: min(190px, 45cqw, 28dvh);
+  --caption-gap: 16px;
+  width: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   min-width: 0;
-  gap: 16px;
-  color: #243e5c;
-  text-align: center;
+  gap: var(--caption-gap);
 }
 
 /* Blend across the column boundary behind the form, particles and orb. */
@@ -140,25 +152,38 @@ html[data-theme="dark"] .ob-login-welcome::before {
 
 .ob-login-orbit {
   position: relative;
-  width: min(380px, 90%, 56dvh);
+  width: calc(2 * var(--orb-radius));
   flex: none;
   aspect-ratio: 1;
   color: #a4c5df;
+}
+
+.ob-login-orbit::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   background: radial-gradient(circle, #779fd326, transparent 70%);
 }
 
-html[data-theme="light"] .ob-login-orbit {
-  color: #638bb8;
+html[data-theme="light"] .ob-login-orbit { color: #638bb8; }
+html[data-theme="light"] .ob-login-orbit::before {
   background: radial-gradient(circle closest-side, #cce7ff, #e6f4ff 60%, #fff 92%, transparent);
 }
-html[data-theme="light"] .ob-login-orbit canvas { filter: brightness(.6) saturate(1.5); }
-.ob-login-orbit svg { width: 100%; display: block; filter: drop-shadow(0 0 5px #459cff42); }
-.ob-login-orbit canvas {
+html[data-theme="light"] .ob-login-traveler canvas { filter: brightness(.6) saturate(1.5); }
+.ob-login-orbit svg { width: 100%; display: block; }
+.ob-login-traveler {
   position: absolute;
   inset: 0;
-  margin: auto;
-  max-width: 73%;
-  max-height: 73%;
+  width: calc(1.46 * var(--orb-radius));
+  margin-inline: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: calc(2 * var(--orb-radius));
+  place-items: center;
+  pointer-events: none;
+}
+.ob-login-traveler canvas {
+  max-height: calc(1.46 * var(--orb-radius));
 }
 
 .ob-login-welcome p {
@@ -195,7 +220,49 @@ html[data-theme="light"] .ob-login-orbit canvas { filter: brightness(.6) saturat
   .ob-login-entry { padding: 16px 10px; }
   .ob-login-panel header { flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
   .ob-login-mode { order: 1; width: 100%; text-align: left; }
-  .ob-login-welcome { gap: 8px; }
+  .ob-login-stage { --caption-gap: 8px; }
   .ob-login-welcome p { font-size: clamp(17px, 4.8vw, 22px); overflow-wrap: anywhere; }
   .ob-login-welcome span { font-size: 14px; padding: 0 6px; text-wrap: balance; }
 }
+
+.ob-login-arriving {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  overflow: hidden;
+  animation: ob-login-away 950ms 2450ms ease-in-out forwards;
+}
+
+.ob-login-arriving .ob-login-entry,
+.ob-login-arriving .ob-login-welcome::before,
+.ob-login-arriving .ob-login-orbit::before,
+.ob-login-arriving .ob-login-orbit svg,
+.ob-login-arriving .ob-login-welcome p {
+  animation: ob-login-away 680ms ease-in-out forwards;
+}
+
+.ob-login-arriving .ob-login-traveler {
+  /* The ring stays anchored. Only the canvas travels to the viewport center. */
+  animation: ob-login-center 1450ms 300ms cubic-bezier(.42, 0, .16, 1) forwards;
+}
+
+.ob-login-arriving .ob-login-dust i,
+.ob-login-arriving .ob-login-dial {
+  animation-play-state: paused;
+}
+
+.ob-login-hello {
+  position: absolute;
+  width: 95vw;
+  left: calc(100% - 97.5vw);
+  top: calc(50% + var(--orb-radius) + 4px);
+  font-size: clamp(18px, 2vw, 26px);
+  font-weight: 500;
+  letter-spacing: -.025em;
+  animation: ob-greet 600ms 1350ms ease-out both;
+}
+
+@keyframes ob-login-center {
+  to { transform: translate(calc(50cqw - 50vw), calc(50% - var(--orb-radius))); }
+}
+@keyframes ob-login-away { to { opacity: 0; } }

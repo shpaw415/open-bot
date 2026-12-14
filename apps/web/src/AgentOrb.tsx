@@ -76,34 +76,42 @@ export default function AgentOrb({
     const rgba = (c: number[], a: number) =>
       `rgba(${c.map(Math.round).join(",")},${a})`
 
+    // Reuse the sphere and paint similar translucent dots in one path. Dots
+    // at the same screen height share a tint, so exact z sorting adds little.
+    const points: { x: number; y: number; z: number; a: number }[] = []
+    const golden = Math.PI * (3 - Math.sqrt(5))
+    const lowPower = navigator.hardwareConcurrency <= 4
+    const batches = Array.from({ length: 16 * 8 }, (_, index) => {
+      const mix = Math.floor(index / 8) / 15
+      const tint = colors[0].map((v, i) => v + (colors[1][i] - v) * mix)
+      return { fill: rgba(tint, (index % 8 + 0.5) / 9), dots: [] as number[], used: 0 }
+    })
+    let dotScale = 1
     function resize() {
-      if (!canvas) return
       const r = canvas.getBoundingClientRect()
       width = r.width
       height = r.height
-      const dpr = Math.min(devicePixelRatio || 1, 3)
+      const dpr = Math.min(devicePixelRatio || 1, lowPower ? 1.5 : 2)
+      if (canvas.width === Math.round(width * dpr) && canvas.height === Math.round(height * dpr) && points.length) return false
       canvas.width = Math.round(width * dpr)
       canvas.height = Math.round(height * dpr)
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      if (motion.matches) draw()
-    }
-    const points: { x: number; y: number; z: number; a: number; b: number }[] =
-      []
-    const n = 6400,
-      golden = Math.PI * (3 - Math.sqrt(5))
-    for (let i = 0; i < n; i++) {
-      const y = 1 - (2 * (i + 0.5)) / n
-      const r = Math.sqrt(1 - y * y),
-        a = i * golden
-      points.push({
-        x: Math.cos(a) * r,
-        y,
-        z: Math.sin(a) * r,
-        a,
-        b: Math.acos(y),
-      })
+      const side = Math.min(width, height)
+      const count = Math.max(260, Math.min(lowPower ? 1600 : 3200, Math.round(side * side * 0.14)))
+      dotScale = Math.max(0.4, Math.min(lowPower ? 1.75 : 1.35, side / 96))
+      if (points.length !== count) {
+        points.length = 0
+        for (let i = 0; i < count; i++) {
+          const y = 1 - (2 * (i + 0.5)) / count
+          const radius = Math.sqrt(1 - y * y)
+          const a = i * golden
+          points.push({ x: Math.cos(a) * radius, y, z: Math.sin(a) * radius, a })
+        }
+      }
+      return true
     }
     function draw() {
+      if (!width || !height) return
       ctx.clearRect(0, 0, width, height)
       const state = stateRef.current
       const target = states[state]
@@ -140,22 +148,7 @@ export default function AgentOrb({
         sr = Math.sin(rotation),
         ct = Math.cos(tilt),
         st = Math.sin(tilt)
-      const projected: { x: number; y: number; z: number; band: number }[] = []
-      const targetCount = compact
-        ? Math.max(260, Math.min(2800, Math.round(width * height * 0.45)))
-        : points.length
-      for (let index = 0; index < targetCount; index++) {
-        const sy = 1 - (2 * (index + 0.5)) / targetCount
-        const sradius = Math.sqrt(1 - sy * sy)
-        const angle = index * golden
-        const p = compact
-          ? {
-              x: Math.cos(angle) * sradius,
-              y: sy,
-              z: Math.sin(angle) * sradius,
-              a: angle,
-            }
-          : points[index]
+      for (const p of points) {
         const wave =
           Math.sin(p.x * 5 + time * 1.7) * Math.cos(p.y * 4 - time * 0.9) +
           0.5 * Math.sin(p.z * 7 + time * 1.2)
@@ -167,29 +160,26 @@ export default function AgentOrb({
         const perspective = 3.8 / (3.8 - z)
         const band =
           0.5 + 0.5 * Math.sin(p.y * 9 + p.a * 0.6 - time * 1.9 + wave * 0.7)
-        projected.push({
-          x: cx + x * radius * perspective,
-          y: cy + y * radius * perspective,
-          z,
-          band,
-        })
-      }
-      projected.sort((a, b) => a.z - b.z)
-      for (const p of projected) {
-        const depth = (p.z + 1.3) / 2.6
-        const mix =
-          0.5 + 0.5 * Math.sin(((p.y - cy) / radius) * 1.8 + time * 0.3)
-        const c = colors[0].map((v, i) => v * (1 - mix) + colors[1][i] * mix)
+        const depth = (z + 1.3) / 2.6
+        const mix = 0.5 + 0.5 * Math.sin(y * perspective * 1.8 + time * 0.3)
         const alpha = (compact ? 0.22 : 0.12) + (compact ? 0.7 : 0.62) * depth
-        const opacity = alpha * (0.3 + 0.7 * p.band ** 2)
-        const dotScale = compact
-          ? Math.max(0.36, Math.min(0.9, Math.min(width, height) / 120))
-          : 1
-        const size = (0.38 + 0.68 * depth + 0.32 * p.band) * dotScale
-        ctx.fillStyle = rgba(c, opacity)
+        const opacity = alpha * (0.3 + 0.7 * band ** 2)
+        const batch = batches[Math.round(mix * 15) * 8 + Math.min(7, Math.floor(opacity * 9))]
+        batch.dots[batch.used++] = cx + x * radius * perspective
+        batch.dots[batch.used++] = cy + y * radius * perspective
+        batch.dots[batch.used++] = (0.38 + 0.68 * depth + 0.32 * band) * dotScale
+      }
+      for (const batch of batches) {
+        if (!batch.used) continue
+        ctx.fillStyle = batch.fill
         ctx.beginPath()
-        ctx.arc(p.x, p.y, size, 0, Math.PI * 2)
+        const dots = batch.dots
+        for (let i = 0; i < batch.used; i += 3) {
+          ctx.moveTo(dots[i] + dots[i + 2], dots[i + 1])
+          ctx.arc(dots[i], dots[i + 1], dots[i + 2], 0, Math.PI * 2)
+        }
         ctx.fill()
+        batch.used = 0
       }
       if (compact && Math.min(width, height) < 64) return
       // A subtle orbit carries the same motion beyond the particle surface.
@@ -240,12 +230,13 @@ export default function AgentOrb({
       if (!motion.matches) raf = requestAnimationFrame(tick)
     }
     const observer = new ResizeObserver(() => {
-      resize()
-      resume()
+      if (resize()) resume()
     })
     observer.observe(canvas)
     const intersection = new IntersectionObserver((entries) => {
-      visible = entries.some((entry) => entry.isIntersecting)
+      const next = entries.some((entry) => entry.isIntersecting)
+      if (next === visible) return
+      visible = next
       resume()
     })
     intersection.observe(canvas)

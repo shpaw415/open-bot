@@ -3,7 +3,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
+import { createContext, useContext, useEffect, useState } from "react"
 import AgentOrb from "./AgentOrb"
 import "./login.css"
 import { ApiHttpError, api, type Me } from "./api"
@@ -32,13 +32,17 @@ function ThemeToggle() {
   )
 }
 
+export const LoginArrival = createContext<string | null>(null)
+
 function SignInLayout({ children, action }: {
   children: React.ReactNode
   action?: React.ReactNode
 }) {
+  const language = useContext(LoginArrival)
+  const arriving = language !== null
   return (
-    <main className="ob-login">
-      <div className="ob-login-entry">
+    <main className={arriving ? "ob-login ob-login-arriving" : "ob-login"}>
+      <div className="ob-login-entry" inert={arriving}>
         <div className="ob-login-dust" aria-hidden="true">
           {Array.from({ length: 48 }, (_, i) => (
             <i key={i} style={{
@@ -59,6 +63,7 @@ function SignInLayout({ children, action }: {
         </div>
       </div>
       <aside className="ob-login-welcome">
+        <div className="ob-login-stage">
         <div className="ob-login-orbit" aria-hidden="true">
           <svg viewBox="-220 -220 440 440" fill="none" stroke="currentColor">
             <circle r="200" opacity=".23" />
@@ -72,9 +77,17 @@ function SignInLayout({ children, action }: {
             </g>
             <path d="M0 -218 5 -208H-5Z M0 218 5 208H-5Z M-218 0h28 M218 0h-28" />
           </svg>
+        </div>
+        <div className="ob-login-traveler" aria-hidden="true">
           <AgentOrb state="working" size={320} />
         </div>
-        <p>Bienvenue <span>dans votre espace de travail</span></p>
+        <p aria-hidden={arriving}>Bienvenue <span>dans votre espace de travail</span></p>
+          {arriving && (
+            <div className="ob-login-hello" role="status">
+              {language === "en" ? "Glad you’re here!" : "Heureux de vous retrouver !"}
+            </div>
+          )}
+        </div>
       </aside>
     </main>
   )
