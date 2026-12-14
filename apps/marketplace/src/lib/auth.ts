@@ -86,21 +86,43 @@ export async function createPkcePair(): Promise<PkcePair> {
   return { verifier, challenge: base64url(digest) }
 }
 
-export function oauthCookie(state: string, verifier: string): string {
-  const payload = JSON.stringify({ state, verifier })
+function pluginSlug(value: unknown) {
+  return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,99}$/.test(value)
+    ? value
+    : undefined
+}
+
+export function oauthCookie(
+  state: string,
+  verifier: string,
+  plugin?: string | null,
+): string {
+  const payload = JSON.stringify({
+    state,
+    verifier,
+    plugin: pluginSlug(plugin),
+  })
   return cookieString(OAUTH_COOKIE, payload, OAUTH_TTL_SECONDS)
 }
 
 export function readOAuthCookie(
   request: Request,
-): { state: string; verifier: string } | null {
+): { state: string; verifier: string; plugin?: string } | null {
   const raw = parseCookies(request)[OAUTH_COOKIE]
   if (!raw) return null
   try {
-    const parsed = JSON.parse(raw) as { state?: unknown; verifier?: unknown }
+    const parsed = JSON.parse(raw) as {
+      state?: unknown
+      verifier?: unknown
+      plugin?: unknown
+    }
     if (typeof parsed.state !== "string" || typeof parsed.verifier !== "string")
       return null
-    return { state: parsed.state, verifier: parsed.verifier }
+    return {
+      state: parsed.state,
+      verifier: parsed.verifier,
+      plugin: pluginSlug(parsed.plugin),
+    }
   } catch {
     return null
   }

@@ -39,5 +39,6 @@ export async function onRequestGet(context: EventContext<Env, never, never>) {
   const { DB } = context.env
   await upsertUser(DB, identity)
   const token = await createSession(DB, identity.id)
-  return redirect("/account", clearOAuthCookie(), sessionCookie(token))
+  const destination = saved.plugin ? `/plugins/${saved.plugin}` : "/account"
+  return redirect(destination, clearOAuthCookie(), sessionCookie(token))
 }

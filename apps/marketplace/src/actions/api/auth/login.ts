@@ -28,7 +28,11 @@ export async function onRequestGet(context: EventContext<Env, never, never>) {
     status: 302,
     headers: {
       location: authorize.toString(),
-      "set-cookie": oauthCookie(state, verifier),
+      "set-cookie": oauthCookie(
+        state,
+        verifier,
+        new URL(context.request.url).searchParams.get("plugin"),
+      ),
     },
   })
 }

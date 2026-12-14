@@ -67,7 +67,7 @@ function pluginId(params: { id?: string | string[] }) {
 
 export const ssr_configs = createPageConfig({
   callback() {
-    return { ttl: 60 }
+    return { ttl: 0 }
   },
 })
 
@@ -186,7 +186,9 @@ function PurchaseCard({
         { method: "POST" },
       )
       if (res.status === 401) {
-        window.location.assign("/api/auth/login")
+        window.location.assign(
+          `/api/auth/login?plugin=${encodeURIComponent(pluginId)}`,
+        )
         return
       }
       const body = (await res.json()) as {
@@ -350,14 +352,18 @@ function FreeInstallCard({ pluginId }: { pluginId: string }) {
           </span>
         }
       />
-      <CommandBlock
-        className="mt-4"
-        label="install"
-        command={installCommand(pluginId)}
-      />
-      <p className="mt-2.5 text-[12.5px] leading-5 text-ink-2">
-        Run this on your open-bot desktop (agent shell or terminal).
+      <p className="my-3 text-sm leading-5 text-ink-2">
+        Run this in your open-bot desktop terminal or paste it into a chat with
+        your agent.
       </p>
+      <code className="block rounded-xl bg-sunken p-3 text-[13px] [overflow-wrap:anywhere]">
+        {installCommand(pluginId)}
+      </code>
+      <CopyButton
+        text={installCommand(pluginId)}
+        label="Copy install command"
+        className="mt-3 w-full [&>button]:h-11 [&>button]:w-full [&>button]:bg-accent [&>button]:font-sans [&>button]:text-sm [&>button]:text-white [&>button:hover]:bg-accent-strong"
+      />
     </Card>
   )
 }
@@ -797,14 +803,25 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
       parts.push(`${manifest.dashboard.tabs.length} dashboard tab(s)`)
     if (mentions?.length)
       parts.push(`@mentions: ${mentions.map((m) => m.section).join(", ")}`)
-    const actions = (manifest.dashboard as { actions?: {agentRequests?:boolean}[] }).actions
+    const actions = (
+      manifest.dashboard as { actions?: { agentRequests?: boolean }[] }
+    ).actions
     if (actions?.length) parts.push(`${actions.length} chat action button(s)`)
-    if (actions?.some(a => a.agentRequests)) parts.push("assistant requests you review before sending")
-    const slots = (manifest.dashboard as {contributions?:{slot:string}[]}).contributions
-    if (slots?.some(c => c.slot === "home.widget")) parts.push("Home widgets")
-    if (slots?.some(c => c.slot === "status.tray")) parts.push("workspace status updates")
-    if (slots?.some(c => c.slot === "workspace.dock")) parts.push("dockable panels")
-    if (slots?.some(c => c.slot === "message.actions" || c.slot === "selection.actions")) parts.push("receives text you share from chat")
+    if (actions?.some((a) => a.agentRequests))
+      parts.push("assistant requests you review before sending")
+    const slots = (manifest.dashboard as { contributions?: { slot: string }[] })
+      .contributions
+    if (slots?.some((c) => c.slot === "home.widget")) parts.push("Home widgets")
+    if (slots?.some((c) => c.slot === "status.tray"))
+      parts.push("workspace status updates")
+    if (slots?.some((c) => c.slot === "workspace.dock"))
+      parts.push("dockable panels")
+    if (
+      slots?.some(
+        (c) => c.slot === "message.actions" || c.slot === "selection.actions",
+      )
+    )
+      parts.push("receives text you share from chat")
     const shell = manifest.dashboard as {
       commands?: unknown[]
       themes?: unknown[]
@@ -812,14 +829,24 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
       resources?: string[]
     }
     for (const mode of ["open", "send"]) {
-      const types = shell.fileHandlers?.filter(h => h.mode === mode).flatMap(h => h.extensions)
-      if (types?.length) parts.push(`${mode === "open" ? "Open with" : "Send to"}: ${[...new Set(types)].join(", ")}`)
+      const types = shell.fileHandlers
+        ?.filter((h) => h.mode === mode)
+        .flatMap((h) => h.extensions)
+      if (types?.length)
+        parts.push(
+          `${mode === "open" ? "Open with" : "Send to"}: ${[...new Set(types)].join(", ")}`,
+        )
     }
-    if (shell.resources?.includes("pickFile")) parts.push("reads copies of files you choose")
-    if (shell.resources?.includes("pickFolder")) parts.push("receives folder paths you choose")
-    if (shell.resources?.includes("share")) parts.push("shares files with apps you select")
-    if (shell.commands?.length) parts.push(`${shell.commands.length} app command(s)`)
-    if (shell.themes?.length) parts.push(`${shell.themes.length} optional theme(s)`)
+    if (shell.resources?.includes("pickFile"))
+      parts.push("reads copies of files you choose")
+    if (shell.resources?.includes("pickFolder"))
+      parts.push("receives folder paths you choose")
+    if (shell.resources?.includes("share"))
+      parts.push("shares files with apps you select")
+    if (shell.commands?.length)
+      parts.push(`${shell.commands.length} app command(s)`)
+    if (shell.themes?.length)
+      parts.push(`${shell.themes.length} optional theme(s)`)
     const tables = (manifest.dashboard as { database?: { tables?: unknown[] } })
       .database?.tables
     if (tables?.length)
@@ -921,7 +948,7 @@ export default function PluginDetail() {
   const paid = isPaid(plugin.priceCents)
 
   return (
-    <div className="mx-auto max-w-[1120px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+    <div className="mx-auto max-w-[1200px] px-4 py-4 sm:px-6 sm:py-6 lg:px-8 [overflow-wrap:anywhere]">
       <a
         href="/"
         className="mb-4 inline-flex items-center gap-1.5 rounded-[8px] text-[14px] font-semibold text-accent underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
@@ -930,94 +957,101 @@ export default function PluginDetail() {
         Browse
       </a>
 
-      <Card className="p-5 sm:p-6">
-        <div className="flex flex-col gap-4 sm:flex-row">
-          <IconTile
-            seed={plugin.id}
-            name={plugin.name}
-            size="size-14"
-            text="text-[26px]"
-          />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-              <h1 className="text-[22px] font-bold leading-tight tracking-[-0.015em] text-ink sm:text-[26px]">
-                {plugin.name}
-              </h1>
-              <span className="font-mono text-[12.5px] text-ink-2">
-                v{plugin.version}
-              </span>
-              {paid ? (
-                <span className="rounded-full border border-warn-line bg-warn-soft px-2.5 py-[2px] font-mono text-[12px] font-bold text-warn">
-                  {priceText(plugin.priceCents ?? 0)}
+      <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <Card className="min-w-0 p-4 sm:p-6">
+          <div className="flex gap-3 sm:gap-4">
+            <IconTile
+              seed={plugin.id}
+              name={plugin.name}
+              size="size-11 sm:size-14"
+              text="text-[26px]"
+            />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h1 className="text-[22px] font-bold leading-tight tracking-[-0.015em] text-ink sm:text-[26px]">
+                  {plugin.name}
+                </h1>
+                <span className="font-mono text-[12.5px] text-ink-2">
+                  v{plugin.version}
                 </span>
-              ) : (
-                <span className="rounded-full border border-good-line bg-good-soft px-2.5 py-[2px] text-[12px] font-semibold text-good">
-                  Free
+                {paid ? (
+                  <span className="rounded-full border border-warn-line bg-warn-soft px-2.5 py-[2px] font-mono text-[12px] font-bold text-warn">
+                    {priceText(plugin.priceCents ?? 0)}
+                  </span>
+                ) : (
+                  <span className="rounded-full border border-good-line bg-good-soft px-2.5 py-[2px] text-[12px] font-semibold text-good">
+                    Free
+                  </span>
+                )}
+                {plugin.securityStatus ? (
+                  <Badge
+                    status={plugin.securityStatus}
+                    label={reviewLabel(plugin.securityStatus)}
+                  />
+                ) : null}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span className="font-mono text-[12.5px] text-ink-3">
+                  {plugin.id}
                 </span>
-              )}
-              {plugin.securityStatus ? (
-                <Badge
-                  status={plugin.securityStatus}
-                  label={reviewLabel(plugin.securityStatus)}
-                />
-              ) : null}
-            </div>
-            <div className="mt-0.5 flex items-center gap-2">
-              <span className="font-mono text-[12.5px] text-ink-3">
-                {plugin.id}
-              </span>
-              <CopyButton text={plugin.id} label="Copy id" />
-            </div>
-            <p className="mt-2 max-w-[70ch] text-[14.5px] leading-6 text-ink-2">
-              {plugin.description}
-            </p>
-            <div className="mt-3 flex flex-wrap items-center gap-1.5">
-              <CategoryChip>{plugin.category}</CategoryChip>
-              {plugin.tags.map((tag) => (
-                <TagChip key={tag}>{tag}</TagChip>
-              ))}
-            </div>
-            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3.5 text-[13px]">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
-                <Icon path={icons.download} className="size-4" />
-                {plugin.downloads} install{plugin.downloads === 1 ? "" : "s"}
-              </span>
-              <span className="text-ink-2">by {plugin.author}</span>
-              {current ? (
-                <span className="font-mono text-[12px] text-ink-2">
-                  Released {dateText(current.createdAt)}
+                <CopyButton text={plugin.id} label="Copy id" />
+              </div>
+              <p className="mt-2 max-w-[70ch] text-[14.5px] leading-6 text-ink-2 max-sm:-ml-14">
+                {plugin.description}
+              </p>
+              <div className="mt-3 hidden flex-wrap items-center gap-1.5 sm:flex">
+                <CategoryChip>{plugin.category}</CategoryChip>
+                {plugin.tags.map((tag) => (
+                  <TagChip key={tag}>{tag}</TagChip>
+                ))}
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-3 text-[13px] max-sm:-ml-14">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-ink">
+                  <Icon path={icons.download} className="size-4" />
+                  {plugin.downloads} install{plugin.downloads === 1 ? "" : "s"}
                 </span>
-              ) : null}
-              {newerDevVersion ? (
-                <span className="rounded-full border border-accent-line bg-accent-soft px-2.5 py-[2px] text-[11.5px] font-medium text-accent">
-                  Newer prerelease: v{newerDevVersion}
-                </span>
-              ) : null}
-              <a
-                href={`https://github.com/${plugin.repo}`}
-                target="_blank"
-                rel="noreferrer"
-                className={`${buttonClasses("secondary", "sm", "w-full justify-center sm:ml-auto sm:w-auto")}`}
-              >
-                <Icon path={icons.github} className="size-4" fill />
-                Repo
-              </a>
+                <span className="text-ink-2">by {plugin.author}</span>
+                {current ? (
+                  <span className="font-mono text-[12px] text-ink-2">
+                    Released {dateText(current.createdAt)}
+                  </span>
+                ) : null}
+                {newerDevVersion ? (
+                  <span className="rounded-full border border-accent-line bg-accent-soft px-2.5 py-[2px] text-[11.5px] font-medium text-accent">
+                    Newer prerelease: v{newerDevVersion}
+                  </span>
+                ) : null}
+                <a
+                  href={`https://github.com/${plugin.repo}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className={buttonClasses("secondary", "sm", "ml-auto")}
+                >
+                  <Icon path={icons.github} className="size-4" fill />
+                  Repo
+                </a>
+              </div>
             </div>
           </div>
-        </div>
-      </Card>
+        </Card>
 
-      <div className="mt-5 grid gap-5 lg:grid-cols-[1fr_320px]">
-        {/* Action panel first in the DOM so mobile users reach it early. */}
-        <div className="space-y-5 lg:order-2 lg:self-start">
-          {paid ? (
-            <PurchaseCard
-              pluginId={plugin.id}
-              priceCents={plugin.priceCents ?? 0}
-            />
-          ) : (
-            <FreeInstallCard pluginId={plugin.id} />
-          )}
+        {paid ? (
+          <PurchaseCard
+            pluginId={plugin.id}
+            priceCents={plugin.priceCents ?? 0}
+          />
+        ) : (
+          <FreeInstallCard pluginId={plugin.id} />
+        )}
+      </div>
+      <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
+        <div className="min-w-0 space-y-4 lg:order-2 lg:self-start">
+          <div className="flex flex-wrap gap-2 sm:hidden">
+            <CategoryChip>{plugin.category}</CategoryChip>
+            {plugin.tags.map((tag) => (
+              <TagChip key={tag}>{tag}</TagChip>
+            ))}
+          </div>
           {manifest.permissions?.vaultCreate?.length ? (
             <p className="flex gap-2.5 rounded-[10px] border border-warn-line bg-warn-soft p-3.5 text-[13px] leading-5 text-warn">
               <Icon path={icons.warning} className="mt-0.5 size-4 shrink-0" />
