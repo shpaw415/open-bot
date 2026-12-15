@@ -32,6 +32,52 @@ const tool = (
 })
 
 describe("timelineRows", () => {
+  function workRows(messages: ChatMessage[], live = true) {
+    return timelineRows(transcriptBubbles(messages, []), messages, { live })
+      .filter((row) => row.kind === "work")
+  }
+
+  test("streaming text reuses historical and live work until the turn ends", () => {
+    const history = [
+      assistant("lead", 0, 1, [tool("read")]),
+      user("u1", "go", 2),
+      assistant("a1", 3, 4, [tool("read")]),
+      assistant("a2", 5, 6, [tool("edit")]),
+      user("u2", "test", 7),
+      assistant("a3", 8, undefined, [tool("bash")]),
+    ]
+    const stream = (text: string) => [
+      ...history,
+      assistant("tail", 9, undefined, [{ type: "text", text }]),
+    ]
+    const before = workRows(stream("a"))
+    const after = workRows(stream("ab"))
+    expect(after.map((row) => row.key)).toEqual(["work-0", "work-1", "work-2"])
+    after.forEach((row, i) => expect(row.work).toBe(before[i]!.work))
+    const next = workRows([...history, user("u3", "again", 10)])
+    expect(next[1]!.work).toBe(before[1]!.work)
+    expect(next[2]!.work.running).toBe(false)
+    expect(before[2]!.work.running).toBe(true)
+    expect(workRows(history, false)[2]!.work).toBe(next[2]!.work)
+  })
+
+  test("replacing or removing a historical contributor updates only its turn", () => {
+    const first = assistant("a", 10, 20, [tool("read")])
+    const middle = assistant("b", 21, undefined, [tool("edit", "x", "running")])
+    const last = assistant("c", 22, 30, [tool("test")])
+    const tail = [user("u", "go", 50), assistant("d", 51, 52, [tool("ls")])]
+    const before = workRows([first, middle, last, ...tail])
+    const done = assistant("b", 21, 45, [tool("edit", "y")])
+    const after = workRows([first, done, last, ...tail])
+    expect(after[0]!.work.durationMs).toBe(35)
+    expect(after[0]!.work.steps[1]).toEqual({ tool: "edit", title: "y", status: "completed" })
+    expect(before[0]!.work.steps[1]!.status).toBe("running")
+    expect(after[1]!.work).toBe(before[1]!.work)
+    const removed = workRows([first, last, ...tail])
+    expect(removed[0]!.work.steps.map((step) => step.tool)).toEqual(["read", "test"])
+    expect(removed[0]!.work.durationMs).toBe(20)
+  })
+
   test("aggregates one work row per turn after its assistant bubbles", () => {
     const messages = [
       user("u1", "look around", 1_000),

@@ -3,6 +3,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -19,7 +20,7 @@ import {
   nearBottom,
   type StreamEvent,
   type TranscriptEntry,
-  transcriptBubbles,
+  createStreamingTranscript,
   visibleMessages,
 } from "./chat-view"
 import { useConversations } from "./conversations"
@@ -205,7 +206,7 @@ function CouncilStopButton({
 // thread-bound extras — screen handoff, preview embed, read-aloud, send
 // marks, plugin cards — stay out: they act on the open dashboard
 // thread, not on a member's worker session.
-function CouncilBubble({ entry }: { entry: TranscriptEntry }) {
+const CouncilBubble = memo(function CouncilBubble({ entry }: { entry: TranscriptEntry }) {
   const message = entry.message
   const mine = message.info?.role === "user"
   const [copied, setCopied] = useState(false)
@@ -280,23 +281,30 @@ function CouncilBubble({ entry }: { entry: TranscriptEntry }) {
       ) : null}
     </div>
   )
-}
+})
 
 // The main thread's derived rows for one member: burst-merged bubbles
 // (transcriptBubbles, no receipts on a read-only transcript) interleaved
 // with one WorkLine per assistant turn — the tool calls a member made,
 // previously invisible here. `startUserCount` anchors the lazily loaded
 // window exactly like the main log.
-function councilTimelineRows(
+function useCouncilTimelineRows(
   messages: ChatMessage[],
   startUserCount: number,
   running: boolean,
 ): TimelineRow[] {
-  const entries = transcriptBubbles(messages, [], undefined, startUserCount)
-  return timelineRows(entries, messages, { live: running })
+  const project = useMemo(createStreamingTranscript, [])
+  const entries = useMemo(
+    () => project(messages, [], undefined, startUserCount),
+    [project, messages, startUserCount],
+  )
+  return useMemo(
+    () => timelineRows(entries, messages, { live: running }),
+    [entries, messages, running],
+  )
 }
 
-function CouncilRows({ rows }: { rows: TimelineRow[] }) {
+const CouncilRows = memo(function CouncilRows({ rows }: { rows: TimelineRow[] }) {
   return (
     <>
       {rows.map((row) =>
@@ -311,7 +319,7 @@ function CouncilRows({ rows }: { rows: TimelineRow[] }) {
       )}
     </>
   )
-}
+})
 
 /** A member transcript rendered exactly like the main message thread. */
 export function CouncilTimeline({
@@ -323,10 +331,7 @@ export function CouncilTimeline({
   startUserCount: number
   running?: boolean
 }) {
-  const rows = useMemo(
-    () => councilTimelineRows(messages, startUserCount, running),
-    [messages, startUserCount, running],
-  )
+  const rows = useCouncilTimelineRows(messages, startUserCount, running)
   return <CouncilRows rows={rows} />
 }
 
@@ -600,10 +605,7 @@ function MemberTranscript({
     el.scrollTop = el.scrollHeight
   }, [messages])
 
-  const rows = useMemo(
-    () => councilTimelineRows(messages, pageMetaState.startUserCount, running),
-    [messages, pageMetaState.startUserCount, running],
-  )
+  const rows = useCouncilTimelineRows(messages, pageMetaState.startUserCount, running)
   if (loading) {
     return (
       <Stack sx={{ flex: 1, minHeight: 120, p: 1 }}>

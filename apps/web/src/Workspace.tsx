@@ -98,7 +98,7 @@ import {
   speakableText,
   splitPluginCards,
   type TranscriptEntry,
-  transcriptBubbles,
+  createStreamingTranscript,
   turnError,
   userMessageCount,
   visibleMessages,
@@ -3758,6 +3758,7 @@ export function Workspace({
   const activeThread = sessions.find((item) => item.id === sessionId)
   const showUnread = (id: string) =>
     unread.has(id) && !(tab === "chat" && id === sessionId && !document.hidden)
+  const transcriptBubbles = useMemo(createStreamingTranscript, [])
   const shown = useMemo(
     () =>
       transcriptBubbles(
@@ -3766,7 +3767,7 @@ export function Workspace({
         mediaMap,
         pageMetaState.startUserCount,
       ),
-    [messages, receipts, sessionId, mediaMap, pageMetaState.startUserCount],
+    [transcriptBubbles, messages, receipts, sessionId, mediaMap, pageMetaState.startUserCount],
   )
   // Councils this thread created or announced — the floating Councils
   // button's list. A thread can run several teams at once; membership and

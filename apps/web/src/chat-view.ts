@@ -978,7 +978,62 @@ export function transcriptBubbles(
   media?: MediaMap,
   userOffset = 0,
 ): TranscriptEntry[] {
-  const shown = threadBubbles(messages, media)
+  return withReceipts(messages, threadBubbles(messages, media), receipts, userOffset)
+}
+
+// Per pane, keep one immutable prefix. A visible user bubble is a hard
+// burst boundary; hidden prompts and cron results are not. Always rebuild
+// the open turn so a new assistant part can merge with its predecessor.
+export function createStreamingTranscript() {
+  let prefix: ChatMessage[] = []
+  let bubbles: VisibleMessage[] = []
+  let manifest: MediaMap | undefined
+  const entries = new WeakMap<VisibleMessage, TranscriptEntry>()
+  let parsed = new WeakMap<ChatMessage, VisibleMessage | null>()
+  return (messages: ChatMessage[], receipts: SendReceipt[], media?: MediaMap, userOffset = 0) => {
+    if (media !== manifest) parsed = new WeakMap()
+    if (media !== manifest || prefix.some((item, i) => messages[i] !== item)) {
+      prefix = []
+      bubbles = []
+      manifest = media
+    }
+    // Long tool-only turns may fill a whole page without a user boundary.
+    // Cache the unmerged projection; merging always works on fresh copies.
+    const visible: VisibleMessage[] = []
+    for (let i = prefix.length; i < messages.length; i++) {
+      const message = messages[i]!
+      let item = parsed.get(message)
+      if (item === undefined) {
+        item = visibleMessages([message], media)[0] ?? null
+        parsed.set(message, item)
+      }
+      if (item) visible.push(item)
+    }
+    const tail = mergeVisible(visible)
+    const shown = bubbles.concat(tail)
+    for (let i = shown.length - 1; i >= bubbles.length; i--) {
+      const boundary = shown[i]
+      if (boundary?.info?.role !== "user") continue
+      for (let index = messages.length - 1; index >= prefix.length; index--) {
+        const item = messages[index]
+        if (item?.info !== boundary.info || item.parts !== boundary.parts) continue
+        prefix = messages.slice(0, index + 1)
+        bubbles = shown.slice(0, i + 1)
+        break
+      }
+      break
+    }
+    return withReceipts(messages, shown, receipts, userOffset, entries)
+  }
+}
+
+function withReceipts(
+  messages: ChatMessage[],
+  shown: VisibleMessage[],
+  receipts: SendReceipt[],
+  userOffset: number,
+  entries?: WeakMap<VisibleMessage, TranscriptEntry>,
+): TranscriptEntry[] {
   const marks = new Map<number, SendStatus>()
   const pending: SendReceipt[] = []
   for (const receipt of receipts) {
@@ -996,11 +1051,14 @@ export function transcriptBubbles(
     }
     pending.push(receipt)
   }
-  const out: TranscriptEntry[] = shown.map((message, index) => ({
-    message,
-    mark: marks.get(index) ?? null,
-    pendingId: null,
-  }))
+  const out: TranscriptEntry[] = shown.map((message, index) => {
+    const mark = marks.get(index) ?? null
+    const cached = entries?.get(message)
+    if (cached && cached.mark === mark) return cached
+    const entry = { message, mark, pendingId: null }
+    entries?.set(message, entry)
+    return entry
+  })
   for (const receipt of pending) {
     const [bubble] = threadBubbles([
       {
@@ -1025,9 +1083,13 @@ export function threadBubbles(
   messages: ChatMessage[],
   media?: MediaMap,
 ): VisibleMessage[] {
+  return mergeVisible(visibleMessages(messages, media))
+}
+
+function mergeVisible(visible: VisibleMessage[]): VisibleMessage[] {
   const out: VisibleMessage[] = []
   const burstAt = new Map<VisibleMessage, number | null>()
-  for (const message of visibleMessages(messages, media)) {
+  for (const message of visible) {
     const result = cronResultBody(message.text)
     if (result !== null) {
       const bubble: VisibleMessage = {

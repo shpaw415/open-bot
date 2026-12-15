@@ -34,6 +34,10 @@ function workspaceMediaPath(raw: string): string | null {
   )
 }
 
+// Streaming replaces changed messages. Remember even empty scans, without
+// retaining messages after their conversation leaves the cache.
+const scanned = new WeakMap<ChatMessage, MediaRef[]>()
+
 /**
  * Workspace media the loaded messages show — markdown targets, whole-line
  * paths and file parts — as (message id, path) pairs. The control plane
@@ -44,6 +48,27 @@ export function mediaRefs(
   messages: ChatMessage[],
   limit = MEDIA_REFS_MAX,
 ): MediaRef[] {
+  if (limit !== MEDIA_REFS_MAX) return scanMediaRefs(messages, limit)
+  const result: MediaRef[] = []
+  const keys = new Set<string>()
+  for (const message of messages) {
+    let refs = scanned.get(message)
+    if (!refs) {
+      refs = scanMediaRefs([message], limit)
+      scanned.set(message, refs)
+    }
+    for (const ref of refs) {
+      const key = mediaKey(ref.messageId, ref.path)
+      if (keys.has(key)) continue
+      keys.add(key)
+      result.push({ ...ref })
+      if (result.length === limit) return result
+    }
+  }
+  return result
+}
+
+function scanMediaRefs(messages: ChatMessage[], limit: number): MediaRef[] {
   const out: MediaRef[] = []
   const seen = new Set<string>()
   const add = (messageId: string, raw: string | undefined) => {

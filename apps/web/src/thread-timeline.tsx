@@ -1,7 +1,7 @@
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import TextField from "@shpaw415/mui-lite/TextField"
-import { useState } from "react"
+import { memo, useState } from "react"
 import {
   BoltIcon,
   CheckCircleIcon,
@@ -81,7 +81,7 @@ export type ThreadQueueItemView = {
   createdAt: number
 }
 
-export function WorkLine({ work }: { work: TurnWork }) {
+export const WorkLine = memo(function WorkLine({ work }: { work: TurnWork }) {
   const [open, setOpen] = useState(false)
   const label = work.running
     ? THREADS_UI.workingSteps(work.steps.length)
@@ -120,7 +120,7 @@ export function WorkLine({ work }: { work: TurnWork }) {
       ) : null}
     </div>
   )
-}
+})
 
 const QUEUE_VISIBLE_ROWS = 3
 

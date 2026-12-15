@@ -26,7 +26,12 @@ export type TimelineRow =
   | { kind: "message"; entry: TranscriptEntry; index: number }
   | { kind: "work"; key: string; work: TurnWork }
 
+// Streaming updates replace messages immutably. Cache empty results too.
+const stepsByMessage = new WeakMap<ChatMessage, WorkStep[]>()
+
 function messageSteps(message: ChatMessage): WorkStep[] {
+  const cached = stepsByMessage.get(message)
+  if (cached) return cached
   const steps: WorkStep[] = []
   for (const part of message.parts ?? []) {
     if (part.type !== "tool") continue
@@ -37,7 +42,41 @@ function messageSteps(message: ChatMessage): WorkStep[] {
       status: part.state?.status ?? "",
     })
   }
+  stepsByMessage.set(message, steps)
   return steps
+}
+
+// Keep one summary per first contributor. Check every contributor, since
+// older messages can also be replaced, removed or moved between turns.
+const summaries = new WeakMap<ChatMessage, {
+  sources: ChatMessage[]
+  idle: TurnWork
+  live?: TurnWork
+}>()
+
+function summarize(sources: ChatMessage[], running: boolean): TurnWork {
+  const first = sources[0]!
+  let cached = summaries.get(first)
+  if (
+    !cached || cached.sources.length !== sources.length ||
+    cached.sources.some((message, i) => message !== sources[i])
+  ) {
+    const steps: WorkStep[] = []
+    let start: number | undefined
+    let end: number | undefined
+    for (const message of sources) {
+      steps.push(...messageSteps(message))
+      const { created, completed } = message.info?.time ?? {}
+      if (created == null || completed == null) continue
+      start = Math.min(start ?? created, created)
+      end = Math.max(end ?? completed, completed)
+    }
+    const durationMs = start == null || end == null ? null : Math.max(0, end - start)
+    cached = { sources: sources.slice(), idle: { steps, durationMs, running: false } }
+    summaries.set(first, cached)
+  }
+  if (!running) return cached.idle
+  return (cached.live ??= { ...cached.idle, running: true })
 }
 
 /**
@@ -47,39 +86,24 @@ function messageSteps(message: ChatMessage): WorkStep[] {
  * and never carry work.
  */
 export function turnWorkByTurn(messages: ChatMessage[]): Map<number, TurnWork> {
+  return collectWork(messages, false)
+}
+
+function collectWork(messages: ChatMessage[], live: boolean) {
   const work = new Map<number, TurnWork>()
-  const bounds = new Map<number, { start: number; end: number }>()
+  const sources: ChatMessage[] = []
   let turn = 0
   for (const message of messages) {
     const role = message.info?.role
     if (role === "user") {
+      if (sources.length) work.set(turn, summarize(sources, false))
+      sources.length = 0
       turn++
-      continue
-    }
-    if (role !== "assistant") continue
-    const steps = messageSteps(message)
-    if (steps.length === 0) continue
-    const created = message.info?.time?.created
-    const completed = message.info?.time?.completed
-    if (created != null && completed != null) {
-      const span = bounds.get(turn)
-      if (!span) bounds.set(turn, { start: created, end: completed })
-      else {
-        span.start = Math.min(span.start, created)
-        span.end = Math.max(span.end, completed)
-      }
-    }
-    const existing = work.get(turn)
-    if (!existing) {
-      work.set(turn, { steps: [...steps], durationMs: null, running: false })
-    } else {
-      existing.steps.push(...steps)
+    } else if (role === "assistant" && messageSteps(message).length) {
+      sources.push(message)
     }
   }
-  for (const [turnIndex, span] of bounds) {
-    const row = work.get(turnIndex)
-    if (row) row.durationMs = Math.max(0, span.end - span.start)
-  }
+  if (sources.length) work.set(turn, summarize(sources, live))
   return work
 }
 
@@ -95,28 +119,18 @@ export function timelineRows(
   messages: ChatMessage[],
   opts: { live?: boolean } = {},
 ): TimelineRow[] {
-  const work = turnWorkByTurn(messages)
-  let lastTurn = 0
-  for (const message of messages) {
-    if (message.info?.role === "user") lastTurn++
-  }
+  const work = collectWork(messages, Boolean(opts.live))
   const rows: TimelineRow[] = []
   // Turn number = user bubbles seen so far; assistant bubbles belong
   // to the current turn (lead-in assistants before any user: turn 0).
   let turn = 0
-  const flushed = new Set<number>()
   const flushWorkFor = (turnIndex: number) => {
-    if (flushed.has(turnIndex)) return
-    flushed.add(turnIndex)
     const turnWork = work.get(turnIndex)
     if (!turnWork || turnWork.steps.length === 0) return
     rows.push({
       kind: "work",
       key: `work-${turnIndex}`,
-      work: {
-        ...turnWork,
-        running: Boolean(opts.live) && turnIndex === lastTurn,
-      },
+      work: turnWork,
     })
   }
   entries.forEach((entry, index) => {
