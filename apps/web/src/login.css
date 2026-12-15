@@ -47,17 +47,26 @@ html[data-theme="dark"] .ob-login-entry {
 .ob-login-dust i:nth-child(5n) { width: 2px; }
 
 html[data-theme="light"] .ob-login-dust {
-  --dust-min: .34;
-  opacity: .85;
+  --dust-min: .55;
+  --dust-max: .95;
+  opacity: 1;
+  mask-image: radial-gradient(ellipse, transparent 28%, black 63%);
 }
 
 html[data-theme="light"] .ob-login-dust i {
-  background: #3779c9;
-  box-shadow: 0 0 6px #5197e566;
+  min-width: 4px;
+  opacity: .75;
+  color: #245de0;
+  background: currentColor;
+  box-shadow: 0 0 6px color-mix(in srgb, currentColor 35%, transparent);
 }
 
 html[data-theme="light"] .ob-login-dust i:nth-child(3n) {
-  background: #72aeeb;
+  color: #0787ad;
+}
+
+html[data-theme="light"] .ob-login-dust i:nth-child(4n) {
+  color: #7444d5;
 }
 
 .ob-login-panel {
@@ -169,7 +178,9 @@ html[data-theme="light"] .ob-login-orbit { color: #638bb8; }
 html[data-theme="light"] .ob-login-orbit::before {
   background: radial-gradient(circle closest-side, #cce7ff, #e6f4ff 60%, #fff 92%, transparent);
 }
-html[data-theme="light"] .ob-login-traveler canvas { filter: brightness(.6) saturate(1.5); }
+html[data-theme="light"] .ob-login-traveler canvas {
+  filter: brightness(.58) saturate(2.2) contrast(1.25);
+}
 .ob-login-orbit svg { width: 100%; display: block; }
 .ob-login-traveler {
   position: absolute;
@@ -211,19 +222,10 @@ html[data-theme="light"] .ob-login-traveler canvas { filter: brightness(.6) satu
 
 @keyframes ob-drift {
   from { opacity: var(--dust-min, .12); transform: translate(-8px, 22px); }
-  to { opacity: .72; transform: translate(14px, -38px); }
+  to { opacity: var(--dust-max, .72); transform: translate(14px, -38px); }
 }
 @keyframes ob-dial { to { transform: rotate(360deg); } }
 @keyframes ob-greet { from { opacity: 0; transform: translateY(9px); } }
-
-@media (max-width: 540px) {
-  .ob-login-entry { padding: 16px 10px; }
-  .ob-login-panel header { flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
-  .ob-login-mode { order: 1; width: 100%; text-align: left; }
-  .ob-login-stage { --caption-gap: 8px; }
-  .ob-login-welcome p { font-size: clamp(17px, 4.8vw, 22px); overflow-wrap: anywhere; }
-  .ob-login-welcome span { font-size: 14px; padding: 0 6px; text-wrap: balance; }
-}
 
 .ob-login-arriving {
   position: fixed;
@@ -263,6 +265,49 @@ html[data-theme="light"] .ob-login-traveler canvas { filter: brightness(.6) satu
 }
 
 @keyframes ob-login-center {
-  to { transform: translate(calc(50cqw - 50vw), calc(50% - var(--orb-radius))); }
+  to { transform: translate(var(--travel-x, calc(50cqw - 50vw)), var(--travel-y, calc(50% - var(--orb-radius)))); }
 }
 @keyframes ob-login-away { to { opacity: 0; } }
+
+@media (max-width: 600px) {
+  .ob-login {
+    --welcome-top: max(env(safe-area-inset-top), clamp(12px, 6dvh, 60px));
+    --column: min(90vw, 380px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+  }
+  .ob-login-welcome { grid-row: 1; padding-top: var(--welcome-top); }
+  .ob-login-welcome::before {
+    inset: 0 0 -48px;
+    mask-image: linear-gradient(black 52%, transparent);
+  }
+  .ob-login-stage {
+    --orb-radius: clamp(46px, min(18vw, 10dvh), 84px);
+    --travel-x: calc(var(--orb-radius) - var(--column) / 2);
+    --travel-y: calc(50dvh - var(--welcome-top) - 50%);
+    width: var(--column);
+    flex-direction: row-reverse;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .ob-login-welcome p { text-align: left; font-size: clamp(24px, 7vw, 30px); }
+  .ob-login-welcome span { font-size: 15px; line-height: 1.4; text-wrap: balance; }
+  .ob-login-traveler {
+    left: auto;
+    right: calc(.27 * var(--orb-radius));
+    align-content: center;
+  }
+  .ob-login-hello {
+    left: 0;
+    width: 100%;
+    top: calc(50dvh - var(--welcome-top) + var(--orb-radius) + 4px);
+  }
+  .ob-login-entry { padding: 16px 0 max(20px, env(safe-area-inset-bottom)); }
+  .ob-login-panel { width: var(--column); margin: clamp(0px, 6dvh - 36px, 30px) auto 0; }
+  .ob-login-panel header { flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+  .ob-login-panel input { font-size: 16px; }
+  .ob-login-panel header button, .ob-login-panel summary { min-height: 44px; }
+  .ob-login-panel summary { padding-block: 10px; }
+  .ob-login-dust i:nth-child(even) { display: none; }
+  .ob-login-arriving { overflow: clip; }
+}
