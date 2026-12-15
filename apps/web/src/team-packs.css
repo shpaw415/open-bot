@@ -1,4 +1,6 @@
 .tp {
+  /* Inline containment removes intrinsic width in the Settings flex column. */
+  width: 100%;
   max-width: 960px;
   margin: 12px auto 48px;
   container-type: inline-size;
@@ -52,6 +54,7 @@
 }
 .tp-row,
 .tp-tabs {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -208,6 +211,34 @@
   bottom: 6px;
   justify-content: flex-end;
 }
+.tp footer:empty {
+  display: none;
+}
+.tp > div.tp-conflict[role="alert"] {
+  position: static;
+  align-items: stretch;
+}
+.tp :focus {
+  scroll-margin-block: 80px 140px;
+}
+.tp-menu > div {
+  width: min(240px, 75cqw);
+}
+@container (max-width: 720px) {
+  .tp footer {
+    position: static;
+    padding: 6px;
+    gap: 4px;
+  }
+  .tp footer button {
+    padding: 6px;
+    font-size: 0.84rem;
+    flex: 1 1 120px;
+  }
+  .tp footer small {
+    flex-basis: 100%;
+  }
+}
 .tp > output,
 .tp > div[role="alert"] {
   top: 6px;
@@ -223,12 +254,39 @@
     var(--ob-elevated) 54%
   );
 }
+.tp button.tp-scroll {
+  display: none;
+}
+.tp .tp-sr {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  padding: 0;
+}
 @container (max-width: 520px) {
+  .tp-rail {
+    display: flex;
+    align-items: center;
+  }
+  .tp button.tp-scroll {
+    display: inline-flex;
+    flex: 0 0 36px;
+    background: none;
+    border: none;
+    font-size: 1.35rem;
+  }
+  .tp article > .tp-row:last-child .tp-grow {
+    flex-basis: 100%;
+  }
   .tp-card,
   .tp-picker {
     padding: 12px;
   }
   .tp-tabs {
+    position: relative;
+    scrollbar-width: none;
     flex-wrap: nowrap;
     overflow: auto;
     padding: 4px;
@@ -242,9 +300,6 @@
   .tp input[type="search"],
   .tp header .tp-grow {
     flex-basis: 100%;
-  }
-  .tp footer button {
-    flex: auto;
   }
   .tp article h3 {
     flex-basis: 40%;

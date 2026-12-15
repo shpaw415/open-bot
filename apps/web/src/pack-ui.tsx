@@ -1,7 +1,13 @@
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { normalizeSearchText } from "./search"
 export type Entry = { id: string; name: string }
-type Sync = { state: string; time: number; error?: string }
+type Sync = {
+  target: string
+  applied: string
+  state: string
+  time: number
+  error?: string
+}
 export type Draft = {
   name: string
   description: string
@@ -38,6 +44,8 @@ export const modes = {
 export type Pack = Entry & {
   description: string
   active: boolean
+  chosen?: boolean
+  knowledge?: { revision: number; error?: string } | null
   offered: boolean
   requested: boolean
   revision: number
@@ -56,9 +64,11 @@ export type Pack = Entry & {
     active: number
     inherited: number
     trials: Record<string, number>
+    eligibleTrials?: Record<string, number>
   }
 }
 export type Data = {
+  me: string
   admin: boolean
   version: number
   changed?: string
@@ -69,10 +79,87 @@ export type Data = {
   projects: Entry[]
   creators: string[]
   sources?: { personas: Entry[]; plugins: string[] }
-  sync?: Sync
+  sync?: Sync | null
   audit: { actor: string; op: string; at: number; id: string; origin: string }[]
 }
 export type Run = (op: string, fields?: object) => Promise<Data | undefined>
+export function restricted(d: Draft, admin: boolean) {
+  return (
+    !admin &&
+    !!(
+      d.plugins.length ||
+      d.dependencies.length ||
+      Object.values(d.resources).some((v) => v !== undefined)
+    )
+  )
+}
+export function syncLabel(sync?: Sync | null) {
+  if (!sync) return "Aucun reçu"
+  if (sync.state === "failed") return "Échec"
+  if (sync.state === "pending wake") return "Au prochain réveil"
+  return sync.state === "synced" && sync.target === sync.applied
+    ? "Synchronisé"
+    : "En attente"
+}
+export function revisions(value: string, packs: Entry[]) {
+  return (
+    value
+      .split(",")
+      .filter(Boolean)
+      .map((item) => {
+        const [id, rev] = item.split("@")
+        return `${packs.find((p) => p.id === id)?.name ?? id} v${rev}`
+      })
+      .join(", ") || "aucune"
+  )
+}
+export function delivery(p: Pack, sync?: Sync | null) {
+  const revision = (value?: string) =>
+    value
+      ?.split(",")
+      .find((x) => x.startsWith(`${p.id}@`))
+      ?.split("@")[1]
+  const applied = revision(sync?.applied),
+    target = revision(sync?.target)
+  if (!p.active && !applied && !target) return null
+  const installed =
+    p.active &&
+    target === String(p.revision) &&
+    applied === target &&
+    sync?.state === "synced"
+  const status = installed
+    ? "Installé"
+    : sync?.state === "synced"
+      ? "En attente"
+      : syncLabel(sync)
+  return `${p.active ? "Attribué" : "Non attribué"} · ${status} · Cible : ${target ? `v${target}` : "—"} · Appliquée : ${applied ? `v${applied}` : "—"}`
+}
+export function Knowledge({ p }: { p: Pack }) {
+  return p.knowledge ? (
+    <small className={p.knowledge.error ? "tp-danger" : "tp-warn"}>
+      OpenViking v{p.knowledge.revision} ·{" "}
+      {p.knowledge.error
+        ? `Échec : ${p.knowledge.error} Nouvelle tentative automatique ou via Synchroniser tout le monde.`
+        : "Écriture en attente"}
+    </small>
+  ) : null
+}
+export function mergeReceipts(base: Data, next: Data): Data {
+  if (
+    base.me !== next.me ||
+    base.version !== next.version ||
+    base.admin !== next.admin
+  )
+    return base
+  const receipts = new Map(next.users.map((u) => [u.id, u.sync]))
+  const work = new Map(next.packs.map((p) => [p.id, p.knowledge]))
+  return {
+    ...base,
+    sync: next.sync,
+    users: base.users.map((u) => ({ ...u, sync: receipts.get(u.id) })),
+    packs: base.packs.map((p) => ({ ...p, knowledge: work.get(p.id) })),
+  }
+}
 export const members = (data: Data) =>
   data.users.map((u) => ({ id: u.id, name: u.email }))
 export const matches = (text: string, q: string) =>
@@ -97,18 +184,65 @@ export function Tabs({
   value: string
   select: (v: string) => void
 }) {
+  const strip = useRef<HTMLDivElement>(null)
+  const selected = items.indexOf(value)
+  const [edges, setEdges] = useState({ left: false, right: false })
+  useEffect(() => {
+    const el = strip.current
+    if (!el) return
+    function measure() {
+      if (el)
+        setEdges({
+          left: el.scrollLeft > 1,
+          right: el.scrollLeft + el.clientWidth < el.scrollWidth - 1,
+        })
+    }
+    const active = el.querySelectorAll("button")[selected]
+    if (active && el.scrollWidth > el.clientWidth)
+      el.scrollLeft =
+        active.offsetLeft - (el.clientWidth - active.offsetWidth) / 2
+    measure()
+    el.addEventListener("scroll", measure)
+    const observer =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(measure) : null
+    observer?.observe(el)
+    return () => {
+      observer?.disconnect()
+      el.removeEventListener("scroll", measure)
+    }
+  }, [selected])
+  function arrow(direction: number, enabled: boolean) {
+    return (
+      <button
+        type="button"
+        className="tp-scroll"
+        aria-label={direction < 0 ? "Onglets précédents" : "Onglets suivants"}
+        disabled={!enabled}
+        onClick={() => {
+          const el = strip.current
+          if (el) el.scrollLeft += direction * el.clientWidth * 0.75
+        }}
+      >
+        {direction < 0 ? "‹" : "›"}
+      </button>
+    )
+  }
   return (
-    <div className="tp-tabs">
-      {items.map((item) => (
-        <button
-          type="button"
-          key={item}
-          aria-pressed={value === item}
-          onClick={() => select(item)}
-        >
-          {item}
-        </button>
-      ))}
+    <div className="tp-rail">
+      {arrow(-1, edges.left)}
+      <div className="tp-tabs" ref={strip}>
+        {items.map((item) => (
+          <button
+            type="button"
+            key={item}
+            aria-pressed={value === item}
+            onClick={() => select(item)}
+          >
+            {item}
+          </button>
+        ))}
+      </div>
+      {arrow(1, edges.right)}
     </div>
   )
 }
@@ -166,7 +300,35 @@ export function Picker({
     </fieldset>
   )
 }
-export function diff(before: Draft | undefined, after: Draft) {
+const labels: Record<string, string> = {
+  name: "Nom",
+  description: "Description",
+  priority: "Priorité",
+  essential: "Pack essentiel",
+  allowCopies: "Copies",
+  allowAdditions: "Ajouts personnels",
+  instruction: "Instructions",
+  skills: "Compétences",
+  mcp: "Serveurs MCP",
+  settings: "Paramètres",
+  scope: "Base de données",
+  groupId: "Groupe",
+  version: "Version",
+  agentsMd: "Instructions communes",
+  defaults: "Valeurs par défaut",
+  documents: "Documents",
+  projectGrants: "Accès aux projets",
+  tours: "Visites guidées",
+  automations: "Automatisations",
+  snapshot: "Instantané",
+  skillsNone: "Blocage des compétences",
+  mcpNone: "Blocage MCP",
+}
+export function diff(
+  before: Draft | undefined,
+  after: Draft,
+  packs: Entry[] = [],
+) {
   const changes: string[] = []
   function compare(
     label: string,
@@ -174,10 +336,31 @@ export function diff(before: Draft | undefined, after: Draft) {
     b: Record<string, unknown>,
   ) {
     for (const key of new Set([...Object.keys(a), ...Object.keys(b)]))
-      if (JSON.stringify(a[key]) !== JSON.stringify(b[key]))
+      if (JSON.stringify(a[key]) !== JSON.stringify(b[key])) {
+        const old = a[key] as Record<string, unknown> | undefined,
+          next = b[key] as Record<string, unknown> | undefined
+        const name =
+          label === "Assistant"
+            ? next?.name || old?.name || "Sans nom"
+            : label === "Ressource"
+              ? (labels[key] ?? key)
+              : key
+        const fields =
+          old && next && label !== "Ressource"
+            ? [...new Set([...Object.keys(old), ...Object.keys(next)])]
+                .filter(
+                  (k) => JSON.stringify(old[k]) !== JSON.stringify(next[k]),
+                )
+                .map((k) =>
+                  ["scope", "version", "name"].includes(k)
+                    ? `${labels[k]} : ${old[k] ?? "—"} → ${next[k] ?? "—"}`
+                    : (labels[k] ?? k),
+                )
+            : []
         changes.push(
-          `${!Object.hasOwn(a, key) ? "+" : !Object.hasOwn(b, key) ? "−" : "~"} ${label} ${key}`,
+          `${old === undefined ? "+" : next === undefined ? "−" : "~"} ${label} ${name}${fields.length ? ` : ${fields.join(", ")}` : ""}`,
         )
+      }
   }
   for (const key of ["personas", "plugins"] as const) {
     const index = (d?: Draft) =>
@@ -189,22 +372,27 @@ export function diff(before: Draft | undefined, after: Draft) {
     )
   }
   compare("Ressource", before?.resources ?? {}, after.resources)
-  if (
-    !before ||
-    [
-      "name",
-      "description",
-      "priority",
-      "essential",
-      "allowCopies",
-      "allowAdditions",
-      "dependencies",
-    ].some(
-      (k) =>
-        JSON.stringify(before[k as keyof Draft]) !==
-        JSON.stringify(after[k as keyof Draft]),
-    )
-  )
-    changes.push("Paramètres ou dépendances modifiés")
+  for (const k of [
+    "name",
+    "description",
+    "priority",
+    "essential",
+    "allowCopies",
+    "allowAdditions",
+  ] as const)
+    if (before?.[k] !== after[k])
+      changes.push(
+        `${before ? "~" : "+"} ${labels[k]}${k === "description" ? "" : ` : ${before?.[k] ?? "—"} → ${after[k] ?? "—"}`}`,
+      )
+  for (const id of new Set([
+    ...(before?.dependencies ?? []),
+    ...after.dependencies,
+  ])) {
+    const added = after.dependencies.includes(id)
+    if (added !== !!before?.dependencies.includes(id))
+      changes.push(
+        `${added ? "+" : "−"} Dépendance ${packs.find((x) => x.id === id)?.name ?? id}`,
+      )
+  }
   return changes.join("\n") || "Contenu identique"
 }

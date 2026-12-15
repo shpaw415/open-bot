@@ -4,6 +4,31 @@
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.ob-settings-heading {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.ob-settings-back {
+  display: grid;
+  place-items: center;
+  flex: 0 0 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--ob-text-2);
+  cursor: pointer;
+}
+.ob-settings-back:is(:hover, :active) {
+  color: var(--ob-text);
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.ob-settings-back:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: -3px;
+}
 .ob-settings-inner {
   box-sizing: border-box;
   width: 100%;

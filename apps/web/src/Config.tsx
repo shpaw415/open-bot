@@ -1,7 +1,6 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
-import IconButton from "@shpaw415/mui-lite/IconButton"
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
@@ -26,7 +25,6 @@ import { normalizeSearchText } from "./search"
 import "./settings.css"
 import { ImageProvider } from "./ImageProvider"
 import {
-  ArrowBackIcon,
   BackupIcon,
   BugReportIcon,
   ChatIcon,
@@ -903,18 +901,26 @@ export function Config({
             : 1120,
         }}
       >
-        <Stack direction="row" spacing={1} alignItems="center">
-          <IconButton
-            sx={{ minWidth: 44, minHeight: 44 }}
+        <div className="ob-settings-heading">
+          <button
+            type="button"
+            className="ob-settings-back"
             aria-label="Retour aux sections des paramètres"
             onClick={() => onTab("")}
           >
-            <ArrowBackIcon />
-          </IconButton>
-          <Stack spacing={0.25} sx={{ minWidth: 0 }}>
-            <h1 tabIndex={-1}>{CONFIG_TAB_LABELS[activeTab]}</h1>
-          </Stack>
-        </Stack>
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20">
+              <path
+                d="M12.5 4.5 7 10l5.5 5.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </button>
+          <h1 tabIndex={-1}>{CONFIG_TAB_LABELS[activeTab]}</h1>
+        </div>
         {!readOnly &&
           ["voice", "media", "memory", "nav", "providers", "security"].includes(
             tab,

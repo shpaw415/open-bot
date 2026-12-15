@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react"
+import { type Ref, useEffect, useImperativeHandle, useState } from "react"
 import { ArrowBackIcon } from "./icons"
 import {
   type Data,
   type Draft,
   diff,
+  download,
+  Knowledge,
   members,
   modes,
+  restricted as needsAdmin,
   type Pack,
   Picker,
   type Policy,
@@ -21,21 +24,23 @@ export function PackEditor({
   close,
   mark,
   exportPack,
+  backup,
 }: {
   data: Data
-  p: Pack
+  p: Pack & { draft: Draft }
   initial: string
   run: Run
   close: () => void
   mark: (b: boolean) => void
   exportPack: () => void
+  backup?: Ref<() => void>
 }) {
   const [tab, select] = useState(initial),
     [draft, set] = useState<Draft>(),
     [access, update] = useState<Policy & { mode: Pack["mode"] }>(),
     [trial, target] = useState(""),
     [json, raw] = useState<string>()
-  const d = draft ?? p.draft!,
+  const d = draft ?? p.draft,
     a = access ?? (p.policy && { ...p.policy, mode: p.mode }),
     users = members(data),
     history = p.history ?? [],
@@ -49,10 +54,10 @@ export function PackEditor({
     if (a) update({ ...a, ...patch })
   }
   const audience = p.reach
-    ? `${p.reach.direct} comptes ciblés · ${p.reach.active} actifs dont ${p.reach.inherited} hors ciblage direct`
+    ? `${p.reach.direct} comptes ciblés · ${p.reach.active} attribués dont ${p.reach.inherited} hors ciblage direct`
     : "Audience indisponible"
   const destination = trial
-    ? `Test · ${data.groups.find((g) => g.id === trial)?.name} (${p.reach?.trials[trial] ?? 0} comptes concernés)`
+    ? `Test · ${data.groups.find((g) => g.id === trial)?.name} (${p.reach?.trials[trial] ?? 0} destinataires effectifs sur ${p.reach?.eligibleTrials?.[trial] ?? 0} éligibles)`
     : "Tous les destinataires"
   let invalid = ""
   if (json !== undefined)
@@ -78,18 +83,33 @@ export function PackEditor({
     invalid = "Contenu : précisez le groupe et les clés des paramètres."
   const content =
     json !== undefined && !invalid ? { ...d, resources: JSON.parse(json) } : d
-  const restricted =
-    !data.admin &&
-    (content.plugins.length ||
-      content.dependencies.length ||
-      Object.keys(content.resources).length) > 0
+  useImperativeHandle(
+    backup,
+    () => () =>
+      download(
+        "modifications-locales.json",
+        JSON.stringify(
+          {
+            format: "local-edits",
+            draft: content,
+            resourcesText: json,
+            access,
+            trial,
+          },
+          null,
+          2,
+        ),
+      ),
+    [content, json, access, trial],
+  )
+  const restricted = needsAdmin(content, data.admin)
   const next = history.length + 1
   async function save(publish: boolean) {
     if (invalid || (publish && (access || restricted))) return
     if (
       publish &&
       !confirm(
-        `Publier « ${d.name} » en v${next} ?\n${destination} · ${modes[p.mode]}\n${audience}\n${p.policy?.trial ? "Le test en cours sera remplacé.\n" : ""}${diff(baseline, content)}`,
+        `Publier « ${d.name} » en v${next} ?\n${destination} · ${modes[p.mode]}\n${audience}\n${p.policy?.trial ? "Le test en cours sera remplacé.\n" : ""}${diff(baseline, content, data.packs)}`,
       )
     )
       return
@@ -97,12 +117,13 @@ export function PackEditor({
       await run(publish ? "publish" : "save", {
         id: p.id,
         draft: content,
+        draftOnly: !publish,
         trial: publish ? trial || undefined : undefined,
       })
     ) {
       set(undefined)
       raw(undefined)
-      target("")
+      if (publish) target("")
     }
   }
   function source(op: string, id: string, label: string) {
@@ -119,14 +140,19 @@ export function PackEditor({
       <div className="tp-row">
         <button type="button" onClick={close}>
           <ArrowBackIcon />
-          Packs
+          Retour à la liste des packs
         </button>
-        <h2 className="tp-grow">{d.name || "Sans nom"}</h2>
+        <h2 tabIndex={-1} className="tp-grow">
+          {d.name || "Sans nom"}
+        </h2>
         {dirty && <span className="tp-warn">Non enregistré</span>}
         <button type="button" disabled={modified} onClick={exportPack}>
-          Exporter
+          {data.admin
+            ? "Exporter l’archive portable"
+            : "Exporter le brouillon sans instantanés"}
         </button>
       </div>
+      <Knowledge p={p} />
       <Tabs
         items={[
           "Général",
@@ -439,7 +465,7 @@ export function PackEditor({
                       "Éditeurs",
                       "Responsables",
                       "Autoriser l’accès hérité aux dépendances enregistrées",
-                    ][i]!
+                    ][i] ?? k
                   }
                   items={
                     k === "inherit"
@@ -479,8 +505,9 @@ export function PackEditor({
                 checked={a.auto}
                 onChange={(e) => policy({ auto: e.target.checked })}
               />
-              Publication automatique lors de l’enregistrement par un
-              responsable
+              Publier automatiquement les transferts et ajouts depuis le bureau
+              et les enregistrements standard des responsables via l’API. «
+              Enregistrer le brouillon » ne publie jamais.
             </label>
           )}
           {data.admin && (
@@ -516,7 +543,7 @@ export function PackEditor({
             </button>
           )}
           <h3>Changements depuis {live ? `v${live}` : "la création"}</h3>
-          <p>{diff(baseline, content)}</p>
+          <p>{diff(baseline, content, data.packs)}</p>
           <small>{destination}</small>
         </div>
       )}
@@ -535,7 +562,7 @@ export function PackEditor({
                 </small>
                 <p>
                   Comparaison avec le brouillon :
-                  {`\n${diff(r.content, content)}`}
+                  {`\n${diff(r.content, content, data.packs)}`}
                 </p>
                 <div className="tp-row">
                   <button
@@ -548,17 +575,21 @@ export function PackEditor({
                   >
                     Charger comme brouillon
                   </button>
-                  <button
-                    type="button"
-                    disabled={dirty}
-                    onClick={() =>
-                      confirm(
-                        `Remplacer le brouillon et publier immédiatement v${i + 1} en v${next} pour tous les destinataires ?\n${audience}\nLes accès actuels sont conservés. Tout test en cours prendra fin.`,
-                      ) && run("rollback", { id: p.id, revision: i + 1 })
-                    }
-                  >
-                    Restaurer et publier
-                  </button>
+                  {needsAdmin(r.content, data.admin) ? (
+                    <small>Restauration réservée aux administrateurs.</small>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={dirty}
+                      onClick={() =>
+                        confirm(
+                          `Remplacer le brouillon et publier immédiatement v${i + 1} en v${next} pour tous les destinataires ?\n${audience}\nLes accès actuels sont conservés. Tout test en cours prendra fin.`,
+                        ) && run("rollback", { id: p.id, revision: i + 1 })
+                      }
+                    >
+                      Restaurer et publier
+                    </button>
+                  )}
                 </div>
               </div>
             ))
@@ -600,13 +631,13 @@ export function PackEditor({
             Appliquer les accès
           </button>
         )}
-        {!p.policy?.auto && (
+        {modified && (
           <button
             type="button"
             disabled={!modified || !!invalid}
             onClick={() => save(false)}
           >
-            Enregistrer le brouillon
+            Enregistrer sans publier
           </button>
         )}
         {a && (
@@ -622,10 +653,10 @@ export function PackEditor({
               disabled={restricted || !!invalid || !!access}
               onClick={() => save(true)}
             >
-              {modified
-                ? "Enregistrer et publier"
-                : trial
-                  ? "Publier le test"
+              {trial
+                ? "Publier le test"
+                : modified
+                  ? "Enregistrer et publier"
                   : "Publier"}
             </button>
           </>

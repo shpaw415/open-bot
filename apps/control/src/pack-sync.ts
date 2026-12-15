@@ -2,6 +2,7 @@ import type { Db } from "@open-bot/db"
 import { desktopPhase } from "./docker"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { drainKnowledge, knowledge } from "./pack-knowledge"
 import { resizeLicenses } from "./pack-license"
 import { syncPackPlugins } from "./pack-plugins"
 import { syncPackControlResources, syncPackResources } from "./pack-resources"
@@ -179,7 +180,12 @@ export function reconcile(
 export function refreshPacks(db: Db, hub?: EventHub, only?: string) {
   if (!db.getSetting(catalogKey)) return
   const c = catalog(db)
-  if (!only) resizeLicenses(db)
+  if (!only) {
+    for (const p of c.packs)
+      if (knowledge(db, p.id))
+        void drainKnowledge(db, p.id).catch(console.error)
+    resizeLicenses(db)
+  }
   for (const { id } of only ? [{ id: only }] : db.listUsers()) {
     try {
       const task = reconcile(db, c, id, !!only, !!only, hub)?.catch(

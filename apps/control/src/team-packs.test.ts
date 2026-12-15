@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { openDatabase } from "@open-bot/db"
+import { drainKnowledge, knowledge, queueKnowledge } from "./pack-knowledge"
 import { reserve } from "./pack-license"
 import { saveManagedPlugin } from "./pack-plugin-state"
 import { audience, catalog, catalogKey, packBinding } from "./pack-state"
@@ -7,6 +8,10 @@ import { refreshPacks } from "./pack-sync"
 import { resolvePersona } from "./personas"
 import { handlePacks } from "./team-packs"
 
+function required<T>(value: T | null | undefined): T {
+  if (value == null) throw Error("Missing fixture row")
+  return value
+}
 function fixture() {
   const db = openDatabase(":memory:")
   db.setSetting("team_config", JSON.stringify({ mode: "team" }))
@@ -35,7 +40,7 @@ function fixture() {
         body: JSON.stringify({ version: catalog(db).version, ...body }),
       }),
       db,
-      db.userById(actor)!,
+      required(db.userById(actor)),
       agent,
     )
     const data = (await res.json()) as { changed: string; error?: string }
@@ -77,11 +82,125 @@ test("pack review counts overlapping targets once and publishing includes edits"
     active: 3,
     inherited: 0,
     trials: { [group]: 1 },
+    eligibleTrials: { [group]: 1 },
   })
   expect(admin?.policy?.requests).toEqual([])
   expect((await read("b"))?.reach).toBeUndefined()
   expect((await read("b"))?.name).toBe("Edited")
   expect((await read("c"))?.name).toBe("Original")
+  await change({ op: "assign", id, targets: ["*"], mode: "recommended" })
+  await change({ op: "choose", id, enabled: false }, "b")
+  expect((await read("a"))?.reach).toMatchObject({
+    eligibleTrials: { [group]: 1 },
+    trials: {},
+    active: 2,
+  })
+  await change({ op: "assign", id, targets: ["*"], mode: "available" })
+  expect((await read("a"))?.reach).toMatchObject({ trials: {}, active: 0 })
+})
+
+test("draft-only bypasses auto publication, never authorization", async () => {
+  const { db, change } = fixture()
+  await change({ op: "creators", members: ["b"] })
+  const draft = { name: "Manual", resources: { agentsMd: "first" } }
+  const id = await change({ op: "import", draft, snapshots: {} }, "b")
+  await change({ op: "import", draft, snapshots: { x: "bytes" } }, "b", 403)
+  await change(
+    {
+      op: "import",
+      draft: { ...draft, plugins: [{ snapshot: "x" }] },
+      snapshots: {},
+    },
+    "b",
+    403,
+  )
+  await change({ op: "assign", id, targets: [], auto: true, managers: ["b"] })
+  await change({ op: "publish", id })
+  await change(
+    { op: "save", id, draft: { ...draft, name: "Local" }, draftOnly: true },
+    "b",
+  )
+  await change({ op: "save", id }, "b", 403)
+  await change({ op: "rollback", id, revision: 1, draftOnly: true }, "b", 403)
+  await change({ op: "publish", id, draftOnly: true }, "b", 403)
+  expect(catalog(db).packs[0]).toMatchObject({
+    live: 1,
+    draft: { name: "Local" },
+  })
+})
+
+test("knowledge cursor rolls back atomically, resumes failures and skips superseded work", async () => {
+  const { db, change } = fixture()
+  db.createVikingProject({
+    id: "p",
+    slug: "demo",
+    name: "Demo",
+    accountId: "demo",
+    description: "",
+    createdBy: null,
+    createdAt: 1,
+    updatedAt: 1,
+    archivedAt: null,
+    visibility: "restricted",
+  })
+  const id = await change({ op: "create", name: "Guide" })
+  const c = catalog(db),
+    pack = c.packs[0]
+  if (!pack) throw Error()
+  function publish(prefix: string) {
+    if (!pack) throw Error()
+    pack.history.push({
+      actor: "a",
+      at: 1,
+      content: {
+        ...pack.draft,
+        resources: {
+          documents: ["a", "b"].map((name) => ({
+            name: `${name}.md`,
+            mode: "knowledge",
+            projectId: "p",
+            content: prefix + name,
+          })),
+        },
+      },
+    })
+    pack.live++
+    db.setSetting(catalogKey, JSON.stringify(c))
+    queueKnowledge(db, pack, "a", false)
+  }
+  expect(() =>
+    db.atomic(() => {
+      publish("rollback")
+      throw Error()
+    }),
+  ).toThrow()
+  expect(knowledge(db, id)).toBeNull()
+  expect(catalog(db).packs[0]?.live).toBe(0)
+  db.atomic(() => publish("before"))
+  const upstream = async () =>
+    ({
+      deployment: "managed",
+      authMode: "trusted",
+      baseUrl: "",
+      rootKey: "",
+    }) as const
+  const writes: unknown[] = []
+  await drainKnowledge(db, id, upstream, async (_, __, payload) => {
+    writes.push(payload.content)
+    return { status: writes.length === 2 ? 503 : 200, body: {} }
+  })
+  expect(knowledge(db, id)).toMatchObject({
+    index: 1,
+    error: expect.stringContaining("503"),
+  })
+  const retry = drainKnowledge(db, id, upstream, async (_, __, payload) => {
+    writes.push(payload.content)
+    return { status: 200, body: {} }
+  })
+  db.atomic(() => publish("latest"))
+  await retry
+  expect(writes).toEqual(["beforea", "beforeb", "latesta", "latestb"])
+  expect(knowledge(db, id)).toBeNull()
 })
 
 test("admin agent confirms the exact membership change once", async () => {
@@ -100,7 +219,7 @@ test("admin agent confirms the exact membership change once", async () => {
         }),
       }),
       db,
-      db.userById("a")!,
+      required(db.userById("a")),
       true,
     )
   const { context } = (await (await send({ preview: true })).json()) as {
@@ -143,7 +262,7 @@ test("approved shared bindings require installation and membership; licensing co
   })
   await change({ op: "publish", id })
   const c = catalog(db),
-    pack = c.packs[0]!
+    pack = required(c.packs[0])
   pack.targets = ["user:a", "user:b", "group:staff"]
   c.groups.push({ id: "staff", name: "Staff", members: ["b"] })
   db.setSetting(catalogKey, JSON.stringify(c))
@@ -201,9 +320,9 @@ test("group distribution, trial, rollback, new account and last grant", async ()
   const id = await change({ op: "create", draft })
   await change({ op: "assign", id, targets: ["*"], editors: ["b"] })
   await change({ op: "publish", id })
-  const pid = db.personas("b")[0]!.id
+  const pid = required(db.personas("b")[0]).id
   await change({ op: "save", id, draft }, "b", 403, true)
-  draft.personas[0]!.instruction = "Second"
+  required(draft.personas[0]).instruction = "Second"
   await change({ op: "save", id, draft }, "b")
   expect(resolvePersona(db, "b", pid)?.instruction).toBe("First")
   await change({ op: "publish", id, trial: group })
@@ -242,7 +361,7 @@ test("private dependencies require inheritance; reject cycles and stale writes",
   const res = await handlePacks(
     new Request("http://localhost/api/team-packs"),
     db,
-    db.userById("c")!,
+    required(db.userById("c")),
     true,
   )
   expect(await res.text()).not.toContain("Private")

@@ -1,6 +1,7 @@
 import type { Db, User } from "@open-bot/db"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { drainKnowledge, knowledge, queueKnowledge } from "./pack-knowledge"
 import {
   importSnapshot,
   snapshotPlugin,
@@ -8,6 +9,7 @@ import {
 } from "./pack-plugins"
 import { validatePackResources } from "./pack-resources"
 import {
+  acceptsPack,
   audience,
   type Catalog,
   catalog,
@@ -24,8 +26,6 @@ import {
   parseSkillList,
 } from "./personas"
 import { teamMode } from "./team"
-import { buildPrincipal, gatewayWrite } from "./viking-gateway"
-import { resolveSharedVikingUpstream } from "./viking-target"
 
 function check(
   ok: unknown,
@@ -158,15 +158,23 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
       active: number
       inherited: number
       trials: Record<string, number>
+      eligibleTrials: Record<string, number>
     }
   >()
   for (const p of c.packs)
     if (!agent && (admin || p.managers.includes(me)))
-      reach.set(p.id, { direct: 0, active: 0, inherited: 0, trials: {} })
+      reach.set(p.id, {
+        direct: 0,
+        active: 0,
+        inherited: 0,
+        trials: {},
+        eligibleTrials: {},
+      })
   if (reach.size)
     for (const { id } of users) {
+      if (db.userById(id)?.disabled) continue
       const resolved = audience(db, c, id)
-      const assigned = new Set(resolved.direct.map((p) => p.id))
+      const assigned = new Map(resolved.direct.map((p) => [p.id, p]))
       const active = new Set(resolved.packs.map((p) => p.id))
       const groups = admin ? c.groups.filter((g) => g.members.includes(id)) : []
       for (const [key, count] of reach) {
@@ -176,8 +184,12 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
           if (!assigned.has(key)) count.inherited++
         }
         if (assigned.has(key) || active.has(key))
-          for (const g of groups)
-            count.trials[g.id] = (count.trials[g.id] ?? 0) + 1
+          for (const g of groups) {
+            count.eligibleTrials[g.id] = (count.eligibleTrials[g.id] ?? 0) + 1
+            const directPack = assigned.get(key)
+            if (active.has(key) || (directPack && acceptsPack(directPack, id)))
+              count.trials[g.id] = (count.trials[g.id] ?? 0) + 1
+          }
       }
     }
   return {
@@ -227,6 +239,8 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
           name: content.name,
           description: content.description,
           active: !!current,
+          chosen: offered && acceptsPack(p, me),
+          knowledge: manager ? knowledge(db, p.id) : undefined,
           offered,
           requested: p.requests.includes(me),
           mode: p.mode,
@@ -267,6 +281,7 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
 }
 
 type Change = Partial<Pack> & {
+  draftOnly?: boolean
   snapshots?: Record<string, string>
   approval?: string
   preview?: boolean
@@ -315,6 +330,7 @@ export async function handlePacks(
     const { op } = b
     let id = b.id ?? crypto.randomUUID()
     const p = c.packs.find((p) => p.id === id)
+    const previousLive = p?.live
     const manager = admin || p?.managers.includes(me)
     const editor = manager || p?.editors.includes(me)
     if (op === "export") {
@@ -386,7 +402,15 @@ export async function handlePacks(
       permit(admin || c.creators.includes(me))
       id = crypto.randomUUID()
       const draft = db.atomic(() => {
-        if (op === "import" && b.snapshots) {
+        if (op === "import" && b.snapshots !== undefined)
+          check(
+            b.snapshots &&
+              typeof b.snapshots === "object" &&
+              !Array.isArray(b.snapshots),
+          )
+        if (op === "import" && b.draft?.plugins?.some((pin) => pin.snapshot))
+          permit(admin)
+        if (op === "import" && b.snapshots && Object.keys(b.snapshots).length) {
           permit(admin)
           for (const pin of b.draft?.plugins ?? [])
             if (pin.snapshot)
@@ -482,7 +506,11 @@ export async function handlePacks(
         } else if (op === "save" || op === "publish")
           p.draft = definition(db, b.draft ?? p.draft)
         else check(false, "Unknown operation")
-        if (op === "publish" || op === "rollback" || (p.auto && manager)) {
+        if (
+          op === "publish" ||
+          op === "rollback" ||
+          (p.auto && manager && !(op === "save" && b.draftOnly === true))
+        ) {
           permit(manager)
           permit(
             admin ||
@@ -499,12 +527,8 @@ export async function handlePacks(
     }
     validateGraph(c)
     for (const uid of people) audience(db, c, uid)
-    if (
-      p &&
-      p.live &&
-      p.live !== catalog(db).packs.find((x) => x.id === id)?.live &&
-      op !== "delete"
-    ) {
+    const changedLive = p && p.live !== previousLive
+    if (p && changedLive) {
       for (const doc of p.history[p.live - 1]?.content.resources.documents ??
         []) {
         if (doc.mode !== "knowledge" || !doc.projectId) continue
@@ -513,24 +537,6 @@ export async function handlePacks(
         check(
           project && project.archivedAt === null,
           "Missing knowledge project",
-        )
-        const ctx = {
-          db,
-          user: u,
-          principal: buildPrincipal(db, u),
-          upstream: await resolveSharedVikingUpstream(db),
-          fetchImpl: fetch,
-          publicBaseUrl: "",
-        }
-        const result = await gatewayWrite(
-          ctx,
-          `viking://resources/projects/${project.slug}/team-packs/${p.id}/${doc.name}`,
-          { content: doc.content, mode: "replace", wait: false },
-        )
-        check(
-          result.status >= 200 && result.status < 300,
-          "Knowledge project write failed",
-          502,
         )
       }
     }
@@ -545,6 +551,8 @@ export async function handlePacks(
         db.setSetting(`pack_origin:${me}:${id}:${b.source}`, b.source)
       c.version++
       db.setSetting(catalogKey, JSON.stringify(c))
+      if (p && (changedLive || op === "delete"))
+        queueKnowledge(db, p, me, op === "delete")
       db.setSetting(
         "pack_audit",
         JSON.stringify(
@@ -561,6 +569,10 @@ export async function handlePacks(
         ),
       )
     })
+    if (changedLive || (op === "sync" && !b.userId))
+      for (const pack of c.packs)
+        if (knowledge(db, pack.id) && (op === "sync" || pack.id === id))
+          void drainKnowledge(db, pack.id).catch(console.error)
     for (const uid of people)
       void reconcile(
         db,

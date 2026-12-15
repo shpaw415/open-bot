@@ -45,6 +45,9 @@ export function catalog(db: Db): Catalog {
     ? JSON.parse(raw)
     : { version: 0, packs: [], groups: [], creators: [] }
 }
+export function acceptsPack(p: Pack, user: string) {
+  return p.mode === "required" || (p.choices[user] ?? p.mode === "recommended")
+}
 export function audience(db: Db, c: Catalog, user: string) {
   const groups = c.groups
     .filter((g) => g.members.includes(user))
@@ -80,7 +83,7 @@ export function audience(db: Db, c: Catalog, user: string) {
   for (const p of direct)
     if (
       (p.live || (p.trial && groups.includes(p.trial))) &&
-      (p.mode === "required" || (p.choices[user] ?? p.mode === "recommended"))
+      acceptsPack(p, user)
     )
       add(p)
   const packs = [...effective.values()].sort((a, b) => b.priority - a.priority)
