@@ -102,7 +102,7 @@ export function applyVoicePatch(
     }
     if (side === "tts") {
       next.ttsVoice =
-        raw.voice === undefined
+        raw.voice === undefined && sameProvider
           ? current.ttsVoice
           : String(raw.voice ?? "").trim() ||
             (spec ? defaultVoiceFor(spec, next.ttsModel) : "")

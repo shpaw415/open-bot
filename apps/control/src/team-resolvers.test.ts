@@ -456,12 +456,11 @@ test("watchdog patch keeps absent fields and clears on provider change", () => {
     enabled: false,
     stopOnHigh: true,
   })
-  const switched = applyWatchdogPatch(WATCHDOG_SAVED, {
-    provider: "openai",
-    apiKey: "",
-    accountId: "",
-    model: "",
-  })
+  const switched = applyWatchdogPatch(
+    { ...WATCHDOG_SAVED, baseUrl: "https://old.test" },
+    { provider: "openai" },
+  )
+  expect(switched.next.baseUrl).toBe("")
   expect(switched.next.provider).toBe("openai")
   expect(switched.next.apiKey).toBe("")
   expect(switched.next.accountId).toBe("")

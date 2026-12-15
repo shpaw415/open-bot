@@ -5,17 +5,14 @@ import { type ReactNode, useState } from "react"
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
-import { CatalogFields, CatalogModelSelect } from "./ProviderFields"
+import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
+import { CatalogFields, providerRequirements } from "./ProviderFields"
 import {
-  hasField,
-  isCustomModel,
-  modelFor,
   type ProviderFieldKey,
   type PublicCatalogSpec,
   specForId,
 } from "./provider-catalog"
 import Stack from "./stack"
-import { useVaultOverride } from "./vault-lock"
 
 export type MediaKind = "image" | "video" | "model3d"
 export type MediaProviderFormProps = {
@@ -85,36 +82,43 @@ function DesktopDraft({
 }: Props & Editor<Setup>) {
   const catalog = initial.providers ?? []
   const original = specForId(catalog, initial.provider)
-  const [provider, setProvider] = useState(original?.id ?? catalog[0]?.id ?? "")
+  const [provider, setProvider] = useState(initial.provider || catalog[0]?.id || "")
   const spec = specForId(catalog, provider)
   const same = provider === initial.provider
   const navigation = kind === "system1"
-  const [values, setValues] = useState<Fields>(() =>
-    navigation
+  function fieldsFor(id: string): Fields {
+    if (id !== initial.provider) return navigation ? { slug: "jev" } : {}
+    return navigation
       ? {
           accountId: initial.accountId,
           gatewayId: initial.gatewayId,
           slug: initial.slug || "jev",
           endpoint: initial.endpoint,
         }
-      : { accountId: initial.accountId },
+      : { accountId: initial.accountId }
+  }
+  const [values, setValues] = useState(() => fieldsFor(provider))
+  const [model, setModel] = useState(
+    (same && initial.model) || spec?.defaultModel || "",
   )
-  const [model, setModel] = useState(initial.model || spec?.defaultModel || "")
-  const [custom, setCustom] = useState(isCustomModel(spec, model))
-  const vault = useVaultOverride(same ? initial.keySource : null)
+  const [override, setOverride] = useState(false)
+  const managed = shared || readOnly
+  const inventory = draftInventory(
+    useInventory("personal", kind, provider, !managed && !!spec),
+    !managed && credentialsChanged(values, fieldsFor(provider), spec?.fields.map(f => f.key)),
+  )
   const { busy, dirty, error, run } = useProviderDraft({
     provider,
     values,
     model,
-    custom,
   })
-  const managed = shared || readOnly
   const disabled = busy || managed
   const configured = navigation
     ? Boolean(initial.endpoint)
     : Boolean(initial.hasKey || initial.keySource)
   const path = `/api/${kind}`
   function change(key: ProviderFieldKey, value: string) {
+    if (key !== "endpoint") setOverride(true)
     const next = { ...values, [key]: value }
     if (
       navigation &&
@@ -124,32 +128,22 @@ function DesktopDraft({
       next.endpoint = composed(provider, next)
     setValues(next)
   }
-  const missing =
-    spec?.fields
-      .filter(
-        (field) =>
-          field.required &&
-          !values[field.key]?.trim() &&
-          !(
-            same &&
-            field.key === "apiKey" &&
-            (initial.hasKey || initial.keySource === "vault")
-          ) &&
-          !(vault.locked && field.key !== "endpoint"),
-      )
-      .map((field) => field.label) ?? []
-  if (
-    (custom && !model.trim()) ||
-    (spec?.models.length && !custom && !modelFor(spec, model))
+  const { missing, vaultKey, supplied, stored } = providerRequirements(
+    spec,
+    values,
+    model,
+    inventory,
+    same && !managed ? initial : undefined,
   )
+  if (!model.trim() && !navigation && !missing.includes("Model"))
     missing.push("Model")
   async function save() {
     const fields = Object.fromEntries(
-      spec?.fields.map(({ key }) => [key, values[key] ?? ""]) ?? [],
+      spec?.fields.map(({ key }) => [key, values[key]?.trim() ?? ""]) ?? [],
     )
     const result = await api<{ applied?: boolean }>(path, {
       method: "PUT",
-      body: JSON.stringify({ provider, model, ...fields }),
+      body: JSON.stringify({ provider, model: model.trim(), ...fields }),
     })
     saved(
       result.applied
@@ -191,37 +185,45 @@ function DesktopDraft({
             if (id === provider) return
             const next = specForId(catalog, id)
             setProvider(id)
-            setModel(next?.defaultModel ?? "")
-            setCustom(false)
-            setValues({
-              accountId:
-                hasField(next, "accountId") && id === initial.provider
-                  ? initial.accountId
-                  : "",
-              ...(navigation ? { slug: "jev", endpoint: "" } : {}),
-            })
+            setModel(
+              (id === initial.provider && initial.model) ||
+                next?.defaultModel ||
+                "",
+            )
+            setOverride(false)
+            setValues(fieldsFor(id))
           }}
         >
-          {catalog.map((item) => (
+          {[
+          ...(provider && !spec ? [<option key={provider} value={provider}>{provider} (unsupported)</option>] : []),
+          ...catalog.map((item) => (
             <option key={item.id} value={item.id}>
               {item.label}
             </option>
-          ))}
+          ))]}
         </Select>
+        {!spec && <Alert severity="warning">{catalog.length ? "Choose a supported provider." : "Provider catalog unavailable."}</Alert>}
         {spec && (
           <>
             <CatalogFields
               spec={spec}
               values={values}
               disabled={disabled}
-              locked={vault.locked}
-              onOverride={vault.override}
+              lockField={(key) =>
+                vaultKey &&
+                !override &&
+                key !== "endpoint" &&
+                (supplied(key) ||
+                  (same &&
+                    (key === "accountId" ||
+                      key === "gatewayId" ||
+                      key === "slug") &&
+                    !!initial[key]))
+              }
+              onOverride={() => setOverride(true)}
               onChange={change}
               secretStored={(key) =>
-                same &&
-                (key === "gatewayToken"
-                  ? Boolean(initial.hasGatewayToken)
-                  : initial.hasKey)
+                key === "gatewayToken" ? same && Boolean(initial.hasGatewayToken) : stored
               }
             />
             {navigation &&
@@ -235,16 +237,15 @@ function DesktopDraft({
                   Use generated endpoint
                 </Button>
               )}
-            <CatalogModelSelect
-              name={`${kind}-model`}
-              spec={spec}
+            <InventoryPicker
+              key={provider}
+              inventory={inventory}
+              label="Model"
+              options={spec.models}
+              allowCustom={spec.allowCustomModel}
               disabled={disabled}
-              model={model}
-              custom={custom}
-              onPick={(id, custom) => {
-                setModel(id)
-                setCustom(custom)
-              }}
+              value={model}
+              onChange={setModel}
             />
           </>
         )}

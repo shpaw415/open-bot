@@ -3,8 +3,13 @@ import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
-import { api, type TeamKeyState } from "../api"
+import { useState } from "react"
+import type { TeamKeyState } from "../api"
+import { credentialSource, useCredentialLock, validEndpoint } from "../ProviderFields"
+import { VaultOverrideButton } from "../vault-lock"
+import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
+import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "../InventoryPicker"
+import { useVikingOpenCodeModels } from "../VikingModels"
 import Stack from "../stack"
 import {
   embedSupportsCustomVlm,
@@ -13,10 +18,10 @@ import {
 import {
   chatModelsForProvider,
   chatProviderIds,
-  type OpencodeChatModel,
 } from "./TeamChatFields"
 
 export type TeamVikingFieldsProps = {
+  onValidity?: TeamProviderFieldsProps["onValidity"]
   embedProviders: VikingEmbedSpec[]
   supportedVlmProviders: string[]
   values: Record<string, string>
@@ -26,6 +31,7 @@ export type TeamVikingFieldsProps = {
 }
 
 export function TeamVikingFields({
+  onValidity,
   embedProviders,
   supportedVlmProviders,
   values,
@@ -33,10 +39,8 @@ export function TeamVikingFields({
   keys = [],
   onChange,
 }: TeamVikingFieldsProps) {
-  const [models, setModels] = useState<OpencodeChatModel[] | null>(null)
-  const [modelsError, setModelsError] = useState("")
-
   const embedProvider = values.embedProvider ?? ""
+  const [initial] = useState(values)
   const spec = embedProviders.find((entry) => entry.id === embedProvider)
   const providerKnown = embedProvider === "" || Boolean(spec)
   const vlmCustomOk = embedSupportsCustomVlm(embedProvider)
@@ -53,36 +57,20 @@ export function TeamVikingFields({
   const vlmProvider = values.vlmProvider ?? ""
   const vlmModel = values.vlmModel ?? ""
 
-  useEffect(() => {
-    if (!spec || vlmSource !== "opencode" || models !== null) return
-    let alive = true
-    setModelsError("")
-    void api<{ models?: OpencodeChatModel[] }>("/api/models")
-      .then((body) => {
-        if (alive) {
-          setModels(
-            (body.models ?? []).filter(
-              (item) =>
-                item.providerID &&
-                item.modelID &&
-                supportedVlmProviders.includes(item.providerID),
-            ),
-          )
-        }
-      })
-      .catch((caught: unknown) => {
-        if (alive) {
-          setModels([])
-          setModelsError(
-            caught instanceof Error ? caught.message : "model list failed",
-          )
-        }
-      })
-    return () => {
-      alive = false
-    }
-  }, [spec, vlmSource, models, supportedVlmProviders])
+  const credentialsDirty = credentialsChanged(values, embedProvider === initial.embedProvider ? initial : {},
+    ["apiKey", "baseURL", "embedAccountId"])
+  const embeddings = draftInventory(useInventory("team", "embedding", embedProvider, !!spec), credentialsDirty)
+  const vlms = draftInventory(
+    useInventory("team", "vlm", embedProvider, !!spec && vlmCustomOk && vlmSource === "custom"),
+    credentialsDirty,
+  )
+  const { models, modelsError, reload } = useVikingOpenCodeModels(
+    !!spec && vlmSource === "opencode", supportedVlmProviders,
+  )
 
+  const source = credentialSource(embeddings, embedProvider === initial.embedProvider && secrets?.apiKey ? "saved" : spec?.vaultSlug && keys.some(row => row.slug === spec.vaultSlug && row.hasKey) ? "vault" : "none")
+  const sharedVaultKey = source === "vault"
+  const vault = useCredentialLock(embedProvider, sharedVaultKey, values.apiKey)
   if (embedProviders.length === 0) {
     return (
       <Typography variant="caption" color="error">
@@ -92,10 +80,19 @@ export function TeamVikingFields({
     )
   }
 
-  const sharedVaultKey =
-    spec?.vaultSlug &&
-    keys.some((row) => row.slug === spec.vaultSlug && row.hasKey)
-  const keyStored = Boolean(secrets?.apiKey)
+  const keyStored = source === "saved"
+  const missing: string[] = []
+  if (!providerKnown) missing.push("Supported provider")
+  if (spec) {
+    const dim = Number(values.embedDimension)
+    if (!Number.isSafeInteger(dim) || dim < 1) missing.push("Positive integer dimension")
+    if (spec.keyMode === "required" && source === "none" && !values.apiKey?.trim()) missing.push("API key")
+    if (spec.accountMode === "required" && !values.embedAccountId?.trim() && !(sharedVaultKey && embeddings.hasAccountId)) missing.push("Cloudflare account ID")
+    if (spec.baseMode !== "hidden" && (spec.baseMode === "required" || values.baseURL?.trim()) && !validEndpoint(values.baseURL ?? "")) missing.push("HTTP or HTTPS base URL")
+    if (!values.embedModel?.trim() || embeddings.models.some(m => m.id === values.embedModel?.trim() && m.unsupported)) missing.push("Embed model")
+    if (!vlmModel.trim() || (vlmSource === "custom" && vlms.models.some(m => m.id === vlmModel.trim() && m.unsupported))) missing.push("VLM model")
+    if (vlmSource === "opencode" ? !vlmProvider || !supportedVlmProviders.includes(vlmProvider) : !vlmCustomOk) missing.push("OpenCode provider")
+  }
   const loaded = models !== null
   const supportedModels = models ?? []
   const providerIds = chatProviderIds(supportedModels)
@@ -106,11 +103,13 @@ export function TeamVikingFields({
     vlmModel === "" || providerModels.some((item) => item.modelID === vlmModel)
 
   function pickEmbedProvider(id: string) {
+    if (id === embedProvider) return
     const next = embedProviders.find((entry) => entry.id === id)
     onChange("embedProvider", id)
+    onChange("apiKey", "")
+    onChange("embedAccountId", "")
+    onChange("baseURL", "")
     if (!next) {
-      onChange("embedAccountId", "")
-      onChange("baseURL", "")
       onChange("embedModel", "")
       onChange("embedDimension", "")
       onChange("vlmSource", "")
@@ -118,26 +117,26 @@ export function TeamVikingFields({
       onChange("vlmModel", "")
       return
     }
-    onChange("embedDimension", String(next.defaultDimension))
-    if (next.baseMode === "hidden") onChange("baseURL", "")
-    if (next.accountMode === "hidden") onChange("embedAccountId", "")
-    const knownExample = embedProviders.some((entry) =>
-      entry.exampleModels.includes(values.embedModel ?? ""),
-    )
-    if (knownExample && !next.exampleModels.includes(values.embedModel ?? "")) {
-      onChange("embedModel", "")
+    const restore = id === initial.embedProvider
+    onChange("embedDimension", (restore && initial.embedDimension) || String(next.defaultDimension))
+    onChange("embedModel", restore ? initial.embedModel ?? "" : "")
+    if (restore) {
+      onChange("embedAccountId", initial.embedAccountId ?? "")
+      onChange("baseURL", initial.baseURL ?? "")
     }
-    if (!embedSupportsCustomVlm(next.id)) {
-      onChange("vlmSource", "opencode")
-    } else if (!values.vlmSource) {
-      onChange("vlmSource", "custom")
+    if (vlmSource !== "opencode" || !embedProvider) {
+      onChange("vlmSource", embedSupportsCustomVlm(id) ? "custom" : "opencode")
+      onChange("vlmProvider", "")
+      onChange("vlmModel", restore && initial.vlmSource !== "opencode" ? initial.vlmModel ?? "" : "")
     }
   }
 
   function pickVlmSource(nextSource: string) {
     const normalized = nextSource === "opencode" ? "opencode" : "custom"
+    if (normalized === vlmSource) return
+    onChange("vlmModel", "")
+    onChange("vlmProvider", "")
     onChange("vlmSource", normalized)
-    if (normalized === "custom") onChange("vlmProvider", "")
   }
 
   function pickVlmProvider(id: string) {
@@ -179,6 +178,7 @@ export function TeamVikingFields({
         {spec && spec.accountMode !== "hidden" ? (
           <TextField
             label="Cloudflare account ID"
+            disabled={vault.locked && embeddings.hasAccountId && !values.embedAccountId}
             value={values.embedAccountId ?? ""}
             placeholder={
               sharedVaultKey
@@ -209,6 +209,7 @@ export function TeamVikingFields({
         {spec && spec.keyMode !== "hidden" ? (
           <TextField
             label="API key"
+            disabled={vault.locked}
             type="password"
             value={values.apiKey ?? ""}
             placeholder={
@@ -222,16 +223,22 @@ export function TeamVikingFields({
             onChange={(event) => onChange("apiKey", event.currentTarget.value)}
           />
         ) : null}
+        {vault.locked && <VaultOverrideButton onClick={vault.override} />}
         {spec ? (
           <>
-            <TextField
+            <InventoryPicker
+              key={`embedding:${embedProvider}`}
+              inventory={embeddings}
+              options={spec.exampleModels.map((id) => ({ id, label: id }))}
+              allowCustom
               label="Embed model"
               value={values.embedModel ?? ""}
               placeholder={spec.exampleModels[0] ?? "text-embedding-3-small"}
-              sx={{ width: 240 }}
-              onChange={(event) =>
-                onChange("embedModel", event.currentTarget.value)
-              }
+              onChange={(id) => {
+                onChange("embedModel", id)
+                const hint = embeddings.models.find((model) => model.id === id)?.dimensions
+                if (hint && Number.isSafeInteger(hint) && hint > 0) onChange("embedDimension", String(hint))
+              }}
             />
             <TextField
               label="Embed dimension"
@@ -246,6 +253,7 @@ export function TeamVikingFields({
           </>
         ) : null}
       </Stack>
+      <Requirements missing={missing} onValidity={onValidity} />
       {spec ? (
         <Stack spacing={0.5}>
           <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
@@ -268,13 +276,14 @@ export function TeamVikingFields({
               ]}
             </Select>
             {vlmSource === "custom" ? (
-              <TextField
+              <InventoryPicker
+                key={`vlm:${embedProvider}`}
+                inventory={vlms}
+                options={[]}
+                allowCustom
                 label="VLM model"
                 value={vlmModel}
-                sx={{ width: 260 }}
-                onChange={(event) =>
-                  onChange("vlmModel", event.currentTarget.value)
-                }
+                onChange={(id) => onChange("vlmModel", id)}
               />
             ) : (
               <>
@@ -339,7 +348,7 @@ export function TeamVikingFields({
                 <Button
                   variant="text"
                   disabled={!loaded}
-                  onClick={() => setModels(null)}
+                  onClick={reload}
                 >
                   Reload list
                 </Button>

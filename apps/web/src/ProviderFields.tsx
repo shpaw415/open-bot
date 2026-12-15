@@ -1,5 +1,7 @@
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
+import { useLayoutEffect, useState } from "react"
+import type { useInventory } from "./InventoryPicker"
 import {
   CUSTOM_MODEL,
   modelFor,
@@ -9,6 +11,64 @@ import {
 import Stack from "./stack"
 import { VaultOverrideButton } from "./vault-lock"
 
+type Inventory = ReturnType<typeof useInventory>
+export function credentialSource(inventory: Inventory, fallback: Inventory["source"]) {
+  return inventory.status === "loading" || (inventory.status === "failed" && inventory.source === "none")
+    ? fallback : inventory.source
+}
+
+export function useCredentialLock(provider: string, vault: boolean, draft?: string) {
+  const [override, setOverride] = useState(false)
+  useLayoutEffect(() => setOverride(false), [provider, vault])
+  return { locked: vault && !override && !draft, override: () => setOverride(true) }
+}
+
+export function validEndpoint(value: string) {
+  try {
+    const url = new URL(value.trim())
+    return ["https:", "http:"].includes(url.protocol) && !url.username && !url.password
+  } catch {
+    return false
+  }
+}
+
+export function providerRequirements(
+  spec: PublicCatalogSpec | undefined,
+  values: CatalogFieldsProps["values"],
+  model: string,
+  inventory: ReturnType<typeof useInventory>,
+  saved:
+    | { hasKey: boolean; keySource?: string | null; hasGatewayToken?: boolean }
+    | undefined,
+) {
+  const source = credentialSource(inventory, saved?.keySource === "vault" ? "vault" : saved?.hasKey ? "saved" : "none")
+  const vaultKey = source === "vault"
+  const supplied = (key: ProviderFieldKey) => {
+    if (key === "apiKey")
+      return vaultKey || source === "saved"
+    if (key === "accountId") return inventory.hasAccountId && vaultKey
+    if (key === "gatewayToken") return !!saved?.hasGatewayToken
+    return false
+  }
+  const missing =
+    spec?.fields
+      .filter((f) => f.required && !values[f.key]?.trim() && !supplied(f.key))
+      .map((f) => f.label) ?? []
+  const selected = inventory.models.find((m) => m.id === model.trim())
+  for (const { key, label } of spec?.fields ?? []) {
+    const value = values[key]?.trim()
+    if (value && (key === "endpoint" || key === "baseUrl") && !validEndpoint(value))
+      missing.push(`${label} (HTTP or HTTPS URL)`)
+  }
+  if (
+    spec &&
+    (selected?.unsupported || (!model.trim() && !!spec.defaultModel) ||
+      (!spec.allowCustomModel && !modelFor(spec, model.trim())))
+  )
+    missing.push("Model")
+  return { missing, vaultKey, supplied, stored: source === "saved" }
+}
+
 export type CatalogFieldsProps = {
   spec: PublicCatalogSpec
   values: Partial<Record<ProviderFieldKey, string>>
@@ -17,6 +77,7 @@ export type CatalogFieldsProps = {
   // User forms: the vault supplies the credentials, fields stay locked
   // until the explicit override.
   locked?: boolean
+  lockField?: (key: ProviderFieldKey) => boolean
   onOverride?: () => void
   // User forms: a saved key exists for the currently selected provider.
   hasSavedSecret?: boolean
@@ -32,7 +93,8 @@ export function CatalogFields({
   values,
   onChange,
   disabled = false,
-  locked = false,
+  locked: lockAll = false,
+  lockField,
   onOverride,
   hasSavedSecret = false,
   secretStored,
@@ -42,6 +104,7 @@ export function CatalogFields({
   return (
     <>
       {spec.fields.map((field) => {
+        const locked = lockField?.(field.key) ?? lockAll
         const stored = secretStored?.(field.key) ?? false
         const input = field.secret ? (
           <TextField

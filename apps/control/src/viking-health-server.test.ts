@@ -173,6 +173,28 @@ test("the agent token reads its own memory backend's health, and nothing else", 
   expect((await fetch(`${base}/api/viking/health`)).status).toBe(401)
 })
 
+test("passive model reads never start a sleeping or starting desktop", async () => {
+  const login = await fetch(`${base}/api/auth/login`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ email: sleeping.email, password: "correct horse battery" }),
+  })
+  const cookie = login.headers.get("set-cookie")?.match(/ob_session=[^;]+/)?.[0]
+  expect(cookie).toBeTruthy()
+  started.length = 0
+  endpoints.length = 0
+  for (const phase of ["starting", "sleeping"]) {
+    phases.set(sleeping.id, phase)
+    const res = await fetch(`${base}/api/models?passive=1`, {
+      headers: { cookie: cookie ?? "" },
+    })
+    expect(res.status).toBe(503)
+    expect(await res.json()).toEqual({ error: "desktop_asleep", phase })
+  }
+  expect(started).toEqual([])
+  expect(endpoints).toEqual([])
+})
+
 test("a sleeping desktop is an answer on the agent route, never a start", async () => {
   started.length = 0
   phases.set(sleeping.id, "sleeping")

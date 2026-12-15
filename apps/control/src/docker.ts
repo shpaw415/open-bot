@@ -1185,6 +1185,7 @@ const VIKING_CODEX_AUTH_PATH = "/app/.openviking/codex_auth.json"
 // is created first, so its VLM resolution cannot wait for OpenCode).
 async function readOpencodeAuthFromVolume(
   userId: string,
+  asAgent = false,
 ): Promise<Record<string, OpencodeAuthEntry> | null> {
   const n = names(userId)
   const result = await sh(
@@ -1192,6 +1193,7 @@ async function readOpencodeAuthFromVolume(
       "docker",
       "run",
       "--rm",
+      ...(asAgent ? ["--user", "agent", "--network", "none"] : []),
       "--entrypoint",
       "cat",
       "-v",
@@ -1954,7 +1956,9 @@ async function startDesktopInner(
       const message = error instanceof Error ? error.message : ""
       if (!message.includes("missing system1 setup")) throw error
     }
-    if (chatKeys.length > 0) {
+    // With the control hook, let the mode-aware reconciler own the first
+    // write too. A blind chat write here would erase the personal original.
+    if (chatKeys.length > 0 && !desktopUpHook) {
       try {
         const chat = await syncChatAuth(userId, auth, chatKeys)
         if (chat.applied) await restartOpencode(userId, { desktop })
@@ -2373,13 +2377,14 @@ export function spawnProjectShell(
 export const RESTART_DRAIN_MAX_MS = 600_000
 const RESTART_DRAIN_POLL_MS = 5_000
 
-async function killOpencode(userId: string) {
+async function killOpencode(userId: string, strict = false) {
   const n = names(userId)
-  await sh(
+  const result = await sh(
     ["docker", "exec", n.opencode, "pkill", "-TERM", "-f", "opencode serve"],
     undefined,
     30_000,
   )
+  if (strict && result.code !== 0) throw new Error("opencode restart unconfirmed")
 }
 
 // True when the desktop's opencode server answers /session/status. A server
@@ -2461,6 +2466,7 @@ export async function restartOpencode(
     desktop?: Desktop | null
     hub?: EventHub
     force?: boolean
+    strict?: boolean
     maxWaitMs?: number
     pollMs?: number
     busy?: (id: string) => Promise<boolean>
@@ -2491,7 +2497,7 @@ export async function restartOpencode(
       .catch(() => {})
     return
   }
-  await killOpencode(userId)
+  await killOpencode(userId, opts.strict)
 }
 
 export async function syncImageAuth(
@@ -2903,7 +2909,7 @@ async function writeOpencodeConfig(
       n.opencode,
       "sh",
       "-c",
-      "cat > /tmp/oc-provider.json && mv /tmp/oc-provider.json $HOME/.config/opencode/opencode.json",
+      'set -eu; dir="$HOME/.config/opencode"; tmp=$(mktemp "$dir/.provider.XXXXXX"); trap \'rm -f "$tmp"\' EXIT; cat > "$tmp"; mv "$tmp" "$dir/opencode.json"',
     ],
     JSON.stringify(config, null, 2),
     15_000,
@@ -3017,18 +3023,23 @@ export async function syncOpenAiBrokerConfig(
   active: boolean,
 ): Promise<boolean> {
   const config = await readOpencodeConfig(userId)
-  if (!config || !applyOpenAiBrokerToOpencodeConfig(config, active)) {
+  if (!config) throw new Error("broker config unavailable")
+  if (!applyOpenAiBrokerToOpencodeConfig(config, active)) {
     return false
   }
-  return writeOpencodeConfig(userId, config)
+  if (!await writeOpencodeConfig(userId, config)) throw new Error("broker config write failed")
+  const readback = await readOpencodeConfig(userId)
+  if (!readback || applyOpenAiBrokerToOpencodeConfig(readback, active)) throw new Error("broker config unverified")
+  return true
 }
 
 async function writeOpencodeAuthFile(
   userId: string,
+  expected: Record<string, unknown>,
   auth: Record<string, unknown>,
 ): Promise<boolean> {
   const n = names(userId)
-  if (!(await isRunning(n.opencode))) return false
+  if (!(await isRunning(n.opencode))) throw new Error("desktop unavailable")
   const result = await sh(
     [
       "docker",
@@ -3041,20 +3052,21 @@ async function writeOpencodeAuthFile(
       n.opencode,
       "sh",
       "-c",
-      'mkdir -p "$HOME/.local/share/opencode" && tmp="$HOME/.local/share/opencode/auth.json.tmp" && cat > "$tmp" && chmod 600 "$tmp" && mv "$tmp" "$HOME/.local/share/opencode/auth.json"',
+      'script=/opt/open-bot/apply-opencode-auth.sh; grep -q brokerVerified "$script" || exit 78; exec sh "$script"',
     ],
-    JSON.stringify(auth, null, 2),
+    JSON.stringify({entries: {}, brokerEdit: {expected, next: auth}}),
     15_000,
   )
-  return result.code === 0
+  if (result.code !== 0 || result.stdout.trim() !== '{"brokerVerified":true}') throw new Error("broker auth write failed")
+  return true
 }
 
 export async function removeBrokerOpenAiAuth(
   userId: string,
   brokerToken: string,
 ): Promise<boolean> {
-  const auth = await captureOpencodeAuth(userId)
-  if (!auth) return false
+  const auth = await captureOpencodeAuth(userId, { missingAsEmpty: true })
+  if (!auth) throw new Error("broker auth unavailable")
   const entry = auth.openai
   if (
     !entry ||
@@ -3067,7 +3079,7 @@ export async function removeBrokerOpenAiAuth(
   }
   const next = { ...auth }
   delete next.openai
-  return writeOpencodeAuthFile(userId, next)
+  return writeOpencodeAuthFile(userId, auth, next)
 }
 
 export async function restoreOpenAiOauthAuth(
@@ -3080,7 +3092,7 @@ export async function restoreOpenAiOauthAuth(
   },
   brokerToken: string,
 ): Promise<boolean> {
-  const auth = await captureOpencodeAuth(userId)
+  const auth = await captureOpencodeAuth(userId, { missingAsEmpty: true })
   if (!auth) return false
   const entry = auth.openai
   const isBroker =
@@ -3089,7 +3101,8 @@ export async function restoreOpenAiOauthAuth(
     !Array.isArray(entry) &&
     (entry as { type?: unknown }).type === "api" &&
     (entry as { key?: unknown }).key === brokerToken
-  if (entry !== undefined && !isBroker) return false
+  if (entry !== undefined && !isBroker) return (entry as {type?:string})?.type === "oauth" &&
+    (entry as {refresh?:string}).refresh === oauth.refresh
   const next = {
     ...auth,
     openai: {
@@ -3100,7 +3113,7 @@ export async function restoreOpenAiOauthAuth(
       ...(oauth.accountId ? { accountId: oauth.accountId } : {}),
     },
   }
-  return writeOpencodeAuthFile(userId, next)
+  return writeOpencodeAuthFile(userId, auth, next)
 }
 
 export async function opencodeDisabledProviders(
@@ -3329,9 +3342,12 @@ export function spawnCliLogin(
  */
 export async function captureOpencodeAuth(
   userId: string,
+  options?: { allowSleeping?: boolean; missingAsEmpty?: boolean },
 ): Promise<Record<string, unknown> | null> {
   const n = names(userId)
-  if (!(await isRunning(n.opencode))) return null
+  // Boot merges team credentials into this file before we could capture it.
+  if (!(await isRunning(n.opencode)))
+    return options?.allowSleeping ? readOpencodeAuthFromVolume(userId, true) : null
   const result = await sh(
     [
       "docker",
@@ -3341,8 +3357,9 @@ export async function captureOpencodeAuth(
       "-e",
       "HOME=/home/agent",
       n.opencode,
-      "cat",
-      "/home/agent/.local/share/opencode/auth.json",
+      ...(options?.missingAsEmpty ? ["sh", "-c",
+        'file="$HOME/.local/share/opencode/auth.json"; if [ -e "$file" ] || [ -L "$file" ]; then cat "$file"; else printf "{}"; fi']
+        : ["cat", "/home/agent/.local/share/opencode/auth.json"]),
     ],
     undefined,
     15_000,
@@ -3367,9 +3384,11 @@ export async function captureOpencodeAuth(
 export async function syncOpencodeAuth(
   userId: string,
   entries: Record<string, unknown>,
-): Promise<{ changed: string[] }> {
+  adminGrant?: string,
+  legacy: string[] = [],
+): Promise<{ changed: string[]; blocked?: boolean; openaiBlocked?: boolean }> {
   const n = names(userId)
-  if (!(await isRunning(n.opencode))) return { changed: [] }
+  if (!(await isRunning(n.opencode))) throw new Error("desktop unavailable")
   const result = await sh(
     [
       "docker",
@@ -3380,9 +3399,10 @@ export async function syncOpencodeAuth(
       "-e",
       "HOME=/home/agent",
       n.opencode,
-      "/opt/open-bot/apply-opencode-auth.sh",
+      "sh", "-c",
+       'script=/opt/open-bot/apply-opencode-auth.sh; grep -q "openaiBlocked=" "$script" || exit 78; exec sh "$script"',
     ],
-    JSON.stringify({ entries }),
+    JSON.stringify({ entries, verify: true, adminGrant, legacy }),
     120_000,
   )
   if (result.code !== 0) {
@@ -3392,15 +3412,20 @@ export async function syncOpencodeAuth(
         "desktop image is missing opencode auth setup. Rebuild images, then sleep and start the desktop.",
       )
     }
-    throw new Error(detail || "could not write opencode auth")
+    throw new Error("could not reconcile opencode auth")
   }
-  let parsed: { changed?: string[] } = {}
+  let parsed: { changed?: string[]; verified?: boolean; blocked?: number; legacyChecked?: boolean; openaiBlocked?: boolean }
   try {
-    parsed = JSON.parse(result.stdout.trim() || "{}")
+    parsed = JSON.parse(result.stdout)
   } catch {
-    parsed = {}
+    throw new Error("invalid auth receipt")
   }
-  return { changed: Array.isArray(parsed.changed) ? parsed.changed : [] }
+  if (parsed?.verified !== true || parsed.legacyChecked !== true || !Array.isArray(parsed.changed) ||
+    !parsed.changed.every(id => typeof id === "string") ||
+    typeof parsed.openaiBlocked !== "boolean" || (parsed.openaiBlocked && !parsed.blocked) ||
+    !Number.isSafeInteger(parsed.blocked) || Number(parsed.blocked) < 0 || Number(parsed.blocked) > Object.keys(entries).length)
+    throw new Error("unverified auth receipt")
+  return { changed: parsed.changed, ...(parsed.blocked ? { blocked: true, openaiBlocked: parsed.openaiBlocked } : {}) }
 }
 
 export type PluginToolFile = {

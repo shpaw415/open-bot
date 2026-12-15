@@ -9,6 +9,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import type { Me, TeamInfo } from "./api"
 import { Config } from "./Config"
+import { modelEvents } from "./model-events.fixture"
 import { PERSONAL_TEAM, resetTeamModeCache, useTeamMode } from "./team"
 import { CONFIG_CHAT } from "./texts"
 
@@ -30,6 +31,8 @@ const state = {
   team: { ...PERSONAL_TEAM } as TeamInfo,
   failKeys: false,
   keysReads: 0,
+  failure: "",
+  removed: false,
 }
 
 function installFetch() {
@@ -38,17 +41,19 @@ function installFetch() {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
     const ok = (body: unknown) =>
       Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
+    if (state.failure === path)
+      return Promise.resolve(Response.json({error: `failed ${path}`}, {status: 502}))
     if (path === "/api/keys") {
       state.keysReads += 1
       return state.failKeys
         ? Promise.resolve(new Response("nope", { status: 502 }))
         : ok({ team: state.team })
     }
-    if (path === "/api/models")
+    if (path === "/api/models?passive=1")
       return ok({
         models: [
           { providerID: "openai", modelID: "gpt-x", name: "GPT test" },
-          { providerID: "zai-coding-plan", modelID: "glm", name: "GLM test" },
+          ...state.removed ? [] : [{ providerID: "zai-coding-plan", modelID: "glm", name: "GLM test", variants: ["high"] }],
         ],
         connected: ["openai", "zai-coding-plan"],
       })
@@ -69,6 +74,7 @@ function Probe({ label }: { label: string }) {
 }
 
 async function mount(node: React.ReactElement) {
+  const events = modelEvents()
   const restore = installFetch()
   const container = document.createElement("div")
   document.body.appendChild(container)
@@ -77,8 +83,10 @@ async function mount(node: React.ReactElement) {
   await flush()
   return {
     container,
+    events,
     cleanup: async () => {
       act(() => root.unmount())
+      events.restore()
       container.remove()
       restore()
     },
@@ -119,6 +127,8 @@ beforeEach(() => {
   state.team = { ...PERSONAL_TEAM }
   state.failKeys = false
   state.keysReads = 0
+  state.failure = ""
+  state.removed = false
   resetTeamModeCache()
 })
 
@@ -152,19 +162,15 @@ describe("useTeamMode", () => {
     }
   })
 
-  test("a failed read is not cached for the page session", async () => {
-    state.team = { mode: "team", lockModelPicker: true, lockWatchdog: false }
+  test("failed reads lock the picker until an automatic retry succeeds", async () => {
     state.failKeys = true
     const view = await mount(<Probe label="a" />)
     try {
-      expect(view.container.textContent).toBe("personal:false")
+      expect(view.container.textContent).toBe("team:true")
 
       state.failKeys = false
-      act(() => {
-        resetTeamModeCache()
-      })
-      await flush()
-      expect(view.container.textContent).toBe("team:true")
+      await flush(1100)
+      expect(view.container.textContent).toBe("personal:false")
     } finally {
       await view.cleanup()
     }
@@ -172,6 +178,43 @@ describe("useTeamMode", () => {
 })
 
 describe("Config default conversation model in team mode", () => {
+  test("catalog changes preserve dirty effort and keep write and refresh errors separate", async () => {
+    const { container, events, cleanup } = await mount(chatConfig("user"))
+    try {
+      const effort = () => container.querySelector<HTMLInputElement>('input[name="thinking-effort"]')?.value
+      const save = () => [...container.querySelectorAll("button")].find(b => b.textContent === "Enregistrer")!
+      act(() => container.querySelector<HTMLInputElement>('input[aria-haspopup="listbox"]:not(#ob-model-default-model)')!.click())
+      await flush()
+      act(() => document.querySelector<HTMLElement>('[e-value="high"]')!.click())
+      await flush()
+      expect(effort()).toBe("high")
+      state.failure = "/api/thinking"
+      act(() => save().click())
+      await flush()
+      state.failure = "/api/models?passive=1"
+      act(events.changed)
+      await flush()
+      expect(container.textContent).toContain("failed /api/thinking")
+      expect(container.textContent).toContain("failed /api/models")
+      expect(save().disabled).toBe(false)
+      state.failure = "/api/me"
+      state.removed = true
+      act(events.changed)
+      await flush()
+      expect(effort()).toBe("high")
+      expect(save().disabled).toBe(true)
+      state.removed = false
+      act(events.changed)
+      await flush()
+      act(() => save().click())
+      await flush()
+      expect(container.textContent).toContain("Enregistrement accepté")
+      expect(container.textContent).toContain("failed /api/me")
+    } finally {
+      await cleanup()
+    }
+  })
+
   test("the team lock binds members only, not the admin", async () => {
     state.team = { mode: "team", lockModelPicker: true, lockWatchdog: false }
     const admin = await mount(chatConfig("admin"))

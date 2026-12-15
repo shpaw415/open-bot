@@ -1,10 +1,14 @@
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
+import { useState } from "react"
+import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "../InventoryPicker"
 import Stack from "../stack"
+import { credentialSource, useCredentialLock } from "../ProviderFields"
+import { VaultOverrideButton } from "../vault-lock"
+import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 import {
   canonicalVoiceProviderId,
-  hasField,
   modelFor,
   normalizeVoiceModel,
   specFor,
@@ -13,6 +17,7 @@ import {
 } from "../voice-catalog"
 
 export type TeamVoiceFieldsProps = {
+  onValidity?: TeamProviderFieldsProps["onValidity"]
   providers: VoiceSpec[]
   // The `voice` overlay draft (sttProvider/sttAccountId/... flat fields).
   values: Record<string, string>
@@ -31,6 +36,7 @@ const SIDE_LABEL: Record<VoiceKind, string> = {
 // fields and model select that provider takes. Voice and language have no
 // overlay fields — they stay per-user even in team mode.
 export function TeamVoiceFields({
+  onValidity,
   providers,
   values,
   secrets,
@@ -50,6 +56,7 @@ export function TeamVoiceFields({
         <TeamVoiceSide
           key={side}
           side={side}
+          onValidity={onValidity}
           providers={providers}
           values={values}
           secrets={secrets}
@@ -61,6 +68,7 @@ export function TeamVoiceFields({
 }
 
 function TeamVoiceSide({
+  onValidity,
   side,
   providers,
   values,
@@ -76,14 +84,29 @@ function TeamVoiceSide({
   const model = spec
     ? normalizeVoiceModel(spec, values[modelField] ?? "")
     : (values[modelField] ?? "")
-  const modelKnown = !spec || model === "" || Boolean(modelFor(spec, model))
-  const keyStored = Boolean(secrets?.[apiKeyField])
+  const [initial] = useState(values)
+  const savedProvider = canonicalVoiceProviderId(initial[providerField] ?? "")
+  const inventory = draftInventory(
+    useInventory("team", side, providerId, !!spec),
+    credentialsChanged(values, providerId === savedProvider ? initial : {}, [accountField, apiKeyField]),
+  )
+  const source = credentialSource(inventory, providerId === savedProvider && secrets?.[apiKeyField] ? "saved" : "none")
+  const keyStored = source === "saved"
+  const vault = useCredentialLock(providerId, source === "vault", values[apiKeyField])
+  const accountSupplied = source === "vault" && inventory.hasAccountId
+  const missing = spec?.fields.filter(field => field.required && (field.key === "accountId"
+    ? !values[accountField]?.trim() && !accountSupplied
+    : !values[apiKeyField]?.trim() && source === "none")).map(field => field.label) ?? []
+  if (providerId && !spec) missing.push("Supported provider")
+  if (spec?.models.length && (!modelFor(spec, model) || inventory.models.some(m => m.id === model && m.unsupported))) missing.push("Model")
 
   function pickProvider(id: string) {
+    if (id === providerId) return
     const next = specFor(providers, side, id)
     onChange(providerField, id)
-    onChange(modelField, next?.defaultModel ?? "")
-    if (!hasField(next, "accountId")) onChange(accountField, "")
+    onChange(modelField, id === savedProvider ? initial[modelField] ?? "" : next?.defaultModel ?? "")
+    onChange(accountField, id === savedProvider ? initial[accountField] ?? "" : "")
+    onChange(apiKeyField, "")
   }
 
   return (
@@ -126,7 +149,8 @@ function TeamVoiceSide({
                   key={field.key}
                   label={field.label}
                   value={values[accountField] ?? ""}
-                  placeholder={field.placeholder}
+                  disabled={vault.locked && accountSupplied && !values[accountField]}
+                  placeholder={accountSupplied ? "From team vault" : field.placeholder}
                   helpText={field.hint}
                   sx={{ width: 240 }}
                   onChange={(event) =>
@@ -138,9 +162,14 @@ function TeamVoiceSide({
                   key={field.key}
                   label={field.label}
                   type="password"
+                  disabled={vault.locked}
                   value={values[apiKeyField] ?? ""}
                   placeholder={
-                    keyStored ? "(stored — leave blank to keep)" : "(not set)"
+                    source === "vault"
+                      ? "(blank uses team vault key)"
+                      : keyStored
+                        ? "(stored — leave blank to keep)"
+                        : "(not set)"
                   }
                   sx={{ width: 240 }}
                   onChange={(event) =>
@@ -150,29 +179,23 @@ function TeamVoiceSide({
               ),
             )
           : null}
+        {vault.locked && <VaultOverrideButton onClick={vault.override} />}
+        <Requirements missing={missing} part={side} onValidity={onValidity} />
         {spec && spec.models.length > 0 ? (
-          <Select
-            name={`team-voice-${side}-model`}
+          <InventoryPicker
+            key={providerId}
+            inventory={{
+              ...inventory,
+              models: inventory.models.map((m) =>
+                modelFor(spec, m.id) ? m : { ...m, unsupported: true },
+              ),
+            }}
+            options={spec.models}
+            allowCustom={false}
             label={`${side.toUpperCase()} model`}
             value={model}
-            sx={{ width: 240 }}
-            onSelect={(id) => onChange(modelField, id)}
-          >
-            {[
-              ...(modelKnown
-                ? []
-                : [
-                    <option key={model} value={model}>
-                      {`${model} (unsupported — pick a listed model)`}
-                    </option>,
-                  ]),
-              ...spec.models.map((entry) => (
-                <option key={entry.id} value={entry.id}>
-                  {entry.label}
-                </option>
-              )),
-            ]}
-          </Select>
+            onChange={(id) => onChange(modelField, id)}
+          />
         ) : null}
       </Stack>
     </Stack>

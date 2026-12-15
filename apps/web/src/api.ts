@@ -99,7 +99,13 @@ function singleFlight<T>(path: string, start: () => Promise<T>): Promise<T> {
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase()
   const run = () => request<T>(path, init)
-  return method === "GET" && !init?.signal ? singleFlight(path, run) : run()
+  if (method === "GET") return init?.signal ? run() : singleFlight(path, run)
+  const result = await run()
+  // Notify open editors only after persistence. Never publish the body or key.
+  if (typeof window !== "undefined" && /^\/api\/(keys|image|video|model3d|system1|voice|watchdog\/config|viking|admin\/team(?:\/(?:keys|import))?)$/.test(path)) {
+    window.dispatchEvent(new CustomEvent("ob-inventory-change", { detail: path }))
+  }
+  return result
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -492,6 +498,7 @@ export function saveTeamAdminKey(payload: Record<string, string>): Promise<{
 }
 
 export function importTeamAdmin(): Promise<{
+  providerAuthImported?: boolean
   config: TeamAdminConfig
   secrets: TeamSecretMarkers
   keys: TeamKeyState[]

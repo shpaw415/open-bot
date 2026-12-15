@@ -2,8 +2,7 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
-import { api } from "../api"
+import { useChatModelList } from "../chat-model-list"
 import Stack from "../stack"
 
 export type TeamChatFieldsProps = {
@@ -33,51 +32,12 @@ export function chatModelsForProvider(
   return models.filter((model) => model.providerID === providerID)
 }
 
-// The shared chat default. Unlike the other overlay sections it has no
-// static catalog: the provider is picked from the admin desktop's live
-// OpenCode setup (GET /api/models — the connected providers only, the same
-// list the chat model picker and the OpenViking VLM picker read), and the
-// model select lists exactly that provider's models. In team mode the
-// admin's OpenCode auth is the shared snapshot every desktop merges, so a
-// provider/model picked here exists on everyone's desktop.
+// Refresh only the choices. The parent owns the overlay draft.
 export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
   const providerId = values.provider ?? ""
   const model = values.model ?? ""
-  // null = not loaded yet; the fetch effect below (and Reload) key off it.
-  const [models, setModels] = useState<OpencodeChatModel[] | null>(null)
-  const [modelsError, setModelsError] = useState("")
-
-  // /api/models reads the desktop's live provider list, so it starts a
-  // sleeping desktop like every other model picker. A failure keeps the
-  // saved pick visible below instead of blanking the section.
-  useEffect(() => {
-    if (models !== null) return
-    let alive = true
-    setModelsError("")
-    void api<{ models?: OpencodeChatModel[] }>("/api/models")
-      .then((body) => {
-        if (alive)
-          setModels(
-            (body.models ?? []).filter(
-              (item) => item.providerID && item.modelID,
-            ),
-          )
-      })
-      .catch((caught: unknown) => {
-        if (alive) {
-          setModels([])
-          setModelsError(
-            caught instanceof Error ? caught.message : "model list failed",
-          )
-        }
-      })
-    return () => {
-      alive = false
-    }
-  }, [models])
-
-  const loaded = models !== null
-  const all = models ?? []
+  const { models: all, loading, paused, error: modelsError, reload } = useChatModelList(true)
+  const loaded = !paused && (!loading || all.length > 0)
   const providerIds = chatProviderIds(all)
   const providerModels = chatModelsForProvider(all, providerId)
   const providerKnown = providerId === "" || providerIds.includes(providerId)
@@ -85,6 +45,7 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
     model === "" || providerModels.some((item) => item.modelID === model)
 
   function pickProvider(id: string) {
+    if (id === providerId || (id && !providerIds.includes(id))) return
     onChange("provider", id)
     // The previous provider's model id is meaningless under the new one:
     // take its first model (blank when clearing or it offers none).
@@ -109,8 +70,8 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
             ...(providerKnown
               ? []
               : [
-                  <option key={providerId} value={providerId}>
-                    {loaded ? `${providerId} (not connected)` : providerId}
+                  <option disabled key={providerId} value={providerId}>
+                    {loaded && !modelsError ? `${providerId} (not connected or not shared)` : providerId}
                   </option>,
                 ]),
             ...providerIds.map((id) => (
@@ -126,7 +87,10 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
           value={model}
           sx={{ width: 240 }}
           disabled={!loaded || !providerId}
-          onSelect={(id: string) => onChange("model", id)}
+          onSelect={(id: string) => {
+            if (!id || providerModels.some((item) => item.modelID === id))
+              onChange("model", id)
+          }}
         >
           {[
             <option key="none" value="">
@@ -135,8 +99,8 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
             ...(modelKnown
               ? []
               : [
-                  <option key={model} value={model}>
-                    {loaded ? `${model} (not in OpenCode setup)` : model}
+                  <option disabled key={model} value={model}>
+                    {loaded && !modelsError ? `${model} (not in OpenCode setup)` : model}
                   </option>,
                 ]),
             ...providerModels.map((item) => (
@@ -148,24 +112,26 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
         </Select>
         <Button
           variant="text"
-          disabled={!loaded}
-          onClick={() => setModels(null)}
+          disabled={loading}
+          onClick={reload}
         >
           Reload list
         </Button>
       </Stack>
       {modelsError ? (
         <Alert severity="error">
-          Could not load the OpenCode model list ({modelsError}). The saved
+          Could not load the OpenCode model list ({modelsError}). The selected
           provider and model above are kept.
         </Alert>
       ) : null}
       <Typography variant="caption" color="textSecondary">
-        {!loaded
-          ? "Loading your desktop's OpenCode models — this starts the desktop if it is asleep."
+        {paused
+          ? "Desktop unavailable. Reload list starts it if asleep."
+          : !loaded
+          ? "Loading your desktop's OpenCode models…"
           : providerIds.length === 0 && !modelsError
-            ? "No OpenCode provider is connected on your desktop yet — connect one on the Providers page, then reload the list."
-            : "Providers and models come from your desktop's OpenCode setup — connect providers on the Providers page."}
+            ? "No shared provider is available. Check Shared Keys or synchronize OpenCode credentials, then reload the list."
+            : "Team chat uses shared credentials. CLI logins are desktop-only."}
       </Typography>
     </Stack>
   )

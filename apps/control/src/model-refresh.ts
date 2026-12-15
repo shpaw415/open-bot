@@ -9,6 +9,12 @@ import {
 import { basicOpencodeAuth, clearModelVariants } from "./effort"
 import { names } from "./env"
 import type { EventHub } from "./events"
+import {
+  catalogCommands,
+  modelFields,
+  type Metadata,
+  type Probe,
+} from "./model-refresh-probe"
 
 // The opencode daemon loads its provider/model catalog (models.dev, cached
 // in ~/.cache/opencode/models.json) into memory at startup and never
@@ -25,7 +31,6 @@ import type { EventHub } from "./events"
 
 export const MODEL_REFRESH_SWEEP_MS = 15 * 60_000
 const FIRST_SWEEP_MS = 30_000
-const PROBE_TIMEOUT_SECONDS = 60
 const CONFIRM_POLL_MS = 2_000
 const CONFIRM_TIMEOUT_MS = 120_000
 
@@ -33,6 +38,7 @@ export type ServedCatalog = {
   connected: string[]
   /** "providerID/modelID" refs the daemon serves for connected providers. */
   models: Set<string>
+  metadata?: Metadata
 }
 
 /** The live daemon's `/provider` body as a comparable catalog. */
@@ -47,6 +53,8 @@ export function parseServedCatalog(body: unknown): ServedCatalog | null {
   if (connected.length === 0 || !Array.isArray(record.all)) return null
   const connectedSet = new Set(connected)
   const models = new Set<string>()
+  const metadata: Metadata = new Map()
+  const available = new Set<string>()
   for (const entry of record.all) {
     if (!entry || typeof entry !== "object") continue
     const provider = entry as { id?: unknown; models?: unknown }
@@ -58,10 +66,15 @@ export function parseServedCatalog(body: unknown): ServedCatalog | null {
       Array.isArray(provider.models)
     )
       continue
-    for (const modelID of Object.keys(provider.models))
-      models.add(`${provider.id}/${modelID}`)
+    for (const [modelID, row] of Object.entries(provider.models)) {
+      if (!modelID || /\s/.test(modelID)) return null
+      available.add(provider.id)
+      const ref = `${provider.id}/${modelID}`
+      models.add(ref)
+      metadata.set(ref, modelFields(row))
+    }
   }
-  return { connected, models }
+  return available.size ? { connected: [...available], models, metadata } : null
 }
 
 /** `opencode models` stdout (one "provider/model" ref per line) as refs. */
@@ -132,35 +145,14 @@ async function servedCatalog(
   }
 }
 
-// One fresh CLI process per provider: the exact list a restarted daemon
-// would serve. A failed/timed-out/empty probe is "unknown", never a
-// mass removal, so a flaky exec cannot restart the daemon.
-async function probeProviderModels(
-  userId: string,
-  providerId: string,
-): Promise<string[] | null> {
-  try {
-    const result = await opencodeExec(userId, [
-      "timeout",
-      String(PROBE_TIMEOUT_SECONDS),
-      "opencode",
-      "models",
-      providerId,
-    ])
-    if (result.code !== 0) return null
-    const models = parseCliModels(result.stdout).filter((ref) =>
-      ref.startsWith(`${providerId}/`),
-    )
-    return models.length > 0 ? models : null
-  } catch {
-    return null
-  }
-}
-
 export type ModelRefreshDeps = {
   running: (userId: string) => Promise<boolean>
   served: (userId: string, desktop: Desktop) => Promise<ServedCatalog | null>
-  probe: (userId: string, providerId: string) => Promise<string[] | null>
+  prepare?: (userId: string, providers: string[]) => Promise<void | Set<string>>
+  probe: (
+    userId: string,
+    providerId: string,
+  ) => Promise<string[] | Probe | null>
   restart: (
     userId: string,
     desktop: Desktop,
@@ -175,7 +167,7 @@ export type ModelRefreshDeps = {
 const realDeps: ModelRefreshDeps = {
   running: (userId) => isRunning(names(userId).opencode),
   served: servedCatalog,
-  probe: probeProviderModels,
+  ...catalogCommands(opencodeExec),
   restart: (userId, desktop, db, hub) =>
     restartOpencode(userId, { db, desktop, hub }),
   pending: (userId) => pendingRestart(userId),
@@ -183,20 +175,47 @@ const realDeps: ModelRefreshDeps = {
   now: () => Date.now(),
 }
 
-// Catalog fingerprints already restarted for, per user. If a daemon still
-// serves something else after its restart (a probe/serve transform
-// mismatch), the same catalog never restarts it twice; a converged sweep
-// or a control-plane restart clears the guard.
-const restartedFor = new Map<string, string>()
+// Scope the budget to a provider: an unrelated failed probe must neither
+// re-arm nor erase a persistent mismatch. Cap retries at one per six hours.
+const MAX_DELAY = 6 * 60 * 60_000
+function backoff(count: number) {
+  return Math.min(MAX_DELAY, MODEL_REFRESH_SWEEP_MS * 2 ** Math.min(count, 5))
+}
+type Attempt = {
+  signature: string
+  count: number
+  failures: number
+  retryAt: number
+  fields: Metadata
+}
+const restartedFor = new Map<string, Map<string, Attempt>>()
+function matches(metadata: Metadata | undefined, expected: Metadata) {
+  for (const [ref, fields] of expected)
+    for (const [key, value] of Object.entries(fields))
+      if (metadata?.get(ref)?.[key] !== value) return false
+  return true
+}
 const checking = new Set<string>()
 const confirming = new Set<string>()
 
+// A late boot can land after polling ends, even when the next CLI probe
+// fails. Confirm providers independently against the last attempted target.
+function reconcile(userId: string, served: ServedCatalog, hub?: EventHub) {
+  const guards = restartedFor.get(userId)
+  if (!guards) return
+  const landed = [...guards].filter(([id, attempt]) =>
+    catalogSignature(comparableCatalog(served.models, [id])) === attempt.signature &&
+    matches(served.metadata, attempt.fields),
+  )
+  if (!landed.length) return
+  clearModelVariants(userId)
+  hub?.emit(userId, { type: "models.changed" })
+  for (const [id] of landed) guards.delete(id)
+  if (!guards.size) restartedFor.delete(userId)
+}
+
 export type ModelRefreshStatus =
-  | "current"
-  | "restarted"
-  | "suppressed"
-  | "skipped"
-  | "unavailable"
+  "current" | "restarted" | "suppressed" | "skipped" | "unavailable"
 
 export type ModelRefreshResult = {
   status: ModelRefreshStatus
@@ -210,8 +229,7 @@ async function confirmModelRefresh(
   hub: EventHub | undefined,
   userId: string,
   desktop: Desktop,
-  providers: string[],
-  expected: Set<string>,
+  attempts: Map<string, Attempt>,
   deps: ModelRefreshDeps,
 ): Promise<boolean> {
   if (confirming.has(userId)) return false
@@ -223,14 +241,10 @@ async function confirmModelRefresh(
     if (pending) await pending.catch(() => {})
     const deadline = deps.now() + CONFIRM_TIMEOUT_MS
     for (;;) {
-      const served = await deps.served(userId, desktop)
-      if (
-        served &&
-        catalogsEqual(comparableCatalog(served.models, providers), expected)
-      ) {
-        hub?.emit(userId, { type: "models.changed" })
+      const served = await deps.served(userId, desktop).catch(() => null)
+      if (served) reconcile(userId, served, hub)
+      if ([...attempts.keys()].every((id) => !restartedFor.get(userId)?.has(id)))
         return true
-      }
       if (deps.now() >= deadline) return false
       await deps.sleep(CONFIRM_POLL_MS)
     }
@@ -254,51 +268,136 @@ export async function refreshUserModelCatalog(
 ): Promise<ModelRefreshResult> {
   const empty = { added: [] as string[], removed: [] as string[] }
   const desktop = db.desktop(userId)
-  if (!desktop || checking.has(userId)) return { status: "skipped", ...empty }
+  if (
+    !desktop ||
+    checking.has(userId) ||
+    confirming.has(userId) ||
+    deps.pending(userId)
+  )
+    return { status: "skipped", ...empty }
   checking.add(userId)
   try {
     if (!(await deps.running(userId))) return { status: "skipped", ...empty }
     const served = await deps.served(userId, desktop)
     if (!served) return { status: "unavailable", ...empty }
 
+    reconcile(userId, served, hub)
+    const unavailable = await deps.prepare?.(userId, served.connected)
+      .catch(() => new Set(served.connected))
+    const guards = restartedFor.get(userId) ?? new Map<string, Attempt>()
+    const attempts = new Map<string, Attempt>()
+    const fields: Metadata = new Map()
     const probed = new Set<string>()
     const probedProviders: string[] = []
-    for (const providerId of served.connected) {
-      const models = await deps.probe(userId, providerId)
-      if (!models) continue
+    const connected = new Set(served.connected)
+    for (const providerId of connected) {
+      if (unavailable?.has(providerId)) continue
+      const result = await deps.probe(userId, providerId).catch(() => null)
+      if (!result) continue
+      const models = Array.isArray(result) ? result : result.refs
+      if (
+        !models.length ||
+        models.some(
+          (ref) => providerOf(ref) !== providerId || ref === `${providerId}/`,
+        )
+      )
+        continue
       probedProviders.push(providerId)
       for (const ref of models) probed.add(ref)
+      const target: Metadata = new Map()
+      if (!Array.isArray(result)) {
+        for (const ref of sortedRefs(models)) {
+          const live = served.metadata?.get(ref)
+          const common = Object.fromEntries(
+            Object.entries(result.metadata.get(ref) ?? {}).filter(
+              ([key]) => live?.[key] !== undefined,
+            ),
+          )
+          if (Object.keys(common).length) {
+            target.set(ref, common)
+            fields.set(ref, common)
+          }
+        }
+      }
+      const previous = guards.get(providerId)
+      if (
+        catalogsEqual(
+          comparableCatalog(served.models, [providerId]),
+          new Set(models),
+        ) &&
+        matches(served.metadata, target)
+      ) {
+        if (previous && (previous.signature !== catalogSignature(models) || matches(served.metadata, previous.fields)))
+          guards.delete(providerId)
+        continue
+      }
+      const signature = catalogSignature(models)
+      // A fallback to plain refs isn't a new upstream revision. Retain
+      // previously verified expectations across missing metadata.
+      // Changing labels or limits must not mint a fresh restart budget.
+      const same = previous?.signature === signature
+      if (same) {
+        for (const [ref, row] of previous.fields) {
+          const merged = { ...row, ...target.get(ref) }
+          target.set(ref, merged)
+          fields.set(ref, merged)
+        }
+      }
+      if (same && previous.retryAt > deps.now())
+        continue
+      attempts.set(providerId, {
+        signature,
+        count: same ? previous.count : 0,
+        failures: same ? previous.failures : 0,
+        retryAt: 0,
+        fields: target,
+      })
     }
     if (probedProviders.length === 0) return { status: "unavailable", ...empty }
 
     const servedComparable = comparableCatalog(served.models, probedProviders)
-    if (catalogsEqual(servedComparable, probed)) {
-      restartedFor.delete(userId)
-      return { status: "current", ...empty }
+    if (!guards.size) restartedFor.delete(userId)
+    if (
+      catalogsEqual(servedComparable, probed) &&
+      matches(served.metadata, fields)
+    ) {
+      // A matching subset cannot establish freshness for the whole desktop.
+      const complete = probedProviders.length === connected.size
+      return { status: complete ? "current" : "unavailable", ...empty }
     }
 
-    const signature = catalogSignature(probed)
     const diff = catalogDiff(servedComparable, probed)
-    if (restartedFor.get(userId) === signature)
-      return { status: "suppressed", ...diff }
-    restartedFor.set(userId, signature)
+    if (!attempts.size) return { status: "suppressed", ...diff }
+    if (!(await deps.running(userId)) || deps.pending(userId))
+      return { status: "skipped", ...empty }
+    for (const [id, attempt] of attempts) guards.set(id, attempt)
+    restartedFor.set(userId, guards)
 
     clearModelVariants(userId)
     console.log(
       `model catalog changed for user ${userId} (+${diff.added.length}/-${diff.removed.length}: ${[...diff.added, ...diff.removed.map((ref) => `-${ref}`)].slice(0, 8).join(", ")}${diff.added.length + diff.removed.length > 8 ? ", …" : ""}); restarting OpenCode`,
     )
-    await deps.restart(userId, desktop, db, hub)
+    try {
+      await deps.restart(userId, desktop, db, hub)
+    } catch (error) {
+      // Back off from the failure without spending a convergence attempt.
+      for (const attempt of attempts.values())
+        attempt.retryAt = deps.now() + backoff(attempt.failures++)
+      throw error
+    }
+    for (const attempt of attempts.values()) {
+      attempt.retryAt = deps.now() + backoff(attempt.count++)
+      attempt.failures = 0
+    }
     const confirmed = confirmModelRefresh(
       hub,
       userId,
       desktop,
-      probedProviders,
-      probed,
+      attempts,
       deps,
-    )
+    ).catch(() => false)
     // The sweeper never awaits confirmation (a deferred restart can wait
-    // out a long turn); failures just mean no dashboard refetch event.
-    confirmed.catch(() => {})
+    // out a long turn); a later sweep reconciles missed confirmations.
     return { status: "restarted", ...diff, confirmed }
   } finally {
     checking.delete(userId)

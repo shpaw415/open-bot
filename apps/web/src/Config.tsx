@@ -5,7 +5,6 @@ import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -50,6 +49,7 @@ import {
 import { KeyVault, VaultShortcut } from "./KeyVault"
 import { McpView } from "./McpView"
 import { Model3dProvider } from "./Model3dProvider"
+import { useChatModelList } from "./chat-model-list"
 import { ModelSelect } from "./ModelSelect"
 import { Personalities } from "./Personalities"
 import { Plugins } from "./Plugins"
@@ -61,7 +61,7 @@ import { SandboxProfiles } from "./SandboxProfiles"
 import { System1 } from "./System1"
 import Stack from "./stack"
 import { TwoFactor } from "./TwoFactor"
-import { useTeamMode } from "./team"
+import { resetTeamModeCache, useTeamMode } from "./team"
 import { TeamPacks } from './TeamPacks'
 import { QuotaMeter } from "./team-quota"
 import { CONFIG_CHAT } from "./texts"
@@ -71,13 +71,6 @@ import { Experiences } from "./Experiences"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
 import { Watchdog } from "./Watchdog"
-
-type Model = {
-  providerID: string
-  modelID: string
-  name?: string
-  variants?: string[]
-}
 
 const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   cron: <ScheduleIcon />,
@@ -141,8 +134,7 @@ function DefaultModelSection({
   onChanged: (profile?: Me) => void
   locked: boolean
 }) {
-  const [models, setModels] = useState<Model[]>([])
-  const [loading, setLoading] = useState(true)
+  const { models, loading, paused, error: listError, reload } = useChatModelList()
   const [error, setError] = useState("")
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -174,34 +166,12 @@ function DefaultModelSection({
     setSaved(false)
     setError("")
   }
-  const variants =
-    models.find((item) => `${item.providerID}/${item.modelID}` === selected)
-      ?.variants ?? []
+  const choice = models.find((item) => `${item.providerID}/${item.modelID}` === selected)
+  const variants = choice?.variants ?? []
+  const missingEffort = !!choice && !!effort && !variants.includes(effort)
   const options = effortOptions(variants, effort)
   const dirty = draft !== null
   useDirtyFlag(dirty)
-
-  const loadModels = useCallback(async () => {
-    setError("")
-    setLoading(true)
-    try {
-      const body = await api<{ models?: Model[] }>("/api/models")
-      setModels(
-        (body.models ?? []).filter((item) => item.providerID && item.modelID),
-      )
-    } catch (caught) {
-      setModels([])
-      setError(
-        caught instanceof Error ? caught.message : "failed to load models",
-      )
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    void loadModels()
-  }, [loadModels])
 
   async function save() {
     setError("")
@@ -214,6 +184,7 @@ function DefaultModelSection({
       return
     }
     setSaving(true)
+    let written = false
     try {
       const changedModel = selected !== savedSelection
       await api(changedModel ? "/api/model" : "/api/thinking", {
@@ -224,6 +195,7 @@ function DefaultModelSection({
             : { effort },
         ),
       })
+      written = true
       const profile = await api<Me>("/api/me")
       onChanged(profile)
       if (
@@ -239,7 +211,10 @@ function DefaultModelSection({
       setDraft(null)
       setSaved(true)
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "save failed")
+      const reason = caught instanceof Error ? caught.message : String(caught)
+      setError(written
+        ? `Enregistrement accepté, mais impossible d’actualiser le profil : ${reason}`
+        : `Échec de l’enregistrement : ${reason}`)
     } finally {
       setSaving(false)
     }
@@ -266,6 +241,12 @@ function DefaultModelSection({
     >
       <Stack spacing={1.5}>
         {error ? <Alert severity="error">{error}</Alert> : null}
+        {listError && <Alert severity="warning">Impossible d’actualiser la liste des modèles : {listError}</Alert>}
+        {paused && <Alert severity="info">Bureau inactif. Actualiser la liste démarre le bureau.</Alert>}
+        {missingEffort && <Alert severity="warning">Le niveau de réflexion sélectionné est indisponible.</Alert>}
+        {selected && !choice && !loading && !listError && !paused && (
+          <Alert severity="warning">Le modèle sélectionné est indisponible.</Alert>
+        )}
         {conflict && (
           <Alert severity="warning">
             Le choix enregistré a changé dans un autre volet. Annulez ce
@@ -275,7 +256,7 @@ function DefaultModelSection({
         {saved && !dirty ? (
           <Alert severity="success">{CONFIG_CHAT.savedModel}</Alert>
         ) : null}
-        {loading && models.length === 0 ? (
+        {loading && models.length === 0 && !selected ? (
           <Stack spacing={1} aria-busy="true">
             <Box className="ob-skeleton" sx={{ height: 40 }} />
             <output className="ob-sr-status">
@@ -288,9 +269,10 @@ function DefaultModelSection({
             label={CONFIG_CHAT.modelLabel}
             models={models}
             value={selected}
-            disabled={saving || loading || models.length === 0 || locked}
+            disabled={saving || models.length === 0 || locked}
             userId={me.id}
             onSelect={(value) => {
+              if (value === selected) return
               const next = models.find(
                 (item) => `${item.providerID}/${item.modelID}` === value,
               )
@@ -312,14 +294,14 @@ function DefaultModelSection({
           <Typography variant="body2" color="textSecondary">
             {CONFIG_CHAT.effortPickModelFirst}
           </Typography>
-        ) : loading || !models.length ? null : options.length === 0 ? (
+        ) : options.length === 0 ? (
           <Typography variant="body2" color="textSecondary">
             {CONFIG_CHAT.effortNoVariants}
           </Typography>
         ) : (
           <Select
             name="thinking-effort"
-            disabled={saving}
+            disabled={saving || !choice}
             label={CONFIG_CHAT.effortTitle}
             value={effort}
             onSelect={(value: string) => {
@@ -342,9 +324,11 @@ function DefaultModelSection({
               saving ||
               loading ||
               !dirty ||
+              paused ||
+              missingEffort ||
               conflict ||
               !selected ||
-              !models.length ||
+              !choice ||
               (locked && selected !== savedSelection)
             }
             onClick={() => void save()}
@@ -371,7 +355,7 @@ function DefaultModelSection({
           <Button
             variant="text"
             disabled={loading || saving}
-            onClick={() => void loadModels()}
+            onClick={reload}
           >
             {CONFIG_CHAT.reloadList}
           </Button>
@@ -766,7 +750,7 @@ export function Config({
   onChanged: (profile?: Me) => void
 }) {
   const team = useTeamMode()
-  const readOnly = team.mode === "team" && me.role !== "admin"
+  const readOnly = !!team.unavailable || (team.mode === "team" && me.role !== "admin")
   const locked = readOnly && team.lockModelPicker
   const [query, setQuery] = useState("")
   const root = useRef<HTMLDivElement>(null)
@@ -782,7 +766,8 @@ export function Config({
   }, [tab])
 
   if (!tab) {
-    const groups = matchingSettings(query).map(g=>({...g,tabs:g.tabs.filter(t=>t!=='packs'||team.mode==='team')})).filter(g=>g.tabs.length)
+    const showPacks = team.mode === "team" && !team.unavailable
+    const groups = matchingSettings(query).map(g=>({...g,tabs:g.tabs.filter(t=>t!=='packs'||showPacks)})).filter(g=>g.tabs.length)
     const results = groups.flatMap((g) => g.tabs)
     const model =
       me.model?.providerID && me.model.modelID
@@ -930,6 +915,12 @@ export function Config({
               isAdmin={me.role === "admin"}
             />
           )}
+        {team.unavailable && (
+          <Alert severity="warning">
+            Vérification des règles de l’équipe en cours. Les réglages partagés sont verrouillés.
+            <Button onClick={resetTeamModeCache}>Réessayer</Button>
+          </Alert>
+        )}
         {renderSection(activeTab, me, onChanged, readOnly, locked, onChat)}
       </Stack>
     </div>

@@ -4,7 +4,9 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { openDatabase, type User, type VikingProvider } from "@open-bot/db"
 
-const actualDocker = await import("./docker")
+// Bun replaces live module exports when installing a mock. Capture the
+// original functions by value so other suites don't recurse on delegation.
+const actualDocker = { ...(await import("./docker")) }
 const mine = new Set<string>()
 const syncedViking: { userId: string; viking: VikingProvider | null }[] = []
 const brokerConfigCalls: { userId: string; active: boolean }[] = []
@@ -14,15 +16,20 @@ const opencodeAuthCalls: {
 }[] = []
 const removedBrokerAuth: string[] = []
 let mockAdminCapturedAuth: Record<string, unknown> | null = null
+const sleepingCaptures: string[] = []
 
 mock.module("./docker", () => ({
   ...actualDocker,
   desktopPhase: async (userId: string) =>
-    mine.has(userId) ? "sleeping" : actualDocker.desktopPhase(userId),
-  captureOpencodeAuth: async (userId: string) =>
-    mine.has(userId)
-      ? mockAdminCapturedAuth
-      : actualDocker.captureOpencodeAuth(userId),
+    mine.has(userId) ? "running" : actualDocker.desktopPhase(userId),
+  desktopUsesSharedViking: async () => false,
+  desktopSharedProjectMounts: async () => [],
+  captureOpencodeAuth: async (userId: string, options?: { allowSleeping?: boolean }) => {
+    if (!mine.has(userId)) return actualDocker.captureOpencodeAuth(userId, options)
+    if (!options?.allowSleeping) return null
+    sleepingCaptures.push(userId)
+    return mockAdminCapturedAuth
+  },
   syncOpenAiBrokerConfig: async (userId: string, active: boolean) => {
     if (!mine.has(userId)) {
       return actualDocker.syncOpenAiBrokerConfig(userId, active)
@@ -194,11 +201,41 @@ beforeEach(() => {
   opencodeAuthCalls.length = 0
   removedBrokerAuth.length = 0
   mockAdminCapturedAuth = null
+  sleepingCaptures.length = 0
 })
 
 afterAll(() => {
   server.stop(true)
   rmSync(dir, { recursive: true, force: true })
+})
+
+test("personal PUT keeps same-provider secrets and leaves switched keys vault-backed", async () => {
+  const put = async (route: string, body: object) => {
+    const res = await fetch(`${base}/api/${route}`, {
+      method: "PUT",
+      headers: { cookie: memberCookie, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+    if (!res.ok) throw new Error(`${route}: ${await res.text()}`)
+    return res.json()
+  }
+  db.setUserKey(member.id, "openai", {
+    apiKey: "vault-openai-key-for-testing-only",
+    accountId: "",
+    gatewayId: "",
+    gatewayToken: "",
+    gatewaySlug: "",
+    baseUrl: "",
+  })
+  await put("video", { provider: "xai", apiKey: "saved-video-key" })
+  await put("video", { provider: "xai" })
+  expect(db.getRawVideoProvider(member.id)?.apiKey).toBe("saved-video-key")
+  expect(await put("video", { provider: "openai" })).toMatchObject({
+    keySource: "vault",
+  })
+  expect(db.getRawVideoProvider(member.id)?.apiKey).toBe("")
+  await put("watchdog/config", { provider: "openai", model: "gpt-4o-mini" })
+  expect(db.getWatchdogConfig(member.id).apiKey).toBe("")
 })
 
 test("personal PUT /api/viking accepts vault key and syncs running viking", async () => {
@@ -271,6 +308,7 @@ test("team import shares admin OpenViking config, locks /api/viking, and fans ou
     headers: { cookie: adminCookie },
   })
   expect(imported.status).toBe(200)
+  expect(sleepingCaptures).toEqual([admin.id])
   const importBody = (await imported.json()) as {
     config: { providers: { viking?: Record<string, unknown> } }
   }

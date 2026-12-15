@@ -11,16 +11,16 @@ import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
 import { useEventStream } from "./hooks"
 import { SecurityIcon } from "./icons"
-import { CatalogFields, CatalogModelSelect } from "./ProviderFields"
+import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
+import { CatalogFields, providerRequirements } from "./ProviderFields"
 import {
-  isCustomModel,
   type ProviderFieldKey,
   type PublicCatalogSpec,
   specForId,
 } from "./provider-catalog"
 import Stack from "./stack"
 import { useTeamMode } from "./team"
-import { useVaultOverride } from "./vault-lock"
+import { useDirtyFlag } from "./dirty-form"
 
 type Severity = "info" | "low" | "medium" | "high"
 
@@ -93,26 +93,31 @@ function statusLabel(config: WatchdogState["config"]): {
   return { label: "On", color: "success" }
 }
 
+type PolicyPatch = Partial<
+  Pick<WatchdogState["config"], "enabled" | "stopOnHigh">
+>
+
 function WatchdogConfigSection({
   state,
   onChanged,
+  onPolicy,
 }: {
   state: WatchdogState
-  onChanged: () => void
+  onChanged: () => Promise<void>
+  onPolicy: (patch: PolicyPatch) => void
 }) {
   const config = state.config
   const [provider, setProvider] = useState(config.provider)
   const [accountId, setAccountId] = useState(config.accountId)
   const [apiKey, setApiKey] = useState("")
   const [model, setModel] = useState(config.model)
-  const [modelCustom, setModelCustom] = useState(false)
+  const [override, setOverride] = useState(false)
   const [baseUrl, setBaseUrl] = useState(config.baseUrl)
   const [enabled, setEnabled] = useState(config.enabled)
   const [stopOnHigh, setStopOnHigh] = useState(config.stopOnHigh)
   const [error, setError] = useState("")
   const [saved, setSaved] = useState("")
   const [busy, setBusy] = useState(false)
-  const vault = useVaultOverride(config.keySource)
   const team = useTeamMode()
   const shared = team.mode === "team"
   const togglesLocked = shared && team.lockWatchdog
@@ -121,23 +126,46 @@ function WatchdogConfigSection({
     setProvider(config.provider)
     setAccountId(config.accountId)
     setModel(config.model)
-    setModelCustom(
-      isCustomModel(specForId(state.providers, config.provider), config.model),
-    )
+    setOverride(false)
+    setApiKey("")
     setBaseUrl(config.baseUrl)
-    setEnabled(config.enabled)
-    setStopOnHigh(config.stopOnHigh)
-  }, [config, state.providers])
+  }, [
+    config.provider,
+    config.accountId,
+    config.model,
+    config.baseUrl,
+    state.providers,
+  ])
 
   const spec = specForId(state.providers, provider)
+  const same = provider === config.provider
+  const inventory = draftInventory(
+    useInventory("personal", "watchdog", provider, !shared && !!spec),
+    !shared && credentialsChanged({ accountId, apiKey, baseUrl },
+      same ? { accountId: config.accountId, baseUrl: config.baseUrl } : {}),
+  )
+  const dirty = !shared && (!same || !!apiKey || model !== config.model || accountId !== config.accountId || baseUrl !== config.baseUrl)
+  useDirtyFlag(dirty || busy)
+  const { missing, vaultKey, supplied, stored } = providerRequirements(
+    spec,
+    { accountId, apiKey, baseUrl },
+    model,
+    inventory,
+    same && !shared ? config : undefined,
+  )
+  if (spec && !model.trim() && !missing.includes("Model")) missing.push("Model")
+  useEffect(() => {
+    if (!busy) setSaved("")
+  }, [provider, accountId, model, baseUrl, apiKey])
 
   function setField(key: ProviderFieldKey, value: string) {
+    if (key !== "baseUrl") setOverride(true)
     if (key === "accountId") setAccountId(value)
     else if (key === "apiKey") setApiKey(value)
     else if (key === "baseUrl") setBaseUrl(value)
   }
 
-  async function save(next: { enabled?: boolean; stopOnHigh?: boolean } = {}) {
+  async function save(next?: PolicyPatch) {
     setError("")
     setSaved("")
     setBusy(true)
@@ -145,26 +173,21 @@ function WatchdogConfigSection({
       await api("/api/watchdog/config", {
         method: "PUT",
         body: JSON.stringify(
-          shared
-            ? {
-                enabled: next.enabled ?? enabled,
-                stopOnHigh: next.stopOnHigh ?? stopOnHigh,
-              }
-            : {
-                enabled: next.enabled ?? enabled,
-                stopOnHigh: next.stopOnHigh ?? stopOnHigh,
-                provider,
-                accountId,
-                apiKey,
-                model,
-                baseUrl,
-              },
+          next ??
+            (shared
+              ? { enabled, stopOnHigh }
+              : { provider, accountId, apiKey, model, baseUrl }),
         ),
       })
-      setSaved("Saved. The desktop watchdog picks this up within a minute.")
-      setApiKey("")
-      onChanged()
+      if (next) onPolicy(next)
+      else {
+        setApiKey("")
+        await onChanged()
+      }
+      setSaved(next ? "Policy updated. Provider edits are saved separately." : "Saved. The desktop watchdog picks this up within a minute.")
     } catch (caught) {
+      if (next?.enabled !== undefined) setEnabled(config.enabled)
+      if (next?.stopOnHigh !== undefined) setStopOnHigh(config.stopOnHigh)
       setError(
         isTeamLockedError(caught)
           ? "Managed by your admin — the team's shared watchdog settings changed since this page loaded."
@@ -183,8 +206,8 @@ function WatchdogConfigSection({
     setBusy(true)
     try {
       await api("/api/watchdog/config", { method: "DELETE" })
-      setSaved("Provider cleared — the watchdog stays on in rules-only mode.")
-      onChanged()
+      await onChanged()
+      setSaved("Provider cleared. Only local rules will run when enabled.")
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "clear failed")
     } finally {
@@ -245,10 +268,15 @@ function WatchdogConfigSection({
           value={provider}
           disabled={busy || shared}
           onSelect={(value: string) => {
+            if (value === provider) return
+            const restore = value === config.provider
             setProvider(value)
             const nextSpec = specForId(state.providers, value)
-            setModel(nextSpec?.defaultModel ?? "")
-            setModelCustom(false)
+            setModel(restore ? config.model : (nextSpec?.defaultModel ?? ""))
+            setAccountId(restore ? config.accountId : "")
+            setBaseUrl(restore ? config.baseUrl : "")
+            setApiKey("")
+            setOverride(false)
           }}
         >
           {[
@@ -269,22 +297,29 @@ function WatchdogConfigSection({
               values={{ accountId, apiKey, baseUrl }}
               onChange={setField}
               disabled={busy || shared}
-              locked={vault.locked}
-              onOverride={vault.override}
-              hasSavedSecret={config.hasKey && provider === config.provider}
+              lockField={(key) =>
+                vaultKey &&
+                !override &&
+                (supplied(key) ||
+                  (key === "accountId" && same && !!config.accountId))
+              }
+              onOverride={() => setOverride(true)}
+              hasSavedSecret={stored}
             />
-            <CatalogModelSelect
-              name="watchdog-model"
-              spec={spec}
-              model={model}
-              custom={modelCustom}
+            <InventoryPicker
+              key={provider}
+              inventory={inventory}
+              label="Model"
+              options={spec.models}
+              allowCustom={spec.allowCustomModel}
+              value={model}
               disabled={busy || shared}
-              freePlaceholder="Model id served by the endpoint"
-              onPick={(next, custom) => {
-                setModel(next)
-                setModelCustom(custom)
-              }}
+              placeholder="Model id served by the endpoint"
+              onChange={setModel}
             />
+            {!shared && missing.length > 0 && (
+              <small>Required: {missing.join(", ")}</small>
+            )}
             <Typography variant="caption" color="textSecondary">
               Only flagged snippets are sent to this provider, redacted first.
               Cloudflare Workers AI and xAI keys can come from the vault (Keys
@@ -292,21 +327,35 @@ function WatchdogConfigSection({
             </Typography>
           </>
         ) : null}
-        {togglesLocked ? null : (
+        {shared ? null : (
           <Stack direction="row" spacing={1}>
             <Button
               variant="contained"
-              disabled={busy}
+              disabled={
+                busy ||
+                (!shared && (missing.length > 0 || (!!provider && !spec)))
+              }
               onClick={() => void save()}
             >
               Save watchdog settings
             </Button>
-            {config.provider && !shared ? (
+            {dirty && <Button disabled={busy} onClick={() => {
+              setProvider(config.provider)
+              setAccountId(config.accountId)
+              setBaseUrl(config.baseUrl)
+              setModel(config.model)
+              setApiKey("")
+              setOverride(false)
+              setError("")
+            }}>Cancel</Button>}
+            {config.provider ? (
               <Button
                 variant="text"
                 color="error"
-                disabled={busy}
-                onClick={() => void clearProvider()}
+                disabled={busy || dirty}
+                onClick={() => {
+                  if (window.confirm("Remove the saved watchdog provider?")) void clearProvider()
+                }}
               >
                 Remove provider
               </Button>
@@ -566,7 +615,19 @@ export function Watchdog() {
         <FindingsSection state={state} onChanged={() => void load(true)} />
       </div>
       <div hidden={!policy}>
-        <WatchdogConfigSection state={state} onChanged={() => void load()} />
+        <WatchdogConfigSection
+          state={state}
+          onChanged={() => load()}
+          onPolicy={(patch) =>
+            setState(
+              (prev) =>
+                prev && {
+                  ...prev,
+                  config: { ...prev.config, ...patch },
+                },
+            )
+          }
+        />
       </div>
     </>
   )

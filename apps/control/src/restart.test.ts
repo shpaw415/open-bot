@@ -171,15 +171,16 @@ describe("opencode auth capture and sync", () => {
 
   test("sync pipes the entries payload and parses changed ids", async () => {
     shResult.code = 0
-    shResult.stdout = '{"changed":["zai"]}'
+    shResult.stdout = '{"changed":["zai"],"verified":true,"legacyChecked":true,"blocked":0,"openaiBlocked":false}'
     shResult.stderr = ""
     const result = await syncOpencodeAuth("u1", { zai: { type: "api" } })
     expect(result).toEqual({ changed: ["zai"] })
     expect(
-      shCalls.at(-1)?.some((arg) => arg.endsWith("apply-opencode-auth.sh")),
+      shCalls.at(-1)?.some((arg) => arg.includes("apply-opencode-auth.sh")),
     ).toBe(true)
     expect(JSON.parse(shInputs.at(-1) ?? "{}")).toEqual({
       entries: { zai: { type: "api" } },
+      verify: true, legacy: [],
     })
   })
 
@@ -187,8 +188,8 @@ describe("opencode auth capture and sync", () => {
     shResult.code = 127
     shResult.stdout = ""
     shResult.stderr = "sh: /opt/open-bot/apply-opencode-auth.sh: not found"
-    expect(syncOpencodeAuth("u1", { zai: { type: "api" } })).rejects.toThrow(
-      /missing opencode auth setup/,
+    await expect(syncOpencodeAuth("u1", { zai: { type: "api" } })).rejects.toThrow(
+      /desktop unavailable|missing opencode auth setup/,
     )
     shResult.stdout = ""
     shResult.stderr = ""

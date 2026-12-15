@@ -115,6 +115,21 @@ function installFetch(voice: unknown, mode: string) {
   const realFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
+    if (
+      path.startsWith(
+        "/api/model-inventory?scope=personal&kind=stt&provider=cloudflare-stt",
+      )
+    ) {
+      return Promise.resolve(
+        Response.json({
+          status: "live",
+          source: "vault",
+          hasAccountId: true,
+          updatedAt: null,
+          models: [{ id: "@cf/deepgram/nova-3" }, { id: "wrong-side" }],
+        }),
+      )
+    }
     const body = path === "/api/voice" ? voice : { team: { mode } }
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   }) as typeof fetch
@@ -273,7 +288,10 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       const text = container.textContent ?? ""
       // Exactly one Account ID field (the Cloudflare STT side).
       expect(count(text, "Account ID")).toBe(1)
-      expect(text).toContain("API token")
+      expect(text).toContain("Using the vault key")
+      expect(text).toContain("1 unsupported hidden")
+      expect(container.querySelector('option[value="wrong-side"]')).toBeNull()
+      expect(text).not.toContain("Unsaved")
       expect(text).toContain("STT model")
       // xAI TTS takes no model and no account id.
       expect(text).not.toContain("TTS model")
@@ -281,9 +299,11 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("stt-provider")?.value).toBe("cloudflare-stt")
-      expect(byName("stt-model")?.value).toBe("@cf/deepgram/nova-3")
+      expect(container.querySelector("select")?.value).toBe(
+        "@cf/deepgram/nova-3",
+      )
       expect(byName("tts-provider")?.value).toBe("xai-tts")
-      expect(byName("tts-model")).toBeNull()
+      expect(container.querySelectorAll("select")).toHaveLength(1)
       expect(byName("tts-voice")?.value).toBe("eve")
     } finally {
       await cleanup()
@@ -307,7 +327,9 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
     try {
       const inputs = [...melotts.container.querySelectorAll("input")]
       const names = inputs.map((input) => input.getAttribute("name"))
-      expect(names).toContain("tts-model")
+      expect(melotts.container.querySelector("select")?.value).toBe(
+        "@cf/myshell-ai/melotts",
+      )
       expect(names).not.toContain("tts-voice")
     } finally {
       await melotts.cleanup()
@@ -331,7 +353,7 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       const names = inputs.map((input) => input.getAttribute("name"))
       expect(names).toContain("tts-voice")
       // Nothing selected on the STT side renders no credential fields there.
-      expect(names).not.toContain("stt-model")
+      expect(aura.container.textContent).not.toContain("STT model")
     } finally {
       await aura.cleanup()
     }

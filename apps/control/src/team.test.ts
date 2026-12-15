@@ -180,17 +180,57 @@ test("overlay saves merge per field: omitted keeps, blank and null clear", () =>
     db,
     rawPatch({ providers: { image: { provider: "" } } }),
   )
-  expect(blank.providers.image).toEqual({
-    provider: null,
-    accountId: "acc-2",
-    apiKey: null,
-    model: "@cf/black-forest-labs/flux-2-klein-9b",
-  })
+  expect(blank.providers.image).toBeUndefined()
   const pruned = saveTeamConfig(db, {
     providers: { image: { accountId: null, model: null } },
   })
   expect(pruned.providers.image).toBeUndefined()
   expect(getTeamConfig(db)).toEqual(pruned)
+})
+
+test("team chat refuses desktop-only logins and ignores legacy CLI defaults", () => {
+  const db = freshDb()
+  const providers = { chat: { provider: " codex ", model: "m" } }
+  expect(() => saveTeamConfig(db, { providers })).toThrow(/CLI/)
+  db.setSetting("team_config", JSON.stringify({ mode: "team", providers }))
+  expect(getTeamConfig(db).providers.chat).toBeUndefined()
+})
+
+test("provider-only switches discard inherited credentials and endpoints per side", () => {
+  const db = freshDb()
+  saveTeamConfig(db, {
+    providers: {
+      image: { provider: "openai", apiKey: "old" },
+      video: { provider: "xai", apiKey: "old" },
+      model3d: { provider: "meshy", apiKey: "old" },
+      system1: {
+        provider: "cloudflare-jev",
+        endpoint: "https://old.test",
+        gatewayToken: "old",
+        apiKey: "old",
+      },
+      watchdog: { provider: "xai", baseUrl: "https://old.test", apiKey: "old" },
+      voice: {
+        sttProvider: "openai-stt",
+        sttApiKey: "old",
+        ttsProvider: "openai-tts",
+        ttsApiKey: "keep",
+      },
+    },
+  })
+  const { providers } = saveTeamConfig(db, {
+    providers: {
+      image: { provider: "cloudflare-workers-ai" },
+      video: { provider: "openai" },
+      model3d: { provider: "tripo", apiKey: "replacement" },
+      system1: { provider: "laya" },
+      watchdog: { provider: "openai" },
+      voice: { sttProvider: "groq-stt", ttsProvider: "openai-tts" },
+    },
+  })
+  expect(JSON.stringify(providers)).not.toContain("old")
+  expect(providers.voice?.ttsApiKey).toBe("keep")
+  expect(providers.model3d?.apiKey).toBe("replacement")
 })
 
 test("redactTeamConfig nulls secrets and reports per-section markers", () => {
@@ -409,8 +449,8 @@ test("saveTeamConfig validates, normalizes, and redacts the viking overlay", () 
     embedProvider: "voyage",
     embedAccountId: null,
     baseURL: null,
-    apiKey: "cf-secret-token",
-    embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+    apiKey: null,
+    embedModel: null,
     embedDimension: "1024",
     vlmSource: "opencode",
     vlmProvider: "openai",

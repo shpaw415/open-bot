@@ -7,9 +7,11 @@ if (registered) GlobalRegistrator.register({ url: "http://localhost/" })
 
 import { afterAll, describe, expect, test } from "bun:test"
 import { act, StrictMode, useState } from "react"
-import { createRoot } from "react-dom/client"
-import { TeamVikingFields } from "./admin/TeamVikingFields"
+import { modelEvents } from "./model-events.fixture"
 import { VIKING_EMBED_SPECS } from "./viking-embed-catalog"
+
+const { createRoot } = await import("react-dom/client")
+const { TeamVikingFields } = await import("./admin/TeamVikingFields")
 
 afterAll(async () => {
   if (registered) await GlobalRegistrator.unregister()
@@ -31,6 +33,7 @@ async function renderVikingFields(
   } = {},
 ) {
   const realFetch = globalThis.fetch
+  const events = modelEvents()
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
     const body =
@@ -80,6 +83,7 @@ async function renderVikingFields(
     changes,
     cleanup: async () => {
       act(() => root.unmount())
+      events.restore()
       container.remove()
       globalThis.fetch = realFetch
       await flush(5)

@@ -98,6 +98,10 @@ async function renderFields(
   values: Record<string, string>,
   secrets?: Record<string, boolean>,
 ) {
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_input: RequestInfo | URL) =>
+    new Response(null, { status: 503 })) as typeof fetch
+  const changes: Record<string, string> = {}
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -109,15 +113,19 @@ async function renderFields(
           providers={providers}
           values={values}
           secrets={secrets}
-          onChange={() => {}}
+          onChange={(key, value) => {
+            changes[key] = value
+          }}
         />
       </StrictMode>,
     )
   })
   await flush()
   return {
+    changes,
     container,
     cleanup: async () => {
+      globalThis.fetch = original
       act(() => root.unmount())
       container.remove()
       await flush(5)
@@ -126,6 +134,44 @@ async function renderFields(
 }
 
 describe("TeamProviderFields — admin overlay sections are provider-aware", () => {
+  test("switching provider drops draft credentials and endpoint", async () => {
+    const { container, changes, cleanup } = await renderFields(
+      "image",
+      IMAGE_PROVIDERS,
+      {
+        provider: "cloudflare-workers-ai",
+        accountId: "account",
+        apiKey: "draft",
+        gatewayToken: "token",
+        endpoint: "https://old.example",
+        baseUrl: "https://old.example",
+      },
+    )
+    try {
+      act(() =>
+        container
+          .querySelector<HTMLInputElement>('input[aria-haspopup="listbox"]')
+          ?.click(),
+      )
+      await flush()
+      act(() =>
+        document
+          .querySelector<HTMLElement>('[role="option"][e-value="openai"]')
+          ?.click(),
+      )
+      await flush()
+      expect(changes).toMatchObject({
+        provider: "openai",
+        accountId: "",
+        apiKey: "",
+        gatewayToken: "",
+        endpoint: "",
+        baseUrl: "",
+      })
+    } finally {
+      await cleanup()
+    }
+  })
   test("cloudflare image shows account + token + model; secret marker is per-field", async () => {
     const { container, cleanup } = await renderFields(
       "image",
@@ -144,7 +190,7 @@ describe("TeamProviderFields — admin overlay sections are provider-aware", () 
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("team-image-provider")?.value).toBe("cloudflare-workers-ai")
-      expect(byName("team-image-model")?.value).toBe(
+      expect(container.querySelector("select")?.value).toBe(
         "@cf/black-forest-labs/flux-2-klein-9b",
       )
       const passwords = [
@@ -186,7 +232,8 @@ describe("TeamProviderFields — admin overlay sections are provider-aware", () 
       const inputs = [
         ...watchdog.container.querySelectorAll<HTMLInputElement>("input"),
       ]
-      expect(inputs.map((input) => input.value)).toContain("my-model")
+      expect(watchdog.container.querySelector("select")?.value).toBe("my-model")
+      expect(text).toContain("Custom")
       expect(inputs.map((input) => input.value)).toContain(
         "https://gw.example/v1",
       )

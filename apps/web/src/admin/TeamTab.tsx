@@ -5,13 +5,14 @@ import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Paper from "@shpaw415/mui-lite/Paper"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "../AccessibleDialog"
 import {
+  api,
   disconnectTeamOpenAiOauth,
   fetchTeamAdmin,
   importTeamAdmin,
@@ -47,12 +48,40 @@ type Props = {
   }) => Promise<void>
 }
 
+type Receipt = { applying: boolean; applied: number; unchanged: number; pending: number; failed: number; sharedFailed: boolean; interrupted?: boolean }
+type ApplyBody = { receipt?: Receipt | null }
+const loadTeam = fetchTeamAdmin as () => Promise<Awaited<ReturnType<typeof fetchTeamAdmin>> & ApplyBody>
+
 export function TeamTab(props: Props) {
-  const { data, setData, fallback } = useLoad(fetchTeamAdmin)
+  const { data, setData, fallback } = useLoad(loadTeam)
+  const receipt = data?.receipt
+  const attention = !!(receipt?.pending || receipt?.failed || receipt?.sharedFailed || receipt?.interrupted)
+  const [unreachable, setUnreachable] = useState(false)
+  useEffect(() => {
+    setUnreachable(false)
+    if (!receipt?.applying) return
+    let stopped = false
+    let timer = setTimeout(poll, 2000)
+    async function poll() {
+      try {
+        const result = await api<ApplyBody>("/api/admin/team/apply")
+        if (stopped) return
+        if (!result.receipt) throw new Error()
+        setData(prev => prev && prev.receipt === receipt ? { ...prev, ...result } : prev)
+      } catch {
+        if (!stopped) {
+          setUnreachable(true)
+          timer = setTimeout(poll, 5000)
+        }
+      }
+    }
+    return () => { stopped = true; clearTimeout(timer) }
+  }, [receipt, setData])
   const op = useOperation()
   const [keys, setKeys] = useState<Record<string, Record<string, string>>>({})
   const [edits, setEdits] = useState<Record<string, Record<string, string>>>({})
   const [revision, setRevision] = useState<Record<string, number>>({})
+  const [validity, setValidity] = useState<Record<string, Record<string, boolean>>>({})
   const [confirm, setConfirm] = useState<
     "mode" | "import" | "disconnect" | "sync" | null
   >(null)
@@ -96,6 +125,7 @@ export function TeamTab(props: Props) {
           const counts = "opencodeAuth" in result ? result.opencodeAuth : result
           setData({
             ...data,
+            receipt: (result as ApplyBody).receipt,
             openaiOauth: result.openaiOauth ?? data.openaiOauth,
             opencodeAuth:
               "opencodeAuth" in result
@@ -103,8 +133,8 @@ export function TeamTab(props: Props) {
                 : data.opencodeAuth,
           })
           return {
-            warning: counts.failed > 0,
-            message: `${confirm === "sync" ? "Shared providers synchronized" : "Shared OpenAI OAuth disconnected"}. Desktops updated: ${counts.applied}. Failed: ${counts.failed}.`,
+            warning: counts.failed > 0 || !!(result as ApplyBody).receipt?.pending,
+            message: confirm === "sync" ? "Provider snapshot saved. See desktop results above." : "Shared OpenAI OAuth disconnected. See desktop results above.",
           }
         }
         const body =
@@ -123,9 +153,14 @@ export function TeamTab(props: Props) {
               ]),
             ),
           )
+        if ("providerAuthImported" in body && body.providerAuthImported === false)
+          return {
+            warning: true,
+            message: "Team mode is on. Desktop provider logins could not be imported. Check your logins and select Synchronize providers.",
+          }
         return confirm === "import"
-          ? "Imported your settings. Team mode is on for everyone."
-          : `${next} mode is on for everyone.`
+          ? "Imported your settings. Team mode saved."
+          : `${next} mode saved.`
       },
     )
   }
@@ -142,6 +177,20 @@ export function TeamTab(props: Props) {
     <Stack spacing={1.5} sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
       {data && config ? (
         <>
+          {receipt && <Alert severity={attention || unreachable ? "warning" : "info"}>
+            <div aria-live="polite">
+              {unreachable ? "Apply status unavailable. Checking again…" : receipt.applying ? "Saved. Applying desktop changes…" : receipt.interrupted ? "Desktop apply interrupted." :
+                `Last desktop apply: ${receipt.applied} applied, ${receipt.unchanged} unchanged, ${receipt.pending} pending, ${receipt.failed} failed.`}
+              {receipt.sharedFailed && " Shared OpenViking sync failed."}
+              {receipt.pending > 0 && " Retry after desktops wake or finish active work. Sleeping desktops stay asleep."}
+            </div>
+            {!receipt.applying && attention && <Button disabled={busy} onClick={() => op.run("apply", async () => {
+              const result = await api<ApplyBody>("/api/admin/team/apply", { method: "POST" })
+              setData(prev => prev ? {...prev, ...result} : prev)
+              return "Retried saved settings."
+            })}>Retry apply</Button>}
+          </Alert>}
+          {op.feedback("apply")}
           <Paper variant="outlined" sx={{ p: 1.5 }}>
             <Stack spacing={1}>
               <Typography variant="subtitle1">
@@ -255,12 +304,19 @@ export function TeamTab(props: Props) {
                           prev ? { ...prev, ...result } : prev,
                         )
                         clear()
-                        return result.applying
-                          ? `Shared ${entry.label} key saved. Applying changes in the background…`
-                          : `Shared ${entry.label} key saved.`
+                        return `Shared ${entry.label} key saved.`
                       })
                     }
                   />
+                  {(data.keys.some(k => k.slug === id && k.hasKey) || auth?.providers.includes(id)) &&
+                    <Button disabled={busy || changed} onClick={() => {
+                      if (!window.confirm(`Remove all shared ${entry.label} key fields and its synchronized API key? Personal keys are kept.`)) return
+                      void op.run(scope, async () => {
+                        const result = await api<ApplyBody & Pick<typeof data, "keys" | "opencodeAuth">>("/api/admin/team/keys", {method: "DELETE", body: JSON.stringify({slug: id})})
+                        setData(prev => prev ? {...prev, ...result} : prev)
+                        return `Shared ${entry.label} key removed.`
+                      })
+                    }}>Remove shared {entry.label} key</Button>}
                   {op.feedback(scope)}
                 </Panel>
               )
@@ -308,9 +364,9 @@ export function TeamTab(props: Props) {
             dirty={dirtyProviders || dirtyLocks}
           >
             <Typography variant="body2">
-              Save each section separately. Blank secrets keep stored
-              credentials, even when switching providers. Clearing other fields
-              removes those settings for everyone or restores provider defaults.
+              Save each section separately. Blank secrets keep credentials only
+              for the same provider. Switching or removing a provider clears its
+              credentials on save. Shared vault keys are kept.
             </Typography>
             {(["lockModelPicker", "lockWatchdog"] as const).map((field) => (
               <FormControlLabel
@@ -372,7 +428,12 @@ export function TeamTab(props: Props) {
                     return { ...prev, [id]: fields }
                   })
                 }
-                const props = { values, onChange, secrets: markers?.fields }
+                const invalid = Object.values(validity[id] ?? {}).includes(false)
+                function onValidity(part: string, valid: boolean) {
+                  if (validity[id]?.[part] === valid) return
+                  setValidity(prev => ({ ...prev, [id]: { ...prev[id], [part]: valid } }))
+                }
+                const props = { values, onChange, secrets: markers?.fields, onValidity }
                 const provider = [
                   saved[id]?.provider,
                   saved[id]?.embedProvider,
@@ -426,14 +487,26 @@ export function TeamTab(props: Props) {
                     <Actions
                       label={`Save ${title}`}
                       busy={busy}
-                      dirty={changed}
+                      dirty={changed && !invalid}
                       cancel={() => {
                         clearProvider(id)
                         op.clear(id)
                       }}
                       save={() =>
                         op.run(id, async () => {
-                          const providers = overlayPatch({ [id]: changes })
+                          // Changing a provider resets its row server-side. Include
+                          // even replacements equal to the previous provider's values.
+                          const patch = { ...changes }
+                          if (id !== "chat" && ("provider" in changes || "embedProvider" in changes)) {
+                            Object.assign(patch, values)
+                          } else if (id === "voice") {
+                            for (const side of ["stt", "tts"]) {
+                              if (!(`${side}Provider` in changes)) continue
+                              for (const [field, value] of Object.entries(values))
+                                if (field.startsWith(side)) patch[field] = value
+                            }
+                          }
+                          const providers = overlayPatch({ [id]: patch })
                           if (!Object.keys(providers[id] ?? {}).length)
                             throw new Error(
                               "Enter a non-blank value or cancel the edit.",
@@ -461,6 +534,10 @@ export function TeamTab(props: Props) {
                         })
                       }
                     />
+                    {invalid && changed && <Button disabled={busy} onClick={() => {
+                      clearProvider(id)
+                      op.clear(id)
+                    }}>Cancel</Button>}
                     {op.feedback(id)}
                     {id === "viking" &&
                       data.sharedVikingStatus?.embeddingMismatch &&

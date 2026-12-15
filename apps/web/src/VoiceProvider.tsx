@@ -7,10 +7,12 @@ import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
+import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
 import { MicIcon } from "./icons"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
-import { useVaultOverride, VaultOverrideButton } from "./vault-lock"
+import { VaultOverrideButton } from "./vault-lock"
+import { useCredentialLock } from "./ProviderFields"
 import {
   defaultVoiceFor,
   hasField,
@@ -109,29 +111,35 @@ function voiceForModel(
 function missingRequired(
   state: SideState,
   spec: VoiceSpec | undefined,
-  locked: boolean,
-): boolean {
-  if (!spec) return false
+  inventory: ReturnType<typeof useInventory>,
+): string[] {
+  if (!spec) return state.provider ? ["Supported provider"] : []
+  const missing: string[] = []
   if (
     spec.models.length > 0 &&
-    state.model !== "" &&
-    !modelFor(spec, state.model)
+    (!modelFor(spec, state.model) ||
+      inventory.models.some((m) => m.id === state.model && m.unsupported))
   ) {
-    return true
+    missing.push("Supported model")
   }
   for (const field of spec.fields) {
-    if (!field.required || locked) continue
-    if (field.key === "accountId" && state.accountId.trim() === "") return true
+    if (!field.required) continue
+    if (
+      field.key === "accountId" &&
+      !state.accountId.trim() &&
+      !(inventory.hasAccountId && state.keySource === "vault")
+    )
+      missing.push(field.label)
     if (
       field.key === "apiKey" &&
       state.apiKey.trim() === "" &&
       !(state.hasKey && state.provider === state.savedProvider) &&
       state.keySource !== "vault"
     ) {
-      return true
+      missing.push(field.label)
     }
   }
-  return false
+  return missing
 }
 
 function loadedSide(
@@ -141,7 +149,7 @@ function loadedSide(
 ): SideState {
   const provider = side?.provider ?? ""
   const spec = specFor(providers, kind, provider)
-  const model = side?.model ?? ""
+  const model = side?.model || spec?.defaultModel || ""
   const voice =
     side && "voice" in side && typeof side.voice === "string" ? side.voice : ""
   const voices = spec ? voicesFor(spec, model) : undefined
@@ -170,23 +178,65 @@ export function VoiceProvider() {
   )
 }
 
+function useVoiceInventory(
+  kind: VoiceKind,
+  draft: SideState,
+  enabled: boolean,
+  savedAccount?: string,
+) {
+  const inventory = draftInventory(
+    useInventory("personal", kind, draft.provider, enabled),
+    enabled && credentialsChanged(
+      { accountId: draft.accountId, apiKey: draft.apiKey },
+      { accountId: draft.provider === draft.savedProvider ? savedAccount : "" },
+    ),
+  )
+  const fallback =
+    !enabled ||
+    inventory.status === "loading" ||
+    (inventory.status === "failed" && inventory.source === "none")
+  const state: SideState = fallback
+    ? draft
+    : {
+        ...draft,
+        hasKey: inventory.source === "saved",
+        keySource:
+          inventory.source === "saved"
+            ? "setup"
+            : inventory.source === "vault"
+              ? "vault"
+              : null,
+      }
+  const vault = useCredentialLock(draft.provider, enabled && state.keySource === "vault", draft.apiKey)
+  return { state, inventory, vault }
+}
+
 function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
   const providers = initial.providers ?? []
-  const [stt, setStt] = useState(() =>
+  const [sttDraft, setStt] = useState(() =>
     loadedSide(providers, "stt", initial.stt),
   )
-  const [tts, setTts] = useState(() =>
+  const [ttsDraft, setTts] = useState(() =>
     loadedSide(providers, "tts", initial.tts),
   )
   const [language, setLanguage] = useState(initial.language || "auto")
-  const { error, busy, dirty, run } = useProviderDraft({ stt, tts, language })
-  const sttVault = useVaultOverride(stt.keySource)
-  const ttsVault = useVaultOverride(tts.keySource)
-
-  const sttSpec = specFor(providers, "stt", stt.provider)
-  const ttsSpec = specFor(providers, "tts", tts.provider)
-  const sttLocked = sttVault.locked
-  const ttsLocked = ttsVault.locked
+  const { error, busy, dirty, run } = useProviderDraft({
+    sttDraft,
+    ttsDraft,
+    language,
+  })
+  const sttSpec = specFor(providers, "stt", sttDraft.provider)
+  const ttsSpec = specFor(providers, "tts", ttsDraft.provider)
+  const {
+    state: stt,
+    inventory: sttInventory,
+    vault: sttVault,
+  } = useVoiceInventory("stt", sttDraft, !!sttSpec && !shared, initial.stt?.accountId)
+  const {
+    state: tts,
+    inventory: ttsInventory,
+    vault: ttsVault,
+  } = useVoiceInventory("tts", ttsDraft, !!ttsSpec && !shared, initial.tts?.accountId)
 
   function pickProvider(
     kind: VoiceKind,
@@ -274,8 +324,8 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
       : { label: "Not set" }
   const incomplete =
     !shared &&
-    (missingRequired(stt, sttSpec, sttLocked) ||
-      missingRequired(tts, ttsSpec, ttsLocked))
+    (missingRequired(stt, sttSpec, sttInventory).length > 0 ||
+      missingRequired(tts, ttsSpec, ttsInventory).length > 0)
 
   const sideProps = (
     kind: VoiceKind,
@@ -286,16 +336,21 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
     onOverride: () => void,
   ) => ({
     kind,
+    inventory: kind === "stt" ? sttInventory : ttsInventory,
     providers,
     state,
-    set,
+    set: (next: SideState) => {
+      const draft = kind === "stt" ? sttDraft : ttsDraft
+      set({ ...next, hasKey: draft.hasKey, keySource: draft.keySource })
+    },
     spec,
     locked,
     onOverride,
     shared,
     busy,
     onPickProvider: (id: string) => pickProvider(kind, id, state, set),
-    onPickModel: (id: string) => pickModel(kind, id, state, set),
+    onPickModel: (id: string) =>
+      pickModel(kind, id, kind === "stt" ? sttDraft : ttsDraft, set),
   })
 
   return (
@@ -321,7 +376,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
             stt,
             setStt,
             sttSpec,
-            sttLocked,
+            sttVault.locked && !stt.apiKey,
             sttVault.override,
           )}
         />
@@ -333,7 +388,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
             tts,
             setTts,
             ttsSpec,
-            ttsLocked,
+            ttsVault.locked && !tts.apiKey,
             ttsVault.override,
           )}
         />
@@ -563,6 +618,7 @@ function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
 }
 
 type VoiceSideProps = {
+  inventory: ReturnType<typeof useInventory>
   kind: VoiceKind
   providers: VoiceSpec[]
   state: SideState
@@ -579,6 +635,7 @@ type VoiceSideProps = {
 // One STT or TTS side: the provider select, then exactly the credential
 // fields, model select and voice select the chosen provider defines.
 function VoiceSide({
+  inventory,
   kind,
   providers,
   state,
@@ -593,8 +650,8 @@ function VoiceSide({
 }: VoiceSideProps) {
   const voices = kind === "tts" ? voicesFor(spec, state.model) : undefined
   const keyKept = state.hasKey && state.provider === state.savedProvider
-  const modelKnown =
-    !spec || state.model === "" || Boolean(modelFor(spec, state.model))
+  const missing = missingRequired(state, spec, inventory)
+  const accountLocked = locked && (inventory.hasAccountId || (state.provider === state.savedProvider && !!state.accountId))
   return (
     <>
       <Select
@@ -617,17 +674,22 @@ function VoiceSide({
             )),
         ]}
       </Select>
+      {!shared && missing.length > 0 && (
+        <small role="status">Required: {missing.join(", ")}</small>
+      )}
       {spec ? (
         <>
           {spec.fields.map((field) =>
             field.key === "accountId" ? (
               <TextField
                 key={field.key}
-                label={locked ? `${field.label} (from vault)` : field.label}
+                label={
+                  accountLocked ? `${field.label} (from vault)` : field.label
+                }
                 value={state.accountId}
                 placeholder={field.placeholder}
                 helpText={field.hint}
-                disabled={locked || shared || busy}
+                disabled={accountLocked || shared || busy}
                 onChange={(event) => {
                   set({ ...state, accountId: event.currentTarget.value })
                 }}
@@ -663,28 +725,21 @@ function VoiceSide({
             ),
           )}
           {spec.models.length > 0 ? (
-            <Select
-              name={`${kind}-model`}
+            <InventoryPicker
+              key={spec.id}
+              inventory={{
+                ...inventory,
+                models: inventory.models.map((m) =>
+                  modelFor(spec, m.id) ? m : { ...m, unsupported: true },
+                ),
+              }}
+              options={spec.models}
+              allowCustom={false}
               label={`${kind.toUpperCase()} model`}
               value={state.model}
               disabled={shared || busy}
-              onSelect={onPickModel}
-            >
-              {[
-                ...(modelKnown
-                  ? []
-                  : [
-                      <option key={state.model} value={state.model}>
-                        {`${state.model} (unsupported — pick a listed model)`}
-                      </option>,
-                    ]),
-                ...spec.models.map((model) => (
-                  <option key={model.id} value={model.id}>
-                    {model.label}
-                  </option>
-                )),
-              ]}
-            </Select>
+              onChange={onPickModel}
+            />
           ) : null}
           {voices ? (
             <>

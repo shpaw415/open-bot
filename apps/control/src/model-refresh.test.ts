@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test"
 import type { Db, Desktop } from "@open-bot/db"
+import { catalogCommands, verboseCatalog } from "./model-refresh-probe"
 
 mock.module("./docker", () => ({
   endpoint: async () => "http://opencode:4096",
@@ -11,6 +12,7 @@ mock.module("./docker", () => ({
 
 const {
   catalogDiff,
+  MODEL_REFRESH_SWEEP_MS,
   catalogSignature,
   parseCliModels,
   parseServedCatalog,
@@ -155,7 +157,68 @@ describe("refreshUserModelCatalog", () => {
     expect(h.events.map((event) => event.type)).toEqual(["models.changed"])
   })
 
-  test("same drift after a restart never restarts twice", async () => {
+  test("restart exceptions back off without spending or resetting the retry", async () => {
+    const h = harness({
+      served: catalog(["p"], ["p/old"]),
+      probe: () => ["p/new"],
+    })
+    const id = "u-restart-error"
+    const check = () => refreshUserModelCatalog(dbWith(id), undefined, id, h.deps)
+    const restart = h.deps.restart
+    for (let i = 0; i < 2; i++) {
+      h.deps.restart = async () => {
+        await h.deps.sleep(1_000)
+        throw new Error("temporary failure")
+      }
+      await expect(check()).rejects.toThrow("temporary failure")
+      h.deps.restart = restart
+      await h.deps.sleep(MODEL_REFRESH_SWEEP_MS - 1)
+      expect((await check()).status).toBe("suppressed")
+      await h.deps.sleep(1)
+      expect(await (await check()).confirmed).toBe(false)
+      await h.deps.sleep(MODEL_REFRESH_SWEEP_MS)
+    }
+    expect((await check()).status).toBe("suppressed")
+    expect(h.restarts).toHaveLength(2)
+  })
+
+  test("late partial confirmation emits once per recovery even with failed probes", async () => {
+    const id = "partial-boot"
+    const h = harness({
+      served: catalog(["a", "b"], ["a/old", "b/old"]),
+      servedAfterRestart: catalog(["a", "b"], ["a/new", "b/old"]),
+      probe: (p) => [`${p}/new`],
+    })
+    const check = () => refreshUserModelCatalog(dbWith(id), hubFor(h.events), id, h.deps)
+    expect(await (await check()).confirmed).toBe(false)
+    expect(h.events).toHaveLength(1)
+    h.deps.served = async () => catalog(["a", "b"], ["a/new", "b/new"])
+    h.deps.probe = async () => null
+    await check()
+    await check()
+    expect(h.events).toEqual([{ type: "models.changed" }, { type: "models.changed" }])
+    expect(h.restarts).toHaveLength(1)
+  })
+
+  test("metadata churn shares exponential backoff capped at six hours", async () => {
+    const id = "label-churn"
+    const served = catalog(["p"], ["p/m"])
+    served.metadata = new Map([["p/m", { name: "old" }]])
+    const h = harness({ served, probe: () => null })
+    let revision = 0
+    h.deps.probe = async () => ({ refs: ["p/m"], metadata: new Map([["p/m", { name: `new${revision++}` }]]) })
+    const check = () => refreshUserModelCatalog(dbWith(id), undefined, id, h.deps)
+    for (const intervals of [1, 2, 4, 8, 16, 24, 24]) {
+      const start = h.deps.now()
+      expect(await (await check()).confirmed).toBe(false)
+      await h.deps.sleep(start + intervals * MODEL_REFRESH_SWEEP_MS - h.deps.now() - 1)
+      expect((await check()).status).toBe("suppressed")
+      await h.deps.sleep(1)
+    }
+    expect((await check()).status).toBe("restarted")
+  })
+
+  test("persistent drift delays the second retry longer than the first", async () => {
     const h = harness({
       // the daemon keeps serving the old list (restart did not converge)
       served: catalog(["openai"], ["openai/gpt-1"]),
@@ -178,7 +241,85 @@ describe("refreshUserModelCatalog", () => {
     )
     expect(second.status).toBe("suppressed")
     expect(h.restarts).toEqual(["u-suppress"])
+    const check = () =>
+      refreshUserModelCatalog(db, hubFor(h.events), "u-suppress", h.deps)
+    await h.deps.sleep(900_000)
+    expect(await (await check()).confirmed).toBe(false)
+    await h.deps.sleep(900_000)
+    expect((await check()).status).toBe("suppressed")
+    expect(h.restarts).toHaveLength(2)
     expect(h.events).toEqual([])
+  })
+
+  test("variant drift waits for metadata and missing fields aren't evidence", async () => {
+    const live = (variants: unknown) =>
+      parseServedCatalog({
+        connected: ["p"],
+        all: [{ id: "p", models: { m: { variants } } }],
+      })
+    const h = harness({ served: live({ low: {} }), probe: () => null })
+    const check = () =>
+      refreshUserModelCatalog(
+        dbWith("variants"),
+        hubFor(h.events),
+        "variants",
+        h.deps,
+      )
+    const probe = (variants: unknown) =>
+      verboseCatalog(
+        `p/m\n${JSON.stringify({ providerID: "p", id: "m", variants }, null, 2)}`,
+        "p",
+      )
+    h.deps.probe = async () => probe(undefined)
+    expect((await check()).status).toBe("current")
+    h.deps.probe = async () => probe({ low: {}, high: {} })
+    expect(await (await check()).confirmed).toBe(false)
+    expect(h.events).toEqual([])
+    await h.deps.sleep(900_000)
+    h.deps.served = async () =>
+      live(h.restarts.length === 2 ? { high: {}, low: {} } : { low: {} })
+    expect(await (await check()).confirmed).toBe(true)
+    expect(h.events).toEqual([{ type: "models.changed" }])
+  })
+
+  test("desktop that stops during discovery stays stopped", async () => {
+    const h = harness({ served: catalog(["p"], ["p/a"]), probe: () => ["p/b"] })
+    h.deps.prepare = async () => {
+      h.deps.running = async () => false
+    }
+    await sweepModelCatalogs(dbWith("stopped"), undefined, h.deps)
+    expect(h.restarts).toEqual([])
+  })
+
+  test("failed refresh cannot certify cached refs or block a fresh bridge discovery", async () => {
+    const id = "failed-refresh"
+    const h = harness({ served: catalog(["p"], ["p/old"]), probe: () => null })
+    const commands = catalogCommands(async (_, args) => {
+      if (args.includes("--refresh")) return { code: 124, stdout: "p/old" }
+      if (args.includes("bun")) return { code: 0, stdout: "refreshed:codex\n" }
+      return { code: 0, stdout: args.includes("codex") ? "codex/new" : "p/old" }
+    })
+    const check = () => refreshUserModelCatalog(dbWith(id), undefined, id, { ...h.deps, ...commands })
+    expect((await check()).status).toBe("unavailable")
+    h.deps.served = async () => catalog(["p", "codex"], ["p/old", h.restarts.length ? "codex/new" : "codex/old"])
+    const result = await check()
+    expect(result.added).toEqual(["codex/new"])
+    expect(await result.confirmed).toBe(true)
+    expect((await check()).status).toBe("unavailable")
+  })
+
+  test("unsupported refresh and truncated verbose listing fall back to independent plain refs", async () => {
+    const calls: string[][] = []
+    const commands = catalogCommands(async (_, args) => {
+      calls.push(args)
+      if (args.includes("--refresh")) return { code: 1, stdout: "p/unsafe" }
+      if (args.includes("--verbose"))
+        return { code: 0, stdout: 'p/m\n{"providerID":"p","id":"m"}\np/n\n{' }
+      return { code: 0, stdout: "p/m\np/n" }
+    })
+    await commands.prepare("u", ["p"])
+    expect(await commands.probe("u", "p")).toEqual(["p/m", "p/n"])
+    expect(calls.filter((args) => args.includes("--refresh"))).toHaveLength(1)
   })
 
   test("all probes failing is unavailable, never a restart", async () => {
@@ -196,7 +337,7 @@ describe("refreshUserModelCatalog", () => {
     expect(h.restarts).toEqual([])
   })
 
-  test("a failed provider probe only narrows the comparison scope", async () => {
+  test("a matching subset cannot establish freshness or imply removals", async () => {
     const h = harness({
       served: catalog(
         ["openai", "xai"],
@@ -211,8 +352,8 @@ describe("refreshUserModelCatalog", () => {
       "u-partial",
       h.deps,
     )
-    // xai is out of scope this pass; openai matches, so no restart
-    expect(result.status).toBe("current")
+    expect(result.status).toBe("unavailable")
+    expect(result.removed).toEqual([])
     expect(h.restarts).toEqual([])
   })
 

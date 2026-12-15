@@ -25,12 +25,17 @@ test("settings search handles aliases, accents and compound queries", () => {
   expect(results("nonexistent-option")).toEqual([])
 })
 
+import { modelEvents } from "./model-events.fixture"
+
 test("overview is passive; a clean model pane follows changes from a sibling pane", async () => {
+  const events = modelEvents()
   const original = globalThis.fetch
   const calls: string[] = []
   resetTeamModeCache()
   globalThis.fetch = (async (input) => {
     calls.push(String(input))
+    if (String(input).endsWith("/api/keys"))
+      return Response.json({ team: { mode: "personal", lockModelPicker: false, lockWatchdog: false } })
     return Response.json({
       models: [
         { providerID: "demo", modelID: "one", variants: ["low", "high"] },
@@ -63,13 +68,14 @@ test("overview is passive; a clean model pane follows changes from a sibling pan
     await render("")
     expect(calls.every((url) => url.endsWith("/api/keys"))).toBe(true)
     await render("chat")
-    expect(calls.filter((url) => url.endsWith("/api/models"))).toHaveLength(1)
+    expect(calls.filter((url) => url.endsWith("/api/models?passive=1"))).toHaveLength(1)
     me.model = { providerID: "demo", modelID: "two" }
     await render("chat")
     expect(host.textContent).toContain("two")
     expect(dirtyForms.hasDirty()).toBe(false)
   } finally {
     await act(async () => root.unmount())
+    events.restore()
     host.remove()
     globalThis.fetch = original
     resetTeamModeCache()

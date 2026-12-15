@@ -25,6 +25,7 @@ import {
 } from "./viking-embedding-catalog"
 import { supportedVlmProviderIds } from "./viking-models"
 import {
+  canonicalVoiceProviderId,
   normalizeVoiceModel,
   type SttProviderId,
   type TtsProviderId,
@@ -240,6 +241,10 @@ function parseProviders(
       }
       cleaned[field] = fieldValue
     }
+    if (section === "chat" && isCliProviderId(cleaned.provider?.trim() ?? "")) {
+      if (strict) throw new Error("CLI providers cannot be shared in team chat")
+      continue // Ignore legacy per-desktop selections on read, too.
+    }
     out[section] = cleaned
   }
   return out as TeamProviderOverlay
@@ -326,6 +331,7 @@ function parseSharedViking(
       next.externalAuthMode = value.externalAuthMode
     }
   }
+  if (next.externalUrl !== base.externalUrl) next.externalRootKey = null
   if (value.externalRootKey !== undefined) {
     if (value.externalRootKey === null || value.externalRootKey === "") {
       next.externalRootKey = null
@@ -687,6 +693,36 @@ function normalizeVikingOverlay(
   }
 }
 
+// Reset inherited fields before applying explicit replacements. Speech sides
+// and an independently configured OpenCode VLM have separate providers.
+function resetChangedProviders(
+  section: string,
+  base: Record<string, string | null>,
+  patch: Record<string, string | null>,
+) {
+  if (section === "voice") {
+    for (const side of ["stt", "tts"] as const) {
+      const key = `${side}Provider`
+      if (patch[key] === undefined) continue
+      if (
+        canonicalVoiceProviderId(patch[key] ?? "") !==
+        canonicalVoiceProviderId(base[key] ?? "")
+      ) {
+        for (const field of Object.keys(base)) {
+          if (field.startsWith(side)) base[field] = null
+        }
+      }
+    }
+    return
+  }
+  const key = section === "viking" ? "embedProvider" : "provider"
+  if (patch[key] === undefined || patch[key]?.trim() === base[key]) return
+  for (const field of Object.keys(base)) {
+    if (base.vlmSource === "opencode" && field.startsWith("vlm")) continue
+    base[field] = null
+  }
+}
+
 export type TeamConfigPatch = Omit<Partial<TeamConfig>, "sharedViking"> & {
   sharedViking?: Partial<SharedVikingConfig>
 }
@@ -751,6 +787,7 @@ export function saveTeamConfig(db: Db, patch: TeamConfigPatch): TeamConfig {
     }
     for (const [section, fields] of Object.entries(patchProviders)) {
       const base = { ...(merged[section] ?? {}) }
+      resetChangedProviders(section, base, fields)
       for (const [field, raw] of Object.entries(fields)) {
         base[field] = raw === "" ? null : raw
       }

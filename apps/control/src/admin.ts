@@ -59,9 +59,13 @@ import {
   applyTeamChange,
   disconnectTeamOpenAiOauth,
   ingestAdminOpenAiOauth,
+  invalidateTeamCapture,
   refreshTeamOpencodeAuth,
+  stageLegacyTeamAuth,
   stripBrokerOpenAiEntries,
   teamKeysPublic,
+  teamReceipt,
+  type TeamApplyOptions,
 } from "./team-apply"
 import { dayLabel, fillDays, usageDays, utcDay } from "./usage"
 import { videoProviderById, videoProviderPublic } from "./video-providers"
@@ -206,6 +210,68 @@ function providerOverlayFromUser(db: Db, userId: string): TeamProviderOverlay {
     overlay.viking = vikingOverlayFromProvider(viking, vault)
   }
   return overlay
+}
+
+type Receipt = ReturnType<typeof teamReceipt> & { applying: boolean; interrupted?: boolean }
+const latest = new WeakMap<Db, Receipt>()
+function lastApply(db: Db) {
+  const current = latest.get(db)
+  if (current) return current
+  const raw = db.getSetting("team_apply_receipt")
+  if (!raw) return null
+  try {
+    const { applied, unchanged, pending, failed, sharedFailed, applying, interrupted } = JSON.parse(raw)
+    if (![applied, unchanged, pending, failed].every(n => Number.isSafeInteger(n) && n >= 0)) return null
+    return { applied, unchanged, pending, failed, sharedFailed: !!sharedFailed, applying: false, interrupted: !!applying || !!interrupted }
+  } catch { return null }
+}
+
+function publicReceipt(counts: ReturnType<typeof teamReceipt>, applying = false): Receipt {
+  const { applied, unchanged, pending, failed, sharedFailed } = counts
+  return { applied, unchanged, pending, failed, sharedFailed, applying }
+}
+
+function recordApply(db: Db, counts: ReturnType<typeof teamReceipt>, applying = false) {
+  const receipt = publicReceipt(counts, applying)
+  latest.set(db, receipt)
+  db.setSetting("team_apply_receipt", JSON.stringify(receipt))
+  return receipt
+}
+
+async function trackedAuthApply<T extends ReturnType<typeof teamReceipt> | null>(db: Db, run: () => Promise<T>) {
+  const receipt = recordApply(db, teamReceipt([]), true)
+  try {
+    const result = await run()
+    if (result) Object.assign(receipt, publicReceipt(result))
+    return { result, receipt }
+  } finally {
+    if (receipt.applying) {
+      receipt.applying = false
+      receipt.interrupted = true
+    }
+    if (latest.get(db) === receipt) db.setSetting("team_apply_receipt", JSON.stringify(receipt))
+  }
+}
+
+async function scheduleApply(db: Db, hub: EventHub | undefined, options: TeamApplyOptions) {
+  const receipt: Receipt = recordApply(db, teamReceipt([]), true)
+  const afterSync = async (sharedFailed = false) => {
+    try {
+      const results = await applyTeamChange(db, hub, {
+        ...options, skipSharedViking: true, sharedVikingFailed: sharedFailed,
+      })
+      Object.assign(receipt, teamReceipt(results, sharedFailed))
+    } catch {
+      receipt.interrupted = true
+    } finally {
+      receipt.applying = false
+      if (latest.get(db) === receipt) db.setSetting("team_apply_receipt", JSON.stringify(receipt))
+    }
+  }
+  const job = options.slugs && !sharedVikingActive(db)
+    ? afterSync() : scheduleSharedVikingJob(db, { hub, afterSync })
+  await waitForJob(job, adminApplyWaitMs())
+  return receipt
 }
 
 export async function handleAdmin(
@@ -377,12 +443,21 @@ export async function handleAdmin(
     holdOpen,
   )
   if (vikingAdmin) return vikingAdmin
+  if (url.pathname === "/api/admin/team/apply" && req.method === "GET")
+    return json({ receipt: lastApply(db) })
+  if (url.pathname === "/api/admin/team/apply" && req.method === "POST") {
+    holdOpen?.()
+    const current = lastApply(db)
+    const receipt = current?.applying ? current : await scheduleApply(db, hub, { configChanged: true })
+    return json({ receipt, applying: receipt.applying })
+  }
   if (url.pathname === "/api/admin/team" && req.method === "GET") {
     const { config, secrets } = redactTeamConfig(getTeamConfig(db))
     return json({
       config,
       secrets,
       catalog: keyVaultPublic(),
+      receipt: lastApply(db),
       // The admin provider sections render from the same catalogs as the
       // per-user Config forms (fields/models per provider).
       voiceProviders: voiceProvidersPublic(),
@@ -406,25 +481,28 @@ export async function handleAdmin(
     req.method === "DELETE"
   ) {
     holdOpen?.()
-    return json(await disconnectTeamOpenAiOauth(db, hub))
+    const { result, receipt } = await trackedAuthApply(db, () => disconnectTeamOpenAiOauth(db, hub))
+    return json({ ...result, receipt })
   }
   if (
     url.pathname === "/api/admin/team/opencode-auth/sync" &&
     req.method === "POST"
   ) {
     holdOpen?.()
-    const refreshed = await refreshTeamOpencodeAuth(db, actor.id, hub)
+    const { result: refreshed, receipt } = await trackedAuthApply(db, () =>
+      refreshTeamOpencodeAuth(db, actor.id, hub, { allowSleeping: true }))
     if (!refreshed) {
       return json(
         {
           error:
-            "could not read the provider auth from your desktop — start it, then synchronize again",
+            "could not read provider auth from your desktop — check your provider login and synchronize again",
         },
         409,
       )
     }
     return json({
       opencodeAuth: refreshed,
+      receipt,
       openaiOauth: refreshed.openaiOauth,
     })
   }
@@ -434,6 +512,7 @@ export async function handleAdmin(
       sharedViking?: Partial<TeamConfig["sharedViking"]>
     }
     const previous = getTeamConfig(db)
+    if (body.mode !== undefined) stageLegacyTeamAuth(db)
     let saved: TeamConfig
     try {
       saved = saveTeamConfig(db, body)
@@ -466,6 +545,7 @@ export async function handleAdmin(
       }
     }
     const bodyKeys = Object.keys(body)
+    if (saved.mode !== previous.mode) invalidateTeamCapture(db)
     const quotaOnly = bodyKeys.every(
       (key) => key === "quotaDefaultTokens" || key === "quotaBehavior",
     )
@@ -490,32 +570,16 @@ export async function handleAdmin(
             providerKeys.length > 0 &&
             providerKeys.every((section) => section === "viking")),
       )
-    let applying = false
+    let receipt: Receipt | undefined
     if (locksOnly) {
       announceTeamChange(db, hub)
     } else if (!quotaOnly) {
-      const job = scheduleSharedVikingJob(db, {
-        hub,
-        afterSync: async (syncFailed) => {
-          const results = await applyTeamChange(db, hub, {
-            configChanged: !vikingOnly,
-            vikingOnly,
-            skipSharedViking: true,
-            sharedVikingFailed: syncFailed,
-          })
-          for (const result of results) {
-            if (!result.ok) {
-              console.error(`team fan-out ${result.userId}: ${result.error}`)
-            }
-          }
-        },
-      })
-      const settled = await waitForJob(job, adminApplyWaitMs())
-      applying = !settled
+      receipt = await scheduleApply(db, hub, {configChanged: !vikingOnly, vikingOnly})
       announceTeamChange(db, hub)
     }
     const { config, secrets } = redactTeamConfig(saved)
     const sharedVikingStatus = await getSharedVikingFullStatus(db)
+    const applying = receipt?.applying
     const sharedVikingError =
       !applying && sharedVikingStatus.lastError
         ? sharedVikingStatus.lastError
@@ -528,6 +592,7 @@ export async function handleAdmin(
       config,
       secrets,
       sharedVikingStatus,
+      receipt,
       ...(applying
         ? {
             applying: true,
@@ -538,15 +603,16 @@ export async function handleAdmin(
       ...(sharedVikingErrorCode ? { sharedVikingErrorCode } : {}),
     })
   }
-  if (url.pathname === "/api/admin/team/keys" && req.method === "PUT") {
+  if (url.pathname === "/api/admin/team/keys" && (req.method === "PUT" || req.method === "DELETE")) {
     holdOpen?.()
     const body = await readJson(req)
     const slug = String(body.slug ?? "").trim()
     if (!keyVaultSpecById(slug))
       return json({ error: "unknown key entry" }, 400)
     const current = db.getTeamKey(slug)
+    const remove = req.method === "DELETE"
     const field = (name: keyof UserKeyFields) =>
-      String(body[name] ?? "").trim() || current?.[name] || ""
+      remove ? "" : String(body[name] ?? "").trim() || current?.[name] || ""
     const fields: UserKeyFields = {
       apiKey: field("apiKey"),
       accountId: field("accountId"),
@@ -559,48 +625,45 @@ export async function handleAdmin(
       const error = keyVaultFieldError(slug, name, fields[name])
       if (error) return json({ error }, 400)
     }
-    if (Object.values(fields).every((value) => value === "")) {
+    if (!remove && Object.values(fields).every((value) => value === "")) {
       return json({ error: "at least one field is required" }, 400)
     }
+    if (fields.apiKey && db.userIdByLlmToken(fields.apiKey)) return json({error:"invalid provider key"}, 400)
+    invalidateTeamCapture(db)
+    stageLegacyTeamAuth(db)
     db.setTeamKey(slug, fields)
-    const runApply = async (syncFailed = false) => {
-      const results = await applyTeamChange(db, hub, {
-        slugs: [slug],
-        skipSharedViking: true,
-        sharedVikingFailed: syncFailed,
-      })
-      for (const result of results) {
-        if (!result.ok) {
-          console.error(`team key fan-out ${result.userId}: ${result.error}`)
-        }
+    if (remove) {
+      const snapshot = getTeamOpencodeAuth(db)
+      if (snapshot && Object.hasOwn(snapshot.entries, slug)) {
+        delete snapshot.entries[slug]
+        setTeamOpencodeAuth(db, snapshot.entries)
       }
     }
-    const job = sharedVikingActive(db)
-      ? scheduleSharedVikingJob(db, { hub, afterSync: runApply })
-      : runApply().catch((error) => {
-          console.error(
-            `team key apply: ${error instanceof Error ? error.message : error}`,
-          )
-        })
-    const settled = await waitForJob(job, adminApplyWaitMs())
+    const receipt = getTeamConfig(db).mode === "team"
+      ? await scheduleApply(db, hub, { slugs: [slug], opencodeAuth: remove }) : undefined
     return json({
       keys: teamKeysPublic(db),
-      ...(!settled ? { applying: true } : {}),
+      opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
+      receipt,
+      ...(receipt?.applying ? { applying: true } : {}),
       sharedVikingStatus: await getSharedVikingFullStatus(db),
     })
   }
   if (url.pathname === "/api/admin/team/import" && req.method === "POST") {
     holdOpen?.()
+    const current = invalidateTeamCapture(db)
+    const capturedAuth = await captureOpencodeAuth(actor.id, { allowSleeping: true }).catch(() => null)
+    if (!current()) return json({error:"team settings changed; retry import"}, 409)
+    stageLegacyTeamAuth(db)
     for (const spec of keyVault) {
       const key = db.getUserKey(actor.id, spec.id)
-      if (!key) continue
+      if (!key || (key.apiKey && db.userIdByLlmToken(key.apiKey))) continue
       const { userId: _userId, ...fields } = key
       db.setTeamKey(spec.id, fields)
     }
-    const capturedAuth = await captureOpencodeAuth(actor.id).catch(() => null)
     if (capturedAuth) {
       const adminDesktop = db.desktop(actor.id)
-      ingestAdminOpenAiOauth(db, capturedAuth, adminDesktop?.llmToken)
+      ingestAdminOpenAiOauth(db, capturedAuth, adminDesktop?.llmToken, actor.id)
       setTeamOpencodeAuth(
         db,
         stripBrokerOpenAiEntries(db, capturedAuth, adminDesktop?.llmToken),
@@ -610,27 +673,19 @@ export async function handleAdmin(
       mode: "team",
       providers: providerOverlayFromUser(db, actor.id),
     })
-    const job = scheduleSharedVikingJob(db, {
-      hub,
-      afterSync: async (syncFailed) => {
-        await applyTeamChange(db, hub, {
-          configChanged: true,
-          skipSharedViking: true,
-          sharedVikingFailed: syncFailed,
-        })
-      },
-    })
-    const settled = await waitForJob(job, adminApplyWaitMs())
+    const receipt = await scheduleApply(db, hub, { configChanged: true })
     announceTeamChange(db, hub)
     const { config, secrets } = redactTeamConfig(saved)
     return json({
       config,
       secrets,
       keys: teamKeysPublic(db),
+      providerAuthImported: capturedAuth !== null,
       opencodeAuth: teamOpencodeAuthPublic(getTeamOpencodeAuth(db)),
       openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
       sharedVikingStatus: await getSharedVikingFullStatus(db),
-      ...(!settled ? { applying: true } : {}),
+      receipt,
+      ...(receipt.applying ? { applying: true } : {}),
     })
   }
   if (url.pathname === "/api/admin/team/quotas" && req.method === "GET") {

@@ -8,6 +8,7 @@ import { describe, expect, test } from "bun:test"
 import { act, StrictMode, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { TeamChatFields } from "./admin/TeamChatFields"
+import { modelEvents } from "./model-events.fixture"
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -34,11 +35,14 @@ const MODELS_BODY = {
 }
 
 function installFetch(fail = false) {
+  const data = { phase: "running", models: structuredClone(MODELS_BODY), team: {} as object }
   const realFetch = globalThis.fetch
   const seen: string[] = []
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
     seen.push(path)
+    if (path === "/api/models?passive=1" && data.phase !== "running")
+      return Promise.resolve(Response.json({ error: "desktop_asleep", phase: data.phase }, { status: 503 }))
     if (fail) {
       return Promise.resolve(
         new Response(JSON.stringify({ error: "provider list failed (502)" }), {
@@ -46,11 +50,12 @@ function installFetch(fail = false) {
         }),
       )
     }
-    const body = path === "/api/models" ? MODELS_BODY : {}
+    const body = path.split("?")[0] === "/api/models" ? data.models : data.team
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   }) as typeof fetch
   return {
     seen,
+    data,
     restore: () => {
       globalThis.fetch = realFetch
     },
@@ -83,7 +88,8 @@ async function renderChat(
   initial: Record<string, string>,
   options: { fail?: boolean } = {},
 ) {
-  const { seen, restore } = installFetch(options.fail)
+  const events = modelEvents()
+  const { seen, restore, data } = installFetch(options.fail)
   let latest: Record<string, string> = { ...initial }
   const container = document.createElement("div")
   document.body.appendChild(container)
@@ -104,9 +110,12 @@ async function renderChat(
   return {
     container,
     seen,
+    data,
+    events,
     values: () => latest,
     cleanup: async () => {
       act(() => root.unmount())
+      events.restore()
       container.remove()
       restore()
       await flush(5)
@@ -175,13 +184,57 @@ async function pickOption(
 }
 
 describe("TeamChatFields — chat provider/model come from the OpenCode setup", () => {
+  test("sleeping desktop skips event reads and catches up on return without replacing the draft", async () => {
+    const draft = { provider: "openai", model: "gpt-5-mini" }
+    const { events, data, values, seen, cleanup } = await renderChat(draft)
+    try {
+      seen.length = 0
+      data.phase = "stopped"
+      act(events.changed)
+      await flush()
+      expect(seen).toEqual(["/api/models?passive=1"])
+      data.phase = "running"
+      act(() => { window.dispatchEvent(new Event("online")) })
+      await flush()
+      expect(seen.filter(path => path === "/api/models?passive=1")).toHaveLength(2)
+      expect(seen).not.toContain("/api/models")
+      expect(values()).toEqual(draft)
+    } finally {
+      await cleanup()
+    }
+  })
+
+  test("models.changed keeps the draft while filtering desktop-only and unshared providers", async () => {
+    const { container, events, data, values, cleanup } = await renderChat({})
+    try {
+      await pickOption(container, 0, "openai")
+      await pickOption(container, 1, "gpt-5-mini")
+      data.team = {
+        opencodeAuth: { providers: ["codex", "zai-coding-plan"] },
+        openaiOauth: { connected: true },
+        keys: [{slug: "xai", hasKey: true}],
+        catalog: [{id: "xai", chatProvider: true}],
+      }
+      data.models.connected.push("codex", "xai")
+      data.models.models = data.models.models.filter(m => m.modelID !== "gpt-5-mini")
+      data.models.models.push({providerID: "codex", modelID: "cli"}, {providerID: "xai", modelID: "new"})
+      act(events.changed)
+      await flush()
+      expect(await openOptions(container, 0)).toEqual(["", "openai", "zai-coding-plan", "xai"])
+      expect((await readOptions(container, 1))[1]?.text).toContain("not in OpenCode setup")
+      expect(values()).toEqual({ provider: "openai", model: "gpt-5-mini" })
+    } finally {
+      await cleanup()
+    }
+  })
+
   test("saved pick renders; providers are the connected OpenCode ones", async () => {
     const { container, seen, cleanup } = await renderChat({
       provider: "openai",
       model: "gpt-5-mini",
     })
     try {
-      expect(seen).toContain("/api/models")
+      expect(seen).toContain("/api/models?passive=1")
       expect(byName(container, "team-chat-provider")?.value).toBe("openai")
       expect(byName(container, "team-chat-model")?.value).toBe("gpt-5-mini")
       // The model is a select of the provider's models, never a free

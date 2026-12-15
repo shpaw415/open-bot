@@ -125,6 +125,18 @@ async function renderFields(
   secrets?: Record<string, boolean>,
 ) {
   const changes: [string, string][] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const stt = String(input).includes(
+      "scope=team&kind=stt&provider=cloudflare-stt",
+    )
+    return Response.json({
+      status: "live",
+      updatedAt: null,
+      source: stt ? "saved" : "vault",
+      models: [{ id: "@cf/deepgram/nova-3" }, { id: "unrelated" }],
+    })
+  }) as typeof fetch
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -145,6 +157,7 @@ async function renderFields(
     container,
     changes,
     cleanup: async () => {
+      globalThis.fetch = original
       act(() => root.unmount())
       container.remove()
       await flush(5)
@@ -167,21 +180,25 @@ describe("TeamVoiceFields — admin team voice is provider-aware", () => {
         ttsApiKey: "",
         ttsModel: "",
       },
-      { sttApiKey: true, ttsApiKey: false },
+      { sttApiKey: true, ttsApiKey: true },
     )
     try {
       const text = container.textContent ?? ""
       expect(count(text, "Account ID")).toBe(1)
       expect(text).toContain("STT model")
+      expect(text).toContain("1 unsupported hidden")
+      expect(text).not.toContain("Custom")
       // xAI TTS takes no model and no account id; voice stays per-user, so
       // no voice select exists in the shared overlay either.
       expect(text).not.toContain("TTS model")
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("team-voice-stt-provider")?.value).toBe("cloudflare-stt")
-      expect(byName("team-voice-stt-model")?.value).toBe("@cf/deepgram/nova-3")
+      expect(container.querySelector("select")?.value).toBe(
+        "@cf/deepgram/nova-3",
+      )
       expect(byName("team-voice-tts-provider")?.value).toBe("xai-tts")
-      expect(byName("team-voice-tts-model")).toBeNull()
+      expect(container.querySelectorAll("select")).toHaveLength(1)
       // Per-side secret markers: STT key stored, TTS key not.
       const passwordInputs = [
         ...container.querySelectorAll<HTMLInputElement>(
@@ -190,7 +207,7 @@ describe("TeamVoiceFields — admin team voice is provider-aware", () => {
       ]
       expect(passwordInputs.map((input) => input.placeholder)).toEqual([
         "(stored — leave blank to keep)",
-        "(not set)",
+        "(blank uses team vault key)",
       ])
     } finally {
       await cleanup()
@@ -212,11 +229,11 @@ describe("TeamVoiceFields — admin team voice is provider-aware", () => {
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("team-voice-stt-provider")?.value).toBe("cloudflare-stt")
-      expect(byName("team-voice-stt-model")?.value).toBe(
+      expect(container.querySelector("select")?.value).toBe(
         "@cf/openai/whisper-large-v3-turbo",
       )
       // Unset TTS side renders only its provider select.
-      expect(byName("team-voice-tts-model")).toBeNull()
+      expect(container.querySelectorAll("select")).toHaveLength(1)
       expect(container.querySelectorAll('input[type="password"]').length).toBe(
         1,
       )

@@ -1,6 +1,8 @@
 import type { Db } from "@open-bot/db"
+import { createHash } from "node:crypto"
 import {
-  type ChatKeyEntry,
+  desktopPhase,
+  pendingRestart,
   captureOpencodeAuth,
   desktopBusy,
   desktopSharedProjectMounts,
@@ -85,11 +87,16 @@ export type TeamApplyOptions = {
 export type TeamApplyResult = {
   userId: string
   ok: boolean
-  applied?: Record<string, unknown>
+  status: "applied" | "unchanged" | "pending" | "failed"
   error?: string
 }
 
-const softError = (message: string, marker: string) => message.includes(marker)
+const sharedFailures = new WeakSet<TeamApplyResult[]>()
+export function teamReceipt(results: TeamApplyResult[], sharedFailed = sharedFailures.has(results)) {
+  const counts = { applied: 0, unchanged: 0, pending: 0, failed: 0, sharedFailed }
+  for (const result of results) counts[result.status]++
+  return counts
+}
 
 async function applyTeamChangeForUser(
   db: Db,
@@ -100,16 +107,19 @@ async function applyTeamChangeForUser(
   pushOpencodeAuth: boolean,
   vikingOnly = false,
   sharedVikingFailed = false,
+  running = true,
 ): Promise<Record<string, unknown>> {
   const applied: Record<string, unknown> = {}
   const touches = (slug: string) => all || changed.has(slug)
-  if (!vikingOnly) {
+  // Resolve inside the per-desktop queue, even for jobs delayed by shared
+  // Viking. Release before auth/recycle: startup may itself trigger fan-out.
+  if (!vikingOnly) await serialized(userId, async () => {
     const image = resolveImageProvider(db, userId)
-    if (image && touches(imageVaultSlug(image.value.provider))) {
+    if (all || (image && touches(imageVaultSlug(image.value.provider)))) {
       try {
         applied.image = await syncImageAuth(
           userId,
-          image.value.apiKey
+          image?.value.apiKey
             ? {
                 provider: image.value.provider,
                 accountId: image.value.accountId,
@@ -118,20 +128,16 @@ async function applyTeamChangeForUser(
               }
             : null,
         )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        if (!softError(message, "missing cf-ai setup")) {
-          applied.imageError = message
-          console.error(`team apply image ${userId}: ${message}`)
-        }
+      } catch {
+        applied.imageError = true
       }
     }
     const video = resolveVideoProvider(db, userId)
-    if (video && touches(videoVaultSlug(video.value.provider))) {
+    if (all || (video && touches(videoVaultSlug(video.value.provider)))) {
       try {
         applied.video = await syncVideoAuth(
           userId,
-          video.value.apiKey
+          video?.value.apiKey
             ? {
                 provider: video.value.provider,
                 accountId: video.value.accountId,
@@ -140,20 +146,16 @@ async function applyTeamChangeForUser(
               }
             : null,
         )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        if (!softError(message, "missing video setup")) {
-          applied.videoError = message
-          console.error(`team apply video ${userId}: ${message}`)
-        }
+      } catch {
+        applied.videoError = true
       }
     }
     const model3d = resolveModel3dProvider(db, userId)
-    if (model3d && touches(model3dVaultSlug(model3d.value.provider))) {
+    if (all || (model3d && touches(model3dVaultSlug(model3d.value.provider)))) {
       try {
         applied.model3d = await syncModel3dAuth(
           userId,
-          model3d.value.apiKey
+          model3d?.value.apiKey
             ? {
                 provider: model3d.value.provider,
                 accountId: model3d.value.accountId,
@@ -162,106 +164,57 @@ async function applyTeamChangeForUser(
               }
             : null,
         )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        if (!softError(message, "missing model3d setup")) {
-          applied.model3dError = message
-          console.error(`team apply model3d ${userId}: ${message}`)
-        }
+      } catch {
+        applied.model3dError = true
       }
     }
     const system1 = resolveSystem1(db, userId)
-    if (system1 && touches(system1VaultSlug(system1.value.provider))) {
-      const spec = system1ProviderById(system1.value.provider)
-      const usable = Boolean(system1.value.apiKey) || !spec?.keyRequired
+    if (all || (system1 && touches(system1VaultSlug(system1.value.provider)))) {
+      const usable = system1 && (system1.value.apiKey || !system1ProviderById(system1.value.provider)?.keyRequired)
       try {
         applied.system1 = await syncSystem1(
           userId,
           usable ? system1.value : null,
         )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        if (!softError(message, "missing system1 setup")) {
-          applied.system1Error = message
-          console.error(`team apply system1 ${userId}: ${message}`)
-        }
+      } catch {
+        applied.system1Error = true
       }
     }
     const watchdog = resolveWatchdogConfig(db, userId)
     const watchdogSpec = watchdogProviderById(watchdog.value.provider)
-    if (watchdogSpec && touches(watchdogSpec.vaultSlug)) {
+    if (all || (watchdogSpec && touches(watchdogSpec.vaultSlug))) {
       try {
         applied.watchdog = await syncWatchdogConfig(
           userId,
           watchdogContainerPayload(watchdog.value),
         )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        if (!softError(message, "missing watchdog setup")) {
-          applied.watchdogError = message
-          console.error(`team apply watchdog ${userId}: ${message}`)
-        }
+      } catch {
+        applied.watchdogError = true
       }
     }
+  })
+  if (!vikingOnly) {
     const chatSlugs = chatVaultSlugs().filter((slug) => touches(slug))
-    if (chatSlugs.length > 0) {
-      const desktop = db.desktop(userId)
-      if (desktop) {
-        const keys = new Map(
-          resolveChatKeys(db, userId).map((item) => [item.slug, item.key]),
-        )
-        const entries: ChatKeyEntry[] = []
-        const revoke: ChatKeyEntry[] = []
-        for (const slug of chatSlugs) {
-          const key = keys.get(slug) ?? ""
-          if (key) entries.push({ slug, key })
-          else revoke.push({ slug, key: "" })
-        }
-        try {
-          const chat = await syncChatAuth(
-            userId,
-            basic(desktop.opencodePassword).authorization,
-            entries,
-            revoke,
-          )
-          applied.chat = chat
-          if (chat.applied) await restartOpencode(userId, { db, desktop, hub })
-        } catch (error) {
-          const message = error instanceof Error ? error.message : ""
-          if (!softError(message, "missing chat setup")) {
-            applied.chatError = message
-            console.error(`team apply chat ${userId}: ${message}`)
-          }
-        }
-      }
-    }
-    if (all || pushOpencodeAuth || touches("openai")) {
+    if (all || pushOpencodeAuth || chatSlugs.length || touches("openai")) {
       try {
         const appliedAuth = await pushTeamOpencodeAuth(db, userId, hub)
-        if (appliedAuth) applied.opencodeAuth = appliedAuth
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        if (!softError(message, "missing opencode auth setup")) {
-          applied.opencodeAuthError = message
-          console.error(`team apply opencode auth ${userId}: ${message}`)
-        }
+        if (appliedAuth?.blocked) applied.opencodeAuthError = true
+        if (appliedAuth?.changed.length || appliedAuth?.brokerConfigChanged) applied.opencodeAuth = true
+      } catch {
+        applied.opencodeAuthError = true
       }
       if (!openaiOauthBrokerActive(db)) {
         try {
           const cleaned = await cleanupOpenAiBrokerForUser(db, userId, hub)
           if (cleaned) applied.openaiBrokerCleaned = true
-        } catch (error) {
-          const message = error instanceof Error ? error.message : ""
-          applied.openaiBrokerError = message
-          console.error(
-            `team apply openai broker cleanup ${userId}: ${message}`,
-          )
+        } catch {
+          applied.openaiBrokerError = true
         }
       }
     }
   }
   const wantSharedViking = sharedVikingActive(db)
-  if (all || vikingOnly) {
+  if (running && (all || vikingOnly)) {
     const desktop = db.desktop(userId)
     if (desktop) {
       const currentShared = await desktopUsesSharedViking(userId).catch(
@@ -273,6 +226,7 @@ async function applyTeamChangeForUser(
       )
       const vikingModeChanged =
         currentShared !== null && currentShared !== wantSharedViking
+      if (currentShared === null || (all && currentMounts === null)) applied.inspectionError = true
       const mountsChanged =
         all &&
         currentMounts !== null &&
@@ -303,11 +257,8 @@ async function applyTeamChangeForUser(
               )
               applied.vikingSwitched = true
               hub?.emit(userId, { type: "projects.changed" })
-            } catch (error) {
-              applied.vikingSwitchError =
-                error instanceof Error
-                  ? error.message
-                  : "desktop recycle failed"
+            } catch {
+              applied.vikingSwitchError = true
             }
           }
         }
@@ -325,7 +276,7 @@ async function applyTeamChangeForUser(
       ].filter(Boolean)
     : []
   if (
-    !wantSharedViking &&
+    running && !wantSharedViking &&
     viking &&
     (all ||
       vikingOnly ||
@@ -343,10 +294,8 @@ async function applyTeamChangeForUser(
           auth.chatKeys,
           auth.teamOpencodeAuth,
         )
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ""
-        applied.vikingError = message
-        console.error(`team apply viking ${userId}: ${message}`)
+      } catch {
+        applied.vikingError = true
       }
     }
   }
@@ -375,42 +324,74 @@ export function stripBrokerOpenAiEntries(
   captured: Record<string, unknown>,
   adminLlmToken?: string,
 ): Record<string, unknown> {
-  if (!isBrokerOpenAiEntry(db, captured.openai, adminLlmToken)) return captured
-  const copy = { ...captured }
-  delete copy.openai
-  return copy
+  return Object.fromEntries(Object.entries(captured).filter(([, entry]) =>
+    !isBrokerOpenAiEntry(db, entry, adminLlmToken)))
+}
+
+const ownerKey = "team_openai_oauth_owner"
+const captureVersion = new WeakMap<Db, symbol>()
+export function invalidateTeamCapture(db: Db) {
+  const version = Symbol()
+  captureVersion.set(db, version)
+  return () => captureVersion.get(db) === version
 }
 
 export function ingestAdminOpenAiOauth(
   db: Db,
   captured: Record<string, unknown>,
   adminLlmToken?: string,
+  adminId?: string,
 ): void {
   const oauth = extractOpenAiOauthEntry(captured)
   if (oauth) {
     setTeamOpenAiOauth(db, oauth)
+    db.setSetting(ownerKey, adminId ?? "")
+    db.setSetting("team_oauth_disconnected", "0")
     return
   }
   if (isBrokerOpenAiEntry(db, captured.openai, adminLlmToken)) {
     return
   }
-  if (getTeamOpenAiOauth(db)) {
+  if (getTeamOpenAiOauth(db) && (!adminId || db.getSetting(ownerKey) === adminId) &&
+      !db.getTeamKey?.("openai")?.apiKey) {
     clearTeamOpenAiOauth(db)
   }
 }
 
-export async function cleanupOpenAiBrokerForUser(
+// Resolve desired state inside the queue, including on wake. Never hold this
+// lock across a desktop start (its up hook also reconciles credentials).
+const writers = new Map<string, Promise<unknown>>()
+async function serialized<T>(id: string, work: () => Promise<T>) {
+  const job = (writers.get(id) ?? Promise.resolve()).then(work, work)
+  writers.set(id, job)
+  try { return await job } finally { if (writers.get(id) === job) writers.delete(id) }
+}
+
+function ownsGrant(db: Db, id: string) {
+  if (db.userById?.(id)?.role !== "admin") return false
+  const owner = db.getSetting(ownerKey)
+  return owner === id
+}
+
+export async function cleanupOpenAiBrokerForUser(db: Db, userId: string, hub?: EventHub) {
+  return serialized(userId, () => cleanupBroker(db, userId, hub))
+}
+
+async function cleanupBroker(
   db: Db,
   userId: string,
   hub?: EventHub,
 ): Promise<boolean> {
+  if (openaiOauthBrokerActive(db)) return false
   const desktop = db.desktop(userId)
-  const configChanged = await syncOpenAiBrokerConfig(userId, false)
+  if (!desktop) return false
+  const debt = `team_cleanup_restart:${userId}`
+  const retry = db.getSetting(debt) === "1"
+  db.setSetting(debt, "1")
   let authChanged = false
   if (desktop?.llmToken) {
-    const account = db.userById?.(userId)
     const savedOauth =
-      teamMode(db) === "personal" && account?.role === "admin"
+      teamMode(db) === "personal" && ownsGrant(db, userId)
         ? getTeamOpenAiOauth(db)
         : null
     if (savedOauth) {
@@ -419,47 +400,118 @@ export async function cleanupOpenAiBrokerForUser(
         savedOauth,
         desktop.llmToken,
       )
-      if (restored) {
+      if (restored && teamMode(db) === "personal" && ownsGrant(db, userId) &&
+          getTeamOpenAiOauth(db)?.refresh === savedOauth.refresh) {
         clearTeamOpenAiOauth(db)
         authChanged = true
-      } else {
-        authChanged = await removeBrokerOpenAiAuth(userId, desktop.llmToken)
-      }
+      } else throw new Error("OAuth restoration unconfirmed")
     } else {
       authChanged = await removeBrokerOpenAiAuth(userId, desktop.llmToken)
     }
   }
-  if ((configChanged || authChanged) && desktop) {
-    await restartOpencode(userId, { db, desktop, hub })
+  const configChanged = await syncOpenAiBrokerConfig(userId, false)
+  if (!configChanged && !authChanged && !retry) {
+    db.setSetting(debt, "")
+    return false
   }
-  return configChanged || authChanged
+  if (!pendingRestart(userId)) await restartOpencode(userId, { db, desktop, hub, strict: true })
+  if (!pendingRestart(userId)) db.setSetting(debt, "")
+  return true
 }
 
-export async function pushTeamOpencodeAuth(
+// Freeze the pre-journal baseline once, before any replacement or first
+// reconcile. Later saves are not evidence of what an old image installed.
+const legacyKey = (id: string) => `team_auth_legacy:${id}`
+export function stageLegacyTeamAuth(db: Db) {
+  if (db.getSetting("team_auth_baseline_v1")) return
+  if (teamMode(db) === "team") {
+    const prior = Object.entries(getTeamOpencodeAuth(db)?.entries ?? {})
+    for (const slug of chatVaultSlugs()) {
+      const key = db.getTeamKey?.(slug)?.apiKey
+      if (key) prior.push([slug, { type: "api", key }])
+    }
+    for (const user of db.listUsers()) {
+      if (user.role !== "user" || !db.desktop(user.id)) continue
+      const evidence = new Set<string>()
+      for (const [provider, entry] of prior) {
+        const key = (entry as {key?: unknown}).key
+        if (typeof key !== "string" || !key || db.getUserKey(user.id, provider)?.apiKey === key) continue
+        evidence.add(createHash("sha256").update(`${provider}\0${key}`).digest("hex"))
+      }
+      if (evidence.size) db.setSetting(legacyKey(user.id), JSON.stringify([...evidence]))
+    }
+  }
+  db.setSetting("team_auth_baseline_v1", "1")
+}
+
+export async function pushTeamOpencodeAuth(db: Db, userId: string, hub?: EventHub) {
+  return serialized(userId, () => reconcileAuth(db, userId, hub))
+}
+
+async function reconcileAuth(
   db: Db,
   userId: string,
   hub?: EventHub,
-): Promise<Record<string, unknown> | null> {
-  if (teamMode(db) !== "team") return null
-  const snapshot = getTeamOpencodeAuth(db)
+): Promise<{changed: string[]; blocked?: boolean; brokerConfigChanged?: boolean} | null> {
+  const team = teamMode(db) === "team"
+  const snapshot = team ? getTeamOpencodeAuth(db) : null
   const entries: Record<string, unknown> = { ...(snapshot?.entries ?? {}) }
+  const keys = (team ? db.getTeamKey : db.getUserKey) ? resolveChatKeys(db, userId) : []
+  if (team) {
+    for (const {slug, key} of keys) entries[slug] = {type: "api", key}
+  }
   const brokerActive = openaiOauthBrokerActive(db)
   const desktop = db.desktop(userId)
+  if (Object.values(entries).some(entry => isBrokerOpenAiEntry(db, entry, desktop?.llmToken)))
+    throw new Error("invalid shared credential")
+  if (brokerActive && !desktop?.llmToken) throw new Error("missing broker binding")
   if (brokerActive && desktop?.llmToken) {
     entries.openai = { type: "api", key: desktop.llmToken }
   }
-  if (Object.keys(entries).length === 0) return null
+  const marker = `team_auth_managed:${userId}`
+  stageLegacyTeamAuth(db)
+  const pending = db.getSetting(legacyKey(userId))
+  // Membership was established when the baseline was frozen. Promotion
+  // neither transfers ownership of old copies nor expands that evidence.
+  const legacy: string[] = pending ? JSON.parse(pending) : []
+  if (pending && (!Array.isArray(legacy) || !legacy.length || legacy.some(h => typeof h !== "string" || !/^[a-f0-9]{64}$/.test(h))))
+    throw new Error("unresolved legacy ownership")
+  // A personal vault entry may have been added while this desktop slept.
+  const personalHashes = new Set((pending ? db.getUserKeys(userId) : []).map(({slug, apiKey}) =>
+    createHash("sha256").update(`${slug}\0${apiKey}`).digest("hex")))
+  const distributing = Object.keys(entries).length > 0
+  const reconcile = distributing || db.getSetting(marker) === "1" || legacy.length > 0
+  const debt = `team_auth_restart:${userId}`
+  const retry = db.getSetting(debt) === "1"
+  if (!desktop || (!retry && !reconcile && (team || !keys.length))) return null
+  if (distributing) db.setSetting(marker, "1")
+  // A lost helper receipt may mean the file changed. Retry the reload even
+  // when the next verified reconciliation reports no file delta.
+  db.setSetting(debt, "1")
   let configChanged = false
-  if (brokerActive) {
-    configChanged = await syncOpenAiBrokerConfig(userId, true)
-  } else if (hasDirectTeamOpenAiKey(db)) {
-    configChanged = await syncOpenAiBrokerConfig(userId, false)
+  // Never install a desktop bearer while OpenCode still targets a public URL.
+  if (brokerActive) configChanged = await syncOpenAiBrokerConfig(userId, true)
+  const grant = brokerActive && ownsGrant(db, userId)
+    ? getTeamOpenAiOauth(db) : null
+  const result = reconcile ? await syncOpencodeAuth(userId, entries,
+    grant ? createHash("sha256").update(grant.refresh).digest("hex") : undefined,
+    legacy.filter(hash => !personalHashes.has(hash))) : { changed: [] as string[] }
+  if (pending && db.getSetting(legacyKey(userId)) === pending) db.setSetting(legacyKey(userId), "")
+  if ((brokerActive && result.openaiBlocked) || (!brokerActive && team && hasDirectTeamOpenAiKey(db))) {
+    configChanged = await syncOpenAiBrokerConfig(userId, false) || configChanged
   }
-  const result = await syncOpencodeAuth(userId, entries)
-  if (result.changed.length > 0 || configChanged) {
-    if (desktop) await restartOpencode(userId, { db, desktop, hub })
+  if (!team && keys.length) {
+    const restoring = ownsGrant(db, userId) && getTeamOpenAiOauth(db)
+    const personal = await syncChatAuth(userId, basic(desktop.opencodePassword).authorization,
+      keys.filter(({slug}) => !restoring || slug !== "openai"))
+    result.changed.push(...personal.changed)
   }
-  return configChanged ? { ...result, brokerConfigChanged: true } : result
+  if (result.changed.length > 0 || configChanged || retry) {
+    if (!pendingRestart(userId)) await restartOpencode(userId, { db, desktop, hub, strict: true })
+  }
+  if (!pendingRestart(userId)) db.setSetting(debt, "")
+  if (reconcile && !distributing) db.setSetting(marker, "0")
+  return configChanged || retry ? { ...result, brokerConfigChanged: true } : result
 }
 
 export async function captureAdminOpenAiOauthIfNeeded(
@@ -468,21 +520,26 @@ export async function captureAdminOpenAiOauthIfNeeded(
 ): Promise<boolean> {
   if (teamMode(db) !== "team") return false
   if (getTeamOpenAiOauth(db) || hasDirectTeamOpenAiKey(db)) return false
+  if (db.getSetting("team_oauth_disconnected") === "1") return false
+  const version = captureVersion.get(db)
   const captured = await captureOpencodeAuth(adminUserId).catch(() => null)
-  if (!captured) return false
+  if (!captured || version !== captureVersion.get(db) || teamMode(db) !== "team" ||
+      getTeamOpenAiOauth(db) || hasDirectTeamOpenAiKey(db)) return false
   const oauth = extractOpenAiOauthEntry(captured)
   if (!oauth) return false
   setTeamOpenAiOauth(db, oauth)
+  db.setSetting(ownerKey, adminUserId)
   return true
 }
 
 export async function disconnectTeamOpenAiOauth(db: Db, hub?: EventHub) {
+  invalidateTeamCapture(db)
+  db.setSetting("team_oauth_disconnected", "1")
   clearTeamOpenAiOauth(db)
   const results = await applyTeamChange(db, hub, { opencodeAuth: true })
   return {
     openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
-    applied: results.filter((result) => result.ok).length,
-    failed: results.filter((result) => !result.ok).length,
+    ...teamReceipt(results),
   }
 }
 
@@ -490,20 +547,25 @@ export async function refreshTeamOpencodeAuth(
   db: Db,
   adminUserId: string,
   hub?: EventHub,
+  options?: { allowSleeping?: boolean },
 ) {
   if (teamMode(db) !== "team") return null
-  const captured = await captureOpencodeAuth(adminUserId)
-  if (!captured) return null
+  const current = invalidateTeamCapture(db)
+  const captured = await serialized(adminUserId, () => captureOpencodeAuth(adminUserId, options)).catch(() => null)
+  if (!captured || !current() || teamMode(db) !== "team") return null
   const adminDesktop = db.desktop(adminUserId)
-  ingestAdminOpenAiOauth(db, captured, adminDesktop?.llmToken)
+  ingestAdminOpenAiOauth(db, captured, adminDesktop?.llmToken, adminUserId)
   const cleaned = stripBrokerOpenAiEntries(db, captured, adminDesktop?.llmToken)
+  for (const {slug, key} of typeof db.getTeamKey === "function" ? resolveChatKeys(db, adminUserId) : []) {
+    if ((cleaned[slug] as {key?: unknown})?.key === key) delete cleaned[slug]
+  }
+  stageLegacyTeamAuth(db)
   const snapshot = setTeamOpencodeAuth(db, cleaned)
   const results = await applyTeamChange(db, hub, { opencodeAuth: true })
   return {
     ...teamOpencodeAuthPublic(snapshot),
     openaiOauth: teamOpenAiOauthPublic(getTeamOpenAiOauth(db)),
-    applied: results.filter((result) => result.ok).length,
-    failed: results.filter((result) => !result.ok).length,
+    ...teamReceipt(results),
   }
 }
 
@@ -520,19 +582,26 @@ export async function applyTeamChange(
     !opts.skipSharedViking &&
     (all || vikingOnly || opts.opencodeAuth || changed.size > 0)
   ) {
-    await syncManagedSharedViking(db).catch((error: unknown) => {
+    await syncManagedSharedViking(db).catch(() => {
       sharedVikingFailed = true
-      console.error(
-        `team apply shared viking: ${error instanceof Error ? error.message : error}`,
-      )
     })
   }
   const targets = db
     .listUsers()
     .filter((user) => !user.disabled && db.desktop(user.id))
-  return Promise.all(
+  const results = await Promise.all(
     targets.map(async (user): Promise<TeamApplyResult> => {
+      const outcome = (status: TeamApplyResult["status"]): TeamApplyResult => ({
+        userId: user.id, status, ok: status === "applied" || status === "unchanged",
+        ...(status === "failed" ? {error: "apply_failed"} : {}),
+      })
       try {
+        // Passive sync helpers independently check container liveness. Allow
+        // them during startup (including the admin's OAuth capture hook), but
+        // never recycle a sleeping/starting desktop or count it as applied.
+        const phase = await desktopPhase(user.id)
+        if (phase === "sleeping") return outcome("pending")
+        const running = phase === "running"
         const applied = await applyTeamChangeForUser(
           db,
           user.id,
@@ -542,16 +611,20 @@ export async function applyTeamChange(
           opts.opencodeAuth === true,
           vikingOnly,
           sharedVikingFailed,
+          running,
         )
-        return { userId: user.id, ok: true, applied }
-      } catch (error) {
-        const message =
-          error instanceof Error ? error.message : "team apply failed"
-        console.error(`team apply ${user.id}: ${message}`)
-        return { userId: user.id, ok: false, error: message }
+        if (!running || await desktopPhase(user.id) !== "running") return outcome("pending")
+        if (sharedVikingFailed || Object.keys(applied).some(k => /Error$|Skipped$/.test(k))) return outcome("failed")
+        if (pendingRestart(user.id) || applied.vikingSwitchPending ||
+          Object.entries(applied).some(([k,v]) => k !== "viking" && v === false)) return outcome("pending")
+        return outcome(Object.values(applied).some(Boolean) ? "applied" : "unchanged")
+      } catch {
+        return outcome("failed")
       }
     }),
   )
+  if (sharedVikingFailed) sharedFailures.add(results)
+  return results
 }
 
 export function teamKeysPublic(db: Db) {

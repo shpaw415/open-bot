@@ -121,7 +121,7 @@ describe("MediaProviderForm — only the selected provider's fields render", () 
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("image-provider")?.value).toBe("cloudflare-workers-ai")
-      expect(byName("image-model")?.value).toBe(
+      expect(container.querySelector("select")?.value).toBe(
         "@cf/black-forest-labs/flux-2-klein-9b",
       )
     } finally {
@@ -129,7 +129,7 @@ describe("MediaProviderForm — only the selected provider's fields render", () 
     }
   })
 
-  test("openai image shows key + model only; a custom model opens the text field", async () => {
+  test("openai image shows key + model only; Custom edits the saved ID", async () => {
     const { container, cleanup } = await renderImage({
       providers: PROVIDERS,
       provider: "openai",
@@ -141,12 +141,17 @@ describe("MediaProviderForm — only the selected provider's fields render", () 
     try {
       const text = container.textContent ?? ""
       expect(text).not.toContain("Account ID")
-      expect(text).toContain("Custom model")
       const byName = (name: string) =>
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("image-provider")?.value).toBe("openai")
-      // The select sits on the Custom entry and the saved model is editable.
-      expect(byName("image-model")?.value).toBe("__custom__")
+      expect(container.querySelector("select")?.value).toBe(
+        "gpt-image-2-unreleased",
+      )
+      await act(async () => {
+        ;[...container.querySelectorAll("button")]
+          .find((b) => b.textContent === "Custom")!
+          .click()
+      })
       const inputs = [...container.querySelectorAll<HTMLInputElement>("input")]
       expect(inputs.map((input) => input.value)).toContain(
         "gpt-image-2-unreleased",

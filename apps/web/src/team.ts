@@ -13,7 +13,24 @@ export const PERSONAL_TEAM: TeamInfo = {
   lockWatchdog: false,
 }
 
-let teamCache: Promise<TeamInfo> | null = null
+// Existing consumers gate shared writes on mode === "team". Until a
+// verified response arrives, apply both locks without granting personal access.
+type TeamPolicy = TeamInfo & { unavailable?: boolean }
+const restricted: TeamPolicy = {
+  mode: "team",
+  lockModelPicker: true,
+  lockWatchdog: true,
+  unavailable: true,
+}
+let teamCache: Promise<TeamPolicy> | null = null
+let retry: ReturnType<typeof setTimeout> | undefined
+let delay = 1000
+
+function cancelRetry() {
+  clearTimeout(retry)
+  retry = undefined
+  delay = 1000
+}
 // Mounted `useTeamMode` consumers, re-resolved whenever the cache resets so a
 // team change made in another view (or announced by the control plane)
 // reaches views already rendered with the previous mode/lock.
@@ -32,30 +49,50 @@ function notifyTeamListeners() {
 
 /** Drop the cached mode/locks; every mounted `useTeamMode` re-reads them. */
 export function resetTeamModeCache() {
+  cancelRetry()
   teamCache = null
   notifyTeamListeners()
 }
 
-export function loadTeamMode(): Promise<TeamInfo> {
+export function loadTeamMode(): Promise<TeamPolicy> {
   if (teamCache) return teamCache
   const request = api<{ team?: TeamInfo }>("/api/keys")
-    .then((body) => body.team ?? PERSONAL_TEAM)
+    .then(({ team }) => {
+      if (
+        !team || (team.mode !== "personal" && team.mode !== "team") ||
+        typeof team.lockModelPicker !== "boolean" ||
+        typeof team.lockWatchdog !== "boolean"
+      ) throw new Error("Missing team policy")
+      if (teamCache === request) {
+        if (retry !== undefined) notifyTeamListeners()
+        cancelRetry()
+      }
+      return team
+    })
     .catch(() => {
-      // A failed read must not freeze "personal" for the whole page session:
-      // forget it so the next mount (or reset) asks again.
-      if (teamCache === request) teamCache = null
-      return PERSONAL_TEAM
+      if (teamCache === request) {
+        teamCache = null
+        if (teamListeners.size && retry === undefined) {
+          retry = setTimeout(() => {
+            retry = undefined
+            notifyTeamListeners()
+          }, delay)
+          delay = Math.min(delay * 2, 30000)
+        }
+      }
+      return restricted
     })
   teamCache = request
   return request
 }
 
-export function useTeamMode(): TeamInfo {
-  const [team, setTeam] = useState<TeamInfo>(PERSONAL_TEAM)
+export function useTeamMode(): TeamPolicy {
+  const [team, setTeam] = useState<TeamPolicy>(restricted)
   useEffect(() => {
     let revision = 0
     const load = () => {
       const current = ++revision
+      setTeam(restricted)
       void loadTeamMode().then((next) => {
         if (current === revision) setTeam(next)
       })
@@ -65,6 +102,7 @@ export function useTeamMode(): TeamInfo {
     return () => {
       revision++
       teamListeners.delete(load)
+      if (!teamListeners.size) cancelRetry()
     }
   }, [])
   return team

@@ -70,10 +70,10 @@ export function applyWatchdogPatch(
             (sameProvider ? current.apiKey : ""),
       model:
         body.model === undefined
-          ? current.model || spec?.defaultModel || ""
+          ? (sameProvider && current.model) || spec?.defaultModel || ""
           : String(body.model ?? "").trim() || spec?.defaultModel || "",
       baseUrl:
-        body.baseUrl === undefined
+        body.baseUrl === undefined && sameProvider
           ? current.baseUrl
           : String(body.baseUrl ?? "").trim(),
     },

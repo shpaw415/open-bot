@@ -1,14 +1,20 @@
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
+const registered = !GlobalRegistrator.isRegistered
+if (registered) GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
-import { createRoot } from "react-dom/client"
+import { modelEvents } from "./model-events.fixture"
 import { resetTeamModeCache } from "./team"
-import { VikingModels } from "./VikingModels"
+
+const { createRoot } = await import("react-dom/client")
+const { VikingModels } = await import("./VikingModels")
+
+afterAll(async () => {
+  if (registered) await GlobalRegistrator.unregister()
+})
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -77,6 +83,7 @@ async function renderViking(
 ) {
   resetTeamModeCache()
   const restore = installFetch(viking, options)
+  const events = modelEvents()
   const container = document.createElement("div")
   document.body.appendChild(container)
   const root = createRoot(container)
@@ -92,6 +99,7 @@ async function renderViking(
     container,
     cleanup: async () => {
       act(() => root.unmount())
+      events.restore()
       container.remove()
       restore()
       resetTeamModeCache()

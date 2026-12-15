@@ -19,6 +19,7 @@ import {
   vikingProviderReady,
 } from "@open-bot/db"
 import { handleAdmin } from "./admin"
+import { handleModelInventory } from "./model-inventory-route"
 import { questionAnswer, waitingForAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
@@ -2292,13 +2293,20 @@ async function api(
     })
   }
   const user = userFrom(req, db)
+  const inventory = url.pathname === "/api/model-inventory"
+  const authHeaders = inventory ? { "cache-control": "no-store" } : undefined
   if (!user)
     return json(
       { error: "unauthorized", reason: sessionAuthError(req, db) },
       401,
+      authHeaders,
     )
   if (passwordChangeBlocked(user, url.pathname)) {
-    return json({ error: "password change required" }, 403)
+    return json({ error: "password change required" }, 403, authHeaders)
+  }
+  if (inventory) {
+    holdOpen?.()
+    return handleModelInventory(req, url, db, user)
   }
   if (isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead)
     holdOpen?.()
@@ -3171,7 +3179,7 @@ async function api(
       return json({ error: "team_locked" }, 403)
     }
     const body = await readJson(req)
-    const current = db.getVikingProvider(user.id)
+    const current = db.getRawVikingProvider(user.id)
     const typedKey = String(body.apiKey ?? "").trim()
     const vlmSource = body.vlmSource === "opencode" ? "opencode" : "custom"
     const vlmProvider = String(body.vlmProvider ?? "").trim()
@@ -3499,8 +3507,6 @@ async function api(
     const patched = applyWatchdogPatch(db.getWatchdogConfig(user.id), body)
     if (patched.error) return json({ error: patched.error }, 400)
     const next = patched.next
-    const configError = watchdogConfigError(next)
-    if (configError) return json({ error: configError }, 400)
     const vault = effectiveUserKey(
       db,
       user.id,
@@ -3511,7 +3517,9 @@ async function api(
       apiKey: next.apiKey || vault?.apiKey || "",
       accountId: next.accountId || vault?.accountId || "",
     }
-    db.setWatchdogConfig(user.id, filled)
+    const configError = watchdogConfigError(filled)
+    if (configError) return json({ error: configError }, 400)
+    db.setWatchdogConfig(user.id, next)
     let syncError: string | null = null
     try {
       // Always push the full payload: an empty provider means rules-only,
@@ -4563,8 +4571,14 @@ async function api(
     db.setThinkingEffort(user.id, effort)
     return json({ ok: true })
   }
-  if (url.pathname === "/api/models" && req.method === "GET")
-    return json(await connectedModels(user, db))
+  if (url.pathname === "/api/models" && req.method === "GET") {
+    const passive = url.searchParams.get("passive") === "1"
+    if (passive) {
+      const phase = await desktopPhase(user.id)
+      if (phase !== "running") return json({ error: "desktop_asleep", phase }, 503)
+    }
+    return json(await connectedModels(user, db, passive))
+  }
   if (url.pathname === "/api/workspace/image" && req.method === "GET") {
     const path = workspaceImagePath(url.searchParams.get("path") ?? "")
     if (!path) return json({ error: "not found" }, 404)
@@ -4956,8 +4970,10 @@ async function api(
 
 const CRON_LOOKAHEAD_MS = 4 * 366 * 24 * 60 * 60 * 1000
 
-async function connectedModels(user: User, db: Db) {
-  const desktop = await ensure(user, db)
+async function connectedModels(user: User, db: Db, passive = false) {
+  // A desktop can stop after the phase check. Never start it on a passive read.
+  const desktop = passive ? db.desktop(user.id) : await ensure(user, db)
+  if (!desktop) throw new Error("desktop record missing")
   const base = await opencodeBase(user.id)
   // /provider probes every configured provider's auth; while the daemon is
   // restarting (an in-place relaunch) it can hang past any client deadline
@@ -5060,8 +5076,10 @@ async function handleCron(
     return json({ ok: true })
   }
 
-  if (url.pathname === "/api/cron/models" && req.method === "GET")
+  if (url.pathname === "/api/cron/models" && req.method === "GET") {
+    holdOpen?.()
     return json(await connectedModels(user, db))
+  }
 
   if (url.pathname === "/api/cron" && req.method === "GET") {
     const ownership = pluginOwnership(db, user.id)

@@ -3,7 +3,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { useEffect, useState } from "react"
+import { useEffect, useReducer, useState } from "react"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -20,10 +20,13 @@ import {
   type VikingRebuildStatus,
 } from "./api"
 import { Chip } from "./chip"
+import { useEventStream } from "./hooks"
 import { MemoryIcon } from "./icons"
+import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
-import { useVaultOverride, VaultOverrideButton } from "./vault-lock"
+import { VaultOverrideButton } from "./vault-lock"
+import { credentialSource, useCredentialLock, validEndpoint } from "./ProviderFields"
 import {
   embedSupportsCustomVlm,
   VIKING_EMBED_SPECS,
@@ -57,6 +60,39 @@ type OpencodeModel = {
 type VlmSource = "custom" | "opencode"
 
 const FALLBACK_PROVIDER = "custom-openai-compatible"
+
+export function useVikingOpenCodeModels(enabled: boolean, supported: string[]) {
+  const { subscribe, reconnects } = useEventStream(enabled)
+  const [revision, reload] = useReducer((n: number) => n + 1, 0)
+  const [models, setModels] = useState<OpencodeModel[] | null>(null)
+  const [modelsError, setModelsError] = useState("")
+  useEffect(() => subscribe(({ type }) => {
+    if (type === "models.changed") reload()
+  }), [subscribe])
+  useEffect(() => {
+    if (!enabled) return
+    const controller = new AbortController()
+    const { signal } = controller
+    setModelsError("")
+    void api<{ models: OpencodeModel[]; connected?: string[] }>("/api/models", { signal })
+      .then(({ models, connected }) => {
+        if (!signal.aborted) setModels(models.filter(({ providerID, modelID }) =>
+          providerID && modelID && (!connected || connected.includes(providerID)),
+        ))
+      })
+      .catch((caught: unknown) => {
+        if (signal.aborted) return
+        setModels((previous) => previous ?? [])
+        setModelsError(caught instanceof Error ? caught.message : "model list failed")
+      })
+    return () => controller.abort()
+  }, [enabled, revision, reconnects])
+  return {
+    models: models?.filter((model) => supported.includes(model.providerID)) ?? null,
+    modelsError,
+    reload,
+  }
+}
 
 export function VikingModels({
   endpoint,
@@ -115,8 +151,9 @@ function VikingDraft({
     vlmModel,
   })
   const [requested, setRequested] = useState(false)
-  const [models, setModels] = useState<OpencodeModel[] | null>(null)
-  const [modelsError, setModelsError] = useState("")
+  const { models, modelsError, reload } = useVikingOpenCodeModels(
+    requested && !shared && vlmSource === "opencode", supported,
+  )
   const [sharedInfo, setSharedInfo] = useState<UserVikingProjectsBody | null>(
     null,
   )
@@ -181,34 +218,26 @@ function VikingDraft({
   const keyMode = spec?.keyMode ?? "optional"
   const accountMode = spec?.accountMode ?? "hidden"
   const vlmCustomOk = embedSupportsCustomVlm(embedProvider)
-  const vault = useVaultOverride(keySource ?? null)
-  const vaultLocked = !shared && vault.locked && embedProvider === savedProvider
-
-  useEffect(() => {
-    if (!requested || shared || vlmSource !== "opencode" || models !== null)
-      return
-    let alive = true
-    setModelsError("")
-    void api<{ models?: OpencodeModel[] }>("/api/models")
-      .then((body) => {
-        if (alive) setModels(body.models ?? [])
-      })
-      .catch((caught: unknown) => {
-        if (alive) {
-          setModels([])
-          setModelsError(
-            caught instanceof Error ? caught.message : "model list failed",
-          )
-        }
-      })
-    return () => {
-      alive = false
-    }
-  }, [requested, shared, vlmSource, models])
-
-  const supportedModels = (models ?? []).filter((model) =>
-    supported.includes(model.providerID),
+  const sameProvider = embedProvider === savedProvider
+  const credentialsDirty = !shared && credentialsChanged(
+    { apiKey, baseURL, embedAccountId },
+    sameProvider ? { baseURL: initial.baseURL, embedAccountId: initial.embedAccountId } : {},
   )
+  const embeddings = draftInventory(
+    useInventory("personal", "embedding", embedProvider, !shared), credentialsDirty,
+  )
+  const vlms = draftInventory(
+    useInventory("personal", "vlm", embedProvider, !shared && vlmCustomOk && vlmSource === "custom"),
+    credentialsDirty,
+  )
+  const source = credentialSource(embeddings, !sameProvider ? "none" : keySource === "vault" ? "vault" : hasKey ? "saved" : "none")
+  const vaultReady = source === "vault"
+  const vault = useCredentialLock(embedProvider, !shared && vaultReady, apiKey)
+  const vaultAccount = vaultReady && embeddings.hasAccountId
+  const vaultLocked = vault.locked
+  const accountLocked = vaultLocked && (vaultAccount || (sameProvider && !!initial.embedAccountId))
+
+  const supportedModels = models ?? []
   const providerIds = [...new Set(supportedModels.map((m) => m.providerID))]
   const providerModels = supportedModels.filter(
     (model) => model.providerID === vlmProvider,
@@ -217,19 +246,21 @@ function VikingDraft({
   function pickEmbedProvider(id: string) {
     if (id === embedProvider) return
     setApiKey("")
+    setEmbedAccountId(id === savedProvider ? (initial.embedAccountId ?? "") : "")
     setBaseURL(id === savedProvider ? (initial.baseURL ?? "") : "")
     setEmbedProvider(id)
     const next = vikingEmbedSpec(id)
     if (next) {
-      setEmbedDimension(String(next.defaultDimension))
+      setEmbedDimension(String(id === savedProvider ? initial.embedDimension || next.defaultDimension : next.defaultDimension))
       if (next.baseMode === "hidden") setBaseURL("")
       if (next.accountMode === "hidden") setEmbedAccountId("")
-      const known = VIKING_EMBED_SPECS.some((entry) =>
-        entry.exampleModels.includes(embedModel),
-      )
-      if (known && !next.exampleModels.includes(embedModel)) setEmbedModel("")
+      setEmbedModel(id === savedProvider ? initial.embedModel ?? "" : "")
     }
-    if (!embedSupportsCustomVlm(id)) setVlmSource("opencode")
+    if (vlmSource === "custom") {
+      setVlmModel(id === savedProvider && initial.vlmSource !== "opencode" ? initial.vlmModel ?? "" : "")
+      setVlmProvider("")
+      if (!embedSupportsCustomVlm(id)) setVlmSource("opencode")
+    }
   }
 
   async function save() {
@@ -243,11 +274,11 @@ function VikingDraft({
     }>(endpoint, {
       method: "PUT",
       body: JSON.stringify({
-        baseURL,
-        apiKey,
+        baseURL: baseMode === "hidden" ? "" : baseURL.trim(),
+        apiKey: keyMode === "hidden" ? "" : apiKey.trim(),
         embedProvider,
-        embedAccountId,
-        embedModel,
+        embedAccountId: accountMode === "hidden" ? "" : embedAccountId.trim(),
+        embedModel: embedModel.trim(),
         embedDimension: Number(embedDimension),
         vlmModel,
         vlmSource,
@@ -297,20 +328,20 @@ function VikingDraft({
     }
   }
 
-  const keyKept = hasKey && embedProvider === savedProvider
-  const vaultReady = keySource === "vault" && embedProvider === savedProvider
+  const keyKept = source === "saved"
   const missingKey =
     keyMode === "required" && !keyKept && !apiKey.trim() && !vaultReady
-  const saveDisabled =
-    busy ||
-    missingKey ||
-    !Number.isSafeInteger(Number(embedDimension)) ||
-    Number(embedDimension) < 1 ||
-    (accountMode === "required" && !embedAccountId.trim() && !vaultReady) ||
-    (baseMode === "required" && !baseURL.trim()) ||
-    !embedModel.trim() ||
-    (vlmSource === "opencode" && (!vlmProvider || !vlmModel.trim())) ||
-    (vlmSource === "custom" && !vlmCustomOk)
+  const missing = [
+    !spec && "Supported provider",
+    missingKey && "API key",
+    (!Number.isSafeInteger(Number(embedDimension)) || Number(embedDimension) < 1) && "Positive integer dimension",
+    accountMode === "required" && !embedAccountId.trim() && !vaultAccount && "Cloudflare account ID",
+    baseMode !== "hidden" && (baseMode === "required" || baseURL.trim()) && !validEndpoint(baseURL) && "HTTP or HTTPS base URL",
+    (!embedModel.trim() || embeddings.models.some(m => m.id === embedModel.trim() && m.unsupported)) && "Embed model",
+    (!vlmModel.trim() || (vlmSource === "custom" && vlms.models.some(m => m.id === vlmModel.trim() && m.unsupported))) && "VLM model",
+    (vlmSource === "opencode" ? !vlmProvider || (supported.length && !supported.includes(vlmProvider)) : !vlmCustomOk) && "OpenCode provider",
+  ].filter(Boolean)
+  const saveDisabled = busy || shared || missing.length > 0 || rebuildBusy || !!rebuild?.rebuilding
 
   return (
     <Stack spacing={1.5}>
@@ -447,12 +478,12 @@ function VikingDraft({
         {accountMode !== "hidden" ? (
           <TextField
             label={
-              vaultLocked
+              accountLocked
                 ? "Cloudflare account id (from vault)"
                 : "Cloudflare account id"
             }
             value={embedAccountId}
-            disabled={shared || vaultLocked}
+            disabled={shared || accountLocked}
             onChange={(event) => setEmbedAccountId(event.currentTarget.value)}
             placeholder="1234…abcdef"
           />
@@ -497,11 +528,19 @@ function VikingDraft({
             ) : null}
           </Stack>
         ) : null}
-        <TextField
+        <InventoryPicker
+          key={`embedding:${embedProvider}`}
+          inventory={embeddings}
+          options={(spec?.exampleModels ?? []).map((id) => ({ id, label: id }))}
+          allowCustom
           label="Embed model"
           value={embedModel}
           disabled={shared}
-          onChange={(event) => setEmbedModel(event.currentTarget.value)}
+          onChange={(id) => {
+            setEmbedModel(id)
+            const hint = embeddings.models.find((model) => model.id === id)?.dimensions
+            if (hint && Number.isSafeInteger(hint) && hint > 0) setEmbedDimension(String(hint))
+          }}
           placeholder={spec?.exampleModels[0] ?? "text-embedding-3-small"}
         />
         <TextField
@@ -517,9 +556,12 @@ function VikingDraft({
           label="VLM source"
           value={vlmSource}
           disabled={shared}
-          onSelect={(value) =>
+          onSelect={(value) => {
+            if (value === vlmSource) return
+            setVlmModel("")
+            setVlmProvider("")
             setVlmSource(value === "opencode" ? "opencode" : "custom")
-          }
+          }}
         >
           {[
             <option key="custom" value="custom" disabled={!vlmCustomOk}>
@@ -538,12 +580,28 @@ function VikingDraft({
             for the VLM.
           </Alert>
         ) : null}
-        {vlmSource === "custom" ? (
-          <TextField
+        {vlmSource === "custom" && !credentialsDirty && vlms.status === "failed" && !vlms.models.length ? (
+          <Stack spacing={0.5}>
+            <TextField
+              label="VLM model"
+              value={vlmModel}
+              disabled={shared}
+              onChange={(event) => setVlmModel(event.currentTarget.value)}
+            />
+            <Button disabled={shared || busy || vlms.loading} onClick={vlms.refresh}>
+              Retry VLM inventory
+            </Button>
+          </Stack>
+        ) : vlmSource === "custom" ? (
+          <InventoryPicker
+            key={`vlm:${embedProvider}`}
+            inventory={vlms}
+            options={[]}
+            allowCustom
             label="VLM model"
             value={vlmModel}
             disabled={shared}
-            onChange={(event) => setVlmModel(event.currentTarget.value)}
+            onChange={setVlmModel}
           />
         ) : (
           <>
@@ -551,8 +609,8 @@ function VikingDraft({
             {!shared && (!requested || models?.length === 0 || modelsError) && (
               <Button
                 onClick={() => {
-                  setRequested(true)
-                  setModels(null)
+                  if (requested) reload()
+                  else setRequested(true)
                 }}
               >
                 {requested ? "Retry" : "Load OpenCode models"} (wakes a sleeping
@@ -642,6 +700,7 @@ function VikingDraft({
         ) : null
       ) : (
         <Stack direction="row" spacing={1} flexWrap="wrap">
+          {!!missing.length && <small role="status">Required: {missing.join(", ")}</small>}
           <Button
             variant="contained"
             disabled={saveDisabled}
