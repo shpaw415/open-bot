@@ -7496,6 +7496,12 @@ export function Workspace({
                       shown.at(-1)?.message.info?.role === "assistant" && (
                         <Button
                           size="small"
+                          style={{
+                            alignSelf: "center",
+                            flexShrink: 0,
+                            maxWidth: "100%",
+                            whiteSpace: "normal",
+                          }}
                           onClick={() =>
                             teachFromChat(
                               shown.at(-1)?.message.lastMessageId ?? "",
