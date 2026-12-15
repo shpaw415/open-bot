@@ -3,7 +3,17 @@ name: pack
 description: Inspect Team Packs, managed personas, shared plugin databases and sync; on admin desktops manage packs, groups, access and releases with ob-pack.
 ---
 
-Start with `ob-pack list`, `ob-pack status` (current version, users and source IDs), `ob-pack info ID` and `ob-pack audit`. Non-admin desktops are read-only, including dashboard managers. Only show resources available to this user. Never include credentials in pack content.
+## Ask before creating a pack
+
+“I want to create a pack for my team” starts a conversation. Ask in the user's language with `ob-ask question --session SESSION --title 'Team Pack' --message 'What should this pack help your team do, and what would you like to call it?'` Then end the turn and wait. Do not create a placeholder or inspect the desktop to decide for them.
+
+Ask only for missing choices, one question per turn. Ask which personas, plugins or other resources to include, offering an empty draft or suggestions if helpful. Installed items are options, never selections. Never invent a persona, transfer ownership or add a plugin without explicit agreement. If sharing is requested, clarify recipients, installation mode and any shared data scope. Otherwise leave it unassigned. A request for suggestions authorizes a proposal only.
+
+Once clear, summarize the chosen name, exact contents (including any new persona's role and instructions) and what will happen next. Even a fully specified or empty draft requires `ob-ask confirm` via the preview below. Approval creates that draft only. Stop on refusal or expiry. Never use the dashboard to skip a question.
+
+## Commands
+
+Use `ob-pack list`, `ob-pack status` (current version, users and source IDs), `ob-pack info ID` and `ob-pack audit` for read-only discovery. Non-admin desktops are read-only, including dashboard managers. Only show resources available to this user. Never include credentials in pack content.
 
 On admin desktops use `ob-pack apply FILE` (or `-` for stdin) with one JSON object and the current numeric catalog `version` from the reviewed list. Do not replay writes on lost replies; read back. Before access changes, distribution, rollback or deletion, summarize the exact change, dependencies, data scope and audience via `ob-ask confirm` and stop until approved. Recheck version before sending. Use status to distinguish pending wake from success.
 

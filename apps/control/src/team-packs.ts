@@ -351,6 +351,10 @@ export async function handlePacks(
     if (
       agent &&
       ([
+        "create",
+        "import",
+        "save",
+        "snapshot",
         "publish",
         "rollback",
         "promote",
@@ -363,7 +367,30 @@ export async function handlePacks(
         p?.auto)
     ) {
       const { approval, preview, ...change } = b
-      const context = `Team Packs ${op} · ${p?.draft.name ?? b.name ?? "team"} · ${sha256(JSON.stringify([me, change, people.map((uid) => [uid, db.userVikingProjectMemberships(uid).map((m) => m.projectId)])]))}`
+      const draft = b.draft
+      const summary = [
+        draft?.name ?? p?.draft.name ?? b.name ?? "team",
+        ...(op === "snapshot" || op === "transfer" ? [b.source] : []),
+        ...(draft || op === "create" || op === "import"
+          ? [
+              `Personas: ${draft?.personas?.map((x) => x.name).join(", ") || "—"}`,
+              `Plugins: ${draft?.plugins?.map((x) => `${x.id}@${x.version}`).join(", ") || "—"}`,
+              ...Object.keys(draft?.resources ?? {}),
+              ...(draft?.dependencies ?? []),
+            ]
+          : []),
+      ].join(" · ")
+      const digest = sha256(
+        JSON.stringify([
+          me,
+          change,
+          people.map((uid) => [
+            uid,
+            db.userVikingProjectMemberships(uid).map((m) => m.projectId),
+          ]),
+        ]),
+      )
+      const context = `Team Packs ${op} · ${summary.length > 1800 ? `${summary.slice(0, 1800)}…` : summary} · ${digest}`
       if (preview)
         return Response.json({
           context,

@@ -203,54 +203,86 @@ test("knowledge cursor rolls back atomically, resumes failures and skips superse
   expect(knowledge(db, id)).toBeNull()
 })
 
-test("admin agent confirms the exact membership change once", async () => {
-  const { db } = fixture()
-  const send = (args: object) =>
-    handlePacks(
-      new Request("http://localhost/api/team-packs", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          version: 0,
-          op: "group",
-          name: "Finance",
-          members: ["b"],
-          ...args,
-        }),
-      }),
-      db,
-      required(db.userById("a")),
-      true,
-    )
-  const { context } = (await (await send({ preview: true })).json()) as {
-    context: string
+test("agent cannot create or populate a pack without approval", async () => {
+  const { db, change } = fixture()
+  const draft = {
+    name: "Support",
+    personas: [{ name: "Helper", instruction: "Draft replies" }],
   }
-  expect((await send({})).status).toBe(403)
-  db.createAgentQuestion({
-    id: "q",
-    userId: "a",
-    source: "thread",
-    runId: "run",
-    messageId: "step",
-    label: "Pack",
-    threadId: "t",
-    state: "pending",
-    spec: {
-      kind: "approval",
-      title: "Team",
-      question: "Add b?",
-      context,
-      options: [],
-      recommended: null,
-    },
-    createdAt: Date.now(),
-    expiresAt: Date.now() + 60000,
+  for (const op of ["create", "import"])
+    await change({ op, draft }, "a", 403, true)
+  expect(catalog(db).packs).toHaveLength(0)
+  const id = await change({ op: "create", name: "Support" })
+  await change({ op: "save", id, draft, draftOnly: true }, "a", 403, true)
+  await change({ op: "snapshot", id, source: "weather" }, "a", 403, true)
+  expect(catalog(db).packs[0]?.draft).toMatchObject({
+    personas: [],
+    plugins: [],
   })
-  db.answerQuestion("q", "a", "Approved once")
-  expect((await send({ approval: "q", members: ["c"] })).status).toBe(403)
-  expect((await send({ approval: "q" })).status).toBe(200)
-  expect((await send({ approval: "q" })).status).toBe(409)
 })
+test.each(["group", "create"])(
+  "admin agent confirms the exact %s change once",
+  async (op) => {
+    const { db } = fixture()
+    const draft = {
+      name: "Finance",
+      personas: [{ name: "Ledger", instruction: "Summarize invoices" }],
+    }
+    const send = (args: object) =>
+      handlePacks(
+        new Request("http://localhost/api/team-packs", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            version: 0,
+            op,
+            ...(op === "group"
+              ? { name: "Finance", members: ["b"] }
+              : { draft }),
+            ...args,
+          }),
+        }),
+        db,
+        required(db.userById("a")),
+        true,
+      )
+    const { context } = (await (await send({ preview: true })).json()) as {
+      context: string
+    }
+    expect((await send({})).status).toBe(403)
+    if (op === "create") expect(context).toContain("Personas: Ledger")
+    db.createAgentQuestion({
+      id: "q",
+      userId: "a",
+      source: "thread",
+      runId: "run",
+      messageId: "step",
+      label: "Pack",
+      threadId: "t",
+      state: "pending",
+      spec: {
+        kind: "approval",
+        title: "Team",
+        question: op === "group" ? "Add b?" : "Create Finance with Ledger?",
+        context,
+        options: [],
+        recommended: null,
+      },
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60000,
+    })
+    db.answerQuestion("q", "a", "Approved once")
+    const altered =
+      op === "group"
+        ? { members: ["c"] }
+        : {
+            draft: { ...draft, plugins: [{ id: "weather", version: "1.0.0" }] },
+          }
+    expect((await send({ approval: "q", ...altered })).status).toBe(403)
+    expect((await send({ approval: "q" })).status).toBe(200)
+    expect((await send({ approval: "q" })).status).toBe(409)
+  },
+)
 test("approved shared bindings require installation and membership; licensing counts distinct users and releases seats", async () => {
   const { change, db } = fixture()
   const id = await change({
