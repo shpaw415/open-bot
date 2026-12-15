@@ -865,10 +865,14 @@ export async function discoverHarnessModels(opts: {
   home: string
   env: Record<string, string | undefined>
   cwd?: string
+  preferCached?: boolean
 }): Promise<DiscoveredModels> {
+  const cached: DiscoveredModels = opts.preferCached
+    ? rememberedHarnessModels(opts.home)
+    : {}
   const [muse, codex] = await Promise.all([
-    discoverHarness("muse-code", opts, () => askMuse(opts)),
-    discoverHarness("codex", opts, () => askCodex(opts)),
+    cached["muse-code"] ?? discoverHarness("muse-code", opts, () => askMuse(opts)),
+    cached.codex ?? discoverHarness("codex", opts, () => askCodex(opts)),
   ])
   return {
     ...(muse ? { "muse-code": muse } : {}),

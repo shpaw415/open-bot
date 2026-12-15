@@ -371,6 +371,15 @@ test("the harness catalogs are discovered, remembered and offered", async () => 
     "Codex · GPT Stub",
   )
   expect(rememberedHarnessModels(home).codex).toHaveLength(1)
+  rmSync(join(home, ".open-bot/cli-bridge/muse-models.json"))
+  const partial = await discoverHarnessModels({
+    home,
+    env: { ...env, OPEN_BOT_CODEX_BIN: "/nonexistent" },
+    cwd: dir,
+    preferCached: true,
+  })
+  expect(partial.codex?.[0]?.id).toBe("gpt-stub")
+  expect(partial["muse-code"]?.[0]?.id).toBe("muse-wonder-1.0")
   // A harness that is not there discovers nothing and keeps the old catalog.
   const again = await discoverHarnessModels({
     home,

@@ -4,8 +4,8 @@
 import { readFileSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { discoverCliModels } from "./antigravity"
-import { discoverHarnessModels } from "./harness"
+import { discoverCliModels, rememberedCliModels } from "./antigravity"
+import { discoverHarnessModels, rememberedHarnessModels } from "./harness"
 import { mergeCliProviderConfig } from "./providers"
 import { syncCliSkills } from "./server"
 
@@ -25,11 +25,16 @@ try {
 // gets that list in opencode.json, so the picker offers what the
 // account really has. With no catalog discovered
 // or remembered, the entry falls back to the registry list.
+// The control plane refreshes catalogs on running desktops. Login and
+// repair calls still probe immediately, as does boot with a missing cache.
+const boot = process.argv.includes("--boot")
+const agy = rememberedCliModels(home)
 const discovered = {
-  ...discoverCliModels({ home, env: process.env }),
-  ...(await discoverHarnessModels({ home, env: process.env }).catch(
-    () => ({}),
-  )),
+  ...(boot && agy.antigravity
+    ? agy
+    : discoverCliModels({ home, env: process.env })),
+  ...rememberedHarnessModels(home),
+  ...(await discoverHarnessModels({ home, env: process.env, preferCached: boot }).catch(() => ({}))),
 }
 const merged = mergeCliProviderConfig(config, discovered)
 writeFileSync(path, `${JSON.stringify(merged)}\n`)

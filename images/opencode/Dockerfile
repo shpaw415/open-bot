@@ -41,6 +41,11 @@ RUN curl -fsSL https://opencode.ai/install | bash \
     && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
     && useradd --create-home --shell /bin/bash agent
 
+# Local plugins make OpenCode install its matching SDK on first use. Keep
+# the lock and complete dependency tree outside both persistent volumes.
+RUN version="$(opencode --version)" && test -n "$version" \
+    && npm install --prefix /opt/open-bot/plugin-deps --ignore-scripts --no-audit --no-fund --save-exact "@opencode-ai/plugin@$version"
+
 RUN curl -fsSL https://bun.sh/install | bash \
     && cp /root/.bun/bin/bun /usr/local/bin/bun \
     && chmod 755 /usr/local/bin/bun \

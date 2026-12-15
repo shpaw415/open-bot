@@ -366,6 +366,7 @@ async function waitHttp(
   // torn down mid-start) — waiting out the full timeout only wedges every
   // queued caller behind it.
   const downMs = 10_000
+  let pollMs = 100
   let downSince: number | null = null
   while (Date.now() - start < ms) {
     if (await isRunning(name)) {
@@ -387,7 +388,8 @@ async function waitHttp(
         throw new Error(`${name} stopped while starting`)
       }
     }
-    await Bun.sleep(1000)
+    await Bun.sleep(pollMs)
+    pollMs = Math.min(1000, pollMs * 2)
   }
   throw new Error(`${name} did not become ready (${last})`)
 }
@@ -1468,7 +1470,7 @@ export async function rotateAndStartDesktopViking(
       throw new HttpError(503, resolution.error, "viking_vlm_unresolved")
     }
     forgetRunning(n.viking)
-    await sh(["docker", "stop", "-t", "15", n.viking], undefined, 90_000)
+    await sh(["docker", "stop", "-t", "60", n.viking], undefined, 90_000)
     forgetRunning(n.viking)
     await ensureNetwork(n.network)
     await ensureVolume(n.vikingData)
@@ -1671,24 +1673,24 @@ async function startDesktopInner(
   sharedProjectMounts: SharedProjectVolumeMount[] = [],
 ) {
   const n = names(userId)
-  if (
-    !(await imageReady(opencodeImage)) ||
-    !(await imageReady(computerImage))
-  ) {
+  const [agentReady, computerReady, memoryReady] = await Promise.all([
+    imageReady(opencodeImage),
+    imageReady(computerImage),
+    !sharedViking || sharedViking.mode === "managed" ? imageReady(vikingImage) : true,
+  ])
+  if (!agentReady || !computerReady) {
     throw new HttpError(
       503,
       "Desktop images are not built. Run bun run images, then start the desktop again.",
       "images_missing",
     )
   }
-  if (!sharedViking || sharedViking.mode === "managed") {
-    if (!(await imageReady(vikingImage))) {
-      throw new HttpError(
-        503,
-        `OpenViking image ${vikingImage} is not present. Pull it, then start the desktop again.`,
-        "viking_image_missing",
-      )
-    }
+  if (!memoryReady) {
+    throw new HttpError(
+      503,
+      `OpenViking image ${vikingImage} is not present. Pull it, then start the desktop again.`,
+      "viking_image_missing",
+    )
   }
   if (
     !sharedViking &&
@@ -1708,11 +1710,17 @@ async function startDesktopInner(
       "desktop_capacity",
     )
   }
-  await ensureNetwork(n.network)
-  await ensureVolume(n.home)
-  await ensureVolume(n.usrLocal)
-  if (!sharedViking) await ensureVolume(n.vikingData)
-  await ensureVolume(n.x11)
+  // Keep the lifecycle lock until every Docker mutation settles, even on error.
+  const prepared = await Promise.allSettled([
+    ensureNetwork(n.network),
+    ensureVolume(n.home),
+    ensureVolume(n.usrLocal),
+    ensureVolume(n.x11),
+    ...(!sharedViking ? [ensureVolume(n.vikingData)] : []),
+  ])
+  for (const result of prepared) {
+    if (result.status === "rejected") throw result.reason
+  }
   const base = llmBase(n.network)
 
   const resolvedVlm: { current: ResolvedVikingVlm | null } = { current: null }
@@ -2037,7 +2045,8 @@ async function stopDesktopInner(userId: string) {
   forgetRunning(n.opencode)
   await sh(["docker", "stop", "-t", "5", n.computer], undefined, 90_000)
   await sh(["docker", "stop", "-t", "10", n.opencode], undefined, 90_000)
-  await sh(["docker", "stop", "-t", "15", n.viking], undefined, 90_000)
+  // Allow the vector index snapshot to flush before Docker escalates to KILL.
+  await sh(["docker", "stop", "-t", "60", n.viking], undefined, 90_000)
   forgetRunning(n.opencode)
 }
 

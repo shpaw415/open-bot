@@ -10,7 +10,10 @@ rm -rf /run/open-bot/screens
 rm -f /tmp/.X11-unix/X[0-9]* /tmp/.X11-unix/.X[0-9]*-lock
 if [ -d /opt/image-usr-local ]; then
   mkdir -p /usr/local
-  cp -a /opt/image-usr-local/. /usr/local/
+  # Docker already seeds new volumes. Check content even when size and
+  # mtime match, but only rewrite changed files. Merge without deleting
+  # desktop-installed tools. Use the image's rsync, not a volume override.
+  /usr/bin/rsync -aHAX --checksum /opt/image-usr-local/ /usr/local/
   chmod 755 /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-vnc /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-media /usr/local/bin/ob-improve /usr/local/bin/ob-plugin /usr/local/bin/ob-preview /usr/local/bin/ob-chrome /usr/local/bin/ob-record /usr/local/bin/ob-page /usr/local/bin/ob-process /usr/local/bin/ob-viking 2>/dev/null || true
 fi
 # Muse: seed the launcher (+ image-built binary) into ~/.local/bin and
@@ -131,6 +134,46 @@ find \
   '(' ! -user agent -o ! -group agent ')' \
   -exec chown -h agent:agent {} +
 chmod 1777 /tmp/.X11-unix
+# Bootstrap only an empty npm project. OpenCode owns subsequent upgrades
+# and any custom dependencies. Stage as agent on the same volume; publish
+# the manifest last so an interrupted copy cannot advertise a ready tree.
+if [ -d /opt/open-bot/plugin-deps ]; then
+  su -s /bin/sh agent -c '
+    set -eu
+    cd /home/agent/.config/opencode
+    for path in package.json npm-shrinkwrap.json bun.lock bun.lockb yarn.lock pnpm-lock.yaml; do
+      if [ -e "$path" ] || [ -L "$path" ]; then exit 0; fi
+    done
+    seed=/opt/open-bot/plugin-deps
+    marker=node_modules/.open-bot-seeding
+    # A staged tree carries its own recovery receipt across the rename.
+    # Resume only a matching seed, never replace an existing lockfile.
+    if [ -e node_modules ] || [ -L node_modules ]; then
+      [ ! -L node_modules ] && [ -f "$marker" ] && [ ! -L "$marker" ] || exit 0
+      cmp -s "$marker" "$seed/package-lock.json" || exit 0
+    elif [ -e package-lock.json ] || [ -L package-lock.json ]; then
+      exit 0
+    fi
+    stage=$(mktemp -d .plugin-deps.XXXXXXXX)
+    trap "rm -rf -- $stage" EXIT
+    if [ ! -e node_modules ]; then
+      cp -R "$seed/node_modules" "$stage/"
+      cp "$seed/package-lock.json" "$stage/$marker"
+      mv -nT "$stage/node_modules" node_modules
+      [ ! -e "$stage/node_modules" ] || exit 1
+    fi
+    for path in package-lock.json package.json; do
+      if [ -e "$path" ] || [ -L "$path" ]; then
+        [ -f "$path" ] && [ ! -L "$path" ] && cmp -s "$path" "$seed/$path" || exit 0
+        continue
+      fi
+      cp "$seed/$path" "$stage/"
+      mv -nT "$stage/$path" "$path"
+      [ ! -e "$stage/$path" ] || exit 1
+    done
+    rm -f "$marker"
+  ' || echo 'Plugin dependency seed unavailable; using OpenCode installer' >&2
+fi
 if [ -d /home/agent/workspace/shared ]; then
   chown agent:agent /home/agent/workspace/shared 2>/dev/null || true
   for d in /home/agent/workspace/shared/*; do
@@ -168,7 +211,7 @@ run() {
 # 127.0.0.1:4760 that those providers point at. Login state is synced
 # into auth.json by the control plane; a logged-out CLI simply stays
 # disconnected.
-run "bun /opt/open-bot/cli-bridge/apply-config.ts" || true
+run "bun /opt/open-bot/cli-bridge/apply-config.ts --boot" || true
 (
   while true; do
     run "bun /opt/open-bot/cli-bridge/server.ts" >>/home/agent/.open-bot/cli-bridge-daemon.log 2>&1 || true
