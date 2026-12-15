@@ -17,6 +17,15 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
   const s=steps[index]??steps[0]??tour.steps[0],ready=boxes.length>0,wait=mode==='guide'&&['click','input','event'].includes(s.advance??'')
   const description=local(s.description,fr),title=local(s.title,fr)
   const exploring=mode==='explore'&&!highlight
+  const last=index===steps.length-1
+  const demo=mode==='show'
+  const [more,options]=useState(false)
+  const hint=missing?t('We couldn’t find this on the page. Try again or skip this step.','Cet élément est introuvable. Réessayez ou passez cette étape.'):
+    !ready?s.navigate==='manual'?t('Follow the directions above to open the page.','Suivez les indications pour ouvrir la page.'):t('Finding the right spot…','Recherche en cours…'):
+    wait?s.advance==='click'?t('Select the highlighted button to continue.','Sélectionnez le bouton indiqué pour continuer.'):
+      s.advance==='input'?t('Type in the highlighted field to continue.','Écrivez dans le champ indiqué pour continuer.'):
+      s.target==='job.form'?t('Save to start the task, or skip to continue without saving.','Enregistrez pour activer la tâche ou passez cette étape sans enregistrer.'):
+      t('This step continues when the action is complete.','La visite continue dès que l’action est terminée.'):''
   const [away,setAway]=useState(false)
   useEffect(()=>{
     if(!exploring||paused)return
@@ -33,7 +42,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
   function finish(done:boolean){if(closed.current)return;closed.current=true;record(done?'completed':'ended');end(done)}
   function move(n:number){
     if(n>=steps.length){finish(true);return}
-    draw([]);miss(false);ask(false);pause(false);setAway(false);jump(Math.max(0,n));reload(r=>r+1)
+    options(false);draw([]);miss(false);ask(false);pause(false);setAway(false);jump(Math.max(0,n));reload(r=>r+1)
   }
   const next=()=>move(index+1)
   useEffect(()=>{
@@ -63,9 +72,9 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
     return ()=>{stop();clearTimeout(pending)}
   },[s.id,paused,retry,away])
   useEffect(()=>{
-    if(paused||away||!ready||missing)return
+    if(paused||away||!ready||missing||more)return
     const auto=highlight||mode==='show'&&s.advance!=='next'||mode==='guide'&&['timer','ready'].includes(s.advance??'')
-    const delay=s.ms??(s.advance==='ready'?800:Math.max(5000,description.length*65))
+    const delay=s.ms??(s.advance==='ready'?800:Math.max(7500,description.length*85))
     const advance=()=>highlight?finish(false):next()
     let timer:ReturnType<typeof setTimeout>|undefined,started=false,disposed=false
     const schedule=(ms:number)=>{clearTimeout(timer);if(!disposed&&auto)timer=setTimeout(advance,ms)}
@@ -82,12 +91,12 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
       void audio.say(line,'laya',lang,()=>{if(!disposed)void audio.say(line,'browser',lang,()=>schedule(delay))})
     }
     return ()=>{disposed=true;clearTimeout(timer);audio.dispose();speak(false)}
-  },[s.id,paused,retry,voice,ready,missing,fr,away])
+  },[s.id,paused,retry,voice,ready,missing,fr,away,more])
   useEffect(()=>{
     function key(e:KeyboardEvent){
-      if(e.key==='Escape'){e.stopImmediatePropagation();finish(false);return}
+      if(e.key==='Escape'){e.stopImmediatePropagation();if(more)options(false);else if(asking){ask(false);pause(false)}else finish(false);return}
       if(paused||e.target instanceof Element&&e.target.closest('input,textarea,select,[contenteditable]'))return
-      if(e.key==='ArrowRight'&&!wait&&!highlight&&ready)next()
+      if(e.key==='ArrowRight'&&!wait&&!highlight&&ready&&!missing)next()
       if(e.key==='ArrowLeft'&&index>0)move(index-1)
     }
     window.addEventListener('keydown',key,true)
@@ -96,7 +105,8 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
   if(away)return <div className="tour-pick"><button onClick={()=>move(index)}>{t('Return to lesson','Retour à la leçon')}</button><button aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}>×</button></div>
   const [w,h]=size,b=boxes[0],wide=w>740,above=b&&b.y+b.height/2>h/2
   const left=wide&&b?Math.min(w-380,Math.max(16,b.x+b.width/2-180)):16
-  const style=wide?{left, ...(above?{bottom:Math.max(16,Math.min(h-370,h-b.y+30))}:{top:Math.max(16,Math.min(h-370,b?b.y+b.height+30:30))})}:above?{top:10}:{bottom:10}
+  const room=above&&b?b.y:b?h-b.y-b.height:h
+  const style={left:wide?left:8,...(above?{top:12}:{bottom:12}),maxHeight:asking||more?'85dvh':Math.min(h-24,Math.max(240,room-36),wide?480:h*.49)}
   return <>
     {mode==='show'&&<div className="tour-shield" aria-hidden="true"/>}
     {!paused&&ready&&<svg className="tour-art" aria-hidden="true" key={s.id}>
@@ -112,27 +122,32 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
       })}
     </svg>}
     <section ref={card} tabIndex={-1} role="dialog" aria-label={title} className="tour-panel tour-card" style={style}>
-      <header><AgentOrb state={talking?'working':asking?'thinking':'idle'} size={38}/><small>{tour.plugin||'Laya'} · {mode==='show'?t('Demo','Démo'):local(tour.title,fr)}</small>
-        <button aria-label={t('Narration','Narration')} aria-pressed={voice} onClick={()=>enable(!voice)}>{voice?'🔊':'🔇'}</button><button aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}>×</button></header>
-      {!highlight&&<progress max={steps.length} value={index+1}/>}
-      <div aria-live="polite"><h3>{title}</h3>
-        {missing?<p>{t('This control is unavailable.','Commande indisponible.')}</p>:<Markdown allowedElements={['p','strong','em','code','pre','ul','ol','li','br']} unwrapDisallowed>{description}</Markdown>}
+      <header><AgentOrb state={talking?'working':asking?'thinking':'idle'} size={36}/><small>{tour.plugin||'Laya'} · {paused?t('Paused','En pause'):demo?t('Demo','Démo'):highlight?t('Help','Aide'):exploring?t('Explore','Exploration'):t('Guide','Guide')}</small>
+        <button aria-pressed={voice} onClick={()=>enable(!voice)}>{voice?t('Mute','Couper le son'):t('Listen','Écouter')}</button><button aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}>×</button></header>
+      {!highlight&&<progress aria-label={t('Progress','Progression')} max={steps.length} value={index+1}/>}
+      <div key={s.id} className="tour-copy"><div aria-live="polite" aria-atomic="true">
+        {!highlight&&<small>{fr?`Étape ${index+1} sur ${steps.length}`:`Step ${index+1} of ${steps.length}`} · {local(tour.title,fr)}</small>}
+        <h3>{title}</h3>
+        <Markdown allowedElements={['p','strong','em','code','pre','ul','ol','li','br']} unwrapDisallowed>{description}</Markdown>
+        {hint&&!paused&&<p className="tour-hint">{hint}</p>}
       </div>
       {mode==='show'&&s.sample&&<pre>{s.sample}</pre>}
       {!paused&&s.image&&<img src={s.image} alt={title} referrerPolicy="no-referrer"/>}
       {!paused&&s.video&&<video src={s.video} controls/>}
       {s.code&&<pre>{s.code} <button onClick={()=>void navigator.clipboard.writeText(s.code!)}>{t('Copy','Copier')}</button></pre>}
       {asking&&<Questions fr={fr} step={s.id} tour={tour}/>}
+      {more&&<nav className="tour-options"><button autoFocus onClick={()=>move(0)}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=><button key={a.id} aria-current={index===i?'step':undefined} onClick={()=>move(i)}>{i+1}. {local(a.title,fr)}</button>)}</nav>}
+      </div>
+      {!paused&&<footer className="tour-links">
+        <button onClick={()=>{options(false);pause(true);ask(true)}}>{t('Ask Laya','Demander à Laya')}</button>
+        {highlight?<button onClick={browse}>{t('All tours','Toutes les visites')}</button>:<button aria-expanded={more} onClick={()=>options(!more)}>{more?t('Hide steps','Masquer'):t('All steps','Les étapes')}</button>}
+      </footer>}
       <footer>
-        {!highlight&&<select aria-label={t('Steps','Étapes')} value={index} onChange={e=>move(Number(e.target.value))}>{steps.map((a,i)=><option key={a.id} value={i}>{i+1}/{steps.length} · {local(a.title,fr)}</option>)}</select>}
-        {!asking&&<button onClick={()=>{pause(true);ask(true)}}>{t('Ask Laya','Demander à Laya')}</button>}
-        {highlight?<button onClick={browse}>{t('Related tours','Visites associées')}</button>:<button onClick={()=>move(0)}>↺ {t('Restart','Rejouer')}</button>}
-      </footer>
-      <footer>
-        {paused?<button className="primary" onClick={()=>{pause(false);ask(false)}}>{t('Resume','Reprendre')}</button>:!highlight&&<>
-          <button disabled={!index} aria-label={t('Previous','Précédent')} onClick={()=>move(index-1)}>←</button><button onClick={()=>pause(true)}>Pause</button>
-          <button onClick={next}>{t('Skip','Passer')}</button>
-          {missing?<button onClick={()=>move(index)}>{t('Retry','Réessayer')}</button>:!wait&&<button disabled={!ready} className="primary" onClick={next}>{s.action?local(s.action,fr):index===steps.length-1?t('Finish','Terminer'):t('Next','Suite')} →</button>}
+        {paused?<button className="primary" onClick={()=>{pause(false);ask(false)}}>{t('Resume','Reprendre')}</button>:highlight?<button onClick={()=>finish(false)}>{t('Got it','Compris')}</button>:<>
+          {index>0&&<button onClick={()=>move(index-1)}>{t('Back','Retour')}</button>}
+          {!missing&&<button onClick={()=>{options(false);pause(true)}}>Pause</button>}
+          {(wait||missing||!ready)&&<button onClick={()=>last?finish(false):next()}>{last?t('Leave','Quitter'):t('Skip','Passer')}</button>}
+          {missing?<button className="primary" onClick={()=>move(index)}>{t('Retry','Réessayer')}</button>:!wait&&ready&&<button className="primary" onClick={next}>{s.action?local(s.action,fr):last?t('Finish','Terminer'):t('Next','Suivant')} →</button>}
         </>}
       </footer>
     </section>

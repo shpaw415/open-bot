@@ -24,7 +24,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     const id=++serial.current
     writes.current.then(()=>api<Catalog>('/api/tours')).then(d=>{
       if(serial.current===id&&Array.isArray(d?.tours)){set(d);after?.(d)}
-    }).catch(e=>{if(after)fail(String(e))})
+    }).catch(()=>{if(after)fail(t('Could not load tours. Close and try again.','Impossible de charger les visites. Fermez et réessayez.'))})
   }
   const route=(tour:Tour,d:Catalog)=>visitPath(tour.steps,admin,d.team,window.innerWidth<=899)
   function start(o:Offer,mode:Mode){
@@ -120,6 +120,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     window.addEventListener('keydown',key,true)
     return ()=>window.removeEventListener('keydown',key,true)
   },[run,active])
+  useEffect(()=>{if(dialog.current)dialog.current.scrollTop=0},[offer])
   if(!active&&!error)return null
   const end=(done:boolean)=>{
     if(!run)return
@@ -129,7 +130,12 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     else if(done&&run.tour.finish)go(run.tour.finish)
     if(done&&run.tour.steps.at(-1)?.target==='library'){open(true);search('');show('all')}
   }
-  const modes={show:t('Show me','Montre-moi'),guide:t('Guide me','Guide-moi'),explore:t('Let me explore','Explorer librement')}
+  const modes={
+    show:[t('Watch a demo','Voir une démo'),t('The pages turn automatically. Nothing to fill in or save.','Les pages défilent automatiquement. Rien à remplir ni à enregistrer.')],
+    guide:[t('Guide me step by step','Me guider étape par étape'),t('Go at your own pace. Anything you send or save is real.','Avancez à votre rythme. Vos envois et vos modifications sont réels.')],
+    explore:[t('Explore on my own','Explorer librement'),t('Move around freely with tips. Changes you make are real.','Parcourez les pages avec des conseils. Vos modifications sont réelles.')]
+  }
+  const count=(n:number)=>`${n} ${t('step','étape')}${n>1?'s':''}`
   const q=normalizeSearchText(query.trim())
   const results=data?.tours.flatMap(tour=>{
     const p=data.progress[keyOf(tour)],steps=route(tour,data)
@@ -144,26 +150,27 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     inspect?<button className="tour-pick" onClick={close}>{t('Pick an outlined control','Choisissez une commande encadrée')} ×</button>:
     (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="tour-panel">
       <header><b>✧ {title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>
-      {offer?<><small>{offer.tour.plugin||L(groups[offer.tour.group])}</small><h2>{L(offer.tour.title)}</h2>
-      <p>{t('Watch a demonstration, try real actions with guidance, or explore at your own pace.','Regardez une démo, effectuez de vraies actions avec de l’aide ou explorez à votre rythme.')}</p>
-      <footer>{(Object.keys(modes) as Mode[]).map(mode=><button key={mode} autoFocus={mode==='guide'} className={mode==='guide'?'primary':''} onClick={()=>start(offer,mode)}>{modes[mode]}</button>)}</footer>
-      {offer.thread&&<p>{t('Reports the outcome to this conversation.','Transmet le résultat à cette conversation.')}</p>}
-      <button onClick={()=>{invite(undefined);open(true)}}>{title}</button></>:<>
-      <input autoFocus type="search" placeholder={t('Search tours and steps','Rechercher des visites et étapes')} value={query} onChange={e=>search(e.target.value)}/>
+      {offer&&data?<><small>{offer.tour.plugin||L(groups[offer.tour.group])} · {count(route(offer.tour,data).length)}</small><h2>{L(offer.tour.title)}</h2>
+      <p>{offer.tour.id==='openbot.discover'?t('New here? Watch how to start a chat, plan a weekly task and find your files.','Première visite ? Découvrez comment écrire un message, planifier une tâche et retrouver vos fichiers.'):t('How would you like to learn?','Comment souhaitez-vous commencer ?')}</p>
+      {offer.thread&&<p>{t('Your chat will receive a message when you finish or leave.','Votre conversation recevra un message à la fin ou à l’arrêt de la visite.')}</p>}
+      <div className="tour-choices">{(Object.keys(modes) as Mode[]).map(mode=><button key={mode} autoFocus={mode==='show'} className={mode==='show'?'primary':''} onClick={()=>start(offer,mode)}><strong>{modes[mode][0]}</strong><span>{modes[mode][1]}</span></button>)}</div>
+      <footer><button onClick={()=>{invite(undefined);open(true)}}>{t('All tours','Toutes les visites')}</button><button onClick={close}>{t('Maybe later','Plus tard')}</button></footer></>:<>
+      <p>{t('New here? Start with Discover Open-bot. You can stop and come back anytime.','Première visite ? Commencez par Découvrir Open-bot. Vous pouvez arrêter et reprendre à tout moment.')}</p>
+      <input aria-label={t('Search tours','Chercher une visite')} type="search" placeholder={t('What would you like to do?','Que voulez-vous faire ?')} value={query} onChange={e=>search(e.target.value)}/>
       <footer><select value={filter} onChange={e=>show(e.target.value)} aria-label={title}><option value="all">{t('All tours','Toutes les visites')}</option><option value="active">{t('In progress','En cours')}</option><option value="completed">{t('Completed','Terminées')}</option></select>{inspectButton}</footer>
-      {data&&<label><input type="checkbox" checked={data.auto} onChange={()=>void post({op:'auto',auto:!data.auto}).then(()=>load()).catch(e=>fail(String(e)))}/> {t('Suggest tours automatically','Proposer des visites automatiquement')}</label>}
-      {!results.length&&<p>{data?t('No results','Aucun résultat'):'…'}</p>}
+      {!results.length&&<p role="status">{data?<button onClick={()=>{search('');show('all')}}>{t('No matches. Show all tours','Aucun résultat. Voir toutes les visites')}</button>:!error&&t('Loading tours…','Chargement des visites…')}</p>}
       {Object.entries(groups).map(([group,label])=>{
         const items=results.filter(x=>x.tour.group===group)
         return items.length?<section key={group}><h3>{L(label)}</h3>{items.map(({tour,hits,p})=>{
           const summary=stats?.[tour.id]
-          return <article key={tour.id}><footer><button onClick={()=>invite({tour})}>{p?.status==='completed'?'✓ ':''}{tour.plugin&&`${tour.plugin} · `}{L(tour.title)} →</button>
+          return <article key={tour.id}><footer><button className="tour-topic" onClick={()=>invite({tour})}><strong>{tour.plugin&&`${tour.plugin} · `}{L(tour.title)}</strong><small>{p?.status==='completed'?t('✓ Completed · Replay','✓ Terminée · Rejouer'):count(route(tour,data!).length)}</small></button>
           {p&&p.status!=='completed'&&<button onClick={()=>start({tour,step:p.step},p.mode)}>{t('Resume','Reprendre')}</button>}
           {(group==='personal'||group==='org'&&admin)&&<button onClick={()=>{if(confirm(t('Remove tour?','Supprimer la visite ?')))void post({op:'remove',key:keyOf(tour)}).then(()=>load()).catch(e=>fail(String(e)))}}>{t('Remove','Supprimer')}</button>}</footer>
           {summary&&<small>{summary.rate}% · {t('Exits','Sorties')} {Object.entries(summary.exits).map(([id,n])=>`${id}: ${n}`).join(', ')}</small>}
-          {hits.map(s=><button key={s.id} onClick={()=>start({tour,step:s.id},'guide')}>↳ {L(s.title)}</button>)}</article>
+          {hits.map(s=><button key={s.id} onClick={()=>invite({tour,step:s.id})}>↳ {L(s.title)}</button>)}</article>
         })}</section>:null
       })}
+      {data&&<label><input type="checkbox" checked={data.auto} onChange={()=>void post({op:'auto',auto:!data.auto}).then(()=>load()).catch(()=>fail(t('Could not save this choice. Try again.','Choix non enregistré. Réessayez.')))}/> {t('Suggest tours automatically','Proposer des visites automatiquement')}</label>}
       {admin&&<details><summary>{t('Organization and analytics','Organisation et statistiques')}</summary>
         <button onClick={()=>void api<NonNullable<typeof stats>>('/api/tours?stats').then(report).catch(e=>fail(String(e)))}>{t('Show completion rates','Afficher les taux de réussite')}</button>
         {stats&&<p>{t('Small groups are hidden.','Les petits groupes sont masqués.')}</p>}

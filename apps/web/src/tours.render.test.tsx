@@ -41,7 +41,7 @@ test('resume the saved step in French, pause for help and cancel without sending
     await act(async()=>{window.dispatchEvent(new Event('ob-tour'))})
     await click('Reprendre')
     expect(location.pathname).toBe('/automations')
-    expect(document.querySelector('.tour-card h3')?.textContent).toBe('Planifiez une tâche')
+    expect(document.querySelector('.tour-card h3')?.textContent).toBe('Recevez un rappel chaque semaine')
     await click('Demander à Laya');await click('Reprendre');await click('Terminer la visite')
     expect(location.pathname).toBe('/help')
     expect(states).toEqual(['running','paused','running','ended'])

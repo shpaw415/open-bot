@@ -2,7 +2,31 @@
 .tour-shield{position:absolute;inset:0;pointer-events:auto}
 .tour-shade {pointer-events:auto;display:grid;place-items:center;height:100%;background:#070c1980;backdrop-filter:blur(4px)}
 .tour-panel {pointer-events:auto;width:min(560px,94vw);max-height:86dvh;overflow:auto;overscroll-behavior:contain;background:var(--ob-surface);border:1px solid var(--ob-border);border-radius:22px;padding:22px;box-shadow:0 16px 60px #0004;box-sizing:border-box;overflow-wrap:anywhere}
-.tour-card {position:absolute;width:364px;max-height:min(62dvh,480px);padding:16px;outline:none}
+.tour-card {position:absolute;width:364px;display:flex;flex-direction:column;padding:14px 16px;outline:none}
+.tour-card > :not(.tour-copy){flex:none}
+.tour-copy {overflow:auto;overscroll-behavior:contain;padding:4px 3px;font-size:16px;line-height:1.5}
+.tour-panel .tour-copy h3 {font-size:19px;line-height:1.25;margin:6px 0}
+.tour-panel .tour-copy p {color:var(--ob-text);margin:6px 0}
+.tour-panel .tour-copy .tour-hint {padding:9px 12px;border-left:3px solid var(--ob-accent);background:var(--ob-elevated);font-size:15px}
+.tour-panel small {font-size:13px}
+.tour-panel h2 {line-height:1.2;margin:8px 0}
+.tour-panel:not(.tour-card) > header {font-size:18px;margin-bottom:12px;position:sticky;top:-22px;background:var(--ob-surface);padding:8px 0;z-index:1}
+.tour-choices,.tour-options {display:grid;gap:9px}
+.ob-tour .tour-choices button {display:grid;gap:4px;padding:13px 16px;font-size:15px}
+.tour-choices strong {font-size:17px}
+.ob-tour .tour-topic {display:grid;gap:3px;flex:1 1 140px;min-width:0;background:transparent;border-color:transparent;font-size:15px}
+.ob-tour .tour-topic:hover,.tour-options [aria-current=step] {background:var(--ob-elevated);border-color:var(--ob-accent)}
+.ob-tour .tour-topic strong {overflow-wrap:anywhere}
+.ob-tour .tour-panel button {min-height:42px;min-width:42px}
+.ob-tour .tour-card footer {margin:0;gap:4px}
+.ob-tour .tour-card .tour-links {border-bottom:1px solid var(--ob-border);margin-bottom:8px}
+.ob-tour .tour-links button,.ob-tour .tour-card header button {border-color:transparent;background:transparent;color:var(--ob-accent)}
+.ob-tour .tour-card .primary {margin-left:auto;font-weight:650}
+.ob-tour :is(button,select,input,summary):focus-visible {outline:2px solid var(--ob-accent);outline-offset:1px}
+.ob-tour .tour-card header button:last-child {font-size:23px;line-height:1;color:var(--ob-text)}
+.tour-panel article:last-child {margin-bottom:16px}
+.ob-tour .tour-panel input[type=search] {font-size:16px;min-height:44px}
+@media(max-height:550px){.tour-card{padding:6px 10px}.ob-tour .tour-card button{min-height:34px;padding-block:4px}}
 .tour-panel header,.tour-panel footer {display:flex;gap:5px;align-items:center;justify-content:space-between}
 .tour-panel footer {flex-wrap:wrap;margin:8px 0}
 .tour-panel header :is(b,small){flex:1}

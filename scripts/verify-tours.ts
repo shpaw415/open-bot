@@ -20,10 +20,10 @@ const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req){
   return new Response(Bun.file('apps/web/dist/index.html'))
 }})
 try{
-  for(const [width,height] of [[1280,800],[390,844]]){
+  for(const [width,height] of [[1280,800],[390,844],[320,568]]){
     const browser=await launchBrowser({width,height,dpr:1})
     const evaluate=browser.evaluate
-    language=width===390?'fr':'en'
+    language=width<900?'fr':'en'
     const wait=async(expr:string)=>{
       for(let i=0;i<60;i++){
         if(await evaluate(`Boolean(${expr})`))return
@@ -38,11 +38,18 @@ try{
       await wait(`document.querySelector('.tour-panel article')`)
       await evaluate(`document.querySelector('.tour-panel article button').click()`)
       await wait(`document.querySelector('.tour-panel .primary')`)
-      await evaluate(`document.querySelector('.tour-panel .primary').click()`)
+      await evaluate(`document.querySelector('.tour-choices button:nth-child(2)').click()`)
       for(const path of ['/','/chat','/apps','/automations','/projects','/help']){
         await wait(`location.pathname==='${path}' && document.querySelector('.tour-art') && document.querySelector('.tour-card .primary:enabled')`)
         const bounds=await evaluate(`document.querySelector('.tour-card').getBoundingClientRect().toJSON()`)
         assert(bounds.left>=0&&bounds.right<=width&&bounds.top>=0&&bounds.bottom<=height,JSON.stringify(bounds))
+        assert(await evaluate(`Array.from(document.querySelectorAll('.tour-card button')).every(b=>{const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))})`),'Tour controls must be reachable')
+        if(path==='/'){
+          await evaluate(`document.querySelector('.tour-links button:last-child').click()`)
+          await wait(`document.querySelector('.tour-options')`)
+          await browser.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27})
+          await wait(`!document.querySelector('.tour-options') && document.querySelector('.tour-card')`)
+        }
         console.log(width,path,await evaluate(`document.querySelector('.tour-card h3').innerText`))
         await evaluate(`document.querySelector('.tour-card .primary').click()`)
       }
