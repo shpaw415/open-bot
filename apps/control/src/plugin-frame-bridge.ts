@@ -297,7 +297,17 @@ window.addEventListener('message',function(event){
   if(activeVisit && activeVisit.token===d.token)return;
   closeVisit();
   var visit=activeVisit={token:d.token,controller:new AbortController()};
-  var signal=visit.controller.signal, nodes=[], last='', scrolled=false;
+  var signal=visit.controller.signal, nodes=[], last='', scrolled=false, composing=false, complete;
+  function checkFields(){
+    if(d.demo||!d.waitInput||activeVisit!==visit)return;
+    var ready=!composing&&nodes.every(function(el){
+      if(!el)return false;
+      var selector='input:not([type=hidden]),textarea,select,[contenteditable=true]';
+      var field=el.matches(selector)?el:el.querySelector(selector);
+      return field&&String(field.value??field.textContent??'').trim()&&(!field.validity||field.validity.valid);
+    });
+    if(complete!==ready){complete=ready;say({type:'ob-tour-report',token:d.token,kind:'input',complete:ready});}
+  }
   function report(kind,boxes){if(activeVisit===visit)say({type:'ob-tour-report',token:d.token,kind:kind,boxes:boxes});}
   function measure(){
     try {nodes=d.names.map(function(name){return name==='page'?document.body: Array.from(document.querySelectorAll('[data-ob-tour]')).find(function(el){return el.dataset.obTour===name;})||document.querySelector(name);});}catch(e){return;}
@@ -306,14 +316,18 @@ window.addEventListener('message',function(event){
       if(!scrolled){nodes[0].scrollIntoView({block:'center'});scrolled=true;}
       boxes=nodes.map(function(el){var r=el.getBoundingClientRect();return [r.x,r.y,r.width,r.height];});
     }
+    checkFields();
     if(last!==JSON.stringify(boxes)){last=JSON.stringify(boxes);report('measure',boxes);}
   }
   function interact(e){
     var match=nodes.some(function(el){return el && el.contains(e.target);});
     if(d.demo || (d.restrict&&!match)){e.preventDefault();e.stopImmediatePropagation();return;}
-    if(match && e.isTrusted && (e.type==='click'||(e.type==='input' && e.target.value)))report(e.type);
+    if(match && e.isTrusted && e.type==='click')report('click');
+    if(match && (e.type==='input'||e.type==='compositionstart'||e.type==='compositionend')){
+      composing=e.type==='compositionstart'||!!e.isComposing;checkFields();
+    }
   }
-  ['pointerdown','click','input','keydown','submit'].forEach(function(type){window.addEventListener(type,interact,{capture:true,signal:signal});});
+  ['pointerdown','click','input','compositionstart','compositionend','keydown','submit'].forEach(function(type){window.addEventListener(type,interact,{capture:true,signal:signal});});
   var timer=setInterval(measure,120);
   signal.addEventListener('abort',function(){clearInterval(timer);});
   measure();

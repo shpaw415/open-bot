@@ -366,7 +366,7 @@ export function MediaVault({
       )}
       <div className="ob-scroll mv-scroll" hidden={!!current} key={albumId}>
         <div className="mv-library">
-          <div className="mv-bar">
+          <div className="mv-bar" data-ob-tour="media.albums">
             {albumId && (
               <button type="button" onClick={back}>
                 <ArrowBackIcon /> Albums

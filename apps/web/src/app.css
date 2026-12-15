@@ -3252,16 +3252,240 @@ body.ob-preview-dragging iframe {
   gap: 4px;
 }
 
-/* Settled requests in the request center's history. */
-.ob-question-receipt {
-  border-inline-start-color: var(--ob-border);
+.ob-request-center {
+  --inset: clamp(16px, 4vw, 24px);
+  display: flex;
+  flex-direction: column;
+  max-height: inherit;
+  min-height: 0;
+  text-align: start;
+}
+
+.ob-request-header,
+.ob-question-tabs {
+  display: flex;
+  align-items: center;
+  padding-inline: var(--inset);
+  gap: 24px;
+}
+
+.ob-request-header {
+  justify-content: space-between;
+  padding-top: 12px;
+}
+
+.ob-request-header h2,
+.ob-request-list h3 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ob-text);
+}
+
+.ob-request-header button,
+.ob-question-tabs button {
+  background: transparent;
+  border: none;
+  padding: 0;
+  min-height: 44px;
+  color: var(--ob-text-2);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ob-request-header button {
+  flex: 0 0 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  margin-right: -10px;
+}
+
+.ob-request-header button:hover {
+  background: var(--ob-elevated);
 }
 
 .ob-question-tabs {
+  border-bottom: 1px solid var(--ob-border);
+}
+
+.ob-question-tabs button[aria-pressed="true"] {
+  box-shadow: inset 0 -3px var(--ob-accent);
+  color: var(--ob-accent);
+}
+
+.ob-question-tabs button:hover,
+.ob-request-context summary:hover {
+  color: var(--ob-text);
+}
+
+.ob-request-list {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.ob-request-list > p {
+  padding: 32px 16px;
+  text-align: center;
+  color: var(--ob-text-2);
+}
+
+.ob-request-list .ob-question {
+  margin: 0;
+  padding: var(--inset);
+  gap: 16px;
+  border: none;
+  border-radius: 0;
+}
+
+.ob-request-list .ob-question + .ob-question {
+  border-top: 6px solid var(--ob-app-bg);
+}
+
+.ob-request-heading,
+.ob-request-note {
+  display: flex;
+  gap: 8px;
+  color: var(--ob-text-2);
+  font-size: 0.8125rem;
+}
+
+.ob-request-heading {
+  align-items: center;
+  gap: 12px;
+}
+
+.ob-request-heading > svg {
+  flex: none;
+  box-sizing: content-box;
+  padding: 11px;
+  border-radius: 12px;
+  color: var(--ob-accent);
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
+.ob-request-note svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.ob-request-list h3 {
+  font-size: 1.125rem;
+}
+
+.ob-request-list .ob-request-context {
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--ob-elevated);
+  color: var(--ob-text-2);
+}
+
+.ob-request-context:has(details) {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-block: 4px 8px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.ob-request-context summary {
+  cursor: pointer;
+  color: var(--ob-accent);
+  font-size: 0.8125rem;
+  line-height: 2;
+}
+
+.ob-request-context details > code {
+  user-select: all;
+}
+
+.ob-request-list .ob-question > strong {
+  text-wrap: pretty;
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.ob-request-list .ob-question > strong > span {
+  display: block;
+  margin-top: 10px;
+}
+
+.ob-request-list .ob-request-reject:not(:disabled) {
+  color: var(--ob-danger);
+  border-color: color-mix(in srgb, currentColor 55%, transparent);
+}
+
+.ob-request-date::before {
+  content: "· ";
+}
+
+.ob-request-date,
+.ob-request-expiry {
+  display: inline-block;
+}
+
+.ob-request-list footer {
+  border-top: 1px solid var(--ob-border);
+  padding-top: 16px;
+}
+
+.ob-request-list footer button {
+  min-height: 44px;
+  border-radius: 9px;
+  box-shadow: none;
+}
+
+.ob-request-list .ob-request-thread {
+  margin-right: auto;
+  gap: 7px;
+  justify-self: start;
+}
+
+@media (max-width: 520px) {
+  .ob-request-date::before {
+    content: none;
+  }
+
+  .ob-request-date {
+    display: block;
+  }
+
+  .ob-request-list footer {
+    padding-top: 2px;
+    row-gap: 4px;
+  }
+
+  .ob-request-list .ob-question {
+    gap: 12px;
+  }
+
+  .ob-request-list .ob-request-context:has(details) {
+    padding-bottom: 0;
+    row-gap: 0;
+  }
+
+  .ob-request-context details[open] {
+    padding-bottom: 10px;
+  }
+
+  .ob-request-list footer button {
+    min-height: 48px;
+    flex: 1 0 auto;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  .ob-request-list footer .ob-request-thread {
+    flex-basis: 100%;
+  }
+
+  .ob-request-context summary {
+    line-height: 44px;
+  }
 }
 
 /* The context of a request is agent-written markdown, like a reply: a

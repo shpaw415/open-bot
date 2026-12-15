@@ -161,6 +161,7 @@ export function ComposerPickers({
     <>
       <Button
         id={modelButtonId}
+        data-ob-tour={modelButtonId === 'ob-composer-model' ? 'chat.model' : undefined}
         ref={modelBtnRef}
         size="small"
         variant="outlined"
@@ -292,6 +293,7 @@ export function ComposerPickers({
 
       <Button
         ref={effortBtnRef}
+        data-ob-tour={modelButtonId === 'ob-composer-model' ? 'chat.effort' : undefined}
         size="small"
         variant={effort ? "outlined" : "text"}
         aria-haspopup="menu"

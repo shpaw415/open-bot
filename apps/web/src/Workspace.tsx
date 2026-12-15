@@ -2693,6 +2693,7 @@ function Composer({
             <Box className="ob-composer-row" data-ob-tour="chat.tools">
               <IconButton
                 size="medium"
+                data-ob-tour="chat.attach"
                 aria-label="Ajouter un contexte"
                 disabled={!running || sending || stopping}
                 onClick={(event) => {

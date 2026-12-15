@@ -1051,7 +1051,7 @@ export function CronView({
             </Button>
           </Alert>
         ) : null}
-        <div className="automation-tools">
+        <div className="automation-tools" data-ob-tour="job.list">
           <span>Heure locale : {localZone} · Expressions cron en UTC</span>
           <Button
             size="small"
@@ -1362,22 +1362,41 @@ export function CronView({
               {runKind !== "script" ? (
                 <TextField
                   label="Que doit faire Open-bot?"
+                  data-ob-tour="job.message"
                   value={message}
                   multiline
                   rows={3}
                   onChange={(event) => setMessage(event.currentTarget.value)}
                 />
               ) : null}
-              <Select
-                name="schedule-kind"
-                label="Quand?"
-                value={kind}
-                onSelect={(value) => setKind(value as ScheduleKind)}
-              >
-                <option value="interval">À intervalle régulier</option>
-                <option value="once">Une seule fois</option>
-                <option value="cron">Expression avancée (cron, UTC)</option>
-              </Select>
+              <div data-ob-tour="job.when">
+                {mobile ? (
+                  <label>
+                    Quand?
+                    <select
+                      name="schedule-kind"
+                      style={{ display: 'block', width: '100%', minHeight: 44, font: 'inherit', color: 'var(--ob-text)', background: 'var(--ob-surface)' }}
+                      value={kind}
+                      onChange={(event) => setKind(event.currentTarget.value as ScheduleKind)}
+                    >
+                      <option value="interval">À intervalle régulier</option>
+                      <option value="once">Une seule fois</option>
+                      <option value="cron">Expression avancée (cron, UTC)</option>
+                    </select>
+                  </label>
+                ) : (
+                  <Select
+                    name="schedule-kind"
+                    label="Quand?"
+                    value={kind}
+                    onSelect={(value) => setKind(value as ScheduleKind)}
+                  >
+                    <option value="interval">À intervalle régulier</option>
+                    <option value="once">Une seule fois</option>
+                    <option value="cron">Expression avancée (cron, UTC)</option>
+                  </Select>
+                )}
+              </div>
               {kind === "interval" ? (
                 <Stack direction="row" spacing={1}>
                   <TextField
@@ -1414,6 +1433,7 @@ export function CronView({
               ) : (
                 <TextField
                   label="Expression cron (UTC)"
+                  data-ob-tour="job.cron"
                   value={expr}
                   placeholder="0 9 * * 1-5"
                   onChange={(event) => setExpr(event.currentTarget.value)}
@@ -1574,6 +1594,7 @@ export function CronView({
                 (runKind !== "prompt" && !script.trim())
               }
               onClick={() => void saveJob()}
+              data-ob-tour={editId ? undefined : 'job.create'}
             >
               {saving ? "…" : editId ? "Enregistrer" : "Créer"}
             </Button>

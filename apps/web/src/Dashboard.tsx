@@ -201,6 +201,7 @@ function HomePrompt({ onNewThread }: { onNewThread: (seed?: string) => void }) {
       <h1>Que voulez-vous faire aujourd’hui?</h1>
       <form
         className="dash-ask"
+        data-ob-tour="home.prompt"
         onSubmit={(event) => {
           event.preventDefault()
           onNewThread(field.current?.value.trim() || undefined)

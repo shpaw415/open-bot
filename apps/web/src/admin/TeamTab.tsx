@@ -157,6 +157,7 @@ export function TeamTab(props: Props) {
                   variant="outlined"
                   disabled={busy || dirty}
                   onClick={() => setConfirm("mode")}
+                  data-ob-tour="team.mode"
                 >
                   {action.mode}
                 </Button>

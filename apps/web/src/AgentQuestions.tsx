@@ -10,15 +10,12 @@ import {
   useRef,
   useState,
 } from "react"
-import AccessibleDialog, {
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-} from "./AccessibleDialog"
+import AccessibleDialog from "./AccessibleDialog"
 import { ApiHttpError, api } from "./api"
 import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
 import { useEventStream } from "./hooks"
+import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
 import { ScreenTakeover } from "./ScreenView"
 import { THREADS_UI } from "./texts"
 
@@ -287,6 +284,12 @@ export function QuestionCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const approval = spec.kind === "approval"
+  const inCenter = !!onScreen
+  const Icon = approval ? LockIcon : HelpIcon
+  // Only fold a standalone digest after the context separator, never prose.
+  const digest = inCenter && spec.context?.match(/ · ([a-f0-9]{64})$/i)
+  const followUp =
+    inCenter && approval ? spec.question.search(/\? (?=\p{Lu})/u) : -1
   // A screen request is answered by what the user did, not in words.
   const screen = spec.screen === true
   const free = !screen && (spec.kind === "information" || choice === -1)
@@ -316,19 +319,57 @@ export function QuestionCard({
     }
   }
   return (
-    <article className="ob-question">
-      <Typography variant="caption" color="textSecondary">
-        {item.label} · {formatFrWhen(item.createdAt)}
-      </Typography>
-      <Typography variant="subtitle1" component="h3">
-        {spec.title}
-      </Typography>
+    <article className="ob-question" aria-labelledby={name}>
+      {inCenter ? (
+        <div className="ob-request-heading">
+          <Icon width={20} height={20} />
+          <div>
+            <h3 id={name}>{spec.title}</h3>
+            <div>
+              {item.label}{" "}
+              <span className="ob-request-date">
+                {formatFrWhen(item.createdAt)}
+              </span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          <Typography variant="caption" color="textSecondary">
+            {item.label} · {formatFrWhen(item.createdAt)}
+          </Typography>
+          <Typography id={name} variant="subtitle1" component="h3">
+            {spec.title}
+          </Typography>
+        </>
+      )}
       {spec.context && (
-        <div className="ob-md">
-          <ChatMarkdown text={spec.context} />
+        <div className="ob-request-context">
+          <div className="ob-md">
+            <ChatMarkdown
+              text={digest ? spec.context.slice(0, digest.index) : spec.context}
+            />
+          </div>
+          {digest && (
+            <details>
+              <summary>
+                Empreinte <code>{digest[1]?.slice(0, 8)}…</code>
+              </summary>
+              <code>{digest[1]}</code>
+            </details>
+          )}
         </div>
       )}
-      <strong>{spec.question}</strong>
+      <strong>
+        {followUp < 0 ? (
+          spec.question
+        ) : (
+          <>
+            {spec.question.slice(0, followUp + 1)}
+            <span>{spec.question.slice(followUp + 2)}</span>
+          </>
+        )}
+      </strong>
       {spec.kind === "decision" && (
         <fieldset disabled={busy}>
           <legend>Votre choix</legend>
@@ -369,19 +410,29 @@ export function QuestionCard({
           />
         </label>
       )}
-      <Typography variant="caption" color="textSecondary">
-        {approval ? "Autorisation limitée à cette action. " : ""}
-        {screen ? "L’agent a arrêté son travail sur cet écran et attend. " : ""}
-        Expire le {formatFrWhen(item.expiresAt)}.
-      </Typography>
+      <div className="ob-request-note">
+        {inCenter && <ScheduleIcon width={16} height={16} />}
+        <span>
+          {approval ? "Autorisation limitée à cette action. " : ""}
+          {screen
+            ? "L’agent a arrêté son travail sur cet écran et attend. "
+            : ""}
+          <span className="ob-request-expiry">
+            Expire le {formatFrWhen(item.expiresAt)}.
+          </span>
+        </span>
+      </div>
       {error && <div role="alert">{error}</div>}
       <footer>
         {onOpenThread && (
           <Button
+            variant="text"
+            className="ob-request-thread"
             size="small"
             disabled={busy}
             onClick={() => onOpenThread(item.coordinator ?? item.threadId)}
           >
+            <ChatIcon width={16} height={16} />
             Ouvrir le fil
           </Button>
         )}
@@ -401,6 +452,8 @@ export function QuestionCard({
                 : THREADS_UI.screenStepTake}
             </Button>
             <Button
+              variant="outlined"
+              className="ob-request-reject"
               color="error"
               disabled={busy}
               onClick={() => void send("reject")}
@@ -420,6 +473,8 @@ export function QuestionCard({
         ) : (
           <>
             <Button
+              variant="outlined"
+              className="ob-request-reject"
               color="error"
               disabled={busy}
               onClick={() => void send("reject")}
@@ -485,49 +540,64 @@ export function QuestionsDialog({
       open={open}
       onClose={close}
       aria-labelledby={title}
-      slotProps={{ paper: { style: { width: "min(720px, 94vw)" } } }}
+      slotProps={{
+        paper: {
+          style: {
+            width: "640px",
+            maxWidth: "calc(100vw - 24px)",
+            maxHeight: "calc(100dvh - 32px)",
+            margin: 0,
+            borderRadius: 18,
+            background: "var(--ob-surface)",
+            color: "var(--ob-text)",
+            overflow: "hidden",
+          },
+        },
+      }}
     >
-      <DialogTitle id={title}>Demandes des agents</DialogTitle>
-      <DialogContent>
+      <div className="ob-request-center">
+        <div className="ob-request-header">
+          <h2 id={title}>Demandes des agents</h2>
+          <button type="button" aria-label="Fermer" onClick={close}>
+            <CloseIcon width={20} height={20} />
+          </button>
+        </div>
         <div className="ob-question-tabs">
-          <Button
-            size="small"
+          <button
+            type="button"
             aria-pressed={view === "pending"}
-            variant={view === "pending" ? "contained" : "text"}
             onClick={() => setView("pending")}
           >
             À traiter ({inbox.pending.length})
-          </Button>
-          <Button
-            size="small"
+          </button>
+          <button
+            type="button"
             aria-pressed={view === "history"}
-            variant={view === "history" ? "contained" : "text"}
             onClick={() => setView("history")}
           >
             Historique
-          </Button>
+          </button>
         </div>
-        {view === "pending" ? (
-          inbox.pending.length ? (
-            inbox.pending.map((q) => (
-              <QuestionCard
-                key={q.id}
-                item={q}
-                onOpenThread={jump}
-                // The screen takes the whole window: this closes under it.
-                onScreen={close}
-              />
-            ))
+        <div className="ob-request-list" key={view}>
+          {view === "pending" ? (
+            inbox.pending.length ? (
+              inbox.pending.map((q) => (
+                <QuestionCard
+                  key={q.id}
+                  item={q}
+                  onOpenThread={jump}
+                  // The screen takes the whole window: this closes under it.
+                  onScreen={close}
+                />
+              ))
+            ) : (
+              <p>Aucune demande en attente.</p>
+            )
           ) : (
-            <p>Aucune demande en attente.</p>
-          )
-        ) : (
-          <QuestionHistory onOpenThread={jump} />
-        )}
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={close}>Fermer</Button>
-      </DialogActions>
+            <QuestionHistory onOpenThread={jump} />
+          )}
+        </div>
+      </div>
     </AccessibleDialog>
   )
 }
@@ -562,12 +632,10 @@ function QuestionHistory({
     <>
       {rows.map((q) => (
         <article className="ob-question ob-question-receipt" key={q.id}>
-          <Typography variant="caption" color="textSecondary">
+          <div className="ob-request-note">
             {q.label} · {formatFrWhen(q.answeredAt ?? q.createdAt)}
-          </Typography>
-          <Typography variant="subtitle1" component="h3">
-            {q.spec.title}
-          </Typography>
+          </div>
+          <h3>{q.spec.title}</h3>
           <p>{q.spec.question}</p>
           <p>
             {q.state === "failed" || q.state === "sending" || !q.answer
@@ -576,6 +644,8 @@ function QuestionHistory({
           </p>
           {onOpenThread && (
             <Button
+              variant="text"
+              className="ob-request-thread"
               size="small"
               onClick={() => onOpenThread(q.coordinator ?? q.threadId)}
             >

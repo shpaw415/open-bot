@@ -1,5 +1,6 @@
 import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { api, type Me } from "./api"
+import { offerAfterSetup } from "./tour-setup"
 import { dirtyForms } from "./dirty-form"
 import {
   ArrowBackIcon,
@@ -203,7 +204,7 @@ export function SetupWizard({
         await delay(reduced ? 0 : 980)
         const next = await profile
         if (sound.current) {
-          try { sessionStorage.setItem(`tour-setup:${me.id}`,takeTour.current?'start':'skip') } catch {}
+          offerAfterSetup(me.id, takeTour.current)
           onExit(next, canChat && !takeTour.current)
         }
         return

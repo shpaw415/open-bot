@@ -724,6 +724,7 @@ export function ScreenStage(props: ScreenStageProps) {
       )}
       <div
         className={`ob-screen-dock${dockIdle ? " ob-screen-dock-idle" : ""}`}
+        data-ob-tour="desktop.controls"
       >
         <Button
           size="small"

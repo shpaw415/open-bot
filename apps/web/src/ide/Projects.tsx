@@ -543,6 +543,7 @@ export function Projects({
               <input
                 type="search"
                 aria-label="Rechercher un projet"
+                data-ob-tour="projects.search"
                 placeholder="Nom ou chemin du dossier…"
                 value={query}
                 onChange={(e) => setQuery(e.currentTarget.value)}

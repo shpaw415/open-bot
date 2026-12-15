@@ -1,6 +1,8 @@
 export type Text = string | {en:string;fr:string}
 export const local = (text:Text,fr:boolean)=>typeof text==='string'?text:fr?text.fr:text.en
 export type Step = {
+  // Built-in lessons only. Plugin simulations remain inside their own frame.
+  example?:{label:Text;value:Text;result?:Text}
   id:string; title:Text; description:Text; page:string; target?:string; targets?:string[]
   highlight?:'circle'|'pulse'|'underline'|'cursor'|'spotlight'|'arrow'; arrow?:boolean
   advance?:'next'|'click'|'input'|'ready'|'timer'|'event'; ms?:number; callback?:string
@@ -15,7 +17,7 @@ export type Catalog = {tours:Tour[];progress:Record<string,Progress>;seen:string
 export const keyOf=(tour:Tour)=>`${tour.id}@${tour.version}`
 export const pages=['/','/help','/chat','/desktop','/projects','/media','/apps','/automations','/automations?job=new','/config/plugins','/config/mcp','/config/memory','/config/sandbox','/config/skills','/config/personas','/config/chat','/config/voice','/config/providers','/config/media','/admin']
 export const anchors:Record<string,string>={'/config/personas':'persona.new','/config/skills':'skill.new','/config/mcp':'mcp.new','/config/memory':'memory.health','/config/chat':'chat.limit','/config/plugins':'plugins.search','/config/sandbox':'sandbox.new'}
-export const names=['page','chat.write','chat.tools','split','job.new','job.form','library','apps.search','projects.add','home.start','plugin.settings','account','account.help','nav.help',...Object.values(anchors)]
+export const names=['page','chat.write','chat.tools','chat.attach','chat.model','chat.effort','split','job.new','job.form','job.message','job.when','job.cron','job.create','job.list','library','apps.search','projects.add','projects.search','home.start','home.prompt','media.albums','desktop.controls','plugin.settings','account','account.help','nav.help',...Object.values(anchors)]
 export const slug=(s:unknown):s is string=>typeof s==='string'&&/^[a-z][a-z0-9-]{0,47}$/.test(s)
 const text=(s:unknown):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=2000
 function label(s:unknown){return text(s)|| (!!s&&typeof s==='object'&&'en' in s&&'fr' in s&&text(s.en)&&text(s.fr))}

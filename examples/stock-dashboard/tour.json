@@ -2,7 +2,7 @@
   "id":"inventory", "version":1, "title":{"en":"Track inventory","fr":"Suivre le stock"},
   "steps":[
     {"id":"item","title":{"en":"Identify the item","fr":"Identifiez l’article"},"description":{"en":"Enter a product name and the quantity on hand.","fr":"Indiquez le produit et la quantité en stock."},"page":"app:stock","target":"#name-input","targets":["#qty-input"],"callback":"example","sample":"Café","advance":"input"},
-    {"id":"add","title":{"en":"Check the quantity","fr":"Vérifiez la quantité"},"description":{"en":"Add saves a real item outside demo mode. Review the table below for current stock.","fr":"Hors démo, Ajouter enregistre un article réel. Le tableau indique le stock actuel."},"page":"app:stock","target":"#add-button","highlight":"pulse"},
+    {"id":"add","title":{"en":"Review before adding","fr":"Vérifiez avant d’ajouter"},"description":{"en":"Add saves a real item in guided practice. Skip to continue without saving. The demo row disappears when you leave this step.","fr":"En pratique, Ajouter enregistre un article réel. Passez pour continuer sans enregistrer. La ligne de démo disparaît à la fin de cette étape."},"page":"app:stock","target":"#add-button","highlight":"pulse","callback":"saved","advance":"event"},
     {"id":"chat","title":{"en":"Use in chat","fr":"Dans la conversation"},"description":{"en":"Type `@stock/` to find inventory items.","fr":"Tapez `@stock/` pour retrouver un article."},"page":"/chat","target":"chat.write"}
   ]
 }

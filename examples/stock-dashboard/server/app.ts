@@ -303,13 +303,6 @@ function stockFiles() {
   const preview = document.getElementById("preview") as HTMLElement
   const name = document.getElementById("name-input") as HTMLInputElement
   const qty = document.getElementById("qty-input") as HTMLInputElement
-  const tours=(openbot as {tours?:{simulate:(id:string,fn:(ctx:{sample:string})=>()=>void)=>void}}|undefined)?.tours
-  tours?.simulate('example',({sample})=>{
-    const draft=[name.value,qty.value]
-    name.value=sample
-    qty.value='12'
-    return ()=>{[name.value,qty.value]=draft}
-  })
   ;(document.getElementById("csv") as HTMLElement).hidden = false
   pick.textContent = t.pick
   share.textContent = t.share
@@ -389,10 +382,37 @@ function startStock() {
   }
 
   const add = document.getElementById("add") as HTMLFormElement
+  const tours=(openbot as {tours?:{
+    simulate:(id:string,fn:(ctx:{sample?:string})=>()=>void)=>void
+    register:(id:string,fn:(ctx:{signal:AbortSignal})=>Promise<void>)=>void
+  }}|undefined)?.tours
+  tours?.simulate('example',({sample})=>{
+    const name=document.getElementById('name-input') as HTMLInputElement
+    const qty=document.getElementById('qty-input') as HTMLInputElement
+    const draft=[name.value,qty.value]
+    name.value=sample??'Café'
+    qty.value='12'
+    return ()=>{[name.value,qty.value]=draft}
+  })
+  tours?.simulate('saved',()=>{
+    const example=document.createElement('tbody')
+    const row=example.insertRow()
+    row.insertCell().textContent='Café'
+    row.insertCell().textContent='12'
+    row.insertCell().textContent=pageLang()==='fr'?'Démo':'Demo'
+    rows.before(example)
+    return ()=>example.remove()
+  })
+  let onSaved:(()=>void)|undefined
+  tours?.register('saved',({signal})=>new Promise<void>(resolve=>{
+    onSaved=resolve
+    signal.addEventListener('abort',()=>{onSaved=undefined},{once:true})
+  }))
   add.addEventListener("submit", async (event) => {
     event.preventDefault()
     const data = new FormData(add)
-    await fetch("api/items", {
+    const notify=onSaved
+    const response=await fetch("api/items", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -400,7 +420,9 @@ function startStock() {
         qty: Number(data.get("qty")),
       }),
     })
+    if(!response.ok)return
     add.reset()
+    notify?.()
   })
 
   rows.addEventListener("click", async (event) => {

@@ -81,6 +81,7 @@ export function TeamLimits() {
           <Stack direction="row" flexWrap="wrap" spacing={1}>
             <TextField
               label="Default weekly tokens"
+              data-ob-tour="team.quota"
               value={cap ?? saved}
               disabled={op.busy}
               placeholder="Unlimited"
