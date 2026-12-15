@@ -197,6 +197,36 @@ describe("Dashboard under StrictMode — rendered contract", () => {
     }
   })
 
+  test("failed refresh keeps upcoming jobs usable until retry", async () => {
+    const bus = new FetchBus()
+    const restoreFetch = bus.install()
+    setRoutes(bus, {})
+    const view = mountDashboard()
+    try {
+      await flush(80)
+      setRoutes(bus, { "/api/cron": { status: 500, delay: 5, body: {} } })
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"))
+      })
+      await flush(80)
+      expect(text(view)).toContain("Actualisation impossible")
+      expect(text(view)).not.toContain("Aucune automatisation à venir")
+      const buttons = [...view.container.querySelectorAll("button")]
+      must(
+        buttons.find((b) => b.textContent?.includes("Veille marché")),
+      ).click()
+      expect(goPaths.pop()).toBe("/automations?job=j1")
+      setRoutes(bus, { "/api/cron": { status: 200, delay: 5, body: [] } })
+      must(buttons.find((b) => b.textContent === "Réessayer")).click()
+      await flush(80)
+      expect(text(view)).toContain("Aucune automatisation à venir")
+      expect(text(view)).not.toContain("Actualisation impossible")
+    } finally {
+      view.unmount()
+      restoreFetch()
+    }
+  })
+
   test("a slow older response never overwrites the newer one", async () => {
     const bus = new FetchBus()
     const restoreFetch = bus.install()
@@ -309,12 +339,24 @@ describe("Dashboard under StrictMode — rendered contract", () => {
     try {
       await flush(60)
       const example = [...view.container.querySelectorAll("button")].find(
-        (button) => button.textContent === "Recherche + résumé",
+        (button) => button.textContent === "Préparer un plan",
       )
       expect(example).toBeTruthy()
       must(example).click()
-      expect(newThreads.length).toBe(1)
-      expect(newThreads[0]).toContain("recherche")
+      const input = must(view.container.querySelector("input"))
+      expect(document.activeElement).toBe(input)
+      expect(input.value).toContain("Prépare un plan")
+      input.value += "la réunion"
+      must(example).click()
+      expect(newThreads).toHaveLength(0)
+      must(
+        view.container.querySelector<HTMLButtonElement>(
+          'button[type="submit"]',
+        ),
+      ).click()
+      expect(newThreads.pop()).toBe(
+        "Prépare un plan étape par étape pour : la réunion",
+      )
       expect(goPaths).toEqual([])
       // no server session and no POST was fired by a click
       expect(bus.calls.every((path) => !path.includes("session"))).toBe(true)
