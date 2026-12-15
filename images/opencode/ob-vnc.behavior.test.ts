@@ -2,7 +2,7 @@
 // Runs the REAL script with its hardcoded external touchpoints redirected to
 // stubs: screen-heal, ob-chrome (hasFocus / activeElement / querySelector),
 // vncdo, xdotool, xclip. The control flow under test is the script's.
-import { describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import {
   chmodSync,
   existsSync,
@@ -46,6 +46,10 @@ function sandbox(opts: {
   mkdirSync(vnc, { recursive: true })
   mkdirSync(join(home, ".open-bot/devtools/sess"), { recursive: true })
   writeFileSync(join(vnc, "sess"), "computer::5902\n")
+  mkdirSync(join(home, ".open-bot/cdp"))
+  writeFileSync(join(home, ".open-bot/cdp/sess"), "9224\n")
+  mkdirSync(join(root, "screens/sess"), { recursive: true })
+  writeFileSync(join(root, "screens/sess/display"), "2\n")
   const calls = join(root, "calls.log")
   const lengthsPath = join(root, "lengths.json")
   writeFileSync(lengthsPath, JSON.stringify(opts.lengths ?? []))
@@ -81,15 +85,20 @@ printf '%s' "$ans"`,
   // vncdo: record, succeed unless a scenario says otherwise
   stub(
     "vncdo",
-    `printf 'vncdo %s\\n' "$*" >>${calls}; [ ! -f ${join(root, "vnc.fail")} ]`,
+    `printf 'vncdo %s\\n' "$*" >>${calls}
+if [ -f vnc.fail ]; then cat vnc.fail >&2; exit 7; fi`,
   )
   // xdotool: record; getmouselocation from scenario
   stub(
     "xdotool",
     `printf 'xdotool %s\\n' "$*" >>${calls}
+[ "$DISPLAY" = :2 ] || exit 99
+if [ "$1" = getdisplaygeometry ] && [ -f takeover ]; then touch ${vnc}/sess.hold; fi
+if [ "$1" = mousemove ] && [ -f mousefail ]; then exit 8; fi
 # the id / key name is always the LAST argument, whatever flags precede it
 for a in "$@"; do last=$a; done
 case "$1" in
+  type) if [ "$last" = - ]; then cat >typed; fi ;;
   getmouselocation) printf '%s\\n' "${opts.pointer ?? "x:100 y:200 screen:0"}" ;;
   getdisplaygeometry) if [ -f ${join(root, "geo.fail")} ]; then exit 1; fi; echo 1920 1200 ;;
   search) if [ -f ${join(root, "closed")} ]; then grep -vx 4242 ${join(root, "windows")}; else cat ${join(root, "windows")}; fi ;;
@@ -105,7 +114,11 @@ esac
 exit 0`,
   )
   stub("pkill", `printf 'pkill %s\\n' "$*" >>${calls}; exit 0`)
-  stub("xclip", `printf 'xclip %s\\n' "$*" >>${calls}`)
+  stub("pgrep", "exit 1")
+  stub(
+    "xclip",
+    `printf 'xclip %s\\n' "$*" >>${calls}; cat >clipboard; [ ! -f clipfail ]`,
+  )
   // test(1) is a shell builtin; `test -e PATH` must see scenario files, so
   // the harness passes real existing paths.
   const script = join(root, "ob-vnc.sh")
@@ -113,6 +126,7 @@ exit 0`,
   writeFileSync(
     script,
     source
+      .replaceAll("/run/open-bot/screens", join(root, "screens"))
       .replaceAll("/opt/open-bot/screen-heal.sh", join(bin, "heal.sh"))
       .replaceAll("/home/agent/.open-bot", join(home, ".open-bot")),
   )
@@ -138,6 +152,7 @@ exit 0`,
         env: {
           PATH: `${bin}:/usr/bin:/bin`,
           HOME: home,
+          TMPDIR: root,
           // the real chooser-close wait is 5 s; the stubs answer at once
           OB_VNC_DIALOG_WAIT_MS: "600",
         },
@@ -153,13 +168,119 @@ exit 0`,
     },
   }
 }
+const roots: string[] = []
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true })
+})
 function mkdtemp() {
-  return mkdtempSync(join(tmpdir(), "obvnc-"))
+  const root = mkdtempSync(join(tmpdir(), "obvnc-"))
+  roots.push(root)
+  return root
 }
+
+describe("native dispatch boundaries", () => {
+  const click = ["move", "10", "20", "click", "1"]
+  test("mixed Shift+Tab survives; a failed key stops without replay", () => {
+    const s = sandbox({ chrome: ["INPUT"] })
+    const args = [...click, "key", "Shift+Tab", "type", "after"]
+    const r = s.run(args)
+    expect(r.code).toBe(0)
+    expect(r.log).toContain("click 1\nxdotool key shift+Tab\nxdotool type")
+    expect(r.log).not.toContain("vncdo")
+    s.set("keyfail", "1")
+    const failed = s.run(args)
+    expect(failed.code).toBe(1)
+    expect(failed.log.match(/click 1/g)).toHaveLength(1)
+    expect(failed.log).not.toMatch(/vncdo|xdotool type/)
+    expect(failed.out).toBe("")
+  })
+  test("type preserves literal multiline data and cannot inject commands", () => {
+    const s = sandbox({ chrome: ["INPUT"] })
+    const text = "--window 42\nkey\nclick 1\n"
+    const r = s.run(["type", text])
+    expect(r.code).toBe(0)
+    expect(readFileSync(join(s.root, "typed"), "utf8")).toBe(text)
+    expect(r.log).not.toMatch(/vncdo|--window|xdotool key|xdotool click/)
+    expect(r.out).toBe("")
+  })
+  test("invalid suffixes refuse the whole sequence", () => {
+    const s = sandbox({ chrome: ["INPUT"] })
+    for (const suffix of [
+      ["type"],
+      ["move", "1:2", "4"],
+      ["click", "--repeat"],
+      ["key", "--window"],
+      ["exec", "foo"],
+    ]) {
+      const r = s.run([...click, ...suffix])
+      expect(r.code).toBe(1)
+      expect(r.log).not.toMatch(/xdotool|vncdo/)
+    }
+  })
+  test("one local move+click; JSON-string raw tag survives", () => {
+    const s = sandbox({ chrome: ['"INPUT"'] })
+    const r = s.run(click)
+    expect(JSON.parse(r.out)).toEqual({ clicked: true, activeElement: "INPUT" })
+    expect(r.log.match(/^xdotool mousemove .*$/gm)).toEqual([
+      "xdotool mousemove 10 20 click 1",
+    ])
+    expect(r.log).not.toContain("vncdo")
+    s.set("mousefail", "1")
+    const failed = s.run(click)
+    expect(failed.code).toBe(8)
+    expect(failed.log).not.toContain("vncdo")
+    expect(failed.out).toBe("")
+  })
+  test("VNC preflight fallback propagates ambiguous errors without replay", () => {
+    const s = sandbox({ chrome: ["BODY"] })
+    s.set("geo.fail", "1")
+    for (const failure of ["timed out", "connection refused", "lost"]) {
+      s.set("vnc.fail", failure)
+      const r = s.run(click)
+      expect(r.code).toBe(7)
+      expect(r.log.match(/^vncdo .*$/gm)).toEqual([
+        "vncdo -s computer::5902 move 10 20 click 1",
+      ])
+      expect(r.log).not.toMatch(/xdotool (mousemove|click)/)
+      expect(r.out).toBe("")
+    }
+  })
+  test("unknown focus blocks clicks; dialog bypass still respects takeover and stale bindings", () => {
+    for (const marker of [
+      "takeover",
+      "screens/sess/display",
+      "home/.open-bot/cdp/sess",
+    ]) {
+      const s = sandbox({ chrome: ["BODY"] })
+      s.set("focus", "null")
+      expect(s.run(click).code).toBe(3)
+      s.set(marker, "7")
+      const r = s.run(["--dialog", ...click])
+      expect(r.code).toBe(1)
+      expect(r.log).not.toMatch(/xdotool mousemove|vncdo/)
+    }
+  })
+  test("delayed paste polls only the length; setup failure sends nothing", () => {
+    const s = sandbox({ chrome: ["INPUT"], lengths: [0, 0, 6] })
+    const text = "hello\n"
+    const r = s.run(["paste", "--stdin"], text)
+    expect(r.code).toBe(0)
+    expect(JSON.parse(r.out).length.after).toBe(6)
+    expect(readFileSync(join(s.root, "clipboard"), "utf8")).toBe(text)
+    expect(r.log + r.out + r.err).not.toContain("hello")
+    expect(r.log.match(/^xdotool key ctrl\+v$/gm)).toHaveLength(1)
+    s.set("clipfail", "1")
+    const failed = s.run(["paste", "hello"])
+    expect(failed.code).toBe(1)
+    expect(failed.log).not.toMatch(/xdotool key|vncdo/)
+  })
+})
 
 describe("drag receipt (#240)", () => {
   test("4-coordinate drag sends interpolated moves and prints a receipt", () => {
     const s = sandbox({ chrome: ["INPUT"] })
+    s.set("geo.fail", "1")
     const r = s.run(["drag", "100", "200", "200", "400"])
     expect(r.code).toBe(0)
     const receipt = JSON.parse(r.out)
@@ -226,7 +347,20 @@ describe("drag receipt (#240)", () => {
     expect(receipt.observed).toBe("expect unmet")
     expect(receipt.hint).toContain("do not repeat")
     // the pointer sequence WAS sent (exactly once)
-    expect(r.log.match(/vncdo /g)).toHaveLength(1)
+    expect(r.log.match(/xdotool mousemove /g)).toHaveLength(1)
+    expect(r.log.match(/mousemove /g)).toHaveLength(9)
+    expect(r.log).toMatch(/mousedown 1 .*mousemove 200 400 .*mouseup 1/)
+    expect(r.log).not.toContain("vncdo")
+  })
+
+  test("failed local drag only attempts release", () => {
+    const s = sandbox({ chrome: ["INPUT"] })
+    s.set("mousefail", "1")
+    const r = s.run(["drag", "1", "2", "3", "4"])
+    expect(r.code).toBe(8)
+    expect(r.log.match(/mousedown 1/g)).toHaveLength(1)
+    expect(r.log).toContain("xdotool mouseup 1")
+    expect(r.log).not.toContain("vncdo")
   })
 
   test("--expect=SEL form and a leading flag both parse", () => {
@@ -277,7 +411,7 @@ describe("drag receipt (#240)", () => {
 
 describe("key receipt (#240)", () => {
   test("a move that resizes the viewport is not delivered (#373)", () => {
-    const r = sandbox({chrome:["BODY"]}).run(["move", "500", "740"])
+    const r = sandbox({ chrome: ["BODY"] }).run(["move", "500", "740"])
     expect(r.code).toBe(2)
     expect(JSON.parse(r.out).reason).toBe("viewport_changed")
   })

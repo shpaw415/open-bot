@@ -126,7 +126,13 @@ function trimProseUrl(url: string) {
 }
 
 export function goalUrl(goal: string) {
-  const match = goal.match(/https?:\/\/\S+/i)
+  // A quoted field value or control label isn't a navigation destination.
+  // Keep any trailing --url (folded into the goal by withGoalUrl).
+  const destination = goal.replace(
+    /^\s*(?:type|enter|fill(?: in)?|saisir|saisis|click(?: on)?|clique(?:r)? sur)\s+(?:"[^"]*"|'[^']*')/i,
+    "",
+  )
+  const match = destination.match(/https?:\/\/\S+/i)
   return match ? trimProseUrl(match[0]) : ""
 }
 
@@ -138,7 +144,7 @@ export function withGoalUrl(goal: string, url: string) {
   const trimmedUrl = url.trim()
   if (!trimmedUrl) return goal.trim()
   if (!goal.trim()) return trimmedUrl
-  if (goal.includes(trimmedUrl)) return goal.trim()
+  if (goalUrl(goal) === trimmedUrl) return goal.trim()
   return `${goal.trim()} ${trimmedUrl}`
 }
 

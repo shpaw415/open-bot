@@ -310,6 +310,11 @@ test("trimProseUrl keeps balanced parens, strips prose punctuation", async () =>
   ).toBe("https://en.wikipedia.org/wiki/Olympic_Stadium_(Montreal)")
   expect(goalUrl("see https://x.com/page).")).toBe("https://x.com/page")
   expect(goalUrl("open https://x.com/page.")).toBe("https://x.com/page")
+  const field = 'type "https://example.test/path" into "Website"'
+  expect(goalUrl(field)).toBe("")
+  for (const url of ["https://example.test/path", "https://form.test/"]) {
+    expect(goalUrl(withGoalUrl(field, url))).toBe(url)
+  }
   expect(
     withGoalUrl("Follow the link", "https://en.wikipedia.org/wiki/X_(Y)"),
   ).toBe("Follow the link https://en.wikipedia.org/wiki/X_(Y)")

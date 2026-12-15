@@ -18,11 +18,11 @@ case "$session" in
     ;;
 esac
 file=/home/agent/.open-bot/vnc/$session
-if [ ! -s "$file" ]; then
-  # A stopped screen still has its cdp port file; heal can bring the whole
-  # screen (and this vnc file) back, so try that before giving up.
-  /opt/open-bot/screen-heal.sh "$session" >&2 || exit $?
+if [ -f "${file}.hold" ]; then
+  echo "The user has this screen. Stop input until they say they are done on the screen." >&2
+  exit 1
 fi
+/opt/open-bot/screen-heal.sh "$session" >&2 || exit $?
 if [ ! -s "$file" ]; then
   echo "no screen for $session. Do not try port 5900 or another host." >&2
   exit 1
@@ -31,7 +31,6 @@ if [ -f "${file}.hold" ]; then
   echo "The user has this screen. Stop input until they say they are done on the screen." >&2
   exit 1
 fi
-/opt/open-bot/screen-heal.sh "$session"
 host=$(cat "$file")
 case "$host" in
   computer::590[2-9]) ;;
@@ -43,6 +42,22 @@ esac
 port=${host##*::}
 display=$((port - 5900))
 cdp=$((9222 + display))
+# A focus probe can itself heal the session. Never follow a changed binding
+# or inject into a screen handed to the user while we were preparing input.
+binding_matches() {
+  bound=''
+  IFS= read -r bound <"$1" || [ -n "$bound" ] || return 1
+  [ "$bound" = "$2" ]
+}
+require_owner() {
+  if ! binding_matches "$file" "$host" ||
+    ! binding_matches "/home/agent/.open-bot/cdp/$session" "$cdp" ||
+    ! binding_matches "/run/open-bot/screens/$session/display" "$display" ||
+    [ -f "${file}.hold" ]; then
+    echo 'ob-vnc: screen held or binding changed; stopping input' >&2
+    exit 1
+  fi
+}
 state=/home/agent/.open-bot/capture-$cdp.json
 # The screen's devtools recorder dir: it holds the emulated-viewport spec
 # (ob-chrome viewport) and receives the capture's restore handshake (#303).
@@ -60,9 +75,7 @@ fi
 # Input honesty (#230/#244/#247/#253): keys, text, and clicks only land in
 # the page when the browser window actually has X focus. A definitive
 # document.hasFocus() === false refuses the call BEFORE dispatching
-# (exit 3, nothing sent) instead of returning a false success. CDP being
-# unreachable fails open — a refusal needs positive evidence, and a dead
-# browser fails the dispatch on its own. ob-chrome eval --raw reaches the
+# (exit 3, nothing sent). Unknown focus also refuses. ob-chrome eval reaches the
 # same CDP port this session already binds.
 page_focused() {
   focused=$(ob-chrome --session "$session" eval 'document.hasFocus()' --raw 2>/dev/null) || focused=""
@@ -110,8 +123,7 @@ paste_receipt() {
     printf '{"pasted":true,"observed":"unverified","via":"key","hint":"no value-bearing focused editable — verify with ob-page read"}\n'
     return 0
   }
-  sleep 0.35
-  after_len=$(clean_length "$(focused_length)")
+  after_len=$(paste_length "$before_len")
   [ -n "$after_len" ] || {
     printf '{"pasted":true,"observed":"unverified","via":"key","length":{"before":%s},"hint":"the focused editable became unreadable — verify with ob-page read"}\n' "$before_len"
     return 0
@@ -124,15 +136,22 @@ paste_receipt() {
   return 0
 }
 
-# The VNC server lives on the computer container (vnc-up.sh) and can die while
-# the local X display — and capture, which prefers X11/CDP — stays up. Refused
-# input falls back to xdotool on the local display so the ladder keeps a
-# working input channel; xdotool speaks the same screen coordinate space.
+# Fast acceptance, with the original settling window for delayed pastes.
+paste_length() {
+  for delay in 0.04 0.31; do
+    sleep "$delay"
+    length=$(clean_length "$(focused_length)")
+    if [ -n "$length" ] && [ "$length" != "$1" ]; then break; fi
+  done
+  printf '%s' "$length"
+}
+
 # One chord segment -> its X keysym name. Named keys are case-sensitive in
 # xdotool ("Tab" works, "tab" is "No such key name"), so lookup is by the
 # lowercased segment while single characters keep their case.
 xkey_one() {
-  lower=$(printf '%s' "$1" | tr 'A-Z' 'a-z')
+  lower=$1
+  case "$lower" in *[A-Z]*) lower=$(printf '%s' "$1" | tr 'A-Z' 'a-z') ;; esac
   case "$lower" in
     enter | return) printf 'Return' ;;
     esc | escape) printf 'Escape' ;;
@@ -181,9 +200,13 @@ xkey() {
     printf 'minus'
     return
   fi
-  chord=$(printf '%s' "$1" | tr '+' '-')
+  case "$1" in
+    '+') printf 'plus'; return ;;
+    *[+-]*) chord=$1 ;;
+    *) xkey_one "$1"; return ;;
+  esac
   oldifs=$IFS
-  IFS='-'
+  IFS='-+'
   set -f
   # shellcheck disable=SC2086 # word splitting on '-' is the chord split
   set -- $chord
@@ -198,47 +221,46 @@ xkey() {
   printf '%s' "$out"
 }
 
+local_ready() {
+  DISPLAY=:$display timeout -k 1 2 xdotool getdisplaygeometry >/dev/null 2>&1
+}
+
+local_input() {
+  require_owner
+  DISPLAY=:$display timeout -k 1 20 xdotool "$@"
+}
+
 xdotool_input() {
-  # Every xdotool failure is returned, never swallowed by the trailing
-  # return: a caller that reports "dispatched" must be able to trust the
-  # status (set -e does not apply inside a function called by `if`/`||`).
-  cmd=$1
-  shift
-  case "$cmd" in
-    move)
-      DISPLAY=:$display xdotool mousemove "$1" "$2" || return $?
-      shift 2
-      ;;
-    click)
-      DISPLAY=:$display xdotool click "$1" || return $?
-      shift
-      ;;
-    mousedown)
-      DISPLAY=:$display xdotool mousedown "$1" || return $?
-      shift
-      ;;
-    mouseup)
-      DISPLAY=:$display xdotool mouseup "$1" || return $?
-      shift
-      ;;
-    key | keyup)
-      DISPLAY=:$display xdotool "$cmd" "$(xkey "$1")" || return $?
-      shift
-      ;;
-    type)
-      DISPLAY=:$display xdotool type --delay 8 -- "$1" || return $?
-      shift
-      ;;
-    *)
-      echo "ob-vnc: no local input fallback for '$cmd'" >&2
-      return 1
-      ;;
-  esac
-  if [ "$#" -gt 0 ]; then
-    xdotool_input "$@"
-    return $?
-  fi
-  return 0
+  # Only chain validated pointer arguments. type consumes the rest of an
+  # xdotool command; feed it separately so text never becomes a verb.
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      move)
+        if [ "${4:-}" = click ]; then
+          local_input mousemove "$2" "$3" click "$5" || return $?
+          shift 5
+        else
+          local_input mousemove "$2" "$3" || return $?
+          shift 3
+        fi ;;
+      click|mousedown|mouseup)
+        local_input "$1" "$2" || return $?
+        shift 2 ;;
+      key|keyup|keydown)
+        mapped=$(xkey "$2") || return 1
+        local_input "$1" "$mapped" || return $?
+        shift 2 ;;
+      type)
+        printf '%s' "$2" | local_input type --delay 8 --file - || return $?
+        shift 2 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+release_input() {
+  require_owner
+  DISPLAY=:$display timeout -k 1 2 xdotool mouseup 1 keyup ctrl keyup shift keyup alt keyup super >/dev/null 2>&1 || true
 }
 
 vnc_input() {
@@ -246,24 +268,15 @@ vnc_input() {
   # A wedged vncdo must never hang the CLI (field #72: drag never returned
   # and left modifiers/buttons stuck). Bounded, with a best-effort local
   # release of buttons and modifiers on timeout.
-  err=$(timeout 20 vncdo -s "$host" "$@" 2>&1) || status=$?
+  require_owner
+  err=$(timeout -k 1 20 vncdo -s "$host" "$@" 2>&1) || status=$?
   [ "$status" -eq 0 ] && return 0
-  if [ "$status" -eq 124 ]; then
-    echo "ob-vnc: vnc input timed out after 20s — released buttons/modifiers locally; run ob-vnc recover, then retry once" >&2
-    DISPLAY=:$display xdotool mouseup 1 keyup ctrl keyup shift keyup alt keyup super >/dev/null 2>&1 || true
-    return "$status"
+  if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+    release_input
   fi
-  case "$err" in
-    *refused* | *Refused* | *ECONNREFUSED* | *timed\ out*)
-      echo "ob-vnc: vnc input unavailable on $host — using the local X display" >&2
-      xdotool_input "$@"
-      return $?
-      ;;
-    *)
-      printf '%s\n' "$err" >&2
-      return "$status"
-      ;;
-  esac
+  # Even a connection error can follow partial dispatch. Never replay.
+  printf '%s\n' "$err" "ob-vnc: VNC status $status; inspect before further input" >&2
+  return "$status"
 }
 
 if [ "${1:-}" = "map" ] || [ "${1:-}" = "hit-image" ]; then
@@ -317,7 +330,9 @@ usage() {
 }
 if [ "${1:-}" = "paste" ]; then
   shift
+  stdin_paste=0
   if [ "${1:-}" = "--stdin" ]; then
+    stdin_paste=1
     # Confidential paste channel (#228/#229): the text rides stdin, never a
     # process argument that a process listing or shell history retains.
     shift
@@ -345,24 +360,28 @@ if [ "${1:-}" = "paste" ]; then
     }
     text="$*"
   fi
+  input_gate
   if command -v xclip >/dev/null 2>&1; then
-    input_gate
     before_len=""
     [ -n "$text" ] && before_len=$(focused_length)
     case "$before_len" in
       '' | *[!0-9]* | -*) before_len="" ;;
     esac
+    require_owner
     kill_display_xclip
     # Serve UTF8_STRING explicitly: xclip's default STRING target cannot
     # carry code points outside latin-1 (U+2019 was silently dropped, #132).
-    printf '%s' "$text" | DISPLAY=:$display xclip -selection clipboard -t UTF8_STRING >/dev/null 2>&1 &
-    sleep 0.2
-    vnc_input key ctrl-v
+    # Default silent mode forks its own server after taking the selection.
+    if ! printf '%s' "$text" | DISPLAY=:$display timeout -k 1 3 xclip -selection clipboard -t UTF8_STRING >/dev/null 2>&1; then
+      echo 'ob-vnc: clipboard setup failed; paste not sent' >&2
+      exit 1
+    fi
+    input_gate
+    if local_ready; then local_input key ctrl+v; else vnc_input key ctrl-v; fi
     # Paste postcondition (#198/#203/#231): a length-only CDP check — the
     # pasted text itself never enters an argument or a receipt.
     if [ -n "$before_len" ]; then
-      sleep 0.35
-      after_len=$(focused_length)
+      after_len=$(paste_length "$before_len")
       case "$after_len" in
         '' | *[!0-9]* | -*) after_len="" ;;
       esac
@@ -383,8 +402,12 @@ if [ "${1:-}" = "paste" ]; then
   # silently drops code points outside its keymap (#132), so it stays the
   # last resort for plain ASCII only — never a silent lossy paste.
   if command -v xdotool >/dev/null 2>&1; then
-    DISPLAY=:$display xdotool type --clearmodifiers --delay 8 -- "$text"
+    printf '%s' "$text" | local_input type --clearmodifiers --delay 8 --file -
     exit 0
+  fi
+  if [ "${stdin_paste:-0}" = 1 ]; then
+    echo 'ob-vnc: no stdin-capable paste tool' >&2
+    exit 1
   fi
   if printf '%s' "$text" | LC_ALL=C grep -q '[^[:print:][:space:]]'; then
     echo "ob-vnc: paste text contains non-ASCII characters and no unicode-capable input path (xclip/xdotool) exists on this desktop — refusing a lossy type; update the desktop image (bun run images && bun run update)" >&2
@@ -399,6 +422,8 @@ active_element() {
   # A tag name only: ob-chrome prints its own error receipt on stdout when
   # CDP cannot answer, and none of that belongs inside a receipt.
   tag=$(ob-chrome --session "$session" eval 'String((document.activeElement||{}).tagName||"")' --raw 2>/dev/null || true)
+  # eval --raw serializes a string as a JSON string.
+  case "$tag" in \"*\") tag=${tag#\"}; tag=${tag%\"} ;; esac
   case "$tag" in
     '' | *[!A-Za-z0-9]*) printf '' ;;
     *) printf '%s' "$tag" ;;
@@ -408,6 +433,7 @@ active_element() {
 # title is caller- or page-chosen and may carry quotes or backslashes — an
 # unescaped one would make the whole receipt line unparseable.
 jstr() {
+  case "$1" in *[!A-Za-z0-9_+=-]*) ;; *) printf '"%s"' "$1"; return ;; esac
   python3 -c 'import json,sys; sys.stdout.write(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | tr -d '\\"\n\r\t')"
 }
 # Does SELECTOR match anything in the page right now? A postcondition for
@@ -437,6 +463,7 @@ if [ "${1:-}" = "drag" ]; then
     case "$arg" in
       --expect) drag_expect=pending ;;
       --expect=*) drag_expect=${arg#--expect=} ;;
+      ''|*[!0-9]*|0?*|??????*) echo 'usage: ob-vnc --session SESSION drag [X1 Y1] X2 Y2' >&2; exit 1 ;;
       *) drag_coords="$drag_coords $arg" ;;
     esac
   done
@@ -490,9 +517,11 @@ if [ "${1:-}" = "drag" ]; then
     '' | *[!0-9]*) ;;
     *) drag_from_known=1 ;;
   esac
+  drag_move=move
+  if local_ready; then drag_move=mousemove; fi
   drag_steps=""
   if [ "$#" -eq 4 ]; then
-    drag_steps="$drag_steps move $start_x $start_y"
+    drag_steps="$drag_steps $drag_move $start_x $start_y"
   fi
   drag_steps="$drag_steps mousedown 1"
   i=1
@@ -504,17 +533,22 @@ if [ "${1:-}" = "drag" ]; then
       mx=$end_x
       my=$end_y
     fi
-    drag_steps="$drag_steps move $mx $my"
+    drag_steps="$drag_steps $drag_move $mx $my"
+    # Let the browser process intermediate motion between X events.
+    if [ "$drag_move" = mousemove ]; then drag_steps="$drag_steps sleep 0.016"; fi
     i=$((i + 1))
   done
   drag_steps="$drag_steps mouseup 1"
   # shellcheck disable=SC2086 # the step list is meant to word-split
-  vnc_input $drag_steps || drag_status=$?
+  if [ "$drag_move" = mousemove ]; then
+    local_input $drag_steps || drag_status=$?
+  else
+    vnc_input $drag_steps || drag_status=$?
+  fi
   if [ "$drag_status" -ne 0 ]; then
     # Never leave the button (or modifiers) held after a failed drag.
-    vnc_input mouseup 1 >/dev/null 2>&1 || true
-    DISPLAY=:$display xdotool mouseup 1 keyup ctrl keyup shift keyup alt keyup super >/dev/null 2>&1 || true
-    echo "ob-vnc: drag failed — pointer button released; run ob-vnc recover if keys still misbehave" >&2
+    case "$drag_move:$drag_status" in move:124|move:137) ;; *) release_input ;; esac
+    echo "ob-vnc: drag failed — attempted release; inspect before further input" >&2
     exit "$drag_status"
   fi
   # Drag receipt (#240): the sequence was acknowledged by the input channel;
@@ -613,7 +647,7 @@ if [ "${1:-}" = "file-dialog" ]; then
     "Open"*) fd_kind=open ;;
     *) fd_kind=save ;;
   esac
-  DISPLAY=:$display xdotool windowactivate --sync "$fd_win" 2>/dev/null || true
+  local_input windowactivate --sync "$fd_win" || true
   sleep 0.2
   fd_active=$(DISPLAY=:$display xdotool getactivewindow 2>/dev/null || true)
   if [ "$fd_active" != "$fd_win" ]; then
@@ -627,7 +661,8 @@ if [ "${1:-}" = "file-dialog" ]; then
   # xdotool failing while the path is entered is a receipt, never a bare
   # exit with the dialog half filled.
   fd_xdotool() {
-    DISPLAY=:$display xdotool "$@" || {
+    [ "$(DISPLAY=:$display timeout -k 1 2 xdotool getactivewindow)" = "$fd_win" ] &&
+      local_input "$@" || {
       rm -f "$fd_stamp"
       printf '{"fileDialog":true,"committed":false,"path":%s,"kind":"%s","window":{"id":%s,"name":%s},"observed":"xdotool failed while the path was entered","hint":"capture the screen (ob-vnc capture) and read the dialog before retrying"}\n' "$(jstr "$fd_path")" "$fd_kind" "$(jstr "$fd_win")" "$(jstr "$fd_name")"
       exit 2
@@ -719,7 +754,7 @@ if [ "${1:-}" = "focus" ]; then
       exit 1
       ;;
   esac
-  DISPLAY=:$display xdotool windowactivate --sync "$1"
+  local_input windowactivate --sync "$1"
   echo "focused $1 $(DISPLAY=:$display xdotool getwindowname "$1" 2>/dev/null || true)"
   exit 0
 fi
@@ -756,14 +791,22 @@ if [ "${1:-}" = "capture" ]; then
 fi
 # vncdotool only knows lowercase key aliases; 'Return' or 'Escape' crash with
 # "ord() expected a character". Normalize the token after every key/keyup.
-if printf '%s\n' "$@" | grep -qx -e key -e keyup; then
-  args=/tmp/ob-vnc-args.$$
-  : >"$args"
+# Rotate the original argv in memory. A multiline type payload stays one
+# argument and never touches a temporary file or becomes extra commands.
+{
   pending=0
   for arg in "$@"; do
+    shift
+    if [ "$pending" = text ]; then
+      pending=0
+      set -- "$@" "$arg"
+      continue
+    fi
     if [ "$pending" = "1" ]; then
       pending=0
-      lowered=$(printf '%s' "$arg" | tr 'A-Z' 'a-z')
+      case "$arg" in ''|*[[:space:]]*) echo 'invalid key token' >&2; exit 1 ;; esac
+      lowered=$arg
+      case "$arg" in *[A-Z]*) lowered=$(printf '%s' "$arg" | tr 'A-Z' 'a-z') ;; esac
       # xdotool-style '+' chords ("Shift+Tab") reach vncdo as '-' chords
       # (#130); a bare "+" key token stays a single char.
       case "$lowered" in
@@ -790,18 +833,16 @@ if printf '%s\n' "$@" | grep -qx -e key -e keyup; then
         braceright) arg=} ;;
         *) arg=$lowered ;;
       esac
+    else
+      case "$arg" in
+        key | keyup | keydown) pending=1 ;;
+        type) pending=text ;;
+      esac
     fi
-    case "$arg" in
-      key | keyup) pending=1 ;;
-    esac
-    printf '%s\n' "$arg" >>"$args"
+    set -- "$@" "$arg"
   done
-  set --
-  while IFS= read -r line; do
-    set -- "$@" "$line"
-  done <"$args"
-  rm -f "$args"
-fi
+  [ "$pending" = 0 ] || { echo 'missing input argument' >&2; exit 1; }
+}
 
 # Input gate (#247/#253): key, text, and pointer-delivery verbs land in the
 # page; a browser window without X focus produced the false successes in
@@ -810,26 +851,33 @@ fi
 # any dispatch, so a refusal sends nothing.
 gate=0
 dispatch_click=0
-pending=0
-for arg in "$@"; do
-  if [ "$pending" = 1 ]; then
-    pending=0
-    continue
-  fi
-  case "$arg" in
-    key | keyup)
-      pending=1
-      gate=1
-      ;;
-    type | click | mousedown | mouseup)
-      gate=1
-      ;;
-  esac
-  case "$arg" in
-    click | mousedown | mouseup) dispatch_click=1 ;;
-  esac
-  [ "$gate" = 1 ] && break
-done
+# Validate the entire sequence before any prefix can reach either backend.
+validate_input() {
+  [ "$#" -gt 0 ] || return 1
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      move)
+        for coord in "${2:-}" "${3:-}"; do
+          case "$coord" in ''|*[!0-9]*|??????*) return 1 ;; esac
+        done
+        shift 3 ;;
+      click | mousedown | mouseup)
+        case "${2:-}" in [1-9]) ;; *) return 1 ;; esac
+        dispatch_click=1 gate=1
+        shift 2 ;;
+      key | keyup | keydown)
+        case "${2:-}" in -|+) ;; ''|[+-]*|*[+-]|*[+-][+-]*) return 1 ;; esac
+        gate=1
+        shift 2 ;;
+      type)
+        [ "$#" -ge 2 ] || return 1
+        gate=1
+        shift 2 ;;
+      *) return 1 ;;
+    esac
+  done
+}
+validate_input "$@" || { echo 'ob-vnc: invalid input sequence' >&2; exit 1; }
 if [ "$gate" = 1 ]; then
   input_gate
 fi
@@ -841,8 +889,7 @@ fi
 # Tab, then Shift again, so Shift+Tab walked focus *forward* out of the
 # page into the browser chrome and every later key landed nowhere.
 # xdotool sends the chord as one key event and the modifier survives.
-# Mixed sequences (keys between pointer verbs) keep the VNC path, and
-# an unreachable local display falls back to it too.
+# Mixed sequences use the same transport but have different receipts.
 only_keys=0
 pending=0
 seen_key=0
@@ -882,9 +929,6 @@ key_tokens() {
 }
 # A token the way xdotool spells the chord ("Control-V", "ctrl+V" and
 # "Ctrl-V" are all ctrl-v), so every spelling of a chord is judged alike.
-normalized_key() {
-  xkey "$1" | tr 'A-Z+' 'a-z-'
-}
 # The tokens as a JSON array for a receipt.
 key_list_json() {
   list=""
@@ -901,8 +945,8 @@ while IFS= read -r token; do
   [ -n "$token" ] || continue
   # ctrl-shift-v is the paste-as-plain-text chord; both paste, in either
   # modifier order.
-  case "$(normalized_key "$token")" in
-    ctrl-v | ctrl-shift-v | shift-ctrl-v) paste_chord=1 ;;
+  case "$token" in
+    ctrl-v | ctrl-shift-v | shift-ctrl-v | control-v | control-shift-v | shift-control-v) paste_chord=1 ;;
   esac
 done <<KEYS
 $(key_tokens)
@@ -950,10 +994,15 @@ check_route() {
 if [ "$only_keys" = "1" ] && [ "$paste_chord" = 1 ]; then
   paste_before=$(clean_length "$(focused_length)")
 fi
-if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
-  DISPLAY=:$display xdotool getdisplaygeometry >/dev/null 2>&1; then
+use_x=0
+if local_ready; then use_x=1; fi
+if [ "$only_keys" = "1" ] && [ "$use_x" = 1 ]; then
   key_status=0
   xdotool_input "$@" || key_status=$?
+  if [ "$key_status" = 0 ] && [ "$paste_chord" = 1 ]; then
+    paste_receipt "$paste_before"
+    exit $?
+  fi
   # Key receipt (#240): the chords were dispatched to X; whether the page
   # received them is a separate fact. `activeElement` is where focus is now —
   # BODY after a key that should have moved focus means the keys landed
@@ -966,17 +1015,16 @@ if [ "$only_keys" = "1" ] && command -v xdotool >/dev/null 2>&1 &&
     exit 1
   fi
   check_route
-  # The paste postcondition (#207) replaces the plain key receipt: it
-  # states whether the page took the clipboard, and exits 2 when it did not.
-  if [ "$paste_chord" = 1 ]; then
-    paste_receipt "$paste_before"
-    exit $?
-  fi
   printf '{"key":[%s],"dispatched":true,"activeElement":%s}\n' "$key_list" "$key_active"
   exit 0
 fi
 
-if vnc_input "$@"; then
+if [ "$use_x" = 1 ]; then
+  xdotool_input "$@" || exit $?
+else
+  vnc_input "$@" || exit $?
+fi
+{
   check_route
   # Click receipt (#230): where did page focus land after the click? A
   # BODY answer means the click did not focus anything — actionable
@@ -995,4 +1043,4 @@ if vnc_input "$@"; then
     printf '{"key":[%s],"dispatched":true,"activeElement":%s,"via":"vnc"}\n' "$key_list" "$(jstr "$(active_element)")"
   fi
   exit 0
-fi
+}

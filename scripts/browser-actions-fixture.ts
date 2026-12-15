@@ -314,9 +314,82 @@ const sr=shadow.attachShadow({mode:'open'});sr.innerHTML='<button aria-label="Sh
           result.action?.verification === "inconclusive" &&
             !result.fallback &&
             decisions === 1,
-          "real CDP-backed System1 stops without native replay",
+          `real CDP-backed System1 stops without native replay (${decisions}, ${result.detail}, ${result.action?.verification})`,
         )
         check((await count("noop")) === 4, "System1 handler executed once")
+        await read("document.documentElement.className=''")
+        const start = performance.now()
+        const before = await count("theme")
+        for (const goal of ['type "93" into "Duration"', 'click "Theme"']) {
+          const outcome = await runNav({
+            goal,
+            driver: looping,
+            ask: async () => {
+              decisions++
+              throw new Error("unexpected model call")
+            },
+          })
+          check(
+            outcome.status === "done" && decisions === 1,
+            `zero model calls: ${goal} (${outcome.detail})`,
+          )
+        }
+        check(
+          (await read("duration.value")) === "93" &&
+            (await count("theme")) === before + 1,
+          "exact field and one theme click",
+        )
+        console.log(
+          JSON.stringify({
+            twoExactGoalsMs: Math.round(performance.now() - start),
+          }),
+        )
+        const original = await read("location.href")
+        await read(`window.edits=0; duration.oninput=()=>window.edits++`)
+        const samples: number[] = []
+        for (let i = 0; i < 30; i++) {
+          const value = [
+            "https://example.test/a?x=1&b=2#here",
+            "none",
+            "Québec 東京 🙂",
+            "O'Brien",
+            "--literal",
+            "x".repeat(256),
+          ][i % 6]
+          const verb = i % 2 ? "saisir" : "type"
+          const goal = `${verb} "${value}" ${i % 2 ? "dans" : "into"} "Duration"`
+          const then = performance.now()
+          const outcome = await runNav({
+            goal,
+            driver: looping,
+            ask: async () => {
+              decisions++
+              throw Error("unexpected model call")
+            },
+          })
+          samples.push(performance.now() - then)
+          if (
+            outcome.status !== "done" ||
+            decisions !== 1 ||
+            (await read("location.href")) !== original ||
+            (await read("duration.value")) !== value ||
+            (await read("window.edits")) !== i + 1
+          )
+            throw Error(
+              `wrong field, navigation or duplicate input at ${i}: ${outcome.detail}`,
+            )
+        }
+        samples.sort((a, b) => a - b)
+        check(
+          samples.length === 30,
+          "30 successive English/French edits: exact content, no navigation or duplicate input",
+        )
+        console.log(
+          JSON.stringify({
+            editMedianMs: Math.round((samples[14] + samples[15]) / 2),
+            editP95Ms: Math.round(samples[28]),
+          }),
+        )
       } finally {
         looping.close()
         await read("password.hidden=false;otp.hidden=false")

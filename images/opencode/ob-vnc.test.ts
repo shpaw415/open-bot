@@ -163,7 +163,7 @@ describe("ob-vnc input honesty (#230/#244/#247/#253)", () => {
   })
 
   test("click reports where page focus landed (#230)", () => {
-    const tail = script.slice(script.lastIndexOf('if vnc_input "$@"; then'))
+    const tail = script.slice(script.lastIndexOf('vnc_input "$@"'))
     expect(tail).toContain("dispatch_click")
     expect(tail).toContain("activeElement")
     expect(tail).toContain('"clicked":true')

@@ -262,11 +262,27 @@ export async function connectCdp(
         : null,
     page.url,
   )
+  const isHeld = () =>
+    !!session && existsSync(join(homeDir(), ".open-bot/vnc", `${session}.hold`))
+  function checkBinding() {
+    if (!session) return
+    if (isHeld()) throw new Error("user has this screen")
+    const active = readActiveTabId(session)
+    if (
+      boundCdpPort(session, port) !== port ||
+      (active && active !== binding.targetId)
+    )
+      throw new Error("screen or tab binding changed")
+    if (observation.dialog()) throw new Error("browser dialog pending")
+  }
   return {
+    isHeld,
     async probe() {
+      checkBinding()
       return probeSnapshot(socket)
     },
     async navigate(url: string) {
+      checkBinding()
       await socket.call("Page.navigate", { url })
       const deadline = Date.now() + 8000
       while (Date.now() < deadline) {
@@ -282,12 +298,12 @@ export async function connectCdp(
       if (action.kind === "click" || action.kind === "type") {
         observation.dispatch = "not_sent"
         if (session) {
-          if (existsSync(join(homeDir(), ".open-bot/vnc", `${session}.hold`)))
-            return unobservedAction(action, true, "held")
+          if (isHeld()) return unobservedAction(action, true, "held")
           try {
+            const active = readActiveTabId(session)
             if (
               boundCdpPort(session, port) !== port ||
-              (readActiveTabId(session) && readActiveTabId(session) !== page.id)
+              (active && active !== page.id)
             )
               return unobservedAction(action, true, "binding_changed")
           } catch {
@@ -309,6 +325,7 @@ export async function connectCdp(
         return result
       }
       // Non-click/type actions retain their interface, but are also issued once.
+      checkBinding()
       const ok = await evaluate(socket, actionScript(action))
       if (ok === false)
         throw new Error("target missing; refresh targets before acting")
@@ -318,6 +335,7 @@ export async function connectCdp(
       await Bun.sleep(pause)
     },
     capture(marks) {
+      checkBinding()
       return captureMarked(socket, marks)
     },
     close() {
@@ -1011,6 +1029,8 @@ export const PROBE = `(() => {
   const chrome = 'nav, header, aside, footer, [role="navigation"], [role="banner"], [role="contentinfo"]'
   const entry = 'textarea, [contenteditable="true"], input:not([type="checkbox"]):not([type="radio"]), [role="textbox"], [role="searchbox"]'
   const tiers = [[], [], [], [], [], []]
+  const markers = []
+  const width = window.innerWidth, height = window.innerHeight
   // The topmost open modal owns the screen: its controls lead the window
   // and the page behind it must not crowd them out. Last visible candidate
   // in DOM order wins (stacked dialogs render later siblings on top).
@@ -1054,13 +1074,17 @@ export const PROBE = `(() => {
   // web components (custom account tiles, embedded players) keep their real
   // controls inside open shadow roots. Walk the light DOM, then descend into
   // open roots — capped so a pathological page cannot stall the probe.
+  // Offscreen rows above a scrolled viewport shouldn't exhaust the budget
+  // for visible controls or shadow hosts. Bound geometry reads separately.
+  let geometryBudget = 20000
   let scanBudget = 4000
   const descend = (root, ox, oy) => {
     for (const el of root.querySelectorAll(selector)) {
-      if (scanBudget-- <= 0) return
+      if (geometryBudget-- <= 0) return
       const rect = el.getBoundingClientRect()
       if (rect.width < 2 || rect.height < 2) continue
-      if (rect.bottom + oy < 0 || rect.top + oy > window.innerHeight || rect.right + ox < 0 || rect.left + ox > window.innerWidth) continue
+      if (rect.bottom + oy < 0 || rect.top + oy > height || rect.right + ox < 0 || rect.left + ox > width) continue
+      if (scanBudget-- <= 0) return
       const style = getComputedStyle(el)
       if (style.visibility === "hidden" || style.display === "none") continue
       // Closed listboxes keep retained option nodes in the DOM (#33): only
@@ -1072,7 +1096,7 @@ export const PROBE = `(() => {
         bag.n += 1
         bag.map.set(el, id)
       }
-      el.setAttribute("data-obnav", id)
+      if (el.getAttribute("data-obnav") !== id) markers.push([el, id])
       // Record a re-resolution fingerprint for this id: live pages replace
       // stamped nodes between read and action, and the action-side lookup
       // falls back to (fingerprint, occurrence) when the attribute is gone.
@@ -1080,6 +1104,25 @@ export const PROBE = `(() => {
       const fpNth = fpCounts[fpKey] || 0
       fpCounts[fpKey] = fpNth + 1
       bag.fp[id] = { k: fpKey, n: fpNth }
+      collect(el, rect, id)
+    }
+    if (scanBudget <= 0) return
+    for (const el of root.querySelectorAll("*")) {
+      if (scanBudget-- <= 0) return
+      if (el.shadowRoot) descend(el.shadowRoot, ox, oy)
+      if (el.tagName === "IFRAME") {
+        let frameDoc = null
+        try { frameDoc = el.contentDocument } catch (e) {}
+        if (!frameDoc || !frameDoc.body) continue
+        const fr = el.getBoundingClientRect()
+        if (fr.width < 2 || fr.height < 2) continue
+        descend(frameDoc, ox + fr.left, oy + fr.top)
+      }
+    }
+  }
+  // Keep fingerprint occurrences in DOM order, but only read values,
+  // sensitivity and popup options for controls in the final window.
+  const describe = ({ el, id }, actionable) => {
       // An explicit <label for="id"> is the input's accessible name; prefer
       // its text over innerText/placeholder/name (aria-label still wins).
       const label = (el.getAttribute("aria-label") || __obLabelledBy(el) || __obLabelFor(el) || el.innerText || el.getAttribute("placeholder") || el.getAttribute("name") || "").replace(/\\s+/g, " ").trim().slice(0, 80)
@@ -1094,14 +1137,12 @@ export const PROBE = `(() => {
         label,
         value: sensitive ? (rawValue ? "••••••••" : "") : rawValue.slice(0, 80),
         editable: el.matches('input, textarea, [contenteditable="true"]') && !el.disabled && !el.readOnly,
-        actionable: true,
+        actionable,
         sensitive,
       }
-      const center = el.ownerDocument.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
-      item.actionable = !center || el === center || el.contains(center)
       if (el.getAttribute("role") === "option" && el.getAttribute("aria-selected") === "true") item.value = "selected"
       if (el.tagName === "SELECT") {
-        item.options = [...el.options].slice(0, 8).map((option) => ({ label: option.label }))
+        item.options = Array.prototype.slice.call(el.options, 0, 8).map((option) => ({ label: option.label }))
       } else {
         // Open ARIA combobox: attach its visible popup options like a
         // native select would. aria-controls/aria-owns names the popup;
@@ -1116,6 +1157,9 @@ export const PROBE = `(() => {
           if (found.length) item.options = found
         }
       }
+      return item
+  }
+  const collect = (el, rect, id) => {
       // 0 the topmost modal's controls, 1 text-entry targets (composers,
       // chat boxes, form fields), 2 search controls, 3 body content, 4
       // same-document anchors (TOC jumps), 5 site chrome and settings
@@ -1132,25 +1176,7 @@ export const PROBE = `(() => {
       else if (el.closest('[role="search"]')) tier = 2
       else if (el.matches('a[href^="#"]')) tier = el.closest(chrome) ? 4 : 3
       else if (!el.closest(chrome) && !el.matches('input[type="checkbox"]')) tier = 3
-      tiers[tier].push(item)
-    }
-    if (scanBudget <= 0) return
-    for (const el of root.querySelectorAll("*")) {
-      if (scanBudget-- <= 0) return
-      if (el.shadowRoot) descend(el.shadowRoot, ox, oy)
-      // Same-origin iframes carry whole app surfaces (embedded settings,
-      // business tools): their controls belong in the same read, stamped
-      // in their own document. Cross-origin frames throw on access and
-      // stay out.
-      if (el.tagName === "IFRAME") {
-        let frameDoc = null
-        try { frameDoc = el.contentDocument } catch (e) {}
-        if (!frameDoc || !frameDoc.body) continue
-        const fr = el.getBoundingClientRect()
-        if (fr.width < 2 || fr.height < 2) continue
-        descend(frameDoc, ox + fr.left, oy + fr.top)
-      }
-    }
+      tiers[tier].push({ el, rect, id })
   }
   descend(document, 0, 0)
   const out = []
@@ -1158,19 +1184,33 @@ export const PROBE = `(() => {
   // Covered controls (behind an overlay/modal backdrop) sort last within
   // their tier: they are listed for context but must not spend the window
   // budget ahead of controls that can actually be clicked.
-  const actFirst = (list) => [...list.filter((item) => item.actionable), ...list.filter((item) => !item.actionable)]
+  const actFirst = (list, limit = remaining()) => {
+    const ready = [], covered = []
+    for (const candidate of list) {
+      if (ready.length >= limit) break
+      const { el, rect } = candidate
+      const center = el.ownerDocument.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)
+      if (!center || el === center || el.contains(center)) ready.push(describe(candidate, true))
+      else if (covered.length < limit) covered.push(candidate)
+    }
+    return ready.concat(covered.slice(0, limit - ready.length).map(candidate => describe(candidate, false)))
+  }
   const reserve = Math.min(tiers[4].length, 6)
-  out.push(...actFirst(tiers[0]).slice(0, remaining()))
-  out.push(...actFirst(tiers[1]).slice(0, remaining()))
-  out.push(...actFirst(tiers[2]).slice(0, remaining()))
-  out.push(...actFirst(tiers[3]).slice(0, Math.max(remaining() - reserve, 0)))
-  out.push(...actFirst(tiers[4]).slice(0, Math.min(reserve, remaining())))
-  out.push(...actFirst(tiers[5]).slice(0, remaining()))
+  out.push(...actFirst(tiers[0]))
+  out.push(...actFirst(tiers[1]))
+  out.push(...actFirst(tiers[2]))
+  out.push(...actFirst(tiers[3], Math.max(remaining() - reserve, 0)))
+  out.push(...actFirst(tiers[4], Math.min(reserve, remaining())))
+  out.push(...actFirst(tiers[5]))
   // Rendered text only: plain body.innerText keeps the words of closed
   // panels (visibility/opacity-hidden overlays stay in layout), which reads
   // as visible UI that isn't there. The walker rejects hidden subtrees whole.
   const skipTags = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1 }
-  const parts = []
+  let text = ""
+  const append = (value) => {
+    const part = value.replace(/\\s+/g, " ").trim()
+    if (part) text = (text ? text + " " + part : part).slice(0, 2500)
+  }
   if (document.body) {
     const walker = document.createTreeWalker(
       document.body,
@@ -1198,18 +1238,21 @@ export const PROBE = `(() => {
       },
     )
     let budget = 20000
-    while (walker.nextNode() && budget-- > 0) parts.push(walker.currentNode.nodeValue)
+    while (text.length < 2500 && budget-- > 0 && walker.nextNode()) {
+      if (walker.currentNode.nodeValue) append(walker.currentNode.nodeValue)
+    }
   }
   for (const frame of document.querySelectorAll("iframe")) {
+    if (text.length >= 2500) break
     try {
       const frameText = frame.contentDocument && frame.contentDocument.body ? (frame.contentDocument.body.innerText || "") : ""
-      if (frameText.trim()) parts.push(frameText)
+      if (frameText) append(frameText)
     } catch (e) {}
   }
-  return {
+  const snapshot = {
     url: location.href,
     title: document.title,
-    text: parts.join(" ").replace(/\\s+/g, " ").trim().slice(0, 2500),
+    text,
     can_scroll_down: window.scrollY + window.innerHeight < document.documentElement.scrollHeight - 8,
     can_scroll_up: window.scrollY > 8,
     scroll_y: Math.round(window.scrollY),
@@ -1219,4 +1262,7 @@ export const PROBE = `(() => {
     elements: out,
     elements_truncated: tiers[0].length + tiers[1].length + tiers[2].length + tiers[3].length + tiers[4].length + tiers[5].length > max,
   }
+  // Attribute selectors can invalidate layout. Finish all reads first.
+  for (const [el, id] of markers) el.setAttribute("data-obnav", id)
+  return snapshot
 })()`

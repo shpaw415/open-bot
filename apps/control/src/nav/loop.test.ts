@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import { system1Providers } from "../system1"
 import { type Decision, NONE_VALUE, type Snapshot } from "./action-space"
+import { System1Error } from "./client"
 import { type Act, runNav } from "./loop"
 import {
   annotateQuestions,
@@ -700,7 +701,8 @@ test("an error page exits blocked, not a false handoff", async () => {
   expect(asked).toBe(0)
 })
 
-test("a page-world throw on a pure-open goal at the target still succeeds", async () => {
+test("an exact pure-open arrival skips both inference and input", async () => {
+  let asked = 0
   let current: Snapshot = {
     ...page,
     url: "about:blank",
@@ -710,8 +712,10 @@ test("a page-world throw on a pure-open goal at the target still succeeds", asyn
   }
   const result = await runNav({
     goal: "Open https://ebay.test/search?q=pi",
-    ask: async () =>
-      decision({ operation: "CLICK", target: "1", confidence: 0.9 }),
+    ask: async () => {
+      asked++
+      return decision({ operation: "CLICK", target: "1" })
+    },
     driver: {
       async probe() {
         return current
@@ -726,6 +730,7 @@ test("a page-world throw on a pure-open goal at the target still succeeds", asyn
   })
   expect(result.status).toBe("done")
   expect(result.url).toBe("https://ebay.test/search?q=pi")
+  expect(asked).toBe(0)
 })
 
 test("a page-world throw on a compound goal keeps the real message", async () => {
@@ -1066,4 +1071,161 @@ test("a human check still standing after two clicks goes to the user", async () 
   expect(acts).toHaveLength(2)
   expect(result.status).toBe("needs_user")
   expect(result.detail).toContain("did not clear after retry")
+})
+
+test("ticking clock does not cause extra model calls on stable controls", async () => {
+  let tick = 0
+  let calls = 0
+  const result = await runNav({
+    goal: "click Go",
+    driver: {
+      ...driver([]),
+      isHeld: () => false,
+      probe: async () => ({ ...page, text: `Clock 11:00:0${tick++}` }),
+    },
+    ask: async () => {
+      calls++
+      return decision({ operation: "DONE" })
+    },
+  })
+  expect(result.status).toBe("done")
+  expect(calls).toBe(1)
+})
+
+test("a replaced button invalidates the decision even with the same label", async () => {
+  const acts: Act[] = []
+  let current = page
+  let asked = 0
+  const result = await runNav({
+    goal: "click Go",
+    driver: {
+      ...driver(acts),
+      probe: async () => current,
+      capture: async () => null,
+    },
+    ask: async () => {
+      if (++asked === 1) {
+        current = {
+          ...page,
+          elements: page.elements.map((e) => ({ ...e, targetId: "10" })),
+        }
+      }
+      return asked <= 2
+        ? decision({ operation: "CLICK", target: "1" })
+        : decision({})
+    },
+  })
+  expect(result.status).toBe("done")
+  expect(acts).toEqual([{ kind: "click", targetId: "10" }])
+})
+
+test("takeover cancels a pending decision or retry before any further probe", async () => {
+  for (const operation of ["CLICK", "BLOCKED", "WAIT", "DONE", "throw"]) {
+    let held = false
+    let probes = 0
+    let asks = 0
+    const acts: Act[] = []
+    const result = await runNav({
+      goal: "find results",
+      driver: {
+        ...driver(acts),
+        isHeld: () => held,
+        probe: async () => {
+          probes++
+          return { ...page, canScrollDown: true }
+        },
+      },
+      ask: async () => {
+        asks++
+        held = true
+        if (operation === "throw") throw Error("invalid decision")
+        return decision({ operation, target: "1" })
+      },
+    })
+    expect(result.status).toBe("held")
+    expect(result.fallback).toBeUndefined()
+    expect([asks, probes, acts.length]).toEqual([1, 1, 0])
+  }
+})
+
+test("field inference cannot type after takeover or a login wall", async () => {
+  for (const takeover of [true, false]) {
+    const acts: Act[] = []
+    let held = false
+    let label = "Query"
+    const result = await runNav({
+      goal: "post a short hello on the page",
+      driver: {
+        ...driver(acts),
+        isHeld: () => held,
+        probe: async () => ({
+          ...page,
+          elements: page.elements.map((e) => ({
+            ...e,
+            role: "input",
+            editable: true,
+            label,
+          })),
+        }),
+      },
+      ask: async () => decision({ operation: "TYPE_TEXT", target: "1" }),
+      writeText: async () => {
+        held = takeover
+        label = "Password"
+        return "generated"
+      },
+    })
+    expect(result.status).toBe(takeover ? "held" : "needs_user")
+    expect(acts).toEqual([])
+  }
+})
+
+test("textless controls are ready and client errors do not restart retries", async () => {
+  const acts: Act[] = []
+  let asks = 0
+  let current = page
+  const result = await runNav({
+    goal: "Open https://example.test/menu and click Go",
+    driver: {
+      ...driver(acts),
+      probe: async () => current,
+      navigate: async (url) => {
+        current = { ...page, url, text: "" }
+      },
+    },
+    ask: async () => {
+      asks++
+      throw new System1Error(401, "unauthorized")
+    },
+  })
+  expect(result.status).toBe("error")
+  expect(asks).toBe(1)
+  expect(acts).toEqual([])
+})
+
+test("a pending dialog stops even after observed change, without replay", async () => {
+  let inputs = 0
+  const result = await runNav({
+    goal: "click Go",
+    ask: async () => decision({ operation: "CLICK", target: "1" }),
+    driver: {
+      probe: async () => page,
+      async act() {
+        inputs++
+        return {
+          kind: "click",
+          targetId: "9",
+          dispatch: "acknowledged",
+          verification: "observed_change",
+          changes: ["target_aria"],
+          coverage: "bounded",
+          reason: "browser_dialog_pending",
+          nextAction: "resolve_dialog",
+        }
+      },
+    },
+  })
+  expect(inputs).toBe(1)
+  expect(result.action?.nextAction).toBe("resolve_dialog")
+  expect(result.fallback).toBeUndefined()
 })

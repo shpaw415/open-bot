@@ -205,7 +205,7 @@ test("probe ranks modal, text entry, search, content, anchors, chrome — in tha
   const allAt = PROBE.indexOf("const tiers = [[], [], [], [], [], []]")
   const sortAt = PROBE.indexOf("const reserve = Math.min(tiers[4].length, 6)")
   const sliceAt = PROBE.indexOf(
-    "out.push(...actFirst(tiers[4]).slice(0, Math.min(reserve, remaining())))",
+    "out.push(...actFirst(tiers[4], Math.min(reserve, remaining())))",
   )
   expect(allAt).toBeGreaterThan(-1)
   expect(sortAt).toBeGreaterThan(allAt)
@@ -223,13 +223,70 @@ test("probe ranks modal, text entry, search, content, anchors, chrome — in tha
   )
   expect(PROBE).toContain("if (el.closest('[role=\"search\"]')) tier = 2")
   expect(PROBE).toContain("tier = el.closest(chrome) ? 4 : 3")
-  // Covered (non-actionable) controls sort last within every tier.
-  expect(PROBE).toContain("const actFirst = (list)")
-  expect(PROBE).toContain("list.filter((item) => item.actionable)")
   expect(PROBE).toContain(
     "elements_truncated: tiers[0].length + tiers[1].length + tiers[2].length + tiers[3].length + tiers[4].length + tiers[5].length > max",
   )
   expect(PROBE).not.toContain("if (out.length >= max) break")
+})
+
+test("dense probe prioritizes uncovered targets, repairs markers and refreshes after scroll", async () => {
+  const { readExpression } = await import("./page-state")
+  const run = new Function(
+    "document", "window", "location", "getComputedStyle",
+    `return ${readExpression(PROBE)}`,
+  )
+  const view = { innerWidth: 800, innerHeight: 600, scrollY: 0 }
+  let writes = 0
+  let hits = 0
+  const controls = Array.from({ length: 4002 }, (_, i) => {
+    const attrs = new Map<string, string>()
+    return {
+      attrs,
+      tagName: i === 4001 ? "INPUT" : "BUTTON",
+      type: i === 4001 ? "password" : "button",
+      value: i === 4001 ? "private" : "",
+      innerText: `row ${i}`,
+      getAttribute: (name: string) => attrs.get(name),
+      setAttribute(name: string, value: string) {
+        writes++
+        attrs.set(name, value)
+      },
+      matches: (selector: string) => i === 4001 && selector.includes("textarea"),
+      closest: () => null,
+      contains: () => false,
+      ownerDocument: { elementFromPoint: () => {
+        hits++
+        return i === 0 ? {} : null
+      } },
+      getBoundingClientRect() {
+        const top = i * 16 - view.scrollY
+        return { top, bottom: top + 12, left: 0, right: 40, width: 40, height: 12 }
+      },
+    }
+  })
+  const doc = {
+    documentElement: { scrollHeight: controls.length * 16 },
+    querySelectorAll: (s: string) => s.includes("a[href]") ? controls : [],
+  }
+  const read = () => run(doc, view, {}, () => ({})).value
+  const first = read()
+  expect(first.elements_truncated).toBe(true)
+  expect(first.elements).toHaveLength(24)
+  expect(first.elements[0].target_id).toBe("n2")
+  expect(hits).toBe(25)
+  writes = 0
+  expect(read()).toEqual(first)
+  expect(writes).toBe(0)
+  controls[1]!.attrs.delete("data-obnav")
+  expect(read()).toEqual(first)
+  expect(writes).toBe(1)
+  expect(controls[1]!.attrs.get("data-obnav")).toBe("n2")
+  view.scrollY = 4000 * 16
+  const last = read()
+  expect(last.elements_truncated).toBe(false)
+  expect(last.elements[0]).toMatchObject({ label: "row 4001", sensitive: true, value: SENSITIVE_MASK })
+  view.scrollY = 0
+  expect(read()).toEqual(first)
 })
 
 test("probe and actions cross shadow boundaries", async () => {

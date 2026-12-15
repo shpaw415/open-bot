@@ -29,8 +29,10 @@ import {
   type Snapshot,
   sameUrl,
 } from "./action-space"
+import { System1Error } from "./client"
 
 export type NavStatus =
+  | "held"
   | "done"
   | "blocked"
   | "low_confidence"
@@ -60,6 +62,7 @@ export type Act =
   | { kind: "wait" }
 
 export type Driver = {
+  isHeld?(): boolean
   probe(): Promise<Snapshot>
   // Legacy/native adapters have no verification evidence. Keep their void
   // return compatible; only explicit CDP observations can verify an action.
@@ -77,8 +80,84 @@ export type Ask = (input: {
 
 export const DECISION_FAILS = 3
 
-const sleep = (ms: number) =>
-  new Promise<void>((resolve) => setTimeout(resolve, ms))
+// A ticking clock in body text shouldn't invalidate otherwise stable controls.
+function decisionKey(snapshot: Snapshot) {
+  return JSON.stringify({
+    ...snapshot,
+    text: snapshot.text.replace(
+      /\b(?:\d{1,2}:\d{2}:\d{2}|\d{13})\b/g,
+      (value) =>
+        value.includes(":") || Math.abs(Date.now() - Number(value)) < 60000
+          ? "<clock>"
+          : value,
+    ),
+  })
+}
+
+// Only a literal, single instruction can finish on an action receipt alone.
+// Never infer a missing label, submit a field, or match a clipped prefix.
+function exactInstruction(
+  goal: string,
+  snap: Snapshot,
+  space: ActionSpace,
+): Decision | null {
+  if (
+    snap.elementsTruncated ||
+    isSimpleHumanCheck(snap) ||
+    isBlankPage(snap.url)
+  )
+    return null
+  const click =
+    /^(?:click(?: on)?|clique(?:r)? sur) "([^"\r\n]{1,79})"[.]?$/i.exec(
+      goal.trim(),
+    )
+  const type =
+    /^(?:type|enter|saisir|saisis) "([^"\r\n]{1,256})" (?:in|into|dans) "([^"\r\n]{1,79})"[.]?$/i.exec(
+      goal.trim(),
+    )
+  const label = click?.[1] ?? type?.[2]
+  if (
+    !label ||
+    isHumanCheckLabel(label) ||
+    (type && type[1] !== type[1]?.trim())
+  )
+    return null
+  const rows = snap.elements.filter(
+    (row) => row.label.toLowerCase() === label.toLowerCase(),
+  )
+  const row = rows[0]
+  if (
+    rows.length !== 1 ||
+    !row?.actionable ||
+    row.sensitive ||
+    row.label !== label ||
+    row.editable !== !!type
+  )
+    return null
+  const operation = type ? "TYPE_TEXT" : "CLICK"
+  const target = Object.entries(space.heads[operation] ?? {}).find(
+    ([, candidate]) => candidate.targetId === row.targetId,
+  )?.[0]
+  return target
+    ? {
+        operation,
+        target,
+        confidence: 1,
+        needsUser: 0,
+        quote: null,
+        textValue: type?.[1] ?? null,
+      }
+    : null
+}
+
+function held(step: number) {
+  return result(
+    blankSnapshot,
+    step,
+    "held",
+    "user has this screen. Stop until they say they are done.",
+  )
+}
 
 export async function runNav(opts: {
   goal: string
@@ -106,6 +185,7 @@ export async function runNav(opts: {
   }
   const history: HistoryEntry[] = []
   let waits = 0
+  let stale = 0
   let fails = 0
   let humanClicks = 0
   let lastAction: ActionObservation | undefined
@@ -113,10 +193,18 @@ export async function runNav(opts: {
   const excluded = new Set<string>()
   const visitedY = new Set<number>()
   const target = goalUrl(opts.goal)
+  const isHeld = () => opts.driver.isHeld?.() === true
   let opened: Opened | NavResult
   try {
-    opened = await openGoal(opts.driver, opts.goal, await opts.driver.probe())
+    if (isHeld()) return held(0)
+    opened = await openGoal(
+      opts.driver,
+      opts.goal,
+      await opts.driver.probe(),
+      isHeld,
+    )
   } catch (error) {
+    if (isHeld()) return held(0)
     return {
       ...result(blankSnapshot, 0, "error", driverMessage(error), "vnc"),
       ...(target ? { requested_url: target } : {}),
@@ -200,6 +288,7 @@ export async function runNav(opts: {
   let step = 0
   try {
     for (step = 1; step <= maxSteps; step += 1) {
+      if (isHeld()) return held(step)
       // Try the human check like any other click, with one retry. Only a
       // check that still stands after that — or escalates into a puzzle,
       // which pageNeedsUser catches — goes to the user.
@@ -229,8 +318,48 @@ export async function runNav(opts: {
           "vnc",
         )
       }
+      if (
+        openOnlyGoal &&
+        requested === snapshot.url &&
+        !isSimpleHumanCheck(snapshot) &&
+        (snapshot.text.trim() || snapshot.elements.length)
+      ) {
+        const arrived = arrivedExit(snapshot, step)
+        if (arrived) return arrived
+      }
       const space = buildActionSpace(snapshot, history)
       pruneExcluded(space, excluded)
+      const direct =
+        step === 1 &&
+        opts.driver.isHeld &&
+        !requested &&
+        !opts.extraValues?.length
+          ? exactInstruction(opts.goal, snapshot, space)
+          : null
+      // Capture before yielding: even an adapter reusing its snapshot object
+      // must not silently retarget an index or overwrite an edited value.
+      const offered = decisionKey(snapshot)
+      const refresh = async () => {
+        if (isHeld()) return held(step)
+        const fresh = await opts.driver.probe()
+        if (isHeld()) return held(step)
+        snapshot = fresh
+        if (decisionKey(fresh) === offered) return null
+        if (pageNeedsUser(fresh))
+          return exit(fresh, step, "needs_user", "the page needs the user")
+        if (isBlankPage(fresh.url) || pageIsError(fresh))
+          return exit(
+            fresh,
+            step,
+            "blocked",
+            "page unavailable during inference",
+          )
+        if (++stale >= DECISION_FAILS || step === maxSteps)
+          return exit(fresh, step, "blocked", "page changed during inference")
+        excluded.clear()
+        waits = 0
+        return "stale" as const
+      }
       let decision: Decision
       try {
         const ask = () =>
@@ -245,12 +374,17 @@ export async function runNav(opts: {
             space,
           })
         try {
-          decision = await ask()
-        } catch {
-          await sleep(1000)
+          decision = direct ?? (await ask())
+        } catch (error) {
+          // The client already owns transport retries and backoff.
+          if (error instanceof System1Error) throw error
+          const check = await refresh()
+          if (check === "stale") continue
+          if (check) return check
           decision = await ask()
         }
       } catch (error) {
+        if (isHeld()) return held(step)
         return result(
           snapshot,
           step,
@@ -259,6 +393,20 @@ export async function runNav(opts: {
           "vnc",
         )
       }
+      if (isHeld()) return held(step)
+      // Bound browser drivers re-probe after inference. Legacy adapters
+      // without browser capabilities only expose their current snapshot.
+      if (
+        opts.driver.capture ||
+        opts.driver.navigate ||
+        opts.driver.isHeld ||
+        decisionKey(snapshot) !== offered
+      ) {
+        const check = await refresh()
+        if (check === "stale") continue
+        if (check) return check
+      }
+      if (decision.operation !== "TYPE_TEXT") stale = 0
       if (decision.needsUser >= CONFIDENCE_MIN && !isBlankPage(snapshot.url)) {
         if (pageNeedsUser(snapshot)) {
           return result(snapshot, step, "needs_user", "the page needs the user")
@@ -395,7 +543,7 @@ export async function runNav(opts: {
         return result(snapshot, step, "blocked", "missing target", "vnc")
       }
       if (decision.operation === "TYPE_TEXT") {
-        let text = typedValue(decision, values)
+        let text = direct?.textValue ?? typedValue(decision, values)
         if (!text && opts.writeText) {
           text = await opts
             .writeText({
@@ -404,6 +552,9 @@ export async function runNav(opts: {
               page: snapshot.text,
             })
             .catch(() => "")
+          const check = await refresh()
+          if (check === "stale") continue
+          if (check) return check
         }
         if (!text) {
           return {
@@ -417,6 +568,7 @@ export async function runNav(opts: {
             field: candidate?.label || "",
           }
         }
+        stale = 0
         const before = pageKey(snapshot)
         const evidence = await opts.driver.act({
           kind: "type",
@@ -424,7 +576,10 @@ export async function runNav(opts: {
           text,
         })
         lastAction = evidence || undefined
-        if (evidence && actionExitCode(evidence) !== 0)
+        if (
+          evidence &&
+          (actionExitCode(evidence) !== 0 || evidence.nextAction !== "none")
+        )
           return {
             ...exit(
               snapshot,
@@ -435,6 +590,21 @@ export async function runNav(opts: {
             action: evidence,
           }
         snapshot = await opts.driver.probe()
+        if (direct) {
+          if (isHeld()) return held(step)
+          const verified = evidence?.verification === "postcondition_met"
+          return {
+            ...exit(
+              snapshot,
+              step,
+              verified ? "done" : "blocked",
+              verified
+                ? "Field value verified"
+                : "Inspect field before retrying",
+            ),
+            action: evidence || undefined,
+          }
+        }
         const pageChanged =
           evidence?.verification === "postcondition_met" ||
           pageKey(snapshot) !== before
@@ -488,7 +658,10 @@ export async function runNav(opts: {
         if (arrived) return arrived
         continue
       }
-      if (evidence && actionExitCode(evidence) !== 0)
+      if (
+        evidence &&
+        (actionExitCode(evidence) !== 0 || evidence.nextAction !== "none")
+      )
         return {
           ...exit(
             snapshot,
@@ -499,6 +672,21 @@ export async function runNav(opts: {
           action: evidence,
         }
       snapshot = await opts.driver.probe()
+      if (direct) {
+        if (isHeld()) return held(step)
+        const verified = evidence?.verification === "observed_change"
+        return {
+          ...exit(
+            snapshot,
+            step,
+            verified ? "done" : "blocked",
+            verified
+              ? "Click produced an observed change"
+              : "Inspect page before retrying",
+          ),
+          action: evidence || undefined,
+        }
+      }
       const pageChanged =
         evidence?.verification === "observed_change" ||
         pageKey(snapshot) !== before
@@ -572,6 +760,7 @@ export async function runNav(opts: {
       }
     }
   } catch (error) {
+    if (isHeld()) return held(step)
     if (lastAction)
       return {
         ...exit(
@@ -599,7 +788,9 @@ async function openGoal(
   driver: Driver,
   goal: string,
   snapshot: Snapshot,
+  isHeld: () => boolean,
 ): Promise<Opened | NavResult> {
+  if (isHeld()) return held(0)
   const target = goalUrl(goal)
   if (isBlankPage(snapshot.url) && !target) {
     return result(snapshot, 0, "blocked", "no url")
@@ -617,12 +808,19 @@ async function openGoal(
     }
   }
   await driver.navigate(target)
+  if (isHeld()) return held(0)
   snapshot = await driver.probe()
   for (
     let attempt = 0;
-    attempt < 8 && (isBlankPage(snapshot.url) || !snapshot.text.trim());
+    attempt < 8 &&
+    (isBlankPage(snapshot.url) ||
+      (!snapshot.text.trim() &&
+        !snapshot.elements.length &&
+        !pageIsError(snapshot) &&
+        !pageNeedsUser(snapshot)));
     attempt += 1
   ) {
+    if (isHeld()) return held(0)
     await driver.act({ kind: "wait" })
     snapshot = await driver.probe()
   }

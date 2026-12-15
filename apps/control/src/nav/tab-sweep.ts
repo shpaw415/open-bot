@@ -62,6 +62,7 @@ async function defaultProbe(
  * Probe/close hooks, both injectable for tests.
  */
 export type SweepHooks = {
+  list?: typeof listPageTargets
   probe?: (port: number, target: PageTarget) => Promise<string | null>
   close?: (target: PageTarget, reason: string) => Promise<boolean>
 }
@@ -89,7 +90,7 @@ export async function sweepZombies(
 ): Promise<SweepResult> {
   const probe = hooks.probe ?? defaultProbe
   const close = hooks.close ?? ((target) => defaultClose(port, target))
-  const targets = await listPageTargets(port)
+  const targets = await (hooks.list ?? listPageTargets)(port)
   if (targets.length === 0) return { swept: 0, closed: [], kept: 0 }
   const results = await Promise.all(
     targets.map(async (target) => ({

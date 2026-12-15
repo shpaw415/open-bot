@@ -1,24 +1,7 @@
-import { expect, mock, test } from "bun:test"
+import { expect, test } from "bun:test"
+import { sweepZombies } from "./tab-sweep"
 
-let targets: {
-  type?: string
-  id?: string
-  url?: string
-  title?: string
-  webSocketDebuggerUrl?: string
-}[] = []
-
-mock.module("./cdp", () => ({
-  listPageTargets: async () => targets,
-  connectCdpSocket: async () => {
-    throw new Error("not mocked")
-  },
-  evaluate: async () => {
-    throw new Error("not mocked")
-  },
-}))
-
-const { sweepZombies } = await import("./tab-sweep")
+let targets: ReturnType<typeof page>[] = []
 
 function page(id: string, url: string) {
   return {
@@ -37,6 +20,7 @@ test("closes unresponsive targets and keeps healthy ones", async () => {
   ]
   const closed: string[] = []
   const result = await sweepZombies(9224, {
+    list: async () => targets,
     probe: async (_port, target) =>
       target.id === "dead" ? "cdp call timed out: Runtime.evaluate" : null,
     close: async (target) => {
@@ -62,6 +46,7 @@ test("a refused close is not counted", async () => {
     page("live", "https://ok.test/"),
   ]
   const result = await sweepZombies(9224, {
+    list: async () => targets,
     probe: async (_port, target) =>
       target.id === "dead" ? "target detached" : null,
     close: async () => false,
@@ -74,6 +59,7 @@ test("every target dead means a wedged browser and nothing is closed", async () 
   targets = [page("a", "https://a.test/"), page("b", "https://b.test/")]
   let closes = 0
   const result = await sweepZombies(9224, {
+    list: async () => targets,
     probe: async () => "probe timed out",
     close: async () => {
       closes += 1
@@ -88,6 +74,7 @@ test("every target dead means a wedged browser and nothing is closed", async () 
 test("no page targets sweeps to zero", async () => {
   targets = []
   const result = await sweepZombies(9224, {
+    list: async () => targets,
     probe: async () => null,
     close: async () => true,
   })

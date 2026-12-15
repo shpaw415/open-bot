@@ -1,21 +1,11 @@
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import {
-  isCaptchaSolveGoal,
-  marksFromSpace,
-  parseDecision,
-  withGoalUrl,
-} from "./action-space"
+import { isCaptchaSolveGoal, parseDecision, withGoalUrl } from "./action-space"
 import { connectCdp, readActiveTabId } from "./cdp"
 import { askSystem1, noteSystem1, readSystem1Config } from "./client"
 import { runNav } from "./loop"
 import { writeFieldText } from "./text"
-import {
-  annotateQuestions,
-  DECISION_TIMEOUT_MS,
-  providerHasVision,
-  VISION_TIMEOUT_MS,
-} from "./wire"
+import { adaptiveAsk } from "./vision-policy"
 
 function arg(name: string) {
   const index = process.argv.indexOf(name)
@@ -97,21 +87,10 @@ async function main() {
         if (!url || !token) return Promise.resolve("")
         return writeFieldText({ url, token, goal: fieldGoal, label, page })
       },
-      ask: async ({ state, questions, space }) => {
-        let image = ""
-        if (providerHasVision(auth.provider) && driver.capture) {
-          image = (await driver.capture(marksFromSpace(space))) ?? ""
-        }
-        const asked = image ? annotateQuestions(questions) : questions
-        const images = image
-          ? [{ content_type: "image/jpeg" as const, base64: image }]
-          : undefined
-        const vision = image ? { vision: true } : {}
+      ask: adaptiveAsk(auth.provider, driver, async (input, space) => {
+        const vision = input.images ? { vision: true } : {}
         const outcome = await askSystem1(auth, {
-          state,
-          questions: asked,
-          images,
-          timeout: image ? VISION_TIMEOUT_MS : DECISION_TIMEOUT_MS,
+          ...input,
           onAttempt: (attempt) => {
             noteSystem1(home, {
               ms: attempt.ms,
@@ -129,7 +108,7 @@ async function main() {
             error: "invalid",
             ...vision,
           })
-          throw new Error("invalid decision")
+          return null
         }
         noteSystem1(home, {
           ms: outcome.ms,
@@ -140,7 +119,7 @@ async function main() {
           ...vision,
         })
         return decision
-      },
+      }),
     })
     emit(result, result.status === "error" ? 1 : 0)
   } catch (error) {
