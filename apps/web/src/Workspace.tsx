@@ -3000,7 +3000,7 @@ export function Workspace({
   useEffect(() => {
     setLesson((old) => (old?.sessionId === sessionId ? old : null))
   }, [sessionId])
-  const [messagesLoading, setMessagesLoading] = useState(false)
+  const [messagesLoading, setMessagesLoading] = useState(Boolean(sessionId))
   const [messagesError, setMessagesError] = useState(false)
   // Lazy history: `messages` is a window (newest page first, older pages
   // prepended on scroll), and this meta says where the window starts —
@@ -4550,19 +4550,13 @@ export function Workspace({
   }, [subscribe, loadModels])
 
   // event-driven refresh: the socket announces changes, we refetch lazily.
-  // A cached transcript paints instantly; messagesLoading stays set until the
-  // first successful reconciliation fetch, so a stale cache never hides the
-  // catch-up in silence.
+  // Keep the cached window for live deltas and receipt baselines, but don't
+  // show its old tail before the server has checked it.
   // biome-ignore lint/correctness/useExhaustiveDependencies: the refs reset when the thread or desktop changes
-  useEffect(() => {
+  useLayoutEffect(() => {
     const cached = sessionId ? conversations.peek(sessionId) : undefined
-    if (cached) {
-      messagesJsonRef.current = cached.payload
-      setMessages(cached.messages)
-    } else {
-      messagesJsonRef.current = ""
-      setMessages([])
-    }
+    messagesJsonRef.current = ""
+    setMessages([])
     messagesRef.current = cached?.messages ?? []
     // The cached window's paging meta paints with it; a fresh thread
     // starts windowless and any in-flight older-page load for the
@@ -4584,18 +4578,10 @@ export function Workspace({
     mediaAskedRef.current = ""
     brokenMediaRef.current = new Set()
     setMessagesError(false)
-    let cancelled = false
-    if (sessionId && !cached) {
-      void conversations.read(sessionId).then((page) => {
-        if (!page || cancelled || messagesRef.current.length) return
-        messagesRef.current = page.messages
-        setMessages(page.messages)
-        applyPageMeta(pageMeta(page))
-        setMessagesLoading(false)
-      })
-    }
+    if (sessionId && running && cached) setMessagesLoading(true)
+    const guard = tickGuard.current
     return () => {
-      cancelled = true
+      guard.begin()
     }
   }, [sessionId, running, conversations])
 
@@ -4742,8 +4728,10 @@ export function Workspace({
         },
       )
     } catch {
-      if (isCurrent() && messagesRef.current.length === 0)
+      if (isCurrent()) {
+        if (conversations.peek(id)) setMessages(messagesRef.current)
         setMessagesError(true)
+      }
       return
     } finally {
       if (isCurrent()) setMessagesLoading(false)
@@ -4849,7 +4837,7 @@ export function Workspace({
     )
     observer.observe(node)
     return () => observer.disconnect()
-  }, [loadOlder, pageMetaState.hasMore, olderError, messages.length, tab])
+  }, [loadOlder, pageMetaState.hasMore, olderError, messages.length, messagesLoading, tab])
 
   useEffect(() => {
     if (!running) return
@@ -5113,22 +5101,11 @@ export function Workspace({
       // A voluntary open of a specific thread ends the blank intent.
       blankChatRef.current = false
       if (id === sessionId) {
-        // Re-opening the visible thread: setSessionId would be a React
-        // no-op, so neither the cache-paint effect nor the tick effect
-        // re-runs — repaint from cache and force a reconciliation fetch.
-        // The catch-up stays visible until the fetch lands.
-        const cached = conversations.peek(id)
-        if (cached) {
-          messagesJsonRef.current = cached.payload
-          messagesRef.current = cached.messages
-          setMessages(cached.messages)
-          applyPageMeta(cached.page ?? EMPTY_PAGE_META)
-        }
+        // Refresh in place: the visible thread may be ahead of the cache.
         stickRef.current = true
         setAtBottom(true)
         setReadingMode(false)
         setMessagesError(false)
-        setMessagesLoading(true)
         scheduleTick()
       } else {
         setSessionId(id)
@@ -5502,12 +5479,12 @@ export function Workspace({
   }, [messages])
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: scroll only when the transcript changes
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (tab !== "chat" || !stickRef.current) return
     const el = outputRef.current
     if (!el) return
     el.scrollTop = el.scrollHeight
-  }, [shown, tab])
+  }, [shown, tab, messagesLoading])
 
   // Leaving reading mode re-expands the bottom chrome, which shrinks the
   // log viewport and would strand the newest lines below the fold while
@@ -7286,7 +7263,7 @@ export function Workspace({
                           Démarrer l’environnement
                         </Button>
                       </Stack>
-                    ) : messagesLoading && shown.length === 0 ? (
+                    ) : messagesLoading && sessionId ? (
                       <Stack
                         alignItems="center"
                         justifyContent="center"
@@ -7474,11 +7451,13 @@ export function Workspace({
                               ),
                             )}
                           </ChatSharing>
-                          {messagesLoading ? (
-                            <MessageSkeletons
-                              rows={2}
-                              label={THREADS_UI.messagesCatchingUp}
-                            />
+                          {messagesError ? (
+                            <div role="status">
+                              {fr ? "Des messages récents peuvent manquer." : "Recent messages may be missing."}
+                              <Button size="small" onClick={() => void tick()}>
+                                {fr ? THREADS_UI.retry : "Retry"}
+                              </Button>
+                            </div>
                           ) : null}
                           {sessionId ? (
                             <ThreadQuestionCards threadId={sessionId} />

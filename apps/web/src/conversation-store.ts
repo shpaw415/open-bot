@@ -178,7 +178,9 @@ export class ConversationStore {
   ): Promise<void> {
     const epoch = this.epoch
     const size = () => (typeof limit === "number" ? limit : limit())
+    let delivered = false
     const publish = async () => {
+      delivered = false
       const revision = this.revisions.get(session)
       const page = await this.read(session, size())
       if (
@@ -186,9 +188,14 @@ export class ConversationStore {
         revision === this.revisions.get(session) &&
         epoch === this.epoch &&
         !this.deleted.has(session)
-      ) paint(page)
+      ) {
+        paint(page)
+        delivered = true
+      }
     }
-    await publish()
+    // A local page can be an obsolete tail. Publish after the first server
+    // batch (not after all backfill), or recover the cache on failure.
+    await this.open().catch(() => {})
     if (epoch !== this.epoch || this.deleted.has(session)) return
     if (this.failed) {
       const page = await this.fallback(session, size())
@@ -213,10 +220,14 @@ export class ConversationStore {
     state.listeners.add(publish)
     try {
       await state.promise
-      await publish()
+    } catch (error) {
+      if (!delivered) await publish()
+      throw error
     } finally {
       state.listeners.delete(publish)
     }
+    // Late subscribers may have missed the final batch notification.
+    if (!delivered) await publish()
   }
 
   private async sync(session: string, state: SyncState, epoch: number) {

@@ -55,7 +55,7 @@ function harness(count: number) {
     set hook(value: (() => Promise<void>) | undefined) { fetchHook = value }, set fail(value: boolean) { fail = value } }
 }
 
-test("backfill sends each body once, stores all history, and a reload paints SQLite before its tiny digest check", async () => {
+test("backfill sends each body once and a reload waits for its tiny digest check", async () => {
   const h = harness(250)
   let store = h.makeStore()
   try {
@@ -73,10 +73,11 @@ test("backfill sends each body once, stores all history, and a reload paints SQL
     let painted = false
     const refresh = store.refresh("s", 100, () => { painted = true })
     await entered.promise
-    expect(painted).toBe(true)
+    expect(painted).toBe(false)
     expect(h.requests.at(-1)?.known).toBeUndefined()
     release.resolve()
     await refresh
+    expect(painted).toBe(true)
     expect(h.replies.at(-1)?.unchanged).toBe(true)
   } finally { store.dispose(); h.sql.close() }
 })
@@ -96,6 +97,7 @@ test("two split panes share a single sync and late stream parts survive an HTTP 
     const first = store.refresh("s", 100, () => { one = true })
     const second = store.refresh("s", 100, () => { two = true })
     await entered.promise
+    expect(one || two).toBe(false)
     h.messages[1].parts![0].text = "newest live text"
     store.event({ type: "message.part.updated", properties: { part: { ...h.messages[1].parts![0], sessionID: "s" } } })
     h.hook = undefined
@@ -124,7 +126,9 @@ test("offline failures keep local history and reconnect repairs edits and deleti
     h.messages = h.messages.filter((row) => row.info?.id !== "m0")
     h.messages[0].parts![0].text = "edited while disconnected"
     const start = h.replies.length
-    await store.refresh("s", 100, () => {})
+    const paints: unknown[] = []
+    await store.refresh("s", 100, (page) => { paints.push(page.messages) })
+    expect(paints).toEqual([h.messages])
     expect(h.replies.slice(start).flatMap((reply) => reply.updates?.map((row) => row.id) ?? [])).toEqual(["m1"])
     expect((await store.read("s"))?.messages).toEqual(h.messages)
   } finally { store.dispose(); h.sql.close() }

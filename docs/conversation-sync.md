@@ -14,7 +14,8 @@ the reader opens. Both the main chat and council member transcripts use it.
 - `message-db-engine.ts` owns SQL, canonical message versions, order, and paging.
   Writes commit message bodies and synchronization state in one transaction.
   Message JSON parsing and hashing run outside the UI thread.
-- A reopened thread paints its cached window immediately. On a cold cache the
+- A reopened thread waits for server validation before showing cached messages.
+  Failed syncs can still recover local history. On a cold cache the
   newest 100 messages arrive first; older history backfills in bounded batches
   (up to 1,000 bodies, approximately 2 MB, except an individually larger message).
   The interface still renders a window and loads older rows as the reader
