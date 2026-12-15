@@ -88,9 +88,10 @@ export default function AgentOrb({
     })
     let dotScale = 1
     function resize() {
-      const r = canvas.getBoundingClientRect()
-      width = r.width
-      height = r.height
+      // Size the backing store before transforms. During the login handoff a
+      // phone-sized orb scales up without another layout resize.
+      width = canvas.clientWidth
+      height = canvas.clientHeight
       const dpr = Math.min(devicePixelRatio || 1, lowPower ? 1.5 : 2)
       if (canvas.width === Math.round(width * dpr) && canvas.height === Math.round(height * dpr) && points.length) return false
       canvas.width = Math.round(width * dpr)

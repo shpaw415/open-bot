@@ -1,3 +1,9 @@
+.ob-login,
+.laya-stage {
+  --laya-sky:
+    radial-gradient(90% 60% at 45% 118%, #49234f, transparent),
+    radial-gradient(56% 60% at 52% 34%, #2a1536, transparent), #08050f;
+}
 .laya-stage {
   position: fixed;
   inset: 0;
@@ -7,9 +13,7 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   color-scheme: dark;
-  background:
-    radial-gradient(90% 60% at 45% 118%, #49234f, transparent),
-    radial-gradient(56% 60% at 52% 34%, #2a1536, transparent), #08050f;
+  background: var(--laya-sky);
   color: #fff8fc;
   text-align: center;
   overflow-wrap: anywhere;
@@ -18,6 +22,27 @@
     sans-serif;
   --soft: #d1c5dc;
   --curve: cubic-bezier(0.2, 0.78, 0.18, 1);
+}
+.laya-traveler {
+  position: fixed;
+  top: 0;
+  left: 50%;
+  width: 320px;
+  height: 320px;
+  z-index: 61;
+  pointer-events: none;
+  transform: translate(-50%, calc(50dvh - 50%));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .laya-stage[data-arrival] :is(.laya-bar, .laya-foot) {
+    animation: ly-dawn 0.65s 0.3s both;
+  }
+  .laya-stage[data-arrival] .laya-copy {
+    animation-delay: 0.46s;
+  }
+  .laya-stage.leaving ~ aside .laya-traveler {
+    animation: ly-out 0.4s 0.58s both;
+  }
 }
 .laya-silk {
   position: fixed;

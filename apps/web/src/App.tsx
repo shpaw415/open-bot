@@ -57,7 +57,7 @@ import {
   SettingsIcon,
   SwapHorizIcon,
 } from "./icons"
-import { Login, LoginArrival, SetCredentials } from "./Login"
+import { Login, LoginFrame, SetCredentials } from "./Login"
 import { SetupWizard } from "./Setup"
 import { createPopGuard } from "./nav-guard"
 import {
@@ -344,22 +344,33 @@ function ConfigCategories({
 
 export function App() {
   const [me, setMe] = useState<Me | null>(null)
-  const [arriving, setArriving] = useState(false)
-  useEffect(() => {
-    if (!arriving) return
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
-    const finish = () => setArriving(false)
-    const timer = window.setTimeout(finish, 3450)
-    motion.addEventListener("change", finish)
-    return () => {
-      window.clearTimeout(timer)
-      motion.removeEventListener("change", finish)
-    }
-  }, [arriving])
+  const traveler = useRef<HTMLDivElement>(null)
+  const [arrival, setArrival] = useState<"login" | "credentials" | null>(null)
+  const [landingSize, setLandingSize] = useState(0)
   const [ready, setReady] = useState(false)
   const [path, setPath] = useState(
     typeof location !== "undefined" ? location.pathname : "/",
   )
+  const setup = me?.role === "admin" && !me.mustChangePassword && (
+    me.setup?.required || path.replace(/\/+$/, "") === SETUP_PATH ||
+    (path === HOME_PATH && new URLSearchParams(location.search).get("setup") === "1")
+  )
+  const finishArrival = useCallback(() => {
+    setLandingSize(setup ? traveler.current?.clientWidth ?? 0 : 0)
+    setArrival(null)
+  }, [setup])
+  useEffect(() => {
+    if (!arrival) return
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)")
+    // Setup normally advances on the traveler's animationend. Fall back if
+    // animations are interrupted or disabled by a browser override.
+    const timer = window.setTimeout(finishArrival, setup ? 1950 : 3450)
+    motion.addEventListener("change", finishArrival)
+    return () => {
+      window.clearTimeout(timer)
+      motion.removeEventListener("change", finishArrival)
+    }
+  }, [arrival, finishArrival, setup])
   const mobile = useMobile()
   const { mode, toggle } = useThemeMode()
   // The admin changed the team config while this tab was open: drop the
@@ -675,33 +686,39 @@ export function App() {
     )
   }
   function signedIn(next: Me) {
-    const setup = next.role === "admin" && (next.setup?.required || path === SETUP_PATH)
-    setArriving(!next.mustChangePassword && !setup &&
-      window.matchMedia("(prefers-reduced-motion: no-preference)").matches)
+    setLandingSize(0)
+    if (!next.mustChangePassword && window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+      setArrival(me?.mustChangePassword ? "credentials" : "login")
+    }
     setMe(next)
   }
 
-  // Keep the active form and its live canvas mounted over the incoming shell.
   const login = (
-    <LoginArrival.Provider value={arriving && me ? (me.language ?? "fr") : null}>
-      <Login onLogin={signedIn} />
-    </LoginArrival.Provider>
+    <LoginFrame
+      phase={arrival ? (setup ? "centering" : "dashboard") : setup ? "setup" : "form"}
+      language={me?.language}
+      traveler={traveler}
+      onCenter={finishArrival}
+    >
+      {me && (me.mustChangePassword || arrival === "credentials") ? (
+        <SetCredentials me={me} onSaved={signedIn} />
+      ) : me && setup && !arrival ? (
+        <SetupWizard
+          me={me}
+          traveler={traveler}
+          landingSize={landingSize}
+          onExit={(next, chat) => {
+            setLandingSize(0)
+            setMe(next)
+            replace(chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH)
+          }}
+        />
+      ) : (
+        <Login onLogin={signedIn} />
+      )}
+    </LoginFrame>
   )
-  if (!me) return login
-  if (me.mustChangePassword) return <SetCredentials me={me} onSaved={setMe} />
-
-  // First-run setup: a brand-new instance hands its admin the wizard before
-  // the shell exists. /setup relaunches it for any admin (Config link, URL).
-  if (me.role === "admin" && (me.setup?.required || path.replace(/\/+$/, "") === SETUP_PATH || (path === HOME_PATH && new URLSearchParams(location.search).get("setup") === "1")))
-    return (
-      <SetupWizard
-        me={me}
-        onExit={(next, chat) => {
-          setMe(next)
-          replace(chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH)
-        }}
-      />
-    )
+  if (!me || me.mustChangePassword || setup) return login
 
   // One shared, authenticated plugin list for the whole shell: the Apps view,
   // Settings → Plugins, Endpoints, and the chat composer all read this same
@@ -731,7 +748,7 @@ export function App() {
   )
   return (
     <>
-      {arriving && login}
+      {arrival && login}
       {dashboard}
     </>
   )

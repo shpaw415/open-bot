@@ -3,7 +3,7 @@ import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
-import { createContext, useContext, useEffect, useState } from "react"
+import { type RefObject, useEffect, useState } from "react"
 import AgentOrb from "./AgentOrb"
 import "./login.css"
 import { ApiHttpError, api, type Me } from "./api"
@@ -32,40 +32,28 @@ function ThemeToggle() {
   )
 }
 
-export const LoginArrival = createContext<string | null>(null)
-
-function SignInLayout({ children, action }: {
+// Keep the traveler at the same React position while the forms, second
+// factor and finally the setup wizard replace one another in the first slot.
+export function LoginFrame({ children, phase, language, traveler, onCenter }: {
   children: React.ReactNode
-  action?: React.ReactNode
+  phase: "form" | "dashboard" | "centering" | "setup"
+  language?: string
+  traveler: RefObject<HTMLDivElement | null>
+  onCenter: () => void
 }) {
-  const language = useContext(LoginArrival)
-  const arriving = language !== null
+  const arriving = phase === "dashboard" || phase === "centering"
+  const setup = phase === "setup"
   return (
-    <main className={arriving ? "ob-login ob-login-arriving" : "ob-login"}>
-      <div className="ob-login-entry" inert={arriving}>
-        <div className="ob-login-dust" aria-hidden="true">
-          {Array.from({ length: 48 }, (_, i) => (
-            <i key={i} style={{
-              left: `${(i * 37 + 9) % 101}%`,
-              top: `${(i * i * 13 + 17) % 103}%`,
-              animationDelay: `${-i * 1.7}s`,
-            }} />
-          ))}
-        </div>
-        <div className="ob-login-panel">
-          <header>
-            <img src="/logo-mark.png" alt="" width={28} height={28} />
-            <strong>open-bot</strong>
-            {action}
-            <ThemeToggle />
-          </header>
-          {children}
-        </div>
-      </div>
-      <aside className="ob-login-welcome">
-        <div className="ob-login-stage">
-        <div className="ob-login-orbit" aria-hidden="true">
-          <svg viewBox="-220 -220 440 440" fill="none" stroke="currentColor">
+    <main
+      className={setup ? "ob-setup-frame" : arriving ? "ob-login ob-login-arriving" : "ob-login"}
+      data-phase={phase}
+      inert={arriving}
+    >
+      {children}
+      <aside className={setup ? undefined : "ob-login-welcome"}>
+        <div className={setup ? undefined : "ob-login-stage"}>
+        {!setup && <div className="ob-login-orbit" aria-hidden="true">
+          <svg aria-hidden="true" viewBox="-220 -220 440 440" fill="none" stroke="currentColor">
             <circle r="200" opacity=".23" />
             <circle r="188" pathLength="180" strokeDasharray=".17 .83" strokeWidth="6" opacity=".48" />
             <circle r="162" opacity=".32" />
@@ -77,19 +65,55 @@ function SignInLayout({ children, action }: {
             </g>
             <path d="M0 -218 5 -208H-5Z M0 218 5 208H-5Z M-218 0h28 M218 0h-28" />
           </svg>
-        </div>
-        <div className="ob-login-traveler" aria-hidden="true">
+        </div>}
+        <div
+          ref={traveler}
+          className={setup ? "laya-traveler" : "ob-login-traveler"}
+          aria-hidden="true"
+          onAnimationEnd={(event) => {
+            if (phase === "centering" && event.animationName === "ob-login-center") onCenter()
+          }}
+        >
           <AgentOrb state="working" size={320} />
         </div>
-        <p aria-hidden={arriving}>Bienvenue <span>dans votre espace de travail</span></p>
-          {arriving && (
-            <div className="ob-login-hello" role="status">
+        {!setup && <p aria-hidden={arriving}>Bienvenue <span>dans votre espace de travail</span></p>}
+          {phase === "dashboard" && (
+            <output className="ob-login-hello">
               {language === "en" ? "Glad you’re here!" : "Heureux de vous retrouver !"}
-            </div>
+            </output>
           )}
         </div>
       </aside>
     </main>
+  )
+}
+
+function SignInLayout({ children, action }: {
+  children: React.ReactNode
+  action?: React.ReactNode
+}) {
+  return (
+    <div className="ob-login-entry">
+      <div className="ob-login-dust" aria-hidden="true">
+        {Array.from({ length: 48 }, (_, i) => {
+          const left = `${(i * 37 + 9) % 101}%`
+          return <i key={left} style={{
+            left,
+            top: `${(i * i * 13 + 17) % 103}%`,
+            animationDelay: `${-i * 1.7}s`,
+          }} />
+        })}
+      </div>
+      <div className="ob-login-panel">
+        <header>
+          <img src="/logo-mark.png" alt="" width={28} height={28} />
+          <strong>open-bot</strong>
+          {action}
+          <ThemeToggle />
+        </header>
+        {children}
+      </div>
+    </div>
   )
 }
 

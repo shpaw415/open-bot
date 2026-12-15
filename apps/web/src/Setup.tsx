@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { api, type Me } from "./api"
 import { dirtyForms } from "./dirty-form"
 import {
@@ -36,9 +36,13 @@ const delay = (ms: number) =>
 export function SetupWizard({
   me,
   onExit,
+  traveler,
+  landingSize = 0,
 }: {
   me: Me
   onExit: (next: Me, chat: boolean) => void
+  traveler?: RefObject<HTMLDivElement | null>
+  landingSize?: number
 }) {
   const [lang, setLang] = useState<SetupLang>(
     me.language === "en" ? "en" : "fr",
@@ -250,6 +254,7 @@ export function SetupWizard({
       className={`laya-stage${leaving ? " leaving" : ""}`}
       data-stage={stage}
       data-mood={mood}
+      data-arrival={(landingSize > 0 && welcome && intro === "ready") || undefined}
       lang={lang}
     >
       <header className="laya-bar">
@@ -295,6 +300,8 @@ export function SetupWizard({
       <div className="laya-scroll">
         <div className="laya-flow">
           <LayaScene
+            traveler={traveler}
+            landingSize={landingSize}
             sound={sound}
             mood={mood}
             central={welcome || finale}

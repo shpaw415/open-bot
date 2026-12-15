@@ -248,6 +248,24 @@ html[data-theme="light"] .ob-login-traveler canvas {
   animation: ob-login-center 1450ms 300ms cubic-bezier(.42, 0, .16, 1) forwards;
 }
 
+/* For first setup the traveler stays visible. Bring in the wizard's sky
+   behind it instead of fading the entire login over the dashboard. */
+.ob-login-arriving[data-phase="centering"] {
+  animation: none;
+}
+.ob-login-arriving[data-phase="centering"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--laya-sky);
+  animation: ob-login-night 1.25s .15s ease-out both;
+}
+html[data-theme="light"] .ob-login[data-phase="centering"] .ob-login-traveler canvas {
+  animation: ob-login-light 1s .5s ease-in-out forwards;
+}
+@keyframes ob-login-night { from { opacity: 0; } to { opacity: 1; } }
+@keyframes ob-login-light { to { filter: none; } }
+
 .ob-login-arriving .ob-login-dust i,
 .ob-login-arriving .ob-login-dial {
   animation-play-state: paused;

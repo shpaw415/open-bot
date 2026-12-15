@@ -1,19 +1,24 @@
-import { type RefObject, useEffect, useRef } from "react"
+import { type RefObject, useLayoutEffect, useRef } from "react"
+import AgentOrb from "./AgentOrb"
 import type { AmbientBed } from "./setup-ambient"
 
 type Mood = "idle" | "speaking" | "listening" | "thinking" | "success"
 const { sin, cos, PI } = Math
 const tau = PI * 2
 
-// The anchor participates in layout; the artwork lives on one uninterrupted
-// canvas. Ease toward the new anchor even when the next question is taller.
+// Move the login canvas and the ribbon origin together. Standalone wizard
+// mounts (e.g. a second pane) supply their own copy of the same AgentOrb.
 export function LayaScene({
+  traveler,
+  landingSize = 0,
   mood,
   sound,
   central,
   leaving,
   awake,
 }: {
+  traveler?: RefObject<HTMLDivElement | null>
+  landingSize?: number
   mood: Mood
   sound: RefObject<AmbientBed | null>
   central: boolean
@@ -22,9 +27,11 @@ export function LayaScene({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const anchor = useRef<HTMLDivElement>(null)
+  const local = useRef<HTMLDivElement>(null)
+  const orb = traveler ?? local
   const state = useRef({ mood, leaving, awake })
   state.current = { mood, leaving, awake }
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = canvas.current
     const slot = anchor.current
     const c = element?.getContext("2d")
@@ -43,9 +50,9 @@ export function LayaScene({
       y = 0,
       scale = 0,
       power = 0,
-      spin = 0,
       dawn = 0
     let impulse = -5
+    const start = performance.now()
 
     function bloom(
       ctx: CanvasRenderingContext2D,
@@ -100,69 +107,6 @@ export function LayaScene({
       c.restore()
     }
 
-    const orb = (t: number, m: Mood) => {
-      c.save()
-      c.scale(scale, scale)
-      bloom(c, 0, 0, 159, "119,58,212", 0.3 + power * 0.3)
-      bloom(c, -35, -8, 90, "222,101,173", 0.19)
-      const glass = c.createRadialGradient(5, -18, 5, 0, 0, 72)
-      glass.addColorStop(0, "#1c112f")
-      glass.addColorStop(0.56, "#100924")
-      glass.addColorStop(0.84, "#241044")
-      glass.addColorStop(1, "#572b7080")
-      c.beginPath()
-      c.arc(0, 0, 71, 0, tau)
-      c.fillStyle = glass
-      c.fill()
-      c.globalCompositeOperation = "lighter"
-      const ink = c.createLinearGradient(-72, -52, 62, 54)
-      const hues =
-        m === "listening"
-          ? ["#71f6db", "#69e5fa", "#a987ff", "#86e6fb", "#84efff"]
-          : ["#ff9994", "#ffabd9", "#a987ff", "#778aff", "#84efff"]
-      hues.forEach((s, i) => {
-        ink.addColorStop(i / 4, s)
-      })
-      c.strokeStyle = ink
-      for (let j = 0; j < 72; j++) {
-        const f = j / 71
-        c.lineWidth = 0.75
-        c.globalAlpha =
-          0.026 + 0.085 * cos(PI * f * 2) ** 12 + (j % 24 === 0 ? 0.15 : 0)
-        c.beginPath()
-        for (let i = 0; i <= 128; i++) {
-          const a = (i * tau) / 128
-          const d =
-            sin(a * 3 + f * 3.6 + spin * 0.54) * (8 + power * 5) +
-            cos(a * 2 - f * 5 - spin * 0.43) * 5 +
-            sin(a * 5 + spin * 0.39 + f * 3) * 2
-          const r = 63 + d + 5 * cos(f * tau + a + t * 0.23)
-          c.lineTo(r * cos(a), r * sin(a))
-        }
-        c.closePath()
-        c.stroke()
-      }
-      c.globalAlpha = 1
-      bloom(c, -56, -28, 32, "248,137,162", 0.42)
-      bloom(c, 42, 43, 33, "90,146,255", 0.42)
-      for (let j = 0; j < 32; j++) {
-        const u = j / 31
-        c.lineWidth = 0.74
-        c.globalAlpha = j === 0 ? 0.69 : 0.045 + 0.018 * cos(t + u * 6)
-        c.beginPath()
-        for (let i = 0; i <= 90; i++) {
-          const x = i / 45 - 1
-          const dy =
-            (1 - x * x) *
-            ((11 + power * 24) * sin(x * 4.6 + spin * 0.9 + u * 3.4) +
-              4 * cos(x * 7.2 - t + u * 5))
-          c.lineTo(x * 64, dy - 3 * x)
-        }
-        c.stroke()
-      }
-      c.restore()
-    }
-
     const draw = (now: number) => {
       const motion = !reduced.matches
       const t = motion ? now / 1000 : 1.8
@@ -170,36 +114,37 @@ export function LayaScene({
       const blend = motion && last ? 1 - Math.exp(-dt * 6) : 1
       const { mood, leaving, awake } = state.current
       const box = slot.getBoundingClientRect()
-      const center = leaving ? height - 70 : box.top + box.height / 2
+      const landing = motion && landingSize > 0 && now - start < 180
+      const center = landing ? height / 2 : leaving ? height - 70 : box.top + box.height / 2
       y += (center - y) * blend
       dawn += (Number(awake) - dawn) * blend
       power +=
         ((motion ? (sound.current?.energy() ?? 0) : 0) - power) *
         Math.min(1, dt * 14)
-      const size = leaving
-        ? 0.19
-        : (box.height / 170) *
-          (0.84 + 0.16 * dawn + power * 0.14 + 0.024 * sin(t * 1.25))
+      const size = landing ? landingSize / 320 : leaving ? 0.14 :
+        (box.height / 320) * (1.14 + power * 0.18)
       scale += (size - scale) * blend
-      spin = motion
-        ? spin + dt * (mood === "thinking" ? 3.6 : 1 + power * 2)
-        : t
+      if (orb.current) {
+        orb.current.style.transform = `translate(-50%, -50%) translateY(${y}px) scale(${scale})`
+        orb.current.style.opacity = String(Math.min(1, Math.max(0, (y - 42) / 55)))
+      }
       last = now
       c.clearRect(0, 0, width, height)
       c.save()
       c.translate(width / 2, y)
       ribbons(-1, t)
       ribbons(1, t)
+      bloom(c, 0, 0, 207 * scale, mood === "listening" ? "53,178,198" : "63,108,226", 0.25 + power * 0.34)
       const pulse = t - impulse
       if (motion && pulse >= 0 && pulse < 1.2) {
         c.strokeStyle = `rgba(235,196,255,${0.38 * (1 - pulse / 1.2) ** 2})`
         c.beginPath()
-        c.arc(0, 0, scale * 69 + pulse * 185, 0, tau)
+        c.arc(0, 0, scale * 108 + pulse * 185, 0, tau)
         c.stroke()
       }
       for (const [x, sy, r, a] of stars) {
         const orbit = a + t * 0.09
-        const radius = scale * (74 + 19 * sin(a * 32 + t * 0.35))
+        const radius = scale * (122 + 24 * sin(a * 32 + t * 0.35))
         const pull = r < 0.3 ? dawn : 0
         const px =
           ((x - 0.5) * width + 9 * cos(t * 0.16 + a)) * (1 - pull) +
@@ -215,7 +160,6 @@ export function LayaScene({
         c.arc(px, py, r * r * 1.1 + 0.35, 0, tau)
         c.fill()
       }
-      orb(t, mood)
       c.restore()
       if (motion && !document.hidden) frame = requestAnimationFrame(draw)
     }
@@ -238,6 +182,8 @@ export function LayaScene({
     const observer = new ResizeObserver(resize)
     observer.observe(element)
     observer.observe(slot)
+    if (slot.parentElement) observer.observe(slot.parentElement)
+    resize()
     const stage = slot.closest(".laya-stage")
     stage?.addEventListener("click", pulse)
     stage?.addEventListener("scroll", redraw, true)
@@ -251,10 +197,15 @@ export function LayaScene({
       document.removeEventListener("visibilitychange", resize)
       reduced.removeEventListener("change", resize)
     }
-  }, [sound])
+  }, [sound, orb, landingSize])
   return (
     <>
       <canvas ref={canvas} className="laya-silk" />
+      {!traveler && (
+        <div ref={local} className="laya-traveler" aria-hidden="true">
+          <AgentOrb state={mood === "thinking" ? "thinking" : "working"} size={320} />
+        </div>
+      )}
       <div
         ref={anchor}
         className={central ? "laya-anchor central" : "laya-anchor"}
