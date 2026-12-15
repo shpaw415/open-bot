@@ -7253,7 +7253,7 @@ export function Workspace({
                   >
                     {phase === "starting" ? (
                       <div className="ob-welcome">
-                        <CircularProgress size="32px" />
+                        <AgentOrb state="working" size={80} />
                         <output>Préparation de votre environnement…</output>
                       </div>
                     ) : phase === "sleeping" ? (
