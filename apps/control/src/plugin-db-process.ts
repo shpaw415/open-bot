@@ -111,6 +111,8 @@ async function handle(request: Request) {
       engine = PluginDbEngine.open(
         String(args.path ?? ""),
         args.spec as PluginDatabase,
+        undefined,
+        args.shared === true,
       )
       value = state()
     } else if (method === "state") value = state()

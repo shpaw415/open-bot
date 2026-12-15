@@ -3,6 +3,7 @@
 import { apiKeyAuth, touchApiKey } from "../../../../lib/auth"
 import { getPluginRow, getVersions } from "../../../../lib/db"
 import { hasLicense } from "../../../../lib/purchases"
+import { entitlement } from "../../../../lib/organizations"
 
 // Streams the security-reviewed release tarball stored in R2 at publish time
 // to open-bot instances, which extract the manifest's declared payload files
@@ -24,7 +25,30 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const row = await getPluginRow(DB, id)
   if (!row) return Response.json({ error: "plugin not found" }, { status: 404 })
   const priceCents = row.price_cents ?? 0
-  if (priceCents > 0) {
+  const url = new URL(context.request.url)
+  const version = url.searchParams.get("version") ?? row.latest_version
+  const organizationId = url.searchParams.get("organizationId")
+  if (organizationId !== null) {
+    if (!apiKey)
+      return Response.json(
+        { error: "instance account key required" },
+        { status: 401 },
+      )
+    const result = await entitlement(
+      DB,
+      apiKey.keyId,
+      row,
+      version,
+      undefined,
+      organizationId,
+    )
+    if (!result.ok) return result
+    if (!((await result.json()) as { licensed: boolean }).licensed)
+      return Response.json(
+        { error: "seat allocation required" },
+        { status: 402 },
+      )
+  } else if (priceCents > 0) {
     // The author's own key is a license (post-publish verification installs —
     // same owner_user_id identity the publish flow enforces).
     const author = Boolean(apiKey && row.owner_user_id === apiKey.userId)
@@ -40,8 +64,6 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
       )
     }
   }
-  const url = new URL(context.request.url)
-  const version = url.searchParams.get("version") ?? row.latest_version
   const versions = await getVersions(DB, id)
   const match = versions.find((item) => item.version === version)
   if (!match) {
@@ -58,6 +80,7 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
     return Response.json({ error: "artifact missing" }, { status: 404 })
   }
   const headers = new Headers()
+  headers.set("cache-control", "private, no-store")
   headers.set("content-type", "application/gzip")
   headers.set("x-artifact-version", match.version)
   if (match.artifact_sha256) {

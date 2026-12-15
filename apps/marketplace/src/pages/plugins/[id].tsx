@@ -1,5 +1,6 @@
 "use dynamic"
 import type { PluginManifest } from "@open-bot/plugin-kit"
+import { OrganizationCheckout } from "../../components/Organizations"
 import { useLoader } from "frame-master-plugin-cloudflare-pages-dynamic-ssr/client/hooks"
 import {
   createLoader,
@@ -1046,6 +1047,9 @@ export default function PluginDetail() {
           <FreeInstallCard pluginId={plugin.id} />
         )}
       </div>
+      {paid && (manifest.pricing?.organization ? (
+        <OrganizationCheckout key={plugin.id} plan={manifest.pricing.organization} pluginId={plugin.id} />
+      ) : <p className="mt-4 text-sm text-ink-2">Individual license only. Team pack distribution is unavailable.</p>)}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-4 lg:order-2 lg:self-start">
           <div className="flex flex-wrap gap-2 sm:hidden">

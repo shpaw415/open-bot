@@ -4518,6 +4518,9 @@ export function openDatabase(path: string) {
         })
         .run()
     },
+    atomic<T>(fn: () => T): T {
+      return sqlite.transaction(fn).immediate()
+    },
     getSetting(key: string): string | null {
       const row = orm
         .select()

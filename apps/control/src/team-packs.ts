@@ -1,0 +1,552 @@
+import type { Db, User } from "@open-bot/db"
+import type { EventHub } from "./events"
+import { HttpError } from "./http-error"
+import {
+  importSnapshot,
+  snapshotPlugin,
+  validatePackPlugin,
+} from "./pack-plugins"
+import { validatePackResources } from "./pack-resources"
+import {
+  audience,
+  type Catalog,
+  catalog,
+  catalogKey,
+  type Definition,
+  type Pack,
+} from "./pack-state"
+import { receipt, reconcile } from "./pack-sync"
+import { sha256 } from "./passwords"
+import {
+  listPersonas,
+  parseMcpList,
+  parsePersonaInput,
+  parseSkillList,
+} from "./personas"
+import { teamMode } from "./team"
+import { buildPrincipal, gatewayWrite } from "./viking-gateway"
+import { resolveSharedVikingUpstream } from "./viking-target"
+
+function check(
+  ok: unknown,
+  message = "Invalid pack input",
+  status = 400,
+): asserts ok {
+  if (!ok) throw new HttpError(status, message, "team_pack")
+}
+function permit(ok: unknown) {
+  check(ok, "Not authorized", 403)
+}
+function ids(value: unknown, allowed?: string[]) {
+  check(
+    Array.isArray(value) &&
+      value.every(
+        (s) => typeof s === "string" && (!allowed || allowed.includes(s)),
+      ),
+    "Invalid selection",
+  )
+  return [...new Set<string>(value)]
+}
+function label(name: unknown) {
+  check(
+    typeof name === "string" && name.trim() && name.length <= 80,
+    "Expected a name (1–80 characters)",
+  )
+  return name.trim()
+}
+function definition(db: Db, d: Partial<Definition>): Definition {
+  const name = label(d.name)
+  const { priority = 0, description = "", plugins = [], personas = [] } = d
+  check(
+    Number.isSafeInteger(priority) &&
+      typeof description === "string" &&
+      description.length <= 1000,
+  )
+  check(Array.isArray(plugins) && Array.isArray(personas))
+  for (const p of plugins) validatePackPlugin(db, p)
+  const seen = new Set<string>()
+  return {
+    name,
+    description,
+    priority,
+    essential: d.essential === true,
+    allowCopies: d.allowCopies === true,
+    allowAdditions: d.allowAdditions === true,
+    dependencies: ids(d.dependencies ?? []),
+    resources: validatePackResources(db, d.resources ?? {}),
+    plugins: plugins.map(
+      ({ id, version, scope, groupId, snapshot, settings }) => ({
+        settings,
+        id,
+        version,
+        scope,
+        groupId,
+        snapshot,
+      }),
+    ),
+    personas: personas.map((item) => {
+      const parsed = parsePersonaInput(item.name, item.instruction)
+      if ("error" in parsed) throw new HttpError(400, parsed.error, "persona")
+      const skills = parseSkillList(item.skills ?? null),
+        mcp = parseMcpList(item.mcp ?? null)
+      check(!("error" in skills) && !("error" in mcp), "Invalid scope")
+      const id = item.id ?? crypto.randomUUID()
+      check(
+        typeof id === "string" &&
+          /^[a-z0-9_-]{1,80}$/.test(id) &&
+          !seen.has(id),
+        "Invalid or repeated persona ID",
+      )
+      seen.add(id)
+      return {
+        ...parsed,
+        id,
+        ...skills,
+        ...mcp,
+        skillsNone: item.skillsNone === true,
+        mcpNone: item.mcpNone === true,
+      }
+    }),
+  }
+}
+function validateGraph(c: Catalog) {
+  const done = new Set<string>(),
+    path = new Set<string>()
+  function visit(id: string) {
+    if (done.has(id)) return
+    const p = c.packs.find((a) => a.id === id)
+    check(p && !path.has(id), "Missing or circular dependency")
+    path.add(id)
+    for (const content of [
+      p.draft,
+      p.history[p.live - 1]?.content,
+      p.trial ? p.history.at(-1)?.content : null,
+    ])
+      for (const child of content?.dependencies ?? []) visit(child)
+    path.delete(id)
+    done.add(id)
+  }
+  for (const p of c.packs) visit(p.id)
+}
+function audit(db: Db) {
+  return JSON.parse(db.getSetting("pack_audit") ?? "[]") as {
+    actor: string
+    at: number
+    op: string
+    id: string
+    origin: string
+  }[]
+}
+function view(db: Db, c: Catalog, u: User, agent: boolean) {
+  const admin = u.role === "admin",
+    me = u.id
+  const { direct, packs } = audience(db, c, me)
+  const users =
+    admin || (!agent && c.packs.some((p) => p.managers.includes(me)))
+      ? db.listUsers().map(({ id, email }) => ({
+          id,
+          email,
+          sync: admin ? receipt(db, id) : undefined,
+        }))
+      : []
+  return {
+    admin,
+    me,
+    version: c.version,
+    canCreate: admin || (!agent && c.creators.includes(me)),
+    creators: admin ? c.creators : undefined,
+    users,
+    sync: receipt(db, me),
+    groups: admin
+      ? c.groups
+      : users.length
+        ? c.groups.map((g) => ({ ...g, members: [] }))
+        : [],
+    audit: admin ? audit(db) : [],
+    projects:
+      admin || users.length
+        ? db.listVikingProjects().map(({ id, name }) => ({ id, name }))
+        : [],
+    sources: admin
+      ? {
+          personas: listPersonas(db, me)
+            .filter(
+              (x) =>
+                !x.plugin &&
+                !x.builtin &&
+                !db.getSetting(`pack_owner:${me}:${x.id}`),
+            )
+            .map(({ id, name }) => ({ id, name })),
+          plugins: db.installedPlugins(me).map((x) => x.pluginId),
+        }
+      : undefined,
+    packs: c.packs
+      .map((p) => {
+        const manager = admin || (!agent && p.managers.includes(me)),
+          editor = manager || (!agent && p.editors.includes(me))
+        const current = packs.find((x) => x.id === p.id),
+          published = current ?? p.history[p.live - 1]?.content
+        const offered = direct.includes(p) && !!published
+        if (!editor && !current && !offered && !(p.discoverable && published))
+          return null
+        const content = editor ? p.draft : published
+        if (!content) return null
+        return {
+          id: p.id,
+          name: content.name,
+          description: content.description,
+          active: !!current,
+          offered,
+          requested: p.requests.includes(me),
+          mode: p.mode,
+          revision: current?.revision ?? p.live,
+          manager,
+          editor,
+          items:
+            current || offered
+              ? {
+                  personas: published?.personas.map((x) => x.name),
+                  plugins: published?.plugins.map(({ id, scope }) => ({
+                    id,
+                    scope: scope ?? "personal",
+                  })),
+                  resources: Object.keys(published?.resources ?? {}),
+                }
+              : undefined,
+          draft: editor ? p.draft : undefined,
+          policy: manager
+            ? {
+                targets: p.targets,
+                requests: p.requests,
+                auto: p.auto,
+                discoverable: p.discoverable,
+                inherit: p.inherit,
+                editors: p.editors,
+                managers: p.managers,
+                trial: p.trial,
+              }
+            : undefined,
+          history: manager ? p.history : undefined,
+        }
+      })
+      .filter(Boolean),
+  }
+}
+
+type Change = Partial<Pack> & {
+  snapshots?: Record<string, string>
+  approval?: string
+  preview?: boolean
+  op: string
+  version: number
+  name: string
+  members: string[]
+  enabled: boolean
+  revision: number
+  source: string
+  userId: string
+}
+export async function handlePacks(
+  req: Request,
+  db: Db,
+  user: User,
+  agent = false,
+  hub?: EventHub,
+) {
+  try {
+    if (req.method === "POST")
+      permit(
+        req.headers.get("sec-fetch-site") !== "cross-site" &&
+          req.headers.get("content-type")?.split(";")[0] === "application/json",
+      )
+    const b = req.method === "POST" ? ((await req.json()) as Change) : null
+    const u = db.userById(user.id)
+    check(
+      u && !u.disabled && teamMode(db) === "team",
+      "Team mode required",
+      403,
+    )
+    const me = u.id,
+      admin = u.role === "admin",
+      c = catalog(db)
+    if (req.method === "GET") return Response.json(view(db, c, u, agent))
+    permit(!agent || admin)
+    check(b && typeof b.op === "string")
+    check(
+      b.version === c.version,
+      "Packs changed. Refresh before editing.",
+      409,
+    )
+    const people = db.listUsers().map((x) => x.id)
+    const groups = c.groups.map((g) => g.id)
+    const { op } = b
+    let id = b.id ?? crypto.randomUUID()
+    const p = c.packs.find((p) => p.id === id)
+    const manager = admin || p?.managers.includes(me)
+    const editor = manager || p?.editors.includes(me)
+    if (op === "export") {
+      permit(admin)
+      check(p)
+      const snapshots: Record<string, string> = {}
+      for (const pin of p.draft.plugins)
+        if (pin.snapshot) {
+          validatePackPlugin(db, pin)
+          snapshots[pin.snapshot] =
+            db.getSetting(`pack_snapshot:${pin.snapshot}`) ?? ""
+        }
+      return Response.json(
+        { format: "team-pack-v1", draft: p.draft, snapshots },
+        { headers: { "cache-control": "no-store" } },
+      )
+    }
+    if (
+      agent &&
+      ([
+        "publish",
+        "rollback",
+        "promote",
+        "assign",
+        "delete",
+        "creators",
+        "group",
+        "transfer",
+      ].includes(op) ||
+        p?.auto)
+    ) {
+      const { approval, preview, ...change } = b
+      const context = `Team Packs ${op} · ${p?.draft.name ?? b.name ?? "team"} · ${sha256(JSON.stringify([me, change, people.map((uid) => [uid, db.userVikingProjectMemberships(uid).map((m) => m.projectId)])]))}`
+      if (preview)
+        return Response.json({
+          context,
+          targets: b.targets ?? p?.targets,
+          members: b.members,
+          version: c.version,
+        })
+      const q = approval && db.userQuestion(approval, me)
+      check(
+        q &&
+          q.source === "thread" &&
+          q.spec.kind === "approval" &&
+          q.answer === "Approved once" &&
+          q.spec.context === context &&
+          q.answeredAt &&
+          Date.now() - q.answeredAt < 900000,
+        "Preview the change and confirm the exact operation with ob-ask",
+        403,
+      )
+    } else if (b.preview)
+      return Response.json({ confirmation: false, version: c.version })
+    if (op === "group") {
+      permit(admin)
+      const g = c.groups.find((g) => g.id === id)
+      check(g || !b.id)
+      const data = { id, name: label(b.name), members: ids(b.members, people) }
+      if (g) Object.assign(g, data)
+      else c.groups.push(data)
+    } else if (op === "creators") {
+      permit(admin)
+      c.creators = ids(b.members, people)
+    } else if (op === "sync") {
+      permit(admin)
+      check(!b.userId || people.includes(b.userId))
+    } else if (op === "create" || op === "import") {
+      permit(admin || c.creators.includes(me))
+      id = crypto.randomUUID()
+      const draft = db.atomic(() => {
+        if (op === "import" && b.snapshots) {
+          permit(admin)
+          for (const pin of b.draft?.plugins ?? [])
+            if (pin.snapshot)
+              importSnapshot(db, pin, b.snapshots[pin.snapshot] ?? "")
+        }
+        return definition(db, b.draft ?? { name: b.name })
+      })
+      c.packs.push({
+        id,
+        draft,
+        live: 0,
+        history: [],
+        targets: [],
+        requests: [],
+        mode: "required",
+        choices: {},
+        inherit: [],
+        editors: [me],
+        managers: [],
+        auto: false,
+        discoverable: false,
+      })
+    } else {
+      check(p, "Unknown pack", 404)
+      if (op === "request") {
+        permit(p.discoverable && p.live)
+        if (!p.requests.includes(me)) p.requests.push(me)
+      } else if (op === "choose") {
+        permit(p.mode !== "required" && audience(db, c, me).direct.includes(p))
+        check(typeof b.enabled === "boolean")
+        p.choices[me] = b.enabled
+      } else if (op === "delete") {
+        permit(admin)
+        c.packs = c.packs.filter((x) => x !== p)
+      } else if (op === "assign") {
+        permit(manager)
+        p.targets = ids(b.targets, [
+          "*",
+          ...people.map((x) => `user:${x}`),
+          ...groups.map((x) => `group:${x}`),
+          ...db.listVikingProjects().map((x) => `project:${x.id}`),
+        ])
+        p.requests = p.requests.filter((x) => !p.targets.includes(`user:${x}`))
+        if (b.mode) {
+          check(["available", "recommended", "required"].includes(b.mode))
+          p.mode = b.mode
+        }
+        if (admin) {
+          if (b.editors) p.editors = ids(b.editors, people)
+          if (b.managers) p.managers = ids(b.managers, people)
+          if (b.inherit) p.inherit = ids(b.inherit, p.draft.dependencies)
+          if (b.discoverable !== undefined)
+            p.discoverable = b.discoverable === true
+          if (b.auto !== undefined) p.auto = b.auto === true
+        }
+      } else if (op === "promote") {
+        permit(admin && p.trial)
+        p.live = p.history.length
+        delete p.trial
+      } else {
+        permit(editor)
+        if (op === "snapshot") {
+          permit(admin)
+          const plugin = await snapshotPlugin(db, me, b.source)
+          p.draft.plugins = [
+            ...p.draft.plugins.filter((x) => x.id !== plugin.id),
+            plugin,
+          ]
+        } else if (op === "transfer") {
+          permit(admin)
+          const row = listPersonas(db, me).find((x) => x.id === b.source)
+          check(
+            row &&
+              !row.builtin &&
+              !row.plugin &&
+              !db.getSetting(`pack_owner:${me}:${row.id}`),
+          )
+          check(
+            !c.packs.some((x) => x.draft.personas.some((a) => a.id === row.id)),
+            "Already linked",
+          )
+          p.draft = definition(db, {
+            ...p.draft,
+            personas: [...p.draft.personas, row],
+          })
+        } else if (op === "rollback") {
+          permit(manager)
+          const rev = p.history[b.revision - 1]
+          check(rev)
+          p.draft = definition(db, rev.content)
+        } else if (op === "save" || op === "publish")
+          p.draft = definition(db, b.draft ?? p.draft)
+        else check(false, "Unknown operation")
+        if (op === "publish" || op === "rollback" || (p.auto && manager)) {
+          permit(manager)
+          permit(
+            admin ||
+              (!p.draft.plugins.length &&
+                !Object.keys(p.draft.resources).length &&
+                !p.draft.dependencies.length),
+          )
+          check(!b.trial || (admin && groups.includes(b.trial)))
+          p.history.push({ content: p.draft, at: Date.now(), actor: me })
+          p.trial = b.trial || undefined
+          if (!p.trial) p.live = p.history.length
+        }
+      }
+    }
+    validateGraph(c)
+    for (const uid of people) audience(db, c, uid)
+    if (
+      p &&
+      p.live &&
+      p.live !== catalog(db).packs.find((x) => x.id === id)?.live &&
+      op !== "delete"
+    ) {
+      for (const doc of p.history[p.live - 1]?.content.resources.documents ??
+        []) {
+        if (doc.mode !== "knowledge" || !doc.projectId) continue
+        permit(admin)
+        const project = db.vikingProjectById(doc.projectId)
+        check(
+          project && project.archivedAt === null,
+          "Missing knowledge project",
+        )
+        const ctx = {
+          db,
+          user: u,
+          principal: buildPrincipal(db, u),
+          upstream: await resolveSharedVikingUpstream(db),
+          fetchImpl: fetch,
+          publicBaseUrl: "",
+        }
+        const result = await gatewayWrite(
+          ctx,
+          `viking://resources/projects/${project.slug}/team-packs/${p.id}/${doc.name}`,
+          { content: doc.content, mode: "replace", wait: false },
+        )
+        check(
+          result.status >= 200 && result.status < 300,
+          "Knowledge project write failed",
+          502,
+        )
+      }
+    }
+    db.atomic(() => {
+      check(c.version === catalog(db).version, "Concurrent change", 409)
+      permit(
+        teamMode(db) === "team" &&
+          db.userById(me)?.role === u.role &&
+          !db.userById(me)?.disabled,
+      )
+      if (op === "transfer")
+        db.setSetting(`pack_origin:${me}:${id}:${b.source}`, b.source)
+      c.version++
+      db.setSetting(catalogKey, JSON.stringify(c))
+      db.setSetting(
+        "pack_audit",
+        JSON.stringify(
+          [
+            {
+              at: Date.now(),
+              actor: me,
+              origin: agent ? "agent" : "dashboard",
+              op,
+              id,
+            },
+            ...audit(db),
+          ].slice(0, 1000),
+        ),
+      )
+    })
+    for (const uid of people)
+      void reconcile(
+        db,
+        c,
+        uid,
+        op === "sync" && (!b.userId || uid === b.userId),
+        false,
+        hub,
+      )?.catch(console.error)
+    return Response.json({ ...view(db, c, u, agent), changed: id })
+  } catch (e) {
+    if (e instanceof HttpError)
+      return Response.json({ error: e.message }, { status: e.status })
+    return Response.json(
+      {
+        error:
+          e instanceof Error && !(e instanceof TypeError)
+            ? e.message
+            : "Invalid pack request",
+      },
+      { status: 400 },
+    )
+  }
+}

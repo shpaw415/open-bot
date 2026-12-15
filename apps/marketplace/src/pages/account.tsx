@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
+import { Organizations } from "../components/Organizations"
 import {
   AccountSkeleton,
   Badge,
@@ -467,6 +468,7 @@ export default function Account() {
               ) : null}
             </Card>
 
+            {keys.phase === "ok" && <Organizations keys={keys.data} />}
             <Card className="mt-6 p-6">
               <SectionHeading label="Purchases" />
               <p className="mt-2 text-[13px] leading-5 text-ink-2">

@@ -1,0 +1,73 @@
+.tp {
+  max-width: 860px;
+  margin: 12px auto;
+  overflow-wrap: anywhere;
+}
+.tp fieldset {
+  border: 0;
+  min-width: 0;
+  padding: 0;
+}
+.tp header,
+.tp form,
+.tp-options {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.tp header strong {
+  font-size: 1.15rem;
+  margin-right: auto;
+}
+.tp details {
+  margin: 10px 0;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  border-radius: 14px;
+}
+.tp summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.tp form {
+  margin-block: 14px;
+}
+.tp form > :is(label, details, div, h4) {
+  width: 100%;
+  margin: 0;
+}
+.tp :is(input:not([type="checkbox"]), textarea, select, button) {
+  max-width: 100%;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  font: inherit;
+  color: inherit;
+  box-sizing: border-box;
+}
+.tp textarea,
+.tp label > input:not([type="checkbox"]) {
+  display: block;
+  width: 100%;
+  margin-block: 6px;
+}
+.tp button {
+  cursor: pointer;
+  margin: 3px;
+}
+.tp button:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.tp form > button {
+  background: var(--ob-primary, #3755b9);
+  color: white;
+}
+.tp [role="alert"] {
+  color: #d25443;
+}
+.tp option {
+  background: Canvas;
+  color: CanvasText;
+}

@@ -75,6 +75,30 @@
           "minimum": 99,
           "maximum": 50000,
           "description": "Price in integer USD cents ($0.99–$500). Change by shipping a new version."
+        },
+        "organization": {
+          "description": "Opt in to team packs. One-time USD cents for unlimited access, per seat, or per fixed bundle in increasing seat order.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["model"],
+          "properties": {
+            "model": { "enum": ["unlimited", "per-seat", "tiered"] },
+            "amount": { "type": "integer", "minimum": 99, "maximum": 50000 },
+            "tiers": {
+              "type": "array", "minItems": 1, "maxItems": 32,
+              "items": {
+                "type": "object", "additionalProperties": false,
+                "required": ["seats", "amount"],
+                "properties": {
+                  "seats": { "type": "integer", "minimum": 1, "maximum": 1000000 },
+                  "amount": { "type": "integer", "minimum": 99, "maximum": 50000 }
+                }
+              }
+            }
+          },
+          "if": { "properties": { "model": { "const": "tiered" } } },
+          "then": { "required": ["tiers"], "not": { "required": ["amount"] } },
+          "else": { "required": ["amount"], "not": { "required": ["tiers"] } }
         }
       }
     },

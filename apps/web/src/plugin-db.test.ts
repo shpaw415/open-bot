@@ -50,9 +50,13 @@ function control(initial: PluginDatabase = spec) {
     if (offline) return Response.json({ error: "unreachable" }, { status: 502 })
     const url = new URL(path, "http://x")
     const action = url.pathname.split("/").at(-1)
-    calls.push(`${init?.method ?? "GET"} ${action}`)
+    calls.push(
+      `${init?.method ?? "GET"} ${url.searchParams.has("access") ? "access" : action}`,
+    )
     if (action === "state") {
       return Response.json({
+        binding: "personal",
+        shared: false,
         schema: server.schema(),
         cursor: server.cursor(),
         floor: server.floor(),

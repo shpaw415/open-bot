@@ -26,6 +26,7 @@ export async function handleTours(req:Request,url:URL,db:Db,user:User,agent=fals
   const org='tour:organization:catalog', custom=`tour_custom:${user.id}`
   const list=(key:string)=>read<Tour[]>(db,key,[])
   const tours=[...builtins.filter(t=>admin||t.group!=='admin'),...list(org),...list(custom),...db.installedPlugins(user.id).flatMap(p=>p.enabled?(p.applied?.tours??[]) as Tour[]:[])]
+  if(team)tours.push(...list(`pack_tours:${user.id}`))
   if(req.method==='GET'){
     if(agent)return json({tours,names,pages:pages.filter(p=>p!=='/admin')})
     if(url.searchParams.has('stats')){
@@ -55,7 +56,7 @@ export async function handleTours(req:Request,url:URL,db:Db,user:User,agent=fals
   const tour=tours.find(t=>keyOf(t)===body.key)
   const step=tour?.steps.find(s=>s.id===body.step)
   if(body.op==='auto'&&typeof body.auto==='boolean')state.auto=body.auto
-  else if(body.op==='remove'&&tour&&(tour.group==='personal'||(admin&&tour.group==='org'))){
+  else if(body.op==='remove'&&tour&&!tour.id.startsWith('pack.')&&(tour.group==='personal'||(admin&&tour.group==='org'))){
     const key=tour.group==='org'?org:custom
     db.setSetting(key,JSON.stringify(list(key).filter(t=>t.id!==tour.id)))
   }else if(body.op==='seen'&&(tour||body.key==='welcome')){

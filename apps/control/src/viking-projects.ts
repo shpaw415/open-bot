@@ -7,7 +7,7 @@ import type {
   VikingProjectVisibility,
 } from "@open-bot/db"
 import { HttpError } from "./http-error"
-import { getTeamConfig, sharedVikingActive } from "./team"
+import { getTeamConfig, sharedVikingActive, teamMode } from "./team"
 
 export const PROJECT_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,62}$/
 export const PROJECT_NAME_MAX = 80
@@ -76,12 +76,26 @@ export function effectiveProjectRole(
   user: Pick<User, "id" | "role" | "disabled">,
   project: VikingProjectRow,
   membership: VikingProjectMemberRow | null,
+  packRole?: "viewer" | "editor",
 ): VikingProjectRole | null {
   if (user.disabled) return null
   if (user.role === "admin") return "admin"
+  if (membership?.role === "admin") return "admin"
+  if (packRole === "editor") return "editor"
   if (membership) return membership.role
+  if (packRole === "viewer") return "viewer"
   if (project.visibility === "company") return "viewer"
   return null
+}
+
+// Assignment targeting reads direct memberships only. Pack grants are a
+// separate projection and never create or replace a membership row.
+function packRoles(db: Db, userId: string) {
+  if (teamMode(db) !== "team") return new Map<string, "viewer" | "editor">()
+  const grants: [string, "viewer" | "editor"][] = JSON.parse(
+    db.getSetting(`pack_grants:${userId}`) ?? "[]",
+  )
+  return new Map(grants)
 }
 
 export function projectAccessFromRole(
@@ -109,7 +123,12 @@ export function resolveUserProjectAccess(
   const project = db.vikingProjectBySlug(normalized)
   if (!project) return null
   const membership = db.vikingProjectMember(project.id, user.id)
-  const role = effectiveProjectRole(user, project, membership)
+  const role = effectiveProjectRole(
+    user,
+    project,
+    membership,
+    packRoles(db, user.id).get(project.id),
+  )
   if (!role) return null
   return projectAccessFromRole(project, role)
 }
@@ -125,11 +144,13 @@ export function accessibleVikingProjects(
     db.userVikingProjectMemberships(user.id).map((row) => [row.projectId, row]),
   )
   const out: EffectiveProjectAccess[] = []
+  const grants = packRoles(db, user.id)
   for (const project of projects) {
     const role = effectiveProjectRole(
       user,
       project,
       memberships.get(project.id) ?? null,
+      grants.get(project.id),
     )
     if (!role) continue
     out.push(projectAccessFromRole(project, role))
@@ -209,7 +230,12 @@ export function resolveThreadVikingProject(
   const project = db.vikingProjectById(binding.projectId)
   if (!project) return null
   const membership = db.vikingProjectMember(project.id, user.id)
-  const role = effectiveProjectRole(user, project, membership)
+  const role = effectiveProjectRole(
+    user,
+    project,
+    membership,
+    packRoles(db, user.id).get(project.id),
+  )
   if (!role) return null
   return projectAccessFromRole(project, role)
 }

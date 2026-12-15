@@ -1218,6 +1218,15 @@ async function settleCronNotice(
       )
     }
     db.settleCronNotice(current.id, text, delivery)
+    if (current.jobId)
+      deliverPackResult(
+        db,
+        hub,
+        current.userId,
+        current.jobId,
+        current.jobName,
+        text,
+      )
     hub?.emit(current.userId, { type: "cron.notices" })
     return { done: true, busy }
   } finally {
@@ -1386,6 +1395,7 @@ export async function fireCronJob(
             viewedAt: null,
           })
           hub?.emit(job.userId, { type: "cron.notices" })
+          deliverPackResult(db, hub, job.userId, job.id, job.name, text)
         }
       } else if (runKind === "auto") {
         const decision = autoRunDecision(ran.output)
@@ -1534,4 +1544,42 @@ export function startCronScheduler(db: Db, hub?: EventHub) {
       }
     })()
   }, SWEEP_MS)
+}
+
+import { audience as packAudience, catalog as packCatalog } from "./pack-state"
+
+function deliverPackResult(
+  db: Db,
+  hub: EventHub | undefined,
+  owner: string,
+  jobId: string,
+  name: string,
+  text: string,
+) {
+  const raw = db.getSetting(`pack_delivery:${jobId}`)
+  if (!raw) return
+  const { pack, recipients } = JSON.parse(raw) as {
+    pack: string
+    recipients: string[]
+  }
+  const c = packCatalog(db)
+  const assigned = (id: string) =>
+    db.userById(id)?.disabled === false &&
+    packAudience(db, c, id).packs.some((x) => x.id === pack)
+  if (!assigned(owner) || !db.cronJobById(jobId, owner)?.enabled) return
+  for (const userId of new Set(recipients))
+    if (userId !== owner && assigned(userId)) {
+      db.createCronNotice({
+        id: crypto.randomUUID(),
+        userId,
+        jobId,
+        jobName: name,
+        runSessionId: null,
+        deliverySessionId: null,
+        summary: text,
+        createdAt: Date.now(),
+        viewedAt: null,
+      })
+      hub?.emit(userId, { type: "cron.notices" })
+    }
 }

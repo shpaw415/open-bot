@@ -10,6 +10,7 @@ import { type MirrorSql, PluginDbMirror } from "../../web/src/plugin-db-engine"
 import { httpErrorResponse } from "./http-error"
 import {
   deleteAllPluginDatabases,
+  deleteUserPluginDatabases,
   handlePluginDb,
   handlePluginDbPage,
   pluginDatabasePath,
@@ -208,6 +209,133 @@ const serverDump = async () => {
 }
 
 describe("a plugin database, end to end", () => {
+  test("shared ledgers isolate groups, reject stale clients and survive rollback and reset", async () => {
+    const scopes = new Map([
+      ["amy", "amy"],
+      ["bob", "group:accounting"],
+      ["sam", "group:sales"],
+    ])
+    const resolve = (_: Db, id: string) => scopes.get(id) ?? null
+    let schema = spec
+    const row = (userId: string) => ({
+      userId,
+      enabled: true,
+      manifest: { dashboard: { database: schema } },
+    })
+    const store = {
+      installedPlugin: row,
+      installedPluginsByPluginId: () =>
+        ["amy", "bob", "sam", "outsider"].map(row),
+    } as unknown as Db
+    const recipients: string[] = []
+    const bus = {
+      emit: (id: string) => {
+        recipients.push(id)
+      },
+    }
+    let offline = false
+    const frame = (id: string) =>
+      new PluginDbClient("notes-pro", id, {
+        worker: frameWorker,
+        fetch: async (path, init) => {
+          if (offline) throw new Error("offline")
+          const url = new URL(path, "http://x")
+          return (
+            (await handlePluginDb(
+              new Request(url, init),
+              url,
+              store,
+              { id },
+              bus,
+              resolve,
+            )) ?? new Response(null, { status: 404 })
+          )
+        },
+      })
+    const token = "c".repeat(64)
+    registerPageTokenForTests("amy", "notes-pro", token)
+    const page = (action: string, sql: string) => {
+      const url = new URL(`http://x/api/plugins/db/${action}`)
+      return handlePluginDbPage(
+        new Request(url, {
+          method: "POST",
+          headers: { "x-open-bot-page-token": token },
+          body: JSON.stringify({ sql }),
+        }),
+        url,
+        store,
+        bus,
+        resolve,
+      )
+    }
+    const ids = "SELECT id FROM notes ORDER BY id"
+    const add = (id: string) => [
+      { sql: "INSERT INTO notes(id) VALUES (?)", params: [id] },
+    ]
+    const personal = frame("amy")
+    await personal.write(add("private"))
+    scopes.set("amy", "group:accounting")
+    await expect(personal.write(add("stale"))).rejects.toMatchObject({
+      status: 409,
+    })
+    const amy = frame("amy"),
+      bob = frame("bob"),
+      sales = frame("sam")
+    recipients.length = 0
+    await amy.write(add("ledger"))
+    expect(recipients).toEqual(["amy", "bob"])
+    await bob.sync()
+    expect(await bob.query(ids)).toEqual([{ id: "ledger" }])
+    await sales.sync()
+    expect(sales.cursor).toBe(0)
+    expect(await sales.query(ids)).toEqual([])
+    recipients.length = 0
+    expect(
+      (await page("exec", "INSERT INTO notes(id) VALUES ('page')")).status,
+    ).toBe(200)
+    expect(recipients).toEqual(["amy", "bob"])
+    await bob.write(add("peer"))
+    await amy.sync()
+    expect(await amy.query(ids)).toEqual([
+      { id: "ledger" },
+      { id: "page" },
+      { id: "peer" },
+    ])
+    offline = true
+    await expect(amy.query(ids)).rejects.toThrow("offline")
+    scopes.delete("amy")
+    offline = false
+    await expect(amy.query(ids)).rejects.toMatchObject({ status: 404 })
+    expect(amy.closed).toBe(true)
+    expect(amy.cursor).toBe(0)
+    await expect(amy.sync()).rejects.toThrow()
+    await expect(amy.write(add("after"))).rejects.toThrow()
+    await expect(frame("amy").sync()).rejects.toMatchObject({ status: 404 })
+    expect((await page("query", ids)).status).toBe(404)
+    expect((await page("exec", "DELETE FROM notes")).status).toBe(404)
+    scopes.set("amy", "amy")
+    const restored = frame("amy")
+    await restored.ready()
+    expect(await restored.query(ids)).toEqual([{ id: "private" }])
+    deleteUserPluginDatabases("amy")
+    schema = structuredClone(spec)
+    schema.tables[0]?.columns.push({ name: "added", type: "integer" })
+    await bob.write([{ sql: "UPDATE notes SET added=42" }])
+    schema = spec
+    stopPluginDatabases()
+    const rollback = frame("bob")
+    await rollback.ready()
+    expect(await rollback.query("SELECT added FROM notes")).toEqual(
+      Array(3).fill({ added: 42 }),
+    )
+    schema = structuredClone(spec)
+    const column = schema.tables[0]?.columns[2]
+    if (column) column.type = "text"
+    await expect(frame("bob").sync()).rejects.toThrow(
+      "Incompatible shared database schema",
+    )
+    for (const client of [bob, sales, restored, rollback]) client.dispose()
+  })
   const a = frame("user-a")
   const b = frame("user-a")
   afterAll(() => {

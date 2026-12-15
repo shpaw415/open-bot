@@ -19,17 +19,22 @@ import { type MirrorSql, PluginDbMirror } from "./plugin-db-engine"
 
 let mirror: PluginDbMirror | null = null
 
-async function open(identity: string, pluginId: string) {
+async function open(identity: string, pluginId: string, shared: boolean) {
   const module = await SQLiteESMFactory({
     locateFile: (name: string) => `/message-db/v1/${name}`,
   })
   const sqlite = SQLite.Factory(module)
   const name = `open-bot-plugin-v1-${encodeURIComponent(identity)}-${pluginId}`
-  const vfs = new IDBBatchAtomicVFS(name)
-  vfs.mxPathName = 1024
-  sqlite.vfs_register(vfs, true)
-  const filename = `plugin-${(await contentVersion(`${identity}:${pluginId}`)).slice(0, 16)}.sqlite3`
-  const db = await sqlite.open_v2(filename, undefined, name)
+  // Shared rows never enter IndexedDB. Terminating this worker clears the
+  // whole mirror, even when another tab still has its own connection.
+  async function persistent() {
+    const vfs = new IDBBatchAtomicVFS(name)
+    vfs.mxPathName = 1024
+    sqlite.vfs_register(vfs, true)
+    const filename = `plugin-${(await contentVersion(`${identity}:${pluginId}`)).slice(0, 16)}.sqlite3`
+    return sqlite.open_v2(filename, undefined, name)
+  }
+  const db = shared ? await sqlite.open_v2(":memory:") : await persistent()
 
   // Plugin SQL is not a fixed set: every statement is prepared, run and
   // finalized — nothing is kept across calls.
@@ -103,7 +108,7 @@ self.onmessage = async (event: MessageEvent) => {
   try {
     let value: unknown
     if (method === "open") {
-      value = await open(String(args[0]), String(args[1]))
+      value = await open(String(args[0]), String(args[1]), args[2] === true)
     } else if (!mirror) {
       throw new Error("the database was not opened")
     } else if (method === "schema") {

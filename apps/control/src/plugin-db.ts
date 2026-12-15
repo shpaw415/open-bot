@@ -18,10 +18,11 @@ import {
 import { dataDir } from "./env"
 import type { EventHub } from "./events"
 import { HttpError, RetryableError } from "./http-error"
+import { packBinding } from "./pack-state"
 import { pageServerByToken } from "./plugin-pages"
 
 /**
- * Plugin databases (`dashboard.database`): one SQLite file per user and
+ * Plugin databases (`dashboard.database`): one SQLite file per owner and
  * plugin under DATA_DIR/plugin-db, each owned by one database process
  * (plugin-db-process.ts) for as long as it is asked for.
  *
@@ -78,6 +79,7 @@ type Pending = {
 }
 
 type Child = {
+  declaration?: string
   proc: ReturnType<typeof Bun.spawn<"pipe", "pipe", "pipe">>
   pending: Map<number, Pending>
   nextId: number
@@ -249,9 +251,7 @@ function scheduleIdle(key: string, child: Child) {
 // the previous one is answered, so a process is never asked two things at
 // once and a request's budget is spent on its own work alone.
 function call<T>(
-  key: string,
-  path: string,
-  spec: PluginDatabase,
+  { key, path, spec, check, shared }: Access,
   method: string,
   args: Record<string, unknown>,
 ): Promise<T> {
@@ -260,13 +260,17 @@ function call<T>(
   const run = previous
     .catch(() => {})
     .then(async () => {
+      check()
       const prior = idles.get(key)
       if (prior) clearTimeout(prior)
       let child = children.get(key)
+      const declaration = JSON.stringify(spec)
+      if (child && child.declaration !== declaration) kill(child)
       if (!child || child.dead) {
         child = spawn()
+        child.declaration = declaration
         try {
-          await request(child, "open", { path, spec }, timeoutMs)
+          await request(child, "open", { path, spec, shared }, timeoutMs)
         } catch (error) {
           kill(child)
           throw error
@@ -275,7 +279,10 @@ function call<T>(
       }
       const active = child
       try {
-        return await request(active, method, args, timeoutMs)
+        check()
+        const result = await request(active, method, args, timeoutMs)
+        check()
+        return result
       } finally {
         scheduleIdle(key, active)
       }
@@ -386,6 +393,59 @@ const json = (body: unknown, status = 200) =>
 const notFound = () =>
   json({ error: "plugin database not found", code: "plugin_db_not_found" }, 404)
 
+type Access = NonNullable<ReturnType<typeof resolveAccess>>
+
+function resolveAccess(
+  db: Db,
+  userId: string,
+  pluginId: string,
+  resolve = packBinding,
+) {
+  const spec = databaseOf(db.installedPlugin(userId, pluginId))
+  if (!spec) return null
+  const owner = resolve(db, userId, pluginId)
+  if (!owner) return null
+  const shared = owner !== userId
+  const key = shared
+    ? `\0shared\0${owner}\0${pluginId}`
+    : `${userId}\0${pluginId}`
+  const path = shared
+    ? join(
+        root,
+        "shared",
+        createHash("sha256").update(owner).digest("hex"),
+        `${pluginId}.sqlite`,
+      )
+    : pluginDatabasePath(userId, pluginId)
+  // A precondition, never a selector. Also pin the account if the cookie changes.
+  const binding = createHash("sha256")
+    .update(JSON.stringify([userId, key]))
+    .digest("hex")
+  const declaration = JSON.stringify(spec)
+  function check() {
+    if (
+      resolve(db, userId, pluginId) !== owner ||
+      JSON.stringify(databaseOf(db.installedPlugin(userId, pluginId))) !==
+        declaration
+    )
+      throw new HttpError(
+        403,
+        "Plugin database access changed",
+        "plugin_db_access",
+      )
+  }
+  function changed(hub: Pick<EventHub, "emit">, seq: number) {
+    const emit = (id: string) =>
+      hub.emit(id, { type: "plugin-db.changed", properties: { pluginId, seq } })
+    if (!shared) return emit(userId)
+    for (const row of db.installedPluginsByPluginId(pluginId)) {
+      if (databaseOf(row) && resolve(db, row.userId, pluginId) === owner)
+        emit(row.userId)
+    }
+  }
+  return { key, path, spec, check, shared, binding, changed }
+}
+
 const SESSION_ROUTE =
   /^\/api\/plugins\/db\/([a-z0-9][a-z0-9-]{1,62})\/(state|pull|push)$/
 
@@ -405,18 +465,32 @@ export async function handlePluginDb(
   db: Db,
   user: { id: string },
   hub: Pick<EventHub, "emit">,
+  resolve = packBinding,
 ): Promise<Response | null> {
   const match = url.pathname.match(SESSION_ROUTE)
   if (!match?.[1]) return null
   const pluginId = match[1]
   const action = match[2]
-  const row = db.installedPlugin(user.id, pluginId)
-  const spec = databaseOf(row)
-  if (!row || !spec) return notFound()
-  const path = pluginDatabasePath(user.id, pluginId)
-  const key = `${user.id}\0${pluginId}`
+  const access = resolveAccess(db, user.id, pluginId, resolve)
+  if (!access) return notFound()
+  const { binding, shared } = access
+  const expected = req.headers.get("x-open-bot-db-binding")
+  if (
+    expected !== binding &&
+    (expected !== null || (shared && action !== "state"))
+  ) {
+    return json(
+      { error: "Database changed; reopen the app", code: "plugin_db_binding" },
+      409,
+    )
+  }
   if (req.method === "GET" && action === "state") {
-    return json(await call<DbState>(key, path, spec, "state", {}))
+    if (url.searchParams.has("access")) return json({ binding, shared })
+    return json({
+      ...(await call<DbState>(access, "state", {})),
+      binding,
+      shared,
+    })
   }
   if (req.method === "GET" && action === "pull") {
     const since = Number(url.searchParams.get("since") ?? "0")
@@ -424,7 +498,7 @@ export async function handlePluginDb(
       throw new HttpError(400, "since is a cursor (0 or more)", "bad_request")
     }
     return json(
-      await call<DbLogPage>(key, path, spec, "pull", {
+      await call<DbLogPage>(access, "pull", {
         since: Math.floor(since),
       }),
     )
@@ -460,13 +534,10 @@ export async function handlePluginDb(
         )
       }
     }
-    const pushed = await call<DbPushed>(key, path, spec, "push", { ops })
+    const pushed = await call<DbPushed>(access, "push", { ops })
     // Wrote something: every mirror of this database is told to pull.
     if (pushed.applied.some((op) => !op.duplicate)) {
-      hub.emit(user.id, {
-        type: "plugin-db.changed",
-        properties: { pluginId, seq: pushed.cursor },
-      })
+      access.changed(hub, pushed.cursor)
     }
     return json(pushed)
   }
@@ -491,6 +562,7 @@ export async function handlePluginDbPage(
   url: URL,
   db: Db,
   hub: Pick<EventHub, "emit">,
+  resolve = packBinding,
 ): Promise<Response> {
   if (req.method !== "POST") {
     return json(
@@ -503,18 +575,15 @@ export async function handlePluginDbPage(
   if (!owner) {
     return json({ error: "unauthorized", code: "unauthorized" }, 401)
   }
-  const row = db.installedPlugin(owner.userId, owner.pluginId)
-  const spec = databaseOf(row)
-  if (!row || !spec) return notFound()
-  const key = `${owner.userId}\0${owner.pluginId}`
-  const path = pluginDatabasePath(owner.userId, owner.pluginId)
+  const access = resolveAccess(db, owner.userId, owner.pluginId, resolve)
+  if (!access) return notFound()
   const body = await readBody(req)
   if (url.pathname === "/api/plugins/db/query") {
     if (typeof body.sql !== "string") {
       throw new HttpError(400, "a read needs an sql text", "plugin_db_request")
     }
     return json(
-      await call<DbQueryResult>(key, path, spec, "query", {
+      await call<DbQueryResult>(access, "query", {
         sql: body.sql,
         params: body.params,
         limit: body.limit,
@@ -536,11 +605,8 @@ export async function handlePluginDbPage(
   const outcome = await call<{
     seq: number
     results: DbStatementResult[]
-  }>(key, path, spec, "write", { stmts })
-  hub.emit(owner.userId, {
-    type: "plugin-db.changed",
-    properties: { pluginId: owner.pluginId, seq: outcome.seq },
-  })
+  }>(access, "write", { stmts })
+  access.changed(hub, outcome.seq)
   return json(outcome)
 }
 

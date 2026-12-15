@@ -24,6 +24,7 @@ import { keyVaultSpecById } from "./key-vault"
 import { sha256 } from "./passwords"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import { approvedSource, pluginCouncil } from "./plugin-council"
+import { managedPlugin } from "./pack-plugin-state"
 import {
   type InstallProgress,
   installReceipt,
@@ -237,7 +238,7 @@ async function refreshPluginUpdates(
 ) {
   if (!marketplaceConfigured(db)) return
   for (const row of db.installedPlugins(user.id)) {
-    if (row.source === "local") continue
+    if (row.source === "local" || managedPlugin(db, user.id, row.pluginId)) continue
     if ((row.latestCheckedAt ?? 0) > Date.now() - UPDATE_CHECK_INTERVAL_MS)
       continue
     if (updateChecksInFlight.has(row.pluginId)) continue
@@ -508,6 +509,7 @@ function publicInstalled(
     author: typeof manifest.author === "string" ? manifest.author : "",
     repo: typeof manifest.repo === "string" ? manifest.repo : "",
     enabled: row.enabled,
+    managed: !!managedPlugin(db, row.userId, row.pluginId),
     permissions: pluginPermissionSummary(manifest),
     setupCommands,
     init: row.applied?.init ?? null,
@@ -878,7 +880,7 @@ export async function verifyVendoredRequests(
   }
 }
 
-async function fetchDetail(
+export async function fetchDetail(
   db: Db,
   pluginId: string,
   version?: string,
@@ -1305,6 +1307,7 @@ async function installLocalPlugin(
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) return json({ error: checked.error }, 400)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
+  if (managedPlugin(db, user.id, loaded.manifest.id)) return managedAnswer()
   if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
   const currentPolicy = policy(db)
   if (currentPolicy === "manual" && !confirm) {
@@ -1389,6 +1392,10 @@ async function installLocalPlugin(
     )
       await discardSnapshot(user.id, snapshot)
   }
+}
+
+function managedAnswer() {
+  return json({ error: "Plugin managed by a team pack", code: "plugin_managed" }, 409)
 }
 
 export function handlePlugins(
@@ -1808,6 +1815,7 @@ export function handlePlugins(
           )
         }
         const pluginId = String(body.pluginId ?? "").trim()
+        if (pluginId && managedPlugin(db, user.id, pluginId)) return managedAnswer()
         const version = String(body.version ?? "").trim()
         const rawPath = String(body.path ?? "").trim()
         const local = body.local === true
@@ -2027,6 +2035,7 @@ export function handlePlugins(
   if (installed && req.method === "DELETE") {
     keepAlive()
     const pluginId = decodeURIComponent(installed[1] ?? "")
+    if (managedPlugin(db, user.id, pluginId)) return managedAnswer()
     const row = db.installedPlugin(user.id, pluginId)
     if (!row) return json({ error: "not found" }, 404)
     return applyPluginUninstall(db, user, row)
@@ -2051,6 +2060,8 @@ export function handlePlugins(
     keepAlive()
     const pluginId = decodeURIComponent(action[1] ?? "")
     const what = action[2]
+    const managed = managedPlugin(db, user.id, pluginId)
+    if (managed && (managed.retired || what === "enable" || what === "disable")) return managedAnswer()
     const row = db.installedPlugin(user.id, pluginId)
     if (!row) return json({ error: "not found" }, 404)
     if (what === "refresh") {
@@ -2244,6 +2255,8 @@ export function handlePlugins(
         const clears = Array.isArray(body.clear)
           ? body.clear.filter((key): key is string => typeof key === "string")
           : []
+        const policies=managedPlugin(db,user.id,pluginId)?.settings
+        if([...clears,...Object.keys(values)].some(k=>policies?.[k]?.mode==='enforced'))return json({error:'Setting managed by a team pack'},409)
         const manifest = row.manifest as PluginManifest
         const configs = new Map(
           (manifest.configs ?? []).map((config) => [config.key, config]),

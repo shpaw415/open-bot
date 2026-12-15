@@ -1052,7 +1052,7 @@ function AppTab({
     if (!hasDatabase) return
     const client = acquirePluginDb({ pluginId: tab.pluginId, identity })
     dbRef.current = client
-    void client.ready()
+    void client.ready().catch(() => {})
     const offChange = client.onChange((seq) =>
       postToFrame({ source: "open-bot-shell", type: "db-changed", seq }),
     )
@@ -1070,6 +1070,10 @@ function AppTab({
   useEffect(() => {
     if (!hasDatabase) return
     return subscribe((event) => {
+      if (["plugins.changed", "packs.changed", "team.changed"].includes(event.type ?? "")) {
+        void dbRef.current?.sync().catch(() => {})
+        return
+      }
       if (event.type !== "plugin-db.changed") return
       const changed = event.properties as { pluginId?: string } | undefined
       if (changed?.pluginId === tab.pluginId)

@@ -150,6 +150,7 @@ export async function createCheckoutSession(
   env: Env,
   opts: {
     purchaseId: string
+    organizationId?: string
     pluginId: string
     pluginName: string
     amountCents: number
@@ -172,7 +173,9 @@ export async function createCheckoutSession(
     "metadata[plugin_id]": opts.pluginId,
     "payment_intent_data[metadata][purchase_id]": opts.purchaseId,
     "payment_intent_data[metadata][plugin_id]": opts.pluginId,
-    success_url: `${opts.origin}/plugins/${encodeURIComponent(opts.pluginId)}?purchase=success`,
+    success_url: opts.organizationId
+      ? `${opts.origin}/account#organizations`
+      : `${opts.origin}/plugins/${encodeURIComponent(opts.pluginId)}?purchase=success`,
     cancel_url: `${opts.origin}/plugins/${encodeURIComponent(opts.pluginId)}?purchase=cancelled`,
     expires_at: Math.floor(Date.now() / 1000) + 30 * 60,
   })

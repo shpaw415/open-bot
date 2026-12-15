@@ -1,0 +1,488 @@
+import { isDeepStrictEqual } from "node:util"
+import type { Db, InstalledPlugin } from "@open-bot/db"
+import {
+  configIsSecret,
+  isDevVersion,
+  PLUGIN_ID_PATTERN,
+  PLUGIN_VERSION_PATTERN,
+  type PluginManifest,
+  RESERVED_PLUGIN_IDS,
+  validateConfigValue,
+  validatePluginManifest,
+} from "@open-bot/plugin-kit"
+import { opencodeExec } from "./docker"
+import { HttpError } from "./http-error"
+import { reserve } from "./pack-license"
+import {
+  frozenPlugin,
+  type ManagedPlugin,
+  managedPlugin,
+  packSync,
+  saveManagedPlugin,
+  serializePlugins,
+} from "./pack-plugin-state"
+import { sha256 } from "./passwords"
+import {
+  fetchPluginArtifact,
+  fixUiScriptOrder,
+  PLUGIN_UI_FILE_NAME,
+} from "./plugin-artifact"
+import {
+  readLocalPluginConfigGuide,
+  readLocalPluginFiles,
+  readLocalPluginManifest,
+} from "./plugin-local"
+import { checkoutRevision, discardSnapshot } from "./plugin-revision"
+import { fetchDetail } from "./plugins"
+import {
+  applyPluginInstall,
+  type PluginInstallOptions,
+  reapplyPluginConfig,
+  retryPluginSetup,
+  setPluginEnabled,
+} from "./plugins-apply"
+import { teamMode } from "./team"
+
+export type PackPlugin = {
+  id: string
+  version: string
+  snapshot?: string
+  scope?: "personal" | "group" | "pack" | "organization"
+  groupId?: string
+  settings?: Record<string, { mode: "default" | "enforced"; value: string }>
+}
+
+function checkPin(p: PackPlugin) {
+  if (
+    !p ||
+    typeof p.id !== "string" ||
+    !PLUGIN_ID_PATTERN.test(p.id) ||
+    RESERVED_PLUGIN_IDS.has(p.id) ||
+    typeof p.version !== "string" ||
+    p.version.length > 128 ||
+    !PLUGIN_VERSION_PATTERN.test(p.version) ||
+    (p.snapshot === undefined && isDevVersion(p.version)) ||
+    (p.scope !== undefined &&
+      !["personal", "group", "pack", "organization"].includes(p.scope)) ||
+    (p.scope === "group"
+      ? typeof p.groupId !== "string" || !p.groupId.trim()
+      : p.groupId !== undefined)
+  )
+    throw new HttpError(
+      400,
+      "Expected an exact plugin version and unambiguous scope; marketplace pins must be stable",
+      "pack_plugin_invalid",
+    )
+}
+
+export function validatePackPlugin(db: Db, p: PackPlugin): void {
+  checkPin(p)
+  const manifest =
+    p.snapshot !== undefined
+      ? frozenPlugin(db, p.snapshot, p.id, p.version).manifest
+      : (db
+          .installedPluginsByPluginId(p.id)
+          .find((r) => r.version === p.version && r.source === "marketplace")
+          ?.manifest as PluginManifest | undefined)
+  if (p.settings !== undefined) {
+    if (
+      !p.settings ||
+      Array.isArray(p.settings) ||
+      typeof p.settings !== "object"
+    )
+      throw Error("Expected plugin settings object")
+    for (const [field, rule] of Object.entries(p.settings)) {
+      const config = manifest?.configs?.find((x) => x.key === field)
+      if (
+        !config ||
+        configIsSecret(config) ||
+        !rule ||
+        !["default", "enforced"].includes(rule.mode) ||
+        typeof rule.value !== "string" ||
+        !validateConfigValue(config, rule.value).ok ||
+        Object.keys(rule).some((k) => !["mode", "value"].includes(k))
+      )
+        throw Error(
+          "Use a declared non-secret configuration field from an installed plugin",
+        )
+    }
+  }
+}
+
+export function importSnapshot(db: Db, p: PackPlugin, raw: string) {
+  checkPin(p)
+  const invalid = new HttpError(400, "Invalid frozen payload", "pack_snapshot")
+  if (
+    typeof raw !== "string" ||
+    Buffer.byteLength(raw) > 40 * 1024 * 1024 ||
+    sha256(raw) !== p.snapshot
+  )
+    throw invalid
+  const data = JSON.parse(raw)
+  const manifest = checkManifest(data.manifest, p)
+  const expected = (manifest.files ?? []).map((f) => ({
+    name: f.name,
+    exec: f.exec !== false,
+  }))
+  if (manifest.dashboard?.pages?.ui)
+    expected.push({ name: PLUGIN_UI_FILE_NAME, exec: false })
+  if (
+    !Array.isArray(data.files) ||
+    data.files.length !== expected.length ||
+    (data.guide !== null && typeof data.guide !== "string")
+  )
+    throw invalid
+  for (const [i, f] of expected.entries()) {
+    const file = data.files[i]
+    if (
+      file?.name !== f.name ||
+      file.exec !== f.exec ||
+      typeof file.content !== "string"
+    )
+      throw invalid
+  }
+  db.setSetting(`pack_snapshot:${p.snapshot}`, raw)
+}
+
+function checkManifest(
+  input: unknown,
+  p: PackPlugin,
+  marketplace = false,
+): PluginManifest {
+  const parsed = validatePluginManifest(input)
+  if (
+    !parsed.ok ||
+    parsed.manifest.id !== p.id ||
+    parsed.manifest.version !== p.version
+  )
+    throw new HttpError(
+      409,
+      `Invalid manifest for ${p.id}@${p.version}`,
+      "pack_manifest",
+    )
+  if (
+    parsed.manifest.pricing &&
+    !(marketplace && parsed.manifest.pricing.organization)
+  )
+    throw licenseRequired(p.id)
+  if (parsed.manifest.configs?.some((c) => configIsSecret(c) && c.def))
+    throw new HttpError(
+      400,
+      "Remove secret defaults before distribution",
+      "pack_secret",
+    )
+  return parsed.manifest
+}
+
+function licenseRequired(id: string) {
+  return new HttpError(
+    402,
+    `${id} requires a verified organization license`,
+    "pack_license",
+  )
+}
+
+async function marketplaceRelease(db: Db, p: PackPlugin) {
+  const detail = await fetchDetail(db, p.id, p.version)
+  const release = detail.versions.find((v) => v.version === p.version)
+  if (
+    !release ||
+    detail.plugin.status !== "approved" ||
+    (detail.security?.status ?? release.securityStatus) !== "pass" ||
+    (release.securityStatus != null && release.securityStatus !== "pass")
+  )
+    throw new HttpError(
+      403,
+      `${p.id}@${p.version} is not approved or did not pass review`,
+      "pack_review",
+    )
+  const manifest = checkManifest(detail.manifest, p, true)
+  if (detail.plugin.priceCents && !manifest.pricing?.organization)
+    throw licenseRequired(p.id)
+  const artifact = release.artifactSha256 ?? null
+  if (
+    artifact
+      ? !/^[a-f0-9]{64}$/.test(artifact)
+      : manifest.files?.length || manifest.dashboard?.pages?.ui
+  )
+    throw new HttpError(
+      409,
+      `Missing reviewed artifact for ${p.id}`,
+      "pack_artifact",
+    )
+  return { manifest, artifact, readme: detail.readme }
+}
+
+// Build in the author's desktop. Only the compiled HTML, declared files and
+// configuration guide leave the frozen checkout, never its other contents.
+async function buildUi(userId: string, root: string, ui: string) {
+  const result = await opencodeExec(
+    userId,
+    [
+      "sh",
+      "-ec",
+      `
+    out=$(mktemp -d)
+    trap 'rm -rf "$out"' EXIT
+    cd "$1"
+    bun build --compile --target=browser "./$2" --outdir "$out" >&2
+    set -- "$out"/*.html
+    test "$#" = 1 && test -s "$1" && test "$(wc -c < "$1")" -le 8388608 || exit 1
+    cat "$1"
+  `,
+      "pack-ui",
+      root,
+      ui,
+    ],
+    30000,
+  )
+  if (
+    result.code ||
+    !result.stdout ||
+    Buffer.byteLength(result.stdout) > 8388608
+  )
+    throw new HttpError(
+      400,
+      "Failed to bundle plugin UI (8 MiB maximum)",
+      "pack_ui",
+    )
+  return {
+    name: PLUGIN_UI_FILE_NAME,
+    content: fixUiScriptOrder(result.stdout),
+    exec: false,
+  }
+}
+
+async function localPayload(row: InstalledPlugin) {
+  const { userId, pluginId: id, version } = row
+  const manifest = checkManifest(row.manifest, { id, version })
+  if (!row.localPath)
+    throw new HttpError(409, "Missing local checkout", "pack_checkout")
+  const root = row.applied.review?.snapshot ?? row.localPath
+  const loaded = await readLocalPluginManifest(userId, root)
+  const revision = await checkoutRevision(userId, loaded, true)
+  const path = revision.snapshot
+  if (!path) throw new HttpError(409, "Cannot freeze checkout", "pack_checkout")
+  try {
+    if (
+      !isDeepStrictEqual(
+        JSON.parse(JSON.stringify(loaded.manifest)),
+        JSON.parse(JSON.stringify(manifest)),
+      ) ||
+      (row.applied.review && revision.revision !== row.applied.review.revision)
+    )
+      throw new HttpError(
+        409,
+        "Checkout changed; reinstall before snapshotting",
+        "pack_checkout",
+      )
+    const files = await readLocalPluginFiles(userId, path, manifest)
+    const guide = await readLocalPluginConfigGuide(userId, path)
+    const ui = manifest.dashboard?.pages?.ui
+    if (ui) files.push(await buildUi(userId, path, ui))
+    const raw = JSON.stringify({ manifest, files, guide })
+    if (Buffer.byteLength(raw) > 40 * 1024 * 1024)
+      throw new HttpError(413, "Plugin snapshot exceeds 40 MiB", "pack_size")
+    return raw
+  } finally {
+    await discardSnapshot(userId, path)
+  }
+}
+
+export async function snapshotPlugin(
+  db: Db,
+  userId: string,
+  id: string,
+): Promise<PackPlugin> {
+  return serializePlugins(userId, async () => {
+    const user = db.userById(userId)
+    if (teamMode(db) !== "team" || user?.role !== "admin" || user.disabled)
+      throw new HttpError(403, "Team administrator required", "pack_admin")
+    const row = db.installedPlugin(userId, id)
+    if (!row)
+      throw new HttpError(404, "Plugin not installed", "plugin_not_found")
+    const pin = { id, version: row.version }
+    if (row.source === "marketplace") {
+      checkPin(pin)
+      await marketplaceRelease(db, pin)
+      return pin
+    }
+    const state = managedPlugin(db, userId, id)
+    if (state?.snapshot && !row.localPath) {
+      const p = { ...pin, snapshot: state.snapshot }
+      validatePackPlugin(db, p)
+      return p
+    }
+    const raw = await localPayload(row)
+    const snapshot = sha256(raw)
+    db.setSetting(`pack_snapshot:${snapshot}`, raw)
+    return { ...pin, snapshot }
+  })
+}
+
+function conflict(id: string, a: string, b: string) {
+  return new HttpError(
+    409,
+    `Plugin version, source or binding conflict for ${id}: ${a} vs ${b}`,
+    "pack_plugin_conflict",
+  )
+}
+
+// The caller resolves assignments, opt-outs and dependencies. Each invocation
+// supplies the full desired set; revocations precede fallible release lookups.
+export async function syncPackPlugins(
+  db: Db,
+  userId: string,
+  plugins: PackPlugin[],
+): Promise<void> {
+  return serializePlugins(userId, async () => {
+    const user = db.userById(userId)
+    if (!user || user.disabled || (plugins.length && teamMode(db) !== "team"))
+      throw new HttpError(
+        403,
+        "Pack deployment requires an active team account",
+        "pack_user",
+      )
+    const wanted = new Map<string, PackPlugin>()
+    for (const p of plugins) {
+      checkPin(p)
+      const other = wanted.get(p.id)
+      if (
+        other &&
+        (other.version !== p.version ||
+          other.snapshot !== p.snapshot ||
+          (other.scope ?? "personal") !== (p.scope ?? "personal") ||
+          other.groupId !== p.groupId)
+      )
+        throw conflict(p.id, other.version, p.version)
+      wanted.set(p.id, p)
+    }
+    for (const row of db.installedPlugins(userId)) {
+      const id = row.pluginId
+      if (wanted.has(id)) continue
+      const state = managedPlugin(db, userId, id)
+      if (!state) continue
+      const enable = state.personalEnabled ?? false
+      if (row.enabled !== enable)
+        await setPluginEnabled(db, user, row, enable, packSync)
+      if (!state.retired)
+        saveManagedPlugin(
+          db,
+          userId,
+          id,
+          state.personalEnabled === undefined
+            ? { ...state, retired: true }
+            : null,
+        )
+      if (state.personalEnabled && state.settings)
+        await reapplyPluginConfig(db, user, row)
+    }
+
+    const plans: Array<() => Promise<void>> = []
+    for (const p of wanted.values()) {
+      const { id, version, snapshot } = p
+      const row = db.installedPlugin(userId, id)
+      const state = row && managedPlugin(db, userId, id)
+      const personal = row && (!state || state.personalEnabled !== undefined)
+      if (
+        personal &&
+        (row.version !== version || (row.source === "local") !== !!snapshot)
+      )
+        throw conflict(id, row.version, version)
+      const frozen =
+        snapshot !== undefined ? frozenPlugin(db, snapshot, id, version) : null
+      const market = frozen ? null : await marketplaceRelease(db, p)
+      const organizationId = market?.manifest.pricing
+        ? await reserve(db, id, version)
+        : undefined
+      const manifest = (frozen ?? market)?.manifest
+      if (!manifest)
+        throw new HttpError(409, `Missing release: ${id}`, "pack_manifest")
+      const pin: ManagedPlugin = frozen
+        ? { snapshot }
+        : { artifact: market?.artifact }
+      pin.settings = p.settings
+      for (const [key, rule] of Object.entries(p.settings ?? {})) {
+        const field = manifest.configs?.find((x) => x.key === key)
+        if (
+          !field ||
+          configIsSecret(field) ||
+          !validateConfigValue(field, rule.value).ok
+        )
+          throw Error("Invalid pack configuration")
+      }
+      const identical =
+        row &&
+        row.version === version &&
+        row.source === (frozen ? "local" : "marketplace") &&
+        isDeepStrictEqual(row.manifest, JSON.parse(JSON.stringify(manifest))) &&
+        (state
+          ? state.snapshot === snapshot && state.artifact === pin.artifact
+          : !frozen || sha256(await localPayload(row)) === snapshot)
+      if (personal) {
+        if (!identical) throw conflict(id, row.version, version)
+        pin.personalEnabled = state?.personalEnabled ?? row.enabled
+      }
+      plans.push(async () => {
+        let installed = row
+        if (!identical) {
+          const options: PluginInstallOptions = { [packSync]: pin }
+          if (frozen)
+            Object.assign(options, {
+              source: "local",
+              files: frozen.files,
+              guide: frozen.guide,
+            })
+          else
+            options.archive = pin.artifact
+              ? (
+                  await fetchPluginArtifact(
+                    db,
+                    id,
+                    version,
+                    undefined,
+                    pin.artifact,
+                    organizationId,
+                  )
+                ).tarballPath
+              : null
+          installed = await applyPluginInstall(
+            db,
+            user,
+            {
+              id,
+              version,
+              manifest,
+              status: "approved",
+              downloads: 0,
+              readme: market?.readme ?? null,
+            },
+            options,
+          )
+        } else if (
+          !state ||
+          state.retired ||
+          !isDeepStrictEqual(state.settings, p.settings)
+        )
+          saveManagedPlugin(db, userId, id, pin)
+        if (identical && installed?.enabled && (p.settings || state?.settings))
+          await reapplyPluginConfig(db, user, installed)
+        if (installed?.applied.init?.ok === false) {
+          const failure = new HttpError(
+            502,
+            `Plugin setup failed for ${id}; retry sync`,
+            "pack_setup",
+          )
+          if (!identical) throw failure
+          await retryPluginSetup(db, user, installed).catch(() => {
+            throw failure
+          })
+          installed = db.installedPlugin(userId, id)
+        }
+        if (installed && !installed.enabled)
+          await setPluginEnabled(db, user, installed, true, packSync)
+      })
+    }
+    for (const run of plans) await run()
+  })
+}

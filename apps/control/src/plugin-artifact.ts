@@ -50,8 +50,9 @@ export async function fetchPluginArtifact(
   version: string,
   userId?: string,
   expectedSha?: string,
+  organizationId?:string,
 ): Promise<{ tarballPath: string; sha256: string }> {
-  const token = artifactToken(db, userId)
+  const token = organizationId?(db.getSetting(MARKET_KEY_SETTING)??''):artifactToken(db, userId)
   if (marketplaceUrl === "" || token === "") {
     throw new HttpError(
       503,
@@ -71,17 +72,15 @@ export async function fetchPluginArtifact(
   // Dev tags are mutable (republish overwrites the marketplace tarball), so
   // they bypass the cache and always re-download; stable versions are cached.
   if (!isDevVersion(version) && existsSync(cached) && existsSync(cachedSha)) {
-    return {
-      tarballPath: cached,
-      sha256: expectedSha
-        ? createHash("sha256").update(readFileSync(cached)).digest("hex")
-        : readFileSync(cachedSha, "utf8").trim(),
-    }
+    const sha256 = expectedSha
+      ? createHash("sha256").update(readFileSync(cached)).digest("hex")
+      : readFileSync(cachedSha, "utf8").trim()
+    if (!expectedSha || expectedSha === sha256) return { tarballPath: cached, sha256 }
   }
   let response: Response
   try {
     response = await fetch(
-      `${marketplaceUrl}/api/plugins/${encodeURIComponent(pluginId)}/artifact?version=${encodeURIComponent(version)}`,
+      `${marketplaceUrl}/api/plugins/${encodeURIComponent(pluginId)}/artifact?version=${encodeURIComponent(version)}${organizationId?`&organizationId=${encodeURIComponent(organizationId)}`:''}`,
       {
         headers: { authorization: `Bearer ${token}` },
         signal: AbortSignal.timeout(ARTIFACT_TIMEOUT_MS),

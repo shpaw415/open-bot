@@ -320,6 +320,10 @@ export function AgentNotices({
         show(deliver(noticeFromSecurityEvent(props, id), openFromNative))
         return
       }
+      if(event.type==='pack.notice'){
+        pushNotice(noticeFromPluginEvent({name:'Équipe',title:'Packs synchronisés',body:(event.properties as {body:string}).body},`packs-${++sequence}`))
+        return
+      }
       if (event.type === "plugin.notice") {
         const props = event.properties as PluginNoticeProps | undefined
         const id = `plugin-notice-${++sequence}`

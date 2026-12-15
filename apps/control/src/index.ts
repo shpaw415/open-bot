@@ -36,6 +36,7 @@ import {
   port,
 } from "./env"
 import { EventHub } from "./events"
+import { refreshPacks } from './pack-sync'
 import { setFileWatchSink } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { startModelCatalogRefresh } from "./model-refresh"
@@ -147,8 +148,10 @@ function scheduleBriefRecovery(userId: string) {
   }
   setTimeout(() => void attempt(2), 600_000).unref()
 }
-onDesktopReady((userId) => {
+setInterval(()=>refreshPacks(db,hub),60000).unref()
+onDesktopReady(async (userId) => {
   hub.ensurePump(userId)
+  await refreshPacks(db,hub,userId)
   scheduleBriefRecovery(userId)
   flushThreadQueuesForUser(db, hub, userId)
   // The boot re-apply rewrites setup state and the applied init log; a finished

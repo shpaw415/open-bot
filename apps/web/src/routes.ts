@@ -16,6 +16,7 @@ export type ConfigTab =
   | "voice"
   | "language"
   | "personas"
+  | "packs"
   | "skills"
   | "backup"
   | "plugins"
@@ -82,6 +83,7 @@ export const CONFIG_TABS: ConfigTab[] = [
   "voice",
   "language",
   "personas",
+  "packs",
   "skills",
   "plugins",
   "mcp",
@@ -105,6 +107,7 @@ export const CONFIG_TAB_LABELS: Record<AnyConfigTab, string> = {
   voice: "Voix",
   language: "Langue des extensions",
   personas: "Assistants personnalisés",
+  packs: "Packs d’équipe",
   skills: "Compétences",
   plugins: "Extensions",
   mcp: "Connexions avancées (MCP)",
@@ -135,7 +138,7 @@ export const CONFIG_GROUPS: ConfigGroup[] = [
   {
     key: "assistant",
     label: "Assistant",
-    tabs: ["chat", "personas", "memory", "skills"],
+    tabs: ["chat", "personas", "memory", "skills", "packs"],
   },
   {
     key: "connexions",

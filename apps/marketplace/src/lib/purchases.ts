@@ -1,6 +1,9 @@
 import type { PluginRow } from "./db"
 
 export type PurchaseRow = {
+  organization_id?: string | null
+  organization_model?: string | null
+  seats?: number | null
   id: string
   user_id: string
   plugin_id: string
@@ -77,7 +80,7 @@ export async function hasLicense(
 ): Promise<boolean> {
   const row = await db
     .prepare(
-      "SELECT id FROM purchases WHERE user_id = ?1 AND plugin_id = ?2 AND status = 'paid' LIMIT 1",
+      "SELECT id FROM purchases WHERE user_id = ?1 AND plugin_id = ?2 AND organization_id IS NULL AND status = 'paid' LIMIT 1",
     )
     .bind(userId, pluginId)
     .first<{ id: string }>()
@@ -94,11 +97,15 @@ export async function createPurchase(
     feeCents: number
     earningsCents: number
     sessionId: string
+    organization?: { id: string; model: string; seats: number | null }
   },
 ): Promise<PurchaseRow> {
   const row: PurchaseRow = {
     id: crypto.randomUUID(),
     user_id: opts.userId,
+    organization_id: opts.organization?.id ?? null,
+    organization_model: opts.organization?.model ?? null,
+    seats: opts.organization?.seats ?? null,
     plugin_id: opts.plugin.id,
     version: opts.version,
     amount_cents: opts.amountCents,
@@ -118,8 +125,8 @@ export async function createPurchase(
   }
   await db
     .prepare(
-      `INSERT INTO purchases (id, user_id, plugin_id, version, amount_cents, fee_cents, earnings_cents, currency, stripe_session_id, stripe_payment_intent_id, status, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 'pending', ?10)`,
+      `INSERT INTO purchases (id, user_id, plugin_id, version, amount_cents, fee_cents, earnings_cents, currency, stripe_session_id, stripe_payment_intent_id, status, created_at, organization_id, organization_model, seats)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL, 'pending', ?10, ?11, ?12, ?13)`,
     )
     .bind(
       row.id,
@@ -132,6 +139,9 @@ export async function createPurchase(
       row.currency,
       row.stripe_session_id,
       row.created_at,
+      row.organization_id,
+      row.organization_model,
+      row.seats,
     )
     .run()
   return row
@@ -147,7 +157,7 @@ export async function markPurchasePaid(
     .prepare(
       `UPDATE purchases SET status = 'paid', stripe_payment_intent_id = ?2, paid_at = ?3
        WHERE id = ?1 AND stripe_session_id IS NOT NULL
-         AND (status = 'pending' OR stripe_payment_intent_id IS NULL OR stripe_payment_intent_id = ?2)`,
+         AND status = 'pending'`,
     )
     .bind(purchaseId, paymentIntentId, Date.now())
     .run()
@@ -314,7 +324,7 @@ export async function getUserPurchases(
     .prepare(
       `SELECT p.*, pl.name AS plugin_name FROM purchases p
        LEFT JOIN plugins pl ON pl.id = p.plugin_id
-       WHERE p.user_id = ?1 ORDER BY p.created_at DESC LIMIT 200`,
+       WHERE p.user_id = ?1 AND p.organization_id IS NULL ORDER BY p.created_at DESC LIMIT 200`,
     )
     .bind(userId)
     .all<PurchaseRow & { plugin_name?: string | null }>()

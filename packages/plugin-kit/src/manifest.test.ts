@@ -1104,6 +1104,37 @@ describe("plugin manifest", () => {
     expect(parsePluginManifest("{").ok).toBe(false)
   })
 
+  test("organization pricing requires an explicit valid price or ordered seat bundles", () => {
+    const check = (organization: unknown) =>
+      validatePluginManifest({
+        ...valid,
+        pricing: { model: "one-time", amount: 499, organization },
+      })
+    const tier = { seats: 5, amount: 1500 }
+    for (const organization of [
+      { model: "unlimited", amount: 50000 },
+      { model: "per-seat", amount: 99 },
+      { model: "tiered", tiers: [tier, { seats: 10, amount: 2400 }] },
+    ]) {
+      const result = check(organization)
+      expect(result.ok).toBe(true)
+      if (result.ok)
+        expect(result.manifest.pricing?.organization).toMatchObject(
+          organization,
+        )
+    }
+    for (const bad of [
+      null,
+      { model: "unlimited", amount: 98 },
+      { model: "per-seat", amount: 100.1 },
+      { model: "tiered", tiers: [] },
+      { model: "tiered", tiers: [tier, tier] },
+      { model: "tiered", tiers: [{ ...tier, seats: 0 }] },
+      { model: "tiered", tiers: [tier], amount: 99 },
+    ])
+      expect(check(bad).ok).toBe(false)
+  })
+
   test("validates pricing and defaults to free", () => {
     const free = validatePluginManifest(valid)
     expect(free.ok).toBe(true)

@@ -15,6 +15,9 @@ type StripeEvent = {
       id?: unknown
       metadata?: { purchase_id?: unknown }
       payment_intent?: unknown
+      payment_status?: unknown
+      amount_total?: unknown
+      currency?: unknown
     }
   }
 }
@@ -43,7 +46,10 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
   const type = typeof event.type === "string" ? event.type : ""
   const object = event.data?.object ?? {}
   const db = context.env.DB
-  if (type === "checkout.session.completed") {
+  if (
+    type === "checkout.session.completed" ||
+    type === "checkout.session.async_payment_succeeded"
+  ) {
     const purchaseId =
       typeof object.metadata?.purchase_id === "string"
         ? object.metadata.purchase_id
@@ -52,11 +58,16 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       typeof object.id === "string"
         ? await getPurchaseBySession(db, object.id)
         : null
-    const id = purchaseId || session?.id || ""
-    if (id) {
+    if (
+      session &&
+      (!purchaseId || purchaseId === session.id) &&
+      object.payment_status === "paid" &&
+      object.amount_total === session.amount_cents &&
+      object.currency === session.currency
+    ) {
       const paymentIntent =
         typeof object.payment_intent === "string" ? object.payment_intent : ""
-      await markPurchasePaid(db, id, paymentIntent)
+      if (paymentIntent) await markPurchasePaid(db, session.id, paymentIntent)
     }
   } else if (type === "charge.refunded") {
     const paymentIntent =

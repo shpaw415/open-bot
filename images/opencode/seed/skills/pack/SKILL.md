@@ -1,0 +1,18 @@
+---
+name: pack
+description: Inspect Team Packs, managed personas, shared plugin databases and sync; on admin desktops manage packs, groups, access and releases with ob-pack.
+---
+
+Start with `ob-pack list`, `ob-pack status` (current version, users and source IDs), `ob-pack info ID` and `ob-pack audit`. Non-admin desktops are read-only, including dashboard managers. Only show resources available to this user. Never include credentials in pack content.
+
+On admin desktops use `ob-pack apply FILE` (or `-` for stdin) with one JSON object and the current numeric catalog `version` from the reviewed list. Do not replay writes on lost replies; read back. Before access changes, distribution, rollback or deletion, summarize the exact change, dependencies, data scope and audience via `ob-ask confirm` and stop until approved. Recheck version before sending. Use status to distinguish pending wake from success.
+
+Run `ob-pack preview FILE` first. When it returns a context use `ob-ask confirm --session SESSION --title 'Team Packs' --message 'Describe the actual change and recipients here' --context "$context"` with that exact context. End the turn. Only after approval run `ob-pack apply FILE QUESTION_ID` with the ID in the ob-answer marker. A changed request or version requires a new preview. If confirmation is false use `ob-pack apply FILE`.
+
+- `{"op":"create","version":0,"name":"Accounting"}` returns `changed` (pack ID). For `group` supply name and members (user IDs), and id to replace. `creators` replaces the authorized creator list via members.
+- `snapshot` with id and source (installed plugin ID) freezes a local release or pins a marketplace version. `transfer` uses a personal persona ID. Both edit the draft. Check auto-publish first.
+- `ob-pack export ID` prints an archive with draft and frozen snapshots. Use `import` with both fields and destination IDs to create, `save` with id and complete draft to edit. Keep stable item IDs. Draft contains name, description, priority, essential, allowCopies, allowAdditions, dependencies (IDs), personas (name, instruction, optional skills and mcp), plugins (id, version, optional snapshot, scope personal/group/pack/organization, groupId for group), resources (skills, mcp, agentsMd, cron, tours, documents, projectGrants, defaults). Example resources: `{"documents":[{"name":"Guide.md","mode":"managed","content":"Welcome"}]}`.
+- `assign` with id and full targets (`*`, `user:ID`, `group:ID`, `project:ID`), mode required/recommended/available, optional editors, managers, discoverable, auto and inherit (approved dependency IDs). Add a requested user to targets to approve.
+- Plugin `settings` takes non-secret fields like `{"city":{"mode":"default","value":"Paris"}}`. Use `enforced` to lock a value. Omit personal fields.
+- To publish a document into shared OpenViking, use `mode:"knowledge"` and a projectId listed in projectGrants. This distributes the document to the entire destination project, including its independent members, on full publication. Organization cron jobs take `scope:"organization"`, executionUserId and optional recipients (assigned member IDs).
+- `publish` with id, optional trial (group ID); `promote` with id; `rollback` with id and numeric revision; `delete` with id. `sync` optionally takes userId, otherwise retries everyone.

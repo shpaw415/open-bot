@@ -36,6 +36,7 @@ export type PersonaInfo = {
   instruction: string
   builtin: boolean
   plugin?: { id: string; name: string }
+  teamPack?: string
   skills?: string[] | null
   skillsExtra?: string[] | null
   skillsNone?: boolean
@@ -1290,6 +1291,7 @@ export function Personalities() {
                 title={persona.name}
                 badge={
                   <>
+                    {persona.teamPack && <small>Équipe · {persona.teamPack}</small>}
                     {persona.plugin ? (
                       <PluginBadge plugin={persona.plugin} />
                     ) : null}

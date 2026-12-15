@@ -24,6 +24,8 @@ import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { handleBackupApi } from "./backup-api"
 import {handleTours} from './tours'
+import {handlePacks} from './team-packs'
+import {ensureEssentialPacks} from './pack-sync'
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
   type CliId,
@@ -1358,6 +1360,7 @@ async function ensure(user: User, db: Db) {
     resolveDesktopSharedVikingMode(db),
     resolveUserSharedProjectMounts(db, user.id),
   )
+  await ensureEssentialPacks(db,user.id)
   opencodeBases.delete(user.id)
   db.touchDesktop(user.id)
   return desktop
@@ -2084,6 +2087,7 @@ async function api(
     url.pathname.startsWith("/api/thread-dirs/")
   const isCatalogDirsPath = url.pathname.startsWith("/api/catalog/dirs")
   const toursPath = url.pathname === '/api/tours'
+  const packsPath = url.pathname === '/api/team-packs'
   const isSkillsPath = isSkillsRequest(url.pathname)
   const isExperienceAgent = url.pathname === "/api/experiences/agent" && req.method === "POST"
   const isCouncilsPath = isCouncilPath(url.pathname)
@@ -2116,6 +2120,7 @@ async function api(
     isThreadDirsPath ||
     isCatalogDirsPath ||
     toursPath ||
+    packsPath ||
     isExperienceAgent ||
     isSkillsPath ||
     isCouncilsPath ||
@@ -2182,6 +2187,7 @@ async function api(
         return json({ error: "not found" }, 404)
       }
       if(toursPath)return handleTours(req,url,db,agent,true)
+      if(packsPath){holdOpen?.();return handlePacks(req,db,agent,true,hub)}
       if (isCatalogDirsPath) {
         const handled = handleCatalogDirs(req, url, db, agent, hub)
         if (handled) return handled
@@ -2350,6 +2356,7 @@ async function api(
     return handleSetup(req, url, db, user)
   }
   if(toursPath){holdOpen?.();return handleTours(req,url,db,user)}
+  if(packsPath){holdOpen?.();return handlePacks(req,db,user,false,hub)}
   if (isCatalogDirsPath) {
     const handled = handleCatalogDirs(req, url, db, user, hub)
     if (handled) return handled

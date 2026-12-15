@@ -179,6 +179,26 @@ export const PRICE_MAX_CENTS = 50_000
 export type PluginPricing = {
   model: PluginPricingModel
   amount: number
+  organization?: OrganizationPricing
+}
+
+export type OrganizationPricing =
+  | { model: "unlimited" | "per-seat"; amount: number }
+  | { model: "tiered"; tiers: { seats: number; amount: number }[] }
+
+export function isOrganizationPricing(value: unknown): value is OrganizationPricing {
+  const price = (n: unknown) => typeof n === "number" && Number.isInteger(n) && n >= PRICE_MIN_CENTS && n <= PRICE_MAX_CENTS
+  if (!isRecord(value) || Object.keys(value).length !== 2) return false
+  if (value.model !== "tiered") return (value.model === "unlimited" || value.model === "per-seat") && price(value.amount)
+  const tiers = value.tiers
+  let previous = 0
+  if (!Array.isArray(tiers) || !tiers.length || tiers.length > 32) return false
+  for (const tier of tiers) {
+    if (!isRecord(tier) || Object.keys(tier).length !== 2 || !price(tier.amount) ||
+      typeof tier.seats !== "number" || !Number.isInteger(tier.seats) || tier.seats <= previous || tier.seats > 1_000_000) return false
+    previous = tier.seats
+  }
+  return true
 }
 
 export function isPaidManifest(
@@ -1055,6 +1075,10 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
         amount <= PRICE_MAX_CENTS
       ) {
         pricing = { model: model as PluginPricingModel, amount }
+        if (raw.organization !== undefined) {
+          if (isOrganizationPricing(raw.organization)) pricing.organization = raw.organization
+          else issues.push({ path: "pricing.organization", message: "Expected unlimited or per-seat with amount, or 1–32 tiers with increasing seats (1–1000000) and amount (99–50000 USD cents)" })
+        }
       }
     }
   }

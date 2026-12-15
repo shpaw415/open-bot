@@ -5,6 +5,7 @@ import { type ReactNode, useEffect, useState } from "react"
 import "./admin-help.css"
 import { PeopleTab } from "./admin/PeopleTab"
 import { TeamTab } from "./admin/TeamTab"
+import { TeamPacks } from './TeamPacks'
 import type { AdminUser, DayWindow, Invite, UsageBody } from "./admin/types"
 import { UsageTab } from "./admin/UsageTab"
 import { api } from "./api"
@@ -350,6 +351,7 @@ export function Admin({ meId }: { meId: string }) {
           spacing={1.5}
           sx={tab === "team" ? undefined : { display: "none" }}
         >
+          {tab==='team'&&<TeamPacks/>}
           <TeamTab
             adminBusy={busy || !!operation}
             onFactoryReset={factoryReset}

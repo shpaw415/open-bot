@@ -27,6 +27,7 @@ import {
 } from "./docker"
 import {parseTour} from '../../../packages/plugin-kit/src/tours'
 import { HttpError, RetryableError } from "./http-error"
+import { frozenPlugin, managedPlugin, type ManagedPlugin, packSync, personalMutation, saveManagedPlugin } from "./pack-plugin-state"
 import { keyVaultSpecById } from "./key-vault"
 import { instanceLanguage } from "./language"
 import {
@@ -171,6 +172,8 @@ export type MarketplaceEntry = {
 }
 
 export type PluginInstallOptions = {
+  [packSync]?: ManagedPlugin
+  guide?: string | null
   // Pinned dashboard release. null denotes a manifest-only release.
   archive?: string | null
   localSnapshot?: string
@@ -303,7 +306,13 @@ export function pluginConfigPayload(
   userId: string,
   manifest: PluginManifest,
   settings: Record<string, string>,
+  managed=managedPlugin(db,userId,manifest.id),
 ): Record<string, unknown> {
+  if(managed?.settings&&!managed.retired){
+    settings={...settings}
+    const personal=new Set(db.pluginSettings(userId,manifest.id).map(x=>x.key))
+    for(const [field,rule] of Object.entries(managed.settings))if(rule.mode==='enforced'||!personal.has(field))settings[field]=rule.value
+  }
   const payload: Record<string, unknown> = {
     settings,
     // Host-wide UI language (Config tab). Every plugin gets it so pages,
@@ -351,10 +360,13 @@ async function resolvePluginFiles(
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
   if (declared.length === 0 && !ui) return []
-  const path =
-    archive ??
-    (await fetchPluginArtifact(db, pluginId, version, userId)).tarballPath
+  const path = archive ?? await installedArchive(db, userId, pluginId, version)
   return extractPluginFiles(path, declared, ui)
+}
+
+async function installedArchive(db: Db, userId: string, id: string, version: string) {
+  const pin = managedPlugin(db, userId, id)?.artifact
+  return (await fetchPluginArtifact(db, id, version, pin ? undefined : userId, pin ?? undefined)).tarballPath
 }
 
 // Resolves the plugin's optional repo-root CONFIG.md (the agent-facing
@@ -372,12 +384,14 @@ async function resolveConfigGuide(
 ): Promise<string | null> {
   if (archive === null) return null
   if (source === "local") {
+    const ref = !localPath && managedPlugin(db, userId, pluginId)?.snapshot
+    if (ref) return frozenPlugin(db, ref, pluginId, version).guide
     return localPath ? readLocalPluginConfigGuide(userId, localPath) : null
   }
   try {
     const path =
       archive ??
-      (await fetchPluginArtifact(db, pluginId, version, userId)).tarballPath
+      await installedArchive(db, userId, pluginId, version)
     const [extracted] = extractPluginFiles(path, [
       { name: "CONFIG.md", source: "CONFIG.md", exec: false },
     ])
@@ -414,6 +428,11 @@ export async function applyPluginInstall(
   entry: MarketplaceEntry,
   options: PluginInstallOptions = {},
 ): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
+  const run = () => installPlugin(db, user, entry, options)
+  return options[packSync] ? run() : personalMutation(db, user.id, entry.manifest.id, run)
+}
+
+async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, options: PluginInstallOptions): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
   const { manifest } = entry
   const progress = options.progress
   const existing = db.installedPlugin(user.id, manifest.id)
@@ -421,7 +440,7 @@ export async function applyPluginInstall(
   const reusedPersonaIds: string[] = []
   const source = options.source === "local" ? "local" : "marketplace"
   const localPath = source === "local" ? (options.localPath ?? null) : null
-  if (source === "local" && !localPath) {
+  if (source === "local" && !localPath && !options[packSync]?.snapshot) {
     throw new Error("local install is missing a path")
   }
   // A running page server would keep serving the previous release's code
@@ -748,7 +767,7 @@ export async function applyPluginInstall(
       // read these files FROM the running desktop, so a skipped sync here
       // means the copy never landed — fail loudly instead of recording
       // tools as applied over a stale binary.
-      if (synced === false && source === "local") {
+      if (synced === false && (source === "local" || options[packSync])) {
         throw new Error(
           "the desktop stopped before the plugin files could be copied — start it and re-run the install",
         )
@@ -757,7 +776,7 @@ export async function applyPluginInstall(
     }
 
     progress?.("syncing_config")
-    const payload = pluginConfigPayload(db, user.id, manifest, wantedSettings)
+    const payload = pluginConfigPayload(db, user.id, manifest, wantedSettings,options[packSync])
     await syncPluginAuth(user.id, manifest.id, payload)
 
     // The CONFIG.md guide is a best-effort surface: a missing guide is normal,
@@ -765,7 +784,7 @@ export async function applyPluginInstall(
     // retries when the marker is set).
     progress?.("syncing_config_guide")
     try {
-      const guide = await resolveConfigGuide(
+      const guide = options.guide !== undefined ? options.guide : await resolveConfigGuide(
         db,
         user.id,
         source,
@@ -929,6 +948,7 @@ export async function applyPluginInstall(
     })
   }
   db.setInstalledPluginApplied(user.id, manifest.id, applied)
+  if (options[packSync]) saveManagedPlugin(db, user.id, manifest.id, options[packSync])
   reconcilePluginNames(db, user.id)
   if (previous?.review && previous.review.snapshot !== options.review?.snapshot)
     await discardSnapshot(user.id, previous.review.snapshot)
@@ -1064,6 +1084,10 @@ export async function applyPluginUninstall(
   user: User,
   row: InstalledPlugin,
 ): Promise<PluginRevertResult> {
+  return personalMutation(db, user.id, row.pluginId, () => uninstallPlugin(db, user, row))
+}
+
+async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promise<PluginRevertResult> {
   // Best-effort environment cleanup before the managed artifacts disappear.
   await stopPluginPageServer(user.id, row.pluginId).catch(() => {})
   await removePluginPageLog(user.id, row.pluginId).catch(() => {})
@@ -1150,7 +1174,13 @@ export async function setPluginEnabled(
   user: User,
   row: InstalledPlugin,
   enable: boolean,
+  authority?: typeof packSync,
 ): Promise<InstalledPlugin> {
+  const run = () => togglePlugin(db, user, row, enable)
+  return authority === packSync ? run() : personalMutation(db, user.id, row.pluginId, run)
+}
+
+async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: boolean): Promise<InstalledPlugin> {
   const manifest = row.manifest as PluginManifest
   const pluginId = row.pluginId
 
@@ -1629,7 +1659,8 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
     }
     if ((manifest.files?.length ?? 0) > 0) {
       try {
-        const files =
+        const ref = managedPlugin(db, userId, row.pluginId)?.snapshot
+        const files = ref ? frozenPlugin(db, ref, row.pluginId, row.version).files :
           row.source === "local" && row.localPath
             ? await readLocalPluginFiles(
                 userId,
@@ -1659,7 +1690,7 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
         // The built dashboard UI is synced above for marketplace installs;
         // local checkouts import the HTML live and sync no ui.html (keeping
         // the name would be harmless, but pruning it is cleaner on flip).
-        ...(row.source !== "local" && manifest.dashboard?.pages?.ui
+        ...((!row.localPath || managedPlugin(db, userId, row.pluginId)?.snapshot) && manifest.dashboard?.pages?.ui
           ? [PLUGIN_UI_FILE_NAME]
           : []),
       ])

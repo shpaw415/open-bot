@@ -64,6 +64,7 @@ import { System1 } from "./System1"
 import Stack from "./stack"
 import { TwoFactor } from "./TwoFactor"
 import { useTeamMode } from "./team"
+import { TeamPacks } from './TeamPacks'
 import { QuotaMeter } from "./team-quota"
 import { CONFIG_CHAT } from "./texts"
 import { VideoProvider } from "./VideoProvider"
@@ -91,6 +92,7 @@ const TAB_ICONS: Record<AnyConfigTab, React.ReactNode> = {
   voice: <MicIcon />,
   language: <TranslateIcon />,
   personas: <PersonIcon />,
+  packs: <PersonIcon />,
   skills: <ExtensionIcon />,
   plugins: <ExtensionIcon />,
   mcp: <HubIcon />,
@@ -116,6 +118,7 @@ const TAB_DESCRIPTIONS: Record<AnyConfigTab, string> = {
   voice: "Dictée vocale et lecture à voix haute dans les conversations.",
   language: "Langue des pages, outils et mentions pour toute l’instance.",
   personas: "Personnalités avec lesquelles les conversations démarrent.",
+  packs: "Assistants, extensions et ressources partagés par votre équipe.",
   skills: "Packs d’instructions supplémentaires pour l’assistant.",
   plugins: "Extensions installées, marketplace et politique d’installation.",
   mcp: "Serveurs MCP auxquels l’assistant se connecte.",
@@ -678,6 +681,7 @@ function renderSection(
       return <VoiceProvider />
     case "language":
       return <LanguageSection me={me} onChanged={onChanged} />
+    case 'packs': return <TeamPacks/>
     case "personas":
       return <Personalities />
     case "skills":
@@ -714,6 +718,7 @@ const aliases: Record<AnyConfigTab, string> = {
   keys: "token vault credentials api key secret coffre",
   skills: "skills instructions",
   personas: "personas agents personalities",
+  packs: 'team packs groups équipes groupes',
   memory: "openviking embedding vlm semantic search health",
   media: "images videos 3d generation",
   voice: "speech voice microphone stt tts audio",
@@ -779,7 +784,7 @@ export function Config({
   }, [tab])
 
   if (!tab) {
-    const groups = matchingSettings(query)
+    const groups = matchingSettings(query).map(g=>({...g,tabs:g.tabs.filter(t=>t!=='packs'||team.mode==='team')})).filter(g=>g.tabs.length)
     const results = groups.flatMap((g) => g.tabs)
     const model =
       me.model?.providerID && me.model.modelID

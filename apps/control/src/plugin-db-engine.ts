@@ -118,6 +118,73 @@ function failSql(error: unknown): never {
   throw new DbEngineError("plugin_db_sql", message)
 }
 
+// During a trial and after rollback, older writers must still capture all
+// tables in baselines. Keep the widest compatible declaration in the file.
+export function sharedPluginDbSchema(
+  previous: PluginDatabase,
+  next: PluginDatabase,
+): PluginDatabase {
+  const tables = structuredClone(previous.tables)
+  function conflict(name: string): never {
+    throw new DbEngineError(
+      "plugin_db_request",
+      `Incompatible shared database schema: ${name}`,
+    )
+  }
+  for (const incoming of next.tables) {
+    const table = tables.find((t) => t.name === incoming.name)
+    if (!table) {
+      tables.push(incoming)
+      continue
+    }
+    const keys = (t: PluginDbTable) =>
+      t.columns
+        .filter((c) => c.primaryKey)
+        .map((c) => c.name)
+        .join(",")
+    if (keys(table) !== keys(incoming)) conflict(table.name)
+    for (const [from, to] of [
+      [incoming, table],
+      [table, incoming],
+    ] as const) {
+      for (const column of from.columns) {
+        const other = to.columns.find((c) => c.name === column.name)
+        if (
+          !other
+            ? column.unique || (column.notNull && column.default == null)
+            : column.type !== other.type ||
+              !!column.notNull !== !!other.notNull ||
+              !!column.unique !== !!other.unique ||
+              column.default !== other.default
+        )
+          conflict(`${table.name}.${column.name}`)
+        if (!other && to === table) table.columns.push(column)
+      }
+      for (const index of from.indexes ?? []) {
+        const other = to.indexes?.find((i) => i.name === index.name)
+        if (
+          !other
+            ? index.unique
+            : !!index.unique !== !!other.unique ||
+              index.columns.join(",") !== other.columns.join(",")
+        )
+          conflict(index.name)
+        if (!other && to === table) {
+          table.indexes ??= []
+          table.indexes.push(index)
+        }
+      }
+    }
+  }
+  const issues: DbIssue[] = []
+  if (
+    !validatePluginDatabase({ tables }, "dashboard.database", issues) ||
+    issues.length
+  )
+    conflict("tables")
+  return { tables }
+}
+
 export class PluginDbEngine {
   private readonly tables = new Map<string, PluginDbTable>()
 
@@ -130,6 +197,7 @@ export class PluginDbEngine {
       logMax: PLUGIN_DB_LOG_MAX,
       baselineChunkRows: PLUGIN_DB_BASELINE_CHUNK_ROWS,
     },
+    shared = false,
   ) {
     // The declaration built this file's schema once (it was validated at
     // install); a stored manifest is read again here, so nothing that is not
@@ -144,9 +212,19 @@ export class PluginDbEngine {
         `dashboard.database is not a valid declaration: ${issues[0]?.message ?? "malformed"}`,
       )
     }
-    for (const table of spec.tables) this.tables.set(table.name, table)
     this.configure()
-    this.migrate()
+    if (shared) {
+      db.exec(
+        "CREATE TABLE IF NOT EXISTS _ob_declaration (id INTEGER PRIMARY KEY, spec TEXT NOT NULL)",
+      )
+      const stored = db
+        .prepare("SELECT spec FROM _ob_declaration WHERE id=1")
+        .get() as { spec: string } | null
+      if (stored)
+        this.spec = sharedPluginDbSchema(JSON.parse(stored.spec), spec)
+    }
+    for (const table of this.spec.tables) this.tables.set(table.name, table)
+    this.migrate(shared)
   }
 
   /** Open (or create) the file at `path` as the server copy of `spec`. */
@@ -154,6 +232,7 @@ export class PluginDbEngine {
     path: string,
     spec: PluginDatabase,
     limits?: { logMax: number; baselineChunkRows: number },
+    shared = false,
   ): PluginDbEngine {
     if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true })
     const db = new Database(path, {
@@ -161,7 +240,7 @@ export class PluginDbEngine {
       strict: true,
       safeIntegers: true,
     })
-    return new PluginDbEngine(db, spec, limits)
+    return new PluginDbEngine(db, spec, limits, shared)
   }
 
   close() {
@@ -197,7 +276,7 @@ export class PluginDbEngine {
   // schema. Adding a table, a column or an index is a migration; removing
   // or retyping one is not (what exists stays), so a mirror's own step
   // (same rule, driven by the schema this engine reports) stays identical.
-  private migrate() {
+  private migrate(shared: boolean) {
     this.db.exec("BEGIN")
     try {
       for (const statement of PLUGIN_DB_PLATFORM_DDL) this.db.exec(statement)
@@ -241,6 +320,10 @@ export class PluginDbEngine {
         this.db.exec(`DROP TRIGGER IF EXISTS ${quoteDbIdent(row.name)}`)
       }
       for (const trigger of pluginDbTriggers(this.spec)) this.db.exec(trigger)
+      if (shared)
+        this.db
+          .prepare("INSERT OR REPLACE INTO _ob_declaration VALUES (1,?)")
+          .run(JSON.stringify(this.spec))
       this.db.exec("COMMIT")
     } catch (error) {
       try {

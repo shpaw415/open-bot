@@ -25,7 +25,7 @@ import {
  * and answered once this mirror has replayed it — so what a page reads
  * right after its write includes that write. Nothing is written locally on
  * its own: with the control plane unreachable a write fails, and the
- * mirror keeps serving what it last held.
+ * only a personal mirror keeps serving what it last held.
  */
 
 export type PluginDbStatus = "starting" | "ready" | "offline" | "error"
@@ -99,6 +99,32 @@ export class PluginDbClient {
   private opening: Promise<void> | null = null
   private syncing: Promise<number> | null = null
   private disposed = false
+  private binding = ""
+  private shared = false
+
+  get closed() {
+    return this.disposed
+  }
+
+  private async bound<T>(action: string, init: RequestInit = {}): Promise<T> {
+    if (this.disposed)
+      throw new PluginDbError(
+        "plugin_db_unavailable",
+        "Reopen the app to reconnect to its database",
+      )
+    const result = await request<T>(
+      this.fetcher,
+      `/api/plugins/db/${this.pluginId}/${action}`,
+      {
+        signal: AbortSignal.timeout(30_000),
+        ...init,
+        headers: this.binding ? { "x-open-bot-db-binding": this.binding } : {},
+      },
+    )
+    if (this.disposed)
+      throw new PluginDbError("plugin_db_unavailable", "Database closed")
+    return result
+  }
   private changeListeners = new Set<(seq: number) => void>()
   private statusListeners = new Set<(status: PluginDbStatus) => void>()
   private fetcher: Fetcher
@@ -228,19 +254,33 @@ export class PluginDbClient {
 
   // ---- the server (the log) ----
 
-  // Open the mirror and make its tables the server's. Needs the control
-  // plane once; then reads are the mirror's, whatever the network does.
+  // Pin this frame to one binding, even across worker restarts.
   private ensureOpen(): Promise<void> {
+    if (this.disposed)
+      return Promise.reject(
+        new PluginDbError("plugin_db_unavailable", "Database closed"),
+      )
     if (!this.opening) {
       this.opening = (async () => {
         this.setStatus("starting")
-        this.cursor = Number(
-          await this.rpc<number>("open", this.identity, this.pluginId),
+        const state = await this.bound<
+          DbState & { binding: string; shared: boolean }
+        >("state")
+        if (
+          !state.binding ||
+          typeof state.shared !== "boolean" ||
+          (this.binding && this.binding !== state.binding)
         )
-        const state = await request<DbState>(
-          this.fetcher,
-          `/api/plugins/db/${this.pluginId}/state`,
-          { signal: AbortSignal.timeout(30_000) },
+          throw new PluginDbRequestError(409, { code: "plugin_db_binding" })
+        this.binding = state.binding
+        this.shared = state.shared
+        this.cursor = Number(
+          await this.rpc<number>(
+            "open",
+            JSON.stringify([this.identity, this.binding]),
+            this.pluginId,
+            this.shared,
+          ),
         )
         await this.rpc("schema", state.schema)
         // The mirror is open and answers reads; a pull that then fails
@@ -258,11 +298,7 @@ export class PluginDbClient {
   }
 
   private async refreshSchema() {
-    const state = await request<DbState>(
-      this.fetcher,
-      `/api/plugins/db/${this.pluginId}/state`,
-      { signal: AbortSignal.timeout(30_000) },
-    )
+    const state = await this.bound<DbState>("state")
     await this.rpc("schema", state.schema)
   }
 
@@ -270,11 +306,7 @@ export class PluginDbClient {
     let pulled = 0
     try {
       for (;;) {
-        const page = await request<DbLogPage>(
-          this.fetcher,
-          `/api/plugins/db/${this.pluginId}/pull?since=${this.cursor}`,
-          { signal: AbortSignal.timeout(30_000) },
-        )
+        const page = await this.bound<DbLogPage>(`pull?since=${this.cursor}`)
         if (page.entries.length > 0) {
           try {
             await this.rpc<number>("apply", page.entries)
@@ -300,9 +332,7 @@ export class PluginDbClient {
       }
       this.setStatus("ready")
     } catch (error) {
-      if (error instanceof PluginDbRequestError) {
-        this.setStatus(error.status === 404 ? "error" : "offline")
-      }
+      this.noteFailure(error)
       throw error
     }
     return pulled
@@ -325,7 +355,9 @@ export class PluginDbClient {
    * serves what it has. */
   async ready(): Promise<void> {
     await this.ensureOpen()
-    await this.sync().catch(() => {})
+    await this.sync().catch((error) => {
+      if (this.shared || this.disposed) throw error
+    })
   }
 
   /** Read the mirror: one SELECT, at most PLUGIN_DB_ROWS_MAX rows. */
@@ -344,15 +376,32 @@ export class PluginDbClient {
       values.push(decoded.value)
     }
     await this.ensureOpen()
+    try {
+      const current = await this.bound<{ binding: string }>("state?access")
+      if (current.binding !== this.binding)
+        throw new PluginDbRequestError(409, { code: "plugin_db_binding" })
+    } catch (error) {
+      this.noteFailure(error)
+      if (
+        this.shared ||
+        this.disposed ||
+        (error instanceof PluginDbRequestError && error.status < 500)
+      )
+        throw error
+    }
     return this.rpc<Record<string, unknown>[]>("query", sql, values, limit)
   }
 
   // A request that failed says whether the database is gone or merely out
   // of reach; a worker that failed said so itself.
   private noteFailure(error: unknown) {
-    if (error instanceof PluginDbRequestError) {
-      this.setStatus(error.status === 404 ? "error" : "offline")
-    }
+    if (this.disposed || error instanceof PluginDbError) return
+    if (
+      error instanceof PluginDbRequestError &&
+      [401, 403, 404, 409, 410].includes(error.status)
+    )
+      this.dispose()
+    else this.setStatus("offline")
   }
 
   /** Write on the server, in one transaction; resolves with each
@@ -366,20 +415,18 @@ export class PluginDbClient {
         : `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
     let pushed: DbPushed
     try {
-      pushed = await request(
-        this.fetcher,
-        `/api/plugins/db/${this.pluginId}/push`,
-        {
-          method: "POST",
-          body: JSON.stringify({ ops: [{ opId, stmts }] }),
-          signal: AbortSignal.timeout(45_000),
-        },
-      )
+      await this.ensureOpen()
+      pushed = await this.bound<DbPushed>("push", {
+        method: "POST",
+        body: JSON.stringify({ ops: [{ opId, stmts }] }),
+        signal: AbortSignal.timeout(45_000),
+      })
     } catch (error) {
       this.noteFailure(error)
       throw error
     }
     await this.sync()
+    if (this.cursor < pushed.cursor) await this.sync()
     return {
       seq: pushed.applied[0]?.seq ?? pushed.cursor,
       results: pushed.applied[0]?.results ?? [],
@@ -389,6 +436,7 @@ export class PluginDbClient {
   dispose() {
     if (this.disposed) return
     this.disposed = true
+    this.cursor = 0
     this.fail()
     this.changeListeners.clear()
     this.statusListeners.clear()
@@ -413,7 +461,10 @@ export function acquirePluginDb(options: {
 }): PluginDbClient {
   const key = `${options.identity}\0${options.pluginId}`
   const known = registry.get(key)
-  if (known) {
+  if (known?.client.closed) {
+    if (known.idle) clearTimeout(known.idle)
+    registry.delete(key)
+  } else if (known) {
     known.users++
     if (known.idle) clearTimeout(known.idle)
     known.idle = undefined

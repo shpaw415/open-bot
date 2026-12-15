@@ -2,6 +2,11 @@
 
 import { getSessionUser } from "../../../../lib/auth"
 import { getPluginRow } from "../../../../lib/db"
+import {
+  listingOffer,
+  organizationAdmin,
+  quote,
+} from "../../../../lib/organizations"
 import { revalidatePluginPage } from "../../../../lib/page-cache"
 import { getPayoutAccount } from "../../../../lib/payouts"
 import {
@@ -33,11 +38,66 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
   if (!plugin || plugin.status !== "approved") {
     return Response.json({ error: "plugin not found" }, { status: 404 })
   }
-  const priceCents = plugin.price_cents ?? 0
+  let priceCents = plugin.price_cents ?? 0
   if (priceCents <= 0) {
     return Response.json({ error: "this plugin is free" }, { status: 400 })
   }
-  if (await hasLicense(DB, user.userId, id)) {
+  let organization:
+    | { id: string; model: string; seats: number | null }
+    | undefined
+  let pluginName = plugin.name
+  const text = await context.request.text()
+  if (text.trim()) {
+    let input: { organizationId?: string; seats?: number; amountCents?: number }
+    try {
+      input = JSON.parse(text)
+    } catch {
+      return Response.json({ error: "invalid JSON" }, { status: 400 })
+    }
+    if (!input || typeof input.organizationId !== "string")
+      return Response.json(
+        { error: "organizationId required" },
+        { status: 400 },
+      )
+    const admin = await organizationAdmin(DB, input.organizationId, user.userId)
+    if (!admin)
+      return Response.json(
+        { error: "organization admin required" },
+        { status: 403 },
+      )
+    const plan = await listingOffer(DB, plugin)
+    const order = plan && quote(plan, input.seats)
+    if (
+      !plan ||
+      !order ||
+      (input.amountCents !== undefined && input.amountCents !== order.amount)
+    )
+      return Response.json(
+        {
+          error:
+            "Unavailable organization price or seat count. Refresh the listing.",
+        },
+        { status: 400 },
+      )
+    if (
+      await DB.prepare(
+        "SELECT 1 FROM organization_capacity WHERE organization_id=?1 AND plugin_id=?2 AND capacity IS NULL",
+      )
+        .bind(input.organizationId, id)
+        .first()
+    )
+      return Response.json(
+        { error: "This organization already has unlimited access." },
+        { status: 409 },
+      )
+    organization = {
+      id: input.organizationId,
+      model: plan.model,
+      seats: order.seats,
+    }
+    priceCents = order.amount
+    pluginName = `${plugin.name} — ${admin.name} (${order.seats ?? "unlimited"} seats)`
+  } else if (await hasLicense(DB, user.userId, id)) {
     return Response.json({ ok: true, alreadyOwned: true })
   }
   // The author must have finished Stripe Express onboarding with payouts
@@ -50,11 +110,6 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
       { status: 409 },
     )
   }
-  const versions = await DB.prepare(
-    "SELECT version FROM plugin_versions WHERE plugin_id = ?1 ORDER BY created_at DESC",
-  )
-    .bind(id)
-    .first<{ version: string }>()
   const { feeCents, earningsCents } = feeSplit(
     priceCents,
     platformFeeBps(context.env),
@@ -67,7 +122,8 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
     const placeholder = await createPurchase(DB, {
       userId: user.userId,
       plugin,
-      version: versions?.version ?? plugin.latest_version,
+      version: plugin.latest_version,
+      organization,
       amountCents: priceCents,
       feeCents,
       earningsCents,
@@ -75,8 +131,9 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
     })
     const session = await createCheckoutSession(context.env, {
       purchaseId: placeholder.id,
+      organizationId: organization?.id,
       pluginId: plugin.id,
-      pluginName: plugin.name,
+      pluginName,
       amountCents: priceCents,
       feeCents,
       destinationAccount: account.stripe_account_id,

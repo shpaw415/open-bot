@@ -356,7 +356,10 @@ export function listPersonas(db: Db, userId: string): PersonaView[] {
   const ownership = pluginOwnership(db, userId)
   const custom = db
     .personas(userId)
-    .map((row) => personaView(row, ownership.personaById.get(row.id)))
+    .map((row) => ({
+      ...personaView(row, ownership.personaById.get(row.id)),
+      teamPack: db.getSetting(`pack_owner:${userId}:${row.id}`) || undefined,
+    }))
   return [
     ...builtins.map((item) => builtinPersonaView(db, userId, item)),
     ...custom,
@@ -1045,8 +1048,16 @@ export function handlePersonas(
     return createPersona(req, db, user)
 
   const clone = url.pathname.match(/^\/api\/personas\/([a-z0-9_-]+)\/clone$/)
-  if (clone && req.method === "POST")
+  if (clone && req.method === "POST") {
+    if (
+      db.getSetting(`pack_owner:${user.id}:${clone[1]}`) &&
+      !JSON.parse(
+        db.getSetting(`pack_persona_policy:${user.id}:${clone[1]}`) ?? "{}",
+      ).copy
+    )
+      return json({ error: "Copies disabled by team" }, 403)
     return clonePersona(req, db, user, clone[1]!)
+  }
 
   // Registered before the id regex below — otherwise the path falls into the
   // `^/api/personas/([^/]+)$` match and 404s forever.
@@ -1056,6 +1067,8 @@ export function handlePersonas(
   const match = url.pathname.match(/^\/api\/personas\/([^/]+)$/)
   if (!match) return null
   const id = decodeURIComponent(match[1] ?? "")
+  if (req.method === "DELETE" && db.getSetting(`pack_owner:${user.id}:${id}`))
+    return json({ error: "Managed by team pack" }, 409)
   if (req.method === "PUT") return updatePersona(req, db, user, id)
   if (req.method === "DELETE") return removePersona(db, user, id)
   return null
@@ -1273,6 +1286,25 @@ async function updatePersona(req: Request, db: Db, user: User, id: string) {
   } | null
   if (!body) return json({ error: "invalid json" }, 400)
   const current = db.personaById(id, user.id)
+  if (db.getSetting(`pack_owner:${user.id}:${id}`)) {
+    if (
+      !JSON.parse(db.getSetting(`pack_persona_policy:${user.id}:${id}`) ?? "{}")
+        .extend ||
+      Object.keys(body).some((k) => k !== "skillsExtra" && k !== "mcpExtra")
+    )
+      return json({ error: "Managed by team pack" }, 409)
+    const s = parseSkillList(body.skillsExtra ?? null),
+      m = parseMcpList(body.mcpExtra ?? null)
+    if ("error" in s || "error" in m)
+      return json({ error: "Invalid scope" }, 400)
+    const updated = db.updatePersona(id, user.id, {
+      skillsExtra: body.skillsExtra === undefined ? undefined : s.skills,
+      mcpExtra: body.mcpExtra === undefined ? undefined : m.mcp,
+    })
+    return updated
+      ? json({ persona: personaView(updated) })
+      : json({ error: "not found" }, 404)
+  }
   if (!current) return json({ error: "not found" }, 404)
   const parsed = parsePersonaInput(
     body.name ?? current.name,

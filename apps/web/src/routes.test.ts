@@ -152,7 +152,7 @@ describe("config tab helpers", () => {
       for (const entry of group.tabs) expect(isConfigTab(entry)).toBe(true)
     }
   })
-  test("the six groups cover the 20 sections and one shortcut once", () => {
+  test("the six groups cover the 21 sections and one shortcut once", () => {
     expect(CONFIG_GROUPS.map((group) => group.key)).toEqual([
       "account",
       "assistant",
@@ -164,8 +164,9 @@ describe("config tab helpers", () => {
     const flat = CONFIG_GROUPS.flatMap((group) =>
       group.tabs.filter((entry): entry is ConfigTab => entry !== "cron"),
     )
-    expect(new Set(flat).size).toBe(20)
-    expect(flat).toHaveLength(20)
+    expect(new Set(flat).size).toBe(21)
+    expect(flat).toHaveLength(21)
+    expect(flat).toContain('packs')
     expect(
       CONFIG_GROUPS.flatMap((g) => g.tabs).filter((t) => t === "cron"),
     ).toHaveLength(1)
