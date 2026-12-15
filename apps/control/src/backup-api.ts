@@ -1,6 +1,7 @@
 import type { Db, User } from "@open-bot/db"
 import {
   BACKUP_NEXT_RUN_KEY,
+  type BackupManifest,
   type BackupRunState,
   backupIdOk,
   backupInFlight,
@@ -55,7 +56,15 @@ function summaryForUser(
 ): ReturnType<typeof listBackups> {
   const all = listBackups()
   if (scope === "admin") return all
-  return all.filter((item) => item.users.some((u) => u.userId === actorId))
+  return all.flatMap((item) => {
+    const users = item.users.filter((u) => u.userId === actorId)
+    return users.length ? [{ ...item, users }] : []
+  })
+}
+
+function ownManifest(manifest: BackupManifest, actorId: string) {
+  const { sharedPluginDbs: _, ...rest } = manifest
+  return { ...rest, users: rest.users.filter((u) => u.userId === actorId) }
 }
 
 function scopedRun(
@@ -65,7 +74,11 @@ function scopedRun(
 ): BackupRunState | null {
   if (scope === "admin") return state
   if (!state.userIds.includes(actorId)) return null
-  return state
+  return {
+    ...state,
+    userIds: [actorId],
+    manifest: state.manifest && ownManifest(state.manifest, actorId),
+  }
 }
 
 function parseAction(body: Record<string, unknown>): {
@@ -161,7 +174,9 @@ export async function handleBackupApi(
       !manifest.users.some((user) => user.userId === actor.id)
     )
       return json({ error: "not found" }, 404)
-    return json({ manifest })
+    return json({
+      manifest: scope === "admin" ? manifest : ownManifest(manifest, actor.id),
+    })
   }
 
   // --- run a backup ---

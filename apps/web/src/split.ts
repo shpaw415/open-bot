@@ -21,6 +21,17 @@ export const SPLIT_RATIO_KEY = "ob-split-ratio"
 /** Last second-pane URL, so reopening the split restores the pairing. */
 export const SPLIT_LAST_KEY = "ob-split-last"
 
+/** The logical window carried by a pane, independent of its URL. */
+export function windowOrder(state: { obReversed?: unknown } | null, move?: "swap") {
+  const reversed = state?.obReversed === true
+  return move === "swap" ? !reversed : reversed
+}
+
+export function splitWindowId(pane: 1 | 2, reversed: boolean): 1 | 2 {
+  if (!reversed) return pane
+  return pane === 1 ? 2 : 1
+}
+
 function normalizePaneUrl(url: string): string | null {
   if (!url || url.length > MAX_PANE_URL) return null
   if (!url.startsWith("/") || url.startsWith("//")) return null

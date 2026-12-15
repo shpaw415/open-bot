@@ -32,6 +32,8 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
+export const PLUGIN_API_VERSION = "1.0.0"
+export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 export const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[\dA-Za-z.-]+)?$/
 // Development tags (beta-1, staging.2, rc) for stress-testing before a stable
@@ -561,6 +563,7 @@ export type PluginManifest = {
   category: string
   tags: string[]
   // Declares a paid plugin (one-time purchase, lifetime license). Absent = free.
+  compatibility?: { minApiVersion: string }
   pricing?: PluginPricing
   permissions?: PluginPermissions
   skills?: PluginSkill[]
@@ -603,6 +606,27 @@ export type PluginManifest = {
 }
 
 export type ManifestIssue = { path: string; message: string }
+
+// Marketplace installs can receive a manifest without running the full validator.
+export function pluginCompatibilityIssue(value: unknown): ManifestIssue | null {
+  if (value === undefined) return null
+  if (!isRecord(value))
+    return { path: "compatibility", message: "compatibility must be an object" }
+  const path = "compatibility.minApiVersion"
+  const min = value.minApiVersion
+  if (typeof min !== "string" || !PLUGIN_API_VERSION_PATTERN.test(min))
+    return { path, message: `${path} must be a numeric X.Y.Z version` }
+  const current = PLUGIN_API_VERSION.split(".")
+  for (const [i, part] of min.split(".").entries()) {
+    if (part === current[i]) continue
+    if (Number(part) < Number(current[i])) return null
+    return {
+      path,
+      message: `Plugin requires plugin API ${min} or newer; this host supports ${PLUGIN_API_VERSION}`,
+    }
+  }
+  return null
+}
 
 export type ManifestValidation =
   | { ok: true; manifest: PluginManifest }
@@ -1039,6 +1063,9 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       message: "tags must be a list of strings (max 8)",
     })
   }
+
+  const compatibilityIssue = pluginCompatibilityIssue(input.compatibility)
+  if (compatibilityIssue) issues.push(compatibilityIssue)
 
   // Paid listing declaration: absent/0 stays free, anything present must be a
   // supported model with an integer USD-cent amount inside the bounds.
@@ -2185,6 +2212,9 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     repo,
     category,
     tags: tags ?? [],
+    ...(input.compatibility !== undefined && {
+      compatibility: input.compatibility as PluginManifest["compatibility"],
+    }),
     pricing,
     permissions: {
       vaultRead: vaultRead ?? [],

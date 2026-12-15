@@ -70,6 +70,7 @@ function mount(
     noDatabase?: boolean
     handoff?: ReturnType<typeof createHandoff>
     windowHost?: WindowHost
+    resources?: string[]
   } = {},
 ) {
   const realFetch = globalThis.fetch
@@ -77,6 +78,7 @@ function mount(
   const realWorker = globalThis.Worker
   const requests: { url: string; body: unknown }[] = []
   const pulls: string[] = []
+  const pullBindings: (string | null)[] = []
   const workerCalls: string[] = []
   const posted: FrameMessage[] = []
   const navigated: Record<string, string | null | undefined>[] = []
@@ -123,6 +125,8 @@ function mount(
     }
     if (url.pathname === "/api/plugins/db/notes/state") {
       return Response.json({
+        binding: "notes-binding",
+        shared: false,
         schema: {
           tables: [
             {
@@ -143,6 +147,7 @@ function mount(
     }
     if (url.pathname === "/api/plugins/db/notes/pull") {
       pulls.push(url.search)
+      pullBindings.push(new Headers(init?.headers).get("x-open-bot-db-binding"))
       return Response.json({
         entries: [
           {
@@ -177,6 +182,7 @@ function mount(
   return {
     requests,
     pulls,
+    pullBindings,
     workerCalls,
     posted,
     navigated,
@@ -218,6 +224,7 @@ function mount(
                             ...tab,
                             hasDatabase: false,
                             installId: "test-install",
+                            resources: options.resources,
                             statusCommands: ["summary"],
                             agentActions: ["open-board"],
                             resultTypes: ["stock-note"],
@@ -304,6 +311,55 @@ const repliesTo = (posted: FrameMessage[], id: unknown) =>
   posted.filter(
     (message) => message.id === id && message.source === "open-bot-shell",
   )
+
+test("only the mounted frame discovers host actions and accesses scoped JSON", async () => {
+  const handoff = createHandoff()
+  handoff.register("ses_a", async () => "sent" as const)
+  const windowHost: WindowHost = { windowId: 2, focus() {}, open: () => true, publish() {} }
+  const view = mount(PANE_SEARCH, { noDatabase: true, handoff, windowHost, resources: ["share", "pickFile"] })
+  const request = { key: "draft", scope: "window", thread: null }
+  const value = { parts: [false, 0, null] }
+  const rpc = async (id: string, type: string, extra = {}) => {
+    await view.send({ ...request, id, type, ...extra })
+    return repliesTo(view.posted, id)[0]
+  }
+  try {
+    await view.open()
+    await view.send({ type: "ob-ready" }, {})
+    await view.send({ ...request, type: "storage-set", id: "fake", value }, {})
+    expect(repliesTo(view.posted, "fake")).toEqual([])
+    expect(view.posted.some(m => m.type === "ob-capabilities")).toBe(false)
+    await view.send({ type: "ob-ready" })
+    expect(view.posted.find(m => m.type === "ob-capabilities")?.capabilities).toEqual([
+      "apps", "apps.request", "apps.handle",
+      "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
+      "window.open", "window.focus", "window.save", "window.restore", "window.status", "window.close",
+      "pane.close", "pane.navigate", "pane.setWidth", "pane",
+      "agent", "agent.request", "resources", "resources.pickFile", "resources.share", "resources.drag",
+    ])
+    expect((await rpc("missing", "storage-get"))?.value).toBeNull()
+    expect(await rpc("set", "storage-set", { value })).toMatchObject({ ok: true, value: undefined })
+    expect((await rpc("keys", "storage-keys"))?.value).toEqual(["draft"])
+    windowHost.windowId = 1
+    await view.open()
+    expect((await rpc("other", "storage-get"))?.value).toBeNull()
+    windowHost.windowId = 2
+    const beforeSwitch = view.posted.length
+    view.setSearch(PANE_SEARCH.replace("ses_a", "ses_b"))
+    await view.open()
+    const updates = view.posted.slice(beforeSwitch)
+    const refresh = updates.findIndex(m => m.type === "ob-capabilities")
+    expect(refresh).toBeGreaterThanOrEqual(0)
+    expect(updates.findIndex(m => m.type === "ob-context")).toBeGreaterThan(refresh)
+    expect((await rpc("read", "storage-get"))?.value).toEqual(value)
+    expect(await rpc("stale", "storage-keys", { scope: "thread", thread: "ses_a" }))
+      .toMatchObject({ ok: false, error: { code: "storage_thread" } })
+    expect(await rpc("remove", "storage-remove")).toMatchObject({ ok: true, value: undefined })
+    expect((await rpc("empty", "storage-keys"))?.value).toEqual([])
+  } finally {
+    view.close()
+  }
+})
 
 describe("a plugin page opened beside a chat (the frame host)", () => {
   test("standalone files reach the intended install once, including a second launch into a ready frame", async () => {
@@ -573,6 +629,7 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       // The mirror opened, took the server's schema and replayed the log.
       expect(view.workerCalls.slice(0, 3)).toEqual(["open", "schema", "apply"])
       expect(view.pulls).toEqual(["?since=0"])
+      expect(view.pullBindings).toEqual(["notes-binding"])
       // The page's bridge announces itself; the shell hands it the
       // conversation (and again on the frame's load event).
       const expectedContext = {
@@ -783,6 +840,7 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       const before = view.pulls.length
       await view.event("plugin-db.changed", { pluginId: "notes", seq: 6 })
       expect(view.pulls.length).toBe(before + 1)
+      expect(view.pullBindings[before]).toBe("notes-binding")
       // Another plugin's database is not this one's.
       await view.event("plugin-db.changed", { pluginId: "other", seq: 7 })
       expect(view.pulls.length).toBe(before + 1)

@@ -59,6 +59,17 @@
       "maxItems": 8,
       "items": { "type": "string" }
     },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minApiVersion"],
+      "properties": {
+        "minApiVersion": {
+          "type": "string",
+          "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+        }
+      }
+    },
     "pricing": {
       "type": "object",
       "additionalProperties": false,

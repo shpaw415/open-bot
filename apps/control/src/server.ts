@@ -2853,7 +2853,9 @@ async function api(
   }
   if (url.pathname === "/api/processes" && req.method === "GET") {
     holdOpen?.()
-    await ensure(user, db)
+    if (url.searchParams.get("passive") !== "1") await ensure(user, db)
+    else if ((await desktopPhase(user.id)) !== "running")
+      return json({ error: "Bureau en veille. Actualisez pour le démarrer." }, 503)
     const processes = await desktopProcessesOrUnknown(user.id, 8000)
     if (!processes) return json({ error: "Process list unavailable" }, 502)
     return json({ processes }, 200, { "cache-control": "no-store" })

@@ -60,6 +60,7 @@ import {
 } from "./plugin-webhooks"
 import {
   applyPluginInstall,
+  assertPluginCompatible,
   applyPluginUninstall,
   reapplyPluginConfig,
   retryPluginSetup,
@@ -1307,6 +1308,7 @@ async function installLocalPlugin(
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) return json({ error: checked.error }, 400)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
+  assertPluginCompatible(loaded.manifest)
   if (managedPlugin(db, user.id, loaded.manifest.id)) return managedAnswer()
   if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
   const currentPolicy = policy(db)
@@ -1889,6 +1891,7 @@ export function handlePlugins(
         }
         progress?.("reading_marketplace_manifest")
         const detail = await fetchDetail(db, pluginId, version || undefined)
+        assertPluginCompatible(detail.manifest)
         const review =
           body.reviewDigest !== undefined ? marketReview(detail) : null
         if (review && review.reviewDigest !== body.reviewDigest)

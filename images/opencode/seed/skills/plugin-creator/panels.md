@@ -26,6 +26,8 @@ Add `"badge": true` to the action and serve `GET /api/action-badge?action=open-n
 
 ## What the page is told: `window.openbot`
 
+For typed access, copy `~/.config/opencode/skills/plugin/sdk.ts` into your frontend sources, include it in `files[]` and import `getOpenBot` relatively. It returns undefined outside the dashboard. If API v1 is essential declare `"compatibility": {"minApiVersion":"1.0.0"}` at manifest root. Await `openbot.system.info()` before checking `openbot.supports("storage.set")`. Use `openbot.storage.set(key, value, scope)` and `get(key, scope)` for browser-local JSON preferences (`user` default, `thread`, `session`, `window`), never secrets or durable records. `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
+
 The dashboard injects `window.openbot` into every plugin frame, ahead of the page's scripts:
 
 - `openbot.context` → `{ plugin: {id}, action: {id}, thread: {id, title, persona} | null }`. `openbot.onContext(listener)` returns an unsubscribe function — render from the listener's argument, because the title can arrive a moment after the id and the whole object is replaced when the conversation changes.
@@ -99,9 +101,11 @@ The page server's requests learn the conversation from the `x-open-bot-thread*` 
 - **Size and time:** the file is capped at 64 MB (`plugin_db_full`); a statement that outlives its 5 s budget is stopped (`503 plugin_db_timeout`) — add the index, page the query.
 - **Offline:** a read still answers from the browser's copy; a write fails. Nothing is written locally on its own.
 - **Schema changes:** adding a table, column or index migrates every copy on the next open; removing or retyping one does not (what exists stays) — never change a primary key.
-- **Lifecycle:** uninstalling the plugin deletes its database; disabling keeps it; plugin databases are not in instance backups yet.
+- **Lifecycle:** uninstalling the plugin deletes its database; disabling keeps it. A desktop backup includes the user's private plugin databases. Shared databases restore with the control database on restart.
 
 ## Test it
+
+For a `dashboard.pages.ui` plugin after council approval, run `ob-plugin test DIR` for manifest, UI build and database checks, then `ob-plugin dev DIR` under `ob-process`. Open its printed loopback URL with `ob-chrome navigate`. Test different threads, theme, suspension, mobile width and denied requests. The simulator uses disposable SQLite and storage, mock agent receipts and no page server. Stop it after testing. Any edit requires fresh approval and a new launch. Report simulator results separately from installed dashboard behavior.
 
 The button, the pane and `window.openbot` exist only in the user's dashboard — this desktop's browser cannot open the dashboard — so test what you can reach, in this order, and say what stayed unverified:
 

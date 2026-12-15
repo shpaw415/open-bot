@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
+import { rmSync } from "node:fs"
 import type { PluginDatabase } from "@open-bot/plugin-kit"
 import { DbEngineError, PluginDbEngine } from "./plugin-db-engine"
 
@@ -263,6 +264,61 @@ describe("plugin database engine (server copy)", () => {
     expect(again.changes).toEqual([])
     expect(engine.logCount()).toBe(1)
     expect(rows(engine, "SELECT count(*) AS n FROM notes")).toEqual([[1]])
+  })
+
+  test("a lost acknowledgement across automatic compaction and restart increments once", () => {
+    const path = `/tmp/opencode/plugin-db-${crypto.randomUUID()}.sqlite`
+    const limits = { logMax: 1, baselineChunkRows: 1 }
+    let engine = PluginDbEngine.open(path, spec, limits)
+    try {
+      engine.write("client", "seed", [
+        { sql: "INSERT INTO notes (id, hits) VALUES ('a', 0)" },
+      ])
+      const increment = [{ sql: "UPDATE notes SET hits = hits + 1" }]
+      const lost = engine.write("client", "increment", increment)
+      expect(engine.floor()).toBeGreaterThanOrEqual(lost.seq)
+      engine.close()
+      engine = PluginDbEngine.open(path, spec, limits)
+      const baseline = engine.pull(0)
+      expect(engine.write("client", "increment", increment)).toEqual({
+        ...lost,
+        changes: [],
+        duplicate: true,
+      })
+      expect(engine.pull(0)).toEqual(baseline)
+      expect(rows(engine, "SELECT hits FROM notes")).toEqual([[1]])
+    } finally {
+      engine.close()
+      rmSync(path, { force: true })
+    }
+  })
+
+  test("a receipt failure rolls back the log and data and allows retry", () => {
+    const engine = open()
+    engine.db.exec(`CREATE TRIGGER reject_receipt AFTER INSERT ON _ob_receipts
+      BEGIN SELECT RAISE(ABORT, 'receipt failed'); END`)
+    const insert = [{ sql: "INSERT INTO notes (id) VALUES ('a')" }]
+    expect(codeOf(() => engine.write("client", "op", insert))).toBe(
+      "plugin_db_constraint",
+    )
+    expect(engine.cursor()).toBe(0)
+    expect(rows(engine, "SELECT id FROM notes")).toEqual([])
+    engine.db.exec("DROP TRIGGER reject_receipt")
+    expect(engine.write("client", "op", insert).duplicate).toBe(false)
+  })
+
+  test("only the newest 4096 writes survive compaction as receipts", () => {
+    const engine = open()
+    const noop = [{ sql: "DELETE FROM tags" }]
+    for (let i = 0; i <= 4096; i++) {
+      engine.write("client", `op-${i}`, noop, { compact: false })
+    }
+    expect(engine.write("client", "op-0", noop).duplicate).toBe(true)
+    engine.compact()
+    expect(engine.write("client", "op-1", noop).duplicate).toBe(true)
+    expect(engine.write("client", "op-4096", noop).duplicate).toBe(true)
+    expect(engine.write("client", "op-0", noop).duplicate).toBe(false)
+    engine.close()
   })
 
   test("a failed statement rolls the whole write back", () => {
@@ -604,7 +660,7 @@ describe("plugin database engine (server copy)", () => {
       ],
     }
     const first = PluginDbEngine.open(path, older)
-    first.write("server", "seed", [
+    const seed = first.write("server", "seed", [
       { sql: "INSERT INTO notes (id, legacy) VALUES ('a', 'kept')" },
     ])
     const schema = first.schema()
@@ -612,6 +668,7 @@ describe("plugin database engine (server copy)", () => {
       '"id" TEXT NOT NULL',
       '"legacy" TEXT',
     ])
+    first.db.exec("DROP TABLE _ob_receipts")
     first.close()
     // Reopened under the full declaration: tables, columns and indexes
     // are added; the row and its undeclared column stay.
@@ -647,7 +704,15 @@ describe("plugin database engine (server copy)", () => {
       },
     ])
     // Opening again changes nothing.
+    reopened.compact()
     const again = PluginDbEngine.open(path, spec)
+    expect(
+      again.write("server", "seed", [{ sql: "DELETE FROM notes" }]),
+    ).toEqual({
+      ...seed,
+      duplicate: true,
+      changes: [],
+    })
     expect(again.schema()).toEqual(reopened.schema())
     expect(again.logCount()).toBe(reopened.logCount())
     again.close()

@@ -7,7 +7,7 @@ import {
   WORKSPACE_TABS,
   workspacePath,
 } from "./routes"
-import { buildSplitUrl, parseSplit } from "./split"
+import { buildSplitUrl, parseSplit, stripSplit } from "./split"
 import type { ThreadInfo } from "./thread-info"
 
 /**
@@ -36,6 +36,35 @@ export type PluginPanelLaunch = {
   /** The conversation the pane follows ("" while none is open); null when
    * the pane is not bound to one. */
   threadId: string | null
+}
+
+/** Commit layout only after the requested pane actually landed. */
+export function launchPluginPanel(
+  url: string,
+  width: number | null,
+  from: 1 | 2,
+  host: {
+    currentFullUrl: () => string
+    confirmDirty: () => boolean
+    goExact: (url: string) => boolean
+    setPaneShare: (pane: 1 | 2, width: number) => void
+    setFocusPane: (pane: 1 | 2) => void
+  },
+) {
+  const current = host.currentFullUrl()
+  const secondary = parseSplit(splitUrl(current).search)
+  if (from === 1 && secondary && !host.confirmDirty()) return false
+  const pair = from === 1
+    ? buildSplitUrl(current, url)
+    : buildSplitUrl(url, secondary ?? current)
+  if (!parseSplit(splitUrl(pair).search) || !host.goExact(pair)) return false
+  const target = from === 1 ? 2 : 1
+  const landed = host.currentFullUrl()
+  if ((target === 2 ? parseSplit(splitUrl(landed).search) : stripSplit(landed)) !== url)
+    return false
+  if (width !== null) host.setPaneShare(target, width)
+  host.setFocusPane(target)
+  return true
 }
 
 export const THREAD_ID_SHAPE = /^[A-Za-z0-9_.:#@-]{1,200}$/

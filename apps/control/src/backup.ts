@@ -1,5 +1,6 @@
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -10,8 +11,21 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
+import {
+  checkFile,
+  checkSqlite,
+  installPlugins,
+  type PluginSnapshot,
+  snapshotPlugins,
+  stagePlugins,
+} from "./backup-plugin-db"
 import { nextCronTime, parseCron } from "./cron"
 import { dataDir, names, opencodeImage, teamVikingNames } from "./env"
+import {
+  pluginDbDir,
+  sharedPluginDbDir,
+  withPrivateDbRestore,
+} from "./plugin-db"
 import { docker, sh } from "./shell"
 
 export const BACKUP_CONFIG_KEY = "backup_config"
@@ -48,6 +62,7 @@ export type BackupUserEntry = {
   userId: string
   email: string
   key: string
+  pluginDbs?: PluginSnapshot[]
   volumes: { name: string; file: string; bytes: number }[]
 }
 
@@ -58,6 +73,7 @@ export type BackupManifest = {
   trigger: "manual" | "schedule" | "pre-reset"
   label: string | null
   controlDb: { bytes: number } | null
+  sharedPluginDbs?: PluginSnapshot[]
   sharedViking?: { volume: string; file: string; bytes: number } | null
   users: BackupUserEntry[]
   totalBytes: number
@@ -314,9 +330,16 @@ export async function testBucket(bucket: BackupBucket): Promise<string | null> {
   }
 }
 
-async function uploadToBucket(bucket: BackupBucket, id: string, dir: string) {
+async function uploadToBucket(
+  bucket: BackupBucket,
+  manifest: BackupManifest,
+  dir: string,
+) {
+  const { id } = manifest
   await ensureRcloneImage()
   const files: { name: string; path: string }[] = []
+  for (const { file } of manifest.sharedPluginDbs ?? [])
+    files.push({ name: file, path: join(dir, file) })
   if (existsSync(join(dir, "control.sqlite.gz")))
     files.push({
       name: "control.sqlite.gz",
@@ -497,7 +520,7 @@ export function listBackups(): BackupSummary[] {
         users: manifest.users.map((user) => ({
           userId: user.userId,
           email: user.email,
-          files: user.volumes.length,
+          files: user.volumes.length + (user.pluginDbs?.length ?? 0),
         })),
       })
     } catch {
@@ -509,9 +532,24 @@ export function listBackups(): BackupSummary[] {
 
 export function readManifest(id: string): BackupManifest | null {
   try {
-    return JSON.parse(
-      readFileSync(join(backupRoot(), id, "manifest.json"), "utf8"),
-    ) as BackupManifest
+    if (!backupIdOk(id)) return null
+    const dir = join(backupRoot(), id)
+    const path = join(dir, "manifest.json")
+    if (!lstatSync(dir).isDirectory() || !lstatSync(path).isFile()) return null
+    const manifest = JSON.parse(readFileSync(path, "utf8")) as BackupManifest
+    if (manifest.id !== id || !Array.isArray(manifest.users)) return null
+    const keys = new Set<string>()
+    for (const user of manifest.users) {
+      if (
+        !user.key ||
+        user.key !== names(user.userId).key ||
+        keys.has(user.key) ||
+        !Array.isArray(user.volumes)
+      )
+        return null
+      keys.add(user.key)
+    }
+    return manifest
   } catch {
     return null
   }
@@ -599,7 +637,7 @@ async function snapshotControlDb(filePath: string) {
   })
   try {
     // VACUUM INTO reads the live database and writes a compact standalone copy.
-    live.exec(`VACUUM INTO '${tmp}'`)
+    live.run("VACUUM INTO ?", [tmp])
   } finally {
     live.close()
   }
@@ -617,10 +655,26 @@ export async function restoreSharedVikingVolume(id: string): Promise<boolean> {
 }
 
 export function restoreControlDbSnapshot(id: string) {
-  const source = join(backupRoot(), id, "control.sqlite.gz")
-  if (!existsSync(source)) throw new Error(`backup ${id} has no control db`)
+  const manifest = readManifest(id)
+  if (!manifest?.controlDb) throw new Error(`backup ${id} has no control db`)
+  const dir = join(backupRoot(), id)
+  const source = join(dir, "control.sqlite.gz")
+  checkFile(source, manifest.controlDb.bytes)
   const target = join(dataDir, "open-bot.sqlite.restore")
-  writeFileSync(target, Bun.gunzipSync(readFileSync(source)))
+  if (existsSync(target)) throw new Error("Control restore already pending")
+  const tmp = `${target}.${crypto.randomUUID()}`
+  const shared = `${sharedPluginDbDir()}.restore`
+  const stage = stagePlugins(dir, manifest.sharedPluginDbs)
+  try {
+    writeFileSync(tmp, Bun.gunzipSync(readFileSync(source)))
+    checkSqlite(tmp)
+    rmSync(shared, { recursive: true, force: true })
+    if (stage) renameSync(stage, shared)
+    renameSync(tmp, target)
+  } finally {
+    rmSync(tmp, { force: true })
+    if (stage) rmSync(stage, { recursive: true, force: true })
+  }
   return target
 }
 
@@ -628,6 +682,10 @@ export function restoreControlDbSnapshot(id: string) {
 export function applyPendingRestore(dir = dataDir): boolean {
   const restore = join(dir, "open-bot.sqlite.restore")
   if (!existsSync(restore)) return false
+  const shared =
+    dir === dataDir ? sharedPluginDbDir() : join(dir, "plugin-db", "shared")
+  if (existsSync(`${shared}.restore`))
+    installPlugins(`${shared}.restore`, shared)
   const live = join(dir, "open-bot.sqlite")
   for (const suffix of ["", "-wal", "-shm"]) {
     const from = `${live}${suffix}`
@@ -692,7 +750,8 @@ export async function createBackup(
     const startedAt = Date.now()
     pruneStaleStaging()
     const staging = join(backupRoot(), `.staging-${id}`)
-    mkdirSync(staging, { recursive: true })
+    mkdirSync(backupRoot(), { recursive: true })
+    mkdirSync(staging)
     const manifest: BackupManifest = {
       id,
       startedAt,
@@ -710,6 +769,9 @@ export async function createBackup(
         )
         manifest.controlDb = { bytes }
         manifest.totalBytes += bytes
+        manifest.sharedPluginDbs = snapshotPlugins(staging)
+        for (const snapshot of manifest.sharedPluginDbs)
+          manifest.totalBytes += snapshot.bytes
         const tv = teamVikingNames()
         const sharedBytes = await archiveVolume(
           tv.volume,
@@ -729,11 +791,16 @@ export async function createBackup(
         if (!user) continue
         const n = names(userId)
         const userDir = join(staging, "users", n.key)
+        if (!n.key || manifest.users.some((user) => user.key === n.key))
+          throw new Error("Invalid or duplicate backup user key")
         mkdirSync(userDir, { recursive: true })
+        const pluginDbs = snapshotPlugins(userDir, userId)
+        for (const snapshot of pluginDbs) manifest.totalBytes += snapshot.bytes
         const entry: BackupUserEntry = {
           userId,
           email: user.email,
           key: n.key,
+          pluginDbs,
           volumes: [],
         }
         for (const { volume, file } of VOLUME_FILES) {
@@ -751,7 +818,7 @@ export async function createBackup(
       )
       const config = loadBackupConfig(options.db)
       if (config.bucket) {
-        await uploadToBucket(config.bucket, id, staging)
+        await uploadToBucket(config.bucket, manifest, staging)
       }
       renameSync(staging, join(backupRoot(), id))
       recordStatus(options.db, null)
@@ -809,20 +876,49 @@ export function deleteBackup(id: string, db?: Db): boolean {
 }
 
 /** Restore one user's desktop volumes from a backup directory. */
-export async function restoreUserVolumes(id: string, userId: string) {
-  const dir = join(backupRoot(), id, "users", names(userId).key)
-  if (!existsSync(dir)) throw new Error("backup has no volumes for this user")
+export async function restoreUserVolumes(
+  id: string,
+  userId: string,
+  beforeRestore?: () => Promise<void>,
+) {
   const manifest = readManifest(id)
   const entry = manifest?.users.find((user) => user.userId === userId)
-  const restored: string[] = []
-  for (const { volume, file } of VOLUME_FILES) {
-    const known = entry?.volumes.find((item) => item.file === file)
-    const path = join(dir, file)
-    if (!known && !existsSync(path)) continue
-    await restoreVolumeFromFile(names(userId)[volume], path)
-    restored.push(volume)
+  if (!entry) throw new Error("Invalid backup manifest or missing user")
+  const users = join(backupRoot(), id, "users")
+  const dir = join(users, entry.key)
+  if (!lstatSync(users).isDirectory() || !lstatSync(dir).isDirectory())
+    throw new Error("Invalid backup directory")
+  const n = names(userId)
+  const seen = new Set<string>()
+  const volumes = entry.volumes.map(({ file, name, bytes }) => {
+    const spec = VOLUME_FILES.find((item) => item.file === file)
+    if (!spec || seen.has(file) || n[spec.volume] !== name)
+      throw new Error("Invalid volume manifest")
+    seen.add(file)
+    checkFile(join(dir, file), bytes)
+    return spec
+  })
+  const stage = stagePlugins(dir, entry.pluginDbs, userId)
+  async function restore() {
+    if (!stage && !volumes.length) return []
+    await beforeRestore?.()
+    const restored: string[] = []
+    for (const { volume, file } of volumes) {
+      await restoreVolumeFromFile(n[volume], join(dir, file))
+      restored.push(volume)
+    }
+    if (stage) {
+      installPlugins(stage, pluginDbDir(userId))
+      restored.push("plugin-db")
+    }
+    return restored
   }
-  return restored
+  if (!stage) return restore()
+  try {
+    return await withPrivateDbRestore(userId, restore)
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
 }
 
 /** Schedule loop: fires due backups and stores the next run time. */

@@ -135,7 +135,49 @@ Inside the pane the page gets `window.openbot` (injected by the control plane ah
 - `openbot.pane.navigate(path)` asks the pane to render another of the plugin's routes, `openbot.pane.setWidth(share)` resizes it, `openbot.pane.close()` closes it.
 - `openbot.db` — the synced database, when the plugin declares one.
 
-The **synced database** (`dashboard.database`) is declared as tables with columns, a primary key and optional indexes; SQLite types `text`, `integer`, `real`, `blob`, `numeric`. The control plane owns the server copy (one SQLite file per user and plugin under `DATA_DIR/plugin-db/`, each run by its own database process — a statement that outlives its 5 s budget is stopped and answered `503 plugin_db_timeout`), every dashboard frame holds a mirror in the browser's own SQLite, and the page server reads and writes the same data. A write is a transaction on the server copy; the rows it produces are appended to an ordered log that each mirror replays, so every copy holds the same rows whoever wrote them (a frame, another tab, the page server). In the page: `openbot.db.get(sql, params)`, `.all`, `.run` (one statement), `.tx` (statements in one transaction), `.sync()`, `.onChange(listener)` and `.status` (`starting` / `ready` / `offline` / `error`) — reads answer from the mirror, a write resolves once the mirror holds it. From the page server: `POST $OPEN_BOT_CONTROL_URL/api/plugins/db/query` (`{sql, params}`) and `/api/plugins/db/exec` (`{stmts: [{sql, params}]}`) with the `x-open-bot-page-token` header. Rules: reads are single `SELECT` statements (at most 1,000 rows); writes are `INSERT`/`UPDATE`/`DELETE`/`REPLACE` on declared tables only (no pragma, attach or schema change); one write takes at most 32 statements and changes at most 2,000 rows; a value is at most 64 KB; the file is capped at 64 MB. Adding a table, column or index in a later version migrates automatically; removing or retyping one does not. Uninstalling the plugin deletes its database (disable keeps it); plugin databases are not in instance backups yet.
+The **synced database** (`dashboard.database`) is declared as tables with columns, a primary key and optional indexes; SQLite types `text`, `integer`, `real`, `blob`, `numeric`. The control plane owns the server copy (one SQLite file per user and plugin under `DATA_DIR/plugin-db/`, each run by its own database process — a statement that outlives its 5 s budget is stopped and answered `503 plugin_db_timeout`), every dashboard frame holds a mirror in the browser's own SQLite, and the page server reads and writes the same data. A write is a transaction on the server copy; the rows it produces are appended to an ordered log that each mirror replays, so every copy holds the same rows whoever wrote them (a frame, another tab, the page server). In the page: `openbot.db.get(sql, params)`, `.all`, `.run` (one statement), `.tx` (statements in one transaction), `.sync()`, `.onChange(listener)` and `.status` (`starting` / `ready` / `offline` / `error`) — reads answer from the mirror, a write resolves once the mirror holds it. From the page server: `POST $OPEN_BOT_CONTROL_URL/api/plugins/db/query` (`{sql, params}`) and `/api/plugins/db/exec` (`{stmts: [{sql, params}]}`) with the `x-open-bot-page-token` header. Rules: reads are single `SELECT` statements (at most 1,000 rows); writes are `INSERT`/`UPDATE`/`DELETE`/`REPLACE` on declared tables only (no pragma, attach or schema change); one write takes at most 32 statements and changes at most 2,000 rows; a value is at most 64 KB; the file is capped at 64 MB. Adding a table, column or index in a later version migrates automatically; removing or retyping one does not. Uninstalling the plugin deletes its database (disable keeps it).
+
+### Test a dashboard before installation
+
+After council approval, run `ob-plugin test DIR` to validate the manifest, compile `dashboard.pages.ui` and initialize the database schema. Run `ob-plugin dev DIR` to open the printed URL in a browser on the same desktop. This preview uses the approved snapshot. Changes require a new review and launch.
+
+Switch mock conversations, themes, permissions and pane widths, suspend and resume the app, and check bridge events. SQLite and preferences are disposable. Agent requests return simulated receipts. Test page-server routes and real dashboard consent separately. Stop the simulator with Ctrl+C.
+
+From a repository checkout, `bun scripts/plugin-dev.ts dev examples/stock-dashboard` watches local edits. Add `--frozen` for a fixed snapshot.
+
+### Connect two apps and request agent work
+
+Open two apps in split view. The receiving app registers a handler such as `const off = openbot.apps.handle("notes.count", () => ({ count: 3 }))`. The other calls `await openbot.apps.request({ intent: "notes.count", input: null })`. Users review the input and response separately. The exchange expires after 60 seconds. Call `off()` to unregister. Register up to 64 handlers per frame; names start with a letter or digit and use up to 128 ASCII letters, digits or `._:/-`.
+
+For a chat action with `agentRequests: true`, check `openbot.supports("agent.summarize")` after discovery. `agent.summarize(text)`, `agent.extract(text, fields)`, `agent.classify(text, labels)`, `agent.generate(prompt)` and `agent.translate(text, language)` prepare editable chat requests. The app gets a `sent` or `queued` receipt. The answer appears in chat; users can share results through a plugin card.
+
+Use **Layouts** to save up to 12 split arrangements locally per account. **Processes** shows page server status and lets you restart a server. Restart can wake a sleeping desktop.
+
+### Plugin API 1.0.0
+
+If your plugin requires v1, add `"compatibility": {"minApiVersion":"1.0.0"}` at the manifest root. The installer rejects a higher minimum. Existing manifests can omit it. The workspace SDK is `@open-bot/plugin-kit/sdk`. For a standalone plugin, copy `~/.config/opencode/skills/plugin/sdk.ts` into the frontend, declare it in `files[]`, and import it locally:
+
+```ts
+import { getOpenBot } from "./sdk"
+
+const app = getOpenBot()
+if (app?.system) {
+  const { apiVersion, language, theme } = await app.system.info()
+  if (app.supports("storage.set")) {
+    await app.storage.set("view", { compact: true })
+  }
+}
+```
+
+`system.info()` waits up to 500 ms for the dashboard's capabilities. `supports` checks exact names; a supported call can still require user approval. Standalone previews have no bridge.
+
+`storage.get(key, scope)` returns JSON or `null` for a missing key. Use `set(key, value, scope)`, `remove(key, scope)` and `keys(scope)` for browser-local preferences. `user` (default) and `thread` (current conversation required) persist in this browser. `session` and `window` (logical pane) last for the browser tab session. Each installation per account gets 256 keys and 256 KiB per storage backend, including overhead. Keys must be nonblank and at most 128 UTF-16 units; values can use 64 KiB of JSON and 32 nesting levels. Handle quota errors. Use the vault for secrets and synced SQLite for backed-up data.
+
+`lifecycle.state` is `running`, `suspended` or `closing`. Subscribe with `app.lifecycle.on("suspend", pause)` and call the returned function to unsubscribe. Use `resume` to restart work and `contextChanged` to receive updated context. Save while editing: `beforeClose` is best effort and cannot delay closing.
+
+**Backup and restore:** A desktop backup includes that user's private plugin databases. Shared databases travel with the control database and restore on restart. Restoring replaces the whole set in that scope, even when the backup lists zero databases. Older backups without an inventory leave existing databases alone. Reopen the app after a restore to refresh its browser mirror.
+
+**Write retries:** Each database retains receipts for its latest 4,096 committed writes across log compaction and restarts. Deduplication requires the same operation ID. Calling `openbot.db.run` again creates a new operation.
 
 **Testing this surface.** The button, the pane and `window.openbot` exist only in the signed-in dashboard — a bare page on its port has no bridge, and the desktop agent's browser cannot open the dashboard. Test the page's data logic under `bun test` with a stub that mirrors the bridge over an in-memory `bun:sqlite` holding the declared tables (keep the queries in a module that takes `db` and the thread id; the desktop agent's copy is in its plugin-creator skill card `panels.md`). The page server's database calls are reachable from an installed plugin: let the data route also accept the **exact** owner token — `authorized(req) || (expectedOwner !== "" && req.headers.get("x-open-bot-owner-token") === expectedOwner)`, never an "open while none is configured" guard — and call it with what `ob-plugin owner-token <id>` prints. The button and the pane itself are checked by clicking them in the dashboard.
 

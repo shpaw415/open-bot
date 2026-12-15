@@ -82,7 +82,7 @@ type Record_ = Record<string, DbValue>
 export type DbWriteOutcome = {
   seq: number
   results: DbStatementResult[]
-  // Empty for a repeated op id: the log already holds that write.
+  // Empty for a repeated op id, even after its log entry was compacted.
   changes: DbChange[]
   duplicate: boolean
 }
@@ -185,6 +185,9 @@ export function sharedPluginDbSchema(
   return { tables }
 }
 
+// Count committed writes, not log sequence numbers (baselines consume those).
+const RECEIPT_MAX = 4096
+
 export class PluginDbEngine {
   private readonly tables = new Map<string, PluginDbTable>()
 
@@ -280,6 +283,15 @@ export class PluginDbEngine {
     this.db.exec("BEGIN")
     try {
       for (const statement of PLUGIN_DB_PLATFORM_DDL) this.db.exec(statement)
+      // Older files have results only in the live log. Baselines have none.
+      this.db.exec(`CREATE TABLE IF NOT EXISTS _ob_receipts (
+        seq INTEGER PRIMARY KEY, op_id TEXT NOT NULL UNIQUE, result TEXT NOT NULL
+      )`)
+      this.db.exec(`INSERT OR IGNORE INTO _ob_receipts (seq, op_id, result)
+        SELECT seq, op_id, result FROM _ob_log
+        WHERE result IS NOT NULL AND seq > (SELECT COALESCE(MAX(seq), 0) FROM _ob_receipts)
+        ORDER BY seq DESC LIMIT ${RECEIPT_MAX}`)
+      this.pruneReceipts()
       for (const table of this.spec.tables) {
         const existing = this.tableInfo(table.name)
         if (existing.length === 0) {
@@ -384,11 +396,13 @@ export class PluginDbEngine {
     return Number(row.seq)
   }
 
-  /**
-   * Run one write — `stmts` in one transaction — and record it. An op id
-   * the log already holds is answered with that write's results and runs
-   * nothing: a push whose answer was lost may be repeated.
-   */
+  private pruneReceipts() {
+    this.db.exec(`DELETE FROM _ob_receipts WHERE seq <= (
+      SELECT seq FROM _ob_receipts ORDER BY seq DESC LIMIT 1 OFFSET ${RECEIPT_MAX}
+    )`)
+  }
+
+  /** Run one write atomically, or return its retained acknowledgement. */
   write(
     actor: string,
     opId: string,
@@ -410,19 +424,57 @@ export class PluginDbEngine {
         `a write takes at most ${PLUGIN_DB_STMTS_MAX} statements`,
       )
     }
-    const prior = this.db
-      .prepare("SELECT seq, result FROM _ob_log WHERE op_id = ?")
-      .get(opId) as { seq: bigint | number; result: string | null } | null
-    if (prior) {
-      return {
-        seq: Number(prior.seq),
-        results: JSON.parse(prior.result ?? "[]") as DbStatementResult[],
-        changes: [],
-        duplicate: true,
+    this.db.exec("BEGIN IMMEDIATE")
+    try {
+      // Also honor an older entry still in an unusually long deferred batch.
+      const prior = this.db
+        .prepare(`SELECT seq, result FROM _ob_receipts WHERE op_id = ?
+          UNION ALL SELECT seq, result FROM _ob_log WHERE op_id = ? LIMIT 1`)
+        .get(opId, opId) as {
+        seq: bigint | number
+        result: string | null
+      } | null
+      if (prior) {
+        const results = JSON.parse(prior.result ?? "[]") as DbStatementResult[]
+        this.db.exec("COMMIT")
+        return { seq: Number(prior.seq), results, changes: [], duplicate: true }
       }
+      const { prepared, kinds } = this.prepareWrite(stmts)
+      const results: DbStatementResult[] = []
+      for (const [index, statement] of prepared.entries()) {
+        const before = this.pendingMark()
+        statement.run(...(stmts[index]?.params ?? []))
+        results.push(this.statementEffect(before, kinds[index] === "insert"))
+      }
+      const changes = this.collectChanges()
+      this.db.exec('DELETE FROM "_ob_pending"')
+      const result = JSON.stringify(results)
+      const { lastInsertRowid } = this.db
+        .prepare(
+          'INSERT INTO "_ob_log"("op_id","actor","changes","result","at") VALUES (?, ?, ?, ?, ?)',
+        )
+        .run(opId, actor, JSON.stringify(changes), result, Date.now())
+      this.db
+        .prepare(
+          "INSERT INTO _ob_receipts (seq, op_id, result) VALUES (?, ?, ?)",
+        )
+        .run(lastInsertRowid, opId, result)
+      this.pruneReceipts()
+      this.db.exec("COMMIT")
+      if (options.compact !== false) this.compactIfNeeded()
+      const seq = Number(lastInsertRowid)
+      return { seq, results, changes, duplicate: false }
+    } catch (error) {
+      try {
+        this.db.exec("ROLLBACK")
+      } catch {
+        // the failed statement already ended the transaction
+      }
+      return failSql(error)
     }
-    // Screened and prepared before the transaction opens: nothing a
-    // refusal would stop has run when it is refused.
+  }
+
+  private prepareWrite(stmts: DbStatement[]) {
     const kinds: ("insert" | "update" | "delete")[] = []
     const prepared = stmts.map((stmt) => {
       const verdict = screenDbWrite(stmt.sql, this.tables.keys())
@@ -447,48 +499,7 @@ export class PluginDbEngine {
         return failSql(error)
       }
     })
-    this.db.exec("BEGIN IMMEDIATE")
-    try {
-      const results: DbStatementResult[] = []
-      for (const [index, statement] of prepared.entries()) {
-        // What the statement touched is read off its own trigger records:
-        // SQLite's changes() and last_insert_rowid() count the trigger's
-        // bookkeeping rows too, which would misreport every write.
-        const before = this.pendingMark()
-        try {
-          statement.run(...(stmts[index]?.params ?? []))
-        } catch (error) {
-          return failSql(error)
-        }
-        results.push(this.statementEffect(before, kinds[index] === "insert"))
-      }
-      const changes = this.collectChanges()
-      // Consumed: the next write records on an empty sheet (the same
-      // transaction, so a later failure restores nothing of it).
-      this.db.exec('DELETE FROM "_ob_pending"')
-      this.db
-        .prepare(
-          'INSERT INTO "_ob_log"("op_id","actor","changes","result","at") VALUES (?, ?, ?, ?, ?)',
-        )
-        .run(
-          opId,
-          actor,
-          JSON.stringify(changes),
-          JSON.stringify(results),
-          Date.now(),
-        )
-      this.db.exec("COMMIT")
-      const seq = this.cursor()
-      if (options.compact !== false) this.compactIfNeeded()
-      return { seq, results, changes, duplicate: false }
-    } catch (error) {
-      try {
-        this.db.exec("ROLLBACK")
-      } catch {
-        // the failed statement already ended the transaction
-      }
-      return failSql(error)
-    }
+    return { prepared, kinds }
   }
 
   private pendingMark(): number {

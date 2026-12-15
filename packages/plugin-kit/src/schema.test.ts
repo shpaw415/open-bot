@@ -25,6 +25,7 @@ import {
   PLUGIN_ID_PATTERN,
   PLUGIN_PRICING_MODELS,
   PLUGIN_VERSION_PATTERN,
+  PLUGIN_API_VERSION_PATTERN,
   PRICE_MAX_CENTS,
   PRICE_MIN_CENTS,
   REVIEW_PAYLOAD_FILE_CHARS,
@@ -57,6 +58,9 @@ describe("plugin schema", () => {
   test("mirrors the validator patterns", () => {
     expect(top.id.pattern).toBe(PLUGIN_ID_PATTERN.source)
     expect(top.version.pattern).toBe(PLUGIN_VERSION_PATTERN.source)
+    expect(top.compatibility.required).toEqual(["minApiVersion"])
+    expect(top.compatibility.additionalProperties).toBe(false)
+    expect(top.compatibility.properties.minApiVersion.pattern).toBe(PLUGIN_API_VERSION_PATTERN.source)
     expect(new RegExp(top.version.pattern).test("beta-1")).toBe(true)
     expect(new RegExp(top.version.pattern).test("1.2.3-beta.1")).toBe(true)
     expect(new RegExp(top.version.pattern).test("1.0")).toBe(false)

@@ -5,7 +5,7 @@ import type {
   PluginAppliedLog,
   User,
 } from "@open-bot/db"
-import { type PluginManifest, pageLifecycle } from "@open-bot/plugin-kit"
+import { type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
 import { cleanupGuardSharedThread, GUARD_JOB_RE, nextRunMs } from "./cron"
 import {
   desktopPhase,
@@ -422,12 +422,18 @@ function inlineToolFiles(manifest: PluginManifest): PluginToolFile[] {
 // Creates personas, cron jobs, skills, vault entries, desktop tools, and
 // OpenCode extensions declared by the manifest, and records what it created
 // so uninstall can reverse every piece.
+export function assertPluginCompatible(manifest: PluginManifest) {
+  const issue = pluginCompatibilityIssue(manifest.compatibility)
+  if (issue) throw new HttpError(400, issue.message, "plugin_api_incompatible")
+}
+
 export async function applyPluginInstall(
   db: Db,
   user: User,
   entry: MarketplaceEntry,
   options: PluginInstallOptions = {},
 ): Promise<InstalledPlugin & { page: PluginPageStartStatus }> {
+  assertPluginCompatible(entry.manifest)
   const run = () => installPlugin(db, user, entry, options)
   return options[packSync] ? run() : personalMutation(db, user.id, entry.manifest.id, run)
 }

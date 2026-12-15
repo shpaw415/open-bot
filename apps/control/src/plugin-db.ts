@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto"
-import { rmSync } from "node:fs"
+import { readFileSync, rmSync } from "node:fs"
 import { join } from "node:path"
 import type { Db } from "@open-bot/db"
 import {
@@ -68,6 +68,19 @@ export function pluginDatabasePath(userId: string, pluginId: string): string {
   return join(pluginDbDir(userId), `${pluginId}.sqlite`)
 }
 
+export function sharedPluginDbDir() {
+  return join(root, "shared")
+}
+
+function generation(dir: string) {
+  try {
+    return readFileSync(join(dir, ".generation"), "utf8")
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return ""
+    throw error
+  }
+}
+
 type Answer =
   | { id: number; ok: true; value: unknown }
   | { id: number; ok: false; error: { code: string; message: string } }
@@ -89,6 +102,32 @@ type Child = {
 
 const children = new Map<string, Child>()
 const queues = new Map<string, Promise<unknown>>()
+// Includes workers still opening or retiring, until the OS confirms exit.
+const workers = new Map<Child, string>()
+const restoring = new Set<string>()
+
+export async function withPrivateDbRestore<T>(
+  userId: string,
+  swap: () => Promise<T>,
+) {
+  if (restoring.has(userId))
+    throw new Error("plugin database restore in progress")
+  restoring.add(userId)
+  try {
+    const exits = []
+    for (const [child, key] of workers) {
+      if (!key.startsWith(`${userId}\0`)) continue
+      clearTimeout(idles.get(key))
+      idles.delete(key)
+      kill(child)
+      exits.push(child.proc.exited)
+    }
+    await Promise.all(exits)
+    return await swap()
+  } finally {
+    restoring.delete(userId)
+  }
+}
 
 // What the database answered, as an HTTP error: a write SQLite or a limit
 // refused is the plugin's to fix (400); a process that had to be killed or
@@ -120,7 +159,7 @@ function kill(child: Child) {
   settle(child, "the plugin's database process was stopped")
 }
 
-function spawn(): Child {
+function spawn(key: string): Child {
   const proc = Bun.spawn([process.execPath, PROCESS_ENTRY], {
     stdin: "pipe",
     stdout: "pipe",
@@ -133,6 +172,7 @@ function spawn(): Child {
     dead: false,
     stderr: [],
   }
+  workers.set(child, key)
   const decoder = new TextDecoder()
   void (async () => {
     let buffer = ""
@@ -183,6 +223,7 @@ function spawn(): Child {
     }
   })()
   void proc.exited.then(() => {
+    workers.delete(child)
     settle(child, "the plugin's database process ended")
     for (const [key, known] of children) {
       if (known === child) children.delete(key)
@@ -267,7 +308,7 @@ function call<T>(
       const declaration = JSON.stringify(spec)
       if (child && child.declaration !== declaration) kill(child)
       if (!child || child.dead) {
-        child = spawn()
+        child = spawn(key)
         child.declaration = declaration
         try {
           await request(child, "open", { path, spec, shared }, timeoutMs)
@@ -409,20 +450,30 @@ function resolveAccess(
   const key = shared
     ? `\0shared\0${owner}\0${pluginId}`
     : `${userId}\0${pluginId}`
+  const dir = shared ? sharedPluginDbDir() : pluginDbDir(userId)
+  const epoch = generation(dir)
   const path = shared
     ? join(
-        root,
-        "shared",
+        dir,
         createHash("sha256").update(owner).digest("hex"),
         `${pluginId}.sqlite`,
       )
     : pluginDatabasePath(userId, pluginId)
   // A precondition, never a selector. Also pin the account if the cookie changes.
   const binding = createHash("sha256")
-    .update(JSON.stringify([userId, key]))
+    .update(JSON.stringify(epoch ? [userId, key, epoch] : [userId, key]))
     .digest("hex")
   const declaration = JSON.stringify(spec)
   function check() {
+    if (!shared && restoring.has(userId)) {
+      throw dbError("plugin_db_unavailable", "Database restore in progress")
+    }
+    if (generation(dir) !== epoch)
+      throw new HttpError(
+        409,
+        "Database changed; reopen the app",
+        "plugin_db_binding",
+      )
     if (
       resolve(db, userId, pluginId) !== owner ||
       JSON.stringify(databaseOf(db.installedPlugin(userId, pluginId))) !==

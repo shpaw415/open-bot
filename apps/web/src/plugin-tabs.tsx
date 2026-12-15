@@ -65,9 +65,11 @@ import {
   pluginHasSettings,
 } from "./plugin-settings-dialog"
 import { FrameTheme } from "./plugin-theme"
-import { usePluginHandoff } from "./plugin-handoff"
+import { Handoff, usePluginHandoff } from "./plugin-handoff"
+import { usePluginIntents } from "./plugin-intents"
 import { useResourceFrame } from "./plugin-resources"
-import { usePluginWindow } from "./plugin-window"
+import { pluginStorage, PluginStorageError, type StorageMessage } from "./plugin-storage"
+import { usePluginWindow, WindowContext } from "./plugin-window"
 import {
   type InstalledPluginInfo,
   type PluginCardSpec,
@@ -367,7 +369,7 @@ type MediaAsk = {
   sysex?: boolean
   geoOpts?: PositionOptions
 }
-type FrameInbound = {
+type FrameInbound = StorageMessage & {
   source?: string
   type?: string
   id?: string
@@ -401,7 +403,7 @@ function bridgeRefusal(error: unknown): { code: string; message: string } {
   if (error instanceof PluginDbRequestError) {
     return { code: error.code, message: error.message }
   }
-  if (error instanceof PluginDbError) {
+  if (error instanceof PluginDbError || error instanceof PluginStorageError) {
     return { code: error.code, message: error.message }
   }
   return {
@@ -980,6 +982,10 @@ function AppTab({
   // is kept current while the pane is open.
   const launchRef = useRef<PluginPanelLaunch | null>(launch)
   launchRef.current = launch
+  const host = useContext(WindowContext)
+  const handoffHost = useContext(Handoff)
+  const bridgeHost = useRef({ tab, identity, host, handoffHost })
+  bridgeHost.current = { tab, identity, host, handoffHost }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -995,14 +1001,43 @@ function AppTab({
     themeRef.current = theme
     postTheme()
   }, [theme, postTheme])
+  const readyFrame = useRef<Window | null>(null)
+  const postCapabilities = useCallback(() => {
+    if (!readyFrame.current || readyFrame.current !== frameRef.current?.contentWindow) return
+    const { tab, identity, host, handoffHost } = bridgeHost.current
+    const thread = launchRef.current?.threadId
+    const capabilities: string[] = []
+    if (identity && tab.installId && tab.pluginId) {
+      capabilities.push("apps", "apps.request", "apps.handle")
+      capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
+      if (host) {
+        capabilities.push("window.open", "window.focus", "window.save", "window.restore")
+        if (host.maximize) capabilities.push("window.maximize")
+        if (tab.statusCommands?.length) capabilities.push("window.status")
+      }
+    }
+    if (onCloseRef.current) capabilities.push("window.close", "pane.close")
+    if (onNavigateRef.current) capabilities.push("pane.navigate")
+    if (onPaneWidthRef.current) capabilities.push("pane.setWidth")
+    if (capabilities.some(name => name.startsWith("pane."))) capabilities.push("pane")
+    if (imageScopeRef.current) capabilities.push("images", "images.list", "images.read", "images.onChange")
+    const action = launchRef.current?.actionId
+    if (thread && action && tab.agentActions?.includes(action) && handoffHost?.chat(thread))
+      capabilities.push("agent", "agent.request")
+    const resources = ["pickFile", "pickFolder", "share"].filter(name => tab.resources?.includes(name))
+    if (resources.includes("share")) resources.push("drag")
+    if (resources.length) capabilities.push("resources", ...resources.map(name => `resources.${name}`))
+    postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
+  }, [postToFrame])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,
       launchRef.current,
       followedThread ? threadInfo(followedThread) : undefined,
     )
+    postCapabilities()
     postToFrame({ source: "open-bot-shell", type: "ob-context", context })
-  }, [postToFrame, tab.pluginId, followedThread])
+  }, [postToFrame, tab.pluginId, followedThread, postCapabilities])
   useEffect(() => {
     if (!launch || launch.threadId === null) return
     postContext()
@@ -1010,6 +1045,7 @@ function AppTab({
   }, [launch, postContext])
   // Send updated conversation context before any one-shot input for it.
   const review = usePluginHandoff(tab, launch, frameRef, src)
+  const intentReview = usePluginIntents(tab, identity, frameRef, phase === "ready" ? src : "", Boolean(onPaneWidth))
   useResourceFrame(tab, frameRef, src)
   const onNavigateRef = useRef(onNavigate)
   onNavigateRef.current = onNavigate
@@ -1089,7 +1125,9 @@ function AppTab({
     // These reach the dashboard's own APIs (the database, the split): only
     // this tab's own frame may ask — not another frame on the page posing
     // with the same source tag.
-    if (event.source !== frameRef.current?.contentWindow) return
+    if (!event.source || event.source !== frameRef.current?.contentWindow) return
+    const { tab, identity, host } = bridgeHost.current
+    const thread = launchRef.current?.threadId || null
     const id = data.id ? String(data.id) : ""
     const reply = (value: unknown) =>
       postToFrame({ source: "open-bot-shell", id, ok: true, value })
@@ -1101,12 +1139,26 @@ function AppTab({
         error: bridgeRefusal(error),
       })
     if (data.type === "ob-ready") {
+      readyFrame.current = null
       appWindow.announce()
       postTheme()
       postContext()
+      readyFrame.current = frameRef.current?.contentWindow ?? null
+      postCapabilities()
       return
     }
     if (!id) return
+    if (data.type?.startsWith("storage-")) {
+      try {
+        reply(pluginStorage({
+          identity, pluginId: tab.pluginId, installId: tab.installId,
+          thread, windowId: host?.windowId,
+        }, data))
+      } catch (error) {
+        refuse(error)
+      }
+      return
+    }
     if (data.type === "images-list" || data.type === "images-read") {
       const scope = imageScopeRef.current
       const read = data.type === "images-read"
@@ -1204,9 +1256,10 @@ function AppTab({
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       const data = event.data as FrameInbound | null
-      if (!data || data.source !== "open-bot-frame") return
+      if (!data || data.source !== "open-bot-frame" || typeof data.type !== "string") return
       if (
         data.type === "ob-ready" ||
+        data.type.startsWith("storage-") ||
         data.type?.startsWith("images-") ||
         data.type?.startsWith("db-") ||
         data.type?.startsWith("pane-")
@@ -1343,6 +1396,7 @@ function AppTab({
   return (
     <Box sx={{ height: "100%", width: "100%", position: "relative" }}>
       {review}
+      {intentReview}
       {mediaAsk ? (
         <Stack
           direction="row"
@@ -1518,6 +1572,7 @@ function AppTab({
           the frame mint above — not from this event. No cross-origin probing
           happens here: the frame's interior is the plugin's business. */}
       <iframe
+        key={JSON.stringify([identity, tab.installId, src])}
         data-tour-frame={tab.pluginId}
         ref={frameRef}
         title={tab.title}

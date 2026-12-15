@@ -35,6 +35,8 @@ Usage:
    ob-plugin council history DIR      recent recorded blockers and recommendations
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
+   ob-plugin dev DIR [--port N]       preview the approved revision without hot reload
+   ob-plugin test DIR                 test the frozen, council-approved revision
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
                                       (exit 0 passed, 3 in flight, 1 failed or rejected)
    ob-plugin guard status ID          show the plugin's maintenance guard cron
@@ -878,6 +880,20 @@ review_check() {
 }
 
 case "$cmd" in
+  dev|test)
+    [ -d "${1:-}" ] || { usage; exit 2; }
+    dir=$1
+    shift
+    if [ "$#" -ne 0 ]; then
+      [ "$cmd" = dev ] && [ "$#" -eq 2 ] && [ "$1" = --port ] || { usage; exit 2; }
+      case "$2" in ''|*[!0-9]*) usage; exit 2 ;; esac
+      [ "$2" -ge 1 ] && [ "$2" -le 65535 ] || { usage; exit 2; }
+    fi
+    # Check before the helper can compile anything. Edits require a fresh review and launch.
+    review_check "$dir"
+    revision=$(printf '%s' "$review_result" | jq -er '.revision') || exit 1
+    exec bun /opt/open-bot/plugin-dev.js "$cmd" "$review_path" "$@" --frozen --revision "$revision"
+    ;;
   conflicts|overrides)
     case "$cmd:${1:-}:$#" in
       conflicts::0|conflicts:--all:1|overrides:history:1)

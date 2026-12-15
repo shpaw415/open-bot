@@ -6,11 +6,12 @@ import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { api } from "./api"
+import { api, ApiHttpError } from "./api"
 import { Chip } from "./chip"
 import type { EventStream } from "./hooks"
 import { useEventStream } from "./hooks"
 import { ProcessesIcon, RefreshIcon } from "./icons"
+import { PluginTasks } from "./plugin-tasks"
 import Stack from "./stack"
 
 type DesktopProcess = {
@@ -35,13 +36,20 @@ type Finished = Pick<DesktopProcess, "id" | "name"> & {
   lost: boolean
 }
 
+// History and logs predate passive list reads and call ensure on the server.
+async function desktopRead<T>(path: string) {
+  const { phase } = await api<{ phase: string }>("/api/desktop", { cache: "no-store" })
+  if (phase !== "running") throw new Error("Lecture disponible quand le bureau est actif.")
+  return api<T>(path)
+}
+
 function ProcessLog({ id }: { id: string }) {
   const [text, setText] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   async function read() {
     setLoading(true)
     try {
-      const body = await api<{ log: string; truncated: boolean }>(
+      const body = await desktopRead<{ log: string; truncated: boolean }>(
         `/api/processes/${encodeURIComponent(id)}/log`,
       )
       setText(
@@ -89,7 +97,7 @@ function History() {
   const [error, setError] = useState("")
   useEffect(() => {
     let active = true
-    api<{ history: Finished[] }>("/api/processes/history")
+    desktopRead<{ history: Finished[] }>("/api/processes/history")
       .then((body) => {
         if (active) setRows(body.history)
       })
@@ -186,17 +194,26 @@ export function Processes({
   const { subscribe: streamSubscribe } = useEventStream(true)
   const stream = subscribe ?? streamSubscribe
 
-  const load = useCallback(() => {
+  const refreshing = useRef(false)
+  const load = useCallback((background = false) => {
+    if (background && refreshing.current) return
+    refreshing.current = true
     const generation = ++request.current
-    api<{ processes: DesktopProcess[] }>("/api/processes")
+    api<{ processes: DesktopProcess[] }>("/api/processes?passive=1")
       .then((body) => {
         if (generation !== request.current) return
         setProcesses(body.processes ?? [])
         setError("")
       })
       .catch((caught) => {
-        if (generation === request.current)
-          setError(caught instanceof Error ? caught.message : "load failed")
+        if (generation !== request.current) return
+        setProcesses(null)
+        setError(caught instanceof ApiHttpError && caught.status === 503
+          ? "Les tâches de fond seront visibles quand le bureau sera actif."
+          : caught instanceof Error ? caught.message : "Lecture impossible")
+      })
+      .finally(() => {
+        if (generation === request.current) refreshing.current = false
       })
   }, [])
 
@@ -205,14 +222,14 @@ export function Processes({
   }, [load])
 
   useEffect(() => {
-    const timer = setInterval(load, POLL_MS)
+    const timer = setInterval(() => load(true), POLL_MS)
     return () => clearInterval(timer)
   }, [load])
 
   useEffect(() => {
     return stream((event) => {
       if (event.type !== "processes.changed") return
-      load()
+      load(true)
     })
   }, [stream, load])
 
@@ -267,12 +284,17 @@ export function Processes({
         </Typography>
         <IconButton
           size="small"
-          onClick={() => (history ? setRevision((n) => n + 1) : load())}
+          onClick={() => {
+            setRevision((n) => n + 1)
+            load()
+          }}
           aria-label="Actualiser"
         >
           <RefreshIcon />
         </IconButton>
       </Stack>
+      <PluginTasks revision={revision} subscribe={stream} onRestart={load} />
+      <h2 style={{ margin: 0, fontSize: "1rem" }}>Tâches de fond</h2>
       <Typography variant="caption" color="textSecondary">
         Tâches de fond lancées par l’assistant avec ob-process — serveurs,
         veilles, travaux longs. Arrêter laisse au groupe 10 s pour terminer

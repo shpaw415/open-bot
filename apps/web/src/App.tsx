@@ -70,10 +70,11 @@ import { openNotifiedThread, setNoticeFocus } from "./notify"
 import { shellRegistry, useShellCommands } from "./plugin-commands"
 import { HandoffProvider } from "./plugin-handoff"
 import { ResourcePane, ResourceProvider } from "./plugin-resources"
-import { pluginActionUrl } from "./plugin-actions"
+import { pluginActionsOf, pluginActionUrl } from "./plugin-actions"
+import { SavedLayoutsDialog } from "./saved-layouts-dialog"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import { dockPair, HomeWidgets, WorkspaceBar, useAppStatus } from "./plugin-workspace"
-import { followPluginPanels } from "./plugin-panel"
+import { followPluginPanels, launchPluginPanel } from "./plugin-panel"
 import {
   PluginAppsView,
   type PluginsViewStatus,
@@ -101,6 +102,8 @@ import {
 import {
   buildSecondaryPaneNav,
   buildSplitUrl,
+  splitWindowId,
+  windowOrder,
   clampSplitRatio,
   parseSplit,
   SPLIT_LAST_KEY,
@@ -436,25 +439,33 @@ export function App() {
   // Exact navigation: push `next` (pathname+search) as a fresh page entry.
   // Back layers belong to the page being left, so they close silently
   // first and the new entry starts layer-free.
-  const goExact = useCallback((requested: string) => {
+  // Two logical windows: only their order needs to ride history. Even a
+  // swap of identical URLs must repaint and be reversible with Back.
+  const [reversed, setReversed] = useState(
+    () => typeof history !== "undefined" && windowOrder(history.state),
+  )
+  const goExact = useCallback((requested: string, move?: "swap") => {
     // A plugin pane bound to a conversation stays on the one open in the
     // other pane: every URL written to history names a consistent pair.
     const next = followPluginPanels(requested)
     const current = location.pathname + location.search
-    if (next === current) return
+    if (next === current && !move) return true
     const { pathname } = splitUrl(next)
-    if (pathname !== location.pathname && !confirmDirtyRef.current()) return
+    if (pathname !== location.pathname && !confirmDirtyRef.current()) return false
+    const obReversed = windowOrder(history.state, move)
     saveScrollRef.current()
     backNav.closeAllSilently()
     const pos = posRef.current + 1
     const id = popGuardRef.current?.tagPush(pos) ?? 0
     posRef.current = pos
-    history.pushState({ ob: id, obPos: pos, obLayers: [] }, "", next)
+    history.pushState({ ob: id, obPos: pos, obLayers: [], obReversed }, "", next)
+    setReversed(obReversed)
     backNav.syncEntry()
     urlRef.current = next
     document.documentElement.dataset.obNav = "forward"
     setPath(pathname)
     announceRef.current()
+    return true
   }, [])
 
   // Shell-chrome navigation (nav items, CTAs): workspace destinations keep
@@ -565,7 +576,7 @@ export function App() {
         const pos = posRef.current + 1
         const id = popGuardRef.current?.tagPush(pos) ?? 0
         posRef.current = pos
-        history.pushState({ ob: id, obPos: pos, ...patch }, "", url)
+        history.pushState({ ob: id, obPos: pos, obReversed: history.state?.obReversed, ...patch }, "", url)
         urlRef.current = url
       },
       replace: (patch, url) => {
@@ -604,6 +615,7 @@ export function App() {
       const consumed = guard.onPop(tags.id, tags.pos)
       suppressDirtyRef.current = false
       if (consumed) return
+      setReversed(windowOrder(event.state))
       backNav.syncFromPop()
       const pathnameChanged =
         splitUrl(urlRef.current).pathname !== location.pathname
@@ -736,6 +748,7 @@ export function App() {
               mobile={mobile}
               go={go}
               goExact={goExact}
+              reversed={reversed}
               replace={replace}
               confirmDirty={confirmDirty}
               onToggleTheme={toggle}
@@ -761,6 +774,7 @@ function Shell({
   mobile,
   go,
   goExact,
+  reversed,
   replace,
   confirmDirty,
   onToggleTheme,
@@ -771,7 +785,8 @@ function Shell({
   path: string
   mobile: boolean
   go: (next: string) => void
-  goExact: (next: string) => void
+  goExact: (next: string, move?: "swap") => boolean
+  reversed: boolean
   replace: (next: string) => void
   confirmDirty: () => boolean
   onToggleTheme: () => void
@@ -846,6 +861,12 @@ function Shell({
   const secondaryUrl = parseSplit(locationSearch)
   const splitOpen = secondaryUrl !== null
   const [focusPane, setFocusPane] = useState<1 | 2>(1)
+  const [layoutsOpen, setLayoutsOpen] = useState(false)
+  const restoredFocus = useRef<1 | 2 | null>(null)
+  const layoutCatalog = useMemo(() => ({
+    apps: new Set(tabs.filter(tab => tab.kind === "app").map(tab => tab.key)),
+    actions: pluginActionsOf(pluginsState.plugins, tabs),
+  }), [tabs, pluginsState.plugins])
   const [splitRatio, setSplitRatio] = useState(() => {
     try {
       const raw = localStorage.getItem(SPLIT_RATIO_KEY)
@@ -859,7 +880,10 @@ function Shell({
   splitRatioRef.current = splitRatio
 
   useEffect(() => {
-    if (!splitOpen) setFocusPane(1)
+    if (!splitOpen) {
+      setFocusPane(1)
+      setLayoutsOpen(false)
+    }
   }, [splitOpen])
 
   // Reopening the split restores the last pairing on this device.
@@ -986,14 +1010,14 @@ function Shell({
       if (!confirmDirty()) return
       goExact(stripSplit(currentFullUrl()))
     } else {
-      goExact(secondary)
+      goExact(secondary, "swap")
     }
   }
 
   function swapPanes() {
     const secondary = parseSplit(location.search)
     if (!secondary) return
-    goExact(buildSplitUrl(secondary, stripSplit(currentFullUrl())))
+    if (!goExact(buildSplitUrl(secondary, stripSplit(currentFullUrl())), "swap")) return
     setFocusPane(focusPane === 1 ? 2 : 1)
   }
 
@@ -1011,25 +1035,9 @@ function Shell({
 
   /** A chat action opens a plugin page in the split, beside the chat. */
   function openPluginPane(url: string, width: number | null, from: 1 | 2) {
-    if (from === 1 && parseSplit(location.search) && !confirmDirty()) return false
-    if (width !== null) setPaneShare(from === 1 ? 2 : 1, width)
-    const secondary = parseSplit(location.search)
-    if (from === 1) {
-      // The chat is the primary pane: the page is the second one.
-      goExact(
-        buildSplitUrl(
-          secondary ? stripSplit(currentFullUrl()) : currentFullUrl(),
-          url,
-        ),
-      )
-      setFocusPane(2)
-    } else {
-      // After a swap the chat is the second pane: the page opens in the
-      // first, and the chat stays where the person left it.
-      goExact(buildSplitUrl(url, secondary ?? currentFullUrl()))
-      setFocusPane(1)
-    }
-    return from === 1 ? parseSplit(location.search) === url : stripSplit(currentFullUrl()) === url
+    return launchPluginPanel(url, width, from, {
+      currentFullUrl, confirmDirty, goExact, setPaneShare, setFocusPane,
+    })
   }
 
   const registry = useMemo(
@@ -1057,7 +1065,8 @@ function Shell({
     const pair = dockPair(base,app,pluginsState.layout?.name)
     if (!parseSplit(splitUrl(pair.url).search)) return
     if (splitOpen && splitUrl(pair.url).pathname === location.pathname && !confirmDirty()) return
-    goExact(pair.url)
+    const basePane = base === primary ? 1 : 2
+    if (!goExact(pair.url, basePane === pair.pane ? "swap" : undefined)) return
     if (currentFullUrl() !== followPluginPanels(pair.url)) return
     setPaneShare(pair.pane,pair.share)
     setFocusPane(pair.pane)
@@ -1065,6 +1074,7 @@ function Shell({
   }
   function windowHost(pane:1|2): WindowHost {
     return {
+      windowId: splitWindowId(pane, reversed),
       focus:()=>setFocusPane(pane),
       maximize:splitOpen ? ()=>maximizePane(pane) : undefined,
       open:(key)=>{
@@ -1225,6 +1235,7 @@ function Shell({
   // Refs only; the trigger is the path itself, not a reactive value inside.
   // biome-ignore lint/correctness/useExhaustiveDependencies: refs only
   useEffect(() => {
+    if (restoredFocus.current) return
     if (firstPathRef.current) {
       firstPathRef.current = false
       return
@@ -1237,6 +1248,15 @@ function Shell({
       return
     main?.focus({ preventScroll: true })
   }, [path])
+
+  // Run after the dialog's focus-return cleanup, including same-URL restores.
+  useEffect(() => {
+    const pane = restoredFocus.current
+    if (layoutsOpen || !pane) return
+    restoredFocus.current = null
+    setFocusPane(pane)
+    document.getElementById(pane === 1 ? "ob-main" : "ob-main-2")?.focus({ preventScroll: true })
+  }, [layoutsOpen])
 
   const sidebar = (railMode: boolean) => (
     <>
@@ -1405,7 +1425,7 @@ function Shell({
     // Home shortcut and a search hit land on the same page.
     if (route.view === "apps" || route.view === "plugin")
       return (
-        <WindowContext.Provider value={windowHost(pane)}>
+        <WindowContext.Provider key={String(reversed)} value={windowHost(pane)}>
         <PluginAppsView
           tabs={tabs}
           plugins={pluginsState.plugins}
@@ -1548,6 +1568,9 @@ function Shell({
       <Typography variant="caption" className="ob-split-title">
         {mobile ? "Affichage" : title || "open-bot"}
       </Typography>
+      <Button size="small" aria-haspopup="dialog" onClick={() => setLayoutsOpen(true)}>
+        {me.language === "fr" ? "Dispositions" : "Layouts"}
+      </Button>
       <Tip title="Échanger les panneaux" placement="bottom">
         <IconButton
           size="small"
@@ -1572,6 +1595,29 @@ function Shell({
   return (
     <ResourceProvider commands={registry.commands} open={openPluginPane}>
     <Box className="ob-shell">
+      {layoutsOpen && splitOpen && (
+        <SavedLayoutsDialog
+          account={me.id}
+          fr={me.language === "fr"}
+          catalog={layoutCatalog}
+          url={currentFullUrl()}
+          state={{ ratio: splitRatio, focus: focusPane, reversed }}
+          onClose={() => setLayoutsOpen(false)}
+          onRestore={(layout, url) => {
+            const swap = layout.reversed !== windowOrder(history.state)
+            // goExact guards path changes; query-only and order changes can
+            // replace a dirty secondary pane or remount both windows too.
+            if (splitUrl(url).pathname === location.pathname &&
+                (swap || currentFullUrl() !== url) && !confirmDirty()) return
+            if (!goExact(url, swap ? "swap" : undefined) || currentFullUrl() !== url) return
+            setPaneShare(1, layout.ratio)
+            try { localStorage.setItem(SPLIT_RATIO_KEY, String(layout.ratio)) } catch {}
+            restoredFocus.current = layout.focus
+            setFocusPane(layout.focus)
+            setLayoutsOpen(false)
+          }}
+        />
+      )}
       {/* One permanent shell header for every authenticated view: brand,
           nav control, page context on the left; Profile · Theme ·
           Notifications · Search on the right (in that exact order). */}

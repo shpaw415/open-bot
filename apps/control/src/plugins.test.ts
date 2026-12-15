@@ -1818,6 +1818,21 @@ describe("plugin remove/reinstall orphans", () => {
     downloads: 0,
   })
 
+  test("incompatible marketplace and local installs stop before the first apply phase", async () => {
+    for (const source of ["marketplace", "local"] as const) {
+      const entry = skillEntry()
+      entry.manifest.compatibility = { minApiVersion: "1.0.1" }
+      const phases: string[] = []
+      await expect(applyPluginInstall(db, user(), entry, {
+        source,
+        localPath: "/home/agent/plugins-create/weather-pro",
+        progress: (phase) => phases.push(phase),
+      })).rejects.toThrow(/1\.0\.1.*1\.0\.0/)
+      expect(phases).toEqual([])
+      expect(db.installedPlugins("a")).toHaveLength(0)
+    }
+  })
+
   test("install survives an upstream skill-sync failure with a warning and still applies the rest", async () => {
     db.ensureDesktop({
       userId: "a",

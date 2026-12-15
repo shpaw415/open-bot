@@ -12,6 +12,7 @@ import type { PluginTab } from "./plugin-tabs"
 
 export type AppStatus = { label: string; progress?: number; at: number }
 export type WindowHost = {
+  windowId?: 1 | 2
   focus: () => void
   maximize?: () => void
   open: (key: string) => boolean
@@ -22,12 +23,14 @@ export const WindowContext = createContext<WindowHost | null>(null)
 // A small, tab-local restoration journal. Navigation, grants and frame URLs
 // are never restored from an app checkpoint. Null explicitly forgets it.
 export function checkpoint(
-  storage: Storage,
+  storage: Pick<Storage, "getItem" | "setItem" | "removeItem">,
   scope: string[],
   operation: "save" | "restore",
   value?: unknown,
+  windowId: 1 | 2 = 1,
 ) {
-  const key = `ob-window:${JSON.stringify(scope)}`
+  // Window one keeps the existing single-window journal.
+  const key = `ob-window:${JSON.stringify(windowId === 1 ? scope : [...scope, "2"])}`
   if (operation === "restore") {
     const raw = storage.getItem(key)
     return raw ? JSON.parse(raw) : null
@@ -115,6 +118,7 @@ export function usePluginWindow(
         [identity, tab.installId, tab.tabId, action ?? "", thread ?? ""],
         data.type === "pane-save" ? "save" : "restore",
         data.value,
+        host.windowId,
       )
     }
     if (data.type === "pane-status") {

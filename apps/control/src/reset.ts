@@ -155,8 +155,9 @@ export async function restoreDesktopVolumes(
       })
     }
     const wasRunning = (await desktopPhase(userId)) === "running"
-    await stopDesktop(userId)
-    const restored = await restoreUserVolumes(backupId, userId)
+    const restored = await restoreUserVolumes(backupId, userId, async () => {
+      await stopDesktop(userId)
+    })
     if (restored.length === 0) throw new Error("nothing was restored")
     if (wasRunning) {
       const desktop = db.desktop(userId)

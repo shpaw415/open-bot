@@ -415,10 +415,8 @@ describe("docs drift", () => {
       for (const limit of limits) {
         expect(doc.includes(limit), `${name}: ${limit}`).toBe(true)
       }
-      // Said in all three: the files are not in backups yet.
-      expect(doc.includes("not in instance backups"), `${name}: backups`).toBe(
-        true,
-      )
+      expect(doc, `${name}: private backups`).toContain("desktop backup includes")
+      expect(doc, `${name}: shared backups`).toContain("with the control database")
     }
     // The files live where the docs say, and uninstall removes them.
     const control = (file: string) =>
