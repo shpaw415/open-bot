@@ -3614,6 +3614,12 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   outline-offset: 2px;
 }
 
+/* mui-lite menu buttons otherwise shrink their hit area to the label. */
+[role="menu"] .MUI_ListItemButton_Root {
+  box-sizing: border-box;
+  width: 100%;
+}
+
 /* Buttons in sentence case (mui-lite ships Material's uppercase default;
    the redesign calls for calm, normal-case labels everywhere). The doubled
    class keeps the override winning regardless of stylesheet order in the
