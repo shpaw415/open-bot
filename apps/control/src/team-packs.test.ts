@@ -44,6 +44,46 @@ function fixture() {
   }
   return { db, change, add }
 }
+test("pack review counts overlapping targets once and publishing includes edits", async () => {
+  const { db, change } = fixture()
+  const group = await change({ op: "group", name: "Test", members: ["b"] })
+  const id = await change({ op: "create", name: "Original" })
+  await change({ op: "assign", id, targets: [], discoverable: true })
+  await change({ op: "publish", id })
+  await change({ op: "request", id }, "b")
+  await change({ op: "assign", id, targets: ["*", `group:${group}`] })
+  await change({ op: "publish", id, draft: { name: "Edited" }, trial: group })
+  const read = async (user: string) => {
+    const actor = db.userById(user)
+    if (!actor) throw Error("missing user")
+    const res = await handlePacks(
+      new Request("http://localhost/api/team-packs"),
+      db,
+      actor,
+    )
+    return (
+      (await res.json()) as {
+        packs: {
+          reach?: object
+          name: string
+          policy?: { requests: string[] }
+        }[]
+      }
+    ).packs[0]
+  }
+  const admin = await read("a")
+  expect(admin?.reach).toEqual({
+    direct: 3,
+    active: 3,
+    inherited: 0,
+    trials: { [group]: 1 },
+  })
+  expect(admin?.policy?.requests).toEqual([])
+  expect((await read("b"))?.reach).toBeUndefined()
+  expect((await read("b"))?.name).toBe("Edited")
+  expect((await read("c"))?.name).toBe("Original")
+})
+
 test("admin agent confirms the exact membership change once", async () => {
   const { db } = fixture()
   const send = (args: object) =>

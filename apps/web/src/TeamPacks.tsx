@@ -1,712 +1,743 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
+import { useBackLayer } from "./back-nav"
+import { useDirtyFlag } from "./dirty-form"
+import { AddIcon, ExtensionIcon, MoreVertIcon, RefreshIcon } from "./icons"
+import { PackEditor } from "./PackEditor"
+import {
+  type Data,
+  download,
+  matches,
+  members,
+  modes,
+  type Pack,
+  Picker,
+  type Run,
+  Tabs,
+} from "./pack-ui"
 import { useTeamMode } from "./team"
 import "./team-packs.css"
 
-type Entry = { id: string; name: string }
-type Sync = {
-  state: string
-  error?: string
-  time: number
-  target: string
-  applied: string
-}
-type Draft = {
-  essential?: boolean
-  allowCopies?: boolean
-  allowAdditions?: boolean
-  priority: number
-  name: string
-  description: string
-  personas: (Entry & { instruction: string })[]
-  plugins: {
-    id: string
-    version: string
-    scope?: string
-    groupId?: string
-    settings?: object
-  }[]
-  dependencies: string[]
-  resources: object
-}
-type Row = Entry & {
-  description: string
-  mode: string
-  revision: number
-  active: boolean
-  offered: boolean
-  requested: boolean
-  items?: {
-    plugins: { id: string; scope: string }[]
-    personas: string[]
-    resources: string[]
-  }
-  draft?: Draft
-  policy?: {
-    targets: string[]
-    managers: string[]
-    editors: string[]
-    inherit: string[]
-    requests: string[]
-    auto: boolean
-    discoverable: boolean
-    trial?: string
-  }
-  history?: { at: number; actor: string }[]
-}
-type Data = {
-  version: number
-  admin: boolean
-  canCreate: boolean
-  packs: Row[]
-  users: { id: string; email: string; sync?: Sync }[]
-  groups: (Entry & { members: string[] })[]
-  projects: Entry[]
-  sources?: { personas: Entry[]; plugins: string[] }
-  audit: { actor: string; op: string; at: number; id: string; origin: string }[]
-  sync?: Sync
-  creators: string[]
-}
 const path = "/api/team-packs"
-function download(name: string, body: string) {
-  const a = document.createElement("a")
-  a.href = URL.createObjectURL(new Blob([body]))
-  a.download = name
-  a.click()
-  setTimeout(() => URL.revokeObjectURL(a.href), 5000)
-}
 export function TeamPacks() {
-  const team = useTeamMode()
+  return useTeamMode().mode === "team" ? <Library /> : null
+}
+function Library() {
   const [data, set] = useState<Data>(),
-    [error, fail] = useState(""),
     [busy, wait] = useState(false),
-    [filter, search] = useState("")
+    [error, fail] = useState(""),
+    [notice, tell] = useState("")
+  const [tab, select] = useState("Tous"),
+    [q, search] = useState(""),
+    [status, filter] = useState(""),
+    [sort, order] = useState("az"),
+    [creating, create] = useState(false),
+    [name, rename] = useState(""),
+    [editor, open] = useState<{ id: string; tab: string }>(),
+    [dirty, mark] = useState(false)
+  const file = useRef<HTMLInputElement>(null),
+    top = useRef<HTMLElement>(null)
+  useDirtyFlag(dirty || !!name)
+  useBackLayer(
+    !!editor || creating,
+    () => {
+      if (leave()) navigate()
+    },
+    { name: "team-pack", suspend: busy },
+  )
   useEffect(() => {
-    if (team.mode === "team")
-      api<Data>(path)
-        .then(set)
-        .catch((e) => fail(e.message))
-  }, [team.mode])
-  if (team.mode !== "team") return null
-  async function run(op?: string, fields: object = {}) {
+    let current = true
+    api<Data>(path)
+      .then((x) => {
+        if (current) set(x)
+      })
+      .catch((e) => {
+        if (current) fail(String(e))
+      })
+    return () => {
+      current = false
+    }
+  }, [])
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => tell(""), 4000)
+    return () => clearTimeout(t)
+  }, [notice])
+  function leave() {
+    return (
+      !(dirty || name) ||
+      confirm("Abandonner les modifications non enregistrées ?")
+    )
+  }
+  function navigate(next?: typeof editor) {
+    open(next)
+    mark(false)
+    rename("")
+    create(false)
+    fail("")
+    top.current?.scrollIntoView?.({ block: "start" })
+  }
+  const run: Run = async (op, fields = {}) => {
+    if (busy) return
     wait(true)
     fail("")
+    tell("")
     try {
-      set(
-        await api<Data>(
-          path,
-          op
-            ? {
-                method: "POST",
-                body: JSON.stringify({ ...fields, op, version: data?.version }),
-              }
-            : undefined,
-        ),
+      const next = await api<Data>(
+        path,
+        op
+          ? {
+              method: "POST",
+              body: JSON.stringify({ ...fields, op, version: data?.version }),
+            }
+          : undefined,
       )
+      set(next)
+      if (op === "create" || op === "import") {
+        select("Gestion")
+        filter("")
+        search("")
+        if (next.changed) navigate({ id: next.changed, tab: "Général" })
+      }
+      if (editor && !next.packs.some((x) => x.id === editor.id && x.draft))
+        navigate()
+      tell(
+        op === "sync"
+          ? "Synchronisation demandée"
+          : op === "publish" || op === "rollback"
+            ? "Version publiée"
+            : op
+              ? "Modifications enregistrées"
+              : "Liste actualisée",
+      )
+      return next
     } catch (e) {
       fail(String(e))
     } finally {
       wait(false)
     }
   }
-  const users = data?.users.map((u) => ({ id: u.id, name: u.email })) ?? []
-  function checks(name: string, items: Entry[], values: string[] = []) {
-    return (
-      <div className="tp-options">
-        {items.map((i) => (
-          <label key={i.id}>
-            <input
-              type="checkbox"
-              name={name}
-              value={i.id}
-              defaultChecked={values.includes(i.id)}
-            />{" "}
-            {i.name}
-          </label>
-        ))}
-      </div>
-    )
-  }
-  function form(
-    title: string,
-    op: string,
-    group?: Entry & { members: string[] },
-  ) {
-    return (
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          const f = new FormData(e.currentTarget)
-          void run(op, {
-            id: group?.id,
-            name: f.get("name"),
-            members: f.getAll("members"),
+  async function exportPack(p: Pack) {
+    wait(true)
+    fail("")
+    try {
+      const body = data?.admin
+        ? await api(path, {
+            method: "POST",
+            body: JSON.stringify({
+              op: "export",
+              id: p.id,
+              version: data.version,
+            }),
           })
-        }}
-      >
-        <input
-          name="name"
-          required
-          placeholder={title}
-          aria-label={title}
-          defaultValue={group?.name}
-        />
-        {op === "group" && checks("members", users, group?.members)}
-        <button type="submit">{title}</button>
-      </form>
-    )
+        : p.draft
+      download("pack.json", JSON.stringify(body, null, 2))
+    } catch (e) {
+      fail(String(e))
+    } finally {
+      wait(false)
+    }
   }
-  const logs =
-    data?.audit.filter((x) =>
-      JSON.stringify(x).toLowerCase().includes(filter.toLowerCase()),
-    ) ?? []
+  async function importPack(f: File) {
+    wait(true)
+    try {
+      const value = JSON.parse(await f.text())
+      if (!value || typeof value !== "object") throw Error()
+      if (
+        confirm(
+          `Importer « ${value.draft?.name ?? value.name ?? f.name} » comme nouveau brouillon ?`,
+        )
+      )
+        await run(
+          "import",
+          value.format === "team-pack-v1"
+            ? { draft: value.draft, snapshots: value.snapshots }
+            : { draft: value },
+        )
+    } catch {
+      fail("Fichier JSON invalide")
+    } finally {
+      wait(false)
+    }
+  }
+  const current = data?.packs.find((p) => p.id === editor?.id)
+  const manage = data?.canCreate || data?.packs.some((p) => p.draft)
+  const rows =
+    data?.packs
+      .filter(
+        (p) =>
+          (tab === "Tous" ||
+            (tab === "Mes packs" && p.active) ||
+            (tab === "Disponibles" && !p.active && (p.offered || !p.draft)) ||
+            (tab === "Gestion" && p.draft)) &&
+          (!status ||
+            (status === "draft" && !p.revision) ||
+            (status === "trial" && p.policy?.trial) ||
+            (status === "request" &&
+              (p.policy?.requests.length || p.requested)) ||
+            status === p.mode) &&
+          matches(
+            [
+              p.name,
+              p.description,
+              ...(p.items?.personas ?? []),
+              ...(p.items?.plugins.map((x) => x.id) ?? []),
+            ].join(" "),
+            q,
+          ),
+      )
+      .sort((a, b) =>
+        sort === "version"
+          ? b.revision - a.revision
+          : a.name.localeCompare(b.name) * (sort === "az" ? 1 : -1),
+      ) ?? []
   return (
-    <section className="tp">
-      <header>
-        <strong>Packs d’équipe</strong>
-        <small>{data?.sync?.state}</small>
-        <button type="button" disabled={busy} onClick={() => run()}>
-          Actualiser
-        </button>
-      </header>
-      {error && <p role="alert">{error}</p>}
-      {data && (
-        <fieldset disabled={busy} key={data.version}>
-          {data.admin && (
-            <details>
-              <summary>Groupes et créateurs · {data.groups.length}</summary>
-              {data.groups.map((g) => (
-                <details key={g.id}>
-                  <summary>
-                    {g.name} · {g.members.length}
-                  </summary>
-                  {form("Enregistrer", "group", g)}
-                </details>
-              ))}
-              {form("Créer un groupe", "group")}
+    <section className="tp" ref={top}>
+      {error ? (
+        <div role="alert">
+          {error}{" "}
+          <button type="button" onClick={() => (data ? fail("") : run(""))}>
+            {data ? "Fermer" : "Réessayer"}
+          </button>
+        </div>
+      ) : (
+        <output aria-live="polite">
+          {busy ? "Opération en cours…" : notice}
+        </output>
+      )}
+      <fieldset disabled={busy} className="tp-stack">
+        {current?.draft && data && editor ? (
+          <PackEditor
+            key={current.id}
+            data={data}
+            p={current}
+            initial={editor.tab}
+            run={run}
+            close={() => {
+              if (leave()) navigate()
+            }}
+            mark={mark}
+            exportPack={() => exportPack(current)}
+          />
+        ) : (
+          <>
+            <header className="tp-row">
+              <div className="tp-grow">
+                <h2>Packs d’équipe</h2>
+                <p>Partagez des assistants, des plugins et des ressources.</p>
+              </div>
+              {data?.sync && <small>Sync · {data.sync.state}</small>}
+              <button
+                type="button"
+                disabled={dirty || (!data && !error)}
+                aria-label="Actualiser"
+                title="Actualiser"
+                onClick={() => run("")}
+              >
+                <RefreshIcon />
+              </button>
+              {data?.canCreate && (
+                <>
+                  <input
+                    hidden
+                    type="file"
+                    ref={file}
+                    accept=".json"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0]
+                      e.target.value = ""
+                      if (f) void importPack(f)
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={dirty || !!name}
+                    onClick={() => file.current?.click()}
+                  >
+                    Importer
+                  </button>
+                  <button
+                    type="button"
+                    className="tp-main"
+                    disabled={dirty || creating}
+                    onClick={() => create(true)}
+                  >
+                    <AddIcon />
+                    Créer un pack
+                  </button>
+                </>
+              )}
+            </header>
+            {!data ? (
+              !error && (
+                <output
+                  className="tp-skeleton"
+                  aria-label="Chargement des packs"
+                />
+              )
+            ) : creating ? (
               <form
+                className="tp-card"
                 onSubmit={(e) => {
                   e.preventDefault()
-                  void run("creators", {
-                    members: new FormData(e.currentTarget).getAll("creator"),
-                  })
+                  void run("create", { name })
                 }}
               >
-                {checks("creator", users, data.creators)}
-                <button type="submit">Enregistrer les créateurs</button>
+                <label>
+                  Nom du pack
+                  <input
+                    required
+                    maxLength={80}
+                    value={name}
+                    onChange={(e) => rename(e.target.value)}
+                  />
+                </label>
+                <div className="tp-row">
+                  <button type="button" onClick={() => navigate()}>
+                    Annuler
+                  </button>
+                  <button
+                    className="tp-main"
+                    type="submit"
+                    disabled={!name.trim()}
+                  >
+                    Créer le brouillon
+                  </button>
+                </div>
               </form>
-            </details>
-          )}
-          {data.canCreate && (
-            <details>
-              <summary>Créer ou importer un pack</summary>
-              {form("Créer un pack", "create")}
-              <label>
-                Importer une définition JSON{" "}
-                <input
-                  type="file"
-                  accept=".json"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0]
-                    if (file)
-                      void file
-                        .text()
-                        .then((text) =>
-                          (() => {
-                            const file = JSON.parse(text)
-                            return run(
-                              "import",
-                              file.format === "team-pack-v1"
-                                ? {
-                                    draft: file.draft,
-                                    snapshots: file.snapshots,
-                                  }
-                                : { draft: file },
-                            )
-                          })(),
-                        )
-                        .catch(() => fail("JSON invalide"))
+            ) : (
+              <>
+                <Tabs
+                  items={[
+                    "Tous",
+                    "Mes packs",
+                    "Disponibles",
+                    ...(manage ? ["Gestion"] : []),
+                    ...(data.admin
+                      ? ["Équipe", "Synchronisation", "Activité"]
+                      : []),
+                  ]}
+                  value={tab}
+                  select={(v) => {
+                    if (v !== tab && leave()) {
+                      mark(false)
+                      select(v)
+                      filter("")
+                      search("")
+                      fail("")
+                    }
                   }}
                 />
-              </label>
-            </details>
-          )}
-          {!data.packs.length && <p>Aucun pack disponible pour ce compte.</p>}
-          {data.packs.map((p) => {
-            const d = p.draft,
-              a = p.policy,
-              id = p.id
-            return (
-              <details key={id}>
-                <summary>
-                  {p.name} · {p.revision ? `v${p.revision}` : "Brouillon"}{" "}
-                  {p.active ? " · Actif" : ""}
-                </summary>
-                <p>{p.description}</p>
-                {p.items && (
-                  <p>
-                    {[
-                      ...p.items.personas,
-                      ...p.items.plugins.map((x) => `${x.id} (${x.scope})`),
-                      ...p.items.resources,
-                    ].join(" · ")}
-                  </p>
-                )}
-                {p.offered && p.mode !== "required" && (
-                  <button
-                    type="button"
-                    onClick={() => run("choose", { id, enabled: !p.active })}
-                  >
-                    {p.active ? "Désactiver" : "Installer"}
-                  </button>
-                )}
-                {!p.active && !p.offered && !d && (
-                  <button
-                    type="button"
-                    disabled={p.requested}
-                    onClick={() => run("request", { id })}
-                  >
-                    {p.requested ? "Demande envoyée" : "Demander l’accès"}
-                  </button>
-                )}
-                {d && (
+                {data.admin &&
+                ["Équipe", "Synchronisation", "Activité"].includes(tab) ? (
+                  <Admin
+                    key={tab}
+                    tab={tab}
+                    data={data}
+                    run={run}
+                    mark={mark}
+                  />
+                ) : (
                   <>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        const f = new FormData(e.currentTarget)
-                        try {
-                          const draft = {
-                            ...d,
-                            name: f.get("name"),
-                            description: f.get("description"),
-                            priority: Number(f.get("priority")),
-                            essential: f.has("essential"),
-                            allowCopies: f.has("copies"),
-                            allowAdditions: f.has("additions"),
-                            dependencies: f.getAll("dep"),
-                            resources: JSON.parse(String(f.get("resources"))),
-                            personas: f.getAll("persona").flatMap((name, i) =>
-                              name
-                                ? [
-                                    {
-                                      ...d.personas[i],
-                                      name,
-                                      instruction: f.getAll("instruction")[i],
-                                    },
-                                  ]
-                                : [],
-                            ),
-                            plugins: d.plugins.flatMap((x, i) => {
-                              const scope = String(f.get(`scope${i}`))
-                              return scope === "remove"
-                                ? []
-                                : [
-                                    {
-                                      ...x,
-                                      settings: JSON.parse(
-                                        String(f.get(`settings${i}`)),
-                                      ),
-                                      scope,
-                                      groupId:
-                                        scope === "group"
-                                          ? f.get(`group${i}`)
-                                          : undefined,
-                                    },
-                                  ]
-                            }),
-                          }
-                          void run("save", { id, draft })
-                        } catch {
-                          fail("JSON invalide")
-                        }
-                      }}
-                    >
-                      <label>
-                        Nom
-                        <input name="name" defaultValue={d.name} required />
-                      </label>
-                      <label>
-                        Description
-                        <input
-                          name="description"
-                          defaultValue={d.description}
-                        />
-                      </label>
-                      <label>
-                        Priorité
-                        <input
-                          type="number"
-                          name="priority"
-                          defaultValue={d.priority}
-                        />
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          name="copies"
-                          defaultChecked={d.allowCopies}
-                        />{" "}
-                        Autoriser les copies personnelles
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          name="additions"
-                          defaultChecked={d.allowAdditions}
-                        />{" "}
-                        Autoriser les compétences et serveurs MCP
-                        supplémentaires
-                      </label>
-                      <label>
-                        <input
-                          type="checkbox"
-                          name="essential"
-                          defaultChecked={d.essential}
-                        />{" "}
-                        Attendre ce pack avant d’ouvrir le bureau
-                      </label>
-                      <h4>Assistants · vider le nom pour retirer</h4>
-                      {[
-                        ...d.personas,
-                        { id: "new", name: "", instruction: "" },
-                      ].map((x) => (
-                        <div key={x.id}>
-                          <input
-                            aria-label="Assistant"
-                            name="persona"
-                            defaultValue={x.name}
-                            placeholder="Nouvel assistant"
-                          />
-                          <textarea
-                            aria-label="Instructions"
-                            name="instruction"
-                            defaultValue={x.instruction}
-                            placeholder="Instructions"
-                          />
-                        </div>
-                      ))}
-                      {d.plugins.map((x, i) => (
-                        <div key={x.id}>
-                          <label>
-                            {x.id} · {x.version} — Base de données{" "}
-                            <select
-                              name={`scope${i}`}
-                              defaultValue={x.scope ?? "personal"}
-                            >
-                              {[
-                                "personal",
-                                "group",
-                                "pack",
-                                "organization",
-                                "remove",
-                              ].map((s) => (
-                                <option key={s}>{s}</option>
-                              ))}
-                            </select>
-                          </label>
-                          <select
-                            aria-label="Groupe de données"
-                            name={`group${i}`}
-                            defaultValue={x.groupId}
-                          >
-                            <option value="">Groupe…</option>
-                            {data.groups.map((g) => (
-                              <option key={g.id} value={g.id}>
-                                {g.name}
-                              </option>
-                            ))}
-                          </select>
-                          <label>
-                            Paramètres non secrets · JSON (default / enforced)
-                            <textarea
-                              name={`settings${i}`}
-                              defaultValue={JSON.stringify(
-                                x.settings ?? {},
-                                null,
-                                2,
-                              )}
-                              placeholder='{"city":{"mode":"default","value":"Paris"}}'
-                            />
-                          </label>
-                        </div>
-                      ))}
-                      <details>
-                        <summary>Dépendances et ressources</summary>
-                        {checks(
-                          "dep",
-                          data.packs.filter((x) => x.id !== id),
-                          d.dependencies,
-                        )}
-                        <label>
-                          Ressources JSON · sans secrets
-                          <textarea
-                            name="resources"
-                            rows={7}
-                            defaultValue={JSON.stringify(d.resources, null, 2)}
-                          />
-                        </label>
-                      </details>
-                      <button type="submit">
-                        {a?.auto
-                          ? "Enregistrer et publier"
-                          : "Enregistrer le brouillon"}
-                      </button>
-                    </form>
-                    {data.sources && (
-                      <details>
-                        <summary>Ajouter depuis mon bureau</summary>
-                        {data.sources.personas.map((x) => (
-                          <button
-                            type="button"
-                            key={x.id}
-                            onClick={() =>
-                              run("transfer", { id, source: x.id })
-                            }
-                          >
-                            Transférer {x.name}
-                          </button>
-                        ))}
-                        {data.sources.plugins.map((source) => (
-                          <button
-                            type="button"
-                            key={source}
-                            onClick={() => run("snapshot", { id, source })}
-                          >
-                            Ajouter {source}
-                          </button>
-                        ))}
-                      </details>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        data.admin
-                          ? api(path, {
-                              method: "POST",
-                              body: JSON.stringify({
-                                op: "export",
-                                version: data.version,
-                                id,
-                              }),
-                            })
-                              .then((x) =>
-                                download(
-                                  "pack.json",
-                                  JSON.stringify(x, null, 2),
-                                ),
-                              )
-                              .catch((e) => fail(String(e)))
-                          : download("pack.json", JSON.stringify(d, null, 2))
-                      }
-                    >
-                      Exporter la définition
-                    </button>
-                  </>
-                )}
-                {a && (
-                  <>
-                    <details>
-                      <summary>
-                        Accès · {a.targets.length} destinataires ·{" "}
-                        {a.requests.length} demandes
-                      </summary>
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault()
-                          const f = new FormData(e.currentTarget)
-                          void run("assign", {
-                            id,
-                            targets: f.getAll("targets"),
-                            mode: f.get("mode"),
-                            discoverable: f.has("visible"),
-                            auto: f.has("auto"),
-                            editors: f.getAll("editors"),
-                            managers: f.getAll("managers"),
-                            inherit: f.getAll("inherit"),
-                          })
-                        }}
+                    <div className="tp-row">
+                      <input
+                        type="search"
+                        className="tp-grow"
+                        aria-label="Rechercher un pack"
+                        placeholder="Rechercher un pack…"
+                        value={q}
+                        onChange={(e) => search(e.target.value)}
+                      />
+                      <select
+                        aria-label="Statut"
+                        value={status}
+                        onChange={(e) => filter(e.target.value)}
                       >
-                        <select
-                          name="mode"
-                          aria-label="Installation"
-                          defaultValue={p.mode}
-                        >
-                          <option value="required">Obligatoire</option>
-                          <option value="recommended">Recommandé</option>
-                          <option value="available">À la demande</option>
-                        </select>
-                        {checks(
-                          "targets",
-                          [
-                            { id: "*", name: "Tout le monde" },
-                            ...users.map((u) => ({
-                              id: `user:${u.id}`,
-                              name:
-                                u.name +
-                                (a.requests.includes(u.id) ? " · demande" : ""),
-                            })),
-                            ...data.groups.map((g) => ({
-                              id: `group:${g.id}`,
-                              name: `Groupe · ${g.name}`,
-                            })),
-                            ...data.projects.map((g) => ({
-                              id: `project:${g.id}`,
-                              name: `Projet · ${g.name}`,
-                            })),
-                          ],
-                          a.targets,
-                        )}
-                        {data.admin && (
+                        <option value="">Tous les statuts</option>
+                        {Object.entries(modes).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {v}
+                          </option>
+                        ))}
+                        {manage && (
                           <>
-                            <label>
-                              <input
-                                type="checkbox"
-                                name="visible"
-                                defaultChecked={a.discoverable}
-                              />{" "}
-                              Autoriser les demandes
-                            </label>
-                            <label>
-                              <input
-                                type="checkbox"
-                                name="auto"
-                                defaultChecked={a.auto}
-                              />{" "}
-                              Publication automatique
-                            </label>
-                            <h4>Éditeurs</h4>
-                            {checks("editors", users, a.editors)}
-                            <h4>Responsables</h4>
-                            {checks("managers", users, a.managers)}
-                            <h4>Autoriser l’accès hérité</h4>
-                            {checks(
-                              "inherit",
-                              data.packs.filter((x) =>
-                                d?.dependencies.includes(x.id),
-                              ),
-                              a.inherit,
-                            )}
+                            <option value="draft">Brouillon</option>
+                            <option value="trial">En test</option>
                           </>
                         )}
-                        <button type="submit">Appliquer les accès</button>
-                      </form>
-                    </details>
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault()
-                        void run("publish", {
-                          id,
-                          trial:
-                            new FormData(e.currentTarget).get("trial") ||
-                            undefined,
-                        })
-                      }}
-                    >
-                      <select aria-label="Déploiement" name="trial">
-                        <option value="">Tous les destinataires</option>
-                        {data.admin &&
-                          data.groups.map((g) => (
-                            <option key={g.id} value={g.id}>
-                              Test · {g.name}
-                            </option>
-                          ))}
+                        <option value="request">Demandes</option>
                       </select>
-                      <button type="submit">
-                        Publier le brouillon enregistré
-                      </button>
-                    </form>
-                    {a.trial && data.admin && (
-                      <button
-                        type="button"
-                        onClick={() => run("promote", { id })}
+                      <select
+                        aria-label="Trier"
+                        value={sort}
+                        onChange={(e) => order(e.target.value)}
                       >
-                        Généraliser le test
-                      </button>
+                        <option value="az">Nom A–Z</option>
+                        <option value="za">Nom Z–A</option>
+                        <option value="version">Version ↓</option>
+                      </select>
+                      <small>
+                        {rows.length} / {data.packs.length}
+                      </small>
+                    </div>
+                    {!rows.length && (
+                      <div className="tp-card">
+                        <h3>
+                          Aucun pack{" "}
+                          {data.packs.length ? "correspondant" : "disponible"}
+                        </h3>
+                        {data.packs.length ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              select("Tous")
+                              filter("")
+                              search("")
+                            }}
+                          >
+                            Voir tous les packs
+                          </button>
+                        ) : (
+                          <p>
+                            {data.canCreate
+                              ? "Créez ou importez votre premier pack."
+                              : "Demandez un accès à votre responsable."}
+                          </p>
+                        )}
+                      </div>
                     )}
-                    <details>
-                      <summary>Historique</summary>
-                      {p.history?.map((r, i) => (
-                        <button
-                          type="button"
-                          key={r.at}
-                          onClick={() =>
-                            run("rollback", { id, revision: i + 1 })
-                          }
-                        >
-                          Restaurer v{i + 1} · {new Date(r.at).toLocaleString()}
-                        </button>
-                      ))}
-                      {data.admin && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            confirm(`Supprimer ${p.name} ?`) &&
-                            run("delete", { id })
-                          }
-                        >
-                          Supprimer le pack
-                        </button>
-                      )}
-                    </details>
+                    {rows.map((p) => {
+                      const edit = (tab: string) => navigate({ id: p.id, tab }),
+                        items = p.draft ?? p.items
+                      return (
+                        <article className="tp-card" key={p.id}>
+                          <div className="tp-row">
+                            <ExtensionIcon />
+                            <h3 className="tp-grow">{p.name}</h3>
+                            <span>
+                              {p.revision ? `v${p.revision}` : "Brouillon"}
+                            </span>
+                            {p.active && <span className="tp-ok">Actif</span>}
+                            {p.policy?.trial && (
+                              <span className="tp-warn">En test</span>
+                            )}
+                            {p.draft && (
+                              <details className="tp-menu">
+                                <summary aria-label={`Actions · ${p.name}`}>
+                                  <MoreVertIcon />
+                                </summary>
+                                <div>
+                                  <button
+                                    type="button"
+                                    onClick={() => exportPack(p)}
+                                  >
+                                    Exporter
+                                  </button>
+                                  {p.policy && (
+                                    <button
+                                      type="button"
+                                      onClick={() => edit("Historique")}
+                                    >
+                                      Historique
+                                    </button>
+                                  )}
+                                  {data.admin && (
+                                    <button
+                                      className="tp-danger"
+                                      type="button"
+                                      onClick={() =>
+                                        confirm(
+                                          `Supprimer définitivement « ${p.name} » et ses versions pour toute l’équipe ?`,
+                                        ) && run("delete", { id: p.id })
+                                      }
+                                    >
+                                      Supprimer
+                                    </button>
+                                  )}
+                                </div>
+                              </details>
+                            )}
+                          </div>
+                          {p.description && <p>{p.description}</p>}
+                          {items && (
+                            <small>
+                              {p.draft ? "Brouillon · " : ""}
+                              {items.personas.length} assistants ·{" "}
+                              {items.plugins.length} plugins ·{" "}
+                              {Object.keys(items.resources).length} types de
+                              ressources
+                            </small>
+                          )}
+                          {p.items && (
+                            <details>
+                              <summary>Contenu publié</summary>
+                              {[
+                                ...p.items.personas,
+                                ...p.items.plugins.map(
+                                  (x) => `${x.id} (${x.scope})`,
+                                ),
+                                ...p.items.resources,
+                              ].join(" · ") || "Vide"}
+                            </details>
+                          )}
+                          <div className="tp-row">
+                            <small className="tp-grow">
+                              {modes[p.mode]}
+                              {p.reach && ` · ${p.reach.direct} comptes ciblés`}
+                            </small>
+                            {!!p.policy?.requests.length && (
+                              <button
+                                type="button"
+                                className="tp-warn"
+                                onClick={() => edit("Accès")}
+                              >
+                                {p.policy.requests.length} demandes
+                              </button>
+                            )}
+                            {p.offered && p.mode !== "required" && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  run("choose", {
+                                    id: p.id,
+                                    enabled: !p.active,
+                                  })
+                                }
+                              >
+                                {p.active ? "Désactiver" : "Installer"}
+                              </button>
+                            )}
+                            {!p.active && !p.offered && !p.draft && (
+                              <button
+                                type="button"
+                                disabled={p.requested}
+                                onClick={() => run("request", { id: p.id })}
+                              >
+                                {p.requested
+                                  ? "Demande envoyée"
+                                  : "Demander l’accès"}
+                              </button>
+                            )}
+                            {p.draft && (
+                              <button
+                                className="tp-main"
+                                type="button"
+                                onClick={() => edit("Général")}
+                              >
+                                {p.policy ? "Gérer" : "Modifier"}
+                              </button>
+                            )}
+                          </div>
+                        </article>
+                      )
+                    })}
                   </>
                 )}
-              </details>
-            )
-          })}
-          {data.admin && (
-            <>
-              <details>
-                <summary>Synchronisation</summary>
-                <button type="button" onClick={() => run("sync")}>
-                  Tout synchroniser
-                </button>
-                {data.users.map((u) => (
-                  <p key={u.id}>
-                    {u.email} · {u.sync?.state ?? "—"} {u.sync?.error}{" "}
-                    <button
-                      type="button"
-                      onClick={() => run("sync", { userId: u.id })}
-                    >
-                      Relancer
-                    </button>
-                  </p>
-                ))}
-              </details>
-              <details>
-                <summary>Activité</summary>
-                <input
-                  placeholder="Filtrer"
-                  aria-label="Filtrer"
-                  onChange={(e) => search(e.target.value)}
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    download(
-                      "audit.csv",
-                      [
-                        "at,actor,origin,op,id",
-                        ...logs.map((l) =>
-                          [l.at, l.actor, l.origin, l.op, l.id].join(","),
-                        ),
-                      ].join("\n"),
-                    )
-                  }
-                >
-                  Exporter CSV
-                </button>
-                {logs.map((l) => (
-                  <p key={l.at}>
-                    {new Date(l.at).toLocaleString()} · {l.actor} · {l.origin} ·{" "}
-                    {l.op} · {l.id}
-                  </p>
-                ))}
-              </details>
-            </>
-          )}
-        </fieldset>
-      )}
+              </>
+            )}
+          </>
+        )}
+      </fieldset>
     </section>
+  )
+}
+
+function Admin({
+  data,
+  run,
+  tab,
+  mark,
+}: {
+  data: Data
+  run: Run
+  tab: string
+  mark: (b: boolean) => void
+}) {
+  const [q, search] = useState(""),
+    [id, choose] = useState(""),
+    [name, rename] = useState(""),
+    [ids, pick] = useState<string[]>(),
+    [op, filter] = useState("")
+  const group = data.groups.find((g) => g.id === id),
+    users = members(data),
+    values = ids ?? (id ? (group?.members ?? []) : data.creators)
+  function reset(key: string) {
+    choose(key)
+    rename(data.groups.find((x) => x.id === key)?.name ?? "")
+    pick(undefined)
+    mark(false)
+  }
+  if (tab === "Équipe")
+    return (
+      <div className="tp-card">
+        <label>
+          Groupes et créateurs
+          <select
+            value={id}
+            onChange={(e) => {
+              if (
+                ids === undefined ||
+                confirm("Abandonner les modifications ?")
+              )
+                reset(e.target.value)
+            }}
+          >
+            <option value="">Créateurs de packs</option>
+            <option value="new">+ Nouveau groupe</option>
+            {data.groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name} ({g.members.length})
+              </option>
+            ))}
+          </select>
+        </label>
+        {id && (
+          <label>
+            Nom du groupe
+            <input
+              maxLength={80}
+              value={name}
+              onChange={(e) => {
+                rename(e.target.value)
+                pick(values)
+                mark(true)
+              }}
+            />
+          </label>
+        )}
+        <Picker
+          key={id}
+          title={id ? "Membres" : "Créateurs"}
+          items={users}
+          value={values}
+          change={(x) => {
+            pick(x)
+            mark(true)
+          }}
+        />
+        <div className="tp-row">
+          <button type="button" onClick={() => reset(id)}>
+            Annuler
+          </button>
+          <button
+            className="tp-main"
+            disabled={!ids || (!!id && !name.trim())}
+            type="button"
+            onClick={async () => {
+              const result = await run(id ? "group" : "creators", {
+                id: group?.id,
+                name,
+                members: values,
+              })
+              if (result) {
+                reset(id ? (result.changed ?? id) : "")
+                rename(name.trim())
+              }
+            }}
+          >
+            Enregistrer
+          </button>
+        </div>
+      </div>
+    )
+  const field = (
+    <input
+      type="search"
+      aria-label={`Filtrer ${tab}`}
+      placeholder="Filtrer…"
+      value={q}
+      onChange={(e) => search(e.target.value)}
+    />
+  )
+  if (tab === "Synchronisation")
+    return (
+      <>
+        <div className="tp-row">
+          {field}
+          <button type="button" onClick={() => run("sync")}>
+            Synchroniser tout le monde
+          </button>
+        </div>
+        {data.users
+          .filter((u) => matches(u.email, q))
+          .map((u) => (
+            <div className="tp-row" key={u.id}>
+              <div className="tp-grow">
+                {u.email}
+                <p>
+                  {u.sync?.state ?? "En attente"}{" "}
+                  {u.sync?.time && new Date(u.sync.time).toLocaleString()}
+                </p>
+                {u.sync?.error && (
+                  <small className="tp-danger">{u.sync.error}</small>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => run("sync", { userId: u.id })}
+              >
+                Relancer
+              </button>
+            </div>
+          ))}
+      </>
+    )
+  const logs = data.audit
+    .map((x) => [
+      new Date(x.at).toLocaleString(),
+      users.find((u) => u.id === x.actor)?.name ?? x.actor,
+      x.origin,
+      x.op,
+      data.packs.find((p) => p.id === x.id)?.name ?? x.id,
+      x.id,
+    ])
+    .filter((row) => (!op || op === row[3]) && matches(row.join(" "), q))
+  return (
+    <>
+      <div className="tp-row">
+        {field}
+        <select
+          aria-label="Action"
+          value={op}
+          onChange={(e) => filter(e.target.value)}
+        >
+          <option value="">Toutes les actions</option>
+          {[...new Set(data.audit.map((x) => x.op))].map((x) => (
+            <option key={x}>{x}</option>
+          ))}
+        </select>
+        <button
+          type="button"
+          onClick={() =>
+            download(
+              "activite.csv",
+              [["Date", "Auteur", "Origine", "Action", "Objet", "ID"], ...logs]
+                .map((row) =>
+                  row
+                    .map(
+                      (v) =>
+                        `"${v.replace(/^[=+@-]/, "'$&").replaceAll('"', '""')}"`,
+                    )
+                    .join(","),
+                )
+                .join("\r\n"),
+            )
+          }
+        >
+          Exporter CSV ({logs.length})
+        </button>
+      </div>
+      {!logs.length && <p>Aucune activité</p>}
+      {logs.map(([date, user, origin, action, target], i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: read-only audit entries have no unique event ID
+        <div className="tp-row" key={`${date}-${i}`}>
+          <strong>{action}</strong>
+          <div className="tp-grow">{target}</div>
+          <small>
+            {user} · {origin} · {date}
+          </small>
+        </div>
+      ))}
+    </>
   )
 }

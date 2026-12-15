@@ -1,73 +1,255 @@
 .tp {
-  max-width: 860px;
-  margin: 12px auto;
+  max-width: 960px;
+  margin: 12px auto 48px;
+  container-type: inline-size;
+  color: var(--ob-text);
   overflow-wrap: anywhere;
+  font-size: 0.92rem;
+  line-height: 1.5;
 }
-.tp fieldset {
-  border: 0;
+.tp * {
+  box-sizing: border-box;
   min-width: 0;
-  padding: 0;
 }
-.tp header,
-.tp form,
-.tp-options {
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.tp header strong {
-  font-size: 1.15rem;
-  margin-right: auto;
-}
-.tp details {
-  margin: 10px 0;
-  padding: 12px 16px;
-  border: 1px solid color-mix(in srgb, currentColor 18%, transparent);
-  border-radius: 14px;
-}
-.tp summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.tp form {
-  margin-block: 14px;
-}
-.tp form > :is(label, details, div, h4) {
-  width: 100%;
+.tp :is(h2, h3, p, fieldset) {
   margin: 0;
 }
-.tp :is(input:not([type="checkbox"]), textarea, select, button) {
+.tp h2 {
+  font-size: 1.3rem;
+  letter-spacing: -0.02em;
+}
+.tp h3 {
+  font-size: 1.04rem;
+}
+.tp :is(p, small, summary) {
+  color: var(--ob-text-2);
+  white-space: pre-line;
+}
+.tp small {
+  font-size: 0.82rem;
+}
+.tp-stack,
+.tp-card,
+.tp-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.tp-stack {
+  border: 0;
+  padding: 0;
+}
+.tp-card,
+.tp-picker,
+.tp-menu > div,
+.tp footer,
+.tp > output:not(:empty),
+.tp > div[role="alert"] {
+  border: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+  border-radius: 16px;
+  padding: 18px;
+}
+.tp-row,
+.tp-tabs {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.tp-grow {
+  flex: 1 1 180px;
+}
+.tp header .tp-grow {
+  flex-basis: 290px;
+}
+.tp article > .tp-row:first-child > svg {
+  color: var(--ob-accent);
+  width: 26px;
+  height: 26px;
+  flex: none;
+}
+.tp article > .tp-row:last-child {
+  border-top: 1px solid var(--ob-border);
+  padding-top: 12px;
+}
+.tp span {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  border-radius: 20px;
+  padding: 3px 10px;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.tp :is(button, input:not([type="checkbox"]), textarea, select) {
   max-width: 100%;
-  padding: 9px 12px;
-  border-radius: 9px;
-  background: color-mix(in srgb, currentColor 5%, transparent);
-  border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+  border-radius: 10px;
+  border: 1px solid var(--ob-border);
+  padding: 8px 12px;
+  background: var(--ob-elevated);
   font: inherit;
   color: inherit;
-  box-sizing: border-box;
+  min-height: 40px;
 }
-.tp textarea,
-.tp label > input:not([type="checkbox"]) {
+.tp button,
+.tp-menu summary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-weight: 550;
+}
+.tp :is(button, summary, select, label:has(input[type="checkbox"])) {
+  cursor: pointer;
+}
+.tp button:hover:enabled {
+  border-color: var(--ob-accent);
+}
+.tp :focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+.tp :disabled:not(fieldset) {
+  opacity: 0.55;
+  cursor: default;
+}
+.tp button.tp-main {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+  border-color: transparent;
+}
+.tp .tp-danger,
+.tp [role="alert"] {
+  color: var(--ob-danger);
+}
+.tp .tp-ok,
+.tp output {
+  color: var(--ob-success);
+}
+.tp .tp-warn {
+  color: var(--ob-warning);
+}
+.tp-tabs {
+  gap: 4px;
+  border-bottom: 1px solid var(--ob-border);
+  padding-bottom: 8px;
+}
+.tp-tabs button {
+  background: none;
+  border-color: transparent;
+  color: var(--ob-text-2);
+}
+.tp-tabs button[aria-pressed="true"] {
+  color: var(--ob-text);
+  background: color-mix(in srgb, var(--ob-accent) 18%, transparent);
+}
+.tp label > :is(input:not([type="checkbox"]), textarea, select) {
   display: block;
   width: 100%;
-  margin-block: 6px;
+  margin-top: 5px;
 }
-.tp button {
-  cursor: pointer;
-  margin: 3px;
+.tp textarea {
+  resize: vertical;
 }
-.tp button:hover {
-  background: color-mix(in srgb, currentColor 14%, transparent);
+.tp label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
 }
-.tp form > button {
-  background: var(--ob-primary, #3755b9);
-  color: white;
+.tp input[type="checkbox"] {
+  accent-color: var(--ob-accent-btn);
+  width: 18px;
+  height: 18px;
+  flex: none;
 }
-.tp [role="alert"] {
-  color: #d25443;
+.tp legend {
+  font-weight: 600;
 }
-.tp option {
-  background: Canvas;
-  color: CanvasText;
+.tp-picker > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 4px 12px;
+  max-height: 245px;
+  overflow: auto;
+  padding: 4px;
+}
+.tp-menu {
+  position: relative;
+}
+.tp-menu summary {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+.tp-menu[open] summary {
+  background: var(--ob-elevated);
+}
+.tp-menu > div {
+  position: absolute;
+  right: 0;
+  z-index: 2;
+  display: grid;
+  gap: 4px;
+  padding: 6px;
+  box-shadow: 0 8px 25px #0002;
+}
+.tp footer,
+.tp > output:not(:empty),
+.tp > div[role="alert"] {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  position: sticky;
+  z-index: 3;
+  padding: 12px;
+  box-shadow: 0 4px 16px #0001;
+}
+.tp footer {
+  bottom: 6px;
+  justify-content: flex-end;
+}
+.tp > output,
+.tp > div[role="alert"] {
+  top: 6px;
+  margin-bottom: 10px;
+  justify-content: space-between;
+}
+.tp-skeleton {
+  height: 240px;
+  border-radius: 16px;
+  background: linear-gradient(
+    var(--ob-elevated) 46%,
+    transparent 46% 54%,
+    var(--ob-elevated) 54%
+  );
+}
+@container (max-width: 520px) {
+  .tp-card,
+  .tp-picker {
+    padding: 12px;
+  }
+  .tp-tabs {
+    flex-wrap: nowrap;
+    overflow: auto;
+    padding: 4px;
+  }
+  .tp-tabs button {
+    flex: none;
+  }
+  .tp :is(button, select, label:has(input[type="checkbox"])) {
+    min-height: 44px;
+  }
+  .tp input[type="search"],
+  .tp header .tp-grow {
+    flex-basis: 100%;
+  }
+  .tp footer button {
+    flex: auto;
+  }
+  .tp article h3 {
+    flex-basis: 40%;
+  }
+  .tp :is(input, textarea, select) {
+    font-size: 16px;
+  }
 }

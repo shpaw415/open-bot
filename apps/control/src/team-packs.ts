@@ -149,6 +149,37 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
           sync: admin ? receipt(db, id) : undefined,
         }))
       : []
+  // Count each account once, including overlapping group/project assignments.
+  // Only managers receive aggregates, never the underlying memberships.
+  const reach = new Map<
+    string,
+    {
+      direct: number
+      active: number
+      inherited: number
+      trials: Record<string, number>
+    }
+  >()
+  for (const p of c.packs)
+    if (!agent && (admin || p.managers.includes(me)))
+      reach.set(p.id, { direct: 0, active: 0, inherited: 0, trials: {} })
+  if (reach.size)
+    for (const { id } of users) {
+      const resolved = audience(db, c, id)
+      const assigned = new Set(resolved.direct.map((p) => p.id))
+      const active = new Set(resolved.packs.map((p) => p.id))
+      const groups = admin ? c.groups.filter((g) => g.members.includes(id)) : []
+      for (const [key, count] of reach) {
+        if (assigned.has(key)) count.direct++
+        if (active.has(key)) {
+          count.active++
+          if (!assigned.has(key)) count.inherited++
+        }
+        if (assigned.has(key) || active.has(key))
+          for (const g of groups)
+            count.trials[g.id] = (count.trials[g.id] ?? 0) + 1
+      }
+    }
   return {
     admin,
     me,
@@ -200,6 +231,8 @@ function view(db: Db, c: Catalog, u: User, agent: boolean) {
           requested: p.requests.includes(me),
           mode: p.mode,
           revision: current?.revision ?? p.live,
+          live: manager ? p.live : undefined,
+          reach: reach.get(p.id),
           manager,
           editor,
           items:
@@ -396,7 +429,9 @@ export async function handlePacks(
           ...groups.map((x) => `group:${x}`),
           ...db.listVikingProjects().map((x) => `project:${x.id}`),
         ])
-        p.requests = p.requests.filter((x) => !p.targets.includes(`user:${x}`))
+        p.requests = p.requests.filter(
+          (x) => !audience(db, c, x).direct.includes(p),
+        )
         if (b.mode) {
           check(["available", "recommended", "required"].includes(b.mode))
           p.mode = b.mode
