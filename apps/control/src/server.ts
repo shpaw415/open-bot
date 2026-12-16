@@ -389,6 +389,8 @@ import {
   voiceSharedFieldsPresent,
   voiceVaultSlug,
 } from "./voice-providers"
+import { sttStreaming } from "./voice-catalog"
+import { openDictation, type DictationSocket } from "./stt-stream"
 import {
   applyWatchdogPatch,
   findingPublic,
@@ -443,7 +445,7 @@ type TermSocket = {
 
 type EventsSocket = EventsSocketData
 
-type SocketData = ProxySocket | LoginSocket | TermSocket | EventsSocket
+type SocketData = ProxySocket | LoginSocket | TermSocket | EventsSocket | DictationSocket
 
 type LoginSession = {
   id: string
@@ -1544,7 +1546,7 @@ export function createServer(
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
         if (url.pathname.startsWith("/api/"))
-          return await api(req, url, db, hub, () => server.timeout(req, 0))
+          return await api(req, url, db, hub, () => server.timeout(req, 0), server)
         if (url.pathname.startsWith("/desktop/"))
           return await desktopProxy(req, url, server, db)
         // A browser landing on the internal http origin would get a login
@@ -1572,6 +1574,10 @@ export function createServer(
     },
     websocket: {
       open(ws) {
+        if (ws.data.kind === "dictation") {
+          ws.data.stream = openDictation(ws, ws.data)
+          return
+        }
         if (ws.data.kind === "events") {
           hub.attach(ws, ws.data.userId)
           return
@@ -1607,6 +1613,7 @@ export function createServer(
         upstream.addEventListener("close", () => ws.close())
       },
       message(ws, message) {
+        if (ws.data.kind === "dictation") return ws.data.stream?.message(message)
         if (ws.data.kind === "events") return
         if (ws.data.kind === "login") {
           writeLogin(ws, message)
@@ -1624,6 +1631,7 @@ export function createServer(
         upstream.send(message)
       },
       close(ws) {
+        if (ws.data.kind === "dictation") return ws.data.stream?.close()
         if (ws.data.kind === "events") {
           hub.detach(ws)
           return
@@ -1881,6 +1889,7 @@ async function api(
   db: Db,
   hub: EventHub,
   holdOpen?: () => void,
+  server?: Bun.Server<SocketData>,
 ) {
   if (url.pathname === "/api/health") return json({ ok: true })
   if (url.pathname === "/api/auth/config" && req.method === "GET") {
@@ -3389,6 +3398,7 @@ async function api(
       : saved.ttsModel
     return json({
       providers: voiceProvidersPublic(),
+      sttStreaming: sttStreaming(resolved.sttSource === "missing" ? null : parseSttConfig(resolved.value)),
       stt: {
         provider: canonicalVoiceProviderId(saved.sttProvider),
         // When the vault fills the credentials, show its account id so the
@@ -3573,7 +3583,11 @@ async function api(
     if (!updated) return json({ error: "not found" }, 404)
     return json({ ok: true, finding: findingPublic(updated) })
   }
-  if (url.pathname === "/api/stt" && req.method === "POST") {
+  const streamStt = url.pathname === "/api/stt/stream" && req.method === "GET"
+  if (streamStt || (url.pathname === "/api/stt" && req.method === "POST")) {
+    if (streamStt && req.headers.get("origin") !== rpInfoFor(req, url, db).origin) {
+      return json({ error: "invalid origin" }, 403)
+    }
     const resolved = resolveVoiceConfig(db, user.id)
     if (!resolved.value.sttProvider) {
       return json({ error: "configure a speech-to-text provider first" }, 400)
@@ -3590,6 +3604,13 @@ async function api(
         },
         400,
       )
+    }
+    if (streamStt) {
+      if (sttStreaming(sttConfig) === "none") return json({ error: "streaming unavailable" }, 400)
+      if (server?.upgrade(req, {
+        data: { kind: "dictation", userId: user.id, config: sttConfig, language: resolved.value.language },
+      })) return
+      return json({ error: "websocket required" }, 400)
     }
     const form = await req.formData().catch(() => null)
     const file = form?.get("audio")

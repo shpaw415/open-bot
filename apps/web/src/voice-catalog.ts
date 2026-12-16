@@ -21,6 +21,7 @@ export type VoiceVoices = {
 export type VoiceModelSpec = {
   id: string
   label: string
+  streaming?: "realtime" | "segments"
   voices?: VoiceVoices
   defaultVoice?: string
 }
@@ -87,6 +88,14 @@ export function modelFor(
   modelId: string,
 ): VoiceModelSpec | undefined {
   return spec?.models.find((model) => model.id === modelId)
+}
+
+export function voiceModelOptions(spec: VoiceSpec): VoiceOption[] {
+  if (spec.kind !== "stt") return spec.models
+  return spec.models.map(({ id, label, streaming }) => {
+    const mode = streaming === "realtime" ? "Real-time" : streaming === "segments" ? "Live segments" : "Batch"
+    return { id, label: `${label} · ${mode}` }
+  })
 }
 
 export function voicesFor(

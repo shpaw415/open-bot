@@ -44,7 +44,7 @@ const PROVIDERS: VoiceSpec[] = [
         id: "@cf/openai/whisper-large-v3-turbo",
         label: "Whisper Large v3 Turbo",
       },
-      { id: "@cf/deepgram/nova-3", label: "Deepgram Nova-3" },
+      { id: "@cf/deepgram/nova-3", label: "Deepgram Nova-3", streaming: "segments" },
     ],
     defaultModel: "@cf/openai/whisper-large-v3-turbo",
     voices: null,
@@ -186,6 +186,7 @@ describe("TeamVoiceFields — admin team voice is provider-aware", () => {
       const text = container.textContent ?? ""
       expect(count(text, "Account ID")).toBe(1)
       expect(text).toContain("STT model")
+      expect(text).toContain("Deepgram Nova-3 · Live segments")
       expect(text).toContain("1 unsupported hidden")
       expect(text).not.toContain("Custom")
       // xAI TTS takes no model and no account id; voice stays per-user, so

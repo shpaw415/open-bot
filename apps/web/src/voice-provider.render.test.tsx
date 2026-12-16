@@ -45,7 +45,7 @@ const PROVIDERS = [
         id: "@cf/openai/whisper-large-v3-turbo",
         label: "Whisper Large v3 Turbo",
       },
-      { id: "@cf/deepgram/nova-3", label: "Deepgram Nova-3" },
+      { id: "@cf/deepgram/nova-3", label: "Deepgram Nova-3", streaming: "realtime" },
     ],
     defaultModel: "@cf/openai/whisper-large-v3-turbo",
     voices: null,
@@ -126,7 +126,11 @@ function installFetch(voice: unknown, mode: string) {
           source: "vault",
           hasAccountId: true,
           updatedAt: null,
-          models: [{ id: "@cf/deepgram/nova-3" }, { id: "wrong-side" }],
+          models: [
+            { id: "@cf/deepgram/nova-3" },
+            { id: "@cf/openai/whisper-large-v3-turbo" },
+            { id: "wrong-side" },
+          ],
         }),
       )
     }
@@ -293,6 +297,8 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       expect(container.querySelector('option[value="wrong-side"]')).toBeNull()
       expect(text).not.toContain("Unsaved")
       expect(text).toContain("STT model")
+      expect(text).toContain("Deepgram Nova-3 · Real-time")
+      expect(text).toContain("Whisper Large v3 Turbo · Batch")
       // xAI TTS takes no model and no account id.
       expect(text).not.toContain("TTS model")
       // The selects carry the picked provider/model ids as their values.
@@ -331,6 +337,7 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
         "@cf/myshell-ai/melotts",
       )
       expect(names).not.toContain("tts-voice")
+      expect(melotts.container.querySelector("select")?.textContent).not.toContain(" · Batch")
     } finally {
       await melotts.cleanup()
     }

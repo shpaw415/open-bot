@@ -25,6 +25,7 @@ export type VoiceVoices = {
 }
 
 export type VoiceModelSpec = {
+  streaming?: "realtime" | "segments"
   id: string
   label: string
   // Model-scoped voices (Cloudflare aura-1 speakers) override the provider's.
@@ -112,9 +113,9 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
     vaultSlug: "openai",
     fields: apiKeyField("OpenAI API key"),
     models: [
-      { id: "whisper-1", label: "Whisper 1" },
-      { id: "gpt-4o-transcribe", label: "GPT-4o Transcribe" },
-      { id: "gpt-4o-mini-transcribe", label: "GPT-4o mini Transcribe" },
+      { id: "whisper-1", label: "Whisper 1", streaming: "segments" },
+      { id: "gpt-4o-transcribe", label: "GPT-4o Transcribe", streaming: "realtime" },
+      { id: "gpt-4o-mini-transcribe", label: "GPT-4o mini Transcribe", streaming: "realtime" },
     ],
     defaultModel: "whisper-1",
     defaultVoice: "",
@@ -142,6 +143,7 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
       {
         id: "grok-voice-transcribe-2.0",
         label: "Grok Voice Transcribe 2.0",
+        streaming: "realtime",
       },
     ],
     defaultModel: "grok-voice-transcribe-2.0",
@@ -158,7 +160,7 @@ export const voiceProviders: readonly VoiceProviderSpec[] = [
         id: WORKERS_AI_STT_DEFAULT_MODEL,
         label: "Whisper Large v3 Turbo",
       },
-      { id: DEEPGRAM_STT_MODEL, label: "Deepgram Nova-3" },
+      { id: DEEPGRAM_STT_MODEL, label: "Deepgram Nova-3", streaming: "realtime" },
     ],
     defaultModel: WORKERS_AI_STT_DEFAULT_MODEL,
     defaultVoice: "",
@@ -386,6 +388,11 @@ export type TtsConfig =
       model: CloudflareTtsModel
       voice: string
     }
+
+export function sttStreaming(config: SttConfig | null) {
+  const spec = config && voiceProviderForKind(config.provider, "stt")
+  return (spec && voiceModelSpec(spec, config.model)?.streaming) || "none"
+}
 
 export function parseSttConfig(value: VoiceConfig): SttConfig | null {
   const spec = voiceProviderForKind(value.sttProvider, "stt")

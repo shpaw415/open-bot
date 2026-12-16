@@ -17,6 +17,7 @@ import {
   defaultVoiceFor,
   hasField,
   modelFor,
+  voiceModelOptions,
   specFor,
   type VoiceKind,
   type VoiceSpec,
@@ -733,7 +734,7 @@ function VoiceSide({
                   modelFor(spec, m.id) ? m : { ...m, unsupported: true },
                 ),
               }}
-              options={spec.models}
+              options={voiceModelOptions(spec)}
               allowCustom={false}
               label={`${kind.toUpperCase()} model`}
               value={state.model}

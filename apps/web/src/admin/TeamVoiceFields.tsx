@@ -11,6 +11,7 @@ import {
   canonicalVoiceProviderId,
   modelFor,
   normalizeVoiceModel,
+  voiceModelOptions,
   specFor,
   type VoiceKind,
   type VoiceSpec,
@@ -190,7 +191,7 @@ function TeamVoiceSide({
                 modelFor(spec, m.id) ? m : { ...m, unsupported: true },
               ),
             }}
-            options={spec.models}
+            options={voiceModelOptions(spec)}
             allowCustom={false}
             label={`${side.toUpperCase()} model`}
             value={model}

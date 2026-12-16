@@ -290,6 +290,7 @@ import {
   WorkLine,
 } from "./thread-timeline"
 import { timelineRows } from "./timeline"
+import { startVoiceStream } from "./voice-stream-client"
 
 // the IDE keeps its own state; memo keeps workspace renders (streaming ticks,
 // status polls) from re-rendering its whole tree
@@ -1820,13 +1821,21 @@ function Composer({
   const [transcribing, setTranscribing] = useState(false)
   const recorderRef = useRef<MediaRecorder | null>(null)
   const recordStreamRef = useRef<MediaStream | null>(null)
-  const recordChunksRef = useRef<Blob[]>([])
+  const takeRef = useRef<AbortController | null>(null)
+  const [partial, setPartial] = useState("")
+  const spoken = partial ? `${draft && !/\s$/.test(draft) ? " " : ""}${partial}` : ""
+  useLayoutEffect(() => {
+    const input = messageInputRef.current
+    if (input && partial) input.scrollTop = input.scrollHeight
+  }, [partial])
   const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const recordStartRef = useRef(0)
+  const heldMs = useRef(0)
 
   // release the microphone if the composer goes away mid-recording
-  useEffect(() => {
+  useLayoutEffect(() => {
     return () => {
+      takeRef.current?.abort()
       if (recordTimerRef.current) clearInterval(recordTimerRef.current)
       recorderRef.current?.state !== "inactive" && recorderRef.current?.stop()
       for (const track of recordStreamRef.current?.getTracks() ?? [])
@@ -1844,59 +1853,69 @@ function Composer({
   }, [sessionId, mobile, running])
 
   function stopRecording() {
+    const take = takeRef.current
+    if (!take) return
+    if (!recorderRef.current) {
+      take.abort()
+      takeRef.current = null
+      setRecording(false)
+      return
+    }
+    if (!recordStreamRef.current) return
+    heldMs.current = performance.now() - recordStartRef.current
+    if (heldMs.current < MIN_RECORD_MS) take.abort()
     if (recordTimerRef.current) {
       clearInterval(recordTimerRef.current)
       recordTimerRef.current = null
     }
     setRecording(false)
+    setTranscribing(true)
     const recorder = recorderRef.current
     if (recorder && recorder.state !== "inactive") recorder.stop()
     for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
     recordStreamRef.current = null
+    if (take.signal.aborted) {
+      recorderRef.current = null
+      takeRef.current = null
+      setPartial("")
+      setTranscribing(false)
+      if (heldMs.current >= 150) onError("hold the mic while speaking")
+    }
   }
 
-  async function finishRecording() {
-    const elapsed = Date.now() - recordStartRef.current
-    const chunks = recordChunksRef.current
+  async function batchTranscript(chunks: Blob[], signal: AbortSignal) {
+    if (!chunks.length) return ""
     const mime = chunks[0]?.type || "audio/webm"
-    recorderRef.current = null
-    if (elapsed < MIN_RECORD_MS || chunks.length === 0) {
-      if (elapsed >= 150) onError("hold the mic while speaking")
-      return
-    }
     const blob = new Blob(chunks, { type: mime })
-    setTranscribing(true)
+    const form = new FormData()
+    form.append("audio", blob, mime.includes("mp4") ? "speech.mp4" : "speech.webm")
+    const response = await fetch("/api/stt", { method: "POST", body: form, signal })
+    const body = await response.json().catch(() => null)
+    if (!response.ok) {
+      throw new Error(body?.error || `transcription failed (HTTP ${response.status})`)
+    }
+    return (body?.text ?? "").trim()
+  }
+
+  async function finishRecording(take: AbortController, chunks: Blob[], live: ReturnType<typeof startVoiceStream>) {
+    if (take.signal.aborted) return
+    stopRecording()
+    if (take.signal.aborted) return
     try {
-      const form = new FormData()
-      form.append(
-        "audio",
-        new File([blob], "speech.webm", { type: blob.type || "audio/webm" }),
-      )
-      const response = await fetch("/api/stt", { method: "POST", body: form })
-      const raw = await response.text().catch(() => "")
-      let body: { text?: string; error?: string } = {}
-      try {
-        if (raw) body = JSON.parse(raw) as { text?: string; error?: string }
-      } catch {
-        body = {}
-      }
-      if (!response.ok) {
-        throw new Error(
-          body.error ||
-            `transcription failed (HTTP ${response.status}${response.statusText ? ` ${response.statusText}` : ""})`,
-        )
-      }
-      const transcript = (body.text ?? "").trim()
+      const final = await live.finish()
+      if (take.signal.aborted) return
+      const transcript = final?.trim() ?? await batchTranscript(chunks, take.signal)
+      if (take.signal.aborted) return
       if (!transcript) {
         onError("nothing audible was picked up — hold the mic and speak")
         return
       }
-      const next = draftRef.current
-        ? `${draftRef.current} ${transcript}`
-        : transcript
+      const base = draftRef.current
+      const next = base + (base && !/\s$/.test(base) ? " " : "") + transcript
       updateDraft(next)
       messageInputRef.current?.focus()
     } catch (caught) {
+      if (take.signal.aborted) return
       onError(
         caught instanceof TypeError
           ? "could not reach the server — check your connection and try again"
@@ -1905,12 +1924,22 @@ function Composer({
             : "transcription failed",
       )
     } finally {
-      setTranscribing(false)
+      if (!take.signal.aborted) {
+        live.cancel()
+        takeRef.current = null
+        recorderRef.current = null
+        setPartial("")
+        setTranscribing(false)
+      }
     }
   }
 
   async function startRecording() {
-    if (recording || transcribing) return
+    if (takeRef.current) return
+    const take = new AbortController()
+    takeRef.current = take
+    setRecording(true)
+    setRecordMs(0)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -1919,8 +1948,12 @@ function Composer({
           autoGainControl: true,
         },
       })
+      if (take.signal.aborted) {
+        for (const track of stream.getTracks()) track.stop()
+        return
+      }
       recordStreamRef.current = stream
-      recordChunksRef.current = []
+      const chunks: Blob[] = []
       const mimeType = [
         "audio/webm;codecs=opus",
         "audio/webm",
@@ -1932,21 +1965,30 @@ function Composer({
       )
       recorderRef.current = recorder
       recorder.addEventListener("dataavailable", (event) => {
-        if (event.data.size > 0) recordChunksRef.current.push(event.data)
+        if (event.data.size > 0) chunks.push(event.data)
       })
+      const live = startVoiceStream(stream, (text) => {
+        if (!take.signal.aborted) setPartial(text.trim())
+      })
+      take.signal.addEventListener("abort", live.cancel, { once: true })
       recorder.addEventListener("stop", () => {
-        void finishRecording()
+        void finishRecording(take, chunks, live)
       })
       recorder.start()
-      recordStartRef.current = Date.now()
-      setRecordMs(0)
-      setRecording(true)
+      recordStartRef.current = performance.now()
       recordTimerRef.current = setInterval(() => {
-        const ms = Date.now() - recordStartRef.current
+        const ms = performance.now() - recordStartRef.current
         setRecordMs(ms)
         if (ms >= MAX_RECORD_MS) stopRecording()
       }, 200)
     } catch {
+      if (take.signal.aborted) return
+      take.abort()
+      takeRef.current = null
+      recorderRef.current = null
+      for (const track of recordStreamRef.current?.getTracks() ?? []) track.stop()
+      recordStreamRef.current = null
+      setRecording(false)
       onError("microphone unavailable — allow mic access for this page")
     }
   }
@@ -2247,6 +2289,7 @@ function Composer({
   }
 
   async function submitFlow(textOverride?: string) {
+    if (takeRef.current) return
     const text = (textOverride ?? draft).trim()
     if (!text && joined.length === 0) return
     const issue = validationMessage(text, pluginValidators)
@@ -2310,6 +2353,7 @@ function Composer({
     messageInputRef.current?.focus()
   })
   const sendDisabled =
+    recording || transcribing ||
     !running || sending || stopping || (!draft.trim() && joined.length === 0)
   const sendButton = mobile ? (
     <IconButton
@@ -2470,14 +2514,14 @@ function Composer({
               sections={mentionSections}
               inputRef={messageInputRef}
             />
-            {!draft ? (
+            {!draft && !spoken ? (
               <div className="ob-composer-placeholder" aria-hidden="true">
                 {running ? "Écrire à Open-bot…" : "Envoi indisponible"}
               </div>
             ) : null}
             <TextField
               aria-label="Message"
-              value={draft}
+              value={draft + spoken}
               variant="standard"
               multiline={{ minRows: slim || mobile ? 1 : 2, maxRows: 10 }}
               ref={messageInputRef}
@@ -2491,6 +2535,18 @@ function Composer({
               onBlur={() => setFieldFocused(false)}
               onChange={(event) => {
                 const el = event.currentTarget
+                // Interim words are a replaceable suffix, never a saved draft.
+                const editingSpeech = spoken && !el.value.endsWith(spoken)
+                if (editingSpeech) {
+                  // Editing recognized words takes ownership of the displayed
+                  // text. Stop dictation so a late correction can't undo it.
+                  takeRef.current?.abort()
+                  stopRecording()
+                  takeRef.current = null
+                  recorderRef.current = null
+                  setPartial("")
+                  setTranscribing(false)
+                }
                 setMentionHidden(false)
                 setSlashHidden(false)
                 if (slashIndex !== 0) setSlashIndex(0)
@@ -2501,7 +2557,7 @@ function Composer({
                   onEnsureReports()
                   ensurePluginMentions()
                 }
-                rememberDraft(el.value)
+                rememberDraft(spoken && !editingSpeech ? el.value.slice(0, -spoken.length) : el.value)
                 setCaret(el.selectionStart ?? el.value.length)
               }}
               onClick={(event) =>
@@ -2733,18 +2789,16 @@ function Composer({
                   }}
                   onPointerDown={(event) => {
                     event.preventDefault()
+                    if (!event.isPrimary || event.button !== 0) return
+                    event.currentTarget.setPointerCapture(event.pointerId)
                     void startRecording()
                   }}
                   onPointerUp={(event) => {
                     event.preventDefault()
-                    if (recording) stopRecording()
+                    if (event.isPrimary) stopRecording()
                   }}
-                  onPointerLeave={() => {
-                    if (recording) stopRecording()
-                  }}
-                  onPointerCancel={() => {
-                    if (recording) stopRecording()
-                  }}
+                  onLostPointerCapture={stopRecording}
+                  onPointerCancel={stopRecording}
                   onContextMenu={(event) => event.preventDefault()}
                 >
                   {transcribing ? (
