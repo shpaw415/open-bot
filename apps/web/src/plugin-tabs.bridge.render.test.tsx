@@ -10,7 +10,9 @@ if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 
 import { afterAll, describe, expect, test } from "bun:test"
 import { act } from "react"
-import { createRoot, type Root } from "react-dom/client"
+import type { Root } from "react-dom/client"
+// React DOM detects input event support once, so load it after registration.
+const { createRoot } = await import("react-dom/client")
 import { type PaneNav, PaneNavContext } from "./back-nav"
 import { shellRegistry } from "./plugin-commands"
 import { createHandoff, Handoff } from "./plugin-handoff"

@@ -4,11 +4,12 @@ if (!GlobalRegistrator.isRegistered)
   GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
-import { describe, expect, test } from "bun:test"
+import { beforeEach, describe, expect, test } from "bun:test"
 import { act, StrictMode, useEffect, useState } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import AccessibleDialog, { DialogTitle } from "./AccessibleDialog"
 import {
+  backNav,
   installShellHost,
   type PaneMode,
   paneSyncAction,
@@ -66,8 +67,16 @@ async function traverse(delta: number) {
 }
 
 describe("back-nav — rendered app stack", () => {
-  test("image preview: tap opens, Back closes it (page stays), Forward reopens", async () => {
+  beforeEach(() => {
+    // The singleton can outlive an earlier suite's window and pending Back.
+    // Reattach its standalone listener and sync to a clean history entry.
+    const restore = installShellHost({ ...backNav.host(), standalone: false })
+    restore()
     history.replaceState(null, "", "/chat")
+    backNav.syncFromPop()
+  })
+
+  test("image preview: tap opens, Back closes it (page stays), Forward reopens", async () => {
     const { container, unmount } = await mount(
       <MediaImage src="/api/media/items/x/file" alt="sample" />,
     )

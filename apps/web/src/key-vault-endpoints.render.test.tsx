@@ -5,6 +5,7 @@ import { createRoot } from "react-dom/client"
 import { Endpoints } from "./Endpoints"
 import { KeyVault } from "./KeyVault"
 import { PluginsProvider } from "./plugin-ui"
+import { resetTeamModeCache } from "./team"
 
 const own = !GlobalRegistrator.isRegistered
 if (own) GlobalRegistrator.register({ url: "http://localhost/" })
@@ -50,6 +51,7 @@ test("vault save only sends the selected draft and preserves the other after ref
     })
   }) as typeof fetch
   try {
+    resetTeamModeCache()
     await act(async () => root.render(<KeyVault />))
     const fields = host.querySelectorAll<HTMLInputElement>(
       'input[type="password"]',
@@ -63,6 +65,7 @@ test("vault save only sends the selected draft and preserves the other after ref
   } finally {
     globalThis.fetch = original
     await act(async () => root.unmount())
+    resetTeamModeCache()
     host.remove()
   }
 })
