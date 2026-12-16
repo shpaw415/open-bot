@@ -230,3 +230,25 @@ The updater rebuilds the images, brings up the control plane and restarts
 idle desktops. It keeps the volumes and skips busy desktops by default.
 Restart skipped desktops once their work finishes to pick up the new image.
 Use `bun run update -- --pull-viking` to refresh OpenViking as well.
+
+### Versioned updates
+
+After installing v0.1.0 or later from the host, open **Admin → Updates**.
+The control plane checks GitHub's latest stable release on demand (cached
+for one hour). Review the notes, save work and confirm the restart. Only
+admins can start an update. The standard Docker Compose installation with
+settings in `deploy/.env` is required. Keep the host deployment directory
+in place and don't run host builds during an update.
+
+`open-bot-update` runs independently of the dashboard. It checks the archive
+against GitHub's SHA-256 digest, builds locally and replaces the control
+plane using the existing Compose project and volumes. Follow the stages in
+Admin or use `docker logs -f open-bot-update` while it runs. A failed health
+check triggers an attempt to restore the previous control image, not the
+database or desktop images. Back up before updating. The host source tree
+doesn't change: sync it to the installed tag before rebuilding manually.
+
+Maintainers: bump the root `package.json` version on `main` to publish
+`vX.Y.Z` with `open-bot.tar.gz`. Add `release-notes/vX.Y.Z.md` or let GitHub
+generate notes. Hyphenated versions are prereleases. Run **Open-bot release**
+manually on main to retry; published versions are skipped.

@@ -8,6 +8,7 @@ import { TeamTab } from "./admin/TeamTab"
 import { TeamPacks } from './TeamPacks'
 import type { AdminUser, DayWindow, Invite, UsageBody } from "./admin/types"
 import { UsageTab } from "./admin/UsageTab"
+import { Updates } from "./admin/Updates"
 import { api } from "./api"
 import { searchParam, usePaneNav } from "./back-nav"
 import { Chip } from "./chip"
@@ -16,6 +17,7 @@ import {
   BarChartIcon,
   ChecklistIcon,
   ContentCopyIcon,
+  DownloadIcon,
   PersonIcon,
   WorkIcon,
 } from "./icons"
@@ -23,13 +25,14 @@ import { PARAM_ADMIN_TAB } from "./routes"
 import Stack from "./stack"
 import { formatTokenCount } from "./team"
 
-type AdminTab = "people" | "usage" | "improvements" | "team"
+type AdminTab = "people" | "usage" | "improvements" | "team" | "updates"
 
 const ADMIN_TABS: { value: AdminTab; label: string; icon: ReactNode }[] = [
   { value: "people", label: "People", icon: <PersonIcon /> },
   { value: "usage", label: "Usage", icon: <BarChartIcon /> },
   { value: "improvements", label: "Improvements", icon: <ChecklistIcon /> },
   { value: "team", label: "Team", icon: <WorkIcon /> },
+  { value: "updates", label: "Updates", icon: <DownloadIcon /> },
 ]
 
 function adminTabOf(value: string): AdminTab | null {
@@ -346,6 +349,7 @@ export function Admin({ meId }: { meId: string }) {
         />
       ) : null}
       {tab === "improvements" ? <Improvements /> : null}
+      {tab === "updates" ? <Updates /> : null}
       {teamMounted || tab === "team" ? (
         <Stack
           spacing={1.5}

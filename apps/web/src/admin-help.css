@@ -37,7 +37,7 @@
 }
 .ob-admin-inner > nav {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: 1fr 1fr 1.5fr 1fr 1fr;
   background: var(--ob-surface);
   padding: 4px;
   border-radius: 12px;
@@ -75,9 +75,55 @@
   background: var(--ob-accent-btn);
   color: var(--ob-accent-btn-text);
 }
-@container (width < 640px) {
+@container (width < 700px) {
+  .ob-admin-inner > nav button:last-child {
+    grid-column: 1 / -1;
+  }
   .ob-admin-inner > nav {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.ob-release {
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  padding: clamp(16px, 3cqi, 32px);
+  border-radius: 16px;
+  display: grid;
+  gap: 18px;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+.ob-release h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+.ob-release p,
+.ob-release small {
+  margin: 0;
+  color: var(--ob-text-2);
+}
+.ob-release a {
+  color: var(--ob-accent);
+  text-underline-offset: 3px;
+  padding-block: 10px;
+}
+.ob-release-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.ob-release footer {
+  border-top: 1px solid var(--ob-border);
+  padding-top: 14px;
+}
+.ob-release button {
+  min-height: 44px;
+}
+@container (width < 480px) {
+  .ob-release button {
+    width: 100%;
   }
 }
 @container (width < 390px) {
@@ -161,4 +207,34 @@
 .ob-admin-inner > nav button:focus-visible {
   outline: 2px solid var(--ob-accent);
   outline-offset: 1px;
+}
+.ob-release-steps {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+  color: var(--ob-text-2);
+}
+.ob-release-steps li {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+.ob-release-steps span {
+  flex: none;
+  text-align: center;
+  width: 24px;
+  border-radius: 50%;
+  background: var(--ob-surface);
+}
+.ob-release-steps [aria-current] {
+  color: var(--ob-text);
+  background: var(--ob-elevated);
+  font-weight: 600;
+}
+.ob-release-steps [aria-current] span {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
 }

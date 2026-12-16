@@ -1,6 +1,8 @@
+FROM docker:28.3.3-cli AS cli
 FROM oven/bun:1.4
+COPY --from=cli /usr/local/libexec/docker/cli-plugins/ /usr/local/libexec/docker/cli-plugins/
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl tar gzip \
     && curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-28.3.3.tgz \
       | tar -xz -C /usr/local/bin --strip-components=1 docker/docker \
     && rm -rf /var/lib/apt/lists/*

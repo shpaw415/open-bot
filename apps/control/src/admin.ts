@@ -16,6 +16,7 @@ import {
 import type { EventHub } from "./events"
 import { imageProviderById, imageProviderPublic } from "./image-providers"
 import { handleAdminImprovements } from "./improvements"
+import { handleUpdates } from "./updates"
 import {
   keyVault,
   keyVaultFieldError,
@@ -283,6 +284,7 @@ export async function handleAdmin(
   holdOpen?: () => void,
 ) {
   if (actor.role !== "admin") return json({ error: "admin only" }, 403)
+  if (url.pathname === "/api/admin/updates") return handleUpdates(req, url)
   if (url.pathname === "/api/admin/settings" && req.method === "GET") {
     return json({
       mediaSnapshotCapMb: mediaCapMb(db),
