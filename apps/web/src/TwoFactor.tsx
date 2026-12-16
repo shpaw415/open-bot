@@ -1,7 +1,6 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { renderSVG } from "uqr"
@@ -11,6 +10,7 @@ import { ConfigSection } from "./ConfigSection"
 import { useDirtyFlag } from "./dirty-form"
 import { KeyIcon, LockIcon, LockResetIcon } from "./icons"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { browserSupportsWebAuthn, startPasskeyRegistration } from "./webauthn"
 
 type PasskeyRow = {

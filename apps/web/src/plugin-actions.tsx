@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react"
-import { parseFavorites, toggleFavorite } from "./apps-grid"
 import { createPortal } from "react-dom"
+import { parseFavorites, toggleFavorite } from "./apps-grid"
 import { overlayDepth, useOverlayA11y } from "./dialog-a11y"
-import { normalizeSearchText } from "./search"
 import type { useEventStream } from "./hooks"
 import { AppTileIcon, CloseIcon, StarBorderIcon, StarIcon } from "./icons"
 import { pluginPanelUrl } from "./plugin-panel"
 import type { PluginTab } from "./plugin-tabs"
 import type { InstalledPluginInfo } from "./plugin-ui"
+import { normalizeSearchText } from "./search"
 
 /**
  * The action buttons plugins add to the chat (`dashboard.actions`): each
@@ -336,7 +336,7 @@ export function PluginActionRow({
             rows[event.key === 'ArrowDown' ? (i+1)%rows.length : i <= 0 ? rows.length-1 : i-1]?.focus()
           }}>
           <div className="ob-toolbox-title"><strong>Outils</strong><kbd>{keys}</kbd></div>
-          {actions.length >= 8 && <input type="search" aria-label="Rechercher un outil" placeholder="Rechercher un outil…" value={query} onChange={event => setQuery(event.target.value)} />}
+          {actions.length >= 8 && <input type="search" autoComplete="off" aria-label="Rechercher un outil" placeholder="Rechercher un outil…" value={query} onChange={event => setQuery(event.target.value)} />}
       {!threadId && actions.some((action) => action.thread) && (
         <span id={`${id}-waiting`} className="ob-plugin-waiting">
           Ouvrez un fil pour activer {actions.length === 1 ? "ce raccourci" : "les raccourcis grisés"}.

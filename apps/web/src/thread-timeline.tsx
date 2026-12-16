@@ -1,6 +1,5 @@
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
-import TextField from "@shpaw415/mui-lite/TextField"
 import { memo, useState } from "react"
 import {
   BoltIcon,
@@ -10,6 +9,7 @@ import {
   CloseIcon,
   EditIcon,
 } from "./icons"
+import TextField from "./TextField"
 import { THREADS_UI } from "./texts"
 import { formatWorkDuration, type TurnWork } from "./timeline"
 

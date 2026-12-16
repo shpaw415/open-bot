@@ -1,22 +1,22 @@
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useState } from "react"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "../InventoryPicker"
-import Stack from "../stack"
 import { MediaEndpoint } from "../MediaEndpoint"
 import { credentialSource, useCredentialLock } from "../ProviderFields"
+import Stack from "../stack"
+import TextField from "../TextField"
 import { VaultOverrideCheckbox } from "../vault-lock"
-import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 import {
   canonicalVoiceProviderId,
   modelFor,
   normalizeVoiceModel,
-  voiceModelOptions,
   specFor,
   type VoiceKind,
   type VoiceSpec,
+  voiceModelOptions,
 } from "../voice-catalog"
+import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 
 export type TeamVoiceFieldsProps = {
   onValidity?: TeamProviderFieldsProps["onValidity"]

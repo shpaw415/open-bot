@@ -4,7 +4,6 @@ import Divider from "@shpaw415/mui-lite/Divider"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Select from "@shpaw415/mui-lite/Select"
 import Switch from "@shpaw415/mui-lite/Switch"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useState } from "react"
 import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
@@ -13,6 +12,7 @@ import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import type { InstalledPluginInfo } from "./plugin-ui"
 import Stack from "./stack"
+import TextField from "./TextField"
 
 type VaultKeyStatus = {
   slug: string

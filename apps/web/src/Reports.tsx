@@ -216,6 +216,7 @@ export function Reports({
           <input
             type="search"
             className="ob-filter-field"
+            autoComplete="off"
             aria-label="Search reports"
             placeholder="Search reports"
             value={query}

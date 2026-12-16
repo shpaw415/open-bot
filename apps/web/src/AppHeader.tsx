@@ -1042,6 +1042,7 @@ function SearchControl({
       <SearchIcon width={16} height={16} />
       <input
         ref={inputRef}
+        autoComplete="off"
         value={query}
         onChange={(event) => {
           setQuery(event.currentTarget.value)
@@ -1144,6 +1145,7 @@ function SearchControl({
           <SearchIcon width={16} height={16} />
           <input
             ref={inputRef}
+            autoComplete="off"
             value={query}
             onChange={(event) => {
               setQuery(event.currentTarget.value)

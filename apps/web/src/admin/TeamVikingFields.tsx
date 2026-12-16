@@ -1,17 +1,16 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useState } from "react"
 import type { TeamKeyState } from "../api"
-import { credentialSource, useCredentialLock, validEndpoint } from "../ProviderFields"
-import { VaultOverrideCheckbox } from "../vault-lock"
-import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "../InventoryPicker"
-import { useVikingOpenCodeModels } from "../VikingModels"
+import { credentialSource, useCredentialLock, validEndpoint } from "../ProviderFields"
 import Stack from "../stack"
+import TextField from "../TextField"
 import { customVlmOptions, savedDimension, VikingEmbeddingFields } from "../VikingEmbeddingFields"
+import { useVikingOpenCodeModels } from "../VikingModels"
+import { VaultOverrideCheckbox } from "../vault-lock"
 import {
   embedSupportsCustomVlm,
   type VikingEmbedSpec,
@@ -20,6 +19,7 @@ import {
   chatModelsForProvider,
   chatProviderIds,
 } from "./TeamChatFields"
+import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 
 export type TeamVikingFieldsProps = {
   onValidity?: TeamProviderFieldsProps["onValidity"]

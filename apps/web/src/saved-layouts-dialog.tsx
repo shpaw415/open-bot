@@ -1,7 +1,7 @@
 import Button from "@shpaw415/mui-lite/Button"
 import { useRef, useState } from "react"
 import AccessibleDialog, { DialogActions, DialogContent, DialogTitle } from "./AccessibleDialog"
-import { captureLayout, type Catalog, layoutUrl, MAX_LAYOUTS, MAX_NAME, readLayouts, type SavedLayout, writeLayouts } from "./saved-layouts"
+import { type Catalog, captureLayout, layoutUrl, MAX_LAYOUTS, MAX_NAME, readLayouts, type SavedLayout, writeLayouts } from "./saved-layouts"
 
 export function SavedLayoutsDialog({ account, fr, catalog, url, state, onClose, onRestore }: {
   account: string
@@ -40,7 +40,7 @@ export function SavedLayoutsDialog({ account, fr, catalog, url, state, onClose, 
           if (!current || !rows || !name.trim() || full || duplicate) return
           update([{ ...current, name: name.trim() }, ...rows], fr ? "Disposition enregistrée." : "Layout saved.")
         }}>
-          <input className="ob-filter-field" ref={field} maxLength={MAX_NAME} value={name}
+          <input className="ob-filter-field" ref={field} maxLength={MAX_NAME} value={name} autoComplete="off"
             style={{ minWidth: 0, flex: "1 1 150px", fontSize: 16 }}
             aria-label={fr ? "Nom de la disposition" : "Layout name"}
             placeholder={fr ? "Nom de la disposition" : "Layout name"}

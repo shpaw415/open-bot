@@ -3,7 +3,6 @@ import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
 import AccessibleDialog, {
@@ -28,6 +27,7 @@ import {
 import { Chip } from "../chip"
 import { useDirtyFlag } from "../dirty-form"
 import Stack from "../stack"
+import TextField from "../TextField"
 import { resetTeamModeCache } from "../team"
 import { Actions, Panel, useOperation } from "./TeamSections"
 

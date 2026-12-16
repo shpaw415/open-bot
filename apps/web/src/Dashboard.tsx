@@ -209,6 +209,7 @@ function HomePrompt({ onNewThread }: { onNewThread: (seed?: string) => void }) {
       >
         <input
           ref={field}
+          autoComplete="off"
           aria-label="Décrivez votre tâche"
           placeholder="Décrivez votre tâche…"
           enterKeyHint="go"

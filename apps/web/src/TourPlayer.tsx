@@ -1,16 +1,16 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
-import AgentOrb from './AgentOrb'
-import {AmbientBed} from './setup-ambient'
-import {keyOf,local,type Tour,type Step,type Progress,type PluginControlMeta} from '../../../packages/plugin-kit/src/tours'
-import {automationGroup,cycleFocus,matchesTourPage,prerequisiteIndex,resumeIndex,watchTargets,type Box} from './tour-targets'
-import {dashboardMap} from '../../../packages/plugin-kit/src/tour-map'
-import {api} from './api'
-import {buildSplitUrl} from './split'
 import Markdown from 'react-markdown'
-import {tourText} from './tour-text'
-import {TourVoice} from './TourVoice'
-import type {TourControls} from './companion-tours'
 import type {GuideChoice} from '../../../packages/ai/src/guide-names'
+import {dashboardMap} from '../../../packages/plugin-kit/src/tour-map'
+import {keyOf,local,type PluginControlMeta, type Progress,type Step,type Tour} from '../../../packages/plugin-kit/src/tours'
+import AgentOrb from './AgentOrb'
+import {api} from './api'
+import type {TourControls} from './companion-tours'
+import {AmbientBed} from './setup-ambient'
+import {buildSplitUrl} from './split'
+import {TourVoice} from './TourVoice'
+import {automationGroup,type Box, cycleFocus,matchesTourPage,prerequisiteIndex,resumeIndex,watchTargets} from './tour-targets'
+import {tourText} from './tour-text'
 
 type Props={tour:Tour;steps:Step[];step?:string;mode:Progress['mode'];fr:boolean;highlight?:boolean;pluginControls?:Record<string,PluginControlMeta>;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
 type CompanionProps={controls?:{current:TourControls|null};live?:boolean;companion?:boolean}
@@ -370,7 +370,7 @@ function Questions({fr,step,tour,live}:{fr:boolean;step:string;tour:Tour;live?:b
     }catch(e){stream?.getTracks().forEach(t=>t.stop());reply(String(e))}
   }
   return <form onSubmit={e=>{e.preventDefault();if(!question.trim()||pending)return;wait(true);void api<{text:string}>('/api/tours',{method:'POST',signal:life.current.signal,body:JSON.stringify({op:'ask',fr,key:keyOf(tour),step,text:question})}).then(a=>reply(a.text)).catch(e=>reply(String(e))).finally(()=>wait(false))}}>
-    <input autoFocus maxLength={1500} value={question} placeholder={fr?'Votre question':'Your question'} onChange={e=>type(e.target.value)}/>
+    <input autoFocus maxLength={1500} autoComplete="off" value={question} placeholder={fr?'Votre question':'Your question'} onChange={e=>type(e.target.value)}/>
     <button type="button" disabled={pending||live} onClick={mic}>{recording?'Stop':fr?'Dicter':'Dictate'}</button><button disabled={pending||recording}>{pending?'…':fr?'Envoyer':'Send'}</button><p role="status">{answer}</p>
   </form>
 }

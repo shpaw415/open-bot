@@ -1,7 +1,6 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import { useState } from "react"
 import {
   api,
@@ -12,6 +11,7 @@ import {
 } from "../api"
 import { useDirtyFlag } from "../dirty-form"
 import Stack from "../stack"
+import TextField from "../TextField"
 import { parseMemoryInput } from "../team"
 import { Actions, Panel, useLoad, useOperation } from "./TeamSections"
 

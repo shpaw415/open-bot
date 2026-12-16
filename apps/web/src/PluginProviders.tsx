@@ -1,7 +1,7 @@
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
-import TextField from "@shpaw415/mui-lite/TextField"
 import { useEffect, useRef, useState } from "react"
+import TextField from "./TextField"
 
 const labels = {
   image: ["Image prompts", "Descriptions d’images"], video: ["Video prompts", "Descriptions de vidéos"],

@@ -7,15 +7,15 @@ import {
   useRef,
   useState,
 } from "react"
+import { guideName, guideVoices } from "../../../packages/ai/src/guide-names"
 import { api, saveTeamAdminConfig, type TeamMode, waitForDesktop } from "./api"
 import { dirtyForms } from "./dirty-form"
 import { ImageProvider } from "./ImageProvider"
 import { MicIcon, SendIcon, StopIcon } from "./icons"
 import { KeyVault } from "./KeyVault"
 import { ManagedAI } from "./ManagedAI"
-import { guideName, guideVoices } from "../../../packages/ai/src/guide-names"
-import { CueLine, Narration, type Guide } from "./narration"
 import { Model3dProvider } from "./Model3dProvider"
+import { CueLine, type Guide, Narration } from "./narration"
 import { Providers } from "./Providers"
 import type { AmbientBed } from "./setup-ambient"
 import type { SetupLang, SetupStage } from "./setup-wizard"
@@ -975,6 +975,7 @@ export function SetupHelp({
             <input
               className="ly-field"
               maxLength={2000}
+              autoComplete="off"
               value={input}
               disabled={busy || listening}
               aria-label={t("Question", "Question")}

@@ -4,7 +4,6 @@ import CheckBox from "@shpaw415/mui-lite/CheckBox"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
 import AccessibleDialog, {
@@ -29,6 +28,7 @@ import {
 import { Chip } from "../chip"
 import { useEventStream } from "../hooks"
 import Stack from "../stack"
+import TextField from "../TextField"
 import { Panel, useOperation } from "./TeamSections"
 
 type AdminUser = {

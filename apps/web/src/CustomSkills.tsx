@@ -1,7 +1,6 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   useCallback,
@@ -13,12 +12,12 @@ import {
   useState,
 } from "react"
 import Markdown from "react-markdown"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api, fetchUserVikingProjects, type UserVikingProject } from "./api"
 import {
   ConfigItemCard,
@@ -40,6 +39,7 @@ import { useEventStream } from "./hooks"
 import { CloseIcon, ExtensionIcon, PsychologyIcon, SearchIcon } from "./icons"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { Tip } from "./Tip"
 
 export type SkillScopeKind = "personal" | "company" | "project"
@@ -808,6 +808,7 @@ export function CustomSkills() {
               placeholder="Filter skills"
               aria-label="Filter skills"
               type="search"
+              autoComplete="off"
             />
             {skillQuery ? (
               <button

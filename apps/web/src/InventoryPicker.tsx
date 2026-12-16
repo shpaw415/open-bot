@@ -215,7 +215,7 @@ export function InventoryPicker({
         <div className="ob-inventory-field">
         <label htmlFor={id}>{editing ? `${label} · custom ID` : label}</label>
         {editing ? (
-          <input id={id} aria-describedby={`${id}-status`} autoFocus autoCapitalize="none" spellCheck={false}
+          <input id={id} aria-describedby={`${id}-status`} autoFocus autoCapitalize="none" autoComplete="off" spellCheck={false}
             disabled={disabled} value={value} placeholder={placeholder ?? "Model ID"}
             onInput={e => onChange(e.currentTarget.value)} />
         ) : (

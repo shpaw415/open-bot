@@ -2,7 +2,6 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Divider from "@shpaw415/mui-lite/Divider"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
 import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
@@ -12,17 +11,18 @@ import { credentialsChanged, draftInventory, InventoryPicker, useInventory } fro
 import { MicIcon } from "./icons"
 import { MediaEndpoint } from "./MediaEndpoint"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
-import Stack from "./stack"
-import { VaultOverrideCheckbox } from "./vault-lock"
 import { useCredentialLock } from "./ProviderFields"
+import Stack from "./stack"
+import TextField from "./TextField"
+import { VaultOverrideCheckbox } from "./vault-lock"
 import {
   defaultVoiceFor,
   hasField,
   modelFor,
-  voiceModelOptions,
   specFor,
   type VoiceKind,
   type VoiceSpec,
+  voiceModelOptions,
   voicesFor,
 } from "./voice-catalog"
 

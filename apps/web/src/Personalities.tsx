@@ -1,15 +1,14 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useState } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import {
   ConfigItemCard,
@@ -25,6 +24,7 @@ import { confirmDiscard, snapshotDirty } from "./discard-guard"
 import { CatalogRecovery, useEditorCatalog } from "./EditorCatalog"
 import { FaceIcon, LockIcon, PersonIcon } from "./icons"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { Tip } from "./Tip"
 
 // The Assistant is the one built-in whose skill base is every skill (seed,

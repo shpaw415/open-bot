@@ -139,6 +139,7 @@ export function LiveAssist({
             aria-label={fr ? "Instruction" : "Instruction"}
             style={{ minWidth: 100, flex: 1, padding: 8 }}
             maxLength={2000}
+            autoComplete="off"
             value={text}
             onChange={(e) => draft(e.target.value)}
             placeholder={fr ? "Que faire ?" : "What should I do?"}

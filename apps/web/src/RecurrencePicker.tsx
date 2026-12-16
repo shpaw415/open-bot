@@ -80,7 +80,7 @@ export function RecurrencePicker({ value, onChange, disabled, language = "fr" }:
         ) : (
           <label>
             {text.cron}
-            <input type="text" disabled={disabled} value={value} spellCheck={false}
+            <input type="text" disabled={disabled} value={value} autoComplete="off" spellCheck={false}
               aria-invalid={!!error}
               aria-describedby={id} placeholder="0 9 * * 1-5"
               onChange={e => {

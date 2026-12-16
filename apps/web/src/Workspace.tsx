@@ -12,7 +12,7 @@ import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Select from "@shpaw415/mui-lite/Select"
 import Skeleton from "@shpaw415/mui-lite/Skeleton"
-import TextField from "@shpaw415/mui-lite/TextField"
+import TextField from "./TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   memo,
@@ -1418,6 +1418,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
                 placeholder="Filtrer l’historique"
                 aria-label="Filtrer les conversations chargées"
                 type="search"
+                autoComplete="off"
               />
               {threadQuery ? (
                 <button

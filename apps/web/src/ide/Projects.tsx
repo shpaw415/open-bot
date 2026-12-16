@@ -205,6 +205,7 @@ function ProjectDialog({
                 required
                 disabled={busy}
                 value={folder}
+                autoComplete="off"
                 placeholder="~/workspace/mon-site"
                 onChange={(e) => {
                   setFolder(e.currentTarget.value)
@@ -220,6 +221,7 @@ function ProjectDialog({
                 required={!link}
                 disabled={busy}
                 value={name}
+                autoComplete="off"
                 placeholder={
                   link
                     ? draft.path.split("/").pop() || "Nom du dossier"
@@ -586,6 +588,7 @@ export function Projects({
             <div className="project-tools">
               <input
                 type="search"
+                autoComplete="off"
                 aria-label="Rechercher un projet"
                 data-ob-tour="projects.search"
                 placeholder="Nom ou chemin du dossier…"

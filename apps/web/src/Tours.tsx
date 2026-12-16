@@ -1,16 +1,16 @@
-import {useState,useEffect,useLayoutEffect,useRef,useCallback} from 'react'
+import {useCallback, useEffect,useLayoutEffect,useRef,useState} from 'react'
 import {createPortal} from 'react-dom'
-import {api,type Me} from './api'
-import {local,keyOf,type Catalog,type Tour,type Progress,type Step,type Text} from '../../../packages/plugin-kit/src/tours'
-import {frames,visitPath,resumeIndex} from './tour-targets'
-import {dashboardMap} from '../../../packages/plugin-kit/src/tour-map'
-import {takeSetupChoice} from './tour-setup'
-import {tourText} from './tour-text'
-import {Player} from './TourPlayer'
-import {bindTourTools,type TourControls} from './companion-tours'
 import {guideName} from '../../../packages/ai/src/guide-names'
+import {dashboardMap} from '../../../packages/plugin-kit/src/tour-map'
+import {type Catalog,keyOf,local,type Progress,type Step,type Text, type Tour} from '../../../packages/plugin-kit/src/tours'
+import {api,type Me} from './api'
+import {bindTourTools,type TourControls} from './companion-tours'
 import {useOverlayA11y} from './dialog-a11y'
 import {normalizeSearchText} from './search'
+import {Player} from './TourPlayer'
+import {takeSetupChoice} from './tour-setup'
+import {frames,resumeIndex, visitPath} from './tour-targets'
+import {tourText} from './tour-text'
 import './tours.css'
 
 type Mode=Progress['mode']
@@ -249,7 +249,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
         <strong>{modes[mode][0]}</strong><span>{offer.tour.id==='openbot.floating-voice'&&mode==='guide'?t('Try the orb with sample data.','Essayez la bulle avec des exemples.'):modes[mode][1]}</span>
       </button>)}</div>
       <footer><button onClick={()=>{invite(undefined);open(true)}}>{t('All tours','Toutes les visites')}</button><button onClick={close}>{t('Maybe later','Plus tard')}</button></footer></>:<>
-      <input aria-label={t('Search tours','Chercher une visite')} type="search" placeholder={t('What would you like to do?','Que voulez-vous faire ?')} value={query} onChange={e=>search(e.target.value)}/>
+      <input aria-label={t('Search tours','Chercher une visite')} type="search" autoComplete="off" placeholder={t('What would you like to do?','Que voulez-vous faire ?')} value={query} onChange={e=>search(e.target.value)}/>
       <footer className="tour-filters"><select value={filter} onChange={e=>show(e.target.value)} aria-label={t('Filter by progress','Filtrer par progression')}><option value="all">{t('All tours','Toutes')}</option><option value="active">{t('In progress','En cours')}</option><option value="completed">{t('Completed','Terminées')}</option></select>
         {q?<small role="status">{results.length} {t('tour','visite')}{results.length!==1?'s':''}</small>:inspectButton}
       </footer>

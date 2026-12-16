@@ -1,7 +1,6 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useReducer, useState } from "react"
 import AccessibleDialog, {
@@ -21,13 +20,14 @@ import {
 } from "./api"
 import { Chip } from "./chip"
 import { useEventStream } from "./hooks"
-import { MemoryIcon } from "./icons"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
+import { MemoryIcon } from "./icons"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
+import { credentialSource, useCredentialLock, validEndpoint } from "./ProviderFields"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { customVlmOptions, savedDimension, VikingEmbeddingFields } from "./VikingEmbeddingFields"
 import { VaultOverrideCheckbox } from "./vault-lock"
-import { credentialSource, useCredentialLock, validEndpoint } from "./ProviderFields"
 import {
   embedSupportsCustomVlm,
   VIKING_EMBED_SPECS,

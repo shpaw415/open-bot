@@ -478,6 +478,7 @@ function Library() {
                   <input
                     required
                     maxLength={80}
+                    autoComplete="off"
                     value={name}
                     onChange={(e) => rename(e.target.value)}
                   />
@@ -532,6 +533,7 @@ function Library() {
                     <div className="tp-row">
                       <input
                         type="search"
+                        autoComplete="off"
                         className="tp-grow"
                         aria-label="Rechercher un pack"
                         placeholder="Rechercher un pack…"
@@ -805,6 +807,7 @@ function Admin({
             Nom du groupe
             <input
               maxLength={80}
+              autoComplete="off"
               value={name}
               onChange={(e) => {
                 if (!base) capture()
@@ -881,6 +884,7 @@ function Admin({
   const field = (
     <input
       type="search"
+      autoComplete="off"
       aria-label={`Filtrer ${tab}`}
       placeholder="Filtrer…"
       value={q}

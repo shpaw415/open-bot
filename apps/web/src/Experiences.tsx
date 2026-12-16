@@ -280,6 +280,7 @@ export function Experiences() {
                   <>
                     <input
                       style={field}
+                      autoComplete="off"
                       placeholder="New personal skill name"
                       aria-label="New personal skill name"
                       value={name}
@@ -300,6 +301,7 @@ export function Experiences() {
                   <input
                     {...tourTarget('memory.filter')}
                     type="search"
+                    autoComplete="off"
                     style={field}
                     aria-label="Filter experiences"
                     placeholder="Filter by task or status"

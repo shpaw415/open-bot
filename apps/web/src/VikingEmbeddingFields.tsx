@@ -1,6 +1,6 @@
 import Alert from "@shpaw415/mui-lite/Alert"
-import TextField from "@shpaw415/mui-lite/TextField"
-import { InventoryPicker, type draftInventory } from "./InventoryPicker"
+import { type draftInventory, InventoryPicker } from "./InventoryPicker"
+import TextField from "./TextField"
 import type { VikingEmbedSpec } from "./viking-embed-catalog"
 
 const dimensions = new Map<string, Record<string, number>>([

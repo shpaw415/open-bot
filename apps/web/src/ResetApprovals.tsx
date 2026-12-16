@@ -3,7 +3,6 @@ import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Snackbar from "@shpaw415/mui-lite/Snackbar"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useId, useRef, useState } from "react"
 import AccessibleDialog, {
@@ -14,6 +13,7 @@ import AccessibleDialog, {
 import { api } from "./api"
 import { useEventStream, useMobile } from "./hooks"
 import Stack from "./stack"
+import TextField from "./TextField"
 
 type ApprovalSummary = {
   id: string
@@ -153,6 +153,7 @@ export function ResetApprovals() {
                   <TextField
                     label="Account password"
                     type="password"
+                    autoComplete="current-password"
                     value={password}
                     autoFocus
                     onChange={(event) => setPassword(event.currentTarget.value)}

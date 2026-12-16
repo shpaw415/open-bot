@@ -1,5 +1,4 @@
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import { useLayoutEffect, useState } from "react"
 import type { useInventory } from "./InventoryPicker"
 import {
@@ -9,6 +8,7 @@ import {
   type PublicCatalogSpec,
 } from "./provider-catalog"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { VaultOverrideCheckbox } from "./vault-lock"
 
 type Inventory = ReturnType<typeof useInventory>

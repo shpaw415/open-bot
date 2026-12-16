@@ -3,7 +3,6 @@ import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
 import FormControlLabel from "@shpaw415/mui-lite/FormControlLabel"
 import Paper from "@shpaw415/mui-lite/Paper"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useState } from "react"
 import AccessibleDialog, {
@@ -22,6 +21,7 @@ import {
 } from "../api"
 import { useDirtyFlag } from "../dirty-form"
 import Stack from "../stack"
+import TextField from "../TextField"
 import {
   isTeamSecretField,
   overlayDraft,
@@ -721,6 +721,7 @@ function Reset({ adminBusy, onFactoryReset }: Props) {
               />
               <TextField
                 type="password"
+                autoComplete="current-password"
                 label="Your password"
                 value={password}
                 disabled={busy}

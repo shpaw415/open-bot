@@ -1,8 +1,8 @@
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
-import TextField from "@shpaw415/mui-lite/TextField"
 import { useEffect, useRef, useState } from "react"
 import { CueLine } from "./narration"
+import TextField from "./TextField"
 
 type Status = {
   team: boolean

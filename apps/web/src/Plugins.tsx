@@ -17,11 +17,10 @@ import Table, {
   TableHead,
   TableRow,
 } from "@shpaw415/mui-lite/Table"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
 import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
+import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
 import { api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
@@ -38,6 +37,7 @@ import { pluginThemes } from "./plugin-theme"
 import { type InstalledPluginInfo, PluginBadges, usePlugins } from "./plugin-ui"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { Tip } from "./Tip"
 
 type MarketPlugin = {

@@ -323,6 +323,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                       GET query or flat POST scalar parameters (blank: none)
                       <input
                         name="parameters"
+                        autoComplete="off"
                         placeholder="city, units"
                         spellCheck={false}
                         style={{
@@ -336,6 +337,7 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                       Scalar JSON fields to return (blank: status only)
                       <input
                         name="fields"
+                        autoComplete="off"
                         placeholder="current.temp_c"
                         spellCheck={false}
                         style={{
@@ -388,10 +390,10 @@ function RequestForm({ card, refresh, dismiss }: CardProps) {
                     padding: 8,
                   }}
                   type="password"
+                  autoComplete="new-password"
                   placeholder={card.label}
                   required
                   maxLength={4096}
-                  autoComplete="off"
                   spellCheck={false}
                   disabled={busy}
                   onPaste={(e) => e.stopPropagation()}

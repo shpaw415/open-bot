@@ -2,7 +2,6 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import Divider from "@shpaw415/mui-lite/Divider"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
 import AccessibleDialog, {
@@ -18,6 +17,7 @@ import { ExtensionIcon, StoreIcon, VpnKeyIcon } from "./icons"
 import type { VaultAutomation } from "./SecretDock"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { useTeamMode } from "./team"
 
 type VaultField = {

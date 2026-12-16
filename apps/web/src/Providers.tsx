@@ -2,7 +2,6 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Skeleton from "@shpaw415/mui-lite/Skeleton"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
 import { tourTarget } from "../../../packages/plugin-kit/src/tour-map"
@@ -22,6 +21,7 @@ import {
   providerKeyUrl,
   providerVisual,
 } from "./provider-brands"
+import TextField from "./TextField"
 import "./provider-form.css"
 import { hasProviderLogo, ProviderLogo } from "./provider-logos"
 import Stack from "./stack"

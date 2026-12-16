@@ -6,9 +6,9 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import { api } from "./api"
+import { cronError } from "./cron-validation"
 import { useDirtyFlag } from "./dirty-form"
 import { RecurrencePicker } from "./RecurrencePicker"
-import { cronError } from "./cron-validation"
 import {
   bindLesson,
   type Demonstration,
@@ -478,6 +478,7 @@ function TeachEditor({
                 {t("Skill name", "Nom de la compétence")}
                 <input
                   readOnly={!!savedName}
+                  autoComplete="off"
                   maxLength={64}
                   value={draft.name}
                   onChange={(e) => edit({ ...draft, name: e.target.value })}
@@ -487,6 +488,7 @@ function TeachEditor({
                 {t("When to use it", "Quand l’utiliser")}
                 <input
                   maxLength={512}
+                  autoComplete="off"
                   value={draft.description}
                   onChange={(e) =>
                     edit({ ...draft, description: e.target.value })
@@ -637,6 +639,7 @@ function TeachEditor({
                   {key}
                   <input
                     maxLength={300}
+                    autoComplete="off"
                     disabled={!!job}
                     value={Object.hasOwn(values, key) ? values[key] : ""}
                     onChange={(e) => {

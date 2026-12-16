@@ -4,15 +4,14 @@ import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
 import Select from "@shpaw415/mui-lite/Select"
 import Switch from "@shpaw415/mui-lite/Switch"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useRef, useState } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
@@ -29,6 +28,7 @@ import {
   sandboxProfileSummary,
 } from "./sandbox"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { Tip } from "./Tip"
 
 // Sandbox profile editor (docs/sandbox-threads-spec.md phase 2): the

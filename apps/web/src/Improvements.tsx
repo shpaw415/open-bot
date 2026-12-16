@@ -9,7 +9,6 @@ import Table, {
   TableHead,
   TableRow,
 } from "@shpaw415/mui-lite/Table"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useDeferredValue, useEffect, useId, useMemo, useState } from "react"
 import AccessibleDialog, {
@@ -21,6 +20,7 @@ import { api } from "./api"
 import { useElementWidth } from "./hooks"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
+import TextField from "./TextField"
 
 type ReportStatus = "open" | "done" | "wontfix"
 type Filter = ReportStatus | "all"
@@ -204,6 +204,7 @@ export function Improvements() {
           >
             <input
               type="search"
+              autoComplete="off"
               aria-label="Search reports"
               placeholder="Search reports, users or plugins"
               value={query}

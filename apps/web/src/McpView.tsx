@@ -2,15 +2,14 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
 import Switch from "@shpaw415/mui-lite/Switch"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import {
   ConfigItemCard,
@@ -31,6 +30,7 @@ import { confirmDiscard, snapshotDirty } from "./discard-guard"
 import { useEventStream } from "./hooks"
 import { HubIcon } from "./icons"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { Tip } from "./Tip"
 
 type McpServer = {

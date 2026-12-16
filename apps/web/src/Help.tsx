@@ -217,6 +217,7 @@ export function Help({
         <input
           ref={input}
           type="search"
+          autoComplete="off"
           placeholder="Modèle, fichiers, microphone…"
           aria-label="Rechercher dans l’aide"
           value={query}

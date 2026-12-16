@@ -1,6 +1,5 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
-import TextField from "@shpaw415/mui-lite/TextField"
 import type { Terminal } from "@xterm/xterm"
 import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
@@ -18,6 +17,7 @@ import {
   providerVisual,
   rankAuthLinks,
 } from "./provider-brands"
+import TextField from "./TextField"
 import "./provider-form.css"
 import { VaultOverrideCheckbox } from "./vault-lock"
 import "@xterm/xterm/css/xterm.css"
@@ -897,6 +897,7 @@ function LoginSession({
                 <form className="ob-login-inline-form" onSubmit={submitSecret}>
                   <TextField
                     type="password"
+                    autoComplete="one-time-code"
                     label={t(
                       "Code from the sign-in page",
                       "Code de la page de connexion",
@@ -949,6 +950,7 @@ function LoginSession({
           </div>
           <TextField
             type="password"
+            autoComplete="one-time-code"
             label={t(
               "Code from the sign-in page",
               "Code de la page de connexion",

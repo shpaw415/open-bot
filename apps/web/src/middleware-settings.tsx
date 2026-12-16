@@ -66,7 +66,7 @@ function TargetPicker({ scope, value, change }: {
     <div>
       <label>
         {scope === "thread" ? "Thread" : scope === "folder" ? "Folder" : "Persona"} ID
-        <input style={field} required list={list} value={value} placeholder="Choose or enter ID"
+        <input style={field} required list={list} value={value} autoComplete="off" placeholder="Choose or enter ID"
           onInput={e => change(e.currentTarget.value)} />
       </label>
       <datalist id={list}>

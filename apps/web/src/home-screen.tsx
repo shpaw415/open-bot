@@ -5,7 +5,6 @@
 // GET/PUT /api/plugins/dashboard-layout.
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
-import TextField from "@shpaw415/mui-lite/TextField"
 import {
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
@@ -19,6 +18,7 @@ import { api } from "./api"
 import { useBackLayer } from "./back-nav"
 import { AppTileIcon, ArrowBackIcon, tileHue } from "./icons"
 import type { PluginTab } from "./plugin-tabs"
+import TextField from "./TextField"
 
 type LayoutApp = { type: "app"; key: string }
 type LayoutFolder = {

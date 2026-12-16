@@ -169,6 +169,7 @@ export function PackEditor({
             <input
               required
               maxLength={80}
+              autoComplete="off"
               value={d.name}
               onChange={(e) => edit({ name: e.target.value })}
             />
@@ -240,6 +241,7 @@ export function PackEditor({
                   Nom de l’assistant
                   <input
                     value={x.name}
+                    autoComplete="off"
                     onChange={(e) => patch({ name: e.target.value })}
                   />
                 </label>
@@ -354,6 +356,7 @@ export function PackEditor({
                         }
                         <input
                           value={defaults[key] ?? ""}
+                          autoComplete="off"
                           onChange={(e) => {
                             const values = {
                               ...defaults,
@@ -723,6 +726,7 @@ function Plugin({
         <div className="tp-row" key={i}>
           <input
             aria-label="Clé"
+            autoComplete="off"
             value={key}
             onChange={(e) => {
               if (!Object.hasOwn(x.settings ?? {}, e.target.value))
@@ -731,6 +735,7 @@ function Plugin({
           />
           <input
             aria-label="Valeur"
+            autoComplete="off"
             value={r.value}
             onChange={(e) => replace(i, key, { ...r, value: e.target.value })}
           />

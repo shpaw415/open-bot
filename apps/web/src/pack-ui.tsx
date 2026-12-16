@@ -273,6 +273,7 @@ export function Picker({
         <input
           type="search"
           aria-label={`Filtrer : ${title}`}
+          autoComplete="off"
           placeholder="Rechercher…"
           value={q}
           onChange={(e) => search(e.target.value)}

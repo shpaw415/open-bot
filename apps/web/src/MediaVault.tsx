@@ -414,6 +414,7 @@ export function MediaVault({
               <div className="mv-bar">
                 <input
                   type="search"
+                  autoComplete="off"
                   value={query}
                   aria-label={label}
                   placeholder={label}

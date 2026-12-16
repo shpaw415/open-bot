@@ -3,7 +3,6 @@ import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useState } from "react"
 import { api } from "./api"
@@ -11,6 +10,7 @@ import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { type InstalledPluginInfo, usePlugins } from "./plugin-ui"
 import Stack from "./stack"
+import TextField from "./TextField"
 
 type PagesStatus = {
   pages: {

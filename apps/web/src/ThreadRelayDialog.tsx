@@ -4,7 +4,6 @@ import Button from "@shpaw415/mui-lite/Button"
 import { List, ListItemText } from "@shpaw415/mui-lite/List"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useRef, useState } from "react"
 import AccessibleDialog, {
@@ -15,6 +14,7 @@ import AccessibleDialog, {
 import { api } from "./api"
 import { ContentCopyIcon, DeleteIcon } from "./icons"
 import Stack from "./stack"
+import TextField from "./TextField"
 import { STATES, THREADS_UI } from "./texts"
 
 export type ThreadRelayTarget = {

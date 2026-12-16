@@ -54,6 +54,8 @@ import {
   PluginDbRequestError,
   releasePluginDb,
 } from "./plugin-db"
+import { Handoff, usePluginHandoff } from "./plugin-handoff"
+import { usePluginIntents } from "./plugin-intents"
 import {
   type PluginPanelLaunch,
   parsePluginLaunch,
@@ -61,16 +63,13 @@ import {
   pluginFrameQuery,
   pluginPathShape,
 } from "./plugin-panel"
+import { useResourceFrame } from "./plugin-resources"
 import {
   PluginSettingsDialog,
   pluginHasSettings,
 } from "./plugin-settings-dialog"
+import { PluginStorageError, pluginStorage, type StorageMessage } from "./plugin-storage"
 import { FrameTheme } from "./plugin-theme"
-import { Handoff, usePluginHandoff } from "./plugin-handoff"
-import { usePluginIntents } from "./plugin-intents"
-import { useResourceFrame } from "./plugin-resources"
-import { pluginStorage, PluginStorageError, type StorageMessage } from "./plugin-storage"
-import { usePluginWindow, WindowContext } from "./plugin-window"
 import {
   type InstalledPluginInfo,
   type PluginCardSpec,
@@ -78,6 +77,7 @@ import {
   type PluginsStatus,
   usePluginVoicePermission,
 } from "./plugin-ui"
+import { usePluginWindow, WindowContext } from "./plugin-window"
 import { PARAM_PLUGIN_PATH } from "./routes"
 import Stack from "./stack"
 import { APPS_UI } from "./texts"
@@ -2339,6 +2339,7 @@ function AppsLauncher({
                         placeholder={APPS_UI.filter}
                         aria-label={APPS_UI.filter}
                         type="search"
+                        autoComplete="off"
                       />
                       {query ? (
                         <button

@@ -2,7 +2,6 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import Select from "@shpaw415/mui-lite/Select"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   useEffect,
@@ -22,7 +21,10 @@ import { Endpoints } from "./Endpoints"
 import { Hardware } from "./Hardware"
 import type { AnyConfigTab } from "./routes"
 import { normalizeSearchText } from "./search"
+import TextField from "./TextField"
 import "./settings.css"
+import { useChatModelList } from "./chat-model-list"
+import { Experiences } from "./Experiences"
 import { ImageProvider } from "./ImageProvider"
 import {
   BackupIcon,
@@ -48,29 +50,27 @@ import {
   VpnKeyIcon,
 } from "./icons"
 import { KeyVault, VaultShortcut } from "./KeyVault"
+import { ManagedAI } from "./ManagedAI"
 import { McpView } from "./McpView"
 import { Model3dProvider } from "./Model3dProvider"
-import { useChatModelList } from "./chat-model-list"
 import { ModelSelect } from "./ModelSelect"
 import { Personalities } from "./Personalities"
+import { PluginProviders } from "./PluginProviders"
 import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
 import { Providers } from "./Providers"
-import { ManagedAI } from "./ManagedAI"
-import { PluginProviders } from "./PluginProviders"
 import { Reports } from "./Reports"
 import { CONFIG_GROUPS, CONFIG_TAB_LABELS, type ConfigTab } from "./routes"
 import { SandboxProfiles } from "./SandboxProfiles"
 import { System1 } from "./System1"
 import Stack from "./stack"
+import { TeamPacks } from './TeamPacks'
 import { TwoFactor } from "./TwoFactor"
 import { resetTeamModeCache, useTeamMode } from "./team"
-import { TeamPacks } from './TeamPacks'
 import { QuotaMeter } from "./team-quota"
 import { CONFIG_CHAT } from "./texts"
 import { VideoProvider } from "./VideoProvider"
 import { VikingHealth } from "./VikingHealth"
-import { Experiences } from "./Experiences"
 import { VikingModels } from "./VikingModels"
 import { VoiceProvider } from "./VoiceProvider"
 import { Watchdog } from "./Watchdog"
@@ -802,6 +802,7 @@ export function Config({
           <h1 tabIndex={-1}>Paramètres</h1>
           <input
             type="search"
+            autoComplete="off"
             aria-label="Rechercher un paramètre"
             placeholder="Rechercher un paramètre…"
             value={query}

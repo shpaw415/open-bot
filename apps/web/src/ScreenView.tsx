@@ -1,7 +1,6 @@
 import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   type ReactNode,
@@ -27,6 +26,7 @@ import {
 import { LiveAssist } from "./LiveAssist"
 import Stack from "./stack"
 import { TeachCapture } from "./TeachCapture"
+import TextField from "./TextField"
 import type { Demonstration } from "./teach"
 import { THREADS_UI } from "./texts"
 

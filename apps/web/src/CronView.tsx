@@ -1,4 +1,3 @@
-import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -7,7 +6,6 @@ import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Select from "@shpaw415/mui-lite/Select"
 import Switch from "@shpaw415/mui-lite/Switch"
-import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   useCallback,
@@ -18,6 +16,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -29,6 +28,7 @@ import { patchSearch, usePaneNav } from "./back-nav"
 import { PluginBadge } from "./ConfigList"
 import { type CronResult, CronResultsDialog } from "./CronResults"
 import { Chip } from "./chip"
+import { cronError } from "./cron-validation"
 import {
   atMsToLocalInput,
   formatFrAgo,
@@ -59,12 +59,12 @@ import { ModelSelect } from "./ModelSelect"
 import Editor from "./MonacoEditor"
 import type { PersonaInfo } from "./Personalities"
 import { RecurrencePicker } from "./RecurrencePicker"
-import { cronError } from "./cron-validation"
 import { parsePreset } from "./recurrence"
 import { PARAM_JOB } from "./routes"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { TeachLauncher } from "./TeachLauncher"
+import TextField from "./TextField"
 import { Tip } from "./Tip"
 import { useThemeMode } from "./theme"
 import "./automations.css"
@@ -1163,6 +1163,7 @@ export function CronView({
                     placeholder="Filtrer les automatisations"
                     aria-label="Filtrer les automatisations"
                     type="search"
+                    autoComplete="off"
                   />
                   {jobQuery ? (
                     <button

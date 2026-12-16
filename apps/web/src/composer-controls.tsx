@@ -8,7 +8,6 @@ import {
   ListItemText,
 } from "@shpaw415/mui-lite/List"
 import Menu from "@shpaw415/mui-lite/Menu"
-import TextField from "@shpaw415/mui-lite/TextField"
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react"
 import { useBackLayer } from "./back-nav"
 import { effortLabel, effortOptions } from "./chat-controls"
@@ -23,6 +22,7 @@ import {
   toggleFavorite,
   writeFavorites,
 } from "./model-favorites"
+import TextField from "./TextField"
 
 export type PickerModel = ChatModel & { variants?: string[] }
 
