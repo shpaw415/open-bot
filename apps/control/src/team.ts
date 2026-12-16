@@ -241,6 +241,10 @@ function parseProviders(
       }
       cleaned[field] = fieldValue
     }
+    if (section === "chat" && cleaned.provider?.trim().startsWith("obp-")) {
+      if (strict) throw new Error("Plugin providers cannot be shared in team chat")
+      continue
+    }
     if (section === "chat" && isCliProviderId(cleaned.provider?.trim() ?? "")) {
       if (strict) throw new Error("CLI providers cannot be shared in team chat")
       continue // Ignore legacy per-desktop selections on read, too.
@@ -859,7 +863,7 @@ function shareableOpencodeEntries(
 ): Record<string, unknown> {
   const shared: Record<string, unknown> = {}
   for (const [id, entry] of Object.entries(entries)) {
-    if (isCliProviderId(id)) continue
+    if (isCliProviderId(id) || id.startsWith("obp-")) continue
     if (!isObject(entry) || entry.type !== "api") continue
     shared[id] = entry
   }

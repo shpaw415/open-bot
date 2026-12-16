@@ -866,6 +866,8 @@ export type PluginAppliedLog = {
   agentsMd?: boolean
   configGuide?: boolean
   tours?: unknown[]
+  /** Frozen installation payload; never reload an authorized adapter from the desktop. */
+  inferenceAdapters?: Record<string, string>
   init?: { ranAt: number; ok: boolean; output: string }
   // Legacy snapshots only; effective names now live in per-account settings.
   mentionClashes?: { section: string; owner: string }[]
@@ -2129,6 +2131,11 @@ export function openDatabase(path: string) {
         .set({ lastActiveAt: Date.now() })
         .where(eq(desktops.userId, userId))
         .run()
+    },
+    clearDesktopModel(userId: string) {
+      orm.update(desktops)
+        .set({ selectedProvider: null, selectedModel: null, thinkingEffort: null })
+        .where(eq(desktops.userId, userId)).run()
     },
     setModel(userId: string, provider: string, model: string) {
       orm

@@ -121,6 +121,72 @@
         }
       }
     },
+    "providers": {
+      "type":"array", "maxItems":8,
+      "items": {
+        "type":"object", "additionalProperties":false,
+        "required":["id","name","kind","protocol","auth"],
+        "allOf":[{
+          "if":{"properties":{"kind":{"const":"chat"}}},
+          "else":{
+            "required":["models"], "not":{"required":["discovery"]},
+            "properties":{
+              "protocol":{"const":"openai-compatible"},
+              "models":{"items":{"not":{"anyOf":[{"required":["context"]},{"required":["output"]},{"required":["capabilities"]}]}}}
+            }
+          }
+        },{
+          "if":{"properties":{"kind":{"const":"embedding"}}},
+          "then":{"properties":{"models":{"items":{"required":["dimension"]}}}},
+          "else":{"properties":{"models":{"items":{"not":{"required":["dimension"]}}}}}
+        }],
+        "anyOf":[{"required":["discovery"]},{"required":["models"],"properties":{"models":{"minItems":1}}}],
+        "if":{"properties":{"protocol":{"enum":["acp","cli"]}}},
+        "then":{
+          "required":["runtime","models"],
+          "not":{"anyOf":[{"required":["baseUrl"]},{"required":["entry"]},{"required":["discovery"]}]},
+          "properties":{
+            "auth":{"const":{"type":"none"}},
+            "models":{"items":{"properties":{"capabilities":{"properties":{
+              "tools":{"const":false},"vision":{"const":false},"reasoning":{"const":false}
+            }}}}}
+          }
+        },
+        "else":{
+          "required":["baseUrl"],"not":{"required":["runtime"]},
+          "if":{"properties":{"protocol":{"const":"adapter"}}},
+          "then":{"required":["entry","models"],"not":{"required":["discovery"]}},
+          "else":{"not":{"required":["entry"]}}
+        },
+        "properties": {
+          "id":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,31}$"},
+          "name":{"type":"string","minLength":1,"maxLength":80,"pattern":"^[^{}\\\\\\x00-\\x1f]+$"},
+          "kind":{"enum":["chat","image","video","model3d","tts","stt","embedding"]}, "protocol":{"enum":["openai-compatible","anthropic-messages","openai-responses","adapter","acp","cli"]},
+          "runtime":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,63}$","not":{"const":"constructor"},"description":"ACP/CLI only: operator-configured desktop runtime slug, never a command or path."},
+          "entry":{"type":"string","pattern":"^[a-z0-9][a-z0-9._-]{0,60}\\.ts$","description":"Adapter only: non-vendored files[].name with exec: false. Export a self-contained ChatAdapter as default. The broker POSTs to baseUrl exactly."},
+          "baseUrl":{"type":"string","maxLength":512,"pattern":"^https://(?:[a-z0-9-]+\\.)+[a-z]{2,63}(?:/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*)*/?$"},
+          "auth":{
+            "type":"object","additionalProperties":false,"required":["type"],
+            "properties":{"type":{"enum":["api-key","none"]},"vault":{"type":"string","pattern":"^[a-z0-9][a-z0-9_-]{0,63}$"}},
+            "if":{"properties":{"type":{"const":"api-key"}}},"then":{"required":["vault"]},"else":{"not":{"required":["vault"]}}
+          },
+          "discovery":{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"const":"/models"}}},
+          "models":{"type":"array","maxItems":128,"items":{
+            "type":"object","additionalProperties":false,"required":["id"],
+            "properties":{
+              "id":{"type":"string","pattern":"^[a-zA-Z0-9@][a-zA-Z0-9@._:/+-]{0,127}$"},
+              "name":{"type":"string","minLength":1,"maxLength":80,"pattern":"^[^{}\\\\\\x00-\\x1f]+$"},
+              "context":{"type":"integer","minimum":1,"maximum":10000000},
+              "dimension":{"type":"integer","minimum":1,"maximum":65536},
+              "output":{"type":"integer","minimum":1,"maximum":10000000},
+              "capabilities":{"type":"object","additionalProperties":false,"properties":{
+                "tools":{"type":"boolean"},"vision":{"type":"boolean"},"reasoning":{"type":"boolean"}
+              }}
+            }
+          }}
+        }
+      }
+    },
     "permissions": {
       "type": "object",
       "additionalProperties": false,

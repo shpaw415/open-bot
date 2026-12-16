@@ -1,0 +1,42 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "inference-services",
+  "name": "Example inference services",
+  "version": "1.0.0",
+  "description": "Adds optional media, voice and embedding models for personal accounts.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot-plugin-inference-services",
+  "category": "utilities",
+  "providers": [
+    {
+      "id": "art", "name": "Example Images", "kind": "image",
+      "protocol": "openai-compatible", "baseUrl": "https://api.example.com/v1",
+      "auth": {"type":"api-key", "vault":"example-image"}, "models": [{"id":"paint", "name":"Paint"}]
+    },
+    {
+      "id": "film", "name": "Example Video", "kind": "video",
+      "protocol": "openai-compatible", "baseUrl": "https://api.example.com/v1",
+      "auth": {"type":"api-key", "vault":"example-video"}, "models": [{"id":"motion"}]
+    },
+    {
+      "id": "mesh", "name": "Example 3D", "kind": "model3d",
+      "protocol": "openai-compatible", "baseUrl": "https://api.example.com/v1",
+      "auth": {"type":"api-key", "vault":"example-mesh"}, "models": [{"id":"sculpt"}]
+    },
+    {
+      "id": "speech", "name": "Example Speech", "kind": "tts",
+      "protocol": "openai-compatible", "baseUrl": "https://api.example.com/v1",
+      "auth": {"type":"api-key", "vault":"example-speech"}, "models": [{"id":"narrate"}]
+    },
+    {
+      "id": "transcript", "name": "Example Transcription", "kind": "stt",
+      "protocol": "openai-compatible", "baseUrl": "https://api.example.com/v1",
+      "auth": {"type":"api-key", "vault":"example-transcript"}, "models": [{"id":"transcribe"}]
+    },
+    {
+      "id": "vectors", "name": "Example Embeddings", "kind": "embedding",
+      "protocol": "openai-compatible", "baseUrl": "https://api.example.com/v1",
+      "auth": {"type":"api-key", "vault":"example-vectors"}, "models": [{"id":"embed", "dimension":1024}]
+    }
+  ]
+}

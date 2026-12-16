@@ -1,4 +1,5 @@
 /** Import from @open-bot/plugin-kit/sdk or copy this file into a plugin UI. */
+export type { ChatAdapter } from "./manifest"
 export type Unsubscribe = () => void
 export type JsonValue =
   | null

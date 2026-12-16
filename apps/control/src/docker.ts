@@ -399,8 +399,9 @@ function vikingServerConfig(
   viking: VikingProvider,
   vlm: ResolvedVikingVlm,
   authMode?: "api_key" | "trusted",
+  broker?: { base: string; token: string },
 ) {
-  const embed = resolveVikingEmbedding(viking)
+  const embed = resolveVikingEmbedding(viking, broker)
   return {
     server: {
       host: "0.0.0.0",
@@ -442,12 +443,15 @@ function vikingServerConfig(
   }
 }
 
-function vikingConfig(
+export function vikingConfig(
   desktop: Desktop,
   viking: VikingProvider,
   vlm: ResolvedVikingVlm,
 ) {
-  return vikingServerConfig(desktop.vikingKey, viking, vlm)
+  return vikingServerConfig(desktop.vikingKey, viking, vlm, undefined, {
+    base: llmBase(names(desktop.userId).network),
+    token: desktop.llmToken,
+  })
 }
 
 export type SharedVikingSpec = {
@@ -1386,6 +1390,7 @@ export async function syncViking(
       (slug) => chatKeys.find((entry) => entry.slug === slug)?.key ?? "",
     )
     if ("error" in resolution) throw new Error(resolution.error)
+    if ("pluginEmbeddingId" in viking) await ensureNetwork(n.network)
     const desired = JSON.stringify(
       vikingConfig(desktop, viking, resolution.vlm),
     )
@@ -4226,6 +4231,41 @@ export async function writeAgentUpload(
 // `timeoutMs` kills the `docker exec` client when it expires: on a desktop
 // saturated by a cold start the exec itself can hang, and a caller that
 // only races the promise would leave one behind per call.
+export const inferenceMergeScript = `
+  const fs = require('node:fs')
+  const path = process.env.HOME + '/.config/opencode/opencode.json'
+  const incoming = JSON.parse(fs.readFileSync(0, 'utf8'))
+  const cfg = JSON.parse(fs.readFileSync(path, 'utf8'))
+  const plugin = /^obp-[a-z0-9-]+-[a-f0-9]{24}$/
+  const owned = Object.entries(cfg.provider ?? {}).filter(([id]) => plugin.test(id))
+  let changed = JSON.stringify(Object.fromEntries(owned)) !== JSON.stringify(incoming)
+    for (const field of ['model', 'small_model']) {
+      const ref = cfg[field]
+      if (typeof ref !== 'string') continue
+      const id = ref.split('/')[0]
+      if (plugin.test(id) && !Object.hasOwn(incoming[id]?.models ?? {}, ref.slice(id.length + 1))) {
+        delete cfg[field]
+        changed = true
+      }
+    }
+  if (changed) {
+    for (const [id] of owned) delete cfg.provider[id]
+    cfg.provider = {...cfg.provider, ...incoming}
+    const temp = path + '.' + crypto.randomUUID()
+    fs.writeFileSync(temp, JSON.stringify(cfg, null, 2), {mode: 0o600, flag:'wx'})
+    fs.renameSync(temp, path)
+    console.log('changed')
+  }`
+
+export async function mergeInferenceProviders(userId: string, config: object) {
+  const container = names(userId).opencode
+  if (!(await isRunning(container))) return false
+  const result = await sh(["docker", "exec", "-i", "-u", "agent", "-e", "HOME=/home/agent",
+    container, "bun", "-e", inferenceMergeScript], JSON.stringify(config), 15000)
+  if (result.code) throw Error("Provider config sync failed")
+  return result.stdout.trim() === "changed"
+}
+
 export async function opencodeExec(
   userId: string,
   args: string[],

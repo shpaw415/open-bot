@@ -29,6 +29,7 @@ import {
   vikingEmbedVaultSlug,
 } from "./viking-embedding-catalog"
 import type { OpencodeAuthEntry } from "./viking-models"
+import { personalVikingEmbedding } from "./plugin-embedding"
 
 type VaultFill = Pick<
   UserKey,
@@ -548,7 +549,7 @@ export function resolveVikingProvider(
   const vault = slug ? effectiveUserKey(db, userId, slug) : null
   const filled = fillVikingFromVault(raw, vault)
   return {
-    value: filled,
+    value: personalVikingEmbedding(db, userId, filled),
     keySource:
       entry?.keyMode === "hidden" ? null : keySourceOf(raw.apiKey, vault),
   }

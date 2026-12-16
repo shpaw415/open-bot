@@ -45,6 +45,7 @@ import { hashPassword, randomToken } from "./passwords"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks } from "./plugin-hooks"
 import { messageEvents } from "./message-events"
+import { syncInference } from "./plugin-providers"
 import {
   startAlwaysOnPages,
   startPluginPageSupervisor,
@@ -172,6 +173,7 @@ onDesktopReady(async (userId) => {
 // rides along: every wake recreates the container, and the daemon picks the
 // refreshed file up on its next mtime poll.
 onDesktopUp(async (userId) => {
+  await syncInference(db, userId, undefined, hub).catch(() => console.warn("Plugin provider sync deferred"))
   await syncAgentCap(userId, db.desktop(userId)?.agentStepCap ?? null, {
     db,
     hub,

@@ -70,16 +70,17 @@ const emptySide: SideState = {
 
 const CUSTOM_VOICE = "__custom__"
 
+type VoiceAvailability = { ready?: boolean; override?: { model?: string } | null }
 type VoiceForm = {
   providers: VoiceSpec[]
-  stt: {
+  stt: VoiceAvailability & {
     provider: string
     accountId: string
     model: string
     hasKey: boolean
     keySource?: "setup" | "vault" | null
   }
-  tts: {
+  tts: VoiceAvailability & {
     provider: string
     accountId: string
     model: string
@@ -313,20 +314,33 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
     saved("Removed voice settings.")
   }
 
-  const anyKey = stt.hasKey || tts.hasKey
-  const status = anyKey
+  const mic = initial.stt?.ready ?? (shared ? stt.hasKey || !!stt.keySource : !!stt.provider)
+  const playback = initial.tts?.ready ?? (shared ? tts.hasKey || !!tts.keySource : !!tts.provider)
+  const status = mic || playback
     ? {
         label: [
-          stt.hasKey || stt.keySource ? "STT" : null,
-          tts.hasKey || tts.keySource ? "TTS" : null,
+          mic ? "STT" : null,
+          playback ? "TTS" : null,
         ]
           .filter(Boolean)
           .join(" + "),
         color: "success" as const,
       }
-    : stt.keySource === "vault" || tts.keySource === "vault"
-      ? { label: "Vault key", color: "primary" as const }
-      : { label: "Not set" }
+    : { label: initial.stt?.override || initial.tts?.override ? "Unavailable" : "Not set" }
+  function overrideNotice(kind: VoiceKind) {
+    const override = initial[kind]?.override
+    if (!override) return null
+    return override.model ? (
+      <Alert severity="info">
+        {kind === "stt" ? "Microphone" : "Playback"} uses {override.model} from Config → Providers.
+        {kind === "tts" ? " The voice is Alloy." : ""} Clear the override to use the provider below.
+      </Alert>
+    ) : (
+      <Alert severity="warning">
+        The selected {kind.toUpperCase()} model is unavailable. Change or clear it in Config → Providers.
+      </Alert>
+    )
+  }
   const incomplete =
     !shared &&
     (missingRequired(stt, sttSpec, sttInventory).length > 0 ||
@@ -374,11 +388,13 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
           </Alert>
         ) : null}
         <Typography variant="subtitle2">Speech to text (microphone)</Typography>
+        {overrideNotice("stt")}
         <VoiceSide
           {...sideProps("stt", stt, setStt, sttSpec, sttVault)}
         />
         <Divider />
         <Typography variant="subtitle2">Text to speech (read aloud)</Typography>
+        {overrideNotice("tts")}
         <VoiceSide
           {...sideProps("tts", tts, setTts, ttsSpec, ttsVault)}
         />
@@ -399,7 +415,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
           <Button
             variant="contained"
             disabled={
-              busy || incomplete || (!shared && !stt.provider && !tts.provider)
+              busy || incomplete || (!shared && !stt.provider && !tts.provider && !initial.stt?.override?.model)
             }
             onClick={() => void run(save)}
           >
@@ -431,10 +447,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
           <small>Save or cancel changes before testing.</small>
         ) : (
           !busy && (
-            <VoiceTests
-              stt={shared ? stt.hasKey || !!stt.keySource : !!stt.provider}
-              tts={shared ? tts.hasKey || !!tts.keySource : !!tts.provider}
-            />
+            <VoiceTests stt={mic} tts={playback} />
           )
         )}
       </div>

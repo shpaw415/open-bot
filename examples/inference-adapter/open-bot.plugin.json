@@ -1,0 +1,21 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "inference-adapter",
+  "name": "Ollama chat adapter",
+  "version": "1.0.0",
+  "description": "Translates text chat and streaming Ollama replies into OpenAI chat completions.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot-plugin-inference-adapter",
+  "category": "utilities",
+  "files": [{"name":"adapter.ts", "source":"adapter.ts", "exec":false}],
+  "providers": [{
+    "id": "ollama",
+    "name": "Ollama",
+    "kind": "chat",
+    "protocol": "adapter",
+    "entry": "adapter.ts",
+    "baseUrl": "https://ollama.com/api/chat",
+    "auth": {"type":"api-key", "vault":"ollama-chat"},
+    "models": [{"id":"gemma3:27b", "capabilities":{"tools":false, "vision":false}}]
+  }]
+}

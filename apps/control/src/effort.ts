@@ -1,5 +1,6 @@
 import { type Db, DEFAULT_AGENT_STEP_CAP, type Desktop } from "@open-bot/db"
 import { endpoint } from "./docker"
+import { requireSelection, selectionError } from "./inference-selection"
 import {
   codexCatalog,
   modelEfforts,
@@ -171,6 +172,8 @@ export async function validateModelChoice(
   choice: ThreadModelChoice | null,
 ): Promise<string | null> {
   if (!choice || (!choice.providerID && !choice.effort)) return null
+  const unavailable = selectionError(db, userId, choice)
+  if (unavailable) return unavailable
   const desktop = db.desktop(userId)
   if (!desktop) return null
   const picked =
@@ -232,6 +235,7 @@ export async function applyModelChoice(
   body: Record<string, unknown>,
   choice: ThreadModelChoice | null,
 ): Promise<void> {
+  requireSelection(db, userId, choice)
   if (choice?.providerID && choice.modelID)
     body.model = { providerID: choice.providerID, modelID: choice.modelID }
   // The binding rides the prompt itself (see UNLIMITED_STEPS_AGENT); an agent
@@ -351,7 +355,8 @@ export function resolveThreadModel(
  * always wins. The desktop effort applies first; the thread effort then
  * overrides it, but only on a model that provably supports it (an
  * unreadable provider list fails open like validateModelChoice, since
- * the pick was validated when it was stored). Never throws.
+ * the pick was validated when it was stored). Unavailable plugin pins
+ * require an explicit replacement save, even for prompts carrying a model.
  */
 export async function applyThreadModelChoice(
   db: Db,
@@ -364,6 +369,8 @@ export async function applyThreadModelChoice(
       ? db.threadModel(userId, sessionId)
       : null
   const choice = threadModelChoice(row)
+  requireSelection(db, userId, choice)
+  requireSelection(db, userId, bodyModel(body))
   // The stored agent rides this prompt too (#168): opencode reads it off the
   // body alone, and an explicit agent from the caller wins.
   if (choice?.agent && !body.agent) body.agent = choice.agent

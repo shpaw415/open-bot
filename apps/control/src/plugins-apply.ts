@@ -7,6 +7,7 @@ import type {
 } from "@open-bot/db"
 import { type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
 import { cleanupGuardSharedThread, GUARD_JOB_RE, nextRunMs } from "./cron"
+import { syncInference } from "./plugin-providers"
 import {
   desktopPhase,
   endpoint,
@@ -492,6 +493,16 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
             options.archive,
           )
 
+    for (const provider of manifest.providers ?? []) {
+      if (provider.protocol !== "adapter") continue
+      const file = manifest.files?.find(f => f.name === provider.entry)
+      const source = payloadFiles.find(f => f.name === provider.entry)?.content
+      if (file?.exec !== false || file.vendored || !source?.trim() || Buffer.byteLength(source) > 1024 * 1024)
+        throw new HttpError(400, "Expected a non-empty adapter source up to 1 MiB", "invalid_adapter")
+      applied.inferenceAdapters ??= {}
+      applied.inferenceAdapters[provider.entry] = source
+    }
+
     if (manifest.dashboard?.tours?.length) {
       const tabs = manifest.dashboard.tabs?.filter(t=>t.kind==='app').map(t=>t.id)
       applied.tours = manifest.dashboard.tours.map(ref=>{
@@ -954,6 +965,8 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
     })
   }
   db.setInstalledPluginApplied(user.id, manifest.id, applied)
+  if (manifest.providers || existing?.manifest.providers)
+    await syncInference(db, user.id, existing ?? undefined).catch(() => console.warn("Plugin provider sync deferred"))
   if (options[packSync]) saveManagedPlugin(db, user.id, manifest.id, options[packSync])
   reconcilePluginNames(db, user.id)
   if (previous?.review && previous.review.snapshot !== options.review?.snapshot)
@@ -1133,6 +1146,8 @@ async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promis
   // The plugin's database goes with it: what it stored was its own.
   deletePluginDatabase(user.id, row.pluginId)
   db.deleteInstalledPlugin(user.id, row.pluginId)
+  if (row.manifest.providers)
+    await syncInference(db, user.id, row).catch(() => console.warn("Plugin provider sync deferred"))
   reconcilePluginNames(db, user.id)
   await discardSnapshot(user.id, row.applied.review?.snapshot)
   return { leftoverSkills }
@@ -1302,6 +1317,8 @@ async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: bo
   }
 
   const updated = db.setInstalledPluginEnabled(user.id, row.pluginId, enable)
+  if (row.manifest.providers)
+    await syncInference(db, user.id).catch(() => console.warn("Plugin provider sync deferred"))
   reconcilePluginNames(db, user.id)
 
   for (const jobId of row.applied.cronJobIds) {

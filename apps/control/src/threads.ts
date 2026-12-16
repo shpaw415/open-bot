@@ -1452,7 +1452,10 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
         modelID: parent.modelId,
         effort: parent.effort,
       }
-      if (!(await validateModelChoice(db, agent.id, inherited))) {
+      const invalid = await validateModelChoice(db, agent.id, inherited)
+      if (invalid && inherited.providerID?.startsWith("obp-"))
+        return Response.json({ error: invalid }, { status: 409 })
+      if (!invalid) {
         effectiveChoice = inherited
         modelInherited = true
       }

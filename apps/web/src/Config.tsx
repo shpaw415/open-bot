@@ -56,6 +56,7 @@ import { Plugins } from "./Plugins"
 import { Processes } from "./Processes"
 import { Providers } from "./Providers"
 import { ManagedAI } from "./ManagedAI"
+import { PluginProviders } from "./PluginProviders"
 import { Reports } from "./Reports"
 import { CONFIG_GROUPS, CONFIG_TAB_LABELS, type ConfigTab } from "./routes"
 import { SandboxProfiles } from "./SandboxProfiles"
@@ -615,6 +616,7 @@ function renderSection(
         <>
         {me.role === "admin" && <a href="/setup">{me.language === "fr" ? "Relancer la configuration guidée" : "Run guided setup"}</a>}
         <ManagedAI fr={me.language === "fr"} onChanged={onChanged} />
+        <PluginProviders fr={me.language === "fr"} onChanged={onChanged} />
         <Providers
           language={me.language}
           onChanged={() => onChanged()}

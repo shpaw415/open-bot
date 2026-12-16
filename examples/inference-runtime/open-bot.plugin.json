@@ -1,0 +1,30 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "inference-runtime",
+  "name": "Desktop chat runtimes",
+  "version": "1.0.0",
+  "description": "Adds text chat through operator-configured ACP and CLI programs on your desktop.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot-plugin-inference-runtime",
+  "category": "utilities",
+  "providers": [
+    {
+      "id": "agent",
+      "name": "Desktop ACP",
+      "kind": "chat",
+      "protocol": "acp",
+      "runtime": "desktop-agent",
+      "auth": {"type": "none"},
+      "models": [{"id": "default", "name": "Agent default"}, {"id": "fast"}]
+    },
+    {
+      "id": "writer",
+      "name": "Desktop CLI",
+      "kind": "chat",
+      "protocol": "cli",
+      "runtime": "desktop-writer",
+      "auth": {"type": "none"},
+      "models": [{"id": "writer"}]
+    }
+  ]
+}

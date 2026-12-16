@@ -274,8 +274,20 @@ export type ResolvedVikingEmbedding = {
 }
 
 export function resolveVikingEmbedding(
-  viking: VikingProvider,
+  viking: VikingProvider & { pluginEmbeddingId?: string },
+  broker?: { base: string; token: string },
 ): ResolvedVikingEmbedding {
+  if (viking.pluginEmbeddingId) {
+    // Index checks need only the identity. Docker supplies credentials once
+    // the network exists; never fall back to the saved VLM endpoint here.
+    return {
+      provider: "openai",
+      model: viking.embedModel,
+      dimension: viking.embedDimension,
+      apiKey: broker?.token ?? "",
+      apiBase: broker ? `${broker.base}/plugins/${encodeURIComponent(viking.pluginEmbeddingId)}` : "",
+    }
+  }
   const entry = embedCatalogById(viking.embedProvider)
   const model = viking.embedModel.trim()
   const apiKey = viking.apiKey.trim()

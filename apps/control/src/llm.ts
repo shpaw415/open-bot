@@ -8,6 +8,9 @@ import {
 import { sandboxBrokerCall } from "./sandbox-broker"
 import { resolveQuota } from "./team"
 import { managedChat } from "./managed-ai"
+import { inferenceChat } from "./plugin-providers"
+import { pluginEmbedding } from "./plugin-embedding"
+import { pluginMedia } from "./plugin-media"
 import { readUsage, type TokenUsage, teeUsage } from "./usage"
 
 /** Sandbox broker token → the live sandbox row, or null. A sandbox token
@@ -30,7 +33,9 @@ export async function handleLlm(
   db: Db,
   brokerOptions?: OpenAiBrokerOptions,
 ) {
-  const token = (req.headers.get("authorization") ?? "").replace(
+  const plugin = /^\/llm\/v1\/plugins\/(obp-[a-z0-9-]+)\/(chat\/completions|messages|responses)$/.exec(url.pathname)
+  const apiKey = plugin?.[2] === "messages" ? req.headers.get("x-api-key") : null
+  const token = apiKey ?? (req.headers.get("authorization") ?? "").replace(
     /^Bearer\s+/i,
     "",
   )
@@ -96,6 +101,17 @@ export async function handleLlm(
 
   if (req.method !== "POST")
     return Response.json({ error: "not found" }, { status: 404 })
+  if (!sandbox) {
+    const media = /^\/llm\/v1\/plugin-media\/([^/]+)$/.exec(url.pathname)?.[1]
+    if (media === "image" || media === "video" || media === "model3d")
+      return pluginMedia(req, db, account, media)
+    const embedding = /^\/llm\/v1\/plugins\/(obp-[a-z0-9-]+)\/embeddings$/.exec(url.pathname)
+    if (embedding) {
+      const result = await pluginEmbedding(req, db, account, embedding[1])
+      if (result.ok) record("embed", readUsage(await result.clone().json()))
+      return result
+    }
+  }
   if (url.pathname === "/llm/openai/v1/responses") {
     return handleOpenAiBroker(
       req,
@@ -106,8 +122,9 @@ export async function handleLlm(
     )
   }
   const body = (await req.json()) as Record<string, unknown>
-  if (!sandbox && url.pathname === "/llm/v1/chat/completions" && typeof body.model === "string" && body.model.startsWith("obai-")) {
-    const response = await managedChat(db, account, body).catch(() => null)
+  if (!sandbox && (plugin || (url.pathname === "/llm/v1/chat/completions" && typeof body.model === "string" && body.model.startsWith("obai-")))) {
+    const response = plugin ? await inferenceChat(db, account, plugin[1], body, req.signal, undefined, plugin[2])
+      : await managedChat(db, account, body).catch(() => null)
     if (!response) return Response.json({ error: "Open-bot AI unavailable" }, { status: 502 })
     if (!response.ok) return response
     const headers = new Headers(response.headers)

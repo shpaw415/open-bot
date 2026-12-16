@@ -134,7 +134,7 @@ function emptyKind() {
 function providerOverlayFromUser(db: Db, userId: string): TeamProviderOverlay {
   const overlay: TeamProviderOverlay = {}
   const desktop = db.desktop(userId)
-  if (desktop && (desktop.selectedProvider || desktop.selectedModel)) {
+  if (desktop && !desktop.selectedProvider?.startsWith("obp-") && (desktop.selectedProvider || desktop.selectedModel)) {
     overlay.chat = {
       provider: desktop.selectedProvider,
       model: desktop.selectedModel,

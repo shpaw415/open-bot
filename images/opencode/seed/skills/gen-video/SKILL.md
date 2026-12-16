@@ -10,6 +10,11 @@ description: Generate videos from text prompts with the gen-video CLI. It reads 
 `~/.config/open-bot/video-auth.json` (mode 600). One command works for every
 provider — never call provider APIs directly and never read the auth file.
 
+Personal plugin selection takes precedence even without local configuration.
+Plugin generation returns MP4 synchronously, uses the selected model and
+provider duration, and ignores `--model` and `--seconds`. `models` and probes
+cover built-ins only. Don't retry plugin failures elsewhere.
+
 ## Usage
 
 ```sh

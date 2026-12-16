@@ -102,6 +102,7 @@ import {
 import { cookieSecure, names, trustProxy, webDist } from "./env"
 import type { EventHub, EventsSocketData, Upstream } from "./events"
 import { HttpError, httpErrorResponse } from "./http-error"
+import { bindInferenceHub } from "./inference-restart"
 import {
   imageAuthReady,
   imageProviderById,
@@ -136,6 +137,7 @@ import {
 } from "./language"
 import { handleLlm } from "./llm"
 import { managedModels, managedSettings } from "./managed-ai"
+import { inferenceSettings, inferenceConfig, pluginPrefix } from "./plugin-providers"
 import {
   createLoginUrlScanner,
   isLocalUrl,
@@ -392,6 +394,7 @@ import {
   voiceVaultSlug,
 } from "./voice-providers"
 import { sttStreaming } from "./voice-catalog"
+import { serviceSpeech, serviceTranscription, voiceService } from "./voice-service"
 import { openDictation, type DictationSocket } from "./stt-stream"
 import {
   applyWatchdogPatch,
@@ -884,8 +887,11 @@ async function createOpencodeSession(
       user.role !== "admin"
     )
       threadPick = null
-    if (threadPick && (await validateModelChoice(db, userId, threadPick)))
-      threadPick = null
+    if (threadPick) {
+      const invalid = await validateModelChoice(db, userId, threadPick)
+      if (invalid && threadPick.providerID?.startsWith(pluginPrefix)) return json({ error: invalid }, 409)
+      if (invalid) threadPick = null
+    }
   }
   const rest = { ...raw }
   delete rest.personaId
@@ -1449,6 +1455,7 @@ export function createServer(
   hub: EventHub,
   options: { port?: number; idleTimeout?: number } = {},
 ) {
+  bindInferenceHub(db, hub)
   return Bun.serve<SocketData>({
     port: options.port ?? Number(process.env.PORT ?? 8787),
     idleTimeout: options.idleTimeout,
@@ -2962,6 +2969,7 @@ async function api(
     })
     const personal = db
       .getUserKeys(user.id)
+      .filter(key => !key.slug.startsWith("inference:"))
       .filter((key) => !shared || !catalogSlugs.has(key.slug))
       .map(entry)
     const entries = shared
@@ -3393,6 +3401,8 @@ async function api(
     const sttSpec = voiceProviderById(saved.sttProvider)
     const ttsSpec = voiceProviderById(saved.ttsProvider)
     const resolved = resolveVoiceConfig(db, user.id)
+    const stt = voiceService(db, user.id, "stt")
+    const tts = voiceService(db, user.id, "tts")
     const shared = teamMode(db) === "team"
     // Saved rows may still carry the pre-consolidation Cloudflare provider
     // ids and the retired whisper model; the form only speaks canonical
@@ -3405,8 +3415,10 @@ async function api(
       : saved.ttsModel
     return json({
       providers: voiceProvidersPublic(),
-      sttStreaming: sttStreaming(resolved.sttSource === "missing" ? null : parseSttConfig(resolved.value)),
+      sttStreaming: sttStreaming(stt || resolved.sttSource === "missing" ? null : parseSttConfig(resolved.value)),
       stt: {
+        ready: stt ? stt !== "stale" : voiceReady(resolved.value, "stt"),
+        override: stt === "stale" ? {} : stt ? { model: stt.model } : null,
         provider: canonicalVoiceProviderId(saved.sttProvider),
         // When the vault fills the credentials, show its account id so the
         // locked field displays what is actually used (account ids are not
@@ -3422,6 +3434,8 @@ async function api(
           : null,
       },
       tts: {
+        ready: tts ? tts !== "stale" : voiceReady(resolved.value, "tts"),
+        override: tts === "stale" ? {} : tts ? { model: tts.model } : null,
         provider: canonicalVoiceProviderId(saved.ttsProvider),
         accountId:
           resolved.ttsSource === "vault"
@@ -3595,15 +3609,17 @@ async function api(
     if (streamStt && req.headers.get("origin") !== rpInfoFor(req, url, db).origin) {
       return json({ error: "invalid origin" }, 403)
     }
+    const service = voiceService(db, user.id, "stt")
+    if (service === "stale") return json({ error: "Select an available STT model in Config → Providers" }, 409)
     const resolved = resolveVoiceConfig(db, user.id)
-    if (!resolved.value.sttProvider) {
+    if (!service && !resolved.value.sttProvider) {
       return json({ error: "configure a speech-to-text provider first" }, 400)
     }
-    if (resolved.sttSource === "missing") {
+    if (!service && resolved.sttSource === "missing") {
       return json({ error: "the speech-to-text provider has no API key" }, 400)
     }
     const sttConfig = parseSttConfig(resolved.value)
-    if (!sttConfig) {
+    if (!service && !sttConfig) {
       return json(
         {
           error:
@@ -3613,7 +3629,7 @@ async function api(
       )
     }
     if (streamStt) {
-      if (sttStreaming(sttConfig) === "none") return json({ error: "streaming unavailable" }, 400)
+      if (service || !sttConfig || sttStreaming(sttConfig) === "none") return json({ error: "streaming unavailable" }, 400)
       if (server?.upgrade(req, {
         data: { kind: "dictation", userId: user.id, config: sttConfig, language: resolved.value.language },
       })) return
@@ -3627,10 +3643,18 @@ async function api(
     if (file.size > STT_MAX_BYTES) {
       return json({ error: "the recording is too large" }, 413)
     }
+    holdOpen?.()
+    if (service) {
+      try {
+        return json({ text: await serviceTranscription(service, file, resolved.value.language, req.signal) })
+      } catch {
+        return json({ error: "Transcription failed with the selected STT model" }, 502)
+      }
+    }
     const audio = new Uint8Array(await file.arrayBuffer())
     try {
       const text = await runStt({
-        config: sttConfig,
+        config: sttConfig!,
         language: resolved.value.language,
         audio,
         mime: file.type,
@@ -3652,6 +3676,16 @@ async function api(
     const body = (await readJson(req)) as Record<string, unknown>
     const text = String(body.text ?? "")
     if (!text.trim()) return json({ error: "text is required" }, 400)
+    const service = voiceService(db, user.id, "tts")
+    if (service === "stale") return json({ error: "Select an available TTS model in Config → Providers" }, 409)
+    if (service) {
+      holdOpen?.()
+      try {
+        return await serviceSpeech(service, text, req.signal)
+      } catch {
+        return json({ error: "Speech synthesis failed with the selected TTS model" }, 502)
+      }
+    }
     const resolved = resolveVoiceConfig(db, user.id)
     if (!resolved.value.ttsProvider) {
       return json({ error: "configure a text-to-speech provider first" }, 400)
@@ -4064,6 +4098,10 @@ async function api(
     if (handled) return handled
     return json({ error: "not found" }, 404)
   }
+  if (url.pathname === "/api/providers/plugins") {
+    if (req.method === "POST") holdOpen?.()
+    return inferenceSettings(req, db, user, hub)
+  }
   if (url.pathname === "/api/providers" && req.method === "GET") {
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
@@ -4108,9 +4146,9 @@ async function api(
     )
     return json({
       providers: {
-        catalog: catalog.filter((p: { id: string }) => p.id !== "open-bot-ai"),
-        connected: (providers?.connected ?? []).filter((id: string) => id !== "open-bot-ai"),
-        disabled,
+        catalog: catalog.filter((p: { id: string }) => p.id !== "open-bot-ai" && !p.id.startsWith(pluginPrefix)),
+        connected: (providers?.connected ?? []).filter((id: string) => id !== "open-bot-ai" && !id.startsWith(pluginPrefix)),
+        disabled: disabled.filter(id => !id.startsWith(pluginPrefix)),
       },
       cliProviders: {
         available: cliStatus !== null,
@@ -4164,6 +4202,7 @@ async function api(
     }
     await ensure(user, db)
     const body = await readJson(req)
+    if (String(body.provider).startsWith(pluginPrefix)) return json({ error: "plugin managed" }, 409)
     // A provider disconnected at the config level (logout fallback) is
     // excluded by the daemon; re-enable it so this login can proceed.
     if (typeof body.provider === "string" && !isCliProviderId(body.provider)) {
@@ -4261,6 +4300,7 @@ async function api(
       )
     }
     const body = await readJson(req)
+    if (String(body.provider).startsWith(pluginPrefix)) return json({ error: "plugin managed" }, 409)
     const desktop = await ensure(user, db)
     if (isCliProviderId(body.provider)) {
       // CLI subscription logout: the CLI drops its own credential, then
@@ -4440,6 +4480,8 @@ async function api(
     const modelID = String(body.modelID ?? "")
     if (!providerID || !modelID)
       return json({ error: "provider and model required" }, 400)
+    if (providerID.startsWith(pluginPrefix) && !Object.hasOwn(inferenceConfig(db, user)[providerID]?.models ?? {}, modelID))
+      return json({ error: "Plugin provider unavailable" }, 403)
     const team = getTeamConfig(db)
     if (team.mode === "team" && team.lockModelPicker && user.role !== "admin") {
       return json({ error: "team_locked" }, 403)
@@ -5070,8 +5112,9 @@ async function connectedModels(user: User, db: Db, passive = false) {
     }[]
     connected?: unknown
   }
+  const plugins = inferenceConfig(db, user)
   const connected = Array.isArray(body.connected)
-    ? body.connected.filter((id): id is string => typeof id === "string")
+    ? body.connected.filter((id): id is string => typeof id === "string" && (!id.startsWith(pluginPrefix) || !!plugins[id]))
     : []
   const connectedSet = new Set(connected)
   const catalog =
@@ -5087,6 +5130,7 @@ async function connectedModels(user: User, db: Db, passive = false) {
   for (const provider of body.all ?? []) {
     if (!provider.id || !connectedSet.has(provider.id)) continue
     for (const [modelID, info] of Object.entries(provider.models ?? {})) {
+      if (provider.id.startsWith(pluginPrefix) && !Object.hasOwn(plugins[provider.id].models, modelID)) continue
       const variants = modelEfforts(
         modelID,
         info,

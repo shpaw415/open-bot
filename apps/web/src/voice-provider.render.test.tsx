@@ -174,6 +174,21 @@ async function renderVoice(voice: unknown, mode = "personal") {
 const count = (text: string, needle: string) => text.split(needle).length - 1
 
 describe("VoiceProvider — only the selected provider's fields render", () => {
+  test("tests follow effective overrides even when saved credentials disagree", async () => {
+    const { container, cleanup } = await renderVoice({
+      providers: PROVIDERS,
+      stt: { ready: true, override: { model: "personal-mic" } },
+      tts: { provider: "xai-tts", hasKey: true, ready: false, override: {} },
+    })
+    try {
+      expect(container.textContent).toContain("personal-mic")
+      expect(container.textContent).toContain("Test microphone")
+      expect(container.textContent).toContain("TTS model is unavailable")
+      expect(container.textContent).not.toContain("Test playback")
+    } finally {
+      await cleanup()
+    }
+  })
   test("vault locks are independent and discarding a replacement keeps the saved override", async () => {
     const { container, cleanup } = await renderVoice({
       providers: PROVIDERS,

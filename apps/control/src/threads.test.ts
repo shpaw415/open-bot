@@ -82,6 +82,8 @@ const { isInternalPrompt } = await import("./internal-prompt")
 
 const agent = { id: "user-1", disabled: false } as unknown as User
 const db = {
+  getSetting: () => null,
+  userById: () => null,
   desktop: (id: string) =>
     id === "user-1" ? { opencodePassword: "pw" } : null,
   personas: () => [],
@@ -91,6 +93,7 @@ const db = {
 } as unknown as Db
 
 const effortDb = {
+  ...db,
   desktop: (id: string) =>
     id === "user-1"
       ? {
@@ -108,6 +111,7 @@ const effortDb = {
 
 function personaDb(bound: string[][], scoped = false) {
   return {
+    ...db,
     desktop: (id: string) =>
       id === "user-1" ? { opencodePassword: "pw" } : null,
     personas: (userId: string) =>
@@ -1214,6 +1218,7 @@ describe("POST /api/threads model and effort picks", () => {
     const picks: Record<string, unknown>[] = []
     const bound: string[][] = []
     const mock = {
+      ...db,
       desktop: (id: string) =>
         id === "user-1"
           ? {
@@ -1438,6 +1443,7 @@ describe("POST /api/threads delegation watches", () => {
     const councils: { id: string; userId: string; name: string }[] = []
     const members: Record<string, unknown>[] = []
     const mock = {
+      ...db,
       desktop: (id: string) =>
         id === "user-1" ? { opencodePassword: "pw" } : null,
       personas: () =>
@@ -2084,6 +2090,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
     } | null = null,
   ) {
     return {
+      ...db,
       desktop: (id: string) =>
         id === "user-1" ? { opencodePassword: "pw" } : null,
       threadPersona: (_userId: string, sessionId: string) =>
@@ -3270,6 +3277,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
       cleared: 0,
     }
     const useDb = {
+      ...db,
       desktop: (id: string) =>
         id === "user-1"
           ? {
@@ -3579,6 +3587,7 @@ describe("POST /api/threads/:id/stop|post + GET status", () => {
 
   function cappedDb(row: Pick | null, agentStepCap?: number) {
     return {
+      ...db,
       desktop: (id: string) =>
         id === "user-1"
           ? {

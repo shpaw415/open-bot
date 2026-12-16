@@ -1,0 +1,23 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "inference-example",
+  "name": "Example chat provider",
+  "version": "1.0.0",
+  "description": "Adds an OpenAI-compatible chat endpoint with optional model discovery.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot-plugin-inference-example",
+  "category": "utilities",
+  "providers": [{
+    "id": "chat",
+    "name": "Example Chat",
+    "kind": "chat",
+    "protocol": "openai-compatible",
+    "baseUrl": "https://api.example.com/v1",
+    "auth": {"type":"api-key", "vault":"example-chat"},
+    "discovery": {"path":"/models"},
+    "models": [{
+      "id":"example/large", "name":"Large", "context":64000, "output":4096,
+      "capabilities":{"tools":true, "vision":true, "reasoning":false}
+    }]
+  }]
+}

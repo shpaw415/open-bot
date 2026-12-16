@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { mkdirSync } from "node:fs"
+import { generatePluginMedia } from "./seed/plugin-media"
 
 const home = process.env.HOME ?? "/home/agent"
 const configDir = `${home}/.config/open-bot`
@@ -458,6 +459,11 @@ async function main() {
     }
   }
   if (prompt.trim() === "") usage()
+  const plugin = await generatePluginMedia("video", prompt)
+  if (plugin) {
+    if (override || seconds) console.error("plugin video uses the selected model and provider duration")
+    return saveVideo(plugin.bytes, out)
+  }
   const marker = await readJson<Marker>(`${configDir}/video.json`)
   if (!marker?.provider || !marker.model) {
     fail("no video provider configured on the config page")

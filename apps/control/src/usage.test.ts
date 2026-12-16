@@ -3,6 +3,63 @@ import { accountActionError } from "./admin"
 import { parseSseUsage, readUsage, teeUsage } from "./usage"
 
 describe("usage parser", () => {
+  async function fragmentedUsage(text: string) {
+    const bytes = new TextEncoder().encode(text)
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 7) {
+          controller.enqueue(bytes.subarray(i, i + 7))
+        }
+        controller.close()
+      },
+    })
+    const { stream, usage } = teeUsage(source)
+    expect(await new Response(stream).text()).toBe(text)
+    return usage
+  }
+
+  test("Responses JSON and completed SSE include cached input only once", async () => {
+    const response = {
+      usage: {
+        input_tokens: 20,
+        input_tokens_details: { cached_tokens: 12 },
+        output_tokens: 3,
+        total_tokens: 23,
+      },
+    }
+    const event = { type: "response.completed", response }
+    const text = `event: response.completed\r\ndata: ${JSON.stringify(event)}`
+    const expected = { promptTokens: 20, completionTokens: 3, totalTokens: 23 }
+    expect(readUsage(response)).toEqual(expected)
+    expect(readUsage(event)).toEqual(expected)
+    expect(await fragmentedUsage(JSON.stringify(response, null, 2))).toEqual(expected)
+    expect(parseSseUsage(text)).toEqual(expected)
+    expect(await fragmentedUsage(text)).toEqual(expected)
+  })
+
+  test("Messages retains input and cache counts across cumulative output deltas", async () => {
+    const usage = {
+      input_tokens: 2,
+      cache_read_input_tokens: 10,
+      cache_creation_input_tokens: 5,
+      output_tokens: 7,
+    }
+    const message = { type: "message", usage }
+    const start = { message: { usage: { ...usage, output_tokens: 1 } }, type: "message_start" }
+    const text = [
+      `data: ${JSON.stringify(start)}`,
+      'data: {"type":"message_delta","usage":{"output_tokens":4}}',
+      'data: {"type":"message_delta","usage":{"output_tokens":7}}',
+      'data: {"type":"message_stop"}',
+    ].join("\n\n")
+    const expected = { promptTokens: 17, completionTokens: 7, totalTokens: 24 }
+    expect(readUsage(message)).toEqual(expected)
+    expect(readUsage(start)?.promptTokens).toBe(17)
+    expect(await fragmentedUsage(JSON.stringify(message))).toEqual(expected)
+    expect(parseSseUsage(text)).toEqual(expected)
+    expect(await fragmentedUsage(text)).toEqual(expected)
+  })
+
   test("reads the last SSE usage chunk", () => {
     const text = [
       'data: {"choices":[{"delta":{"content":"hi"}}]}',

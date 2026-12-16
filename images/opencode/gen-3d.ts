@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { mkdirSync, renameSync, writeFileSync } from "node:fs"
+import { generatePluginMedia } from "./seed/plugin-media"
 
 const home = process.env.HOME ?? "/home/agent"
 const configDir = `${home}/.config/open-bot`
@@ -481,6 +482,11 @@ async function main() {
     fail(
       'usage: gen-3d "prompt" [-o out.glb] | gen-3d status [ID] | gen-3d download ID [-o out.glb] | gen-3d resume ID [-o out.glb] | gen-3d tripo <args>',
     )
+  }
+  const plugin = await generatePluginMedia("model3d", prompt)
+  if (plugin) {
+    if (!out) mkdirSync(`${home}/workspace`, { recursive: true })
+    return saveModel(plugin.bytes, out || `${home}/workspace/gen-3d-${Date.now()}.glb`)
   }
   const marker = await readJson<Marker>(`${configDir}/model3d.json`)
   if (!marker?.provider || !marker.model) {

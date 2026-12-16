@@ -38,7 +38,7 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
   const model = values.model ?? ""
   const { models: all, loading, paused, error: modelsError, reload } = useChatModelList(true)
   const loaded = !paused && (!loading || all.length > 0)
-  const providerIds = chatProviderIds(all)
+  const providerIds = chatProviderIds(all.filter(m => !m.providerID.startsWith("obp-")))
   const providerModels = chatModelsForProvider(all, providerId)
   const providerKnown = providerId === "" || providerIds.includes(providerId)
   const modelKnown =

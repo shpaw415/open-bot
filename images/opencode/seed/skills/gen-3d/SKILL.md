@@ -11,6 +11,11 @@ from `~/.config/open-bot/model3d-auth.json` (mode 600). One command works for
 every provider — never call provider APIs directly and never read the auth
 file.
 
+Personal plugin selection takes precedence even without local configuration.
+Plugin generation returns a self-contained GLB synchronously, with no job ID.
+Status, download, resume and Tripo commands are for built-ins only. Don't
+retry plugin failures elsewhere.
+
 ## Usage
 
 ```sh

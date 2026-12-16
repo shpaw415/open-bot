@@ -2,6 +2,7 @@
 import { existsSync, mkdirSync } from "node:fs"
 import { unlink } from "node:fs/promises"
 import { join } from "node:path"
+import { generatePluginMedia } from "./seed/plugin-media"
 
 const home = process.env.HOME ?? "/home/agent"
 const configDir = `${home}/.config/open-bot`
@@ -163,6 +164,8 @@ async function main() {
   if (prompt.trim() === "") {
     fail('usage: gen-image "prompt" [-o out.png] [--cutout]')
   }
+  const plugin = await generatePluginMedia("image", prompt)
+  if (plugin) return saveImage(plugin.bytes, plugin.ext, out)
   const marker = await readJson<Marker>(`${configDir}/image.json`)
   if (!marker?.provider || !marker.model) {
     fail("no image provider configured on the config page")

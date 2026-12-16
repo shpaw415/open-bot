@@ -95,7 +95,8 @@ export function vikingBackendNames(
       : "unresolved"
     : (OPENCODE_VLM_PROVIDERS[providerId]?.backend ?? "unresolved")
   return {
-    embeddingProvider: viking.embedProvider,
+    embeddingProvider: "pluginEmbeddingId" in viking && typeof viking.pluginEmbeddingId === "string"
+      ? viking.pluginEmbeddingId : viking.embedProvider,
     embeddingModel: viking.embedModel.trim(),
     vlmSource: custom ? "custom" : "opencode",
     vlmProvider: providerId,

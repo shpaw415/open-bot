@@ -583,7 +583,76 @@ export type PluginPermissions = {
   notifications?: boolean
 }
 
+export type PluginProviderModel = {
+  id: string
+  name?: string
+  dimension?: number
+  context?: number
+  output?: number
+  capabilities?: { tools?: boolean; vision?: boolean; reasoning?: boolean }
+}
+
+const sdkProtocols = ["openai-compatible", "anthropic-messages", "openai-responses"] as const
+const chatProtocols = [...sdkProtocols, "adapter", "acp", "cli"] as const
+export const services = {
+  image: { path: "/images/generations", input: "image prompts" },
+  video: { path: "/videos/generations", input: "video prompts" },
+  model3d: { path: "/models3d/generations", input: "3D model prompts" },
+  tts: { path: "/audio/speech", input: "text to read aloud" },
+  stt: { path: "/audio/transcriptions", input: "audio recordings" },
+  embedding: { path: "/embeddings", input: "text to embed, including memory content and queries" },
+}
+
+/** Default export of one self-contained TypeScript file. The broker owns HTTP and auth. */
+export type ChatAdapter = {
+  request(chat: Record<string, unknown>): Record<string, unknown>
+  response(value: unknown, chat: Record<string, unknown>): Record<string, unknown>
+  /** Raw UTF-8 lines (including blanks, without CR/LF) to chat.completion.chunk objects.
+   * The runner adds SSE framing and [DONE], or synthesizes a stream from response
+   * after passing stream:false to request when this method is absent. */
+  stream?(lines: AsyncIterable<string>, chat: Record<string, unknown>): AsyncIterable<Record<string, unknown>>
+}
+
+type HttpDestination = {
+  runtime?: never
+  baseUrl: string
+  auth: { type: "none" } | { type: "api-key"; vault: string }
+}
+
+type HttpProvider = HttpDestination & (
+  | { protocol: "adapter"; entry: string; models: PluginProviderModel[]; discovery?: never }
+  | { protocol: typeof sdkProtocols[number]; entry?: never; models?: PluginProviderModel[]; discovery?: { path: "/models" } }
+)
+
+type RuntimeProvider = {
+  protocol: "acp" | "cli"
+  runtime: string
+  auth: { type: "none"; vault?: never }
+  models: Array<Omit<PluginProviderModel, "capabilities"> & {
+    capabilities?: { tools?: false; vision?: false; reasoning?: false }
+  }>
+  baseUrl?: never
+  entry?: never
+  discovery?: never
+}
+
+type ServiceModel = PluginProviderModel & { context?: never; output?: never; capabilities?: never }
+type ServiceProvider = HttpDestination & {
+  protocol: "openai-compatible"
+  entry?: never
+  discovery?: never
+} & (
+  | { kind: "embedding"; models: Array<ServiceModel & { dimension: number }> }
+  | { kind: Exclude<keyof typeof services, "embedding">; models: Array<ServiceModel & { dimension?: never }> }
+)
+
+export type PluginProvider = {
+  id: string
+  name: string
+} & (({ kind: "chat" } & (HttpProvider | RuntimeProvider)) | ServiceProvider)
+
 export type PluginManifest = {
+  providers?: PluginProvider[]
   id: string
   name: string
   version: string
@@ -704,6 +773,24 @@ function strArray(value: unknown, max: number): string[] | null {
 
 export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   const summary: string[] = []
+  for (const p of manifest.providers ?? []) {
+    if (p.kind !== "chat") {
+      const { path, input } = services[p.kind]
+      const auth = p.auth.type === "api-key" ? `isolated key: ${p.auth.vault}` : "no key"
+      summary.push(`${p.kind} provider ${p.id}: sends ${input} to ${p.baseUrl.replace(/\/$/, "")}${path} (${auth}). Authorize separately in Config → Providers, then select a model to use it instead of the built-in provider on your personal account.`)
+      continue
+    }
+    if (p.protocol === "acp" || p.protocol === "cli") {
+      summary.push(`Chat provider ${p.id}: sends conversation text to the operator-configured ${p.protocol} runtime ${p.runtime}. A fresh process runs each turn as agent inside your desktop, with your existing login, access to desktop files and network access. Authorize separately in Config → Providers and reauthorize if the runtime or protocol changes.`)
+      continue
+    }
+    if (p.protocol === "adapter") {
+      const auth = p.auth.type === "api-key" ? `adds the isolated Bearer key (${p.auth.vault})` : "uses no key"
+      summary.push(`Chat provider ${p.id}: adapter ${p.entry} can read and change conversations, tool results and replies in an isolated Docker container without network access. The broker ${auth} and sends requests to POST ${p.baseUrl}. Authorize separately in Config → Providers and reauthorize if the protocol changes.`)
+      continue
+    }
+    summary.push(`Chat provider ${p.id}: sends conversations and tool results to ${p.baseUrl} via ${p.protocol} (${p.auth.type === "api-key" ? `isolated key: ${p.auth.vault}` : "no key"}${p.discovery ? ", model discovery" : ""}). Authorize separately in Config → Providers and reauthorize if the protocol changes.`)
+  }
   const perms: PluginPermissions & { skills?: boolean; personas?: boolean } =
     manifest.permissions ?? {}
   if (perms.skills || (manifest.skills?.length ?? 0) > 0)
@@ -1016,6 +1103,61 @@ function validateSetupCommands(
     return []
   }
   return list
+}
+
+export function validProviderModelId(id: unknown): id is string {
+  return typeof id === "string" && /^[a-zA-Z0-9@][a-zA-Z0-9@._:/+-]{0,127}$/.test(id) &&
+    !Object.hasOwn(Object.prototype, id) && !id.split("/").some(s => !s || s === "." || s === "..")
+}
+
+// Also used at the broker boundary: marketplace installs can carry older snapshots.
+export function validPluginProviders(value: unknown): value is PluginProvider[] {
+  if (!Array.isArray(value) || value.length > 8) return false
+  const name = (v: unknown) => typeof v === "string" && v.trim() && v.length <= 80 && !/[{}\\\x00-\x1f\u202a-\u202e\u2066-\u2069]/.test(v)
+  const limit = (v: unknown) => v === undefined || (typeof v === "number" && Number.isInteger(v) && v > 0 && v <= 10000000)
+  const seen = new Set<string>()
+  for (const p of value) {
+    if (!isRecord(p) || typeof p.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(p.id) || seen.has(p.id) || !name(p.name) ||
+      typeof p.kind !== "string") return false
+    if (p.kind === "chat") {
+      if (!chatProtocols.some(protocol => protocol === p.protocol)) return false
+    } else if (!Object.hasOwn(services, p.kind) || p.protocol !== "openai-compatible" ||
+      p.discovery !== undefined || unknownManifestFields({ providers: [p] }).length) return false
+    seen.add(p.id)
+    if (!isRecord(p.auth) || !(p.auth.type === "none" && p.auth.vault === undefined ||
+      p.auth.type === "api-key" && typeof p.auth.vault === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(p.auth.vault))) return false
+    const runtime = p.protocol === "acp" || p.protocol === "cli"
+    if (runtime) {
+      if (typeof p.runtime !== "string" || !SLUG_PATTERN.test(p.runtime) || Object.hasOwn(Object.prototype, p.runtime) ||
+        p.auth.type !== "none" || p.baseUrl !== undefined || p.discovery !== undefined || unknownManifestFields({ providers: [p] }).length) return false
+    } else {
+      if (p.runtime !== undefined || typeof p.baseUrl !== "string" || p.baseUrl.length > 512 ||
+        !/^https:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,63}(?:\/[a-zA-Z0-9_~-][a-zA-Z0-9._~-]*)*\/?$/.test(p.baseUrl) || !URL.canParse(p.baseUrl)) return false
+      const host = new URL(p.baseUrl).hostname
+      if (/\.(localhost|local|internal|lan|home|arpa|onion)$/.test(host) || host.split(".").some(s => s.length > 63 || s.startsWith("-") || s.endsWith("-"))) return false
+    }
+    if (p.protocol === "adapter") {
+      if (typeof p.entry !== "string" || !FILE_NAME_PATTERN.test(p.entry) || !p.entry.endsWith(".ts") || p.discovery !== undefined) return false
+    } else if (p.entry !== undefined) return false
+    if (p.discovery !== undefined && (!isRecord(p.discovery) || p.discovery.path !== "/models")) return false
+    const models = p.models === undefined ? [] : p.models
+    if (!Array.isArray(models) || models.length > 128 || (!models.length && !p.discovery)) return false
+    const ids = new Set<string>()
+    for (const m of models) {
+      if (!isRecord(m) || !validProviderModelId(m.id) || ids.has(m.id) ||
+        (m.name !== undefined && !name(m.name))) return false
+      if (p.kind === "embedding") {
+        if (typeof m.dimension !== "number" || !Number.isInteger(m.dimension) || m.dimension < 1 || m.dimension > 65536) return false
+      } else if (m.dimension !== undefined) return false
+      if (p.kind !== "chat") {
+        if (m.context !== undefined || m.output !== undefined || m.capabilities !== undefined) return false
+      } else if (!limit(m.context) || !limit(m.output) ||
+        Number(m.output ?? 1) > Number(m.context ?? 128000) ||
+        (m.capabilities !== undefined && (!isRecord(m.capabilities) || Object.values(m.capabilities).some(v => runtime ? v !== false : typeof v !== "boolean")))) return false
+      ids.add(m.id)
+    }
+  }
+  return true
 }
 
 export function validatePluginManifest(input: unknown): ManifestValidation {
@@ -2253,6 +2395,16 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     }
   }
 
+  if (input.providers !== undefined && !validPluginProviders(input.providers))
+    issues.push({ path: "providers", message: `Use unique provider IDs. HTTP requires public HTTPS baseUrl, api-key or none auth and no runtime. Services (${Object.keys(services).join(", ")}) require openai-compatible, no entry or discovery and 1–128 static models with id and optional name; only embedding requires dimension (integer 1–65536). Chat (${chatProtocols.join(", ")}) requires models or /models discovery. Adapters require a .ts entry and static models without discovery. ACP/CLI require a lowercase runtime slug, none auth and static text-only models without baseUrl, entry or discovery.` })
+  else if (input.providers) {
+    for (const [i, provider] of input.providers.entries()) {
+      if (provider.protocol !== "adapter") continue
+      const file = Array.isArray(files) && files.find(f => f?.name === provider.entry)
+      if (!file || file.exec !== false || file.vendored !== undefined)
+        issues.push({ path: `providers[${i}].entry`, message: "Adapter entry must match a non-vendored files[].name with exec: false" })
+    }
+  }
   if (issues.length > 0 || !id || !name || !version || !description) {
     return { ok: false, issues }
   }
@@ -2260,6 +2412,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
     return { ok: false, issues }
   }
   const manifest: PluginManifest = {
+    ...(input.providers ? { providers: input.providers as PluginProvider[] } : {}),
     id,
     name,
     version,
