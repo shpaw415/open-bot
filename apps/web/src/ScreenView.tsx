@@ -24,6 +24,7 @@ import {
   OpenInNewIcon,
   RefreshIcon,
 } from "./icons"
+import { LiveAssist } from "./LiveAssist"
 import Stack from "./stack"
 import { TeachCapture } from "./TeachCapture"
 import type { Demonstration } from "./teach"
@@ -521,7 +522,7 @@ function readFit(): VncFit {
   }
 }
 
-type StagePop = "" | "fit" | "keys" | "apps"
+type StagePop = "" | "fit" | "keys" | "apps" | "assist"
 
 /**
  * The full-bleed screen stage (dedicated Desktop page, split pane,
@@ -655,7 +656,16 @@ export function ScreenStage(props: ScreenStageProps) {
           </ScreenPill>
         </div>
       ) : null}
-      {pop ? (
+      {pop === "assist" && props.held && props.path && (
+        <LiveAssist
+          key={`${props.path}-${props.reloadKey}-${fit}`}
+          frame={frameRef}
+          path={props.path}
+          fr={!!props.fr}
+          close={() => setPop("")}
+        />
+      )}
+      {pop && pop !== "assist" ? (
         <button
           type="button"
           className="ob-screen-pop-backdrop"
@@ -730,10 +740,23 @@ export function ScreenStage(props: ScreenStageProps) {
           size="small"
           variant="contained"
           disabled={props.controlDisabled}
-          onClick={props.onToggleControl}
+          onClick={() => {
+            setPop("")
+            props.onToggleControl()
+          }}
         >
           {props.held ? THREADS_UI.screenRelease : THREADS_UI.takeControl}
         </Button>
+        {props.held && props.path && (
+          <Button
+            size="small"
+            variant="text"
+            aria-expanded={pop === "assist"}
+            onClick={() => togglePop("assist")}
+          >
+            {props.fr ? "Aide en direct" : "Live Assist"}
+          </Button>
+        )}
         {props.held ? (
           <Button
             size="small"

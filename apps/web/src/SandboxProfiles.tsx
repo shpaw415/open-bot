@@ -12,11 +12,13 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
-import { type ScopeEntry, type ScopeGroup, ScopePicker } from "./Personalities"
+import { CatalogRecovery, useEditorCatalog } from "./EditorCatalog"
+import { readScopeCatalog, ScopePicker } from "./Personalities"
 import {
   emptySandboxProfile,
   SANDBOX_EDIT_CAPS,
@@ -35,67 +37,6 @@ import { Tip } from "./Tip"
 // limits. The control plane owns validation; this editor mirrors its
 // caps for immediate feedback and degrades to manual entry when the
 // catalog cannot load.
-
-type Catalog = {
-  skills: ScopeEntry[]
-  mcp: ScopeEntry[]
-  skillDirs: ScopeGroup[]
-  mcpDirs: ScopeGroup[]
-  failed: boolean
-  live: boolean
-}
-
-const EMPTY_CATALOG: Catalog = {
-  skills: [],
-  mcp: [],
-  skillDirs: [],
-  mcpDirs: [],
-  failed: false,
-  live: true,
-}
-
-async function loadCatalog(): Promise<Catalog> {
-  try {
-    const body = await api<{
-      skills?: {
-        name: string
-        description?: string
-        plugin?: { name: string } | null
-        group?: string | null
-        dirId?: string | null
-        seed?: boolean
-      }[]
-      mcp?: { name: string; plugin?: string | null; dirId?: string | null }[]
-      dirs?: {
-        skill?: { id: string; label: string }[]
-        mcp?: { id: string; label: string }[]
-      }
-      live?: boolean
-    }>("/api/personas/skill-catalog")
-    return {
-      skills: (body.skills ?? []).map((skill) => ({
-        name: skill.name,
-        description: skill.description ?? "",
-        pluginName: skill.plugin?.name ?? null,
-        groupLabel: skill.group ?? null,
-        dirId: skill.dirId ?? null,
-        seed: skill.seed ?? false,
-      })),
-      mcp: (body.mcp ?? []).map((server) => ({
-        name: server.name,
-        description: "",
-        pluginName: server.plugin ?? null,
-        dirId: server.dirId ?? null,
-      })),
-      skillDirs: body.dirs?.skill ?? [],
-      mcpDirs: body.dirs?.mcp ?? [],
-      failed: false,
-      live: body.live !== false,
-    }
-  } catch {
-    return { ...EMPTY_CATALOG, failed: true }
-  }
-}
 
 /** Normalize a profile's model ref for the select: instance refs keep
  * their key, anything provider/model shaped becomes "broker". */
@@ -120,7 +61,6 @@ export function SandboxProfiles() {
   const [busy, setBusy] = useState(false)
   const [confirmId, setConfirmId] = useState("")
   const confirmTimer = useRef<number | null>(null)
-  const [catalog, setCatalog] = useState<Catalog | null>(null)
   const titleId = useId()
 
   const load = useCallback(async () => {
@@ -161,7 +101,6 @@ export function SandboxProfiles() {
     setDraftId(entry && !entry.builtin ? entry.id : null)
     setDraftBuiltin(Boolean(entry?.builtin))
     setPristine(JSON.parse(JSON.stringify(profile)) as Record<string, unknown>)
-    if (!catalog) void loadCatalog().then(setCatalog)
   }
 
   /** Escape, backdrop and Cancel share this: real edits ask first. */
@@ -362,7 +301,6 @@ export function SandboxProfiles() {
             titleId={titleId}
             error={error}
             busy={busy}
-            catalog={catalog}
             onClose={requestClose}
             onPatch={patchProfile}
             onSave={() => void save()}
@@ -380,7 +318,6 @@ function SandboxProfileForm({
   titleId,
   error,
   busy,
-  catalog,
   onClose,
   onPatch,
   onSave,
@@ -391,13 +328,14 @@ function SandboxProfileForm({
   titleId: string
   error: string
   busy: boolean
-  catalog: Catalog | null
   onClose: () => void
   onPatch: (patch: Partial<SandboxProfile>) => void
   onSave: () => void
 }) {
   const [listError, setListError] = useState("")
   const [skillFilter, setSkillFilter] = useState("")
+  const scope = useEditorCatalog(draftId ?? "new", readScopeCatalog)
+  const catalog = scope.data
   const [manualSkill, setManualSkill] = useState("")
   const [mcpFilter, setMcpFilter] = useState("")
   const [manualMcp, setManualMcp] = useState("")
@@ -532,6 +470,7 @@ function SandboxProfileForm({
             </Alert>
           ) : null}
           <TextField
+            {...(!draftId && tourTarget('sandbox.name'))}
             label={`Nom (max ${SANDBOX_EDIT_CAPS.nameMax})`}
             value={draft.name}
             placeholder="recherche-non-fiable"
@@ -580,6 +519,7 @@ function SandboxProfileForm({
               onPatch({ instruction: event.currentTarget.value })
             }
           />
+          <CatalogRecovery {...scope} subject="du catalogue" />
           <ScopePicker
             sectionTitle="Compétences autorisées"
             caption="Seules les compétences listées sont copiées dans le conteneur. Vide = aucune."
@@ -596,8 +536,8 @@ function SandboxProfileForm({
             max={SANDBOX_EDIT_CAPS.skillsMax}
             baseLocked={null}
             selected={draft.skills}
-            catalogLoading={catalog === null}
-            catalogFailed={catalog?.failed || !catalog?.live}
+            catalogLoading={scope.status === "loading"}
+            catalogFailed={!catalog}
             filter={skillFilter}
             manual={manualSkill}
             lockedTitle=""
@@ -624,8 +564,8 @@ function SandboxProfileForm({
             max={SANDBOX_EDIT_CAPS.mcpMax}
             baseLocked={null}
             selected={draft.mcp}
-            catalogLoading={catalog === null}
-            catalogFailed={catalog?.failed || !catalog?.live}
+            catalogLoading={scope.status === "loading"}
+            catalogFailed={!catalog}
             filter={mcpFilter}
             manual={manualMcp}
             lockedTitle=""
@@ -715,6 +655,7 @@ function SandboxProfileForm({
           ) : null}
           <Stack direction="row" spacing={2} sx={{ flexWrap: "wrap", gap: 2 }}>
             <TextField
+              {...(!draftId && tourTarget('sandbox.lifetime'))}
               label="Durée de vie (min)"
               type="number"
               value={draft.ttlMinutes}
@@ -798,7 +739,7 @@ function SandboxProfileForm({
           {viewOnly ? "Fermer" : "Annuler"}
         </Button>
         {viewOnly ? null : (
-          <Button disabled={!canSave} onClick={onSave}>
+          <Button {...(!draftId && tourTarget('sandbox.save'))} disabled={!canSave} onClick={onSave}>
             {busy ? "Enregistrement…" : "Enregistrer"}
           </Button>
         )}

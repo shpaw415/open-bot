@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { type Db, openDatabase, type User } from "@open-bot/db"
 import * as personas from "./personas"
-import { prepareDashboardPrompt } from "./prompt-send"
+import { prepareDashboardPrompt, sendDashboardPrompt } from "./prompt-send"
 import * as references from "./references"
 import * as screens from "./screens"
 import * as staleWake from "./stale-wake"
@@ -54,6 +54,46 @@ const prepare = () =>
   prepareDashboardPrompt(db, user, "pw", "http://opencode:4096", {}, "branch", {
     parts: [{ type: "text", text: "continue" }],
   })
+
+test("only interactive prompts invite a help preference, never the answer or an automatic wake", async () => {
+  setup()
+  const system = async (text: string) => {
+    const body = await prepareDashboardPrompt(db, user, "pw", "http://opencode:4096", {}, "branch", {
+      parts: [{ type: "text", text }],
+    })
+    return String(body.system)
+  }
+  expect(await system("How do I set a reminder?")).toContain("ob-ask help-mode --session branch")
+  for (const text of ["[ob-answer:q1] Show me how", "[teammate] Review complete."]) {
+    expect(await system(text)).not.toContain("ob-ask help-mode")
+  }
+})
+
+test("revocation during prompt preparation prevents private report dispatch", async () => {
+  setup()
+  let permitted = true
+  const requests: string[] = []
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req) {
+      requests.push(req.url)
+      return Response.json({})
+    },
+  })
+  try {
+    const pending = sendDashboardPrompt(
+      db, user, "pw", upstream.url.origin, "branch",
+      { parts: [{ type: "text", text: "private report" }] },
+      () => permitted,
+    )
+    permitted = false
+    expect(await pending).toBe(false)
+    expect(requests).toEqual([])
+  } finally {
+    upstream.stop(true)
+  }
+})
 
 test("a coordinator can hand off even when its own skill loader is blocked", async () => {
   setup()

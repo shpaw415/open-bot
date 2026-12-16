@@ -19,6 +19,7 @@ import Snackbar from "@shpaw415/mui-lite/Snackbar"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
 import {Tours} from './Tours'
+import { replyTourContext } from "./tour-context"
 import { api, type Me } from "./api"
 import {
   backNav,
@@ -385,13 +386,16 @@ export function App() {
   useEffect(
     () =>
       subscribeStream((event) => {
+        if (event.type === "tours.context" && me && !me.mustChangePassword && !setup) {
+          replyTourContext(event.properties, mobile, me.language)
+        }
         if (event.type !== "team.changed") return
         resetTeamModeCache()
         void api<Me>("/api/me")
           .then((next) => setMe((current) => current?.id === next.id ? next : current))
           .catch(() => {})
       }),
-    [subscribeStream],
+    [subscribeStream, me, mobile, setup],
   )
 
   const announce = useCallback(() => {

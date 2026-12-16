@@ -4,6 +4,7 @@ document.documentElement.lang = fr ? 'fr' : 'en'
 const t = (en, french) => fr ? french : en
 const modal = window.openbot?.modal
 const orb = $('#orb')
+const live = $('#live')
 const status = $('output')
 const start = t('Play sample conversation', 'Simuler une conversation')
 const route = location.pathname.split('/').filter(Boolean).pop()
@@ -15,6 +16,7 @@ const lines = [
 ]
 
 async function play() {
+  live.disabled = true
   orb.disabled = true
   try {
     orb.dataset.phase = 'listen'
@@ -38,9 +40,57 @@ async function play() {
     status.textContent = t('Transcript unavailable. Open in Open-bot.', 'Transcription indisponible. Ouvrez dans Open-bot.')
   } finally {
     orb.disabled = false
+    live.disabled = false
     orb.title = status.textContent
     orb.focus()
   }
+}
+
+async function offerLive() {
+  const api = window.openbot
+  if (!api?.voice) return
+  try {
+    await api.system.info()
+    if (!api.supports('voice.start')) return
+    const offer = await api.voice.availability()
+    if (!offer.available) return
+    const seconds = Math.min(60, offer.maxDurationSeconds)
+    const price = offer.billing === 'payg'
+      ? `${offer.creditsPerMinute} ${t('credits/min', 'crédits/min')}`
+      : t('Subscription', 'Abonnement')
+    const label = t('Try live voice', 'Essayer en direct') + ` · ${seconds} s · ${price}`
+    live.textContent = label
+    live.hidden = false
+    live.onclick = async () => {
+      live.disabled = orb.disabled = true
+      status.textContent = t('Review the request in Open-bot.', 'Vérifiez la demande dans Open-bot.')
+      try {
+        const session = await api.voice.start({
+          personality: 'user', language: 'auto', maxDurationSeconds: seconds,
+          instructions: 'Help me rehearse the opening of a talk. Keep your replies brief.',
+        })
+        live.disabled = false
+        live.textContent = t('End live session', 'Terminer l’appel')
+        live.onclick = () => session.stop()
+        status.textContent = t('Live', 'En direct')
+        session.on('listening', () => { orb.dataset.phase = 'listen' })
+        session.on('interrupted', () => { orb.dataset.phase = 'listen' })
+        session.on('thinking', () => { orb.dataset.phase = 'think' })
+        session.on('speaking', () => { orb.dataset.phase = 'reply' })
+        session.on('transcript', ({ text }) => { status.textContent = text })
+        session.on('ended', () => {
+          delete orb.dataset.phase
+          status.textContent = start
+          orb.disabled = false
+          live.hidden = true
+          void offerLive()
+        })
+      } catch {
+        status.textContent = t('Live voice didn’t start. Tap the orb for a sample.', 'L’appel n’a pas démarré. Touchez la bulle pour une simulation.')
+        live.disabled = orb.disabled = false
+      }
+    }
+  } catch { /* The sample works without a live provider. */ }
 }
 
 async function transcript() {
@@ -69,11 +119,21 @@ async function transcript() {
 
 if (route === 'transcript') void transcript()
 else {
-  if (route === 'floating') document.body.classList.add('floating')
-  else {
-    $('main').hidden = false
-    $('#intro').textContent = t('Tap the orb to try a simulated voice exchange. No microphone required.', 'Touchez la bulle pour simuler un échange vocal, sans micro.')
+  const floating = route === 'floating' && window.openbot?.floating
+  function panel(expanded) {
+    document.body.classList.toggle('floating', !expanded)
+    $('main').hidden = !expanded
+    const label = expanded ? start : t('Open Floating Voice', 'Ouvrir Floating Voice')
+    orb.title = label
+    orb.setAttribute('aria-label', label)
+    orb.onclick = expanded ? play : () => floating.expand()
   }
+  panel(!floating)
+  if (floating) {
+    floating.onExpand(() => panel(true))
+    floating.onCollapse(() => panel(false))
+  }
+  $('#intro').textContent = t('Tap the orb to try a simulated voice exchange. No microphone required.', 'Touchez la bulle pour simuler un échange vocal, sans micro.')
   for (const height of [8,16,28,18,34,20,10]) {
     const bar = document.createElement('i')
     bar.style.height = height + 'px'
@@ -81,7 +141,7 @@ else {
     orb.firstElementChild.append(bar)
   }
   orb.hidden = false
-  orb.title = start
-  orb.setAttribute('aria-label', start)
-  orb.onclick = play
+  if (document.readyState === 'complete') void offerLive()
+  else window.addEventListener('load', offerLive, { once: true })
+  window.openbot?.lifecycle?.on('resume', () => { if (live.hidden) void offerLive() })
 }

@@ -183,6 +183,7 @@ var hostCapabilities = new Set([
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
   "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
   "apps", "apps.request", "apps.handle",
+  "voice", "voice.availability", "voice.start",
   "images", "images.list", "images.read", "images.onChange",
   "pane", "pane.navigate", "pane.close", "pane.setWidth",
   "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
@@ -228,6 +229,86 @@ function watchFloating(event, listener) {
 }
 function surfaceCall(op, opts, timeout) {
   return call("ob-surface", { op: op, opts: opts || {} }, timeout);
+}
+// A WindowProxy survives navigation. A private port keeps replies and live
+// transcripts with the requesting document, never the next page in the frame.
+var voiceCalls = new Set(), liveVoice;
+var voiceEvents = ["listening", "speaking", "thinking", "interrupted", "audioLevel", "transcript", "ended", "error"];
+// Bind to this mint without posting the complete proxy grant.
+var voiceFrame = location.pathname?.split("/")[4]?.slice(0, 20), voiceEpoch = 0;
+function closeVoice() {
+  voiceEpoch++;
+  for (var stop of Array.from(voiceCalls)) stop();
+}
+window.addEventListener("pagehide", closeVoice);
+async function voiceCall(op, opts) {
+  var epoch = voiceEpoch;
+  if (lifecycleState !== "running" || floatingState?.visible === false) throw failure("unavailable");
+  await discovery;
+  var start = op === "start";
+  if (epoch !== voiceEpoch || !capabilities.has("voice." + op) || lifecycleState !== "running" || floatingState?.visible === false ||
+      !voiceFrame || typeof MessageChannel === "undefined" || (start && liveVoice)) throw failure("unavailable");
+  return new Promise(function (resolve, reject) {
+    var channel = new MessageChannel(), port = channel.port1;
+    var listeners = new Map(), started = false, closed = false;
+    function emit(type, data) {
+      listeners.get(type)?.forEach(function (fn) { try { fn(data); } catch (_) {} });
+    }
+    function send(command) { if (!closed) port.postMessage(command); }
+    function finish(code, value) {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      port.close();
+      voiceCalls.delete(stop);
+      if (liveVoice === stop) liveVoice = null;
+      if (started) {
+        if (code) emit("error", failure(code));
+        emit("ended");
+      } else if (code || start) reject(failure(code || "unavailable"));
+      else resolve(value);
+      listeners.clear();
+    }
+    function stop() { send("stop"); finish(started ? null : "unavailable"); }
+    var timer = setTimeout(function () { send("stop"); finish("timeout"); }, start ? 180000 : CALL_TIMEOUT_MS);
+    voiceCalls.add(stop);
+    if (start) liveVoice = stop;
+    port.onmessage = function (event) {
+      if (closed) return;
+      var msg = event.data;
+      if (msg.type === "ended" || msg.type === "error" || msg.type === "availability") {
+        finish(msg.type === "error" ? msg.code : null, msg.value);
+      } else if (msg.type === "started" && start && !started) {
+        started = true;
+        clearTimeout(timer);
+        resolve({
+          on: function (type, fn) {
+            if (!voiceEvents.includes(type) || typeof fn !== "function") throw failure("invalid_request");
+            if (closed) return function () {};
+            if (!listeners.has(type)) listeners.set(type, new Set());
+            var handlers = listeners.get(type);
+            handlers.add(fn);
+            return function () { handlers.delete(fn); };
+          },
+          mute: function () { send("mute"); },
+          unmute: function () { send("unmute"); },
+          interrupt: function () { send("interrupt"); },
+          stop: stop,
+        });
+      } else if (started && voiceEvents.includes(msg.type)) emit(msg.type, msg.value);
+    };
+    function request() {
+      if (closed) return;
+      try {
+        parent.postMessage({ source: "open-bot-frame", type: "ob-voice", op: op, opts: opts,
+          frame: voiceFrame, id: crypto.getRandomValues(new Uint32Array(4)).join("-") }, "*", [channel.port2]);
+      } catch (_) { finish("invalid_request"); }
+    }
+    // The parent retires the previous document on iframe load. Post after
+    // that boundary even when called from an early inline page script.
+    if (document.readyState === "complete") request();
+    else window.addEventListener("load", request, { once: true });
+  });
 }
 function presence() { return surfaceCall("presence"); }
 function updateFab(id, patch) { return surfaceCall("update", { id: id, patch: patch }); }
@@ -306,6 +387,7 @@ window.addEventListener("message", function (event) {
     if (typeof data.expanded !== "boolean" || typeof data.visible !== "boolean") return;
     var previous = floatingState;
     floatingState = data;
+    if (!data.visible) closeVoice();
     if (!previous || data.expanded !== previous.expanded)
       floatingListeners[data.expanded ? "expand" : "collapse"].forEach(function (fn) { try { fn(); } catch (_) {} });
     if (!previous || data.visible !== previous.visible)
@@ -478,7 +560,7 @@ window.addEventListener('message',function(event){
   }
   function report(kind,boxes){if(activeVisit===visit)say({type:'ob-tour-report',token:d.token,kind:kind,boxes:boxes});}
   function measure(){
-    try {nodes=d.names.map(function(name){return name==='page'?document.body: Array.from(document.querySelectorAll('[data-ob-tour]')).find(function(el){return el.dataset.obTour===name;})||document.querySelector(name);});}catch(e){return;}
+    try {nodes=d.names.map(function(name){return name==='page'?document.body: Array.from(document.querySelectorAll('[data-ob-tour]')).find(function(el){return el.dataset.obTour===name;})||(d.strict?null:document.querySelector(name));});}catch(e){return;}
     var boxes=[];
     if(nodes.every(function(el){return el && el.getClientRects().length;})){
       if(!scrolled){nodes[0].scrollIntoView({block:'center'});scrolled=true;}
@@ -534,6 +616,10 @@ var api = {
       listeners.add(listener);
       return function () { listeners.delete(listener); };
     },
+  },
+  voice: {
+    availability: function () { return voiceCall("availability"); },
+    start: function (opts = {}) { return voiceCall("start", opts); },
   },
   tours:{
     offer:function(id){say({type:'ob-tour-offer',id:id});},
@@ -682,6 +768,7 @@ var api = {
     },
   },
 };
+api.lifecycle.on("suspend", closeVoice);
 Object.defineProperty(api, "context", {
   get: function () {
     return context;

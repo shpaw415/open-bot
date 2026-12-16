@@ -2,6 +2,7 @@ import AutoComplete from "@shpaw415/mui-lite/AutoComplete"
 import Box from "@shpaw415/mui-lite/Box"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useMemo, useState } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { StarBorderIcon, StarIcon } from "./icons"
 import {
   type ChatModel,
@@ -213,6 +214,7 @@ export function ModelSelect({
       }}
       SlotProps={{
         input: {
+          ...(name === 'default-model' && tourTarget('chat.default.model')),
           id: inputId,
           label,
           disabled,

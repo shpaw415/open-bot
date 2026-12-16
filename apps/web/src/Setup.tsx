@@ -376,6 +376,12 @@ export function SetupWizard({
             {welcome && intro === "ready" && (
               <>
                 <h1>{t("Quelle expérience ?", "Choose your experience")}</h1>
+                <p className="ly-sub">
+                  {t(
+                    "Pour profiter pleinement de l’accueil, activez le son ou mettez vos écouteurs.",
+                    "For the best experience, turn on your sound or use headphones.",
+                  )}
+                </p>
                 <div className="ly-row" role="group" aria-label={t("Expérience", "Experience")}>
                   {guides.map(g =>
                     <button key={g} type="button" className="ly-choice" data-guide={g} disabled={inactive} aria-pressed={guide===g} onClick={()=>{pick({guide:g,variant});setIntro("language")}}>

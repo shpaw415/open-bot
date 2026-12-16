@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react"
+import { motionBudget } from "./orb-motion"
 
 export type OrbState = "idle" | "thinking" | "working"
 type OrbMotion = {
@@ -76,30 +77,35 @@ export default function AgentOrb({
     const rgba = (c: number[], a: number) =>
       `rgba(${c.map(Math.round).join(",")},${a})`
 
-    // Reuse the sphere and paint similar translucent dots in one path. Dots
-    // at the same screen height share a tint, so exact z sorting adds little.
+    // Reuse the sphere and group dots by tint. Dots at the same screen
+    // height share a tint, so exact z sorting adds little.
     const points: { x: number; y: number; z: number; a: number }[] = []
     const golden = Math.PI * (3 - Math.sqrt(5))
-    const lowPower = navigator.hardwareConcurrency <= 4
+    const budget = motionBudget()
     const batches = Array.from({ length: 16 * 8 }, (_, index) => {
       const mix = Math.floor(index / 8) / 15
       const tint = colors[0].map((v, i) => v + (colors[1][i] - v) * mix)
       return { fill: rgba(tint, (index % 8 + 0.5) / 9), dots: [] as number[], used: 0 }
     })
     let dotScale = 1
-    function resize() {
+    function resize(force = false) {
       // Size the backing store before transforms. During the login handoff a
       // phone-sized orb scales up without another layout resize.
       width = canvas.clientWidth
       height = canvas.clientHeight
-      const dpr = Math.min(devicePixelRatio || 1, lowPower ? 1.5 : 2)
-      if (canvas.width === Math.round(width * dpr) && canvas.height === Math.round(height * dpr) && points.length) return false
-      canvas.width = Math.round(width * dpr)
-      canvas.height = Math.round(height * dpr)
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
       const side = Math.min(width, height)
-      const count = Math.max(260, Math.min(lowPower ? 1600 : 3200, Math.round(side * side * 0.14)))
-      dotScale = Math.max(0.4, Math.min(lowPower ? 1.75 : 1.35, side / 96))
+      const large = side > 128
+      const light = budget.light
+      const dpr = Math.min(devicePixelRatio || 1, light ? (large ? 1 : 1.5) : 2)
+      const w = Math.round(width * dpr), h = Math.round(height * dpr)
+      if (!force && canvas.width === w && canvas.height === h && points.length) return false
+      if (canvas.width !== w) canvas.width = w
+      if (canvas.height !== h) canvas.height = h
+      const limit = large ? (light ? 900 : 2000) : (light ? 1600 : 3200)
+      const count = Math.max(260, Math.min(limit, Math.round(side * side * 0.14)))
+      dotScale = large
+        ? (light ? 2.3 : 1.7)
+        : Math.max(0.4, Math.min(light ? 1.75 : 1.35, side / 96))
       if (points.length !== count) {
         points.length = 0
         for (let i = 0; i < count; i++) {
@@ -113,6 +119,9 @@ export default function AgentOrb({
     }
     function draw() {
       if (!width || !height) return
+      // Mobile browsers can discard the 2D state while backgrounded without
+      // resizing the canvas. Never rely on a previous frame's pixel scale.
+      ctx.setTransform(canvas.width / width, 0, 0, canvas.height / height, 0, 0)
       ctx.clearRect(0, 0, width, height)
       const state = stateRef.current
       const target = states[state]
@@ -172,14 +181,24 @@ export default function AgentOrb({
       }
       for (const batch of batches) {
         if (!batch.used) continue
-        ctx.fillStyle = batch.fill
-        ctx.beginPath()
         const dots = batch.dots
-        for (let i = 0; i < batch.used; i += 3) {
-          ctx.moveTo(dots[i] + dots[i + 2], dots[i + 1])
-          ctx.arc(dots[i], dots[i + 1], dots[i + 2], 0, Math.PI * 2)
+        ctx.fillStyle = batch.fill
+        if (!compact) {
+          // Individual circles take the browser's fast oval path instead of
+          // rasterizing compound paths spanning the entire large sphere.
+          for (let i = 0; i < batch.used; i += 3) {
+            ctx.beginPath()
+            ctx.arc(dots[i], dots[i + 1], dots[i + 2], 0, Math.PI * 2)
+            ctx.fill()
+          }
+        } else {
+          ctx.beginPath()
+          for (let i = 0; i < batch.used; i += 3) {
+            ctx.moveTo(dots[i] + dots[i + 2], dots[i + 1])
+            ctx.arc(dots[i], dots[i + 1], dots[i + 2], 0, Math.PI * 2)
+          }
+          ctx.fill()
         }
-        ctx.fill()
         batch.used = 0
       }
       if (compact && Math.min(width, height) < 64) return
@@ -219,6 +238,7 @@ export default function AgentOrb({
       last = now
       time += dt * speed * 2
       if (now - frame >= 32) {
+        if (Math.min(width, height) > 128 && budget.adapt(now - frame)) resize(true)
         draw()
         frame = now
       }
@@ -227,7 +247,9 @@ export default function AgentOrb({
     function resume() {
       stop()
       if (disposed || document.hidden || !visible) return
+      resize()
       draw()
+      frame = performance.now()
       if (!motion.matches) raf = requestAnimationFrame(tick)
     }
     const observer = new ResizeObserver(() => {
@@ -241,19 +263,22 @@ export default function AgentOrb({
       resume()
     })
     intersection.observe(canvas)
+    canvas.addEventListener("contextrestored", resume)
     document.addEventListener("visibilitychange", resume)
+    window.addEventListener("pageshow", resume)
     motion.addEventListener("change", resume)
     redrawRef.current = () => {
       if (motion.matches) draw()
     }
-    resize()
     resume()
     return () => {
       disposed = true
       stop()
       observer.disconnect()
       intersection.disconnect()
+      canvas.removeEventListener("contextrestored", resume)
       document.removeEventListener("visibilitychange", resume)
+      window.removeEventListener("pageshow", resume)
       motion.removeEventListener("change", resume)
       redrawRef.current = null
     }

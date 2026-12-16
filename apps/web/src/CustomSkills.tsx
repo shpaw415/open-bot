@@ -18,6 +18,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api, fetchUserVikingProjects, type UserVikingProject } from "./api"
 import {
   ConfigItemCard,
@@ -770,6 +771,7 @@ export function CustomSkills() {
         )}
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
           <Select
+            {...tourTarget('skill.owner')}
             name="skill-owner"
             label="Owner"
             value={owner}
@@ -797,6 +799,7 @@ export function CustomSkills() {
           <label className="ob-filter-field">
             <SearchIcon width={14} height={14} />
             <input
+              {...tourTarget('skill.search')}
               value={skillQuery}
               onChange={(event) => setSkillQuery(event.currentTarget.value)}
               onKeyDown={(event) => {
@@ -967,6 +970,7 @@ export function CustomSkills() {
                   </Select>
                 ) : null}
                 <TextField
+                  {...(!draft.previousName && tourTarget('skill.name'))}
                   label="Name"
                   disabled={busy}
                   value={draft.name}
@@ -980,6 +984,7 @@ export function CustomSkills() {
                   underscores.
                 </Typography>
                 <TextField
+                  {...(!draft.previousName && tourTarget('skill.description'))}
                   label="Description"
                   disabled={busy}
                   value={draft.description}
@@ -992,6 +997,7 @@ export function CustomSkills() {
                   }
                 />
                 <TextField
+                  {...(!draft.previousName && tourTarget('skill.instructions'))}
                   label="Instructions"
                   disabled={busy}
                   value={draft.body}
@@ -1025,6 +1031,7 @@ export function CustomSkills() {
                 Cancel
               </Button>
               <Button
+                {...(!draft.previousName && tourTarget('skill.save'))}
                 variant="contained"
                 disabled={
                   busy ||
@@ -1052,6 +1059,7 @@ export function CustomSkills() {
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
                 <TextField
+                  {...(!groupDraft.id && tourTarget('skill.group.name'))}
                   label="Label"
                   value={groupDraft.label}
                   placeholder="Research, Writing…"
@@ -1080,6 +1088,7 @@ export function CustomSkills() {
                 Cancel
               </Button>
               <Button
+                {...(!groupDraft.id && tourTarget('skill.group.save'))}
                 variant="contained"
                 disabled={busy || !groupDraft.label.trim()}
                 onClick={() => void saveGroup()}
@@ -1139,6 +1148,7 @@ export function CustomSkills() {
             Add skill
           </Button>
           <Button
+            {...tourTarget('skill.group')}
             variant="text"
             disabled={busy || loading}
             onClick={() => setGroupDraft({ id: null, label: "" })}

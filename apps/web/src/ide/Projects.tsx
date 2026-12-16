@@ -15,7 +15,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "../AccessibleDialog"
-import { api } from "../api"
+import { api, ensureDesktopReady } from "../api"
 import { patchSearch, searchParam, usePaneNav } from "../back-nav"
 import type { EventStream } from "../hooks"
 import {
@@ -162,6 +162,7 @@ function ProjectDialog({
         await api(endpoint, { method: "DELETE" })
         commit(target, action)
       } else {
+        if (!target && !(create && shared)) await ensureDesktopReady()
         const { project } = await api<{ project: ProjectInfo }>(endpoint, {
           method: target ? "PATCH" : "POST",
           body: JSON.stringify({
@@ -320,6 +321,50 @@ function ProjectDialog({
   )
 }
 
+function ProjectDesktop({
+  children,
+  name,
+  onBack,
+}: {
+  children: ReactNode
+  name: string
+  onBack: () => void
+}) {
+  const [attempt, retry] = useState(0)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState("")
+  useEffect(() => {
+    let current = true
+    void ensureDesktopReady().then(
+      () => current && setReady(true),
+      (e) => {
+        if (current) setError(e instanceof Error ? e.message : String(e))
+      },
+    )
+    return () => {
+      current = false
+    }
+  }, [attempt])
+  if (ready) return children
+  return (
+    <div className="ob-scroll project-shelf" lang="fr">
+      <h2>{name}</h2>
+      {error ? (
+        <>
+          <p role="alert">Impossible de démarrer le bureau : {error}</p>
+          <Button onClick={() => {
+            setError("")
+            retry((n) => n + 1)
+          }}>Réessayer</Button>
+        </>
+      ) : (
+        <output>Démarrage du bureau pour ouvrir le projet…</output>
+      )}
+      <Button onClick={onBack}>Retour aux projets</Button>
+    </div>
+  )
+}
+
 export function Projects({
   subscribe,
   threadBar,
@@ -448,26 +493,25 @@ export function Projects({
       setNotice(`Chemin à copier : ${project.path}`)
     }
   }
+  function backToProjects() {
+    void load()
+    nav.backOr(
+      workspacePath("projects") +
+        patchSearch(nav.search, { [PARAM_PROJECT]: null, [PARAM_FILE]: null }),
+    )
+  }
   if (editor)
     return (
       <div style={{ height: "100%", minHeight: 0, position: "relative" }}>
-        <Ide
-          key={editor.id}
-          project={editor}
-          subscribe={subscribe}
-          threadBar={threadBar}
-          onThreadDock={onThreadDock}
-          onBack={() => {
-            void load()
-            nav.backOr(
-              workspacePath("projects") +
-                patchSearch(nav.search, {
-                  [PARAM_PROJECT]: null,
-                  [PARAM_FILE]: null,
-                }),
-            )
-          }}
-        />
+        <ProjectDesktop key={editor.id} name={editor.name} onBack={backToProjects}>
+          <Ide
+            project={editor}
+            subscribe={subscribe}
+            threadBar={threadBar}
+            onThreadDock={onThreadDock}
+            onBack={backToProjects}
+          />
+        </ProjectDesktop>
       </div>
     )
   return (

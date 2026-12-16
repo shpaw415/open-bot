@@ -26,7 +26,8 @@ import "./team-packs.css"
 
 const path = "/api/team-packs"
 export function TeamPacks() {
-  return useTeamMode().mode === "team" ? <Library /> : null
+  const team = useTeamMode()
+  return team.mode === "team" && !team.unavailable ? <Library /> : null
 }
 function Library() {
   const [data, set] = useState<Data>(),

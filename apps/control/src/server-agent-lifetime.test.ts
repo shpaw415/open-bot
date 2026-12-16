@@ -12,6 +12,7 @@ test("authenticated agent routes survive listener idle time while handling a req
     userIdByLlmToken: (token: string) =>
       token === "lifetime-token" ? user.id : null,
     userById: () => user,
+    sessionByHash: () => ({ userId: user.id, expiresAt: Date.now() + 60_000 }),
     getSetting: () => null,
   } as unknown as Db
   const server = createServer(
@@ -26,13 +27,14 @@ test("authenticated agent routes survive listener idle time while handling a req
       "/api/threads",
       "/api/skills",
       "/api/plugins/install",
+      "/api/projects",
     ]) {
       const encoder = new TextEncoder()
       const body = new ReadableStream({
         async start(controller) {
           controller.enqueue(encoder.encode('{"name":'))
           await Bun.sleep(1500)
-          controller.enqueue(encoder.encode('"cron"}'))
+          controller.enqueue(encoder.encode(path === "/api/projects" ? '""}' : '"cron"}'))
           controller.close()
         },
       })
@@ -41,7 +43,9 @@ test("authenticated agent routes survive listener idle time while handling a req
       const res = await fetch(`http://127.0.0.1:${server.port}${path}`, {
         method: path === "/api/skills" ? "PUT" : "POST",
         headers: {
-          authorization: "Bearer lifetime-token",
+          ...(path === "/api/projects"
+            ? { cookie: "ob_session=dashboard" }
+            : { authorization: "Bearer lifetime-token" }),
           "content-type": "application/json",
         },
         body,

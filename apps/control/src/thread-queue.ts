@@ -8,12 +8,14 @@ import {
   type TurnEnd,
   wakeableSessionRow,
 } from "./delegations"
+import { wakeDesktop } from "./desktop-wake"
 import { desktopPhase, endpoint } from "./docker"
 import { basicOpencodeAuth } from "./effort"
 import type { EventHub } from "./events"
 import { instantOf } from "./internal-prompt"
 import { interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import { sendDashboardPrompt } from "./prompt-send"
+import { parseSessionStatusMap } from "./session-state"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { parseQueueMeta } from "./thread-queue-enqueue"
 
@@ -264,9 +266,11 @@ async function sessionBusy(
   ctx: { base: string; headers: Record<string, string> },
   sessionId: string,
 ): Promise<boolean | null> {
-  const status = await fetchJson(ctx.base, ctx.headers, "/session/status")
-  if (!status || typeof status !== "object") return null
-  const row = (status as Record<string, { type?: unknown }>)[sessionId]
+  const status = parseSessionStatusMap(
+    await fetchJson(ctx.base, ctx.headers, "/session/status"),
+  )
+  if (!status) return null
+  const row = Object.hasOwn(status, sessionId) ? status[sessionId] : undefined
   if (!row) return false
   return row.type !== "idle"
 }
@@ -284,21 +288,30 @@ export async function flushThreadQueue(
   hub: EventHub,
   userId: string,
   sessionId: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; sendNowId?: string } = {},
 ): Promise<boolean> {
   const key = `${userId}:${sessionId}`
   if (flushing.has(key)) return false
   const head = db.threadQueue(userId, sessionId)[0]
-  if (!head) return false
+  if (!head || (opts.sendNowId && head.id !== opts.sendNowId)) return false
   // A thread waiting on its user's answer takes no other prompt, not even
   // a send-now: the answer is its next turn, and the queue goes behind it.
-  if (waitingForAnswer(db.threadQuestion(userId, sessionId)?.state))
-    return false
+  const held = () =>
+    db.sandboxBySession?.(sessionId) ||
+    waitingForAnswer(db.threadQuestion(userId, sessionId)?.state)
+  if (held()) return false
   const user = db.userById(userId)
-  if (!user) return false
+  if (!user || user.disabled) return false
   flushing.add(key)
   try {
-    const ctx = await opencodeContext(db, userId)
+    // Reserve the session across startup: the ready hook drains this same
+    // queue. A turn first observed after waking isn't ours to interrupt.
+    let ctx = await opencodeContext(db, userId)
+    const alreadyRunning = Boolean(ctx)
+    if (!ctx && opts.sendNowId && !held()) {
+      if (!(await wakeDesktop(db, userId).catch(() => false))) return false
+      ctx = await opencodeContext(db, userId)
+    }
     if (!ctx) return false
     const busy = await sessionBusy(ctx, sessionId)
     // Only the newest assistant message says how the last turn ended, so
@@ -314,18 +327,35 @@ export async function flushThreadQueue(
             ),
           )
         : null
-    if (!queueFlushAllowed({ busy, end, force: opts.force })) return false
+    const interrupt = busy === true && opts.sendNowId && alreadyRunning
+    if (!interrupt && !queueFlushAllowed({ busy, end, force: opts.force }))
+      return false
     const ordinary = head.meta == null && middlewareEnabled(db, userId) &&
       await ordinaryMessageThread(db, userId, sessionId, ctx)
-    // Re-read under the lock: an edit/remove may have landed meanwhile.
-    const current = db.threadQueueItem(userId, head.id)
-    if (!current || current.sessionId !== sessionId) return false
+    // An edit, removal, promotion or question can land during any read.
+    const current = db.threadQueue(userId, sessionId)[0]
+    if (current?.id !== head.id || held()) return false
     const reconciled = reconcileQueuedMeta(db, userId, current)
     if (reconciled === "drop") {
       db.deleteThreadQueueItem(userId, current.id)
       hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
       // The queue head moved: the next drain sends the following row.
       return false
+    }
+    if (interrupt) {
+      // Release the lock on dispatch so even an idle event arriving before
+      // the abort response can flush the promoted row.
+      return fetch(
+        `${ctx.base}/session/${encodeURIComponent(sessionId)}/abort`,
+        {
+          method: "POST",
+          headers: ctx.headers,
+          signal: AbortSignal.timeout(10_000),
+        },
+      ).then(
+        () => false,
+        () => false,
+      )
     }
     const text = reconciled === "keep" ? current.text : reconciled
     let sent = false
@@ -610,24 +640,13 @@ export async function handleThreadQueue(
     if (!item || item.sessionId !== sessionId) return queueItemGone()
     db.promoteThreadQueueItem(user.id, itemId)
     emitQueueChanged(hub, user.id, sessionId)
-    const ctx = await opencodeContext(db, user.id)
-    if (ctx && (await sessionBusy(ctx, sessionId))) {
-      // Interrupt the running turn; its session.idle flushes the
-      // promoted head (the old client force-send did exactly this).
-      await fetch(
-        `${ctx.base}/session/${encodeURIComponent(sessionId)}/abort`,
-        {
-          method: "POST",
-          headers: ctx.headers,
-          signal: AbortSignal.timeout(10_000),
-        },
-      ).catch(() => null)
-      return json({ ok: true, sent: false })
-    }
     const sent = await flushThreadQueue(db, hub, user.id, sessionId, {
       force: true,
+      sendNowId: itemId,
     })
-    return json({ ok: true, sent })
+    const deferred =
+      !sent && db.threadQueueItem(user.id, itemId)?.sessionId === sessionId
+    return json({ ok: true, sent, deferred })
   }
 
   return null

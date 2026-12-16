@@ -2,6 +2,7 @@ import type { Db, User } from "@open-bot/db"
 import { askLine } from "./agent-questions"
 import { writeAgentUpload } from "./docker"
 import { applyThreadModelChoice, basicOpencodeAuth } from "./effort"
+import { isInternalPrompt } from "./internal-prompt"
 import { JOINED_REPLY, prepareJoinedPrompt } from "./join-file"
 import {
   applyPersonaScope,
@@ -82,7 +83,10 @@ export async function prepareDashboardPrompt(
     sharedVikingSystemLine(db, user, root),
     screenLine,
     // How this conversation's agent asks its user and stops for the answer.
-    askLine(sessionId),
+    askLine(
+      sessionId,
+      sessionId === root && !isInternalPrompt(text) && !text.startsWith("[ob-answer:"),
+    ),
     forkIdentityLine(db, user.id, root),
     // A split conversation: a branch holding inherited delegations, or the
     // thread a branch took them from, is told where the wakes go.
@@ -123,6 +127,7 @@ export async function sendDashboardPrompt(
   base: string,
   sessionId: string,
   body: Record<string, unknown>,
+  permit?: () => boolean,
 ): Promise<boolean> {
   const auth = basicOpencodeAuth(opencodePassword)
   const prepared = await prepareDashboardPrompt(
@@ -132,9 +137,11 @@ export async function sendDashboardPrompt(
     base,
     auth,
     sessionId,
-    body,
+    permit ? { parts: [] } : body,
   ).catch(() => null)
-  if (!prepared) return false
+  if (!prepared || (permit && !permit())) return false
+  // A private report must not reach title generation or reference resolution.
+  if (permit) prepared.parts = body.parts
   const res = await fetch(
     `${base}/session/${encodeURIComponent(sessionId)}/prompt_async`,
     {

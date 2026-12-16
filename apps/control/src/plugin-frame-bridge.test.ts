@@ -39,6 +39,7 @@ test('a late callback cannot advance the next step and demo cleanup runs once',a
 // The injected script, run for real against a small fake of what a frame
 // has: a window, a location, a document, the parent and an XHR.
 function run(search: string, db: boolean) {
+  const ports: MessagePort[] = []
   const posted: Record<string, unknown>[] = []
   const events = new EventTarget()
   const xhrHeaders: [string, string][] = []
@@ -64,12 +65,14 @@ function run(search: string, db: boolean) {
     },
   }
   const location = {
+    pathname: "/api/pages/_frame/tok/page",
     search,
     origin: "http://localhost",
     href: `http://localhost/api/pages/_frame/tok/page${search}`,
   }
   const css = new Map<string, string>()
   const document = Object.assign(new EventTarget(), {
+    readyState: "complete",
     hidden: false,
     baseURI: "http://localhost/api/pages/_frame/tok/",
     documentElement: {
@@ -80,7 +83,8 @@ function run(search: string, db: boolean) {
     },
   })
   const parent = {
-    postMessage(message: Record<string, unknown>, target: string) {
+    postMessage(message: Record<string, unknown>, target: string, transfer?: MessagePort[]) {
+      if (transfer) ports.push(...transfer)
       posted.push({ ...structuredClone(message), target })
     },
   }
@@ -106,6 +110,7 @@ function run(search: string, db: boolean) {
       document.dispatchEvent(new Event("visibilitychange"))
     },
     posted,
+    ports,
     css,
     fetchCalls,
     xhrHeaders,
@@ -123,6 +128,47 @@ function run(search: string, db: boolean) {
     },
   }
 }
+
+test("voice controls stay on the session port, unsubscribe and stop once on suspension", async () => {
+  const { api, answer, ports, posted, hide, page } = run("?obthread=private", false)
+  answer({ source: "open-bot-shell", type: "ob-capabilities", capabilities: ["voice", "voice.start", "voice.availability"] })
+  expect(api.supports("voice.start")).toBe(true)
+  const starting = api.voice.start({ personality: "user", language: "auto" })
+  await Bun.sleep(1)
+  const port = ports[0]!
+  expect(JSON.stringify(posted.at(-1))).not.toContain("private")
+  const commands: string[] = []
+  port.onmessage = e => commands.push(e.data)
+  port.postMessage({ type: "started" })
+  const session = await starting
+  const events: unknown[] = []
+  const off = session.on("audioLevel", level => events.push(level))
+  session.on("ended", () => events.push("ended"))
+  port.postMessage({ type: "audioLevel", value: 0.2 })
+  await Bun.sleep(10)
+  off()
+  port.postMessage({ type: "audioLevel", value: 0.9 })
+  session.mute()
+  session.unmute()
+  session.interrupt()
+  await Bun.sleep(10)
+  hide(true)
+  hide(false)
+  session.stop()
+  session.interrupt()
+  await Bun.sleep(10)
+  expect(events).toEqual([0.2, "ended"])
+  expect(commands).toEqual(["mute", "unmute", "interrupt", "stop"])
+  expect(ports).toHaveLength(1)
+  port.close()
+  const pending = api.voice.start({})
+  await Bun.sleep(1)
+  page("pagehide", true)
+  await expect(pending).rejects.toMatchObject({ code: "unavailable" })
+  page("pageshow", true)
+  expect(ports).toHaveLength(2)
+  ports[1]!.close()
+})
 
 test("live host colors update the app without reloading; subscriptions detach", () => {
   const { api, answer, css } = run("", false)
@@ -159,6 +205,12 @@ test("live host colors update the app without reloading; subscriptions detach", 
 type ThreadContext = { id: string; title: string; persona: string | null }
 type Scope = "user" | "session" | "thread" | "window"
 type Api = {
+  voice: {
+    start(opts: object): Promise<{
+      on(type: string, fn: (data?: unknown) => void): () => void
+      mute(): void; unmute(): void; interrupt(): void; stop(): void
+    }>
+  }
   floating: {
     onExpand(fn: () => void): () => void
     onVisibilityChange(fn: (visible: boolean) => void): () => void

@@ -16,5 +16,7 @@ i{width:3px;border-radius:4px;background:white;animation:beat 1.4s ease-in-out i
 #orb[data-phase=reply]{animation-name:pulse}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 .floating output{position:absolute;clip-path:inset(50%)}
+#live{background:var(--ob-accent-btn,#464eb8);color:var(--ob-accent-btn-text,white)}
+output{overflow-wrap:anywhere}
 article p{margin:4px 0 18px}footer{display:flex;justify-content:end;gap:12px;flex-wrap:wrap}
 #done{background:var(--ob-accent-btn,#464eb8);color:var(--ob-accent-btn-text,white)}

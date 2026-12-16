@@ -19,7 +19,7 @@ import { createHandoff, Handoff } from "./plugin-handoff"
 import { offeredFile } from "./plugin-resources"
 import { AppTab, type AppTabSurface, PluginAppsView, type PluginTab } from "./plugin-tabs"
 import { FrameTheme } from "./plugin-theme"
-import type { InstalledPluginInfo } from "./plugin-ui"
+import { type InstalledPluginInfo, PluginsProvider } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import { APPS_UI } from "./texts"
 import { publishThreadInfos } from "./thread-info"
@@ -74,6 +74,7 @@ function mount(
     handoff?: ReturnType<typeof createHandoff>
     windowHost?: WindowHost
     resources?: string[]
+    voiceInstall?: { id: string; voice: boolean }
   } = {},
 ) {
   const realFetch = globalThis.fetch
@@ -120,6 +121,14 @@ function mount(
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const url = new URL(String(input), "http://localhost")
     requests.push({ url: url.pathname + url.search, body: init?.body })
+    if (url.pathname === "/api/plugins/installed" && options.voiceInstall) return Response.json({
+      plugins: [{ id: options.voiceInstall.id, pluginId: "notes", enabled: true,
+        manifest: { permissions: { voice: options.voiceInstall.voice } } }],
+    })
+    if (url.pathname === "/api/companion") return Response.json({
+      available: true, creditsPerMinute: 5, billing: "payg", maxDurationSeconds: 120,
+      personality: "Laya", language: "en", secret: "private", tools: ["private"],
+    })
     if (url.pathname === "/api/pages/frame") {
       return Response.json({
         frameUrl: "/api/pages/_frame/tok/",
@@ -222,7 +231,11 @@ function mount(
             <Handoff.Provider value={options.handoff ?? null}>
               <WindowContext.Provider value={options.windowHost ?? null}>
                 <PaneNavContext.Provider value={paneNav}>
-                  {options.surface ? (
+                  {options.voiceInstall ? (
+                    <PluginsProvider active identity="user-a">
+                      <AppTab tab={{ ...tab, installId: "current", hasDatabase: false }} identity="user-a" surface={options.surface} />
+                    </PluginsProvider>
+                  ) : options.surface ? (
                     <AppTab tab={{ ...tab, hasDatabase: false }} surface={options.surface} passive />
                   ) : <PluginAppsView
                     tabs={[
@@ -318,6 +331,96 @@ const repliesTo = (posted: FrameMessage[], id: unknown) =>
   posted.filter(
     (message) => message.id === id && message.source === "open-bot-shell",
   )
+
+function voiceRequest(view: ReturnType<typeof mount>, id: string, patch: FrameMessage = {}, source: unknown = view.frameWindow) {
+  const { port1, port2 } = new MessageChannel()
+  const replies: FrameMessage[] = []
+  port1.onmessage = event => replies.push(event.data)
+  const event = new MessageEvent("message", {
+    data: { type: "ob-voice", source: "open-bot-frame", op: "start", frame: "tok", opts: {}, id, ...patch },
+    source: source as never, origin: "null",
+  })
+  Object.defineProperty(event, "ports", { value: [port2] })
+  window.dispatchEvent(event)
+  return { replies, port: port1 }
+}
+
+test("voice requires this install's grant even on a direct message", async () => {
+  for (const voiceInstall of [{ id: "current", voice: false }, { id: "old", voice: true }]) {
+    const view = mount("", { voiceInstall })
+    try {
+      await view.open()
+      await view.send({ type: "ob-ready" })
+      expect(view.posted.find(m => m.type === "ob-capabilities")?.capabilities).not.toContain("voice")
+      const request = voiceRequest(view, "probe", { op: "availability" })
+      await Bun.sleep(10)
+      expect(request.replies).toEqual([{ type: "error", code: "unavailable" }])
+      expect(view.requests.some(r => r.url.startsWith("/api/companion"))).toBe(false)
+      request.port.close()
+    } finally { view.close() }
+  }
+})
+
+test("floating voice scopes pricing, controls and events; navigation cancels consent and rejects replay", async () => {
+  const view = mount("", { voiceInstall: { id: "current", voice: true }, surface: {
+    kind: "floating", id: "orb", visible: true, expanded: true, onResize() {},
+  } })
+  const calls: { signal: AbortSignal; resolve(session: typeof controls): void; emit(type: string, data?: unknown): void }[] = []
+  const actions: unknown[] = []
+  const controls = { mute(muted: boolean) { actions.push(muted) }, interrupt() { actions.push("interrupt") }, stop() { actions.push("stop") } }
+  const open = (e: Event) => { calls.push((e as CustomEvent).detail) }
+  window.addEventListener("ob-companion-open", open)
+  try {
+    await view.open()
+    await view.send({ type: "ob-ready" })
+    expect(view.posted.find(m => m.type === "ob-capabilities")?.capabilities).toContain("voice.start")
+    const probe = voiceRequest(view, "probe", { op: "availability", pluginId: "other" })
+    await Bun.sleep(10)
+    expect(view.requests.at(-1)?.url).toBe("/api/companion?pluginId=notes")
+    expect(probe.replies).toEqual([{ type: "availability", value: {
+      available: true, creditsPerMinute: 5, billing: "payg", maxDurationSeconds: 120, personality: "Laya", language: "en",
+    } }])
+    probe.port.close()
+    voiceRequest(view, "wrong", {}, {}).port.close()
+    voiceRequest(view, "stale", { frame: "another" }).port.close()
+    voiceRequest(view, "bad", { opts: { tools: true, threadId: "other" } }).port.close()
+    expect(calls).toHaveLength(0)
+    const live = voiceRequest(view, "live", { pluginId: "fake", opts: {
+      personality: "user", language: "auto", instructions: "Talk", maxDurationSeconds: 42,
+    } })
+    const call = calls[0]!
+    expect(call).toMatchObject({ pluginId: "notes", instructions: "Talk", maxDurationSeconds: 42 })
+    call.emit("transcript", { role: "user", text: "before consent" })
+    call.resolve(controls)
+    call.emit("tool", "private")
+    call.emit("listening", "private")
+    call.emit("transcript", { role: "tool", text: "private" })
+    call.emit("transcript", { role: "user", text: "Hello", context: "private" })
+    for (const command of ["mute", "unmute", "interrupt", "stop", "stop"]) live.port.postMessage(command)
+    await Bun.sleep(20)
+    expect(actions).toEqual([true, false, "interrupt", "stop"])
+    expect(call.signal.aborted).toBe(true)
+    expect(live.replies).toEqual([{ type: "started" }, { type: "listening" },
+      { type: "transcript", value: { role: "user", text: "Hello" } }, { type: "ended", value: undefined }])
+    live.port.close()
+    voiceRequest(view, "live").port.close()
+    expect(calls).toHaveLength(1)
+    const pending = voiceRequest(view, "pending")
+    act(() => { view.iframe().dispatchEvent(new Event("load")) })
+    expect(calls[1]!.signal.aborted).toBe(true)
+    calls[1]!.resolve(controls)
+    expect(actions.at(-1)).toBe("stop")
+    expect(actions).toHaveLength(5)
+    pending.port.close()
+    voiceRequest(view, "last").port.close()
+    calls[2]!.resolve(controls)
+  } finally {
+    window.removeEventListener("ob-companion-open", open)
+    view.close()
+  }
+  expect(calls[2]!.signal.aborted).toBe(true)
+  expect(actions).toHaveLength(6)
+})
 
 test("a passive widget can only act as its plugin and resize its own surface", async () => {
   const sizes: unknown[] = []

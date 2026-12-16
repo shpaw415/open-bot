@@ -9,12 +9,15 @@ import {
   type User,
 } from "@open-bot/db"
 import { councilMembersHash, recordDelegation } from "./delegations"
+import * as desktopWake from "./desktop-wake"
 import * as docker from "./docker"
 import type { EventHub } from "./events"
 import * as promptSend from "./prompt-send"
+import { resumeThread } from "./thread-questions"
 import {
   drainThreadQueues,
   flushThreadQueue,
+  flushThreadQueuesForUser,
   handleThreadQueue,
   isTailDuplicate,
   LATE_WAKE_MS,
@@ -407,6 +410,155 @@ describe("flushThreadQueue", () => {
     }
     const read = requested.find((url) => url.includes("/message"))
     expect(read).toBe("http://opencode:4096/session/s-tail/message?limit=40")
+  })
+})
+
+describe("Send Now", () => {
+  const originalFetch = globalThis.fetch
+  let cleanup: () => void
+  afterEach(() => {
+    globalThis.fetch = originalFetch
+    cleanup()
+  })
+
+  function fixture() {
+    const db = openDatabase(":memory:")
+    const hub = { emit() {} } as unknown as EventHub
+    db.createUser({
+      id: "wake",
+      email: "wake@local",
+      passwordHash: "x",
+      role: "user",
+      createdAt: 1,
+      mustChangePassword: false,
+      disabled: false,
+    })
+    db.desktop = () => ({ opencodePassword: "pw" }) as ReturnType<Db["desktop"]>
+    for (const id of ["other", "selected"])
+      db.enqueueThreadMessage({
+        id,
+        userId: "wake",
+        sessionId: "s",
+        text: id,
+        files: "[]",
+        createdAt: 1,
+      })
+    const phase = spyOn(docker, "desktopPhase").mockResolvedValue("sleeping")
+    const endpoint = spyOn(docker, "endpoint").mockResolvedValue("http://test")
+    const wake = spyOn(desktopWake, "wakeDesktop").mockImplementation(
+      async () => {
+        phase.mockResolvedValue("running")
+        flushThreadQueuesForUser(db, hub, "wake")
+        return true
+      },
+    )
+    const send = spyOn(promptSend, "sendDashboardPrompt").mockResolvedValue(
+      true,
+    )
+    cleanup = () => {
+      for (const spy of [phase, endpoint, wake, send]) spy.mockRestore()
+      db.close()
+    }
+    const daemon = { busy: false, aborts: 0 }
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith("/status"))
+        return Response.json(daemon.busy ? { s: { type: "busy" } } : {})
+      if (url.endsWith("/abort")) daemon.aborts++
+      if (url.includes("/message"))
+        return Response.json([{ info: { role: "assistant", finish: "stop" } }])
+      return Response.json({ id: "s" })
+    }) as typeof fetch
+    async function now() {
+      const url = new URL("http://test/api/thread-queue/s/selected/send-now")
+      const response = await handleThreadQueue(
+        new Request(url, { method: "POST" }),
+        url,
+        db,
+        db.userById("wake") as User,
+        hub,
+      )
+      return response?.json()
+    }
+    return { db, hub, wake, send, phase, daemon, now }
+  }
+
+  test("only an explicit send wakes; the ready drain cannot double-send", async () => {
+    const { db, hub, wake, send, daemon, now } = fixture()
+    await flushThreadQueue(db, hub, "wake", "s")
+    expect(wake).not.toHaveBeenCalled()
+    expect(await now()).toMatchObject({ sent: true, deferred: false })
+    expect(wake).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0]?.[5]).toMatchObject({
+      parts: [{ text: "selected" }],
+    })
+    expect(daemon.aborts).toBe(0)
+    expect(db.threadQueue("wake", "s").map((r) => r.id)).toEqual(["other"])
+  })
+
+  test("busy after boot defers; only a preexisting busy turn is interrupted", async () => {
+    const { daemon, now, send } = fixture()
+    daemon.busy = true
+    expect(await now()).toMatchObject({ sent: false, deferred: true })
+    expect(daemon.aborts).toBe(0)
+    await now()
+    expect(daemon.aborts).toBe(1)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  test("a removed selection never force-sends the replacement head", async () => {
+    const { db, phase, wake, send, now } = fixture()
+    wake.mockImplementationOnce(async () => {
+      phase.mockResolvedValue("running")
+      db.deleteThreadQueueItem("wake", "selected")
+      return true
+    })
+    expect(await now()).toMatchObject({ sent: false, deferred: false })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  test("wake failure keeps the promotion; sandbox never wakes the desktop", async () => {
+    const { db, wake, now } = fixture()
+    wake.mockRejectedValueOnce(new Error("offline"))
+    expect(await now()).toMatchObject({ deferred: true })
+    expect(db.threadQueue("wake", "s")[0]?.id).toBe("selected")
+    db.sandboxBySession = () =>
+      ({ userId: "wake" }) as ReturnType<Db["sandboxBySession"]>
+    expect(await now()).toMatchObject({ deferred: true })
+    expect(wake).toHaveBeenCalledTimes(1)
+  })
+
+  test("the answer wakes and goes first, even with a boot drain", async () => {
+    const { db, hub, wake, send, now } = fixture()
+    db.createAgentQuestion({
+      id: "ask",
+      source: "thread",
+      userId: "wake",
+      threadId: "s",
+      runId: "wake:s",
+      label: "Agent",
+      messageId: "step",
+      spec: {
+        kind: "approval",
+        title: "Publish",
+        question: "Publish?",
+        context: "",
+        options: [],
+        recommended: null,
+      },
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 60_000,
+    })
+    expect(await now()).toMatchObject({ deferred: true })
+    expect(wake).not.toHaveBeenCalled()
+    const answered = db.answerQuestion("ask", "wake", "Yes")
+    if (!answered) throw new Error("not answered")
+    await resumeThread(db, hub, answered)
+    expect(wake).toHaveBeenCalledTimes(1)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(send.mock.calls[0]?.[5])).toContain("[ob-answer:ask]")
+    expect(db.threadQueue("wake", "s")).toHaveLength(2)
   })
 })
 

@@ -52,6 +52,7 @@ let fakeSkills: SkillsClient | null = null
 // Router tests run without a desktop: the config file write reports its
 // deferral instead of silently skipping.
 const syncPluginAuthDown = true
+import * as power from "./desktop-wake"
 
 mock.module("./docker", () => ({
   ...dockerModule,
@@ -235,6 +236,8 @@ describe("plugins router", () => {
   })
 
   test("local install returns a receipt while files are blocked and later records the real install", async () => {
+    const phase = spyOn(dockerModule, "desktopPhase").mockResolvedValue("sleeping")
+    const wake = spyOn(power, "wakeDesktop").mockResolvedValue(true)
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
@@ -308,7 +311,14 @@ describe("plugins router", () => {
         "/home/agent/plugins/demo",
       )
       expect(files).toHaveBeenCalledTimes(1)
+      expect(wake).toHaveBeenCalledTimes(1)
+      loaded.mockResolvedValueOnce({ path: "/home/agent/plugins/demo", manifest: { ...manifest, id: "changed" } as PluginManifest, readme: null })
+      const preview = route(`/api/plugins/installed/${manifest.id}/preview`)
+      expect((await handlePlugins(preview.req, preview.url, db, user(), hub))?.status).toBe(409)
+      expect(wake).toHaveBeenCalledTimes(2)
     } finally {
+      phase.mockRestore()
+      wake.mockRestore()
       release()
       loaded.mockRestore()
       files.mockRestore()
@@ -1314,6 +1324,27 @@ describe("plugins router", () => {
     expect(retryRes?.status).toBe(502)
     const body = (await retryRes?.json()) as { error?: string }
     expect(body.error).toBeTruthy()
+    const phase = spyOn(dockerModule, "desktopPhase").mockResolvedValue("sleeping")
+    const wake = spyOn(power, "wakeDesktop").mockResolvedValue(true)
+    const run = spyOn(dockerModule, "runPluginInitCommands")
+    const done = spyOn(dockerModule, "pluginSetupDone").mockImplementation(async () => {
+      db.setInstalledPluginApplied("a", "weather-pro", {
+        ...db.installedPlugin("a", "weather-pro")!.applied,
+        init: { ranAt: 42, ok: true, output: "boot" },
+      })
+    })
+    try {
+      const result = await handlePlugins(retry.req, retry.url, db, user(), hub)
+      expect(await result?.json()).toMatchObject({ ok: true, init: { output: "boot" } })
+      const stale = await handlePlugins(retry.req, retry.url, db, user(), hub)
+      expect(stale?.status).toBe(502)
+      expect(run).not.toHaveBeenCalled()
+    } finally {
+      done.mockRestore()
+      run.mockRestore()
+      wake.mockRestore()
+      phase.mockRestore()
+    }
   })
 })
 

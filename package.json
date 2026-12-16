@@ -15,6 +15,7 @@
     "build:doc": "bun run --cwd apps/doc build",
     "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd packages/db typecheck && bun run --cwd packages/plugin-kit typecheck && bun run --cwd apps/control typecheck && bun run --cwd apps/web typecheck && bun run --cwd apps/doc typecheck && bun run --cwd apps/marketplace typecheck",
     "test": "bun test",
+    "tours:audit": "bun scripts/audit-tours.ts",
     "check": "biome check --write .",
     "gen:agents": "bun scripts/gen-agents.ts",
     "images": "bash scripts/build-images.sh",

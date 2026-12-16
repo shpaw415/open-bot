@@ -8,6 +8,7 @@ import {
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -75,6 +76,7 @@ import {
   type PluginCardSpec,
   PluginCards,
   type PluginsStatus,
+  usePluginVoicePermission,
 } from "./plugin-ui"
 import { PARAM_PLUGIN_PATH } from "./routes"
 import Stack from "./stack"
@@ -370,6 +372,7 @@ type MediaAsk = {
   geoOpts?: PositionOptions
 }
 type FrameInbound = StorageMessage & {
+  frame?: string
   source?: string
   type?: string
   id?: string
@@ -599,6 +602,144 @@ async function surfaceRequest(pluginId: string, surface: AppTabSurface | undefin
   })
 }
 
+type CompanionSession = { stop(): void; mute(muted: boolean): void; interrupt(): void }
+
+function publicVoiceInfo(info: Record<string, unknown>) {
+  const text = (value: unknown) => typeof value === "string" ? value : null
+  const number = (value: unknown) => Number.isFinite(value) ? value : null
+  return {
+    available: info.available === true,
+    billing: text(info.billing),
+    creditsPerMinute: number(info.creditsPerMinute),
+    maxDurationSeconds: number(info.maxDurationSeconds),
+    personality: text(info.personality),
+    language: text(info.language),
+  }
+}
+
+// The page transfers a fresh port per request. Neither replies nor controls
+// use the WindowProxy after admission: navigation cannot inherit a session.
+function useFrameVoice(
+  frame: { current: HTMLIFrameElement | null }, src: string, isolated: boolean,
+  pluginId: string, allowed: boolean, visible: boolean,
+) {
+  const busy = useRef(false)
+  const seen = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    const element = frame.current
+    if (!src || !element) return
+    const url = new URL(src, window.location.href)
+    const grant = url.pathname.split("/")[4]?.slice(0, 20)
+    const calls = new Set<() => void>()
+    const reset = () => { for (const stop of [...calls]) stop() }
+    const hidden = () => { if (document.hidden) reset() }
+    const receive = (event: MessageEvent<FrameInbound>) => {
+      const msg = event.data
+      if (!event.source || event.source !== element.contentWindow || frame.current !== element ||
+          msg?.source !== "open-bot-frame") return
+      if (msg.type === "ob-ready") return reset()
+      if (msg.type !== "ob-voice") return
+      const port = event.ports?.[0]
+      if (!port) return
+      const fail = (code: string) => {
+        port.postMessage({ type: "error", code })
+        port.close()
+      }
+      const { op, opts, id } = msg
+      if (!allowed || !visible || document.hidden || !grant || msg.frame !== grant ||
+          event.origin !== (isolated ? url.origin : "null")) return fail("unavailable")
+      // Never evict spent requests on a visibility/ready change or end.
+      if (!id || typeof id !== "string" || id.length > 128 || seen.current.has(id) ||
+          seen.current.size >= 4096 || calls.size >= 8) return fail("invalid_request")
+      seen.current.add(id)
+      if (op !== "availability" && op !== "start") return fail("invalid_request")
+      if (op === "start" && busy.current) return fail("unavailable")
+      if (op === "start" && (!opts || typeof opts !== "object" || Array.isArray(opts) ||
+          Object.keys(opts).some(key => !["personality", "language", "instructions", "maxDurationSeconds"].includes(key)) ||
+          (opts.personality !== undefined && opts.personality !== "user") ||
+          (opts.language !== undefined && opts.language !== "auto") ||
+          (opts.instructions !== undefined && (typeof opts.instructions !== "string" || opts.instructions.length > 2000)) ||
+          (opts.maxDurationSeconds !== undefined && (typeof opts.maxDurationSeconds !== "number" ||
+            !Number.isSafeInteger(opts.maxDurationSeconds) || opts.maxDurationSeconds < 1)))) return fail("invalid_request")
+
+      const controller = new AbortController()
+      const { signal } = controller
+      let session: CompanionSession | undefined
+      let closed = false
+      const current = () => !closed && !document.hidden && frame.current === element && event.source === element.contentWindow
+      const finish = (type: "ended" | "error" | "availability", value?: unknown) => {
+        if (closed) return
+        closed = true
+        clearTimeout(timer)
+        calls.delete(stop)
+        if (op === "start") busy.current = false
+        port.postMessage(type === "error" ? { type, code: "unavailable" } : { type, value })
+        port.close()
+        controller.abort()
+        try { session?.stop() } catch { /* already closed */ }
+      }
+      const stop = () => finish(session ? "ended" : "error")
+      const timer = setTimeout(stop, op === "start" ? 175000 : 25000)
+      calls.add(stop)
+      port.onmessage = ({ data }) => {
+        if (data === "stop" || !current()) return stop()
+        if (!session) return
+        try {
+          if (data === "mute" || data === "unmute") session.mute(data === "mute")
+          if (data === "interrupt") session.interrupt()
+        } catch { finish("error") }
+      }
+      if (op === "availability") {
+        void api<Record<string, unknown>>(`/api/companion?pluginId=${encodeURIComponent(pluginId)}`, {
+          signal, cache: "no-store",
+        }).then(info => current() ? finish("availability", publicVoiceInfo(info)) : stop()).catch(stop)
+        return
+      }
+      busy.current = true
+      window.dispatchEvent(new CustomEvent("ob-companion-open", { detail: {
+        pluginId, signal,
+        ...(opts?.instructions !== undefined && { instructions: opts.instructions }),
+        ...(opts?.maxDurationSeconds !== undefined && { maxDurationSeconds: opts.maxDurationSeconds }),
+        resolve(next: CompanionSession) {
+          if (session === next) return
+          if (session || !current()) {
+            next.stop()
+            return
+          }
+          clearTimeout(timer)
+          session = next
+          port.postMessage({ type: "started" })
+        },
+        reject(_error: Error) { if (!session) finish("error") },
+        emit(type: string, data?: unknown) {
+          if (!current()) return stop()
+          if (type === "ended" || type === "error") return finish(type)
+          if (!session) return
+          if (["listening", "thinking", "speaking", "interrupted"].includes(type)) port.postMessage({ type })
+          if (type === "audioLevel" && Number.isFinite(data)) port.postMessage({ type, value: data })
+          if (type === "transcript" && data && typeof data === "object") {
+            const { role, text } = data as Record<string, unknown>
+            if ((role === "user" || role === "assistant") && typeof text === "string")
+              port.postMessage({ type, value: { role, text } })
+          }
+        },
+      } }))
+    }
+    window.addEventListener("message", receive)
+    window.addEventListener("pagehide", reset)
+    document.addEventListener("visibilitychange", hidden)
+    element.addEventListener("load", reset)
+    return () => {
+      window.removeEventListener("message", receive)
+      window.removeEventListener("pagehide", reset)
+      document.removeEventListener("visibilitychange", hidden)
+      element.removeEventListener("load", reset)
+      reset()
+    }
+  }, [frame, src, isolated, pluginId, allowed, visible])
+  return busy
+}
+
 // A new owner must never inherit the old document while its grant is minting.
 export function AppTab(props: AppTabProps) {
   const { identity, tab, passive, surface } = props
@@ -647,6 +788,11 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     retry: boolean
   } | null>(null)
   const frameRef = useRef<HTMLIFrameElement | null>(null)
+  const voice = usePluginVoicePermission(identity, tab.pluginId, tab.installId)
+  const { active } = usePaneNav()
+  const mobile = useMobile()
+  const voiceBusy = useFrameVoice(frameRef, phase === "ready" ? src : "", isolated, tab.pluginId,
+    voice, (active || !mobile) && (surface?.kind !== "floating" || surface.visible))
   const tabContextIdRef = useRef<string>("")
   const [mediaAsk, setMediaAsk] = useState<MediaAsk | null>(null)
   const askRef = useRef<MediaAsk | null>(null)
@@ -1023,6 +1169,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
               sessionStorage.setItem(UI_BUILD_KEY, build)
             } else if (seen !== build) {
               const busy =
+                voiceBusy.current ||
                 askRef.current !== null ||
                 askQueue.current.length > 0 ||
                 bridges.current.size > 0 ||
@@ -1060,8 +1207,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   launchRef.current = launch
   const host = useContext(WindowContext)
   const handoffHost = useContext(Handoff)
-  const bridgeHost = useRef({ tab, identity, host, handoffHost })
-  bridgeHost.current = { tab, identity, host, handoffHost }
+  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice })
+  bridgeHost.current = { tab, identity, host, handoffHost, voice }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -1106,6 +1253,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (surfaceRef.current?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
+      if (bridgeHost.current.voice) capabilities.push("voice", "voice.availability", "voice.start")
       capabilities.push("apps", "apps.request", "apps.handle")
       capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
       if (host) {
@@ -1127,6 +1275,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (resources.length) capabilities.push("resources", ...resources.map(name => `resources.${name}`))
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame])
+  useEffect(postCapabilities, [postCapabilities, voice])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,
@@ -1692,6 +1841,8 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       <iframe
         key={JSON.stringify([identity, tab.installId, src])}
         data-tour-frame={tab.pluginId}
+        data-tour-tab={tab.key}
+        data-tour-path={tab.path ?? '/'}
         ref={frameRef}
         title={tab.title}
         src={src}

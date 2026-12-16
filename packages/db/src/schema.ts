@@ -693,9 +693,13 @@ export type QuestionSpec = {
   context: string
   options: string[]
   recommended: number | null
+  /** Server-defined choice of guidance or assistance for this task only. */
+  helpMode?: "en" | "fr"
   /** The user's hands are needed on the agent's screen (a sign-in, a human
    * check): the answer says whether they did it. */
   screen?: boolean
+  /** Server-issued, public description only. No form answers or cookies. */
+  signIn?: { origin: string; report: string; recovery?: string }
 }
 
 export const agentQuestions = sqliteTable(

@@ -1,5 +1,6 @@
 import { type RefObject, useLayoutEffect, useRef } from "react"
 import AgentOrb from "./AgentOrb"
+import { motionBudget } from "./orb-motion"
 import type { AmbientBed } from "./setup-ambient"
 
 type Mood = "idle" | "speaking" | "listening" | "thinking" | "success"
@@ -37,7 +38,8 @@ export function LayaScene({
     const c = element?.getContext("2d")
     if (!element || !slot || !c) return
     const reduced = window.matchMedia("(prefers-reduced-motion: reduce)")
-    const stars = Array.from({ length: 180 }, () => [
+    const budget = motionBudget()
+    const stars = Array.from({ length: budget.light ? 90 : 180 }, () => [
       Math.random(),
       Math.random(),
       Math.random(),
@@ -74,43 +76,69 @@ export function LayaScene({
       c.save()
       c.scale(side, 1)
       const l = width * 0.52
-      const shade = c.createLinearGradient(0, 0, l, 0)
-      shade.addColorStop(0, "#baaaff")
-      shade.addColorStop(0.56, side < 0 ? "#efbadf" : "#b9aaef")
-      shade.addColorStop(1, "#866899")
-      c.strokeStyle = shade
+      if (budget.light) {
+        c.strokeStyle = c.fillStyle = side < 0 ? "#dab4ec" : "#b9aaef"
+      } else {
+        const shade = c.createLinearGradient(0, 0, l, 0)
+        shade.addColorStop(0, "#baaaff")
+        shade.addColorStop(0.56, side < 0 ? "#efbadf" : "#b9aaef")
+        shade.addColorStop(1, "#866899")
+        c.strokeStyle = c.fillStyle = shade
+      }
+      c.lineWidth = 0.9
+      const phase = t * 0.32
       for (let i = 0; i < 4; i++) {
-        const k = i * 1.47 + side * 0.7,
-          phase = t * 0.32
-        for (let j = 0; j < 32; j++) {
-          const q = j / 31
-          c.globalAlpha =
-            (0.01 + 0.05 * Math.exp(-q * 7) + (j === 0 ? 0.21 : 0)) *
-            (1 - i * 0.12) *
-            (0.55 + 0.45 * dawn)
-          c.lineWidth = j === 0 ? 0.8 : 1.7
+        const k = i * 1.47 + side * 0.7
+        const wave = sin(k + phase)
+        const origin = 7 * wave
+        const a = -(31 + power * 20) * wave
+        const b = 93 * cos(k + phase * 0.75)
+        const end = -side * 45 + 58 * sin(k + phase * 0.8)
+        const spread = 32 + 27 * cos(k + 0.5 + phase)
+        const alpha = (1 - i * 0.12) * (0.55 + 0.45 * dawn)
+        // A bright edge and nested washes follow the same curves as the
+        // original 32 strands, without stroking the entire width 32 times.
+        for (const q of [1, 0.24, 0]) {
           c.beginPath()
-          c.moveTo(0, 7 * sin(k + phase))
-          c.bezierCurveTo(
-            l * 0.35,
-            -(31 + power * 20) * sin(k + phase) + q * 31,
-            l * 0.5,
-            93 * cos(k + phase * 0.75) + q * 18,
-            l * 1.04,
-            -side * 45 +
-              58 * sin(k + phase * 0.8) +
-              q * (32 + 27 * cos(k + 0.5 + phase)),
-          )
-          c.stroke()
+          c.moveTo(0, origin)
+          c.bezierCurveTo(l * 0.35, a, l * 0.5, b, l * 1.04, end)
+          if (q === 0) {
+            c.globalAlpha = 0.27 * alpha
+            c.stroke()
+          } else {
+            c.globalAlpha = (q === 1 ? 0.018 : 0.045) * alpha
+            c.lineTo(l * 1.04, end + q * spread)
+            c.bezierCurveTo(l * 0.5, b + q * 18, l * 0.35, a + q * 31, 0, origin)
+            c.fill()
+          }
         }
       }
       c.restore()
     }
 
+    const sizeCanvas = () => {
+      // Keep the soft background within a pixel budget even on HiDPI screens.
+      const ratio = Math.min(
+        budget.light ? 1 : 1.5,
+        window.devicePixelRatio || 1,
+        Math.sqrt((budget.light ? 640_000 : 1_600_000) / (width * height)),
+      )
+      const w = Math.round(width * ratio), h = Math.round(height * ratio)
+      if (element.width !== w) element.width = w
+      if (element.height !== h) element.height = h
+    }
+
     const draw = (now: number) => {
+      if (document.hidden || !width || !height) return
       const motion = !reduced.matches
+      if (motion) frame = requestAnimationFrame(draw)
+      if (motion && last && now - last < 32) return
+      if (motion && last && budget.adapt(now - last)) {
+        stars.length = 90
+        sizeCanvas()
+      }
       const t = motion ? now / 1000 : 1.8
-      const dt = Math.min(0.06, (now - last) / 1000)
+      const dt = Math.max(0, Math.min(0.1, (now - last) / 1000))
       const blend = motion && last ? 1 - Math.exp(-dt * 6) : 1
       const { mood, leaving, awake } = state.current
       const box = slot.getBoundingClientRect()
@@ -129,6 +157,7 @@ export function LayaScene({
         orb.current.style.opacity = String(Math.min(1, Math.max(0, (y - 42) / 55)))
       }
       last = now
+      c.setTransform(element.width / width, 0, 0, element.height / height, 0, 0)
       c.clearRect(0, 0, width, height)
       c.save()
       c.translate(width / 2, y)
@@ -154,24 +183,30 @@ export function LayaScene({
             (1 - pull) +
           sin(orbit) * radius * pull
         const lum = (0.48 + 0.36 * sin(t * 0.48 + a)) * (pull || r)
-        if (r > 0.85) bloom(c, px, py, 7, "255,191,223", lum * 0.35)
-        c.fillStyle = `rgba(255,222,245,${lum})`
+        c.globalAlpha = lum
+        if (r > 0.85) bloom(c, px, py, 7, "255,191,223", 0.35)
+        c.fillStyle = "#ffdef5"
         c.beginPath()
         c.arc(px, py, r * r * 1.1 + 0.35, 0, tau)
         c.fill()
       }
       c.restore()
-      if (motion && !document.hidden) frame = requestAnimationFrame(draw)
     }
     const resize = () => {
       cancelAnimationFrame(frame)
+      if (document.hidden) return
+      const previousWidth = width, previousHeight = height
       width = element.clientWidth
       height = element.clientHeight
-      const ratio = Math.min(2, window.devicePixelRatio || 1)
-      element.width = width * ratio
-      element.height = height * ratio
-      c.setTransform(ratio, 0, 0, ratio, 0, 0)
+      if (!width || !height) return
+      if (width !== previousWidth || height !== previousHeight) last = 0
+      if (!last) sizeCanvas()
       draw(performance.now())
+    }
+    const resume = () => {
+      // Snap both layers to the current slot before restarting interpolation.
+      last = 0
+      resize()
     }
     const pulse = () => {
       impulse = performance.now() / 1000
@@ -187,15 +222,19 @@ export function LayaScene({
     const stage = slot.closest(".laya-stage")
     stage?.addEventListener("click", pulse)
     stage?.addEventListener("scroll", redraw, true)
-    document.addEventListener("visibilitychange", resize)
-    reduced.addEventListener("change", resize)
+    document.addEventListener("visibilitychange", resume)
+    window.addEventListener("pageshow", resume)
+    element.addEventListener("contextrestored", resume)
+    reduced.addEventListener("change", resume)
     return () => {
       observer.disconnect()
       cancelAnimationFrame(frame)
       stage?.removeEventListener("click", pulse)
       stage?.removeEventListener("scroll", redraw, true)
-      document.removeEventListener("visibilitychange", resize)
-      reduced.removeEventListener("change", resize)
+      document.removeEventListener("visibilitychange", resume)
+      window.removeEventListener("pageshow", resume)
+      element.removeEventListener("contextrestored", resume)
+      reduced.removeEventListener("change", resume)
     }
   }, [sound, orb, landingSize])
   return (

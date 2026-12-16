@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react"
-import { api } from "../api"
+import { api, ensureDesktopReady } from "../api"
 import { searchParam, useBackLayer, usePaneNav } from "../back-nav"
 import { useDirtyFlag } from "../dirty-form"
 import { confirmDiscard } from "../discard-guard"
@@ -287,6 +287,8 @@ export function Ide({
   const { mode } = useThemeMode()
   const vscode = useMemo(() => vscodeTheme(mode), [mode])
   const [root, setRoot] = useState<TreeEntry[] | null>(null)
+  const [treeError, setTreeError] = useState("")
+  const [quickError, setQuickError] = useState("")
   const [children, setChildren] = useState<Record<string, TreeEntry[]>>({})
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [tabs, setTabs] = useState<string[]>([])
@@ -371,19 +373,16 @@ export function Ide({
   )
 
   const refreshTree = useCallback(async () => {
+    setTreeError("")
     try {
       const entries = await listDir(project.path)
       setRoot(entries)
-      return entries
     } catch (error) {
-      setRoot([])
-      showToast(
+      setTreeError(
         error instanceof Error ? error.message : "could not list the project",
-        true,
       )
-      return []
     }
-  }, [listDir, project.path, showToast])
+  }, [listDir, project.path])
 
   /** Re-list specific directories after file events without touching others. */
   const refreshDirs = useCallback(
@@ -502,14 +501,7 @@ export function Ide({
   }, [flushTouchedDebounced, project.path, subscribe])
 
   useEffect(() => {
-    let alive = true
-    void refreshTree().then((entries) => {
-      if (alive && entries.length > 0) return
-      // keep the (possibly empty) root; nothing else to prime
-    })
-    return () => {
-      alive = false
-    }
+    void refreshTree()
   }, [refreshTree])
 
   const openFile = useCallback(
@@ -593,6 +585,7 @@ export function Ide({
     if (value === snapshot.saved[path]) return
     setSaving(true)
     try {
+      await ensureDesktopReady()
       await api(
         `/api/projects/${snapshot.project.id}/file?path=${encodeURIComponent(path)}`,
         {
@@ -654,13 +647,14 @@ export function Ide({
 
   const ensureQuickFiles = useCallback(async () => {
     if (quickFiles) return
+    setQuickError("")
     try {
       const body = await api<{ files?: string[] }>(
         `/api/projects/${project.id}/search`,
       )
       setQuickFiles(body.files ?? [])
-    } catch {
-      setQuickFiles([])
+    } catch (error) {
+      setQuickError(error instanceof Error ? error.message : "Search failed")
     }
   }, [project.id, quickFiles])
 
@@ -988,7 +982,11 @@ export function Ide({
                   },
                 }}
               >
-                {root === null ? (
+                {treeError ? (
+                  <div role="alert" style={{ padding: 12 }}>
+                    {treeError} <button type="button" onClick={refreshTree}>Retry</button>
+                  </div>
+                ) : root === null ? (
                   <Box
                     sx={{
                       display: "flex",
@@ -1212,7 +1210,12 @@ export function Ide({
                   </Box>
                 )
               ) : null}
-              {!loadingFile && active && !activePreview && active !== null ? (
+              {!loadingFile && active && !activePreview && saved[active] === undefined ? (
+                <div role="alert" style={{ padding: 16 }}>
+                  Could not load {baseName(active)}. <button type="button" onClick={() => openFile(active)}>Retry</button>
+                </div>
+              ) : null}
+              {!loadingFile && active && !activePreview && saved[active] !== undefined ? (
                 draft[active] !== undefined ? (
                   <Editor
                     path={active}
@@ -1580,7 +1583,11 @@ export function Ide({
                     }}
                   />
                   <Box sx={{ overflowY: "auto", paddingBottom: 1 }}>
-                    {quickFiles === null ? (
+                    {quickError ? (
+                      <div role="alert" style={{ padding: 12 }}>
+                        {quickError} <button type="button" onClick={ensureQuickFiles}>Retry</button>
+                      </div>
+                    ) : quickFiles === null ? (
                       <Box
                         sx={{
                           padding: "6px 18px",

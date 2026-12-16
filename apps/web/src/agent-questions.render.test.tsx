@@ -174,6 +174,35 @@ test("a conversation's request is answered in place, marks the thread, and its c
   }
 })
 
+for (const [lang, label, answer] of [
+  ["en", "Show me how", { action: "choice", index: 0 }],
+  ["fr", "Faites-le pour moi", { action: "choice", index: 1 }],
+  ["en", "Cancel request", { action: "reject" }],
+] as const) {
+  test(`help mode: ${label} sends one answer directly from the chat card`, async () => {
+    const net = install([question({ spec: {
+      ...spec, kind: "decision", helpMode: lang, context: "",
+      options: lang === "en" ? ["Show me how", "Do it for me"] : ["Montrez-moi comment faire", "Faites-le pour moi"],
+    } })])
+    const view = await mount(<QuestionsProvider><ThreadQuestionCards threadId="ses_a" /></QuestionsProvider>)
+    try {
+      const card = must(view.container.querySelector("article"))
+      expect(card.lang).toBe(lang)
+      expect(card.querySelector("input,textarea")).toBeNull()
+      expect(buttons(card)).toHaveLength(3)
+      await act(async () => button(card, label).click())
+      await flush()
+      expect(net.calls.filter(c => c.path.endsWith("/answer"))).toEqual([
+        { path: "/api/questions/q1/answer", body: answer },
+      ])
+      expect(view.container.querySelector("article")).toBeNull()
+    } finally {
+      await view.close()
+      net.restore()
+    }
+  })
+}
+
 test("a choice is sent as chosen, and an automation's request keeps its wording", async () => {
   const net = install([
     question({

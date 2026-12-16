@@ -243,6 +243,7 @@ import {
   ensureThreadScreen,
   resolveRootSession,
   screenHeld,
+  screenHeldBounded,
   setScreenHold,
 } from "./screens"
 import { secretRequests } from "./secret-requests"
@@ -273,6 +274,7 @@ import {
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handleThreadDirs } from "./thread-dirs"
 import { askThread, resumeThread, withCoordinators } from "./thread-questions"
+import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
 import { handleThreadQueue, isThreadQueuePath, ordinaryMessageThread } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
@@ -2185,6 +2187,8 @@ async function api(
         isCouncilsPath ||
         isThreadPath ||
         isOpencodeRead ||
+        isProjectManage ||
+        isMedia ||
         isAskPath
       )
         holdOpen?.()
@@ -2222,7 +2226,7 @@ async function api(
         if (handled) return handled
         return json({ error: "not found" }, 404)
       }
-      if(toursPath)return handleTours(req,url,db,agent,true)
+      if(toursPath)return handleTours(req,url,db,agent,true,(nonce: string)=>hub.emit(agent.id,{type:'tours.context',properties:{nonce}}))
       if(packsPath){holdOpen?.();return handlePacks(req,db,agent,true,hub)}
       if (isCatalogDirsPath) {
         const handled = handleCatalogDirs(req, url, db, agent, hub)
@@ -2347,7 +2351,16 @@ async function api(
     holdOpen?.()
     return handleModelInventory(req, url, db, user)
   }
-  if (isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead)
+  // Authenticated desktop calls can wait for the same cold start. Keep the
+  // listener alive through that wait without acquiring a desktop here.
+  if (
+    isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead ||
+    isMedia || isThreadQueuePath(url.pathname) ||
+    /^\/api\/(projects|mcp|providers|models?|thinking|reports|hardware|opencode|desktop)(\/|$)/.test(url.pathname) ||
+    url.pathname === "/api/preview/frame" ||
+    url.pathname === "/api/personas/skill-catalog" ||
+    /^\/api\/workspace\/(image|video|model3d|file)$/.test(url.pathname)
+  )
     holdOpen?.()
   // Two-factor management is session-only (never the desktop LLM token)
   // and every mutation re-checks the account password inside the handler.
@@ -2517,6 +2530,12 @@ async function api(
       req.headers.get("sec-fetch-site") === "cross-site"
     )
       return json({ error: "forbidden" }, 403)
+    const signIn = /^\/api\/questions\/([a-f0-9-]+)\/sign-in$/.exec(url.pathname)
+    if (signIn?.[1]) {
+      holdOpen?.()
+      return handleSignIn(req, db, hub, signIn[1], user.id, sha256(readCookie(req)),
+        q => void resumeThread(db, hub, q).catch(() => {}))
+    }
     const body = await readJson(req)
     if (url.pathname === "/api/questions/shown") {
       const ids = body?.ids
@@ -2611,6 +2630,7 @@ async function api(
     const session = db.sessionByHash(sha256(token))
     if (session) {
       db.deleteSession(session.id)
+      closeBrowserSignIns(sha256(token))
       if (session.expiresAt > Date.now())
         void dispatchPluginLifecycle(db, session.userId, "user.logout")
     }
@@ -2818,6 +2838,30 @@ async function api(
       held: await screenHeld(user.id, root),
     })
   }
+  if (url.pathname === "/api/desktop/screen/live" && req.method === "POST") {
+    holdOpen?.()
+    const { sessionId, sdp } = await readJson(req)
+    if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 32768 || typeof sessionId !== "string") {
+      throw new HttpError(400, "Invalid screen offer", "invalid_offer")
+    }
+    // Direct WebRTC sessions cannot enforce the shared model/quota policy.
+    if (getTeamConfig(db).mode === "team") throw new HttpError(403, "Live Assist requires personal mode", "team_locked")
+    const vault = effectiveUserKey(db, user.id, "openai")
+    if (!vault?.apiKey || (vault.baseUrl && !/^https:\/\/api\.openai\.com(\/v1)?\/?$/.test(vault.baseUrl))) {
+      throw new HttpError(400, "Set a direct OpenAI API key in Config → Keys", "openai_key_required")
+    }
+    if ((await screenHeldBounded(user.id, sessionId)) !== "held") throw new HttpError(409, "Take control first", "screen_not_held")
+    const form = new FormData()
+    form.set("sdp", sdp)
+    form.set("session", JSON.stringify({ type: "realtime", model: "gpt-realtime", output_modalities: ["text"], audio: { input: { turn_detection: null } } }))
+    const answer = await fetch("https://api.openai.com/v1/realtime/calls", {
+      method: "POST", headers: { Authorization: `Bearer ${vault.apiKey}` }, body: form,
+      redirect: "error", signal: AbortSignal.any([req.signal, AbortSignal.timeout(15000)]),
+    }).catch(() => null)
+    const reply = answer?.ok ? await answer.text() : ""
+    if (!reply.startsWith("v=0")) throw new HttpError(502, `OpenAI Realtime unavailable (${answer?.status ?? "connection failed"})`, "live_unavailable")
+    return json({ sdp: reply })
+  }
   if (url.pathname === "/api/desktop/screen/hold" && req.method === "GET") {
     if ((await desktopPhase(user.id)) !== "running") {
       return json({ sessionId: "", held: false })
@@ -2948,7 +2992,9 @@ async function api(
     return json({ ok: true })
   }
   if (url.pathname === "/api/hardware" && req.method === "GET") {
-    await ensure(user, db)
+    if (url.searchParams.get("passive") !== "1") await ensure(user, db)
+    else if ((await desktopPhase(user.id)) !== "running")
+      return json({ error: "Bureau en veille. Actualisez pour le démarrer." }, 503)
     return json(await hardwareStats(user.id, db))
   }
   if (url.pathname === "/api/desktop/apps/launch" && req.method === "POST") {
@@ -4019,7 +4065,7 @@ async function api(
       const base = await opencodeBase(user.id)
       const upstream = await fetch(
         opencodeFileUrl(base, "list", project.path, path),
-        { headers: basic(desktop.opencodePassword) },
+        { headers: basic(desktop.opencodePassword), signal: AbortSignal.timeout(30_000) },
       )
       if (!upstream.ok) return json({ error: "listing failed" }, 502)
       return new Response(upstream.body, {
@@ -4039,7 +4085,7 @@ async function api(
       const base = await opencodeBase(user.id)
       const upstream = await fetch(
         opencodeFileUrl(base, "content", project.path, path),
-        { headers: basic(desktop.opencodePassword) },
+        { headers: basic(desktop.opencodePassword), signal: AbortSignal.timeout(30_000) },
       )
       if (!upstream.ok) return json({ error: "not found" }, 404)
       const body = (await upstream.json().catch(() => null)) as {
@@ -4136,7 +4182,7 @@ async function api(
     // catalog: an empty list reads as "no provider can be added" and
     // hides a broken desktop OpenCode (same rule as connectedModels).
     const providerJson = async (path: string) => {
-      const res = await fetch(`${base}${path}`, { headers })
+      const res = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(15_000) })
       if (!res.ok)
         throw new HttpError(
           502,

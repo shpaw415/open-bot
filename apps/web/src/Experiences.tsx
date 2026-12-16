@@ -2,6 +2,7 @@ import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useState } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import Stack from "./stack"
@@ -132,6 +133,7 @@ export function Experiences() {
       <Stack spacing={1.5}>
         <div>
           <Button
+            {...tourTarget('memory.experiences')}
             disabled={busy || !!dirty}
             onClick={() =>
               run(async () => {
@@ -296,6 +298,7 @@ export function Experiences() {
               <>
                 {!!data.items.length && (
                   <input
+                    {...tourTarget('memory.filter')}
                     type="search"
                     style={field}
                     aria-label="Filter experiences"

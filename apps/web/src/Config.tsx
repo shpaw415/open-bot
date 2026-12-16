@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api, type Me } from "./api"
 import { Backup } from "./Backup"
 import { ConfigSection } from "./ConfigSection"
@@ -302,6 +303,7 @@ function DefaultModelSection({
           </Typography>
         ) : (
           <Select
+            {...tourTarget('chat.default.effort')}
             name="thinking-effort"
             disabled={saving || !choice}
             label={CONFIG_CHAT.effortTitle}
@@ -321,6 +323,7 @@ function DefaultModelSection({
         )}
         <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap" }}>
           <Button
+            {...tourTarget('chat.default.save')}
             variant="contained"
             disabled={
               saving ||
@@ -355,6 +358,7 @@ function DefaultModelSection({
             </Chip>
           ) : null}
           <Button
+            {...tourTarget('chat.reload')}
             variant="text"
             disabled={loading || saving}
             onClick={reload}
@@ -459,6 +463,7 @@ function StepCapSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
         />
         <Stack direction="row" spacing={1}>
           <Button
+            {...tourTarget('chat.limit.save')}
             variant="contained"
             disabled={saving || !dirty || conflict}
             onClick={() => void save()}
@@ -553,6 +558,7 @@ function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
           </Alert>
         ) : null}
         <Select
+          {...tourTarget('language.select')}
           name="instance-language"
           disabled={saving}
           label="Langue"
@@ -570,6 +576,7 @@ function LanguageSection({ me, onChanged }: { me: Me; onChanged: () => void }) {
         </Select>
         <Stack direction="row" spacing={1}>
           <Button
+            {...tourTarget('language.save')}
             variant="contained"
             disabled={saving || !dirty || conflict}
             onClick={() => void save()}
@@ -640,7 +647,7 @@ function renderSection(
             locked={lockedModel}
           />
           <details>
-            <summary>Paramètres avancés · Limite d’étapes</summary>
+            <summary {...tourTarget('chat.advanced')}>Paramètres avancés · Limite d’étapes</summary>
             <StepCapSection me={me} onChanged={onChanged} />
           </details>
         </>
@@ -908,7 +915,9 @@ export function Config({
               />
             </svg>
           </button>
-          <h1 tabIndex={-1}>{CONFIG_TAB_LABELS[activeTab]}</h1>
+          <h1 tabIndex={-1} {...(activeTab === 'account' && tourTarget('account.password'))}>
+            {CONFIG_TAB_LABELS[activeTab]}
+          </h1>
         </div>
         {!readOnly &&
           ["voice", "media", "memory", "nav", "providers", "security"].includes(

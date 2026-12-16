@@ -9,6 +9,8 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
+  ob-ask sign-in --session ID --origin HTTPS_ORIGIN (configured report only; no secrets)
+  ob-ask help-mode --session ID --title TASK --lang en|fr
   ob-ask question --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
   ob-ask choice --session ID --title TITLE --message TEXT [--context DETAILS] --option TEXT [--option TEXT]... [--recommended N] [--ttl 30m|2h|1d]
   ob-ask confirm --session ID --title TITLE --message TEXT [--context DETAILS] [--ttl 30m|2h|1d]
@@ -17,6 +19,7 @@ Usage:
 Asks the user of thread ID (your own session id — a conversation, a council
 member or a background job) and prints one JSON line. question is a free-text
 answer; choice is 2 to 8 options with an optional 1-based recommended one;
+help-mode asks who should do the named task, without granting approval;
 confirm is ONE exact action — its targets and consequences in --message.
 attention asks the user to take over this thread's screen (a sign-in, a code
 only they hold, a human check): the dashboard hands them the screen and their
@@ -47,6 +50,8 @@ need() {
 kind="$1"
 shift
 case "$kind" in
+  sign-in) mapped=sign-in ;;
+  help-mode) mapped=help-mode ;;
   question) mapped=information ;;
   choice) mapped=decision ;;
   confirm) mapped=approval ;;
@@ -64,6 +69,8 @@ case "$kind" in
 esac
 
 session=""
+lang=""
+origin=""
 title=""
 message=""
 context=""
@@ -72,6 +79,16 @@ recommended=""
 ttl=""
 while [ $# -gt 0 ]; do
   case "$1" in
+    --lang)
+      [ "$kind" = help-mode ] && [ $# -ge 2 ] || { usage; exit 2; }
+      lang=$2
+      shift 2
+      ;;
+    --origin)
+      [ $# -ge 2 ] || need "$1"
+      origin=$2
+      shift 2
+      ;;
     --session)
       [ $# -ge 2 ] || need "$1"
       session="$2"
@@ -123,6 +140,15 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+if [ "$kind" = help-mode ]; then
+  [ -n "$session" ] && [ -n "$title" ] && [ -z "$origin$message$context$options$recommended$ttl" ] || { usage; exit 2; }
+  case "$lang" in en|fr) ;; *) usage; exit 2 ;; esac
+  body=$(jq -cn --arg session "$session" --arg title "$title" --arg lang "$lang" \
+    '{kind:"help-mode",session:$session,title:$title,lang:$lang}')
+elif [ "$kind" = sign-in ]; then
+  [ -n "$session" ] && [ -n "$origin" ] || { usage; exit 2; }
+  body=$(jq -cn --arg session "$session" --arg origin "$origin" '{kind:"sign-in",session:$session,origin:$origin}')
+else
 [ -n "$session" ] && [ -n "$title" ] && [ -n "$message" ] || {
   echo "ob-ask: --session, --title and --message are required" >&2
   usage
@@ -158,6 +184,7 @@ body=$(jq -cn --arg session "$session" --arg kind "$mapped" \
   '{session:$session, kind:$kind, title:$title, question:$question,
     context:$context, options:$options, recommended:$recommended,
     ttl:$ttl, screen:$screen}')
+fi
 
 # One request, never replayed: a lost answer is an unknown outcome, not a
 # failure, and repeating the ask could file it twice.

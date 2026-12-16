@@ -1,7 +1,9 @@
 import type {Db,User} from '@open-bot/db'
-import {keyOf,names,pages,parseTour,local,type Tour,type Catalog,type Progress} from '../../../packages/plugin-kit/src/tours'
+import {keyOf,parseTour,local,type Tour,type Catalog,type Progress} from '../../../packages/plugin-kit/src/tours'
 import {builtins} from './tour-lessons'
-import {teamMode} from './team'
+import {getTeamConfig} from './team'
+import {tourCatalog} from './tour-catalog'
+import {requestTourContext,acceptTourContext} from './tour-context'
 import {reply} from './setup'
 
 const json=Response.json
@@ -19,16 +21,42 @@ export function stats(records:Progress[]){
   return {rate:Math.round(completed*100/final.length),exits:Object.fromEntries([...exits].filter(([,n])=>n>=5))}
 }
 
-export async function handleTours(req:Request,url:URL,db:Db,user:User,agent=false){
-  const admin=user.role==='admin',team=teamMode(db)==='team'
+export async function handleTours(req:Request,url:URL,db:Db,user:User,agent=false,emit?:(nonce:string)=>void){
+  const config=getTeamConfig(db),admin=user.role==='admin',team=config.mode==='team'
   const body=req.method==='GET'?{}:await req.json().catch(()=>null)
   if(!body||typeof body!=='object')return bad('Invalid request')
   const org='tour:organization:catalog', custom=`tour_custom:${user.id}`
   const list=(key:string)=>read<Tour[]>(db,key,[])
-  const tours=[...builtins.filter(t=>admin||t.group!=='admin'),...list(org),...list(custom),...db.installedPlugins(user.id).flatMap(p=>p.enabled?(p.applied?.tours??[]) as Tour[]:[])]
-  if(team)tours.push(...list(`pack_tours:${user.id}`))
+  const plugins=db.installedPlugins(user.id)
+  const catalog=tourCatalog({admin,team,locked:team&&!admin&&config.lockModelPicker},plugins)
+  const {hostNames:names,hostPages:pages,registered}=catalog
+  const parse=(raw:unknown,shared=false)=>catalog.check(parseTour(raw,shared?'org':'personal',undefined,[],
+    (page,name)=>registered(page,name)&&(!shared||pages.includes(page)&&page!=='/admin')))
+  if(req.method==='POST'&&body.op==='context'){
+    if(agent)return bad('Dashboard only',403)
+    return acceptTourContext(user.id,body,names,pages)?json({ok:true}):bad('No matching request',409)
+  }
+  if(req.method==='GET'&&url.searchParams.has('ui')){
+    const op=url.searchParams.get('ui')!,q=url.searchParams.get('q')??''
+    if(op==='context'&&agent&&emit)return json(await requestTourContext(user.id,emit),{headers:{'Cache-Control':'no-store'}})
+    try{
+      if(op==='draft'){
+        const draft=catalog.draft(url.searchParams.getAll('target'))
+        parse(draft)
+        return json(draft)
+      }
+      return json(catalog.query(op,q))
+    }catch(e){return bad(String(e))}
+  }
+  const available=(t:Tour)=>{
+    if(!t.steps.every(s=>[s.target??'page',...s.targets??[]].every(n=>registered(s.page,n))))return false
+    try{catalog.check(t);return true}catch{return false}
+  }
+  const tours=[...builtins.filter(t=>admin||t.group!=='admin').map(t=>({...t,steps:t.steps.filter(s=>!s.optional||!s.target||registered(s.page,s.target))})),
+    ...list(org).filter(available),...list(custom).filter(available),...plugins.flatMap(p=>p.enabled?(p.applied?.tours??[]) as Tour[]:[])]
+  if(team)tours.push(...list(`pack_tours:${user.id}`).filter(available))
   if(req.method==='GET'){
-    if(agent)return json({tours,names,pages:pages.filter(p=>p!=='/admin')})
+    if(agent)return json({tours,names,pages,targets:catalog.rows.map(({id,page,target})=>({id,page,target}))})
     if(url.searchParams.has('stats')){
       if(!admin)return bad('Admin only',403)
       const all=db.listUsers().map(u=>personal(db,u.id).progress)
@@ -41,7 +69,7 @@ export async function handleTours(req:Request,url:URL,db:Db,user:User,agent=fals
     const shared=body.op==='org'
     if(shared&&(!admin||agent))return bad('Admin only',403)
     try{
-      const tour=parseTour(body.tour,shared?'org':'personal')
+      const tour=parse(body.tour,shared)
       if(body.op!=='validate'){
         const key=shared?org:custom
         const others=list(key).filter(t=>t.id!==tour.id)

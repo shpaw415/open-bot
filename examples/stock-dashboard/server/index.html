@@ -18,18 +18,19 @@
         <div id="preview"></div>
       </div>
       <form id="add">
-        <input name="name" id="name-input" placeholder="Item name" required />
+        <input name="name" id="name-input" data-ob-tour="stock.name" placeholder="Item name" required />
         <input
           name="qty"
           type="number"
           min="0"
           id="qty-input"
+          data-ob-tour="stock.quantity"
           placeholder="Qty"
           required
         />
-        <button id="add-button">Add</button>
+        <button id="add-button" data-ob-tour="stock.add">Add</button>
       </form>
-      <table>
+      <table data-ob-tour="stock.list">
         <thead>
           <tr>
             <th id="th-item">Item</th>

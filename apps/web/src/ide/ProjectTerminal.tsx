@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react"
 import { useThemeMode } from "../theme"
+import { ensureDesktopReady } from "../api"
 import { monoFont, terminalTheme, useVscode } from "./theme"
 import type { ProjectInfo } from "./types"
 
@@ -81,6 +82,14 @@ export function ProjectTerminal({
           ws.send(JSON.stringify({ op: "resize", cols, rows }))
       })
 
+      term.write("Connecting to desktop…\r\n")
+      try {
+        await ensureDesktopReady()
+      } catch (e) {
+        if (!disposed) term.write(`Desktop unavailable: ${String(e).replace(/[\x00-\x1f]/g, " ")}\r\nReopen the terminal to retry.\r\n`)
+        return
+      }
+      if (disposed) return
       const proto = location.protocol === "https:" ? "wss:" : "ws:"
       ws = new WebSocket(
         `${proto}//${location.host}/api/projects/${project.id}/terminal?cols=${term.cols || 80}&rows=${term.rows || 24}`,

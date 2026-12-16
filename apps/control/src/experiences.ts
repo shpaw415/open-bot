@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto"
 import type { Db, User } from "@open-bot/db"
+import { wakeDesktop } from "./desktop-wake"
+import { desktopPhase } from "./docker"
 import { builtinLoadsAllSkills, resolvePersona } from "./personas"
+import { sharedVikingActive } from "./team"
 import { fetchSessionStatusMap } from "./session-state"
 import { fetchJson, opencodeContext } from "./thread-queue"
 import {
@@ -124,6 +127,8 @@ export function rank(
 }
 
 export async function experienceStore(db: Db, user: User) {
+  if (!sharedVikingActive(db) && (await desktopPhase(user.id)) !== "running")
+    await wakeDesktop(db, user.id)
   const target = await resolveVikingTargetForUser(db, user.id, "user")
   const headers = await target.headersFor()
   const root = `viking://user/${target.shared ? vikingEmployeeUserId(user.id) : vikingUserId}/memories/experiences`

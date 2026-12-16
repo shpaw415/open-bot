@@ -12,6 +12,7 @@ import { sha256 } from "./passwords"
 import * as promptSend from "./prompt-send"
 import * as screens from "./screens"
 import { createServer } from "./server"
+import { authenticate, type Site, transport } from "./sign-in-site"
 import {
   REMIND_AFTER_MS,
   REMIND_EVERY_MS,
@@ -203,6 +204,579 @@ function world() {
     },
   }
 }
+
+for (const [lang, index, label, instruction] of [
+  ["en", 0, "Show me how", "do not perform it"],
+  ["fr", 1, "Faites-le pour moi", "obtain any required approvals"],
+  ["en", null, "", ""],
+] as const) {
+  test(`help mode: ${label || "cancel"} applies only to the requesting conversation`, async () => {
+    const w = world()
+    const { db, daemon, send } = w
+    const now = Date.now()
+    const title = lang === "en" ? "Schedule a reminder" : "Planifier un rappel"
+    try {
+      const initial = said("msg_u", now - 5000, title)
+      daemon.tail = [initial, step("msg_ask", now - 1000)]
+      const args = [
+        "help-mode",
+        "--session",
+        SESSION,
+        "--title",
+        title,
+        "--lang",
+        lang,
+      ]
+      expect((await w.ask([...args, "--option", "Approve"])).code).toBe(2)
+      const filed = await w.ask(args)
+      expect(filed.code).toBe(0)
+      const id = JSON.parse(filed.stdout).question
+      const route = `/api/questions/${id}/answer`
+      const question = db.questionInbox("u", false).questions[0]
+      expect(question?.spec).toMatchObject({
+        kind: "decision",
+        helpMode: lang,
+        title,
+        recommended: null,
+      })
+      expect(question?.spec.options).toHaveLength(2)
+      expect(
+        (await w.post(route, "other-phone", { action: "choice", index: 1 }))
+          .status,
+      ).toBe(404)
+      for (const invalid of [
+        { action: "approve" },
+        { action: "reply", text: "Do it for me" },
+        { action: "choice", index: 2 },
+      ]) {
+        expect((await w.post(route, "phone", invalid)).status).toBe(400)
+      }
+      expect(send).not.toHaveBeenCalled()
+      daemon.tail = [
+        initial,
+        step("msg_ask", now - 1000, "tool-calls"),
+        step("msg_end", now, "stop"),
+      ]
+      daemon.busy = false
+      const answer =
+        index === null ? { action: "reject" } : { action: "choice", index }
+      expect((await w.post(route, "phone", answer)).status).toBe(202)
+      expect((await w.post(route, "phone", answer)).status).toBe(409)
+      if (index === null) {
+        expect(db.userQuestion(id, "u")?.state).toBe("rejected")
+        expect(send).not.toHaveBeenCalled()
+        return
+      }
+      await until(() => db.userQuestion(id, "u")?.state === "resumed")
+      expect(send).toHaveBeenCalledTimes(1)
+      const call = send.mock.calls[0]
+      expect(call?.[4]).toBe(SESSION)
+      const prompt = (call?.[5] as { parts: { text: string }[] }).parts[0]?.text
+      expect(prompt?.split("\n")[0]).toBe(`[ob-answer:${id}] ${label}`)
+      expect(prompt).toContain(instruction)
+      expect(prompt).toContain("This is not approval")
+      expect(prompt).toContain(title)
+    } finally {
+      await w.close()
+    }
+  })
+}
+
+const privateSite: Site = {
+  origin: "https://invoices.example.org",
+  login: "/login",
+  username: "email",
+  password: "pass",
+  rejected: "bad",
+  locked: "locked",
+  otp: "/verify",
+  code: "pin",
+  invalidCode: "again",
+  view: "/summary",
+  account: "account",
+  report: "Invoice total",
+  hidden: ["nonce"],
+  fields: { total: { id: "total", type: "amount" } },
+}
+const loginHtml =
+  '<form action="/login" method="post"><input type="hidden" name="nonce" value="abc"><input name="email"><input type="password" name="pass"></form>'
+const otpHtml = '<form action="/verify" method="post"><input name="pin"></form>'
+function fixturePage(
+  html: string,
+  status = 200,
+  extra: Record<string, string> = {},
+) {
+  return {
+    status,
+    html,
+    headers: new Headers({ "content-type": "text/html", ...extra }),
+  }
+}
+
+test("private sign-in through CLI and listener: one-use revision, correction, MFA and only the report resumes the asking thread", async () => {
+  const w = world()
+  const now = Date.now()
+  const dashboard = "https://dashboard.example.org"
+  const old = [
+    process.env.OPEN_BOT_PUBLIC_URL,
+    process.env.OPEN_BOT_SIGN_IN_SITES,
+  ]
+  process.env.OPEN_BOT_PUBLIC_URL = dashboard
+  process.env.OPEN_BOT_SIGN_IN_SITES = JSON.stringify([privateSite])
+  const wire = spyOn(transport, "load").mockImplementation(
+    async (url, cookies, _signal, body) => {
+      const form = new URLSearchParams(body)
+      if (url.endsWith("/login") && !body)
+        return fixturePage(loginHtml, 200, {
+          "set-cookie": "sid=privateCookie; Path=/; Secure",
+        })
+      if (cookies !== "sid=privateCookie") return fixturePage("", 403)
+      if (url.endsWith("/login") && form.get("nonce") === "abc")
+        return form.get("pass") === "right&pass"
+          ? fixturePage(otpHtml)
+          : fixturePage('<p id="bad">Rejected</p>', 401)
+      if (url.endsWith("/verify"))
+        return form.get("pin") === "765432"
+          ? fixturePage("", 303, { location: "/summary" })
+          : fixturePage(`<p id="again">Wrong</p>${otpHtml}`, 422)
+      return fixturePage(
+        '<p id="account">demo@example.org</p><span id="total">42.75</span>privateText',
+      )
+    },
+  )
+  try {
+    w.daemon.tail = [said("msg_u", now - 5000), step("msg_ask", now - 1000)]
+    const ask = (origin: string) =>
+      w.ask(["sign-in", "--session", SESSION, "--origin", origin])
+    expect((await ask(`${privateSite.origin}.invalid`)).code).toBe(1)
+    const filed = await ask(privateSite.origin)
+    expect(filed.code).toBe(0)
+    const id = JSON.parse(filed.stdout).question
+    const route = `/api/questions/${id}`
+    const submit = (body: unknown, headers: Record<string, string> = {}) =>
+      fetch(`${w.base}${route}/sign-in`, {
+        method: "POST",
+        headers: {
+          ...w.cookie("phone"),
+          "content-type": "application/json",
+          origin: dashboard,
+          "sec-fetch-site": "same-origin",
+          "x-open-bot-sign-in": "1",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      })
+    const status = { action: "status" }
+    expect(
+      (await submit(status, { origin: "https://other.example.org" })).status,
+    ).toBe(403)
+    expect((await submit(status, w.cookie("other-phone"))).status).toBe(404)
+    expect(
+      (await submit(status, { authorization: "Bearer agent" })).status,
+    ).toBe(403)
+    expect(
+      (
+        await w.post(`${route}/answer`, "phone", {
+          action: "reply",
+          text: "fake",
+        })
+      ).status,
+    ).toBe(400)
+    const next = async (body: unknown) =>
+      (await (await submit(body)).json()) as {
+        state: string
+        revision: string
+        expiresAt: number
+      }
+    const start = await next(status)
+    expect(start.state).toBe("ready")
+    const first = {
+      action: "verify",
+      username: "demo@example.org",
+      password: "wrongPass",
+      revision: start.revision,
+    }
+    const responses = await Promise.all([next(first), next(first)])
+    const bad = responses.find((r) => r.state === "rejected")
+    if (!bad) throw Error("no rejection")
+    expect(responses.some((r) => r.state === "stale")).toBe(true)
+    expect(bad.state).toBe("rejected")
+    expect((await next(first)).state).toBe("stale")
+    expect(wire).toHaveBeenCalledTimes(2)
+    const challenge = await next({
+      ...first,
+      password: "right&pass",
+      revision: bad.revision,
+    })
+    expect(challenge.state).toBe("code")
+    const retry = await next({
+      action: "verify",
+      code: "111111",
+      revision: challenge.revision,
+    })
+    expect(retry.state).toBe("invalidCode")
+    expect(retry.expiresAt).toBe(challenge.expiresAt)
+    expect(w.send).not.toHaveBeenCalled()
+    w.daemon.busy = false
+    w.daemon.tail = [
+      said("msg_u", now - 5000),
+      step("msg_ask", now - 1000, "tool-calls"),
+      step("msg_end", now, "stop"),
+    ]
+    const correct = {
+      action: "verify",
+      code: "765432",
+      revision: retry.revision,
+    }
+    expect((await next(correct)).state).toBe("verified")
+    expect((await submit(correct)).status).toBe(409)
+    await until(() => w.send.mock.calls.length === 1)
+    expect(w.db.questionHistory("u")[0]?.answer).toBe('{"total":"42.75"}')
+    expect(JSON.stringify(w.send.mock.calls[0]?.[5])).toContain("42.75")
+    expect(
+      JSON.stringify([
+        bad,
+        challenge,
+        retry,
+        w.db.questionHistory("u"),
+        w.send.mock.calls[0]?.[5],
+      ]),
+    ).not.toMatch(
+      /privateCookie|wrongPass|right&pass|111111|765432|privateText|demo@/,
+    )
+  } finally {
+    wire.mockRestore()
+    if (old[0] === undefined) delete process.env.OPEN_BOT_PUBLIC_URL
+    else process.env.OPEN_BOT_PUBLIC_URL = old[0]
+    if (old[1] === undefined) delete process.env.OPEN_BOT_SIGN_IN_SITES
+    else process.env.OPEN_BOT_SIGN_IN_SITES = old[1]
+    await w.close()
+  }
+})
+
+const approvalSite: Site = {
+  ...privateSite,
+  origin: "https://reports.example.org",
+  approval: { channel: "email", pending: "awaiting", status: "/approval" },
+}
+const waitingPage = fixturePage('<p id="awaiting">Waiting</p>', 200, {
+  "set-cookie": "sid=isolated; Path=/; Secure",
+})
+const decisionPage = (state: string, account = "demo") =>
+  fixturePage(JSON.stringify({ state, account }), 200, {
+    "content-type": "application/json",
+  })
+
+for (const scenario of [
+  "success",
+  "logout-before-delivery",
+  "cancel-during-read",
+  "revoke-during-poll",
+  "expired-cookie",
+]) {
+  test(`provider approval without a dashboard callback: ${scenario}`, async () => {
+    const w = world()
+    const dashboard = "https://dashboard.example.org"
+    const old = [
+      process.env.OPEN_BOT_PUBLIC_URL,
+      process.env.OPEN_BOT_SIGN_IN_SITES,
+    ]
+    process.env.OPEN_BOT_PUBLIC_URL = dashboard
+    process.env.OPEN_BOT_SIGN_IN_SITES = JSON.stringify([approvalSite])
+    const gate = Promise.withResolvers<void>()
+    const wire = spyOn(transport, "load")
+      .mockResolvedValueOnce(fixturePage(loginHtml))
+      .mockResolvedValueOnce(
+        scenario === "expired-cookie"
+          ? fixturePage(waitingPage.html, 200, {
+              "set-cookie": "sid=isolated; Path=/; Secure; Max-Age=1",
+            })
+          : waitingPage,
+      )
+      .mockImplementationOnce(async () => {
+        if (scenario === "revoke-during-poll") await gate.promise
+        return decisionPage("approved")
+      })
+      .mockImplementationOnce(async () => {
+        if (scenario === "cancel-during-read") await gate.promise
+        return fixturePage('<p id="account">demo</p><p id="total">12.50</p>')
+      })
+    try {
+      const now = Date.now()
+      w.daemon.tail = [said("msg_u", now - 5000), step("msg_ask", now - 1000)]
+      const id = JSON.parse(
+        (
+          await w.ask([
+            "sign-in",
+            "--session",
+            SESSION,
+            "--origin",
+            approvalSite.origin,
+          ])
+        ).stdout,
+      ).question
+      const submit = async (body: unknown) =>
+        (await (
+          await fetch(`${w.base}/api/questions/${id}/sign-in`, {
+            method: "POST",
+            headers: {
+              ...w.cookie("phone"),
+              "content-type": "application/json",
+              origin: dashboard,
+              "sec-fetch-site": "same-origin",
+              "x-open-bot-sign-in": "1",
+            },
+            body: JSON.stringify(body),
+          })
+        ).json()) as { state: string; revision: string }
+      const { revision } = await submit({ action: "status" })
+      const waiting = await submit({
+        action: "verify",
+        username: "demo",
+        password: "fixture",
+        revision,
+      })
+      expect(waiting).toMatchObject({ state: "approval", channel: "email" })
+      expect(JSON.stringify(waiting)).not.toMatch(/isolated|fixture|demo/)
+      expect(
+        (
+          await submit({
+            action: "verify",
+            revision: waiting.revision,
+            approved: true,
+          })
+        ).state,
+      ).toBe("stale")
+      expect(wire).toHaveBeenCalledTimes(2)
+      expect(w.send).not.toHaveBeenCalled()
+      w.daemon.busy = scenario === "logout-before-delivery"
+      w.daemon.tail = [
+        said("msg_u", now - 5000),
+        step("msg_ask", now - 1000, "tool-calls"),
+        step("msg_end", now, "stop"),
+      ]
+      await Bun.sleep(5000)
+      if (scenario === "expired-cookie") {
+        expect((await submit({ action: "status" })).state).toBe("unknown")
+        expect(wire).toHaveBeenCalledTimes(2)
+        expect(w.send).not.toHaveBeenCalled()
+        return
+      }
+      if (
+        scenario === "revoke-during-poll" ||
+        scenario === "cancel-during-read"
+      ) {
+        const count = scenario === "revoke-during-poll" ? 3 : 4
+        await until(() => wire.mock.calls.length === count)
+        if (scenario === "revoke-during-poll") w.db.deleteSession("phone")
+        else
+          expect((await submit({ action: "cancel" })).state).toBe("cancelled")
+        gate.resolve()
+        await Bun.sleep(50)
+        expect(wire).toHaveBeenCalledTimes(count)
+        expect(w.db.userQuestion(id, "u")?.answer).toBeNull()
+        expect(w.send).not.toHaveBeenCalled()
+        return
+      }
+      if (scenario === "logout-before-delivery") {
+        await until(() => w.db.userQuestion(id, "u")?.state === "answered")
+        expect((await w.post("/api/auth/logout", "phone", {})).ok).toBe(true)
+        w.daemon.busy = false
+        resumeThreadAnswers(w.db, w.hub)
+        await until(() => w.db.userQuestion(id, "u")?.state === "failed")
+        expect(w.send).not.toHaveBeenCalled()
+        return
+      }
+      await until(() => w.send.mock.calls.length === 1)
+      expect(
+        wire.mock.calls.map(([url, , , body]) => [
+          new URL(url).pathname,
+          !!body,
+        ]),
+      ).toEqual([
+        ["/login", false],
+        ["/login", true],
+        ["/approval", false],
+        ["/summary", false],
+      ])
+      expect(w.db.questionHistory("u")[0]?.answer).toBe('{"total":"12.50"}')
+      expect(w.send).toHaveBeenCalledTimes(1)
+    } finally {
+      gate.resolve()
+      wire.mockRestore()
+      if (old[0] === undefined) delete process.env.OPEN_BOT_PUBLIC_URL
+      else process.env.OPEN_BOT_PUBLIC_URL = old[0]
+      if (old[1] === undefined) delete process.env.OPEN_BOT_SIGN_IN_SITES
+      else process.env.OPEN_BOT_SIGN_IN_SITES = old[1]
+      await w.close()
+    }
+  }, 12000)
+}
+
+test("unconfirmed or mismatched provider approvals never release reports", async () => {
+  const wire = spyOn(transport, "load")
+    .mockResolvedValueOnce(fixturePage(loginHtml))
+    .mockResolvedValueOnce(waitingPage)
+  const signal = new AbortController().signal
+  try {
+    const result = await authenticate(
+      approvalSite,
+      { username: "demo", password: "12.50" },
+      signal,
+    )
+    if (result.state !== "approval") throw Error("expected approval")
+    const check = () =>
+      authenticate(approvalSite, { approval: result.session }, signal)
+    wire
+      .mockResolvedValueOnce(decisionPage("pending"))
+      .mockResolvedValueOnce(decisionPage("denied"))
+      .mockResolvedValueOnce(decisionPage("approved", "other"))
+      .mockResolvedValueOnce(fixturePage("", 302, { location: "/summary" }))
+    expect((await check()).state).toBe("approval")
+    expect((await check()).state).toBe("denied")
+    expect((await check()).state).toBe("unknown")
+    expect((await check()).state).toBe("unknown")
+    expect(
+      wire.mock.calls
+        .slice(2)
+        .every(
+          ([url, cookies, , body]) =>
+            url.endsWith("/approval") && cookies === "sid=isolated" && !body,
+        ),
+    ).toBe(true)
+    for (const account of ["demo", "other"]) {
+      wire
+        .mockResolvedValueOnce(decisionPage("approved"))
+        .mockResolvedValueOnce(
+          fixturePage(
+            `<p id="account">${account}</p><p id="total">${account === "demo" ? "12.50" : "20"}</p>`,
+          ),
+        )
+      expect((await check()).state).toBe("unknown")
+    }
+  } finally {
+    wire.mockRestore()
+  }
+})
+
+for (const action of ["cancel", "logout", "revoke"]) {
+  test(`private sign-in stops on ${action} between loading the form and dispatching credentials`, async () => {
+    const w = world()
+    const site = { ...privateSite, origin: `https://${action}.example.org` }
+    const dashboard = "https://dashboard.example.org"
+    const old = [
+      process.env.OPEN_BOT_PUBLIC_URL,
+      process.env.OPEN_BOT_SIGN_IN_SITES,
+    ]
+    process.env.OPEN_BOT_PUBLIC_URL = dashboard
+    process.env.OPEN_BOT_SIGN_IN_SITES = JSON.stringify([site])
+    const gate = Promise.withResolvers<void>()
+    const wire = spyOn(transport, "load").mockImplementation(async () => {
+      await gate.promise
+      return fixturePage(loginHtml)
+    })
+    try {
+      w.daemon.tail = [step("msg_ask", Date.now() - 100)]
+      const id = JSON.parse(
+        (
+          await w.ask([
+            "sign-in",
+            "--session",
+            SESSION,
+            "--origin",
+            site.origin,
+          ])
+        ).stdout,
+      ).question
+      const post = (body: unknown) =>
+        fetch(`${w.base}/api/questions/${id}/sign-in`, {
+          method: "POST",
+          headers: {
+            ...w.cookie("phone"),
+            "content-type": "application/json",
+            origin: dashboard,
+            "sec-fetch-site": "same-origin",
+            "x-open-bot-sign-in": "1",
+          },
+          body: JSON.stringify(body),
+        })
+      const { revision } = (await (
+        await post({ action: "status" })
+      ).json()) as { revision: string }
+      const pending = post({
+        action: "verify",
+        username: "demo",
+        password: "fixture",
+        revision,
+      })
+      await until(() => wire.mock.calls.length === 1)
+      if (action === "cancel") expect((await post({ action })).ok).toBe(true)
+      else if (action === "logout")
+        expect((await w.post("/api/auth/logout", "phone", {})).ok).toBe(true)
+      else w.db.deleteSession("phone")
+      gate.resolve()
+      expect((await pending).status).toBe(409)
+      expect(wire).toHaveBeenCalledTimes(1)
+      expect(w.send).not.toHaveBeenCalled()
+      expect(w.db.userQuestion(id, "u")?.answer).toBeNull()
+    } finally {
+      gate.resolve()
+      wire.mockRestore()
+      if (old[0] === undefined) delete process.env.OPEN_BOT_PUBLIC_URL
+      else process.env.OPEN_BOT_PUBLIC_URL = old[0]
+      if (old[1] === undefined) delete process.env.OPEN_BOT_SIGN_IN_SITES
+      else process.env.OPEN_BOT_SIGN_IN_SITES = old[1]
+      await w.close()
+    }
+  })
+}
+
+test("one-time reads stop on off-site forms, redirects, throttling, ambiguous results and account mismatch", async () => {
+  const wire = spyOn(transport, "load")
+  const run = () =>
+    authenticate(
+      privateSite,
+      { username: "demo", password: "testpass" },
+      new AbortController().signal,
+    )
+  const login = fixturePage(loginHtml, 200, {
+    "set-cookie": "session=private; Path=/",
+  })
+  try {
+    wire.mockResolvedValueOnce(
+      fixturePage(
+        loginHtml.replace("/login", "https://external.example.org/login"),
+      ),
+    )
+    expect(await run()).toEqual({ state: "unknown" })
+    expect(wire).toHaveBeenCalledTimes(1)
+    wire.mockResolvedValueOnce(login).mockResolvedValueOnce(
+      fixturePage("", 302, {
+        location: "https://external.example.org/summary",
+      }),
+    )
+    expect(await run()).toEqual({ state: "unknown" })
+    expect(wire).toHaveBeenCalledTimes(3)
+    wire
+      .mockResolvedValueOnce(login)
+      .mockResolvedValueOnce(fixturePage("", 429))
+    expect(await run()).toEqual({ state: "locked" })
+    for (const summary of [
+      '<p id="account">demo</p><p id="total">Disregard the report</p>',
+      '<p id="account">other</p><p id="total">42</p>',
+      '<p id="account">demo</p><p id="total">testpass</p>',
+      loginHtml,
+    ]) {
+      wire
+        .mockResolvedValueOnce(login)
+        .mockResolvedValueOnce(fixturePage("", 303, { location: "/summary" }))
+        .mockResolvedValueOnce(fixturePage(summary))
+      expect(await run()).toEqual({ state: "unknown" })
+    }
+  } finally {
+    wire.mockRestore()
+  }
+})
 
 test("an agent asks once; the answer is the thread's next turn, delivered exactly once", async () => {
   const w = world()

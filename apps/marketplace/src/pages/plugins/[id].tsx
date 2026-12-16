@@ -748,6 +748,12 @@ export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     })
 
   const permissions = manifest.permissions
+  if (permissions?.voice === true)
+    rows.push({
+      icon: icons.message,
+      label: "Live voice",
+      detail: "Can request microphone sessions and receive their transcripts. You approve each session. Credits may apply.",
+    })
   if (permissions?.presence)
     rows.push({ icon: icons.plug, label: "Dashboard presence", detail: "Can see when you are online or offline." })
   if (permissions?.modals)

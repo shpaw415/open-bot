@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Db, MediaAlbum, MediaItem, MediaKind, User } from "@open-bot/db"
+import { wakeDesktop } from "./desktop-wake"
 import { desktopPhase, endpoint, opencodeExec } from "./docker"
 import { dataDir } from "./env"
 import { opencodeFileUrl } from "./projects"
@@ -260,14 +261,22 @@ async function deleteDesktopSources(
   return { deleted, warnings }
 }
 
+async function sourceDesktopReady(db: Db, userId: string) {
+  return (await desktopPhase(userId)) === "running" || wakeDesktop(db, userId)
+}
+
 async function deleteSourcesIfRequested(
   url: URL,
+  db: Db,
   userId: string,
   rows: Pick<MediaItem, "sourcePath">[],
 ): Promise<{ deleted: number; warnings: string[] }> {
   if (url.searchParams.get("source") !== "1")
     return { deleted: 0, warnings: [] }
-  if ((await desktopPhase(userId)) !== "running")
+  if (!rows.some((row) => row.sourcePath && deletableSourcePath(row.sourcePath)))
+    return deleteDesktopSources(userId, rows)
+  // The vault copy is already gone. A failed wake is a source warning only.
+  if (!(await sourceDesktopReady(db, userId).catch(() => false)))
     return {
       deleted: 0,
       warnings: ["the desktop is not running — desktop files were kept"],
@@ -556,7 +565,7 @@ export async function handleMedia(
     db.deleteMediaItems(items.map((item) => item.id))
     for (const item of items) removeVaultFile(item.id)
     db.deleteMediaAlbum(album.id, user.id)
-    const sources = await deleteSourcesIfRequested(url, user.id, items)
+    const sources = await deleteSourcesIfRequested(url, db, user.id, items)
     hub.emit(user.id, { type: "media.changed" })
     return json({
       ok: true,
@@ -582,10 +591,9 @@ export async function handleMedia(
     if (!album) return json({ error: "album not found" }, 404)
     const path = vaultSourcePath(String(body.path ?? ""))
     if (!path) return json({ error: "the file must be under /home/agent" }, 400)
-    if ((await desktopPhase(user.id)) !== "running")
-      return json({ error: "desktop is not running" }, 409)
     const desktop = db.desktop(user.id)
-    if (!desktop) return json({ error: "desktop is not running" }, 409)
+    if (!desktop || !(await sourceDesktopReady(db, user.id)))
+      return json({ error: "desktop is not running" }, 409)
     let payload: unknown
     try {
       const base = await endpoint(user.id, "opencode", 4096)
@@ -633,7 +641,7 @@ export async function handleMedia(
     const row = db.deleteMediaItem(id, user.id)
     if (!row) return json({ error: "not found" }, 404)
     removeVaultFile(row.id)
-    const sources = await deleteSourcesIfRequested(url, user.id, [row])
+    const sources = await deleteSourcesIfRequested(url, db, user.id, [row])
     hub.emit(user.id, { type: "media.changed" })
     return json({
       ok: true,

@@ -9,6 +9,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import {
   ConfigItemCard,
@@ -21,6 +22,7 @@ import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
+import { CatalogRecovery, useEditorCatalog } from "./EditorCatalog"
 import { FaceIcon, LockIcon, PersonIcon } from "./icons"
 import Stack from "./stack"
 import { Tip } from "./Tip"
@@ -226,6 +228,41 @@ function entryGroupLabel(entry: ScopeEntry, dirs: ScopeGroup[]): string {
       : `From ${entry.pluginName}`
   if (entry.seed) return BUILTIN_LABEL
   return "Ungrouped"
+}
+
+export async function readScopeCatalog(signal: AbortSignal) {
+  const body = await api<{
+    skills?: {
+      name: string
+      description?: string
+      plugin?: { name: string } | null
+      group?: string | null
+      dirId?: string | null
+      seed?: boolean
+    }[]
+    mcp?: { name: string; plugin?: string | null; dirId?: string | null }[]
+    dirs?: { skill?: ScopeGroup[]; mcp?: ScopeGroup[] }
+    live?: boolean
+  }>("/api/personas/skill-catalog", { signal })
+  if (body.live === false) return null
+  return {
+    skills: (body.skills ?? []).map((skill) => ({
+      name: skill.name,
+      description: skill.description ?? "",
+      pluginName: skill.plugin?.name ?? null,
+      groupLabel: skill.group ?? null,
+      dirId: skill.dirId ?? null,
+      seed: skill.seed ?? false,
+    })),
+    mcp: (body.mcp ?? []).map((server) => ({
+      name: server.name,
+      description: "",
+      pluginName: server.plugin ?? null,
+      dirId: server.dirId ?? null,
+    })),
+    skillDirs: body.dirs?.skill ?? [],
+    mcpDirs: body.dirs?.mcp ?? [],
+  }
 }
 
 export function ScopePicker(props: {
@@ -436,7 +473,7 @@ export function ScopePicker(props: {
           placeholder="Search by name or description…"
           onChange={(event) => props.onFilter(event.currentTarget.value)}
         />
-        {props.catalogFailed ? (
+        {props.catalogFailed && !props.catalogLoading ? (
           <Alert severity="info" sx={{ py: 0.75 }}>
             The live list is unavailable — add entries by name below.
           </Alert>
@@ -669,15 +706,6 @@ export function Personalities() {
   // form closes silently and real edits ask before being dropped.
   const [pristine, setPristine] = useState<DraftSnapshot | null>(null)
   const [confirmId, setConfirmId] = useState("")
-  const [skillCatalog, setSkillCatalog] = useState<ScopeEntry[] | null>(null)
-  const [mcpCatalog, setMcpCatalog] = useState<ScopeEntry[] | null>(null)
-  const [skillDirs, setSkillDirs] = useState<ScopeGroup[]>([])
-  const [mcpDirs, setMcpDirs] = useState<ScopeGroup[]>([])
-  const [catalogFailed, setCatalogFailed] = useState(false)
-  // live:false is a sleeping desktop answering empty lists — not an error,
-  // but the grouped picker would look broken with no hint, so it degrades
-  // exactly like a failed catalog (info alert + manual add stay visible).
-  const [catalogLive, setCatalogLive] = useState(true)
   const [filter, setFilter] = useState("")
   const [manualName, setManualName] = useState("")
   const [mcpFilter, setMcpFilter] = useState("")
@@ -709,99 +737,34 @@ export function Personalities() {
   // The scope catalog is only needed inside the dialog; a failure falls back
   // to free-text entry and never blocks saving. Keyed by the persona the
   // dialog opened for, so keystrokes in the draft never refetch it.
-  const [catalogFor, setCatalogFor] = useState<string | null>(null)
+  const catalogFor = draft ? (draft.id ?? "new") : null
+  const scope = useEditorCatalog(catalogFor, readScopeCatalog)
+  const catalog = scope.data
   useEffect(() => {
-    if (!catalogFor) return
-    let cancelled = false
-    setSkillCatalog(null)
-    setMcpCatalog(null)
-    setCatalogFailed(false)
-    setCatalogLive(true)
+    if (catalogFor === null) return
     setFilter("")
     setManualName("")
     setMcpFilter("")
     setManualMcp("")
-    api<{
-      skills?: {
-        name: string
-        description?: string
-        plugin?: { name: string } | null
-        group?: string | null
-        dirId?: string | null
-        seed?: boolean
-      }[]
-      mcp?: {
-        name: string
-        plugin?: string | null
-        dirId?: string | null
-      }[]
-      dirs?: {
-        skill?: { id: string; label: string }[]
-        mcp?: { id: string; label: string }[]
-      }
-      live?: boolean
-    }>("/api/personas/skill-catalog")
-      .then((body) => {
-        if (cancelled) return
-        setCatalogLive(body.live !== false)
-        setSkillCatalog(
-          (body.skills ?? []).map((skill) => ({
-            name: skill.name,
-            description: skill.description ?? "",
-            pluginName: skill.plugin?.name ?? null,
-            groupLabel: skill.group ?? null,
-            dirId: skill.dirId ?? null,
-            seed: skill.seed ?? false,
-          })),
-        )
-        setMcpCatalog(
-          (body.mcp ?? []).map((server) => ({
-            name: server.name,
-            description: "",
-            pluginName: server.plugin ?? null,
-            dirId: server.dirId ?? null,
-          })),
-        )
-        setSkillDirs(
-          (body.dirs?.skill ?? []).map((dir) => ({
-            id: dir.id,
-            label: dir.label,
-          })),
-        )
-        setMcpDirs(
-          (body.dirs?.mcp ?? []).map((dir) => ({
-            id: dir.id,
-            label: dir.label,
-          })),
-        )
-        // A built-in's locked base is live: desktop seed skills (the whole
-        // catalog for the Assistant, whose skill base is every skill) plus
-        // every configured MCP server no plugin owns. Filling it here never
-        // dirties the snapshot (the base is not part of it).
-        setDraft((prev) =>
-          prev?.builtin
-            ? {
-                ...prev,
-                baseLocked: (body.skills ?? [])
-                  .filter((skill) => prev.id === ASSISTANT_ID || skill.seed)
-                  .map((skill) => skill.name),
-                mcpBaseLocked: (body.mcp ?? [])
-                  .filter((server) => !server.plugin)
-                  .map((server) => server.name),
-              }
-            : prev,
-        )
-      })
-      .catch(() => {
-        if (cancelled) return
-        setSkillCatalog([])
-        setMcpCatalog([])
-        setCatalogFailed(true)
-      })
-    return () => {
-      cancelled = true
-    }
   }, [catalogFor])
+
+  useEffect(() => {
+    if (!catalog) return
+    // The locked base isn't part of the dirty snapshot. Keep all user edits.
+    setDraft((prev) =>
+      prev?.builtin
+        ? {
+            ...prev,
+            baseLocked: catalog.skills
+              .filter((skill) => prev.id === ASSISTANT_ID || skill.seed)
+              .map((skill) => skill.name),
+            mcpBaseLocked: catalog.mcp
+              .filter((server) => !server.pluginName)
+              .map((server) => server.name),
+          }
+        : prev,
+    )
+  }, [catalog])
 
   function openNew() {
     setError("")
@@ -826,7 +789,6 @@ export function Personalities() {
     }
     setDraft(fresh)
     setPristine(snapshotOf(fresh))
-    setCatalogFor("new")
   }
 
   function openEdit(persona: PersonaInfo) {
@@ -836,7 +798,6 @@ export function Personalities() {
     const next = draftFrom(persona)
     setDraft(next)
     setPristine(snapshotOf(next))
-    setCatalogFor(persona.id)
   }
 
   function toggleSkill(name: string) {
@@ -1512,6 +1473,7 @@ export function Personalities() {
                 ) : (
                   <>
                     <TextField
+                      {...(!draft.id && tourTarget('persona.name'))}
                       label="Name"
                       value={draft.name}
                       placeholder="Brand designer"
@@ -1520,6 +1482,7 @@ export function Personalities() {
                       }
                     />
                     <TextField
+                      {...(!draft.id && tourTarget('persona.instructions'))}
                       label="How to behave"
                       value={draft.instruction}
                       multiline
@@ -1534,6 +1497,7 @@ export function Personalities() {
                     />
                   </>
                 )}
+                <CatalogRecovery {...scope} subject="du catalogue" />
                 <ScopePicker
                   sectionTitle="Allowed skills"
                   unrestrictedPlugin={
@@ -1562,8 +1526,8 @@ export function Personalities() {
                   manualLabel="Add skill by name"
                   manualPlaceholder="research"
                   manualError={error}
-                  entries={skillCatalog ?? []}
-                  dirs={skillDirs}
+                  entries={catalog?.skills ?? []}
+                  dirs={catalog?.skillDirs ?? []}
                   max={64}
                   baseLocked={draft.baseLocked}
                   selected={
@@ -1571,8 +1535,8 @@ export function Personalities() {
                       ? draft.extras
                       : (draft.skills ?? [])
                   }
-                  catalogLoading={skillCatalog === null}
-                  catalogFailed={catalogFailed || !catalogLive}
+                  catalogLoading={scope.status === "loading"}
+                  catalogFailed={!catalog}
                   filter={filter}
                   manual={manualName}
                   lockedTitle={lockedTitle}
@@ -1610,8 +1574,8 @@ export function Personalities() {
                   manualLabel="Add server by name"
                   manualPlaceholder="stock"
                   manualError=""
-                  entries={mcpCatalog ?? []}
-                  dirs={mcpDirs}
+                  entries={catalog?.mcp ?? []}
+                  dirs={catalog?.mcpDirs ?? []}
                   max={16}
                   baseLocked={draft.mcpBaseLocked}
                   selected={
@@ -1619,8 +1583,8 @@ export function Personalities() {
                       ? draft.mcpExtras
                       : (draft.mcp ?? [])
                   }
-                  catalogLoading={mcpCatalog === null}
-                  catalogFailed={catalogFailed || !catalogLive}
+                  catalogLoading={scope.status === "loading"}
+                  catalogFailed={!catalog}
                   filter={mcpFilter}
                   manual={manualMcp}
                   lockedTitle={lockedTitle}
@@ -1641,6 +1605,7 @@ export function Personalities() {
                 Cancel
               </Button>
               <Button
+                {...(!draft.id && tourTarget('persona.save'))}
                 variant="contained"
                 disabled={
                   busy ||

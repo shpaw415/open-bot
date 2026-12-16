@@ -3123,6 +3123,7 @@ export function Workspace({
   // mirrors it for the dock, refreshed on open and on queue.changed.
   const [queueItems, setQueueItems] = useState<ThreadQueueItemView[]>([])
   const [queueBusyId, setQueueBusyId] = useState("")
+  const [queueDeferredId, setQueueDeferredId] = useState("")
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [sessionsLoading, setSessionsLoading] = useState(false)
   const [threadsError, setThreadsError] = useState("")
@@ -4079,6 +4080,7 @@ export function Workspace({
     // lost, and without this the dock keeps offering ghost rows.
     if (queueSessionRef.current !== sessionId) {
       queueSessionRef.current = sessionId
+      setQueueDeferredId("")
       setQueueItems([])
     }
     void loadQueue(sessionId)
@@ -4581,7 +4583,7 @@ export function Workspace({
       const body = await api<{
         models?: Model[]
         connected?: string[]
-      }>("/api/models")
+      }>("/api/models?passive=1")
       const next = (body.models ?? []).filter(
         (item) => item.providerID && item.modelID,
       )
@@ -4589,6 +4591,7 @@ export function Workspace({
       // Keyless subscription adapters can be listed even before sign-in.
       setModelsError(next.length ? "" : "no-accounts")
     } catch (caught) {
+      if (caught instanceof ApiHttpError && caught.body.error === "desktop_asleep") return
       setModels([])
       setModelsError(
         caught instanceof Error ? caught.message : "failed to load models",
@@ -6304,13 +6307,17 @@ export function Workspace({
   // explicit user decision that steps over it, here and server-side.
   async function sendNowQueued(itemId: string) {
     if (!sessionId || queueBusyId) return
-    if (turnIssue) setDismissedTurnId(turnIssue.messageId || turnIssue.detail)
+    setQueueDeferredId("")
     setQueueBusyId(itemId)
     try {
-      await api(
+      const receipt = await api<{ sent: boolean; deferred?: boolean }>(
         `/api/thread-queue/${encodeURIComponent(sessionId)}/${encodeURIComponent(itemId)}/send-now`,
         { method: "POST" },
       )
+      if (queueSessionRef.current !== sessionId) return
+      if (receipt.deferred) setQueueDeferredId(itemId)
+      if (receipt.sent && turnIssue)
+        setDismissedTurnId(turnIssue.messageId || turnIssue.detail)
     } catch (caught) {
       // Gone server-side (already sent while this client was away):
       // the finally resync drops the ghost row; no banner for it.
@@ -6318,7 +6325,7 @@ export function Workspace({
         setError(caught instanceof Error ? caught.message : "send-now failed")
     } finally {
       setQueueBusyId("")
-      void loadQueue(sessionId)
+      if (queueSessionRef.current === sessionId) void loadQueue(sessionId)
     }
   }
 
@@ -7547,6 +7554,13 @@ export function Workspace({
                           {sessionId ? (
                             <ThreadQuestionCards threadId={sessionId} />
                           ) : null}
+                          {queueItems.some(
+                            (item) => item.id === queueDeferredId,
+                          ) && (
+                            <output>
+                              Envoi différé : le message reste en file d’attente.
+                            </output>
+                          )}
                           <QueueDock
                             interrupting={canStop}
                             items={queueItems}

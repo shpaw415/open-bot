@@ -19,7 +19,7 @@ export function ConfigSection({
   children,
 }: {
   icon?: ReactNode
-  title: string
+  title: ReactNode
   description?: string
   status?: ConfigStatus | null
   children: ReactNode

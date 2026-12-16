@@ -755,10 +755,34 @@ export type DesktopStatus = {
   error?: string
 }
 
+let waking: Promise<void> | undefined
+
+/** Explicit actions only. Share the boot, never the operation that follows it. */
+export function ensureDesktopReady(): Promise<void> {
+  waking ??= (async () => {
+    const status = await api<DesktopStatus>("/api/desktop", {
+      signal: AbortSignal.timeout(15_000),
+    })
+    if (status.phase === "running") return
+    if (status.phase === "sleeping") {
+      await api("/api/desktop/start", {
+        method: "POST",
+        signal: AbortSignal.timeout(15_000),
+      })
+    }
+    await waitForDesktop()
+  })().finally(() => {
+    waking = undefined
+  })
+  return waking
+}
+
 export async function waitForDesktop(timeoutMs = 330_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (true) {
-    const status = await api<DesktopStatus>("/api/desktop")
+    const status = await api<DesktopStatus>("/api/desktop", {
+      signal: AbortSignal.timeout(15_000),
+    })
     if (status.error) throw new Error(status.error)
     if (status.phase === "running") return
     if (Date.now() > deadline)

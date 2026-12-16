@@ -5,6 +5,7 @@ import Select from "@shpaw415/mui-lite/Select"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
@@ -399,6 +400,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
           {...sideProps("tts", tts, setTts, ttsSpec, ttsVault)}
         />
         <Select
+          {...tourTarget('voice.language')}
           name="voice-language"
           label="Language"
           value={language}
@@ -413,6 +415,7 @@ function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<V
         </Select>
         <Stack direction="row" spacing={1} flexWrap="wrap">
           <Button
+            {...tourTarget('voice.save')}
             variant="contained"
             disabled={
               busy || incomplete || (!shared && !stt.provider && !tts.provider && !initial.stt?.override?.model)
@@ -659,6 +662,7 @@ function VoiceSide({
   return (
     <>
       <Select
+        {...(kind === 'stt' ? tourTarget('voice.stt') : tourTarget('voice.tts'))}
         name={`${kind}-provider`}
         label={`${kind.toUpperCase()} provider`}
         value={state.provider}
@@ -759,6 +763,7 @@ function VoiceSide({
           {voices ? (
             <>
               <Select
+                {...tourTarget('voice.speaker')}
                 name={`${kind}-voice`}
                 label="Voice"
                 disabled={busy}

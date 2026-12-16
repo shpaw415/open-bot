@@ -1,0 +1,124 @@
+.ob-companion {
+  --cp-edge: max(12px, env(safe-area-inset-right), env(safe-area-inset-left));
+  --cp-top: max(12px, env(safe-area-inset-top));
+  --cp-bottom: max(12px, env(safe-area-inset-bottom));
+  --cp-tint: color-mix(in srgb, var(--ob-accent) 10%, var(--ob-surface));
+  color: var(--ob-text);
+  font: 15px/1.45 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.ob-companion * { box-sizing: border-box }
+.ob-companion :is(.cp-modal, .cp-dock, .cp-launch) {
+  color: inherit;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  box-shadow: 0 8px 36px #07102235, 0 2px 5px #07102212;
+  border-radius: 22px;
+  overscroll-behavior: contain;
+}
+.ob-companion :is(button, select) {
+  background: var(--ob-elevated);
+  color: inherit;
+  cursor: pointer;
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  min-height: 44px;
+  padding: 7px 12px;
+  font: inherit;
+  font-weight: 600;
+  max-width: 100%;
+}
+.ob-companion :is(button, label, header, footer) { display: flex; align-items: center; gap: 8px }
+.ob-companion button { justify-content: center; min-width: 44px }
+.ob-companion svg { flex: none; width: 21px; height: 21px }
+.ob-companion button:disabled { opacity: .55; cursor: default }
+.ob-companion button.cp-primary, .ob-companion button[aria-expanded=true]:not(.cp-toggle) {
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+  border-color: transparent;
+}
+.ob-companion :is(button, select, summary):hover { border-color: var(--ob-accent); filter: brightness(.96) }
+.ob-companion :focus-visible { outline: 3px solid var(--ob-accent); outline-offset: 1px }
+.ob-companion p, .ob-companion h2 { margin: 0 }
+.ob-companion small { display: block; color: var(--ob-text-2); font-size: 13px }
+
+.cp-modal[open] {
+  --pad: clamp(12px, 4vw, 22px);
+  display: flex;
+  flex-direction: column;
+  width: min(490px, 100vw - 2 * var(--cp-edge));
+  max-height: calc(100dvh - var(--cp-top) - var(--cp-bottom));
+  padding: 0;
+  font: inherit;
+}
+.cp-modal::backdrop { background: #060d20a3; backdrop-filter: blur(4px) }
+.cp-modal header { padding: 12px var(--pad); background: linear-gradient(120deg, var(--cp-tint), transparent) }
+.cp-modal h2 { flex: 1; font-size: 1.25em; line-height: 1.2 }
+.cp-modal .cp-icon { padding: 0; border-color: transparent; background: transparent }
+.cp-content { display: grid; gap: 14px; padding: 12px var(--pad) 18px; overflow: auto; overscroll-behavior: contain }
+.cp-content > * { min-width: 0 }
+.cp-source, .cp-rate, .cp-content details p { border-radius: 14px; padding: 10px 14px; background: var(--ob-elevated) }
+.cp-source p { font-size: 14px; margin-top: 4px }
+.cp-rate { background: var(--cp-tint) }
+.cp-rate label { font-weight: 600; flex-wrap: wrap; margin-bottom: 6px }
+.cp-rate select { margin-left: auto; background: var(--ob-surface) }
+.cp-content summary { cursor: pointer; color: var(--ob-accent); font-weight: 600 }
+.cp-content p[dir], .cp-dock p { white-space: pre-wrap }
+.cp-content fieldset { margin: 0; padding: 0; border: none }
+.cp-content legend { padding: 0; font-weight: 650 }
+.cp-content fieldset label { align-items: flex-start; cursor: pointer; padding-block: 11px; min-height: 44px }
+.cp-content label + label, .cp-launch-choice, .cp-modal footer { border-top: 1px solid var(--ob-border) }
+.cp-content input { flex: none; width: 20px; height: 20px; margin: 1px 3px 0 0; accent-color: var(--ob-accent) }
+.cp-launch-choice { justify-content: space-between; flex-wrap: wrap; padding-top: 12px; font-size: 14px }
+.cp-modal footer { justify-content: flex-end; flex-wrap: wrap; padding: 12px var(--pad) }
+
+.cp-dock, .cp-launch { position: fixed; right: var(--cp-edge); z-index: 2147483010 }
+.ob-companion[data-side=left] :is(.cp-launch, .cp-dock) { left: var(--cp-edge); right: auto }
+.ob-companion button.cp-launch { bottom: calc(100px + var(--cp-bottom)); border-radius: 50%; padding: 2px; z-index: 1100 }
+body:has(.tour-card, .tour-pick, .tour-shade) .cp-launch { display: none }
+.cp-dock {
+  bottom: var(--cp-bottom);
+  width: min(360px, 100vw - 2 * var(--cp-edge));
+  max-height: calc(100dvh - var(--cp-top) - var(--cp-bottom));
+  overflow: auto;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  font-size: 14px;
+}
+.cp-dock .cp-toggle { padding: 0 4px; background: transparent; border-color: transparent; font-variant-numeric: tabular-nums }
+.cp-dock > strong { text-align: end; padding-right: 8px; color: var(--ob-accent) }
+.cp-dock > :is(small, div) { grid-column: 1 / -1 }
+.cp-dock > small { padding-inline: 6px }
+.cp-dock :is([role=log], .cp-task) { overflow: auto; max-height: 36dvh; background: var(--ob-elevated); border-radius: 12px; padding: 12px }
+.cp-dock .cp-task { max-height: 15dvh }
+.cp-dock [role=log] strong { display: block; color: var(--ob-accent) }
+.cp-dock p + p { margin-top: 12px }
+.cp-actions { display: grid; gap: 6px; grid-template-columns: repeat(2, minmax(0, 1fr)) }
+.cp-actions button { padding-inline: 4px; gap: 4px }
+.cp-actions button.cp-end { background: #b52139; color: white; border-color: transparent }
+.cp-actions button[data-muted=true] { background: var(--cp-tint); color: var(--ob-accent) }
+.cp-mic[data-muted=true] svg { background: linear-gradient(45deg, transparent 46%, currentColor 46% 54%, transparent 54%) }
+.cp-dock[data-compact=true] { display: flex; width: fit-content; max-width: calc(100vw - 2 * var(--cp-edge)); padding: 5px; gap: 4px }
+.cp-dock[data-compact=true] .cp-actions { display: flex }
+.cp-dock[data-compact=true] :is(.cp-actions span, .cp-full) { display: none }
+.cp-dock[data-compact=true] .cp-toggle svg { transform: rotate(180deg) }
+.cp-dock[data-compact=true] > strong { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+body:has(.tour-card, .tour-pick, .tour-shade) .cp-dock[data-compact=true] { top: var(--cp-top); bottom: auto }
+@media (prefers-reduced-motion: no-preference) {
+  .cp-orb { transform: scale(calc(1 + var(--level, 0) * .25)); transition: transform .1s ease-out }
+}
+@media (max-width: 899px) {
+  .cp-modal select { font-size: 16px }
+  .cp-dock { top: var(--cp-top); bottom: auto }
+}
+@media (max-width: 370px) {
+  .cp-actions button, .cp-modal footer button { font-size: 13px; padding-inline: 5px }
+  .cp-dock[data-compact=false] .cp-actions svg { display: none }
+}
+@media (max-height: 480px) {
+  .cp-modal header, .cp-modal footer { padding-block: 5px }
+  .cp-modal .cp-content { min-height: 100px }
+}

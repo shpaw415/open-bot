@@ -1,18 +1,26 @@
-import {useState,useEffect,useRef} from 'react'
+import {useState,useEffect,useLayoutEffect,useRef,useCallback} from 'react'
 import {createPortal} from 'react-dom'
 import {api,type Me} from './api'
 import {local,keyOf,type Catalog,type Tour,type Progress,type Step,type Text} from '../../../packages/plugin-kit/src/tours'
 import {frames,visitPath,resumeIndex} from './tour-targets'
+import {dashboardMap} from '../../../packages/plugin-kit/src/tour-map'
 import {takeSetupChoice} from './tour-setup'
+import {tourText} from './tour-text'
 import {Player} from './TourPlayer'
-import {useOverlayA11y} from './dialog-a11y'
+import {bindTourTools,type TourControls} from './companion-tours'
 import {guideName} from '../../../packages/ai/src/guide-names'
+import {useOverlayA11y} from './dialog-a11y'
 import {normalizeSearchText} from './search'
 import './tours.css'
 
 type Mode=Progress['mode']
+const modeIcons={
+  show:'M8 5v14l11-7z',
+  guide:'M4 4l6 16 2.5-7.5L20 10z M14 14l6 6',
+  explore:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0 M16 8l-2 6-6 2 2-6z',
+}
 type Offer={tour:Tour;step?:string;thread?:string;highlight?:boolean;automatic?:string}
-type Run=Offer&{mode:Mode;origin:string;steps:Step[]}
+type Run=Offer&{mode:Mode;origin:string;steps:Step[];instance:number;companion:boolean}
 const groups:Record<string,Text>={start:{en:'Getting started',fr:'Premiers pas'},agents:'Agents',work:{en:'Workflows',fr:'Flux de travail'},creative:{en:'Creative tools',fr:'Création'},plugins:{en:'Plugins',fr:'Extensions'},advanced:{en:'Advanced',fr:'Avancé'},admin:'Administration',new:{en:'What’s new',fr:'Nouveautés'},org:'Organisation',personal:{en:'My tours',fr:'Mes visites'}}
 export const post=<T=unknown>(body:object,signal?:AbortSignal)=>api<T>('/api/tours',{method:'POST',body:JSON.stringify(body),signal})
 export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>void;plugins:unknown}){
@@ -21,6 +29,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const [data,set]=useState<Catalog>(),[offer,invite]=useState<Offer>(),[run,play]=useState<Run>(),[library,open]=useState(false),[inspect,pick]=useState(false),[query,search]=useState(''),[error,fail]=useState(''),[filter,show]=useState('all')
   const [stats,report]=useState<Record<string,{rate:number;exits:Record<string,number>}|null>>()
   const writes=useRef(Promise.resolve()),serial=useRef(0),busy=useRef(false),focus=useRef<HTMLElement|null>(null)
+  const player=useRef<TourControls|null>(null),[live,setLive]=useState(false)
   busy.current=!!(run||offer||library||inspect)
   const title=t('Guided Tours','Visites guidées')
   function load(after?:(d:Catalog)=>void){
@@ -30,12 +39,42 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     }).catch(()=>{if(after)fail(t('Could not load tours. Close and try again.','Impossible de charger les visites. Fermez et réessayez.'))})
   }
   const route=(tour:Tour,d:Catalog)=>visitPath(tour.steps,admin,d.team,window.innerWidth<=899)
-  function start(o:Offer,mode:Mode,catalog=data){
+  function explain(id:string,catalog:Catalog){
+    const token=++serial.current
+    api<Tour>(`/api/tours?ui=highlight&q=${encodeURIComponent(id)}`).then(tour=>{
+      if(token===serial.current)start({tour,highlight:true},'explore',catalog)
+    }).catch(()=>{if(token===serial.current)fail(t('Control unavailable','Commande indisponible'))})
+  }
+  function start(o:Offer,mode:Mode,catalog=data,companion=false){
     const steps=catalog?route(o.tour,catalog):[]
     if(!steps.length){fail(t('Lesson unavailable','Leçon indisponible'));return}
     invite(undefined);open(false);pick(false)
-    play({...o,mode,steps,origin:location.pathname+location.search})
+    play({...o,mode,steps,origin:location.pathname+location.search,instance:++serial.current,companion})
   }
+  function launch(catalog:Catalog,tour:Tour,step:string|undefined,highlight:boolean){
+    set(catalog);fail('')
+    start({tour,step,highlight},highlight?'explore':'guide',catalog,true)
+  }
+  const runtime=useRef({admin,fr,player,serial,go,launch})
+  useLayoutEffect(()=>{runtime.current={admin,fr,player,serial,go,launch}})
+  useLayoutEffect(()=>bindTourTools(runtime),[me.id])
+  useLayoutEffect(()=>{
+    function voice(e:Event){
+      const value=(e as CustomEvent).detail
+      if(typeof value!=='boolean')return
+      if(!value)serial.current++
+      setLive(value)
+    }
+    function leave(){
+      if(player.current?.tourId==='openbot.floating-voice')player.current.command('tour_stop')
+    }
+    window.addEventListener('ob-companion-live',voice)
+    window.addEventListener('ob-companion-leave-demo',leave)
+    return ()=>{
+      window.removeEventListener('ob-companion-live',voice)
+      window.removeEventListener('ob-companion-leave-demo',leave)
+    }
+  },[])
   function save(tour:Tour,progress:Progress){
     const key=keyOf(tour)
     set(prev=>prev&&({...prev,progress:{...prev.progress,[key]:progress}}))
@@ -62,7 +101,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   },[offer])
   useEffect(()=>{load()},[plugins])
   useEffect(()=>{
-    if(!data||busy.current)return
+    if(!data||busy.current||live)return
     const setup=takeSetupChoice(me.id)
     const first=data.tours.find(x=>x.id==='openbot.discover')
     if(setup&&first){
@@ -86,11 +125,14 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
     previousPath.current=path
     const match=data.tours.find(x=>eligible(keyOf(x))&&!data.progress[keyOf(x)]&&route(x,data).length&&(['install','update','welcome'].includes(x.trigger??'')||x.trigger==='first-open'&&path.startsWith(`/${x.plugin}:`)))
     if(match)suggest(match)
-  },[data,path,!!(run||library||inspect||offer)])
+  },[data,path,!!(run||library||inspect||offer),live])
   useEffect(()=>{
     function request(e:Event){
       if(run)return
       const detail=(e as CustomEvent).detail
+      if(detail?.highlight&&typeof detail.id==='string'&&detail.id.startsWith('target.')){
+        load(d=>explain(detail.id.slice(7),d));return
+      }
       pick(false);invite(undefined);open(true);search('');show('all')
       load(d=>{
       if(!detail?.id||detail.id==='library')return
@@ -123,7 +165,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
         const step=route(tour,data!).find(s=>(s.target===target||s.targets?.includes(target))&&s.page.split('?')[0]===location.pathname)
         if(step){start({tour,step:step.id,highlight:true},'explore');return}
       }
-      fail(t('Select an outlined control','Choisissez une commande encadrée'))
+      explain(target,data!)
     }
     window.addEventListener('click',hit,true)
     return ()=>{window.removeEventListener('click',hit,true);document.body.classList.remove('tour-inspect')}
@@ -132,21 +174,35 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   useEffect(()=>{
     if(!active)return
     focus.current=document.activeElement as HTMLElement
-    return ()=>focus.current?.focus?.()
+    const trigger=focus.current
+    // A tour may remount Help. Restore after the nested dialog has cleaned up.
+    const fromHelp=trigger?.matches('.tour-entry')
+    return ()=>{requestAnimationFrame(()=>{
+      if(busy.current)return
+      if(fromHelp)document.querySelector<HTMLElement>('.tour-entry')?.focus()
+      else if(trigger?.isConnected)trigger.focus()
+    })}
   },[active])
-  function close(){serial.current++;invite(undefined);open(false);pick(false);fail('')}
+  const close=useCallback(()=>{serial.current++;invite(undefined);open(false);pick(false);fail('')},[])
   const dialog=useRef<HTMLElement>(null)
-  useOverlayA11y(!!(library||offer),close,dialog,false,{backName:'tours',backEnabled:false})
+  useOverlayA11y(!!(library||offer),close,dialog,true,{backName:'tours',backEnabled:false})
   useEffect(()=>{
     if(run||!active)return
-    const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){e.stopImmediatePropagation();close()}}
+    const key=(e:KeyboardEvent)=>{
+      if(e.key!=='Escape'||e.isComposing)return
+      e.stopImmediatePropagation();e.preventDefault()
+      if(offer&&library){invite(undefined);requestAnimationFrame(()=>dialog.current?.querySelector('input')?.focus())}
+      else if(library&&query){search('');dialog.current?.querySelector('input')?.focus()}
+      else close()
+    }
     window.addEventListener('keydown',key,true)
     return ()=>window.removeEventListener('keydown',key,true)
-  },[run,active])
-  useEffect(()=>{if(dialog.current)dialog.current.scrollTop=0},[offer])
+  },[run,active,offer,library,query,close])
+  useEffect(()=>{if(dialog.current)dialog.current.scrollTop=0},[offer,query,filter])
   if(!active&&!error)return null
   const end=(done:boolean)=>{
     if(!run)return
+    serial.current++
     play(undefined)
     if(run.thread)void api(`/api/thread-queue/${encodeURIComponent(run.thread)}`,{method:'POST',body:JSON.stringify({text:`[tour: ${run.tour.id}] ${done?'completed':'ended early'}`,files:[]})}).catch(e=>fail(String(e)))
     if(!done&&!run.highlight)go(run.origin)
@@ -161,6 +217,10 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const count=(n:number)=>`${n} ${t('step','étape')}${n>1?'s':''}`
   const overview=(steps:Step[])=>`${count(steps.length)} · ≈ ${Math.ceil(steps.reduce((sum,s)=>sum+(s.ms??Math.max(7500,L(s.description).length*85)),0)/60000)} min ${t('demo','de démo')}`
   const offered=offer&&data?route(offer.tour,data):[]
+  const guidedOnly=offer?.tour.group==='personal'&&offered.some(step=>{
+    const control=dashboardMap.get(step.target??'')
+    return step.page.includes(':')||control?.requires?.length&&!control.open||control&&control.risk!=='none'
+  })
   const startAt=offered.find(s=>s.id===offer?.step)
   const q=normalizeSearchText(query.trim())
   function match(text:string){
@@ -170,43 +230,45 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const results=data?.tours.flatMap(tour=>{
     const p=data.progress[keyOf(tour)],steps=route(tour,data)
     if(!steps.length||filter==='completed'&&p?.status!=='completed'||filter==='active'&&(!p||p.status==='completed'))return []
-    const hits=q?steps.filter(s=>normalizeSearchText(`${L(s.title)} ${L(s.description)}`).includes(q)):[]
+    const hits=q?steps.filter(s=>normalizeSearchText(`${L(s.title)} ${tourText(L(s.description))}`).includes(q)):[]
     return hits.length||normalizeSearchText(`${L(tour.title)} ${tour.plugin??''} ${L(groups[tour.group])}`).includes(q)?[{tour,hits,p,steps}]:[]
   })??[]
   const inspectButton=<button onClick={()=>{open(false);pick(true)}}>{t('What is this?','À quoi ça sert ?')}</button>
   return createPortal(<div className="ob-tour" lang={fr?'fr':'en'}>
     {error&&<button className="tour-error" role="alert" onClick={()=>fail('')}>{error} ×</button>}
-    {run&&data?<Player {...run} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{play(undefined);open(true)}}/>:
+    {run&&data?<Player key={run.instance} {...run} controls={player} live={live} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{serial.current++;play(undefined);open(true)}}/>:
     inspect?<button className="tour-pick" onClick={close}>{t('Pick an outlined control','Choisissez une commande encadrée')} ×</button>:
-    (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="tour-panel">
-      <header><b>✧ {title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>
+    (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className={`tour-panel${q&&!offer?' tour-searching':''}`}>
+      <header><b><svg aria-hidden="true" viewBox="0 0 24 24"><path d={modeIcons.explore}/></svg>{title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>
       {offer&&data?<><h2>{L(offer.tour.title)}</h2>
       {startAt&&<strong>{t('Start at step','Commencer à l’étape')} {offered.indexOf(startAt)+1} · {L(startAt.title)}</strong>}
       <details className="tour-itinerary"><summary>{overview(offered)}</summary><ol>{offered.map(s=><li key={s.id}>{L(s.title)}</li>)}</ol></details>
       {offer.thread&&<p>{t('Your chat will receive a message when you finish or leave.','Votre conversation recevra un message à la fin ou à l’arrêt de la visite.')}</p>}
-      <div className="tour-choices">{(Object.keys(modes) as Mode[]).filter(mode=>offer.tour.id!=='openbot.floating-voice'||mode!=='explore').map(mode=><button key={mode} autoFocus={mode==='show'} className={mode==='show'?'primary':''} onClick={()=>start(offer,mode)}>
+      <div className="tour-choices">{(Object.keys(modes) as Mode[]).filter(mode=>guidedOnly?mode==='guide':offer.tour.id!=='openbot.floating-voice'||mode!=='explore').map(mode=><button key={mode} autoFocus={guidedOnly||mode==='show'} className={guidedOnly||mode==='show'?'primary':''} onClick={()=>start(offer,mode)}>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><path d={modeIcons[mode]}/></svg>
         <strong>{modes[mode][0]}</strong><span>{offer.tour.id==='openbot.floating-voice'&&mode==='guide'?t('Try the orb with sample data.','Essayez la bulle avec des exemples.'):modes[mode][1]}</span>
       </button>)}</div>
       <footer><button onClick={()=>{invite(undefined);open(true)}}>{t('All tours','Toutes les visites')}</button><button onClick={close}>{t('Maybe later','Plus tard')}</button></footer></>:<>
-      {!q&&<p>{t('Choose a lesson. You can resume anytime.','Choisissez une visite. Reprenez-la à tout moment.')}</p>}
       <input aria-label={t('Search tours','Chercher une visite')} type="search" placeholder={t('What would you like to do?','Que voulez-vous faire ?')} value={query} onChange={e=>search(e.target.value)}/>
-      <footer><select value={filter} onChange={e=>show(e.target.value)} aria-label={title}><option value="all">{t('All tours','Toutes les visites')}</option><option value="active">{t('In progress','En cours')}</option><option value="completed">{t('Completed','Terminées')}</option></select>{inspectButton}</footer>
+      <footer className="tour-filters"><select value={filter} onChange={e=>show(e.target.value)} aria-label={t('Filter by progress','Filtrer par progression')}><option value="all">{t('All tours','Toutes')}</option><option value="active">{t('In progress','En cours')}</option><option value="completed">{t('Completed','Terminées')}</option></select>
+        {q?<small role="status">{results.length} {t('tour','visite')}{results.length!==1?'s':''}</small>:inspectButton}
+      </footer>
       {!results.length&&<p role="status">{data?<button onClick={()=>{search('');show('all')}}>{t('No matches. Show all tours','Aucun résultat. Voir toutes les visites')}</button>:!error&&t('Loading tours…','Chargement des visites…')}</p>}
       {Object.entries(groups).map(([group,label])=>{
         const items=results.filter(x=>x.tour.group===group)
-        return items.length?<section key={group}><h3>{L(label)}</h3>{items.map(({tour,hits,p,steps})=>{
+        return items.length?<section key={group}><h3 className={q?'tour-sr':''}>{L(label)}</h3>{items.map(({tour,hits,p,steps})=>{
           const summary=stats?.[tour.id]
           const position=resumeIndex(tour.steps,steps,p?.step)
-          return <article key={tour.id}><footer><button className="tour-topic" onClick={()=>invite({tour})}><strong>{tour.plugin&&`${tour.plugin} · `}{match(L(tour.title))}</strong><small>{p?.status==='completed'?t('✓ Completed · Replay','✓ Terminée · Rejouer'):overview(steps)}</small>
+          return <article key={tour.id}><footer><button className="tour-topic" onClick={()=>invite({tour})}><strong>{tour.plugin&&`${tour.plugin} · `}{match(L(tour.title))}</strong>{(!hits.length||p?.status==='completed')&&<small>{p?.status==='completed'?t('✓ Completed · Replay','✓ Terminée · Rejouer'):overview(steps)}</small>}
           {p&&p.status!=='completed'&&<small>{p.step===steps[position].id?t('Continue at','Reprendre à'):t('Nearest available step','Étape disponible la plus proche')} {position+1} · {L(steps[position].title)}</small>}</button>
           {p&&p.status!=='completed'&&<button onClick={()=>start({tour,step:p.step},p.mode)}>{t('Resume','Reprendre')}</button>}
           {(group==='personal'||group==='org'&&admin)&&<button onClick={()=>{if(confirm(t('Remove tour?','Supprimer la visite ?')))void post({op:'remove',key:keyOf(tour)}).then(()=>load()).catch(e=>fail(String(e)))}}>{t('Remove','Supprimer')}</button>}</footer>
           {summary&&<small>{summary.rate}% · {t('Exits','Sorties')} {Object.entries(summary.exits).map(([id,n])=>`${id}: ${n}`).join(', ')}</small>}
-          {hits.map(s=><button className="tour-hit" key={s.id} onClick={()=>invite({tour,step:s.id})}><strong>{t('Step','Étape')} {steps.indexOf(s)+1} · {match(L(s.title))}</strong><small>{match(L(s.description).replace(/[*`]/g,''))}</small></button>)}</article>
+          {hits.map(s=><button className="tour-hit" key={s.id} onClick={()=>invite({tour,step:s.id})}><strong>{t('Step','Étape')} {steps.indexOf(s)+1} · {match(L(s.title))}</strong><small>{match(tourText(L(s.description)))}</small></button>)}</article>
         })}</section>:null
       })}
-      {data&&<label><input type="checkbox" checked={data.auto} onChange={()=>void post({op:'auto',auto:!data.auto}).then(()=>load()).catch(()=>fail(t('Could not save this choice. Try again.','Choix non enregistré. Réessayez.')))}/> {t('Suggest tours automatically','Proposer des visites automatiquement')}</label>}
-      {admin&&<details><summary>{t('Organization and analytics','Organisation et statistiques')}</summary>
+      {!q&&data&&<label className="tour-preference"><input type="checkbox" checked={data.auto} onChange={()=>void post({op:'auto',auto:!data.auto}).then(()=>load()).catch(()=>fail(t('Could not save this choice. Try again.','Choix non enregistré. Réessayez.')))}/> {t('Suggest tours automatically','Proposer des visites automatiquement')}</label>}
+      {!q&&admin&&<details><summary>{t('Organization and analytics','Organisation et statistiques')}</summary>
         <button onClick={()=>void api<NonNullable<typeof stats>>('/api/tours?stats').then(report).catch(e=>fail(String(e)))}>{t('Show completion rates','Afficher les taux de réussite')}</button>
         {stats&&<p>{t('Small groups are hidden.','Les petits groupes sont masqués.')}</p>}
         <form onSubmit={e=>{e.preventDefault();try{const tour=JSON.parse(String(new FormData(e.currentTarget).get('tour')));void post({op:'org',tour}).then(()=>load()).catch(e=>fail(String(e)))}catch(e){fail(String(e))}}}>

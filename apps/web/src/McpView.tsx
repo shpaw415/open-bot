@@ -10,6 +10,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import {
   ConfigItemCard,
@@ -619,6 +620,8 @@ export function McpView() {
     )
   }
 
+  // The type picker shows exactly one of Command and URL.
+  const connectionTarget = draft && !draft.previousName && tourTarget('mcp.connection')
   return (
     <ConfigSection
       icon={<HubIcon />}
@@ -635,7 +638,7 @@ export function McpView() {
       <Stack spacing={1.5}>
         {error && !draft ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
-        <Button disabled={busy || loading} onClick={() => void load()}>
+        <Button {...tourTarget('mcp.refresh')} disabled={busy || loading} onClick={() => void load()}>
           Refresh status
         </Button>
         {!live && !error && (
@@ -719,6 +722,7 @@ export function McpView() {
                   Values are stored in opencode.json.
                 </Typography>
                 <TextField
+                  {...(!draft.previousName && tourTarget('mcp.name'))}
                   label="Name"
                   value={draft.name}
                   placeholder="my-server"
@@ -732,6 +736,7 @@ export function McpView() {
                 </Typography>
                 {draft.previousName ? null : (
                   <Select
+                    {...tourTarget('mcp.type')}
                     name="mcp-type"
                     label="Type"
                     value={draft.type}
@@ -745,6 +750,7 @@ export function McpView() {
                 )}
                 {draft.type === "local" ? (
                   <TextField
+                    {...connectionTarget}
                     label="Command"
                     value={draft.command}
                     placeholder="npx -y @modelcontextprotocol/server-filesystem /home/agent/workspace"
@@ -754,6 +760,7 @@ export function McpView() {
                   />
                 ) : (
                   <TextField
+                    {...connectionTarget}
                     label="URL"
                     value={draft.url}
                     placeholder="https://example.com/mcp"
@@ -798,6 +805,7 @@ export function McpView() {
                 Cancel
               </Button>
               <Button
+                {...(!draft.previousName && tourTarget('mcp.save'))}
                 variant="contained"
                 disabled={
                   busy ||
@@ -826,6 +834,7 @@ export function McpView() {
               <Stack spacing={2} sx={{ mt: 1 }}>
                 {error ? <Alert severity="error">{error}</Alert> : null}
                 <TextField
+                  {...(!groupDraft.id && tourTarget('mcp.group.name'))}
                   label="Label"
                   value={groupDraft.label}
                   placeholder="Data sources, Browsers…"
@@ -854,6 +863,7 @@ export function McpView() {
                 Cancel
               </Button>
               <Button
+                {...(!groupDraft.id && tourTarget('mcp.group.save'))}
                 variant="contained"
                 disabled={busy || !groupDraft.label.trim()}
                 onClick={() => void saveGroup()}
@@ -913,6 +923,7 @@ export function McpView() {
             Add MCP server
           </Button>
           <Button
+            {...tourTarget('mcp.group')}
             variant="text"
             disabled={busy || loading}
             onClick={() => setGroupDraft({ id: null, label: "" })}

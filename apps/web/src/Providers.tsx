@@ -10,6 +10,7 @@ import AccessibleDialog, {
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api, isTeamLockedError, waitForDesktop } from "./api"
 import { CheckCircleIcon, RefreshIcon } from "./icons"
 import { ProviderLogin } from "./ProviderLogin"
@@ -386,6 +387,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
             : t("Which AI do you use?", "Quelle IA utilisez-vous ?")}
         </Typography>
         <Button
+          {...(!onPick && tourTarget('providers.refresh'))}
           size="small"
           disabled={busy}
           startIcon={<RefreshIcon />}
@@ -446,6 +448,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   </summary>
                   <Stack spacing={1} sx={{ mt: 2 }}>
                     <TextField
+                      {...(!onPick && tourTarget('providers.search'))}
                       label={t("Search services", "Rechercher un service")}
                       value={query}
                       onChange={(e) => setQuery(e.currentTarget.value)}

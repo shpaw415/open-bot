@@ -14,6 +14,7 @@ import {
   verifyVendoredPackage,
 } from "@open-bot/plugin-kit"
 import { GUARD_JOB_RE, nextRunMs } from "./cron"
+import { pluginSetupDone } from "./docker"
 import {
   githubToken,
   marketplaceToken,
@@ -1283,6 +1284,9 @@ async function installLocalPlugin(
   progress?.("reading_local_manifest")
   const checked = checkLocalPluginPath(rawPath)
   if (!checked.ok) return json({ error: checked.error }, 400)
+  await wakeDesktopForPage(db, user.id)
+  // Finish restoring the previous revision before replacing its files.
+  await pluginSetupDone(user.id)
   const loaded = await readLocalPluginManifest(user.id, checked.path)
   assertPluginCompatible(loaded.manifest)
   if (managedPlugin(db, user.id, loaded.manifest.id)) return managedAnswer()
@@ -1741,7 +1745,8 @@ export function handlePlugins(
     const checked = checkLocalPluginPath(installed.localPath)
     if (!checked.ok) return json({ error: checked.error }, 400)
     keepAlive()
-    return readLocalPluginManifest(user.id, checked.path).then(
+    return wakeDesktopForPage(db, user.id)
+      .then(() => readLocalPluginManifest(user.id, checked.path)).then(
       async (loaded) => {
         const { manifest } = loaded
         if (manifest.id !== id) return changedReview()

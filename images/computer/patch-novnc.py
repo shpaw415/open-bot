@@ -107,7 +107,7 @@ def main(argv):
     root = pathlib.Path(argv[1])
     ui = root / "app" / "ui.js"
     html = root / "vnc.html"
-    ui.write_text(patch_ui(ui.read_text()))
+    ui.write_text(patch_ui(ui.read_text()) + '\nwindow.UI = UI;\n')
     html.write_text(patch_html(html.read_text()))
 
 

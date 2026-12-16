@@ -7,9 +7,12 @@ import type {
 } from "@open-bot/db"
 import { type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
 import { cleanupGuardSharedThread, GUARD_JOB_RE, nextRunMs } from "./cron"
+import { wakeDesktop } from "./desktop-wake"
 import { syncInference } from "./plugin-providers"
 import {
   desktopPhase,
+  pluginSetupDone,
+  pluginSetupInFlight,
   endpoint,
   ensurePluginAgentsMd,
   type PluginToolFile,
@@ -1166,6 +1169,26 @@ export async function retryPluginSetup(
   const commands = manifest.setup?.commands ?? []
   if (commands.length === 0) {
     throw new Error("this plugin declares no setup commands")
+  }
+  const waking = (await desktopPhase(user.id)) !== "running"
+  if (waking && !(await wakeDesktop(db, user.id)))
+    throw new Error("desktop record missing")
+  if (waking || pluginSetupInFlight(user.id)) {
+    await pluginSetupDone(user.id)
+    const current = db.installedPlugin(user.id, row.pluginId)
+    if (current?.id !== row.id || current.enabled !== row.enabled ||
+        JSON.stringify(current.manifest) !== JSON.stringify(row.manifest))
+      throw new Error("plugin changed during startup; retry setup")
+    // Enabled plugins already run on boot. Never replay root commands on
+    // failure or use a stale success when the boot hook left no receipt.
+    if (row.enabled) {
+      const init = current.applied.init
+      if (!init || init.ranAt === row.applied.init?.ranAt)
+        throw new Error("boot setup unconfirmed; retry setup")
+      if (!init.ok) throw new Error(`setup failed: ${init.output.slice(-500)}`)
+      return init
+    }
+    row = current
   }
   const result = await runPluginInitCommands(
     user.id,

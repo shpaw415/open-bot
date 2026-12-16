@@ -17,6 +17,7 @@ import { formatFrWhen } from "./dashboard-data"
 import { useEventStream } from "./hooks"
 import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
 import { ScreenTakeover } from "./ScreenView"
+import { SecureSignIn } from "./SecureSignIn"
 import { THREADS_UI } from "./texts"
 
 export type Question = {
@@ -38,8 +39,10 @@ export type Question = {
     question: string
     options: string[]
     recommended: number | null
+    helpMode?: "en" | "fr"
     /** The user's hands are needed on the asking thread's screen. */
     screen?: boolean
+    signIn?: { origin: string; report: string; recovery?: string }
   }
 }
 
@@ -83,7 +86,7 @@ type InboxValue = {
   markShown: (ids: string[]) => void
   /** Hands the user the asking thread's screen, over everything. */
   takeScreen: (question: Question) => void
-  answered: (id: string) => void
+  answered: (id: string, receipt?: string) => void
 }
 
 const Inbox = createContext<InboxValue>({
@@ -104,6 +107,12 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
   const [pending, setPending] = useState<Question[]>([])
   const [shown, setShown] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
+  const [receipt, setReceipt] = useState("")
+  useEffect(() => {
+    if (!receipt) return
+    const timer = setTimeout(() => setReceipt(""), 6500)
+    return () => clearTimeout(timer)
+  }, [receipt])
   const [takeover, setTakeover] = useState<Takeover>(null)
   const [handedBack, setHandedBack] = useState<string[]>([])
   const { subscribe, reconnects } = useEventStream(true)
@@ -158,7 +167,8 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
   // The card leaves the conversation once the answer is accepted: what
   // became of it is the thread's own continuation message and the request
   // center's history — never a stuck box at the bottom of the chat.
-  function answered(id: string) {
+  function answered(id: string, result?: string) {
+    if (result) setReceipt(result)
     version.current++
     setPending((items) => items.filter((q) => q.id !== id))
     setShown((ids) => ids.filter((key) => key !== id))
@@ -191,6 +201,9 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
       }}
     >
       {children}
+      <output className="ob-private-receipt" aria-live="polite">
+        {receipt}
+      </output>
       {takeover ? (
         <ScreenTakeover
           sessionId={takeover.question.threadId}
@@ -284,6 +297,11 @@ export function QuestionCard({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const approval = spec.kind === "approval"
+  const help = spec.helpMode
+  const en = help === "en"
+  const when = (value: number) => en
+    ? new Date(value).toLocaleString("en", {dateStyle: "medium", timeStyle: "short"})
+    : formatFrWhen(value)
   const inCenter = !!onScreen
   const Icon = approval ? LockIcon : HelpIcon
   // Only fold a standalone digest after the context separator, never prose.
@@ -295,7 +313,17 @@ export function QuestionCard({
   const free = !screen && (spec.kind === "information" || choice === -1)
   const guard = item.source === "cron" && /^plugin:.+:guard$/.test(item.label)
   const gaveBack = screen && handedBack.includes(item.id)
-  async function send(action: "approve" | "reject" | "reply" | "choice") {
+  if (spec.signIn)
+    return (
+      <SecureSignIn
+        key={item.id}
+        item={item}
+        site={spec.signIn}
+        answered={answered}
+        onOpenThread={onOpenThread}
+      />
+    )
+  async function send(action: "approve" | "reject" | "reply" | "choice", index = choice) {
     if (busy) return
     setBusy(true)
     setError("")
@@ -304,7 +332,7 @@ export function QuestionCard({
         action === "reply"
           ? { action, text: screen ? SCREEN_DONE_TEXT : text }
           : action === "choice"
-            ? { action, index: choice }
+            ? { action, index }
             : { action }
       await api(`/api/questions/${item.id}/answer`, {
         method: "POST",
@@ -314,13 +342,13 @@ export function QuestionCard({
     } catch (e) {
       if (e instanceof ApiHttpError && (e.status === 409 || e.status === 404))
         answered(item.id)
-      else setError(e instanceof Error ? e.message : "Envoi impossible")
+      else setError(en ? "Couldn't send your answer. Please try again." : e instanceof Error ? e.message : "Envoi impossible")
     } finally {
       setBusy(false)
     }
   }
   return (
-    <article className="ob-question" aria-labelledby={name}>
+    <article className="ob-question" aria-labelledby={name} lang={help}>
       {inCenter ? (
         <div className="ob-request-heading">
           <Icon width={20} height={20} />
@@ -329,7 +357,7 @@ export function QuestionCard({
             <div>
               {item.label}{" "}
               <span className="ob-request-date">
-                {formatFrWhen(item.createdAt)}
+                {when(item.createdAt)}
               </span>
             </div>
           </div>
@@ -337,7 +365,7 @@ export function QuestionCard({
       ) : (
         <>
           <Typography variant="caption" color="textSecondary">
-            {item.label} · {formatFrWhen(item.createdAt)}
+            {item.label} · {when(item.createdAt)}
           </Typography>
           <Typography id={name} variant="subtitle1" component="h3">
             {spec.title}
@@ -371,7 +399,19 @@ export function QuestionCard({
           </>
         )}
       </strong>
-      {spec.kind === "decision" && (
+      {help && (
+        <div className="ob-help-options" role="group" aria-label={spec.question} aria-busy={busy}>
+          {spec.options.map((option, i) => (
+            <button key={option} type="button" disabled={busy} onClick={() => void send("choice", i)}>
+              <strong>{option}</strong>
+              <span>{i === 0
+                ? en ? "I’ll explain each step. You make the changes." : "Je vous guide pas à pas. Vous faites les changements."
+                : en ? "I’ll handle this task and check the result." : "Je m’en occupe et je vérifie le résultat."}</span>
+            </button>
+          ))}
+        </div>
+      )}
+      {!help && spec.kind === "decision" && (
         <fieldset disabled={busy}>
           <legend>Votre choix</legend>
           {spec.options.map((option, i) => (
@@ -416,12 +456,13 @@ export function QuestionCard({
       <div className="ob-request-note">
         {inCenter && <ScheduleIcon width={16} height={16} />}
         <span>
+          {help && (en ? "This choice applies only to this task. " : "Ce choix vaut uniquement pour cette tâche. ")}
           {approval ? "Autorisation limitée à cette action. " : ""}
           {screen
             ? "L’agent a arrêté son travail sur cet écran et attend. "
             : ""}
           <span className="ob-request-expiry">
-            Expire le {formatFrWhen(item.expiresAt)}.
+            {en ? "Expires" : "Expire le"} {when(item.expiresAt)}.
           </span>
         </span>
       </div>
@@ -436,10 +477,14 @@ export function QuestionCard({
             onClick={() => onOpenThread(item.coordinator ?? item.threadId)}
           >
             <ChatIcon width={16} height={16} />
-            Ouvrir le fil
+            {en ? "Open conversation" : "Ouvrir le fil"}
           </Button>
         )}
-        {screen ? (
+        {help ? (
+          <Button variant="text" disabled={busy} onClick={() => void send("reject")}>
+            {en ? "Cancel request" : "Annuler la demande"}
+          </Button>
+        ) : screen ? (
           <>
             <Button
               size="small"

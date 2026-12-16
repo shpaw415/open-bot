@@ -4,7 +4,10 @@
   "title": "open-bot plugin manifest",
   "if": {
     "required": ["permissions"],
-    "properties": { "permissions": { "required": ["messages"] } }
+    "properties": { "permissions": { "anyOf": [
+      { "required": ["messages"] },
+      { "required": ["voice"], "properties": { "voice": { "const": true } } }
+    ] } }
   },
   "then": {
     "required": ["dashboard"],
@@ -237,6 +240,10 @@
         },
         "presence": { "type": "boolean", "description": "Read dashboard presence." },
         "modals": { "type": "boolean", "description": "Allow dashboard dialogs." },
+        "voice": {
+          "type": "boolean",
+          "description": "Allows dashboard pages to request host-managed live voice and receive session transcripts. Requires user approval per session; credits may apply."
+        },
         "notifications": {
           "type": "boolean",
           "description": "Lets the plugin's tools and skills post dashboard notifications (toast + native notification). Rate-limited per plugin."
@@ -643,6 +650,43 @@
         "tours": {"type":"array","maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["id","title","source"],"properties":{
           "id":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,47}$"},"title":{"type":"string","minLength":1,"maxLength":100},"source":{"type":"string","minLength":1},"trigger":{"enum":["install","update","first-open","feature","manual"]}
         }}},
+        "tourTargets": {
+          "type": "array",
+          "maxItems": 64,
+          "description": "Optional controls discoverable without a tour. Use one stable data-ob-tour name per control, unique across the plugin. Public metadata only: no secrets or live values. Actions describe user gestures; never automate writes.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["page", "target", "purpose", "behavior", "action", "risk"],
+            "properties": {
+              "page": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^app:([a-z0-9][a-z0-9_-]{0,63})(?:/[-a-zA-Z0-9_]+)*$",
+                "description": "app:<declared app tab id> with an optional simple path, e.g. app:stock/notes."
+              },
+              "target": { "$ref": "#/$defs/tourTargetName" },
+              "purpose": { "type": "string", "pattern": "\\S", "maxLength": 200 },
+              "behavior": { "type": "string", "pattern": "\\S", "maxLength": 500 },
+              "action": { "enum": ["click", "input", "observe", "select", "toggle"] },
+              "risk": { "enum": ["none", "write", "sensitive", "destructive"] },
+              "requires": {
+                "type": "array",
+                "description": "Prerequisite target names declared in this plugin. No cycles.",
+                "maxItems": 8,
+                "uniqueItems": true,
+                "items": { "$ref": "#/$defs/tourTargetName" }
+              },
+              "keywords": {
+                "type": "array",
+                "maxItems": 12,
+                "uniqueItems": true,
+                "items": { "type": "string", "pattern": "\\S", "maxLength": 48 }
+              },
+              "example": { "type": "string", "pattern": "\\S", "maxLength": 200, "description": "Fictional example only." }
+            }
+          }
+        },
         "mentions": {
           "type": "array",
           "maxItems": 4,
@@ -1123,6 +1167,12 @@
     }
   },
   "$defs": {
+    "tourTargetName": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(?!page$)[a-z][a-z0-9-]*(?:\\.[a-z][a-z0-9-]*)*$",
+      "description": "Stable data-ob-tour value, e.g. stock.add. No selectors; page is reserved."
+    },
     "localPath": { "type": "string", "maxLength": 200, "pattern": "^/(?!/)(?![^?]*\\.\\.)[^%\\\\\\s\\x00-\\x1f\\x7f]*$" },
     "shellId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
     "shellText": { "type": "string", "pattern": "\\S", "maxLength": 48 },

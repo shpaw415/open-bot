@@ -1,6 +1,34 @@
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
+import * as docker from "./docker"
+import * as power from "./desktop-wake"
+import * as team from "./team"
+import * as targets from "./viking-target"
 import { openDatabase } from "@open-bot/db"
-import { experiences, initial, lifecycle, rank } from "./experiences"
+import { experienceStore, experiences, initial, lifecycle, rank } from "./experiences"
+
+test("only personal Viking wakes before resolving the experience target", async () => {
+  const { db } = fixture()
+  const user = db.userById("u")!
+  const phase = spyOn(docker, "desktopPhase").mockResolvedValue("sleeping")
+  const wake = spyOn(power, "wakeDesktop").mockResolvedValue(true)
+  const shared = spyOn(team, "sharedVikingActive").mockReturnValue(false)
+  const target = spyOn(targets, "resolveVikingTargetForUser").mockRejectedValue(Error("offline"))
+  try {
+    await experiences(new Request("http://local", { method: "POST", body: '{"action":"settings"}' }), db, user)
+    expect(wake).not.toHaveBeenCalled()
+    await expect(experienceStore(db, user)).rejects.toThrow("offline")
+    expect(wake).toHaveBeenCalledWith(db, user.id)
+    shared.mockReturnValue(true)
+    await expect(experienceStore(db, user)).rejects.toThrow("offline")
+    expect(phase).toHaveBeenCalledTimes(1)
+    expect(wake).toHaveBeenCalledTimes(1)
+  } finally {
+    target.mockRestore()
+    shared.mockRestore()
+    wake.mockRestore()
+    phase.mockRestore()
+  }
+})
 
 function fixture() {
   const db = openDatabase(":memory:")

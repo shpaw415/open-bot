@@ -8,6 +8,7 @@ import {
   slugifyName,
 } from "../../../control/src/projects"
 import { PaneNavContext } from "../back-nav"
+import { ensureDesktopReady } from "../api"
 import { Projects, projectDraft } from "./Projects"
 
 const ownsDom = !GlobalRegistrator.isRegistered
@@ -16,6 +17,56 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 const { createRoot } = await import("react-dom/client")
 afterAll(async () => {
   if (ownsDom) await GlobalRegistrator.unregister()
+})
+
+test("project deep link waits for one shared wake and retries a failed boot before listing", async () => {
+  const old = globalThis.fetch
+  const pending = Promise.withResolvers<Response>()
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  let starts = 0
+  let lists = 0
+  let checks = 0
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const path = String(input)
+    if (path === "/api/projects") return Response.json({projects: [{id:"demo", name:"Demo", path:"/home/agent/workspace/demo", createdAt:5}]})
+    if (path === "/api/desktop/start") {
+      starts++
+      return Response.json({phase:"starting"})
+    }
+    if (path === "/api/desktop") {
+      checks++
+      if (checks === 2) return pending.promise
+      return Response.json({phase: starts === 2 ? "running" : "sleeping"})
+    }
+    if (path.startsWith("/api/projects/demo/files?")) {
+      lists++
+      return Response.json({ error: "listing failed" }, {status:502})
+    }
+    throw new Error(path)
+  }) as typeof fetch
+  try {
+    await act(async () => root.render(
+      <PaneNavContext.Provider value={{pathname:"/projects",active:true,search:"?id=demo",backOr:()=>{},pushSearch:()=>true}}>
+        <Projects />
+      </PaneNavContext.Provider>,
+    ))
+    expect(host.textContent).toContain("Démarrage du bureau")
+    expect(starts).toBe(1)
+    const joined = ensureDesktopReady().catch((e) => e.message)
+    await act(async () => pending.resolve(Response.json({phase:"sleeping",error:"boot failed"})))
+    expect(await joined).toBe("boot failed")
+    expect(host.textContent).toContain("boot failed")
+    expect(lists).toBe(0)
+    await act(async () => host.querySelector("button")?.click())
+    expect(starts).toBe(2)
+    expect(lists).toBe(1)
+    expect(host.textContent).toContain("listing failed")
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    globalThis.fetch = old
+  }
 })
 
 test("folder preview follows server slug limits and rejects invalid existing paths", () => {

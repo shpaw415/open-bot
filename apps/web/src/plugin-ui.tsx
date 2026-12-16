@@ -129,6 +129,7 @@ export type InstalledPluginInfo = {
       secret?: boolean
     }[]
     permissions?: {
+      voice?: boolean
       modals?: boolean
       presence?: boolean
       vaultRead?: string[]
@@ -495,6 +496,15 @@ export function useInstalledPlugins(opts?: {
 type PluginsStore = InstalledPluginsState & { refresh: () => Promise<void> }
 
 const PluginsContext = createContext<PluginsStore | null>(null)
+
+/** App tabs and floating/modal surfaces must match the same live install. */
+export function usePluginVoicePermission(identity: string, pluginId: string, installId?: string) {
+  const store = useContext(PluginsContext)
+  return !!(identity && pluginId && installId && store?.identityKey === identity &&
+    store.status === "ready" && !store.error && store.plugins.some(plugin =>
+      plugin.id === installId && plugin.pluginId === pluginId && plugin.enabled === true &&
+      plugin.manifest.permissions?.voice === true))
+}
 
 export function PluginsProvider({
   active,

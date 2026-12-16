@@ -1537,13 +1537,17 @@ export async function startDesktop(
 ) {
   const existing = starting.get(userId)
   if (existing) return existing
-  if (await desktopAlreadyUp(userId, sharedViking?.mode ?? false)) {
-    startErrors.delete(userId)
+  // The async start route returns before the probe settles. Pollers must not
+  // mistake the previous failure for this retry, or queue two cold boots.
+  startErrors.delete(userId)
+  const up = await desktopAlreadyUp(userId, sharedViking?.mode ?? false)
+  const concurrent = starting.get(userId)
+  if (concurrent) return concurrent
+  if (up) {
     startFileWatch(userId)
     desktopUpRetry(userId)
     return
   }
-  startErrors.delete(userId)
   const container = names(userId).opencode
   const seen = seenRunning.get(container)
   if (seen?.value && Date.now() - seen.at < SEEN_RUNNING_TTL_MS)

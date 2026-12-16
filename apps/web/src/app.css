@@ -3208,6 +3208,36 @@ body.ob-preview-dragging iframe {
   white-space: pre-wrap;
 }
 
+.ob-help-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 8px;
+}
+
+.ob-help-options button {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  background: var(--ob-surface);
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.ob-help-options button:is(:focus-visible, :enabled:hover) {
+  border-color: var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 8%, var(--ob-surface));
+}
+
+.ob-help-options button:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .ob-question fieldset {
   min-width: 0;
   margin: 0;

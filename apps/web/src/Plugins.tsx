@@ -21,6 +21,7 @@ import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
@@ -1736,6 +1737,9 @@ function PluginManager({
           (name) => (
             <Button
               key={name}
+              {...(name === 'Installed' && tourTarget('plugins.installed'))}
+              {...(name === 'Catalogue' && tourTarget('plugins.catalogue'))}
+              {...(name === 'Updates' && tourTarget('plugins.updates'))}
               size="small"
               aria-pressed={section === name}
               variant={section === name ? "contained" : "outlined"}

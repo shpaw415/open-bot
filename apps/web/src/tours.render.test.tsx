@@ -1,7 +1,16 @@
 import {afterAll,test,expect} from 'bun:test'
 import {GlobalRegistrator} from '@happy-dom/global-registrator'
 import {builtins} from '../../control/src/tour-lessons'
-import {clip,visitPath,resumeIndex,watchTargets} from './tour-targets'
+import {automationGroup,clip,prerequisiteIndex,visitPath,resumeIndex,watchTargets} from './tour-targets'
+
+test('resume goes back through nested editor prerequisites; separate automation drafts stay independent',()=>{
+  const steps=['mcp.new','mcp.name','mcp.type','mcp.connection','mcp.save'].map(target=>({id:target,page:'/config/mcp',title:target,description:target,target}))
+  expect(prerequisiteIndex(steps,4)).toBe(0)
+  expect(prerequisiteIndex(steps,3)).toBe(0)
+  const jobs=['job.form','job.create','job.form','job.create'].map(target=>({...steps[0],target,page:'/automations?job=new'}))
+  expect(automationGroup(jobs,0)).toBe(automationGroup(jobs,1))
+  expect(automationGroup(jobs,2)).not.toBe(automationGroup(jobs,1))
+})
 import type {Me} from './api'
 
 const own=!GlobalRegistrator.isRegistered

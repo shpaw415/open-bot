@@ -5,6 +5,7 @@ import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { renderSVG } from "uqr"
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { useDirtyFlag } from "./dirty-form"
@@ -301,7 +302,7 @@ export function TwoFactor() {
 
       <ConfigSection
         icon={<LockIcon />}
-        title="Application d’authentification"
+        title={<span {...tourTarget('account.totp')}>Application d’authentification</span>}
         description="Un code à six chiffres qui change toutes les 30 secondes (application d’authentification ou gestionnaire de mots de passe), demandé après le mot de passe."
         status={
           status.totpEnabled
@@ -416,7 +417,7 @@ export function TwoFactor() {
 
       <ConfigSection
         icon={<KeyIcon />}
-        title="Clés d’accès (passkeys)"
+        title={<span {...tourTarget('account.passkeys')}>Clés d’accès (passkeys)</span>}
         description="Une clé de sécurité ou la biométrie de cet appareil, demandée après le mot de passe. Une passkey est liée au nom d’hôte de cette adresse : ajoutez-en une par adresse utilisée pour ouvrir ce tableau de bord."
         status={
           status.passkeys.length > 0
@@ -503,7 +504,7 @@ export function TwoFactor() {
 
       <ConfigSection
         icon={<LockResetIcon />}
-        title="Codes de récupération"
+        title={<span {...tourTarget('account.recovery')}>Codes de récupération</span>}
         description="Dix codes à usage unique remplacent le second facteur en cas de perte. Si vous perdez tous vos moyens de connexion et vos codes, vous ne pourrez plus accéder au compte."
         status={{
           label: status.enabled

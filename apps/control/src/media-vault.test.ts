@@ -8,6 +8,8 @@ process.env.DATA_DIR = mkdtempSync(join(tmpdir(), "ob-vault-"))
 
 const agentHome = mkdtempSync(join(tmpdir(), "ob-agent-home-"))
 let desktopUp = true
+const wake = mock(async () => false)
+mock.module("./desktop-wake", () => ({ wakeDesktop: wake }))
 
 mock.module("./docker", () => ({
   endpoint: async () => "http://opencode:4096",
@@ -299,8 +301,9 @@ function desktopFile(rel: string) {
   return path
 }
 
-test("item delete with source=1 also deletes the desktop file", async () => {
-  desktopUp = true
+test("item delete with source=1 wakes and deletes the desktop file", async () => {
+  desktopUp = false
+  wake.mockResolvedValueOnce(true)
   const file = desktopFile("workspace/shot.png")
   const album = ensureThreadAlbum(db, "u1", "s-src-item", "SrcItem")
   const item = storeFixture(album.id, {
@@ -308,6 +311,7 @@ test("item delete with source=1 also deletes the desktop file", async () => {
     sourcePath: "/home/agent/workspace/shot.png",
   })
   const res = await deleteViaApi(`/api/media/items/${item.id}?source=1`)
+  expect(wake).toHaveBeenCalledTimes(1)
   expect(res?.status).toBe(200)
   const body = (await res?.json()) as {
     sourceDeleted: number
@@ -320,7 +324,8 @@ test("item delete with source=1 also deletes the desktop file", async () => {
 })
 
 test("item delete without source keeps the desktop file", async () => {
-  desktopUp = true
+  desktopUp = false
+  wake.mockClear()
   const file = desktopFile("workspace/kept.png")
   const album = ensureThreadAlbum(db, "u1", "s-src-keep", "SrcKeep")
   const item = storeFixture(album.id, {
@@ -328,6 +333,7 @@ test("item delete without source keeps the desktop file", async () => {
     sourcePath: "/home/agent/workspace/kept.png",
   })
   const res = await deleteViaApi(`/api/media/items/${item.id}`)
+  expect(wake).not.toHaveBeenCalled()
   expect(res?.status).toBe(200)
   const body = (await res?.json()) as {
     sourceDeleted: number

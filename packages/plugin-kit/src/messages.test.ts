@@ -1,10 +1,28 @@
 import { expect, test } from "bun:test"
 import stock from "../../../examples/stock-dashboard/open-bot.plugin.json"
+import floating from "../../../examples/floating-voice/open-bot.plugin.json"
 import schema from "../schema/open-bot.plugin.schema.json"
 import { needsMessageConsent, pluginPermissionSummary, validatePluginManifest } from "./manifest"
 import { createMessageHandler } from "@open-bot/plugin-kit/sdk"
 
 const read = { read: true, events: ["message.beforeSend"] }
+test("live voice is a strict page grant reviewed on install and escalation", () => {
+  expect(schema.properties.permissions.properties.voice.type).toBe("boolean")
+  for (const voice of [1, "true", null, {}]) {
+    expect(validatePluginManifest({ ...floating, permissions: { modals: true, voice } }).ok).toBe(false)
+  }
+  expect(validatePluginManifest({ ...floating, dashboard: undefined }).ok).toBe(false)
+  const result = validatePluginManifest(floating)
+  if (!result.ok) throw Error(JSON.stringify(result.issues))
+  const next = result.manifest
+  const previous = { ...next, permissions: { ...next.permissions, voice: false } }
+  expect(next.permissions?.voice).toBe(true)
+  expect(needsMessageConsent(undefined, next)).toBe(true)
+  expect(needsMessageConsent(previous, next)).toBe(true)
+  expect(needsMessageConsent(next, next)).toBe(false)
+  expect(needsMessageConsent(next, previous)).toBe(false)
+  expect(pluginPermissionSummary(next).join(" ")).toMatch(/microphone.*transcripts.*credits/)
+})
 const input = (messages: unknown) => ({ ...stock, permissions: { messages } })
 function manifest(messages: unknown) {
   const result = validatePluginManifest(input(messages))

@@ -19,7 +19,7 @@ import {
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
 import { QuestionsDialog, useQuestions } from "./AgentQuestions"
 import { usePluginInbox } from "./plugin-inbox"
-import { api, type Me } from "./api"
+import { api, ensureDesktopReady, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
 import {
@@ -89,6 +89,7 @@ type SearchDataState = {
     | "error"
     /** Desktop asleep: honest unavailability, no wake happened. */
     | "unavailable"
+    | "waking"
   projectsStatus: "idle" | "loading" | "ready" | "error"
   sessionsError: string
   projectsError: string
@@ -108,7 +109,6 @@ let searchDataCache: {
   sessions: SearchSession[]
   projects: SearchProject[]
 } | null = null
-let searchDataInflight = false
 
 function cacheFor(identity: string): SearchDataState {
   return searchDataCache && searchDataCache.identity === identity
@@ -133,17 +133,22 @@ function cacheFor(identity: string): SearchDataState {
 function useSearchData(identity: string) {
   const [state, setState] = useState<SearchDataState>(() => cacheFor(identity))
   const seqRef = useRef(0)
+  const inflight = useRef(false)
 
   useEffect(() => {
     // Account switch: previous user's data must not survive into the panel.
     if (searchDataCache && searchDataCache.identity !== identity)
       searchDataCache = null
     setState(cacheFor(identity))
+    return () => {
+      seqRef.current++
+      inflight.current = false
+    }
   }, [identity])
 
   const load = useCallback(() => {
-    if (searchDataInflight) return
-    searchDataInflight = true
+    if (inflight.current) return
+    inflight.current = true
     const seq = ++seqRef.current
     setState((current) => ({
       ...current,
@@ -187,8 +192,8 @@ function useSearchData(identity: string) {
     ).then((body) => body.projects ?? [])
     void Promise.allSettled([sessionsPromise, projectsPromise]).then(
       ([sessions, projects]) => {
-        searchDataInflight = false
         if (seq !== seqRef.current) return
+        inflight.current = false
         setState((current) => {
           const asleep =
             sessions.status === "rejected" &&
@@ -246,7 +251,29 @@ function useSearchData(identity: string) {
     )
   }, [identity])
 
-  return { state, load }
+  const wake = useCallback(async () => {
+    if (inflight.current) return
+    inflight.current = true
+    const seq = ++seqRef.current
+    setState((s) => ({ ...s, sessionsStatus: "waking", sessionsError: "" }))
+    try {
+      await ensureDesktopReady()
+    } catch {
+      if (seq !== seqRef.current) return
+      inflight.current = false
+      setState((s) => ({
+        ...s,
+        sessionsStatus: "unavailable",
+        sessionsError: "Impossible de démarrer l’environnement.",
+      }))
+      return
+    }
+    if (seq !== seqRef.current) return
+    inflight.current = false
+    load()
+  }, [load])
+
+  return { state, load, wake }
 }
 
 /** Marks a sessions failure as "desktop asleep", not a network problem. */
@@ -780,6 +807,11 @@ function SearchResults({
           {noMatchText(query.trim())}
         </Typography>
       ) : null}
+      {data.sessionsStatus === "waking" ? (
+        <Typography variant="caption" role="status" sx={{ p: 1.5 }}>
+          Démarrage de l’environnement…
+        </Typography>
+      ) : null}
       {data.sessionsStatus === "unavailable" ? (
         <Stack
           spacing={0.5}
@@ -791,11 +823,15 @@ function SearchResults({
           }}
         >
           <Typography variant="caption" color="textSecondary">
-            {SEARCH.conversationsAsleep}
+            {data.sessionsError ? (
+              <span role="alert">{data.sessionsError}</span>
+            ) : (
+              SEARCH.conversationsAsleep
+            )}
           </Typography>
           <Box>
             <Button size="small" variant="outlined" onClick={onWake}>
-              {SEARCH.wake}
+              {data.sessionsError ? STATES.retry : SEARCH.wake}
             </Button>
           </Box>
         </Stack>
@@ -853,6 +889,7 @@ function SearchControl({
   commands,
   data,
   onRetry,
+  onWake: wake,
   onOpenThread,
   onNewThread,
   go,
@@ -866,6 +903,7 @@ function SearchControl({
   commands?: SearchEntry[]
   data: SearchDataState
   onRetry: () => void
+  onWake: () => void
   onOpenThread: (sessionId: string) => void
   onNewThread: () => void
   go: (path: string) => void
@@ -902,13 +940,6 @@ function SearchControl({
     setQuery("")
     setActiveIndex(-1)
   }, [isOpen, onRetry])
-
-  // Explicit wake from the "desktop asleep" row: start, then reload.
-  const wake = useCallback(() => {
-    void api("/api/desktop/start", { method: "POST" })
-      .then(() => onRetry())
-      .catch(() => onRetry())
-  }, [onRetry])
 
   const entries = useSearchEntries(me, appTabs, data, commands)
   // Search off the critical path: the input stays live, runSearch recomputes
@@ -1178,7 +1209,7 @@ export function AppHeader({
   splitOpen,
   onToggleSplit,
 }: AppHeaderProps) {
-  const { state: data, load } = useSearchData(me.id)
+  const { state: data, load, wake } = useSearchData(me.id)
   const [searchOpen, setSearchOpen] = useState(false)
   const [localNotice, setLocalNotice] = useState<NoticeItem | null>(null)
   const searchTriggerRef = useRef<HTMLButtonElement | null>(null)
@@ -1328,6 +1359,7 @@ export function AppHeader({
             commands={commands}
             data={data}
             onRetry={load}
+            onWake={wake}
             onOpenThread={onOpenThread}
             onNewThread={onNewThread}
             go={go}

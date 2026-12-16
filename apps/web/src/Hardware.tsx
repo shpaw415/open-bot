@@ -143,8 +143,11 @@ export function Hardware() {
     text: "#1c1b1f",
   })
 
-  const load = useCallback(() => {
-    api<HardwareStats>("/api/hardware")
+  const refreshing = useRef(false)
+  const load = useCallback((passive = false) => {
+    if (refreshing.current) return
+    refreshing.current = true
+    api<HardwareStats>(passive ? "/api/hardware?passive=1" : "/api/hardware")
       .then((body) => {
         setStats(body)
         setError("")
@@ -152,11 +155,14 @@ export function Hardware() {
       .catch((caught) =>
         setError(caught instanceof Error ? caught.message : "load failed"),
       )
+      .finally(() => {
+        refreshing.current = false
+      })
   }, [])
 
   useEffect(() => {
     load()
-    const timer = setInterval(load, POLL_MS)
+    const timer = setInterval(() => load(true), POLL_MS)
     return () => clearInterval(timer)
   }, [load])
 
@@ -188,7 +194,7 @@ export function Hardware() {
           <Typography variant="subtitle1" sx={{ flex: 1 }}>
             Hardware
           </Typography>
-          <IconButton size="small" onClick={load} aria-label="refresh">
+          <IconButton size="small" onClick={() => load()} aria-label="refresh">
             <RefreshIcon />
           </IconButton>
         </Stack>

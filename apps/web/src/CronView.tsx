@@ -1,3 +1,4 @@
+import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import Alert from "@shpaw415/mui-lite/Alert"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
@@ -23,7 +24,7 @@ import AccessibleDialog, {
   DialogTitle,
 } from "./AccessibleDialog"
 import { useQuestions } from "./AgentQuestions"
-import { api, type Me } from "./api"
+import { api, type DesktopStatus, type Me } from "./api"
 import { patchSearch, usePaneNav } from "./back-nav"
 import { PluginBadge } from "./ConfigList"
 import { type CronResult, CronResultsDialog } from "./CronResults"
@@ -38,6 +39,7 @@ import {
   parseJobs,
 } from "./dashboard-data"
 import { confirmDiscard, snapshotDirty } from "./discard-guard"
+import { CatalogRecovery, useEditorCatalog } from "./EditorCatalog"
 import { useDebounced, useEventStream, useMobile } from "./hooks"
 import {
   AddIcon,
@@ -121,6 +123,14 @@ type ScheduleKind = "once" | "interval" | "cron"
 type IntervalUnit = "seconds" | "minutes" | "hours" | "days"
 
 type Model = { providerID: string; modelID: string; name?: string }
+
+async function readModels(signal: AbortSignal) {
+  const desktop = await api<DesktopStatus>("/api/desktop", { signal })
+  if (desktop.error) throw new Error(desktop.error)
+  if (desktop.phase !== "running" || signal.aborted) return null
+  const body = await api<{ models: Model[] }>("/api/models", { signal })
+  return body.models.filter((item) => item.providerID && item.modelID)
+}
 
 const MIN_EVERY_SECONDS = 60
 const MAX_EVERY_SECONDS = 31_536_000
@@ -436,6 +446,17 @@ export function CronView({
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [formError, setFormError] = useState("")
   const [editId, setEditId] = useState<string | null>(null)
+  const scheduleTarget = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const target = scheduleTarget.current
+    if (!target || !addOpen || editId || saving) return
+    function useWeeklyExample() {
+      setKind('cron')
+      setExpr('0 9 * * 1')
+    }
+    target.addEventListener('ob-tour-weekly-draft', useWeeklyExample)
+    return () => target.removeEventListener('ob-tour-weekly-draft', useWeeklyExample)
+  }, [addOpen, editId, saving])
   const lessonPrefix =
     jobs
       .find((j) => j.id === editId)
@@ -444,7 +465,11 @@ export function CronView({
   const [pristine, setPristine] = useState<Record<string, unknown> | null>(null)
   const [result, setResult] = useState<CronNotice | null>(null)
   const [error, setError] = useState("")
-  const [models, setModels] = useState<Model[]>([])
+  const modelCatalog = useEditorCatalog(
+    addOpen && runKind !== "script" ? (editId ?? "new") : null,
+    readModels,
+  )
+  const models = modelCatalog.data ?? []
   const [personas, setPersonas] = useState<PersonaInfo[]>([])
   // The editor is a URL screen (?job=<id>|new): opening pushes, Back
   // closes it through the same discard confirm as Escape/Cancel.
@@ -510,13 +535,6 @@ export function CronView({
   useEffect(() => {
     void loadJobs()
     void loadNotices()
-    void api<{ models?: Model[]; connected?: string[] }>("/api/models")
-      .then((body) =>
-        setModels(
-          (body.models ?? []).filter((item) => item.providerID && item.modelID),
-        ),
-      )
-      .catch(() => {})
     void api<{ personas?: PersonaInfo[] }>("/api/personas")
       .then((body) => setPersonas(body.personas ?? []))
       .catch(() => {})
@@ -789,7 +807,7 @@ export function CronView({
           method: "POST",
           body: JSON.stringify({ ...fields, ...schedule }),
         })
-        window.dispatchEvent(new Event('ob-tour-job-created'))
+        window.dispatchEvent(new CustomEvent('ob-tour-job-created',{detail:scheduleTarget.current?.closest('[role=dialog]')}))
       }
       setFeedback(
         `« ${name.trim()} » : automatisation ${editId ? "mise à jour" : "créée"}.`,
@@ -1070,13 +1088,13 @@ export function CronView({
             </Button>
           </Alert>
         ) : null}
-        <div className="automation-tools" data-ob-tour="job.list">
+        <div className="automation-tools" {...tourTarget('job.list')}>
           <span>Heure locale : {localZone} · Expressions cron en UTC</span>
           <Button
             size="small"
             variant="contained"
             startIcon={<AddIcon />}
-            data-ob-tour="job.new"
+            {...tourTarget('job.new')}
             onClick={() => openForm()}
           >
             Nouvelle automatisation
@@ -1141,6 +1159,7 @@ export function CronView({
                     onKeyDown={(event) => {
                       if (event.key === "Escape") setJobQuery("")
                     }}
+                    {...tourTarget('job.search')}
                     placeholder="Filtrer les automatisations"
                     aria-label="Filtrer les automatisations"
                     type="search"
@@ -1385,7 +1404,7 @@ export function CronView({
                 disabled={saving}
                 value={name}
                 autoFocus
-                data-ob-tour="job.form"
+                {...tourTarget('job.form')}
                 onChange={(event) => setName(event.currentTarget.value)}
               />
               {lessonPrefix && (
@@ -1399,14 +1418,14 @@ export function CronView({
                 <TextField
                   label="Que doit faire Open-bot?"
                   disabled={saving}
-                  data-ob-tour="job.message"
+                  {...tourTarget('job.message')}
                   value={message}
                   multiline
                   rows={3}
                   onChange={(event) => setMessage(event.currentTarget.value)}
                 />
               ) : null}
-              <div data-ob-tour="job.when">
+              <div ref={scheduleTarget} {...tourTarget('job.when')}>
                 {mobile ? (
                   <label>
                     Quand?
@@ -1439,6 +1458,7 @@ export function CronView({
               {kind === "interval" ? (
                 <Stack direction="row" spacing={1}>
                   <TextField
+                    {...tourTarget('job.interval')}
                     label="Toutes les"
                     disabled={saving}
                     aria-invalid={everySeconds == null}
@@ -1465,6 +1485,7 @@ export function CronView({
                 </Stack>
               ) : kind === "once" ? (
                 <TextField
+                  {...tourTarget('job.once')}
                   label="Date et heure"
                   disabled={saving}
                   value={at}
@@ -1475,7 +1496,7 @@ export function CronView({
                   }`}
                 />
               ) : (
-                <div data-ob-tour="job.cron">
+                <div {...tourTarget('job.cron')} data-weekly-example={expr.trim().replace(/\s+/g,' ')==='0 9 * * 1'}>
                   <RecurrencePicker
                     value={expr}
                     onChange={setExpr}
@@ -1499,6 +1520,7 @@ export function CronView({
                 disabled={saving}
                 onClick={() => setAdvancedOpen((current) => !current)}
                 sx={{ alignSelf: "flex-start" }}
+                {...tourTarget('job.advanced')}
                 aria-expanded={advancedOpen}
               >
                 {advancedOpen
@@ -1562,6 +1584,9 @@ export function CronView({
                       onSelect={setModel}
                     />
                   ) : null}
+                  {runKind !== "script" && !saving ? (
+                    <CatalogRecovery {...modelCatalog} subject="des modèles" />
+                  ) : null}
                   {runKind !== "script" ? (
                     <Select
                       name="cron-persona"
@@ -1604,8 +1629,8 @@ export function CronView({
                       : runKind === "both"
                         ? "Le script s’exécute d’abord; sa sortie est ajoutée à l’instruction, et le résultat de l’agent est publié dans le fil."
                         : "Le modèle et l’assistant personnalisé exécutent une session temporaire; le résultat est publié dans le fil."}
-                    {runKind !== "script" && models.length === 0
-                      ? " Démarrez le bureau pour choisir un modèle autre que celui par défaut."
+                    {runKind !== "script" && modelCatalog.data?.length === 0
+                      ? " Aucun modèle connecté."
                       : ""}
                   </Typography>
                 </Stack>
@@ -1625,7 +1650,7 @@ export function CronView({
               variant="contained"
               disabled={!canSave}
               onClick={() => void saveJob()}
-              data-ob-tour={editId ? undefined : 'job.create'}
+              {...(!editId && tourTarget('job.create'))}
             >
               {saving ? "…" : editId ? "Enregistrer" : "Créer"}
             </Button>

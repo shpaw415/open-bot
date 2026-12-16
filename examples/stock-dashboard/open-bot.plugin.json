@@ -27,6 +27,32 @@
   },
   "dashboard": {
     "tours":[{"id":"inventory","title":"Inventory · Inventaire","source":"tour.json","trigger":"first-open"}],
+    "tourTargets": [
+      {
+        "page": "app:stock", "target": "stock.name", "action": "input", "risk": "none",
+        "purpose": "Name a new inventory item.",
+        "behavior": "Typing changes the draft. Submitting the form saves the item.",
+        "keywords": ["product", "article"], "example": "Café"
+      },
+      {
+        "page": "app:stock", "target": "stock.quantity", "action": "input", "risk": "none",
+        "purpose": "Set the quantity on hand.",
+        "behavior": "Enter a whole number of zero or more before submitting the form.",
+        "keywords": ["qty", "quantité"], "example": "12"
+      },
+      {
+        "page": "app:stock", "target": "stock.add", "action": "click", "risk": "write",
+        "purpose": "Add an item to inventory.",
+        "behavior": "Add saves a real item with the entered name and quantity. Review both before submitting.",
+        "requires": ["stock.name", "stock.quantity"], "keywords": ["save", "ajouter"]
+      },
+      {
+        "page": "app:stock", "target": "stock.list", "action": "observe", "risk": "none",
+        "purpose": "Check current inventory.",
+        "behavior": "The table shows each saved item and its quantity and updates as stock changes.",
+        "keywords": ["inventory", "inventaire"]
+      }
+    ],
     "pages": { "entry": "server.ts", "ui": "server/index.html" },
     "resources": ["pickFile", "share"],
     "fileHandlers": [

@@ -87,6 +87,18 @@ body {
 - An action with thread context and `agentRequests:true` may propose `openbot.agent.request(text, {resultType:"stock-note"})` on a click. Limit text to 8,000 characters. The host offers edit/send/cancel for two minutes. Resolve `{status:"sent"|"queued"}` as a receipt only. Never retry uncertain sends. `resultType` is optional and must be a declared `textbox.renderers[].type` with `commands` (up to four distinct own thread command IDs). Tell the agent which fields to fill. The requested `plugin-card` reply names `plugin`, `type`, `data`; the person's review sends the fields to `onInput`. Test with a mock host and the installed pane as described in `panels.md`.
 - `dashboard.themes[]` (max 4): `{id, name, light, dark}`. Each variant requires `background`, `surface`, `border`, `text`, `muted`, `accent` (links), `primary` (buttons), each `#RRGGBB`. Text, muted and links on both backgrounds and white on primary require 4.5:1 contrast. Themes are optional, selected in Config → Plugins.
 
+## Discoverable controls (optional)
+
+Use `dashboard.tourTargets[]` to make up to 64 app controls discoverable without shipping `dashboard.tours`. Put a stable `data-ob-tour="stock.name"` on the actual control and use the exact value in `target`. Choose a lowercase slug or dotted slugs, unique across the plugin. Keep it through redesigns and translations. No CSS selectors, row IDs or reserved `page`.
+
+```json
+{"page":"app:stock","target":"stock.name","purpose":"Name a new item.","behavior":"Typing edits the draft until submission.","action":"input","risk":"none","keywords":["product","article"],"example":"Café"}
+```
+
+- `page` is `app:tab` or `app:tab/simple/path` on your own `kind: "app"` tab. Describe the goal in `purpose` and the visible result and side effects in `behavior`. Optional `requires` lists prerequisite target names in this plugin, without cycles.
+- `action` describes the user's gesture (`click`, `input`, `observe`, `select`, `toggle`). Set `risk` to `none`, `write`, `sensitive` or `destructive`. For example, Add is `click` + `write`. Never automate writes; let the user review and submit. Simulate demos with disposable data only.
+- All metadata is public. Use fictional examples, never secrets, personal data or live field values. Check that each name matches exactly one element on its declared page.
+
 ## Frame rules (the sandbox decides these, not you)
 
 - The frame is an opaque origin: `localStorage`/`sessionStorage` throw on touch — guard every read in try/catch and never rely on storage persisting. An unguarded top-level read kills the whole script, every `fetch` with it.

@@ -30,6 +30,7 @@ services:
       # Public origin of this instance (e.g. https://open-bot.example.com);
       # the agent CLI uses it to report shareable plugin endpoint URLs.
       OPEN_BOT_PUBLIC_URL: ${OPEN_BOT_PUBLIC_URL:-}
+      OPEN_BOT_SIGN_IN_SITES: ${OPEN_BOT_SIGN_IN_SITES:-}
       # Optional distinct origin for plugin app iframes (same control plane).
       OPEN_BOT_PAGES_ORIGIN: ${OPEN_BOT_PAGES_ORIGIN:-}
     volumes:

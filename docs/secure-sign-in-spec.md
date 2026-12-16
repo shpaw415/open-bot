@@ -1,0 +1,59 @@
+# Chrome/VNC Secure Sign-In: wrong credential recovery
+
+## Phase 1 implementation: one-time website reports
+
+`ob-chrome --session SESSION sign-in https://factures.example.org` files a 15-minute request for an active conversation. End the turn. The owner can answer in the conversation or Request Center. The broker uses a fresh HTTP session outside the desktop, reads one configured report and discards the session. The verified report is stored in question history and sent to the original conversation. The browser on the desktop stays signed out. No saved credentials, general interactive browsing, downloads, passkeys, cross-origin SSO or JavaScript login flows in this implementation. Use screen handoff for unsupported sites.
+
+**Operator setup:** disabled by default. Configure `OPEN_BOT_PUBLIC_URL` as the canonical HTTPS dashboard origin without a trailing slash and `OPEN_BOT_SIGN_IN_SITES` as a JSON array in the control environment. Example for a fictional service (adapt the markup contract before enabling; never put credentials in this configuration):
+
+```json
+[{"origin":"https://factures.example.org","login":"/login","username":"email","password":"pass","hidden":["nonce"],"rejected":"invalid-login","locked":"locked","otp":"/verify","code":"pin","invalidCode":"wrong-code","recovery":"/reset","view":"/summary","account":"account-email","report":"Date et montant de la dernière facture","fields":{"date":{"id":"invoice-date","type":"date"},"total":{"id":"invoice-total","type":"amount"}}}]
+```
+
+Only configure trusted providers. Verify that `view` is a side-effect-free, authenticated GET, `account` is the unique provider-rendered element ID containing the exact authenticated username, and `report` describes all of the fields shared. Report fields are unique HTML IDs of plain text values: amount (decimal), date (YYYY-MM-DD), count (integer) or status (paid/pending/unpaid/overdue/cancelled/shipped/delivered). Do not select user-generated content. The operator and provider are trusted to identify the correct data. Each origin has one report. Login GET must supply one explicit POST form to `login`, with named inputs and optional allowlisted hidden anti-CSRF fields. `otp`, `code`, `invalidCode` are optional as a group. Rejection, lock and invalid-code IDs must appear only for their respective outcomes. The broker supports root-path cookies and at most one 302/303 to the configured OTP or report path per submission. It fetches no subresources. Requires public IPv4, valid TLS and `/usr/bin/curl` in control. Keep request-body logging disabled at the proxy.
+
+Only submit through the dedicated card. Confirmed rejection clears the form; ambiguous outcomes stop. Verification codes must come from the same dashboard session within five minutes of the challenge. Five manual submissions per owner/site per 15 minutes (in-process). Cancellation aborts outstanding work and cannot undo a submission the site has received. Logout or control restart interrupts verification; cancel the old card and request a fresh one. Roll out control + dashboard before refreshing the desktop image and seed CLI. No SQL migration.
+
+### Provider-confirmed email or app approval
+
+For a service that lets the owner approve a pending login from an email link or app and updates the **same** isolated session, add e.g. `"approval":{"channel":"email","pending":"awaiting-confirmation","status":"/approval/status"}` to its site entry. Use `"app"` for push approval. The `pending` element ID must appear only on the provider's pending HTML page. A code-only challenge still uses the private form. The agent and broker do not access mailboxes.
+
+The status path must be a dedicated same-origin, side-effect-free, non-cacheable, session-bound GET. Return HTTP 200 JSON: `{"state":"pending"}`, `{"state":"denied"}` or `{"state":"approved","account":"<exact username>"}`. Control checks in the background every five seconds for at most five minutes, even if the dashboard closes. Only pending repeats. Approval requires a second identity match on the protected report. Refusal, unexpected responses, logout, cancellation, expiry or loss of authorization stop verification; no retry of credentials. Deploy control and dashboard together. This optional contract is not a generic integration for sites sending numeric email codes.
+
+## Proposed saved-account extension (later phase)
+
+The remaining design covers first-time sign-in and saved Website Accounts, separate from the user's Open-bot login. Saved accounts, cross-task pooling and status-only grants below are not part of the one-time report implementation.
+
+## When a sign-in fails
+
+The isolated authentication broker classifies the result on the approved HTTPS origin. Only a confirmed rejection of the submitted username/password opens credential recovery. An agent's report, a generic error, or a login form still on screen is insufficient.
+
+| Observation | Response |
+| --- | --- |
+| Username or password rejected | Stop on the first rejection. Mark that saved credential version **Needs attention** and open one correction request. For a first sign-in, reopen the original card and save nothing. |
+| Verification code required, wrong or expired | Continue the private MFA step. Ask for a fresh code when appropriate; leave the password alone. |
+| Account locked, rate limited or password reset required | Stop submissions. Show the site's wait time if known, or direct the owner to the site's recovery process. No automatic reset or retry. |
+| Timeout, connection loss or unclear result | Check the session without resubmitting. If still uncertain, offer private user review. Do not mark the password invalid. |
+| Unexpected origin or account | Block the handoff. Never send credentials to an unapproved destination or continue as a different account. |
+
+## One request, available in two places
+
+> **Sign-in needs attention** · `https://www.amazon.ca` · Personal
+>
+> The site didn't accept the username or password. Your invoice download is paused. Open-bot won't try these saved details again.
+>
+> **Correct sign-in** · **Forgot password?** · **Later** · **Cancel task**
+
+The dashboard renders this card from broker state, never from agent-authored Markdown. **Correct sign-in** opens a private form with an editable username, blank password and two options: **Verify and update saved login** or **Use once for this task**. For first use, saving is opt-in. **Forgot password?** opens the provider's trusted recovery page on the user's device. The user returns to verify updated details; following a reset link alone does not resume work.
+
+**Later** keeps the request in the Request Center until expiry. **Cancel task** removes only that task from the wait. Expired or cancelled tasks stay stopped; neither action re-enables rejected credentials. The owner can still repair a saved account under **Config → Website Accounts**.
+
+## Verify before saving or resuming
+
+1. Serialize sign-ins for each owner and website account. Persist the rejected-version block across restarts. Other authorized threads and scheduled jobs needing that login join the existing request without submitting again or sending duplicate alerts. Unrelated work continues. The desktop's ordinary retry-on-rejection guidance does not apply to broker-managed logins.
+2. Accept corrections only from the signed-in owner through a dedicated broker form. Bind each submission to the request, approved origin, account and current revision. Consume it once, enforce account-level attempt limits and honor provider cooldowns. Keep secrets out of ordinary question answers, transcripts, CLI arguments, notifications, logs, recordings and agent-accessible browser state.
+3. Verify the new sign-in in a fresh isolated session, including any MFA and confirmation of the intended account. A pre-existing session cannot validate a replacement password. On another rejection, discard the candidate, clear the password field and update the same card. Never cycle through saved accounts.
+4. On verified success with save consent, replace the rejected version atomically only if it is still current. Preserve the account's access policy. A one-time success authorizes only the selected task; other tasks remain waiting and the saved login stays flagged. A stale form cannot overwrite a newer correction or restore revoked access.
+5. Recheck each waiting task's authorization, original turn, deadline and session before resuming. Deliver a status-only continuation once per eligible task. Reconcile lost acknowledgments rather than replaying actions. Continue from the last confirmed step; do not rerun completed work or replay missed scheduled runs.
+
+**Acceptance example:** Two threads need the same saved account and a scheduled job fires while the owner is offline. One rejected submission produces one alert. The owner corrects a typo, completes MFA and saves. A cancelled thread stays stopped, the other continues its download, and the next scheduled run uses the verified login. No credential or verification code appears in task history.

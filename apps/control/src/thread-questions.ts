@@ -2,6 +2,7 @@ import type { AgentQuestion, Db, User } from "@open-bot/db"
 import {
   ASK_MARKER,
   answerMarker,
+  helpModeQuestion,
   parseQuestion,
   questionTtlMs,
   THREAD_QUESTION,
@@ -13,7 +14,9 @@ import { delegationCreatorOf, lastTurnEnd } from "./delegations"
 import { wakeDesktop } from "./desktop-wake"
 import type { EventHub } from "./events"
 import { sendDashboardPrompt } from "./prompt-send"
+import { canDeliverReport, registerSignIn } from "./secure-sign-in"
 import { fetchSessionStatusMap } from "./session-state"
+import { signInSpec, sites } from "./sign-in-site"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { postThreadPrompt } from "./thread-post"
 import { fetchJson, opencodeContext } from "./thread-queue"
@@ -114,8 +117,25 @@ export async function askThread(
   const session = body.session
   // The request body is the cron marker's JSON with the session beside it;
   // the parser ignores what it does not read and bounds everything it does.
-  const spec = parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
-  const ttlMs = questionTtlMs(body.ttl)
+  const site =
+    body.kind === "sign-in"
+      ? sites().find((s) => s.origin === body.origin)
+      : undefined
+  if (
+    body.kind === "sign-in" &&
+    (!site ||
+      Object.keys(body).some((k) => !["session", "kind", "origin"].includes(k)))
+  )
+    return Response.json(
+      { error: "Unsupported sign-in. Use screen handoff instead." },
+      { status: 400 },
+    )
+  const spec = site
+    ? signInSpec(site)
+    : body.kind === "help-mode"
+      ? helpModeQuestion(body)
+      : parseQuestion(`${ASK_MARKER}${JSON.stringify(body)}`)
+  const ttlMs = site ? 15 * 60_000 : questionTtlMs(body.ttl)
   if (
     typeof session !== "string" ||
     !SESSION_ID.test(session) ||
@@ -143,7 +163,12 @@ export async function askThread(
   const thread = typeof info?.id === "string" ? info.id : ""
   const title = typeof info?.title === "string" ? info.title : ""
   // A cron run has its own way to ask (the marker its prompt teaches).
-  if (!info || /^cron-run:/.test(title))
+  if (
+    !info ||
+    /^cron-run:/.test(title) ||
+    ((site || spec.helpMode) &&
+      (thread !== session || WORKER_TITLE.test(title)))
+  )
     return Response.json(
       {
         error: "Not a thread that can ask. Stop.",
@@ -184,6 +209,8 @@ export async function askThread(
       { status: 409 },
     )
   const createdAt = Date.now()
+  if (site && waitingForAnswer(db.threadQuestion(userId, thread)?.state))
+    return Response.json({ error: "Already waiting" }, { status: 409 })
   const row = db.createAgentQuestion({
     id: crypto.randomUUID(),
     userId,
@@ -204,6 +231,7 @@ export async function askThread(
       },
       { status: 409 },
     )
+  if (site) registerSignIn(row, site)
   hub.emit(userId, { type: "questions.changed" })
   return Response.json(
     {
@@ -227,6 +255,7 @@ async function sendAnswer(
   ctx: { base: string; headers: Record<string, string>; password: string },
   threadId: string,
   text: string,
+  permit?: () => boolean,
 ): Promise<boolean> {
   const info = (await fetchJson(
     ctx.base,
@@ -235,11 +264,25 @@ async function sendAnswer(
   )) as SessionInfo
   // A thread that cannot be read is not one to post into blind.
   if (typeof info?.id !== "string" || info.id !== threadId) return false
+  if (
+    permit &&
+    (info.parentID || WORKER_TITLE.test(String(info.title)) || !permit())
+  )
+    return false
   if (WORKER_TITLE.test(typeof info.title === "string" ? info.title : ""))
     return postThreadPrompt(db, user.id, ctx.base, ctx.headers, threadId, text)
-  return sendDashboardPrompt(db, user, ctx.password, ctx.base, threadId, {
-    parts: [{ type: "text", text }],
-  })
+  const body = { parts: [{ type: "text", text }] }
+  return permit
+    ? sendDashboardPrompt(
+        db,
+        user,
+        ctx.password,
+        ctx.base,
+        threadId,
+        body,
+        permit,
+      )
+    : sendDashboardPrompt(db, user, ctx.password, ctx.base, threadId, body)
 }
 
 /**
@@ -303,6 +346,7 @@ export async function resumeThread(
     if (
       !user ||
       user.disabled ||
+      (q.spec.signIn && !reserved && !canDeliverReport(db, q)) ||
       Date.now() - (q.answeredAt ?? 0) > ANSWER_TTL_MS
     )
       return settle(false)
@@ -343,6 +387,17 @@ export async function resumeThread(
       return
     }
     if (resumeVerdict(tail, q.createdAt) !== "ok") return settle(false)
+    const permit = q.spec.signIn ? () => canDeliverReport(db, q) : undefined
+    if (permit && !permit()) return settle(false)
+    if (
+      q.spec.signIn &&
+      (Date.now() >= q.expiresAt ||
+        !Array.isArray(tail) ||
+        !tail.some(
+          (m) => m?.info?.role === "assistant" && m.info.id === q.messageId,
+        ))
+    )
+      return settle(false)
     if (!db.transitionQuestion(q.id, "answered", "sending")) return
     reserved = true
     const sent = await sendAnswer(
@@ -351,6 +406,7 @@ export async function resumeThread(
       ctx,
       threadId,
       threadContinuation(q),
+      permit,
     )
     if (sent) settle(true)
   } finally {

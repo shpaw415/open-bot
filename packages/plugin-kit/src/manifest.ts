@@ -15,6 +15,8 @@ import {
   type ShellTheme,
   validateShell,
 } from "./shell"
+import { type PluginTourTarget, validTourTargets } from "./plugin-tour-targets"
+export { type PluginTourTarget, validTourTargets } from "./plugin-tour-targets"
 import {tourRefs,type TourRef} from './tours'
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
 import { isMessageEventName, type MessageEventName } from "./sdk"
@@ -574,6 +576,9 @@ export type MessagePermissions = {
 const messageFlags = ["modify", "cancel", "stream"] as const
 
 export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
+  // Shared install/auto-update gate: a new live transcript grant also
+  // requires explicit review, independently of per-session consent.
+  if (next.permissions?.voice === true && previous?.permissions?.voice !== true) return true
   const before = previous?.permissions?.messages
   const after = next.permissions?.messages
   if (!after) return false
@@ -591,6 +596,7 @@ export function messagePermissionSummary(messages: MessagePermissions) {
 }
 
 export type PluginPermissions = {
+  voice?: boolean
   messages?: MessagePermissions
   vaultRead?: string[]
   vaultCreate?: string[]
@@ -698,6 +704,8 @@ export type PluginManifest = {
     tabs?: PluginTab[]
     mentions?: PluginMentionSection[]
     tours?: TourRef[]
+    /** Discoverable app controls, independent of any bundled tours. */
+    tourTargets?: PluginTourTarget[]
     actions?: PluginAction[]
     commands?: ShellCommand[]
     modals?: PluginModal[]
@@ -857,6 +865,7 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
       : `Runs automatically (${manifest.hooks.map(pluginHookSummary).join("; ")})`)
   }
   if (perms.presence) summary.push("Reads your dashboard presence (online or offline)")
+  if (perms.voice === true) summary.push("Can request live microphone sessions and receive their transcripts. Each session needs your approval and may use credits.")
   if (perms.modals) summary.push(manifest.dashboard?.modals?.some(m => m.dismissible === false)
     ? "Opens dashboard modals, including dialogs you cannot dismiss"
     : "Opens dashboard modals")
@@ -1316,11 +1325,14 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   const permissions = input.permissions ?? {}
-  for (const key of ["presence", "modals"]) {
+  for (const key of ["presence", "modals", "voice"]) {
     if (isRecord(permissions) && permissions[key] !== undefined && typeof permissions[key] !== "boolean")
       issues.push({ path: `permissions.${key}`, message: "Expected a boolean" })
   }
   const modals = isRecord(permissions) && permissions.modals === true
+  const voice = isRecord(permissions) && permissions.voice === true
+  if (voice && (!isRecord(input.dashboard) || !isRecord(input.dashboard.pages) || !input.dashboard.pages.entry))
+    issues.push({ path: "permissions.voice", message: "permissions.voice needs dashboard.pages.entry declared" })
   let messages: MessagePermissions | undefined
   if (isRecord(permissions) && permissions.messages !== undefined) {
     const path = "permissions.messages"
@@ -1915,6 +1927,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       // A helper for plugin-server-relative paths (app tab path, page tab
       // dataUrl): root-relative, no traversal, capped length.
       const tabs = dashboard.tabs ?? []
+      const appTabs = new Set<string>()
       if (!Array.isArray(tabs) || tabs.length > 8) {
         issues.push({
           path: "dashboard.tabs",
@@ -1972,6 +1985,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
               issues.push({ path, message: "iframe tab needs an http(s) url" })
             }
           } else if (kind === "app") {
+            if (tabId) appTabs.add(tabId)
             if (!pagesDeclared) {
               issues.push({
                 path,
@@ -2051,9 +2065,16 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
         }
       }
 
+      if (dashboard.tours !== undefined && !tourRefs(dashboard.tours, files)) issues.push({path:'dashboard.tours',message:'Expected up to 12 unique tours with id, title and a non-executable files[].source'})
+      if (dashboard.tourTargets !== undefined && !validTourTargets(dashboard.tourTargets, [...appTabs])) {
+        issues.push({
+          path: "dashboard.tourTargets",
+          message: "Expected up to 64 unique data-ob-tour names on declared app tabs, with purpose, behavior, action, risk and no missing or circular prerequisites",
+        })
+      }
+
       // Dynamic @mention sections: each one needs the page server (that is
       // where the entry list function runs) and a fresh non-reserved slug.
-      if (dashboard.tours !== undefined && !tourRefs(dashboard.tours, files)) issues.push({path:'dashboard.tours',message:'Expected up to 12 unique tours with id, title and a non-executable files[].source'})
       const mentions = dashboard.mentions ?? []
       if (!Array.isArray(mentions) || mentions.length > 4) {
         issues.push({
@@ -2144,15 +2165,6 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
           message: "actions need dashboard.pages.entry declared",
         })
       } else {
-        // Judged against a readable tabs list — a malformed one already
-        // has its own issue above.
-        const appTabs = new Set<string>()
-        if (Array.isArray(tabs)) {
-          for (const tab of tabs) {
-            const tabId = isRecord(tab) ? str(tab.id) : ""
-            if (tabId && str(tab?.kind) === "app") appTabs.add(tabId)
-          }
-        }
         const seenActions = new Set<string>()
         for (const [index, action] of actions.entries()) {
           const path = `dashboard.actions[${index}]`
@@ -2470,6 +2482,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       notifications:
         isRecord(permissions) && permissions.notifications === true,
       presence: isRecord(permissions) && permissions.presence === true,
+      voice,
       modals,
     },
     skills: skills as PluginSkill[],
@@ -2492,6 +2505,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
             : undefined,
           tabs: (input.dashboard.tabs ?? []) as PluginTab[],
           ...(input.dashboard.tours ? {tours: input.dashboard.tours as TourRef[]} : {}),
+          ...(input.dashboard.tourTargets ? { tourTargets: input.dashboard.tourTargets as PluginTourTarget[] } : {}),
           mentions: (input.dashboard.mentions ?? []) as PluginMentionSection[],
           actions: (input.dashboard.actions ?? []) as PluginAction[],
           commands: input.dashboard.commands as ShellCommand[] | undefined,

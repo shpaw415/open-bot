@@ -1,3 +1,4 @@
+import {dashboardMap} from './tour-map'
 export type Text = string | {en:string;fr:string}
 export const local = (text:Text,fr:boolean)=>typeof text==='string'?text:fr?text.fr:text.en
 export type Step = {
@@ -15,9 +16,9 @@ export type TourRef = {id:string;title:string;source:string;trigger?:string}
 export type Progress = {step:string;status:'running'|'paused'|'ended'|'completed';mode:'show'|'guide'|'explore'}
 export type Catalog = {tours:Tour[];progress:Record<string,Progress>;seen:string[];auto:boolean;fresh:boolean;team:boolean}
 export const keyOf=(tour:Tour)=>`${tour.id}@${tour.version}`
-export const pages=['/','/help','/chat','/desktop','/projects','/media','/apps','/automations','/automations?job=new','/config/plugins','/config/mcp','/config/memory','/config/sandbox','/config/skills','/config/personas','/config/chat','/config/voice','/config/providers','/config/media','/admin']
+export const pages=['/','/help','/chat','/desktop','/projects','/media','/apps','/automations','/automations?job=new','/config/plugins','/config/mcp','/config/memory','/config/sandbox','/config/skills','/config/personas','/config/chat','/config/voice','/config/providers','/config/media','/config/account','/config/language','/admin']
 export const anchors:Record<string,string>={'/config/personas':'persona.new','/config/skills':'skill.new','/config/mcp':'mcp.new','/config/memory':'memory.health','/config/chat':'chat.limit','/config/plugins':'plugins.search','/config/sandbox':'sandbox.new'}
-export const names=['page','chat.write','chat.tools','chat.attach','chat.model','chat.effort','split','job.new','job.form','job.message','job.when','job.cron','job.create','job.list','library','apps.search','projects.add','projects.search','home.start','home.prompt','media.albums','desktop.controls','plugin.settings','account','account.help','nav.help',...Object.values(anchors)]
+export const names=['page',...dashboardMap.keys()]
 export const slug=(s:unknown):s is string=>typeof s==='string'&&/^[a-z][a-z0-9-]{0,47}$/.test(s)
 const text=(s:unknown):s is string=>typeof s==='string'&&s.trim().length>0&&s.length<=2000
 function label(s:unknown){return text(s)|| (!!s&&typeof s==='object'&&'en' in s&&'fr' in s&&text(s.en)&&text(s.fr))}
@@ -26,8 +27,14 @@ export function tourRefs(value:unknown,files:unknown):value is TourRef[]{
   return Array.isArray(value)&&value.length<=12&&value.every(r=>r&&slug(r.id)&&!ids.has(r.id)&&ids.add(r.id)&&text(r.title)&&r.title.length<=100&&text(r.source)&&Array.isArray(files)&&files.some(f=>f?.source===r.source&&f.exec===false)&&[undefined,'install','update','first-open','feature','manual'].includes(r.trigger))
 }
 
-// Only the installer can supply a plugin identity and its app tabs.
-export function parseTour(raw:unknown,group:string,plugin?:string,tabs:string[]=[]):Tour {
+export function pluginTourPage(plugin:string,app:string){
+  const [tab,...path]=app.slice(4).split('/')
+  return `/${plugin}:${tab}`+(path.length?'?obpath='+encodeURIComponent('/'+path.join('/')):'')
+}
+
+// Only the installer supplies a plugin identity. Personal tours can point to
+// declared controls via a server-supplied lookup, never to arbitrary selectors.
+export function parseTour(raw:unknown,group:string,plugin?:string,tabs:string[]=[],registered?: (page:string,name:string)=>boolean):Tour {
   const tour=raw as Tour
   if(!tour||!slug(tour.id)||!label(tour.title)||!Number.isSafeInteger(tour.version)||tour.version<1||!Array.isArray(tour.steps)||!tour.steps.length||tour.steps.length>60||JSON.stringify(raw).length>48000)throw Error('Expected id, title, positive version and 1–60 steps')
   const ids=new Set<string>()
@@ -40,11 +47,11 @@ export function parseTour(raw:unknown,group:string,plugin?:string,tabs:string[]=
     if(frame){
       const [tab,...path]=s.page.slice(4).split('/')
       if(!tab||!tabs.includes(tab)||path.some(p=>!/^[-a-zA-Z0-9_]+$/.test(p)))return fail()
-      page=`/${plugin}:${tab}`+(path.length?'?obpath='+encodeURIComponent('/'+path.join('/')):'')
-    }else if(plugin?!['/apps','/chat','/config/plugins'].includes(page):!pages.includes(page)||page==='/admin')return fail()
+      page=pluginTourPage(plugin,s.page)
+    }else if(plugin?!['/apps','/chat','/config/plugins'].includes(page):(!pages.includes(page)||page==='/admin')&&!registered)return fail()
     if(s.targets!==undefined&&(!Array.isArray(s.targets)||s.targets.length>5))return fail()
     const targets=[s.target??'page',...s.targets??[]]
-    if(targets.some(t=>!text(t)||t.length>128||(!frame&&!(plugin?['page','chat.write','plugin.settings']:names).includes(t))))return fail()
+    if(targets.some(t=>!text(t)||t.length>128||(!frame&&!(plugin?['page','chat.write','plugin.settings'].includes(t):registered?registered(page,t):names.includes(t)&&dashboardMap.get(t)?.permission!=='admin'))))return fail()
     if(![undefined,'circle','pulse','underline','cursor','spotlight','arrow'].includes(s.highlight)||![undefined,'next','click','input','ready','timer','event'].includes(s.advance)||![undefined,'mobile','desktop','admin','team','personal'].includes(s.when))return fail()
     if(s.ms!==undefined&&(!Number.isInteger(s.ms)||s.ms<500||s.ms>120000))return fail()
     if(s.callback!==undefined&&(!frame||!slug(s.callback)))return fail()
