@@ -63,8 +63,18 @@ describe("intervalFromSeconds — honest reverse mapping", () => {
     expect(intervalFromSeconds(86_400)).toEqual({ value: "1", unit: "days" })
     expect(intervalFromSeconds(5400)).toEqual({ value: "90", unit: "minutes" })
   })
-  test("odd seconds have no simple representation", () => {
-    expect(intervalFromSeconds(90)).toBeNull()
+  test("exact seconds survive opening and saving, including the bounds", () => {
+    expect(intervalFromSeconds(90)).toEqual({ value: "90", unit: "seconds" })
+    for (const seconds of [60, 61, 90, 3599, 3600, 31535999, 31536000]) {
+      const interval = intervalFromSeconds(seconds)
+      expect(interval && everySecondsFrom(interval.value, interval.unit)).toBe(seconds)
+    }
+  })
+  test("invalid drafts never round into range or parse as JS literals", () => {
+    for (const input of ["", "59", "60.1", "1e2", "0xff", "31536001"]) {
+      expect(everySecondsFrom(input, "seconds")).toBeNull()
+    }
+    expect(everySecondsFrom("0.999", "minutes")).toBeNull()
   })
 })
 

@@ -8286,6 +8286,7 @@ export function Workspace({
 
           {lesson && lesson.sessionId === sessionId && (
             <TeachDialog
+              account={me.id}
               demo={lesson}
               sessionId={sessionId}
               fr={fr}

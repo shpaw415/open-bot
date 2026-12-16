@@ -27,6 +27,33 @@
   min-height: 44px;
   max-width: 100%;
 }
+.automation-overview {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+.automation-filter {
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: flex-start;
+  justify-content: flex-end;
+  text-align: left;
+  gap: 4px;
+}
+.automation-filter b {
+  font-size: 1.35rem;
+  font-variant-numeric: tabular-nums;
+}
+.automation-filter[data-status="active"][aria-pressed="false"] b {
+  color: var(--ob-success);
+}
+.automation-filter[data-status="failed"][aria-pressed="false"] b {
+  color: var(--ob-error);
+}
 .automation-filter:hover {
   background: var(--ob-elevated);
 }
@@ -35,12 +62,33 @@
   color: var(--ob-accent-btn-text);
   border-color: transparent;
 }
-.automation-tools select {
+.automation-tools select + select {
   margin-left: auto;
 }
-.automation-tools :focus-visible {
+.automation-count {
+  white-space: nowrap;
+  color: var(--ob-text-2);
+  font-size: 0.8rem;
+}
+.automation-page :is(button, summary, select):focus-visible {
   outline: 2px solid var(--ob-accent);
   outline-offset: 2px;
+}
+.automation-page .ob-cron-history {
+  max-height: 22rem;
+  overflow: auto;
+  background: var(--ob-surface);
+}
+.automation-page .ob-cron-history button > span {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+.automation-preview {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-top: 4px;
 }
 .automation-page .ob-cron-list {
   overflow: visible;
@@ -79,8 +127,24 @@
   .automation-page button {
     min-height: 44px;
   }
-  .automation-page .automation-filter {
-    flex: auto;
+  .automation-overview {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .automation-filter {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .automation-filter:last-child {
+    grid-column: 1 / -1;
+  }
+  .automation-tools > span {
+    flex-basis: 100%;
+  }
+  .automation-tools button {
+    min-width: 44px;
+    max-width: 100%;
+    white-space: normal;
   }
   .automation-page .ob-filter-field input {
     font-size: 1rem;

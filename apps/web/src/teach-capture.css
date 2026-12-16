@@ -1,0 +1,40 @@
+.ob-teach-control .ob-teach-capture {
+  box-sizing: border-box;
+  max-width: 100%;
+  gap: 6px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.ob-teach-timeline {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(48px, 100%), 1fr));
+  gap: 4px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.ob-teach-timeline li {
+  position: relative;
+  max-width: 68px;
+}
+
+.ob-teach-timeline img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  object-fit: contain;
+  background: var(--ob-border);
+  border-radius: 4px;
+}
+
+.ob-teach-timeline span {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--ob-surface);
+  font-size: 0.75rem;
+}

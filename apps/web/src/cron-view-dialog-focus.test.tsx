@@ -1,13 +1,11 @@
-import { GlobalRegistrator } from "@happy-dom/global-registrator"
-
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
-;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
-
-import { describe, expect, test } from "bun:test"
+import { afterAll, describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
-import { createRoot, type Root } from "react-dom/client"
+import type { Root } from "react-dom/client"
 import { CronView } from "./CronView"
+import { setupReactDom } from "./test-support/react-dom"
+
+const originalSocket = globalThis.WebSocket
+const { createRoot } = await setupReactDom()
 
 // V06 rendered contract: opening an existing automation's editor and
 // cancelling it (Cancel button or Escape) returns focus to that row's
@@ -27,6 +25,9 @@ class FakeSocket {
   }
 }
 ;(globalThis as any).WebSocket = FakeSocket
+afterAll(() => {
+  globalThis.WebSocket = originalSocket
+})
 
 const job = {
   id: "job-1",
@@ -127,7 +128,7 @@ describe("Automations editor — focus returns to the trigger (V06)", () => {
       expect(view.container.querySelector('[role="dialog"]')).toBeNull()
       expect(document.activeElement).toBe(view.trigger)
     } finally {
-      view.root.unmount()
+      await act(async () => view.root.unmount())
       view.container.remove()
       view.restore()
     }
@@ -154,7 +155,7 @@ describe("Automations editor — focus returns to the trigger (V06)", () => {
       expect(view.container.querySelector('[role="dialog"]')).toBeNull()
       expect(document.activeElement).toBe(view.trigger)
     } finally {
-      view.root.unmount()
+      await act(async () => view.root.unmount())
       view.container.remove()
       view.restore()
     }
@@ -203,7 +204,7 @@ describe("Automations editor — focus returns to the trigger (V06)", () => {
       await flush()
       expect(document.activeElement).toBe(view.trigger)
     } finally {
-      view.root.unmount()
+      await act(async () => view.root.unmount())
       view.container.remove()
       view.restore()
     }

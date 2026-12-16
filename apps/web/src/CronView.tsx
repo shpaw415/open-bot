@@ -56,9 +56,13 @@ import {
 import { ModelSelect } from "./ModelSelect"
 import Editor from "./MonacoEditor"
 import type { PersonaInfo } from "./Personalities"
+import { RecurrencePicker } from "./RecurrencePicker"
+import { cronError } from "./cron-validation"
+import { parsePreset } from "./recurrence"
 import { PARAM_JOB } from "./routes"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
+import { TeachLauncher } from "./TeachLauncher"
 import { Tip } from "./Tip"
 import { useThemeMode } from "./theme"
 import "./automations.css"
@@ -82,20 +86,39 @@ export type CronJobInfo = JobLike & {
 
 type CronNotice = CronResult & { viewedAt: number | null }
 
+const teachPrefix = /^\[teach:(supervised|autonomous)\]\n/
+
+export function taughtMode(message: string) {
+  return message?.match(teachPrefix)?.[1] ?? null
+}
+
+export function recentCronResults(
+  results: readonly CronNotice[],
+  scope?: readonly Pick<CronJobInfo, "id">[],
+  unreadOnly = false,
+) {
+  const ids = scope && new Set(scope.map((job) => job.id))
+  return results
+    .filter(
+      (row) =>
+        (!ids || ids.has(row.jobId)) && (!unreadOnly || row.viewedAt == null),
+    )
+    .sort((a, b) => b.createdAt - a.createdAt)
+}
+
 const statuses = {
   all: "Toutes",
   active: "Actives",
   paused: "En pause",
   failed: "En échec",
-  unread: "Résultats non lus",
+  unread: "Avec résultat non lu",
 }
 type Status = keyof typeof statuses
 const statusKeys = Object.keys(statuses) as Status[]
 const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone
 
-/** Simple schedule picker values; cron stays available under Advanced. */
 type ScheduleKind = "once" | "interval" | "cron"
-type IntervalUnit = "minutes" | "hours" | "days"
+type IntervalUnit = "seconds" | "minutes" | "hours" | "days"
 
 type Model = { providerID: string; modelID: string; name?: string }
 
@@ -106,6 +129,7 @@ const MAX_EVERY_SECONDS = 31_536_000
 const GUARDS_OPEN_KEY = "ob-cron-guards-open"
 
 const UNIT_SECONDS: Record<IntervalUnit, number> = {
+  seconds: 1,
   minutes: 60,
   hours: 3600,
   days: 86_400,
@@ -119,9 +143,9 @@ export function everySecondsFrom(
   value: string,
   unit: IntervalUnit,
 ): number | null {
-  const parsed = Number(value)
-  if (!Number.isFinite(parsed) || parsed <= 0) return null
-  const seconds = Math.round(parsed * UNIT_SECONDS[unit])
+  if (!/^\d+$/.test(value.trim())) return null
+  const seconds = Number(value) * UNIT_SECONDS[unit]
+  if (!Number.isSafeInteger(seconds)) return null
   if (seconds < MIN_EVERY_SECONDS || seconds > MAX_EVERY_SECONDS) return null
   return seconds
 }
@@ -130,21 +154,21 @@ export function everySecondsFrom(
 export function intervalFromSeconds(
   seconds: number | null | undefined,
 ): { value: string; unit: IntervalUnit } | null {
-  if (!seconds || seconds <= 0) return null
+  if (seconds == null || everySecondsFrom(String(seconds), "seconds") == null)
+    return null
   if (seconds % UNIT_SECONDS.days === 0)
     return { value: String(seconds / UNIT_SECONDS.days), unit: "days" }
   if (seconds % UNIT_SECONDS.hours === 0)
     return { value: String(seconds / UNIT_SECONDS.hours), unit: "hours" }
   if (seconds % UNIT_SECONDS.minutes === 0)
     return { value: String(seconds / UNIT_SECONDS.minutes), unit: "minutes" }
-  // Not a whole minute: only the advanced seconds field can represent it.
-  return null
+  return { value: String(seconds), unit: "seconds" }
 }
 
 /** "Tous les 2 jours" / "Toutes les heures" — real French, no "les 1". */
 export function intervalLabel(seconds: number): string {
   const interval = intervalFromSeconds(seconds)
-  if (!interval) return `Toutes les ${seconds} secondes`
+  if (!interval || interval.unit === "seconds") return `Toutes les ${seconds} secondes`
   const n = Number(interval.value)
   if (interval.unit === "days")
     return n > 1 ? `Tous les ${n} jours` : "Tous les jours"
@@ -239,6 +263,19 @@ export function filterCronJobs(
  * Human schedule summary. The engine runs cron in UTC and intervals as
  * durations — the label says exactly that, with the zone named for dates.
  */
+function jobScheduleSummary(job: CronJobInfo): string {
+  const preset = job.kind === "cron" && parsePreset(job.cronExpr ?? "")
+  if (!preset) return cronScheduleLabel(job)
+  const days = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"]
+  const frequency = {
+    daily: "Tous les jours",
+    weekdays: "Du lundi au vendredi",
+    weekly: `Chaque ${days[preset.weekday]}`,
+    monthly: `Le ${preset.monthDay} du mois`,
+  }[preset.kind]
+  return `${frequency} à ${preset.time} UTC`
+}
+
 export function cronScheduleLabel(job: CronJobInfo): string {
   if (job.kind === "cron")
     return `Expression cron (UTC) : ${job.cronExpr ?? ""}`
@@ -272,16 +309,20 @@ export function CronView({
   const [status, setStatus] = useState<Status>("all")
   const [order, setOrder] = useState("default")
   const unread = useMemo(
-    () => new Set(notices.filter((n) => !n.viewedAt).map((n) => n.jobId)),
+    () => new Set(notices.filter((n) => n.viewedAt == null).map((n) => n.jobId)),
     [notices],
   )
-  const [category, setCategory] = useState<"all" | "regular" | "guards">("all")
+  const [category, setCategory] = useState<"all" | "regular" | "guards" | "taught">("all")
   const searchResults = useMemo(
     () => filterCronJobs(jobs, deferredJobQuery),
     [jobs, deferredJobQuery],
   )
   const categories = useMemo(
-    () => ({ all: searchResults, ...partitionGuardJobs(searchResults) }),
+    () => ({
+      all: searchResults,
+      taught: searchResults.filter((job) => taughtMode(job.message)),
+      ...partitionGuardJobs(searchResults),
+    }),
     [searchResults],
   )
   const matchedJobs = categories[category]
@@ -314,6 +355,10 @@ export function CronView({
   }, [groups, status, order])
   const searchingJobs =
     deferredJobQuery.trim() !== "" || status !== "all" || category !== "all"
+  const historyRows = useMemo(
+    () => recentCronResults(notices, searchingJobs ? shownJobs : undefined, status === "unread"),
+    [notices, searchingJobs, shownJobs, status],
+  )
   // Plugin guards (one machine job per published plugin) leave the main
   // list for a single collapsible after the user's own automations.
   const { regular: regularJobs, guards: guardJobs } = useMemo(
@@ -349,16 +394,28 @@ export function CronView({
   }
 
   const [feedback, setFeedback] = useState("")
-  const [running, setRunning] = useState("")
   const [loading, setLoading] = useState(true)
   const jobsRequest = useRef(0)
   const noticesRequest = useRef(0)
   const [loadError, setLoadError] = useState("")
   const [noticesError, setNoticesError] = useState("")
-  const [busyId, setBusyId] = useState("")
+  const pending = useRef(new Map<string, "run" | "toggle" | "delete" | "save">())
+  const [busyJobs, setBusyJobs] = useState(() => new Map(pending.current))
+  function beginJob(id: string, action: "run" | "toggle" | "delete" | "save") {
+    if (pending.current.has(id)) return false
+    pending.current.set(id, action)
+    setBusyJobs(new Map(pending.current))
+    return true
+  }
+  function endJob(id: string) {
+    pending.current.delete(id)
+    setBusyJobs(new Map(pending.current))
+  }
   const [addOpen, setAddOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<CronJobInfo | null>(null)
+  const deleting = !!deleteTarget && busyJobs.has(deleteTarget.id)
+  const [deleteError, setDeleteError] = useState("")
   const addTitleId = useId()
   const deleteTitleId = useId()
   const [name, setName] = useState("")
@@ -366,7 +423,7 @@ export function CronView({
   const [kind, setKind] = useState<ScheduleKind>("interval")
   const [everyValue, setEveryValue] = useState("1")
   const [everyUnit, setEveryUnit] = useState<IntervalUnit>("hours")
-  const [everySecondsRaw, setEverySecondsRaw] = useState("3600")
+  const everySeconds = everySecondsFrom(everyValue, everyUnit)
   const [expr, setExpr] = useState("0 9 * * *")
   const [at, setAt] = useState("")
   const [model, setModel] = useState("")
@@ -382,7 +439,7 @@ export function CronView({
   const lessonPrefix =
     jobs
       .find((j) => j.id === editId)
-      ?.message?.match(/^\[teach:(supervised|autonomous)\]\n/)?.[0] ?? ""
+      ?.message?.match(teachPrefix)?.[0] ?? ""
   /** The job as it opened: closing asks before dropping real edits. */
   const [pristine, setPristine] = useState<Record<string, unknown> | null>(null)
   const [result, setResult] = useState<CronNotice | null>(null)
@@ -401,33 +458,40 @@ export function CronView({
   const addOpenRef = useRef(addOpen)
   addOpenRef.current = addOpen
 
-  const loadJobs = useCallback(async () => {
+  // All overlapping callers wait for the winning snapshot before unlocking.
+  const refreshDone = useRef<ReturnType<typeof Promise.withResolvers<void>> | null>(null)
+  const loadJobs = useCallback(() => {
+    refreshDone.current ??= Promise.withResolvers<void>()
+    const done = refreshDone.current
     const request = ++jobsRequest.current
     setLoading(true)
-    try {
+    void api<unknown>("/api/cron", { cache: "no-store" }).then((body) => {
       // A 200 with a wrong shape is a contract error with Retry — never a
       // silent "no automations".
-      const body = await api<unknown>("/api/cron")
       if (request !== jobsRequest.current) return
       setJobs(parseJobs(body) as CronJobInfo[])
       jobsLoadedRef.current = true
       setLoadError("")
-    } catch (caught) {
+    }).catch((caught) => {
       if (request !== jobsRequest.current) return
       // A failed load keeps the last good list and says so — never a fake
       // "no automations".
       setLoadError(
         caught instanceof Error ? caught.message : "chargement impossible",
       )
-    } finally {
-      if (request === jobsRequest.current) setLoading(false)
-    }
+    }).finally(() => {
+      if (request !== jobsRequest.current) return
+      setLoading(false)
+      refreshDone.current = null
+      done.resolve()
+    })
+    return done.promise
   }, [])
 
   const loadNotices = useCallback(async () => {
     const request = ++noticesRequest.current
     try {
-      const body = await api<unknown>("/api/cron/notices")
+      const body = await api<unknown>("/api/cron/notices", { cache: "no-store" })
       if (request !== noticesRequest.current) return
       if (!Array.isArray(body)) throw new Error("unexpected response shape")
       setNotices(body.filter((item) => item?.summary?.trim()))
@@ -467,6 +531,10 @@ export function CronView({
   // biome-ignore lint/correctness/useExhaustiveDependencies: param-driven effect; the form helpers are render-fresh closures over refs, state setters and the identity-stable pane nav
   useEffect(() => {
     if (jobParam === formJobRef.current) return
+    if (saving && formJobRef.current) {
+      pushSearch({ [PARAM_JOB]: formJobRef.current })
+      return
+    }
     if (!jobParam) {
       if (addOpenRef.current) requestCloseForm(true)
       return
@@ -497,10 +565,13 @@ export function CronView({
   }
 
   function cronFormState(job?: CronJobInfo): Record<string, unknown> {
+    const interval = job?.kind === "every"
+      ? intervalFromSeconds(job.everySeconds) ?? { value: "", unit: "seconds" }
+      : { value: "1", unit: "hours" }
     return {
       name: job?.name ?? "",
       message:
-        job?.message?.replace(/^\[teach:(supervised|autonomous)\]\n/, "") ?? "",
+        job?.message?.replace(teachPrefix, "") ?? "",
       kind: job
         ? job.kind === "at"
           ? ("once" as ScheduleKind)
@@ -508,14 +579,8 @@ export function CronView({
             ? ("cron" as ScheduleKind)
             : ("interval" as ScheduleKind)
         : ("interval" as ScheduleKind),
-      everyValue: intervalFromSeconds(job?.everySeconds)?.value ?? "1",
-      everyUnit:
-        intervalFromSeconds(job?.everySeconds)?.unit ??
-        ("hours" as IntervalUnit),
-      everySecondsRaw:
-        job?.everySeconds != null && !intervalFromSeconds(job.everySeconds)
-          ? String(job.everySeconds)
-          : "3600",
+      everyValue: interval.value,
+      everyUnit: interval.unit,
       expr: job?.cronExpr ?? "0 9 * * *",
       // A one-shot job opens with its real instant, rendered in the viewer's
       // zone — never toISOString().slice(0,16), which relabels UTC as local
@@ -536,23 +601,13 @@ export function CronView({
     setKind(next.kind as ScheduleKind)
     setEveryValue(next.everyValue as string)
     setEveryUnit(next.everyUnit as IntervalUnit)
-    setEverySecondsRaw(next.everySecondsRaw as string)
     setExpr(next.expr as string)
     setAt(next.at as string)
     setModel(next.model as string)
     setPersona(next.persona as string)
     setRunKind(next.runKind as "prompt" | "script" | "both" | "auto")
     setScript(next.script as string)
-    // Advanced jobs (scripts, cron expressions) open with the technical
-    // controls visible so their real values are editable, never converted
-    // away. A plain one-shot or whole-minute interval stays collapsed —
-    // it has no advanced value to show.
-    const isAdvanced =
-      job &&
-      (job.kind === "cron" ||
-        (job.runKind && job.runKind !== "prompt") ||
-        (job.kind === "every" && !intervalFromSeconds(job.everySeconds)))
-    setAdvancedOpen(Boolean(isAdvanced))
+    setAdvancedOpen((job?.runKind ?? "prompt") !== "prompt")
     setFormError("")
     setPristine(next)
     setAddOpen(true)
@@ -589,7 +644,6 @@ export function CronView({
       kind,
       everyValue,
       everyUnit,
-      everySecondsRaw,
       expr,
       at,
       model,
@@ -643,24 +697,6 @@ export function CronView({
   )
   const guardsHaveError = guardJobs.some((job) => job.lastError)
 
-  /** Interval form state → wire seconds; null = invalid (caller reports). */
-  function currentEverySeconds(): number | null {
-    const picked = everySecondsFrom(everyValue, everyUnit)
-    if (picked) return picked
-    // A job whose exact seconds are not a whole minute keeps them unless
-    // the picker itself holds a valid value (the raw field is visible in
-    // the advanced options).
-    const raw = Number(everySecondsRaw)
-    if (
-      Number.isFinite(raw) &&
-      raw >= MIN_EVERY_SECONDS &&
-      raw <= MAX_EVERY_SECONDS &&
-      !everySecondsFrom(everyValue, everyUnit)
-    )
-      return raw
-    return null
-  }
-
   /** Honest one-line summary of what will be saved. */
   const scheduleSummary = useMemo(() => {
     if (kind === "once") {
@@ -671,22 +707,12 @@ export function CronView({
       return `Une seule exécution, le ${formatFrFull(ts)} (${localZone}).`
     }
     if (kind === "interval") {
-      const picked = everySecondsFrom(everyValue, everyUnit)
-      const raw = Number(everySecondsRaw)
-      const seconds =
-        picked ??
-        (Number.isFinite(raw) &&
-        raw >= MIN_EVERY_SECONDS &&
-        raw <= MAX_EVERY_SECONDS
-          ? raw
-          : null)
-      if (!seconds) return "Intervalle invalide — entre 1 minute et 1 an."
-      return `${intervalLabel(seconds)} — l’intervalle est une durée; il ne suit pas une heure fixe locale.`
+      if (!everySeconds) return "Intervalle invalide — saisissez un nombre entier pour une durée de 1 minute à 1 an."
+      return `${intervalLabel(everySeconds)} — l’intervalle est une durée; il ne suit pas une heure fixe locale.`
     }
-    if (expr.trim().split(/\s+/).length !== 5)
-      return "L’expression cron doit compter 5 champs."
-    return `Expression cron (UTC) : ${expr.trim()} — « 0 9 * * * » signifie 9 h UTC, pas 9 h locale.`
-  }, [kind, at, everyValue, everyUnit, everySecondsRaw, expr])
+    if (cronError(expr)) return ""
+    return `Horaire en UTC · Fuseau local : ${localZone}.`
+  }, [kind, at, everySeconds, expr])
 
   /**
    * True when every schedule field still holds exactly what the form opened
@@ -695,19 +721,22 @@ export function CronView({
    * the instruction never shifts, truncates or DST-slides the run time.
    */
   function scheduleUnchanged(): boolean {
-    if (!pristine) return false
-    return (
-      pristine.kind === kind &&
-      pristine.at === at &&
-      pristine.everyValue === everyValue &&
-      pristine.everyUnit === everyUnit &&
-      pristine.everySecondsRaw === everySecondsRaw &&
-      pristine.expr === expr
+    if (!pristine || pristine.kind !== kind) return false
+    if (kind === "once") return pristine.at === at
+    if (kind === "cron") return pristine.expr === expr
+    return everySeconds === everySecondsFrom(
+      pristine.everyValue as string, pristine.everyUnit as IntervalUnit,
     )
   }
 
+  const canSave = !saving && !(editId && busyJobs.has(editId)) && Boolean(name.trim()) &&
+    (runKind === "script" || Boolean(message.trim())) &&
+    (runKind === "prompt" || Boolean(script.trim())) &&
+    (kind !== "interval" || everySeconds !== null) &&
+    (kind !== "cron" || !cronError(expr))
+
   async function saveJob() {
-    if (saving) return
+    if (!canSave) return
     setFormError("")
     const split = model.indexOf("/")
     const providerID = split > 0 ? model.slice(0, split) : null
@@ -728,17 +757,9 @@ export function CronView({
       }
       schedule = { kind: "at", atMs: ts }
     } else if (kind === "interval") {
-      const seconds = currentEverySeconds()
-      if (!seconds) {
-        setFormError("L’intervalle doit être entre 1 minute et 1 an.")
-        return
-      }
-      schedule = { kind: "every", everySeconds: seconds }
+      if (everySeconds == null) return
+      schedule = { kind: "every", everySeconds }
     } else {
-      if (expr.trim().split(/\s+/).length !== 5) {
-        setFormError("L’expression cron doit compter 5 champs.")
-        return
-      }
       schedule = { kind: "cron", cronExpr: expr.trim() }
     }
 
@@ -751,6 +772,7 @@ export function CronView({
       modelID,
       personaId: persona || "assistant",
     }
+    if (editId && !beginJob(editId, "save")) return
     setSaving(true)
     try {
       if (editId) {
@@ -772,11 +794,12 @@ export function CronView({
       setFeedback(
         `« ${name.trim()} » : automatisation ${editId ? "mise à jour" : "créée"}.`,
       )
-      setError("")
       setPristine(null)
       closeForm()
-      await loadJobs()
+      const refresh = loadJobs()
+      if (editId) void refresh.then(() => endJob(editId))
     } catch (caught) {
+      if (editId) endJob(editId)
       setFormError(
         caught instanceof Error
           ? caught.message
@@ -790,10 +813,9 @@ export function CronView({
   }
 
   async function toggleJob(job: CronJobInfo) {
-    if (busyId) return
+    if (!beginJob(job.id, "toggle")) return
     setError("")
     setFeedback("")
-    setBusyId(job.id)
     try {
       await api(`/api/cron/${job.id}`, {
         method: "PATCH",
@@ -804,18 +826,16 @@ export function CronView({
       )
       await loadJobs()
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "échec")
+      setError(`« ${cronDisplayName(job)} » : ${caught instanceof Error ? caught.message : "échec"}`)
     } finally {
-      setBusyId("")
+      endJob(job.id)
     }
   }
 
   async function runJob(job: CronJobInfo) {
-    if (busyId) return
+    if (!beginJob(job.id, "run")) return
     setFeedback("")
-    setRunning(job.id)
     setError("")
-    setBusyId(job.id)
     try {
       const response = await api<{ ok: boolean }>(`/api/cron/${job.id}/run`, {
         method: "POST",
@@ -827,32 +847,32 @@ export function CronView({
         `« ${cronDisplayName(job)} » : ${caught instanceof Error ? caught.message : "exécution non confirmée"}. Vérifiez les résultats avant de relancer.`,
       )
     } finally {
-      setRunning("")
       await Promise.all([loadJobs(), loadNotices()])
-      setBusyId("")
+      endJob(job.id)
     }
   }
 
   async function removeJob() {
     const target = deleteTarget
-    if (!target || busyId) return
-    setError("")
+    if (!target || !beginJob(target.id, "delete")) return
+    setDeleteError("")
     setFeedback("")
-    setBusyId(target.id)
     try {
       await api(`/api/cron/${target.id}`, { method: "DELETE" })
       setDeleteTarget(null)
       setFeedback(`« ${cronDisplayName(target)} » supprimée.`)
       await Promise.all([loadJobs(), loadNotices()])
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "échec")
+      setDeleteError(caught instanceof Error ? caught.message : "échec")
     } finally {
-      setBusyId("")
+      endJob(target.id)
     }
   }
 
   /** One automation card — shared by the main list and the guards section. */
   function renderJobCard(job: CronJobInfo) {
+    const busy = busyJobs.has(job.id)
+    const mode = taughtMode(job.message)
     return (
       <Paper
         key={job.id}
@@ -874,13 +894,12 @@ export function CronView({
           <span className="automation-state" data-active={job.enabled}>
             {job.enabled ? "Active" : "En pause"}
           </span>
-          {busyId === job.id ? (
+          {busy ? (
             <CircularProgress size={1.2} />
           ) : (
             <Switch
               size="small"
               checked={job.enabled}
-              disabled={!!busyId}
               aria-label={
                 job.enabled
                   ? `Mettre en pause ${job.name}`
@@ -905,13 +924,13 @@ export function CronView({
             </Chip>
           ) : null}
           <Chip size="small" variant="outlined">
-            {cronScheduleLabel(job)}
+            <span title={cronScheduleLabel(job)}>{jobScheduleSummary(job)}</span>
           </Chip>
           <Chip size="small" variant="outlined">
-            {job.message?.startsWith("[teach:supervised]\n")
-              ? "Approbation à chaque exécution"
-              : job.message?.startsWith("[teach:autonomous]\n")
-                ? "Autonome"
+            {mode === "supervised"
+              ? "Apprise · Avec approbation"
+              : mode === "autonomous"
+                ? "Apprise · Autonome"
                 : cronRunLabel(job.runKind)}
           </Chip>
         </Stack>
@@ -928,7 +947,7 @@ export function CronView({
         >
           {job.runKind === "script" || job.runKind === "auto"
             ? job.script
-            : job.message?.replace(/^\[teach:(supervised|autonomous)\]\n/, "")}
+            : job.message?.replace(teachPrefix, "")}
         </Typography>
         <Typography
           variant="caption"
@@ -970,7 +989,7 @@ export function CronView({
             size="small"
             variant="text"
             startIcon={<EditIcon />}
-            disabled={Boolean(busyId)}
+            disabled={busy}
             onClick={() => openForm(job)}
           >
             Modifier
@@ -980,10 +999,10 @@ export function CronView({
               size="small"
               variant="text"
               startIcon={<PlayArrowIcon />}
-              disabled={Boolean(busyId)}
+              disabled={busy}
               onClick={() => void runJob(job)}
             >
-              {running === job.id ? "Exécution…" : "Exécuter maintenant"}
+              {busyJobs.get(job.id) === "run" ? "Exécution…" : "Exécuter maintenant"}
             </Button>
           </Tip>
           {notices.some((notice) => notice.jobId === job.id) ? (
@@ -991,7 +1010,7 @@ export function CronView({
               size="small"
               variant="text"
               startIcon={<ChatIcon />}
-              disabled={Boolean(busyId)}
+              disabled={busy}
               onClick={() => openJobResult(job)}
             >
               Résultat
@@ -1001,7 +1020,7 @@ export function CronView({
             <Button
               size="small"
               variant="text"
-              disabled={Boolean(busyId)}
+              disabled={busy}
               onClick={() => openJobThread(job)}
             >
               Ouvrir le fil
@@ -1010,9 +1029,9 @@ export function CronView({
           <IconButton
             size="small"
             aria-label={`Supprimer ${job.name}`}
-            disabled={Boolean(busyId)}
+            disabled={busy}
             onClick={() => {
-              setError("")
+              setDeleteError("")
               setDeleteTarget(job)
             }}
           >
@@ -1062,6 +1081,17 @@ export function CronView({
           >
             Nouvelle automatisation
           </Button>
+          <TeachLauncher
+            me={me}
+            onScheduled={() => {
+              setJobQuery("")
+              setStatus("all")
+              setCategory("taught")
+              setHideMatches(false)
+              setFeedback("Automatisation apprise et planifiée.")
+              void loadJobs()
+            }}
+          />
           <Tip title="Recharger les automatisations">
             <IconButton
               size="small"
@@ -1078,6 +1108,23 @@ export function CronView({
         </div>
         {jobs.length > 0 ? (
           <>
+            <fieldset className="automation-overview" aria-label="Filtrer par état">
+              {statusKeys.map((key) => (
+                <button
+                  type="button"
+                  className="automation-filter"
+                  key={key}
+                  data-status={key}
+                  aria-pressed={status === key}
+                  onClick={() => {
+                    setStatus(status === key ? "all" : key)
+                    setHideMatches(false)
+                  }}
+                >
+                  {statuses[key]} <b>{groups[key].length}</b>
+                </button>
+              ))}
+            </fieldset>
             <Stack direction="row" spacing={1} alignItems="center">
               {/* Native field like the threads/apps filters: real
                 placeholder + aria-label, Escape or ✕ clears. It filters
@@ -1110,15 +1157,10 @@ export function CronView({
                   ) : null}
                 </div>
               </Box>
-              {searchingJobs ? (
-                <Typography
-                  variant="caption"
-                  color="textSecondary"
-                  sx={{ flexShrink: 0 }}
-                >
-                  {shownJobs.length} / {jobs.length}
-                </Typography>
-              ) : null}
+              <output className="automation-count">
+                {shownJobs.length} / {jobs.length}
+                <span className="ob-sr-status"> automatisations affichées</span>
+              </output>
             </Stack>
             <div className="automation-tools">
               <select
@@ -1129,6 +1171,7 @@ export function CronView({
                   if (
                     value === "all" ||
                     value === "regular" ||
+                    value === "taught" ||
                     value === "guards"
                   )
                     setCategory(value)
@@ -1141,26 +1184,13 @@ export function CronView({
                 <option value="regular">
                   Hors gardes · {categories.regular.length}
                 </option>
+                <option value="taught">
+                  Automatisations apprises · {categories.taught.length}
+                </option>
                 <option value="guards">
                   Garde des plugins · {categories.guards.length}
                 </option>
               </select>
-            </div>
-            <div className="automation-tools">
-              {statusKeys.map((key) => (
-                <button
-                  type="button"
-                  className="automation-filter"
-                  key={key}
-                  aria-pressed={status === key}
-                  onClick={() => {
-                    setStatus(key)
-                    setHideMatches(false)
-                  }}
-                >
-                  {statuses[key]} · {groups[key].length}
-                </button>
-              ))}
               <select
                 aria-label="Trier les automatisations"
                 value={order}
@@ -1180,20 +1210,24 @@ export function CronView({
               En attente de votre réponse ({questions.pending.length})
             </Button>
           )}
-          {notices.length ? (
+          {historyRows.length ? (
             <details className="ob-cron-history">
-              <summary>Résultats récents ({notices.length})</summary>
-              {notices.map((notice) => (
+              <summary>
+                Exécutions récentes · {historyRows.length} résultat{historyRows.length > 1 ? "s" : ""}
+              </summary>
+              {historyRows.map((notice) => (
                 <button
                   key={notice.id}
                   type="button"
+                  aria-haspopup="dialog"
                   onClick={() => openNotice(notice)}
                 >
                   <span>
-                    {!notice.viewedAt ? "Non lu · " : ""}
+                    {notice.viewedAt == null && <b>Non lu · </b>}
                     {notice.jobName}
+                    <small className="automation-preview">{notice.summary.slice(0, 160)}</small>
                   </span>
-                  <small>{formatFrWhen(notice.createdAt)}</small>
+                  <small>{formatFrFull(notice.createdAt)}</small>
                 </button>
               ))}
             </details>
@@ -1338,6 +1372,7 @@ export function CronView({
           open
           onClose={() => requestCloseForm()}
           disableBackClose
+          suspendEscape={saving}
           aria-labelledby={addTitleId}
         >
           <DialogTitle id={addTitleId}>
@@ -1347,6 +1382,7 @@ export function CronView({
             <Stack spacing={1.5} sx={{ mt: 1, minWidth: mobile ? 260 : 380 }}>
               <TextField
                 label="Nom"
+                disabled={saving}
                 value={name}
                 autoFocus
                 data-ob-tour="job.form"
@@ -1362,6 +1398,7 @@ export function CronView({
               {runKind !== "script" ? (
                 <TextField
                   label="Que doit faire Open-bot?"
+                  disabled={saving}
                   data-ob-tour="job.message"
                   value={message}
                   multiline
@@ -1375,25 +1412,27 @@ export function CronView({
                     Quand?
                     <select
                       name="schedule-kind"
+                      disabled={saving}
                       style={{ display: 'block', width: '100%', minHeight: 44, font: 'inherit', color: 'var(--ob-text)', background: 'var(--ob-surface)' }}
                       value={kind}
                       onChange={(event) => setKind(event.currentTarget.value as ScheduleKind)}
                     >
                       <option value="interval">À intervalle régulier</option>
                       <option value="once">Une seule fois</option>
-                      <option value="cron">Expression avancée (cron, UTC)</option>
+                      <option value="cron">Calendrier récurrent (UTC)</option>
                     </select>
                   </label>
                 ) : (
                   <Select
                     name="schedule-kind"
+                    disabled={saving}
                     label="Quand?"
                     value={kind}
                     onSelect={(value) => setKind(value as ScheduleKind)}
                   >
                     <option value="interval">À intervalle régulier</option>
                     <option value="once">Une seule fois</option>
-                    <option value="cron">Expression avancée (cron, UTC)</option>
+                    <option value="cron">Calendrier récurrent (UTC)</option>
                   </Select>
                 )}
               </div>
@@ -1401,6 +1440,8 @@ export function CronView({
                 <Stack direction="row" spacing={1}>
                   <TextField
                     label="Toutes les"
+                    disabled={saving}
+                    aria-invalid={everySeconds == null}
                     value={everyValue}
                     inputMode="numeric"
                     onChange={(event) =>
@@ -1410,11 +1451,13 @@ export function CronView({
                   />
                   <Select
                     name="every-unit"
+                    disabled={saving}
                     label="Unité"
                     value={everyUnit}
                     onSelect={(value) => setEveryUnit(value as IntervalUnit)}
                     sx={{ flex: 1 }}
                   >
+                    <option value="seconds">secondes</option>
                     <option value="minutes">minutes</option>
                     <option value="hours">heures</option>
                     <option value="days">jours</option>
@@ -1423,6 +1466,7 @@ export function CronView({
               ) : kind === "once" ? (
                 <TextField
                   label="Date et heure"
+                  disabled={saving}
                   value={at}
                   type="datetime-local"
                   onChange={(event) => setAt(event.currentTarget.value)}
@@ -1431,16 +1475,16 @@ export function CronView({
                   }`}
                 />
               ) : (
-                <TextField
-                  label="Expression cron (UTC)"
-                  data-ob-tour="job.cron"
-                  value={expr}
-                  placeholder="0 9 * * 1-5"
-                  onChange={(event) => setExpr(event.currentTarget.value)}
-                  helpText="5 champs : minute, heure, jour du mois, mois, jour de semaine — en UTC."
-                />
+                <div data-ob-tour="job.cron">
+                  <RecurrencePicker
+                    value={expr}
+                    onChange={setExpr}
+                    disabled={saving}
+                    language="fr"
+                  />
+                </div>
               )}
-              <Typography variant="caption" color="textSecondary">
+              <Typography variant="caption" color="textSecondary" aria-live="polite">
                 {editId &&
                 kind === "once" &&
                 scheduleUnchanged() &&
@@ -1452,6 +1496,7 @@ export function CronView({
                 size="small"
                 variant="text"
                 startIcon={<SettingsIcon width={16} height={16} />}
+                disabled={saving}
                 onClick={() => setAdvancedOpen((current) => !current)}
                 sx={{ alignSelf: "flex-start" }}
                 aria-expanded={advancedOpen}
@@ -1462,20 +1507,9 @@ export function CronView({
               </Button>
               {advancedOpen ? (
                 <Stack spacing={1.5}>
-                  {kind === "interval" ? (
-                    <TextField
-                      label="Secondes exactes (contrat serveur)"
-                      value={everySecondsRaw}
-                      inputMode="numeric"
-                      disabled={kind !== "interval"}
-                      onChange={(event) =>
-                        setEverySecondsRaw(event.currentTarget.value)
-                      }
-                      helpText="Utilisé tel quel s’il n’est pas un multiple d’une minute."
-                    />
-                  ) : null}
                   <Select
                     name="run"
+                    disabled={saving}
                     label="Exécution"
                     value={runKind}
                     onSelect={(value) =>
@@ -1497,6 +1531,7 @@ export function CronView({
                         value={script}
                         onChange={(value) => setScript(value ?? "")}
                         options={{
+                          readOnly: saving,
                           ariaLabel: "Script (Bash)",
                           placeholder: "bash /home/agent/workspace/check.sh",
                           minimap: { enabled: false },
@@ -1521,7 +1556,7 @@ export function CronView({
                       label="Modèle"
                       models={models}
                       value={model}
-                      disabled={models.length === 0 && !model}
+                      disabled={saving || (models.length === 0 && !model)}
                       userId={me.id}
                       leading={{ id: "", title: "Modèle par défaut" }}
                       onSelect={setModel}
@@ -1530,6 +1565,7 @@ export function CronView({
                   {runKind !== "script" ? (
                     <Select
                       name="cron-persona"
+                      disabled={saving}
                       label="Assistant personnalisé"
                       value={persona}
                       onSelect={setPersona}
@@ -1582,17 +1618,12 @@ export function CronView({
             </Stack>
           </DialogContent>
           <DialogActions>
-            <Button variant="text" onClick={() => requestCloseForm()}>
+            <Button variant="text" disabled={saving} onClick={() => requestCloseForm()}>
               Annuler
             </Button>
             <Button
               variant="contained"
-              disabled={
-                saving ||
-                !name.trim() ||
-                (runKind !== "script" && !message.trim()) ||
-                (runKind !== "prompt" && !script.trim())
-              }
+              disabled={!canSave}
               onClick={() => void saveJob()}
               data-ob-tour={editId ? undefined : 'job.create'}
             >
@@ -1605,8 +1636,8 @@ export function CronView({
       {deleteTarget ? (
         <AccessibleDialog
           open
-          suspendEscape={!!busyId}
-          onClose={() => !busyId && setDeleteTarget(null)}
+          suspendEscape={deleting}
+          onClose={() => !deleting && setDeleteTarget(null)}
           aria-labelledby={deleteTitleId}
         >
           <DialogTitle id={deleteTitleId}>
@@ -1615,15 +1646,15 @@ export function CronView({
           <DialogContent>
             <Typography variant="body2">
               Supprimer définitivement « {deleteTarget.name} » (
-              {cronScheduleLabel(deleteTarget)}) et ses résultats ? Pour
+              {jobScheduleSummary(deleteTarget)}) et ses résultats ? Pour
               conserver cette automatisation, mettez-la en pause.
             </Typography>
-            {error && <Alert severity="error">{error}</Alert>}
+            {deleteError && <Alert severity="error">{deleteError}</Alert>}
           </DialogContent>
           <DialogActions>
             <Button
               variant="text"
-              disabled={!!busyId}
+              disabled={deleting}
               onClick={() => setDeleteTarget(null)}
             >
               Annuler
@@ -1631,7 +1662,7 @@ export function CronView({
             <Button
               color="error"
               variant="contained"
-              disabled={Boolean(busyId)}
+              disabled={deleting}
               startIcon={<DeleteIcon />}
               onClick={() => void removeJob()}
             >

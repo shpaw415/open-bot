@@ -1,6 +1,11 @@
 import Button from "@shpaw415/mui-lite/Button"
-import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react"
+import { useDirtyFlag } from "./dirty-form"
 import type { Demonstration } from "./teach"
+import "./teach-capture.css"
+
+const MAX_STEPS = 8
+const MAX_NOTES = 16000
 
 function snapshot(frame: HTMLIFrameElement | null) {
   const source = frame?.contentDocument?.querySelector<HTMLCanvasElement>(
@@ -37,6 +42,19 @@ export function TeachCapture({
   const [notes, setNotes] = useState("")
   const [voice, setVoice] = useState<"idle" | "waiting" | "recording">("idle")
   const [error, setError] = useState("")
+  const [pending, setPending] = useState(false)
+  const [duplicate, setDuplicate] = useState(false)
+  const [confirming, setConfirming] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const guidance = useId()
+  const full = frames.length >= MAX_STEPS
+  const dirty = !!(frames.length || notes || pending || voice !== "idle")
+  useDirtyFlag(dirty)
+  const clearPending = useCallback(() => {
+    clearTimeout(timer.current)
+    timer.current = undefined
+    setPending(false)
+  }, [])
   const cancel = useRef<() => void>(() => {})
   useEffect(() => () => cancel.current(), [])
   const t = useCallback(
@@ -44,13 +62,15 @@ export function TeachCapture({
     [fr],
   )
   const capture = useCallback(() => {
+    clearPending()
+    if (full) return
+    setDuplicate(false)
     setError("")
     try {
       const data = snapshot(frame.current)
       if (data) {
-        setFrames((prev) =>
-          prev.at(-1) === data ? prev : [...prev, data].slice(0, 8),
-        )
+        if (frames.at(-1) === data) setDuplicate(true)
+        else setFrames([...frames, data])
         return
       }
     } catch {
@@ -62,20 +82,20 @@ export function TeachCapture({
         "Écran indisponible. Réessayez ou ajoutez des notes.",
       ),
     )
-  }, [frame, t])
+  }, [frame, frames, full, clearPending, t])
   useEffect(() => {
     const element = frame.current
-    if (!automatic || !open || !element || frames.length >= 8) return
+    if (!automatic || !open || !element || full) return
     // Only the resulting pixels are captured. Rapid clicks form one step.
-    let timer: ReturnType<typeof setTimeout> | undefined
     let doc: Document | null = null
     function click(event: PointerEvent) {
       if ((event.target as Element)?.tagName !== "CANVAS") return
-      clearTimeout(timer)
-      timer = setTimeout(capture, 550)
+      clearTimeout(timer.current)
+      timer.current = setTimeout(capture, 550)
+      setPending(true)
     }
     function bind() {
-      clearTimeout(timer)
+      clearPending()
       doc?.removeEventListener("pointerup", click, true)
       doc = element?.contentDocument ?? null
       doc?.addEventListener("pointerup", click, true)
@@ -83,11 +103,11 @@ export function TeachCapture({
     bind()
     element.addEventListener("load", bind)
     return () => {
-      clearTimeout(timer)
+      clearPending()
       element.removeEventListener("load", bind)
       doc?.removeEventListener("pointerup", click, true)
     }
-  }, [automatic, open, frame, capture, frames.length])
+  }, [automatic, open, frame, capture, full, clearPending])
   async function narrate() {
     const controller = new AbortController()
     const { signal } = controller
@@ -137,7 +157,7 @@ export function TeachCapture({
       const body = (await response.json()) as { text?: string }
       if (!response.ok || !body.text) throw new Error("STT")
       if (!signal.aborted)
-        setNotes((prev) => `${prev}\n${body.text}`.trim().slice(0, 16000))
+        setNotes((prev) => `${prev}\n${body.text}`.trim().slice(0, MAX_NOTES))
     } catch {
       if (!signal.aborted)
         setError(
@@ -152,6 +172,19 @@ export function TeachCapture({
     }
   }
   const stopVoice = useRef(() => {})
+  function reset() {
+    clearPending()
+    cancel.current()
+    cancel.current = stopVoice.current = () => {}
+    setConfirming(false)
+    setAutomatic(false)
+    setOpen(false)
+    setFrames([])
+    setNotes("")
+    setVoice("idle")
+    setDuplicate(false)
+    setError("")
+  }
   if (!open)
     return (
       <Button size="small" onClick={() => setOpen(true)}>
@@ -160,24 +193,51 @@ export function TeachCapture({
     )
   return (
     <div className="ob-teach-capture">
+      <div role="status" aria-live="polite" aria-atomic="true">
+        <strong>{t("Steps", "Étapes")} {frames.length}/{MAX_STEPS}</strong>
+        {pending
+          ? t(" · Capturing…", " · Capture en cours…")
+          : full
+            ? t(" · Limit reached. Add notes or review.", " · Limite atteinte. Ajoutez des notes ou révisez.")
+            : duplicate && t(" · Unchanged screen skipped", " · Écran identique ignoré")}
+      </div>
+      {frames.length > 0 && (
+        <ol className="ob-teach-timeline" aria-label={t("Captured steps", "Étapes capturées")}>
+          {frames.map((src, i) => (
+            <li key={i + 1}>
+              <img src={src} alt={`${t("Step", "Étape")} ${i + 1}`} />
+              <span aria-hidden="true">{i + 1}</span>
+            </li>
+          ))}
+        </ol>
+      )}
       <small>
         {t(
-          "Capture only safe steps. Voice goes to your transcription provider.",
-          "Capturez les étapes sans données privées. Audio envoyé au service de transcription.",
+          "Hide private data before capture. Audio goes to your transcription provider (60 s per clip).",
+          "Masquez les données privées avant la capture. Audio envoyé au service de transcription (60 s par extrait).",
         )}
       </small>
       <label>
         <input
           type="checkbox"
-          checked={automatic && frames.length < 8}
-          disabled={frames.length >= 8}
+          checked={automatic && !full}
+          disabled={full || confirming}
+          aria-describedby={guidance}
           onChange={(e) => setAutomatic(e.target.checked)}
         />{" "}
         {t("Capture screen after clicks", "Capturer l’écran après les clics")}
       </label>
+      <small id={guidance}>
+        {t(
+          "Rapid clicks count as one step. Keys don’t trigger capture. Use Capture step after each keyboard or fast action, or add notes.",
+          "Les clics rapides sont regroupés. Le clavier ne déclenche aucune capture. Utilisez Capturer après chaque action rapide ou au clavier, ou ajoutez des notes.",
+        )}
+      </small>
+      <small>Notes · {notes.length}/{MAX_NOTES} {t("characters", "caractères")}</small>
       <textarea
         rows={2}
-        maxLength={16000}
+        maxLength={MAX_NOTES}
+        readOnly={confirming}
         aria-label={t("Notes", "Notes")}
         placeholder={t(
           "Explain the goal and exceptions…",
@@ -188,12 +248,12 @@ export function TeachCapture({
       />
       {error && <span role="alert">{error}</span>}
       <div className="ob-teach-row">
-        <Button size="small" disabled={frames.length >= 8} onClick={capture}>
-          {t("Capture step", "Capturer")} {frames.length}/8
+        <Button size="small" disabled={full || confirming} onClick={capture}>
+          {t("Capture step", "Capturer")}
         </Button>
         <Button
           size="small"
-          disabled={voice === "waiting"}
+          disabled={voice === "waiting" || (voice === "idle" && (confirming || notes.length >= MAX_NOTES))}
           onClick={() =>
             voice === "recording" ? stopVoice.current() : void narrate()
           }
@@ -201,28 +261,26 @@ export function TeachCapture({
           {voice === "recording"
             ? t("Stop mic", "Arrêter le micro")
             : voice === "waiting"
-              ? "…"
+              ? t("Processing audio…", "Traitement audio…")
               : t("Narrate", "Dicter")}
         </Button>
         <Button
           size="small"
           variant="contained"
-          disabled={voice !== "idle" || (!frames.length && !notes.trim())}
+          disabled={confirming || pending || voice !== "idle" || (!frames.length && !notes.trim())}
           onClick={() => {
+            if (timer.current !== undefined) return
             if (document.fullscreenElement) void document.exitFullscreen()
             onReview({
               source:
-                notes ||
+                notes.trim() ||
                 t(
                   "Infer the task from these steps.",
                   "Déduire la tâche à partir des étapes.",
                 ),
               frames,
             })
-            setOpen(false)
-            setAutomatic(false)
-            setFrames([])
-            setNotes("")
+            reset()
           }}
         >
           {t("Review", "Réviser")}
@@ -230,17 +288,25 @@ export function TeachCapture({
         <Button
           size="small"
           onClick={() => {
-            cancel.current()
+            if (confirming) return setConfirming(false)
+            if (!dirty && timer.current === undefined) return reset()
+            clearPending()
             setAutomatic(false)
-            setOpen(false)
-            setFrames([])
-            setNotes("")
-            setVoice("idle")
-            setError("")
+            setConfirming(true)
           }}
         >
-          {t("Discard", "Annuler")}
+          {confirming ? t("Keep editing", "Continuer") : t("Discard", "Abandonner")}
         </Button>
+        {confirming && (
+          <>
+            <small role="alert">
+              {t("Discard all steps, notes and narration? This cannot be undone.", "Supprimer les étapes, les notes et la dictée ? Cette action est irréversible.")}
+            </small>
+            <Button size="small" onClick={reset}>
+              {t("Discard everything", "Tout supprimer")}
+            </Button>
+          </>
+        )}
       </div>
     </div>
   )

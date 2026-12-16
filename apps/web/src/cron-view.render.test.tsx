@@ -1,17 +1,13 @@
-import { GlobalRegistrator } from "@happy-dom/global-registrator"
-
-if (!GlobalRegistrator.isRegistered)
-  GlobalRegistrator.register({ url: "http://localhost/" })
-;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
-
 import { describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
-import { createRoot } from "react-dom/client"
 import { QuestionsProvider, ThreadQuestions } from "./AgentQuestions"
 import type { Me } from "./api"
 import { NewCronResults } from "./CronResults"
 import { CronView } from "./CronView"
 import { atMsToLocalInput } from "./dashboard-data"
+import { setupReactDom } from "./test-support/react-dom"
+
+const { createRoot } = await setupReactDom()
 
 /**
  * R04 rendered contract: opening the edit form of an existing one-shot job
@@ -104,6 +100,79 @@ async function flush(ms: number) {
 function buttons(container: HTMLElement): HTMLButtonElement[] {
   return [...container.querySelectorAll("button")] as HTMLButtonElement[]
 }
+
+test("parallel runs lock only their own job and a late refresh cannot roll back the list", async () => {
+  const jobs = [oneShotJob, { ...oneShotJob, id: "j2", name: "Deux" }]
+  const restore = installFetch({ jobs })
+  const fallback = globalThis.fetch
+  const socket = globalThis.WebSocket
+  ;(globalThis as any).WebSocket = class { close() {} }
+  const container = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(container)
+  try {
+    act(() => root.render(<CronView me={me} />))
+    await flush(40)
+    const reads: Array<ReturnType<typeof Promise.withResolvers<Response>>> = []
+    ;(globalThis as any).fetch = (url: string, init?: RequestInit) => {
+      if (url.endsWith("/run")) return Promise.resolve(Response.json({ ok: true }))
+      if (url !== "/api/cron") return fallback(url, init)
+      const read = Promise.withResolvers<Response>()
+      reads.push(read)
+      return read.promise
+    }
+    const runs = buttons(container).filter(b => b.textContent === "Exécuter maintenant")
+    await act(async () => must(runs[0]).click())
+    expect(must(runs[0]).disabled).toBe(true)
+    expect(must(runs[1]).disabled).toBe(false)
+    await act(async () => must(runs[1]).click())
+    expect(reads).toHaveLength(2)
+    await act(async () => must(reads[1]).resolve(Response.json([jobs[1]])))
+    expect(container.querySelectorAll(".automation-card")).toHaveLength(1)
+    expect(must(runs[1]).disabled).toBe(false)
+    await act(async () => must(reads[0]).resolve(Response.json(jobs)))
+    expect(container.querySelectorAll(".automation-card")).toHaveLength(1)
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    restore()
+    globalThis.WebSocket = socket
+  }
+})
+
+test("90-second edit displays the exact draft and locks controls until PATCH settles", async () => {
+  const restore = installFetch({ job: { ...oneShotJob, kind: "every", everySeconds: 90, atMs: null } })
+  const fallback = globalThis.fetch
+  const socket = globalThis.WebSocket
+  ;(globalThis as any).WebSocket = class { close() {} }
+  const container = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(container)
+  const patch = Promise.withResolvers<Response>()
+  try {
+    act(() => root.render(<CronView me={me} />))
+    await flush(40)
+    const button = (label: string) => must(buttons(container).find(b => b.textContent === label))
+    await act(async () => button("Modifier").click())
+    const dialog = must(container.querySelector('[role="dialog"]'))
+    expect(dialog.textContent).toContain("Toutes les 90 secondes")
+    const interval = must([...dialog.querySelectorAll("input")].find(input => input.value === "90"))
+    ;(globalThis as any).fetch = (url: string, init?: RequestInit) =>
+      init?.method === "PATCH" ? patch.promise : fallback(url, init)
+    act(() => button("Enregistrer").click())
+    expect(interval.disabled).toBe(true)
+    expect(button("Annuler").disabled).toBe(true)
+    expect(button("Options avancées").disabled).toBe(true)
+    await act(async () => patch.resolve(Response.json({ error: "retry" }, { status: 400 })))
+    expect(interval.disabled).toBe(false)
+    expect(interval.value).toBe("90")
+    act(() => button("Annuler").click())
+    await flush(20)
+  } finally {
+    act(() => root.unmount())
+    container.remove()
+    restore()
+    globalThis.WebSocket = socket
+  }
+})
 
 test("defer a decision, reopen from its thread and explicitly submit a choice", async () => {
   const realSocket = globalThis.WebSocket
