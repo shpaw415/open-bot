@@ -302,6 +302,7 @@ export type ImprovementIssueDeps = {
   postMarketplaceIssue: (
     db: Db,
     payload: MarketplaceIssuePayload,
+    reporter: string,
   ) => Promise<{
     id: string
     repo: string
@@ -400,7 +401,7 @@ export async function routeImprovementIssue(
       detail: input.detail,
       fingerprint: input.fingerprint,
       reportId: id,
-    })
+    }, user.id)
     if (relayed.githubUrl) {
       db.setImprovementIssue(id, {
         routedTo: "github",

@@ -2516,7 +2516,8 @@ async function api(
     if (!match?.[1]) return json({ error: "not found" }, 404)
     const q = db.userQuestion(match[1], user.id)
     if (!q) return json({ error: "question not found" }, 404)
-    const answer = questionAnswer(q.spec, body)
+    const answer = q.source === "cron" && q.messageId.startsWith("guard:") && body.action === "reply"
+      ? undefined : questionAnswer(q.spec, body)
     if (answer === undefined)
       return json(
         { error: "Réponse invalide. Ne transmettez pas de secret." },

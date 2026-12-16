@@ -293,6 +293,7 @@ export function QuestionCard({
   // A screen request is answered by what the user did, not in words.
   const screen = spec.screen === true
   const free = !screen && (spec.kind === "information" || choice === -1)
+  const guard = item.source === "cron" && /^plugin:.+:guard$/.test(item.label)
   const gaveBack = screen && handedBack.includes(item.id)
   async function send(action: "approve" | "reject" | "reply" | "choice") {
     if (busy) return
@@ -387,15 +388,17 @@ export function QuestionCard({
               </span>
             </label>
           ))}
-          <label>
-            <input
-              type="radio"
-              name={name}
-              checked={choice === -1}
-              onChange={() => setChoice(-1)}
-            />
-            Autre réponse
-          </label>
+          {!guard && (
+            <label>
+              <input
+                type="radio"
+                name={name}
+                checked={choice === -1}
+                onChange={() => setChoice(-1)}
+              />
+              Autre réponse
+            </label>
+          )}
         </fieldset>
       )}
       {free && (

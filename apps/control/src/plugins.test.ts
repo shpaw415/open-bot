@@ -12,7 +12,6 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
-  unlinkSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -31,7 +30,6 @@ import * as pluginLocal from "./plugin-local"
 import * as pluginPages from "./plugin-pages"
 import {
   ensureGuardCron,
-  guardScript,
   handlePlugins,
   reviewNotPassedAnswer,
   vendoredRequestTimeoutMs,
@@ -446,91 +444,51 @@ describe("plugins router", () => {
     expect(jobs[0]?.enabled).toBe(true)
     expect(jobs[0]?.message).toContain("weather-pro")
     expect(jobs[0]?.runKind).toBe("auto")
-    expect(jobs[0]?.script).toContain("[cron-agent]")
+    expect(jobs[0]?.script).toContain("Built-in")
 
     const second = ensureGuardCron(db, user(), manifest)
     expect(second).toBe(first)
     expect(db.cronJobs("a")).toHaveLength(1)
   })
 
-  test("the guard wakes only for open issues or reports, including repeats", () => {
-    const home = mkdtempSync(join(tmpdir(), "ob-guard-"))
-    const bin = join(home, "bin")
-    const fixtures = join(home, "fixtures")
-    mkdirSync(bin)
-    mkdirSync(fixtures)
-    writeFileSync(join(fixtures, "issues.txt"), "#1 crash on empty input\n")
-    writeFileSync(join(fixtures, "reports.txt"), "")
-    const stub = (name: string, body: string) =>
-      writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, {
-        mode: 0o755,
-      })
-    stub(
-      "gh",
-      `[ -f "$HOME/fixtures/gh-fails" ] && exit 1
-case "$1 $2" in
-"issue list") cat "$HOME/fixtures/issues.txt" ;;
-"pr list") echo 'unrelated PR' ;;
-*) exit 2 ;;
-esac`,
-    )
-    stub(
-      "ob-report",
-      `[ "$*" = 'list --plugin weather-pro --status open --json' ] && cat "$HOME/fixtures/reports.txt"`,
-    )
-    const scriptPath = join(home, "guard.sh")
-    writeFileSync(
-      scriptPath,
-      guardScript(manifest as unknown as PluginManifest),
-    )
-    const run = () => {
-      const proc = Bun.spawnSync(["bash", scriptPath], {
-        env: {
-          ...process.env,
-          HOME: home,
-          PATH: `${bin}:${process.env.PATH ?? ""}`,
-        },
-      })
-      return {
-        code: proc.exitCode,
-        stdout: new TextDecoder().decode(proc.stdout),
-      }
+  test("guard closes only after the creator chooses and stays quiet next run", async () => {
+    const { guardProposal, queueGuardDecision } = await import("./plugin-guard")
+    const { settleCronNotices } = await import("./cron")
+    const plugins = await import("./plugins")
+    db.setMarketplaceKey("a", "obm_owner")
+    const job = db.cronJobById(ensureGuardCron(db, user(), manifest), "a")!
+    const issue = { id: crypto.randomUUID(), hits: 2, kind: "bug", title: "Crash", detail: "Empty input" }
+    let closed = false
+    const market = spyOn(plugins, "marketplace").mockImplementation(async (_, path, init, key) => {
+      expect(path).toBe("/api/plugins/weather-pro/issues")
+      expect(key).toBe("obm_owner")
+      if (!init?.json) return Response.json({ issues: closed ? [] : [issue] })
+      expect(init.json).toEqual({ id: issue.id, hits: 2, decision: "Accept" })
+      closed = true
+      return Response.json({ id: issue.id, decision: "Accept", status: "done" })
+    })
+    const model = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      choices: [{ message: { content: "Patch: validate empty input." } }],
+    }))
+    const desktop = spyOn(db, "desktop").mockReturnValue({ llmToken: "local" } as NonNullable<ReturnType<Db["desktop"]>>)
+    try {
+      const proposal = await guardProposal(db, job, "local")
+      const q = queueGuardDecision(db, job, "thread", proposal!)!
+      expect(q.spec.options).toEqual(["Accept", "Won't fix", "Not relevant"])
+      expect(queueGuardDecision(db, job, "thread", proposal!)).toBeUndefined()
+      await settleCronNotices(db)
+      expect(closed).toBe(false)
+      db.answerQuestion(q.id, "a", "Accept")
+      await settleCronNotices(db)
+      expect(db.cronNoticeById(q.runId)?.summary).toContain("validate empty input")
+      expect(closed).toBe(true)
+      expect(await guardProposal(db, job, "local")).toBeNull()
+      expect(model).toHaveBeenCalledTimes(1)
+    } finally {
+      desktop.mockRestore()
+      market.mockRestore()
+      model.mockRestore()
     }
-
-    // first run: everything is new
-    const first = run()
-    expect(first.code).toBe(0)
-    expect(first.stdout).toContain("[cron-agent]")
-    expect(first.stdout).toContain("crash on empty input")
-    expect(run()).toEqual(first)
-    writeFileSync(
-      join(fixtures, "issues.txt"),
-      "#1 crash on empty input\n#2 typo in the readme\n",
-    )
-    const third = run()
-    expect(third.stdout).toContain("typo in the readme")
-    expect(third.stdout).toContain("crash on empty input")
-    writeFileSync(
-      join(fixtures, "issues.txt"),
-      "#1 crash on empty input\n#2 typo in the readme\n#3 settings not saved\n",
-    )
-    writeFileSync(join(fixtures, "gh-fails"), "")
-    expect(run().code).not.toBe(0)
-    unlinkSync(join(fixtures, "gh-fails"))
-    expect(run().stdout).toContain("settings not saved")
-    writeFileSync(join(fixtures, "issues.txt"), "")
-    expect(run()).toEqual({ code: 0, stdout: "" })
-    writeFileSync(
-      join(fixtures, "reports.txt"),
-      '{"id":"abc","kind":"bug","title":"local crash","detail":"private"}\n',
-    )
-    const local = run()
-    expect(local.stdout).toContain("[cron-agent]")
-    expect(local.stdout).toContain("local crash")
-    expect(local.stdout).not.toContain("private")
-    expect(run()).toEqual(local)
-    writeFileSync(join(fixtures, "reports.txt"), "")
-    expect(run()).toEqual({ code: 0, stdout: "" })
   })
 
   test("a new guard seeds the shared thread sessionId from a sibling guard", () => {

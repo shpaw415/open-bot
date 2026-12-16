@@ -48,6 +48,6 @@ Bump `version` → test ladder → commit → `gh release create v<version>` →
 
 ## The guard cron is yours
 
-Publish creates a daily `plugin:NAME:guard` job. In cron, triage issues, PRs and comments only. Report proposed changes and hand off to an interactive Creator chat for review; never install, merge or publish from cron. `ob-plugin guard status NAME` shows it.
+Publish creates a daily `plugin:NAME:guard` job. It assesses open marketplace reports and asks the publisher to choose Accept, Won't fix or Not relevant. Each choice closes the marketplace issue. Review accepted proposals in an interactive Creator chat; never install, merge or publish from cron. `ob-plugin guard status NAME` shows it.
 
 Report to the user in one or two sentences: what shipped, which version, and that it passed the stress test — or exactly what still fails.

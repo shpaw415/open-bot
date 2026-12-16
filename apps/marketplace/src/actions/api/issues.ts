@@ -73,6 +73,7 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
     context.env.DB,
     {
       githubToken: context.env.GITHUB_TOKEN,
+      reporterId: writer.userId,
       openBotRepo: context.env.OPEN_BOT_REPO,
     },
     body,

@@ -102,7 +102,7 @@ export async function issuesSchemaSelfCheck(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   if (issuesSchemaCache) return issuesSchemaCache
   try {
-    await DB.prepare("SELECT github_url FROM issues LIMIT 1").bind().first()
+    await DB.prepare("SELECT github_url, reporter_user_id FROM issues LIMIT 1").bind().first()
     issuesSchemaCache = { ok: true }
   } catch (error) {
     issuesSchemaCache = {
@@ -415,7 +415,7 @@ export async function pushIssueToGithub(
 // directly against the plugin's repo.
 export async function fileMarketplaceIssue(
   db: D1Database,
-  deps: IssueDeps,
+  deps: IssueDeps & { reporterId?: string | null },
   raw: Record<string, unknown>,
   fetchFn: typeof fetch = fetch,
 ): Promise<
@@ -427,6 +427,8 @@ export async function fileMarketplaceIssue(
   const fingerprint = input.fingerprint ?? (await issueFingerprint(input))
   const existing = await openIssueByFingerprint(db, fingerprint)
   if (existing) {
+    if (existing.pluginId !== input.pluginId)
+      return { error: "fingerprint conflict", status: 409 }
     const now = Date.now()
     const detail =
       input.detail.length > existing.detail.length
@@ -434,9 +436,11 @@ export async function fileMarketplaceIssue(
         : existing.detail
     await db
       .prepare(
-        "UPDATE issues SET hits = ?2, last_seen_at = ?3, detail = ?4 WHERE id = ?1",
+        `UPDATE issues SET hits = hits + 1, last_seen_at = ?2, detail = ?3,
+         reporter_user_id = CASE WHEN reporter_user_id = ?4 THEN reporter_user_id END
+         WHERE id = ?1 AND status = 'open'`,
       )
-      .bind(existing.id, existing.hits + 1, now, detail)
+      .bind(existing.id, now, detail, deps.reporterId ?? null)
       .run()
     // A duplicate whose first filing never reached GitHub retries the push.
     if (!existing.githubUrl) {
@@ -463,8 +467,8 @@ export async function fileMarketplaceIssue(
   const id = crypto.randomUUID()
   await db
     .prepare(
-      `INSERT INTO issues (id, plugin_id, repo, kind, surface, title, detail, fingerprint, hits, status, author, author_kind, report_id, created_at, last_seen_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'open', ?9, ?10, ?11, ?12, ?12)`,
+      `INSERT INTO issues (id, plugin_id, repo, kind, surface, title, detail, fingerprint, hits, status, author, author_kind, report_id, created_at, last_seen_at, reporter_user_id)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, 'open', ?9, ?10, ?11, ?12, ?12, ?13)`,
     )
     .bind(
       id,
@@ -479,6 +483,7 @@ export async function fileMarketplaceIssue(
       input.authorKind,
       input.reportId,
       now,
+      deps.reporterId ?? null,
     )
     .run()
   const pushed = await pushIssueToGithub(db, deps, id, fetchFn)

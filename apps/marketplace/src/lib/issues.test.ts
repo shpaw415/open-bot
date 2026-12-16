@@ -2,6 +2,8 @@ import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
+import * as guard from "../actions/api/plugins/[id]/issues"
+import { sha256Hex } from "./auth"
 import {
   onRequestPost as createRoute,
   onRequestGet as listRoute,
@@ -92,6 +94,66 @@ const BASE = {
   title: "ob-nav exits blocked with no url",
   detail: "Expected a url. Actual: blocked.",
 }
+
+test("only the owner decides open third-party reports, once per issue", async () => {
+  const db = openTestDb()
+  seedPlugin(db)
+  for (const user of ["owner", "reader"]) {
+    db.raw.run(
+      "INSERT INTO market_users(id,created_at,last_login_at) VALUES (?,1,1)",
+      [user],
+    )
+    db.raw.run(
+      "INSERT INTO api_keys(id,user_id,key_hash,created_at) VALUES (?,?,?,1)",
+      [user, user, await sha256Hex(`obm_${user}`)],
+    )
+  }
+  db.raw.exec("UPDATE plugins SET owner_user_id='owner'")
+  const ctx = (user: string, body?: object) =>
+    ({
+      env: { DB: db },
+      params: { id: PLUGIN },
+      request: new Request("https://test.invalid/", {
+        headers: { authorization: `Bearer obm_${user}` },
+        method: body ? "POST" : "GET",
+        body: JSON.stringify(body),
+      }),
+    }) as unknown as Parameters<typeof guard.onRequestGet>[0]
+  const file = (reporterId: string, title: string) =>
+    fileMarketplaceIssue(
+      db as unknown as D1Database,
+      { ...ENV, reporterId },
+      { ...BASE, pluginId: PLUGIN, title },
+      fakeFetch().fetchFn,
+    )
+  await file("owner", "Self report")
+  expect((await guard.onRequestGet(ctx("reader"))).status).toBe(403)
+  for (const decision of ["Accept", "Won't fix", "Not relevant"]) {
+    const filed = await file("reader", decision)
+    if ("error" in filed) throw new Error(filed.error)
+    const id = filed.issue.id
+    const body = { id, decision, hits: 1 }
+    expect(await (await guard.onRequestGet(ctx("owner"))).json()).toMatchObject(
+      { issues: [{ id }] },
+    )
+    expect((await guard.onRequestPost(ctx("reader", body))).status).toBe(403)
+    expect(
+      (await guard.onRequestPost(ctx("owner", { ...body, hits: 2 }))).status,
+    ).toBe(409)
+    expect((await guard.onRequestPost(ctx("owner", body))).status).toBe(200)
+    expect((await guard.onRequestPost(ctx("owner", body))).status).toBe(409)
+    expect(await (await guard.onRequestGet(ctx("owner"))).json()).toEqual({
+      issues: [],
+    })
+    expect(
+      db.raw.query("SELECT status,note FROM issues WHERE id=?").get(id),
+    ).toEqual(
+      decision === "Accept"
+        ? { status: "done", note: "Accepted for Plugin Creator review" }
+        : { status: "wontfix", note: decision },
+    )
+  }
+})
 
 describe("marketplace issue validation", () => {
   test("accepts a minimal open-bot report and a plugin report", () => {
