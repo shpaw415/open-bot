@@ -5,15 +5,25 @@ import Skeleton from "@shpaw415/mui-lite/Skeleton"
 import TextField from "@shpaw415/mui-lite/TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
+import { tourTarget } from "../../../packages/plugin-kit/src/tour-map"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
   DialogTitle,
 } from "./AccessibleDialog"
-import { tourTarget } from '../../../packages/plugin-kit/src/tour-map'
 import { api, isTeamLockedError, waitForDesktop } from "./api"
-import { CheckCircleIcon, RefreshIcon } from "./icons"
+import { CheckCircleIcon, CheckIcon, OpenInNewIcon, RefreshIcon } from "./icons"
 import { ProviderLogin } from "./ProviderLogin"
+import {
+  featuredBrandIds,
+  friendlyMethodCopy,
+  isFeaturedBrand,
+  providerBrandName,
+  providerKeyUrl,
+  providerVisual,
+} from "./provider-brands"
+import "./provider-form.css"
+import { hasProviderLogo, ProviderLogo } from "./provider-logos"
 import Stack from "./stack"
 
 type Service = { id: string; name: string }
@@ -32,19 +42,6 @@ type Catalog = {
   selected?: { selectedProvider?: string; selectedModel?: string } | null
 }
 type Model = { providerID: string; modelID: string; name?: string }
-const brands = new Map([
-  ["codex", "ChatGPT"],
-  ["claude-code", "Claude"],
-  ["antigravity", "Google Gemini"],
-  ["github-copilot", "GitHub Copilot"],
-  ["muse-code", "Muse"],
-])
-const keyPages = new Map([
-  ["openai", "https://platform.openai.com/api-keys"],
-  ["google", "https://aistudio.google.com/apikey"],
-  ["anthropic", "https://console.anthropic.com/settings/keys"],
-  ["openrouter", "https://openrouter.ai/keys"],
-])
 
 export function accounts(data: Catalog) {
   const subscriptions = new Map(
@@ -54,7 +51,7 @@ export function accounts(data: Catalog) {
     data.providers.catalog?.map((item) => [item.id, item.name]),
   )
   const ids = new Set([
-    ...brands.keys(),
+    ...featuredBrandIds(),
     ...names.keys(),
     ...subscriptions.keys(),
     ...Object.keys(data.auth ?? {}),
@@ -82,12 +79,12 @@ export function accounts(data: Catalog) {
     return [
       {
         id,
-        name: brands.get(id) ?? sub?.label ?? names.get(id) ?? id,
+        name: providerBrandName(id) ?? sub?.label ?? names.get(id) ?? id,
         sub,
         connected,
         methods,
         signIn,
-        featured: signIn && brands.has(id),
+        featured: signIn && isFeaturedBrand(id),
       },
     ]
   })
@@ -108,6 +105,59 @@ type Step =
   | "ready"
   | "disconnect"
 
+function ProviderAvatar({
+  id,
+  name,
+  connected,
+}: {
+  id: string
+  name: string
+  connected?: boolean
+}) {
+  const visual = providerVisual(id, name)
+  return (
+    <span
+      className={`ob-provider-avatar ${connected ? "is-connected" : ""}`}
+      style={{ "--ob-brand-accent": visual.accent } as React.CSSProperties}
+      aria-hidden="true"
+    >
+      {hasProviderLogo(id) ? (
+        <ProviderLogo id={id} size={22} />
+      ) : (
+        <span>{visual.monogram}</span>
+      )}
+      {connected && (
+        <span className="ob-provider-avatar-check">
+          <CheckIcon width={11} height={11} />
+        </span>
+      )}
+    </span>
+  )
+}
+
+function StepPillBar({ phase, fr }: { phase: 1 | 2 | 3; fr: boolean }) {
+  const steps = fr
+    ? ["Connexion", "Modèle", "Prêt !"]
+    : ["Sign in", "Model", "Ready!"]
+  return (
+    <ol className="ob-flow-pills" aria-label={fr ? "Étapes" : "Progress"}>
+      {steps.map((label, idx) => {
+        const num = (idx + 1) as 1 | 2 | 3
+        const state =
+          num < phase ? "is-done" : num === phase ? "is-current" : ""
+        return (
+          <li key={label} className={`ob-flow-pill ${state}`}>
+            <span className="ob-flow-pill-dot" aria-hidden="true">
+              {num < phase ? <CheckIcon width={12} height={12} /> : num}
+            </span>
+            <span>{label}</span>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 export function Providers({ language, onChat, onChanged, onPick }: Props) {
   const fr = language === "fr"
   const t = (en: string, french: string) => (fr ? french : en)
@@ -117,8 +167,10 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   const [target, setTarget] = useState<Account>()
   const [step, setStep] = useState<Step>("choose")
   const [login, setLogin] = useState("")
+  const [activeMethod, setActiveMethod] = useState<string | undefined>()
   const [query, setQuery] = useState("")
   const [models, setModels] = useState<Model[]>([])
+  const [suggestedId, setSuggestedId] = useState("")
   const [model, setModel] = useState("")
   const revision = useRef(0)
   const locked = data?.team?.lockedAuth
@@ -128,8 +180,8 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   )
   const retry = t("Try again", "Réessayer")
   const failed = t(
-    "Sign-in was interrupted. Try again or check the connection.",
-    "Connexion interrompue. Réessayez ou vérifiez la connexion.",
+    "Sign-in was interrupted. No worries — you can try again right away.",
+    "La connexion a été interrompue. Pas de souci — vous pouvez réessayer tout de suite.",
   )
   async function run(
     work: (current: () => boolean) => Promise<void>,
@@ -178,7 +230,9 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     setTarget(undefined)
     setError("")
     setLogin("")
+    setActiveMethod(undefined)
     setModels([])
+    setSuggestedId("")
   }
   const saving = busy && step !== "check"
   function cancel() {
@@ -197,6 +251,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   }
   function begin(account: Account, method?: string) {
     if (locked || busy) return
+    setActiveMethod(method)
     void run(async (current) => {
       const result = await api<{ id: string }>("/api/providers/login", {
         method: "POST",
@@ -240,6 +295,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
             available.find((m) => /sonnet|flash|mini/i.test(m.modelID)) ??
             available[0]
           setModels(available)
+          setSuggestedId(suggested.modelID)
           setModel(suggested.modelID)
           setStep("ready")
           return
@@ -317,36 +373,44 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
     .sort((a, b) => a.name.localeCompare(b.name))
   const isDefault = (account: Account) =>
     account.id === data?.selected?.selectedProvider
+
   function row(account: Account) {
     const { id, name, sub, connected, signIn } = account
+    const visual = providerVisual(id, name)
+    const subtitle = connected
+      ? sub?.account || t("Connected", "Connecté")
+      : visual.tagline
+        ? fr
+          ? visual.tagline.fr
+          : visual.tagline.en
+        : signIn
+          ? t("Sign in with your account", "Avec votre compte")
+          : t("Connect with an API key", "Connexion par clé API")
     return (
       <Paper
         key={id}
         variant="outlined"
+        className={`ob-provider-row ${connected ? "is-connected" : ""}`}
         sx={{
           p: 1.5,
           display: "flex",
           alignItems: "center",
-          gap: 1,
+          gap: 1.25,
           flexWrap: "wrap",
         }}
       >
-        {connected && <CheckCircleIcon />}
-        <div style={{ flex: "1 1 125px", overflowWrap: "anywhere" }}>
-          <Typography variant="subtitle1">
-            {name}
-            {isDefault(account) && connected
-              ? t(" · Default", " · Par défaut")
-              : ""}
+        <ProviderAvatar id={id} name={name} connected={connected} />
+        <div style={{ flex: "1 1 135px", overflowWrap: "anywhere" }}>
+          <Typography variant="subtitle1" className="ob-provider-name-row">
+            <span>{name}</span>
+            {isDefault(account) && connected && (
+              <span className="ob-default-pill">
+                {t("Default", "Par défaut")}
+              </span>
+            )}
           </Typography>
           <Typography variant="body2" color="textSecondary">
-            {connected
-              ? sub?.account || t("Connected", "Connecté")
-              : sub && sub.label !== name
-                ? `${t("Via", "Avec")} ${sub.label}`
-                : signIn
-                  ? t("Sign in with your account", "Avec votre compte")
-                  : t("API key", "Clé API")}
+            {subtitle}
           </Typography>
         </div>
         {connected && !locked && (
@@ -377,6 +441,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
       </Paper>
     )
   }
+
   const list = (
     <Stack spacing={1.5} sx={{ maxWidth: 720, width: "100%" }}>
       {error && step === "choose" && <Alert severity="error">{error}</Alert>}
@@ -384,10 +449,10 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         <Typography variant="h6" sx={{ flex: 1 }}>
           {connected.length || locked
             ? t("AI accounts", "Comptes IA")
-            : t("Which AI do you use?", "Quelle IA utilisez-vous ?")}
+            : t("Pick your favorite AI", "Choisissez votre IA préférée")}
         </Typography>
         <Button
-          {...(!onPick && tourTarget('providers.refresh'))}
+          {...(!onPick && tourTarget("providers.refresh"))}
           size="small"
           disabled={busy}
           startIcon={<RefreshIcon />}
@@ -406,12 +471,12 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
           <>
             {locked && <Alert severity="info">{managed}</Alert>}
             {!locked && (
-              <Typography variant="body2">
-                {t(
-                  "1. Connect an account → 2. Choose a model → 3. Chat",
-                  "1. Connecter un compte → 2. Choisir un modèle → 3. Discuter",
-                )}
-              </Typography>
+              <StepPillBar
+                phase={
+                  connected.length ? (data.selected?.selectedModel ? 3 : 2) : 1
+                }
+                fr={fr}
+              />
             )}
             {data.selected?.selectedProvider && data.selected.selectedModel && (
               <Typography variant="body2" sx={{ overflowWrap: "anywhere" }}>
@@ -426,8 +491,8 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   {connected.length
                     ? t("Connect another account", "Connecter un autre compte")
                     : t(
-                        "Use an existing account to chat. Your plan’s limits apply.",
-                        "Utilisez votre compte pour discuter. Les limites de votre forfait s’appliquent.",
+                        "Connect an account you already have — it takes about 30 seconds, no technical setup needed.",
+                        "Connectez un compte que vous utilisez déjà — environ 30 secondes, aucune configuration technique requise.",
                       )}
                 </Typography>
                 {featured.map(row)}
@@ -439,7 +504,10 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                     )}
                   </Alert>
                 )}
-                <details open={!featured.length || !!query}>
+                <details
+                  className="ob-other-providers"
+                  open={!featured.length || !!query}
+                >
                   <summary>
                     {t(
                       "Other services and API keys",
@@ -448,12 +516,15 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   </summary>
                   <Stack spacing={1} sx={{ mt: 2 }}>
                     <TextField
-                      {...(!onPick && tourTarget('providers.search'))}
+                      {...(!onPick && tourTarget("providers.search"))}
                       label={t("Search services", "Rechercher un service")}
                       value={query}
                       onChange={(e) => setQuery(e.currentTarget.value)}
                     />
-                    <div style={{ maxHeight: 320, overflowY: "auto" }}>
+                    <div
+                      className="ob-provider-scroll"
+                      style={{ maxHeight: 320, overflowY: "auto" }}
+                    >
                       {other.length
                         ? other.map(row)
                         : t("No matching service", "Aucun service trouvé")}
@@ -467,13 +538,24 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
       )}
     </Stack>
   )
-  const connect = t("Connect", "Connecter")
   const checkLabel = t("Check connection", "Vérifier la connexion")
   const logout = t("Disconnect", "Déconnecter")
   const title =
     target?.name ?? t("Connect an AI account", "Connecter un compte IA")
+  const targetVisual = target ? providerVisual(target.id, target.name) : null
+  const targetKeyUrl = target ? providerKeyUrl(target.id) : undefined
+  const showModalStepper =
+    step === "connect" ||
+    step === "waiting" ||
+    step === "check" ||
+    step === "ready"
+  const modalPhase: 1 | 2 | 3 = step === "ready" ? 3 : step === "check" ? 2 : 1
+
   const content = target && (
     <Stack spacing={2}>
+      {showModalStepper && !locked && (
+        <StepPillBar phase={modalPhase} fr={fr} />
+      )}
       {error && <Alert severity="error">{error}</Alert>}
       {locked ? (
         <Alert severity="info">{managed}</Alert>
@@ -493,23 +575,35 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
             </Alert>
           )}
           {step === "manage" && (
-            <>
-              <Typography>
-                {target.sub?.account ?? t("Connected", "Connecté")}
-              </Typography>
-              <Button variant="contained" onClick={() => check(target)}>
-                {checkLabel}
-              </Button>
-              <Button onClick={() => setStep("connect")}>
-                {t("Reconnect", "Reconnecter")}
-              </Button>
-              <Button color="error" onClick={() => setStep("disconnect")}>
-                {logout}
-              </Button>
-            </>
+            <div className="ob-login-card">
+              <div className="ob-connect-banner">
+                <ProviderAvatar
+                  id={target.id}
+                  name={target.name}
+                  connected={target.connected}
+                />
+                <div>
+                  <strong>{target.name}</strong>
+                  <div className="ob-step-hint">
+                    {target.sub?.account ?? t("Connected", "Connecté")}
+                  </div>
+                </div>
+              </div>
+              <div className="ob-login-inline-actions">
+                <Button variant="contained" onClick={() => check(target)}>
+                  {checkLabel}
+                </Button>
+                <Button variant="outlined" onClick={() => setStep("connect")}>
+                  {t("Reconnect", "Reconnecter")}
+                </Button>
+                <Button color="error" onClick={() => setStep("disconnect")}>
+                  {logout}
+                </Button>
+              </div>
+            </div>
           )}
           {step === "disconnect" && (
-            <>
+            <div className="ob-login-card">
               <Typography>
                 {isDefault(target)
                   ? t(
@@ -529,44 +623,78 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
               >
                 {logout} {target.name}
               </Button>
-            </>
+            </div>
           )}
           {step === "connect" && (
-            <>
-              <Typography>
-                {target.signIn
-                  ? t(
-                      "Approve access with your account, then come back here. Your plan’s limits apply.",
-                      "Autorisez l’accès avec votre compte, puis revenez ici. Les limites de votre forfait s’appliquent.",
-                    )
-                  : t(
-                      "Get a secret API key from this service’s account settings. Usage may be billed separately.",
-                      "Créez une clé API secrète dans les paramètres du service. Des frais distincts peuvent s’appliquer.",
-                    )}
-              </Typography>
-              {keyPages.has(target.id) && (
+            <div className="ob-login-card">
+              <div className="ob-connect-banner">
+                <ProviderAvatar id={target.id} name={target.name} />
+                <div>
+                  <strong>
+                    {t(`Connect ${target.name}`, `Connecter ${target.name}`)}
+                  </strong>
+                  <div className="ob-step-hint">
+                    {targetVisual?.quickSteps
+                      ? fr
+                        ? targetVisual.quickSteps.fr
+                        : targetVisual.quickSteps.en
+                      : target.signIn
+                        ? t(
+                            "Sign in directly with your account — open-bot never sees your password.",
+                            "Connectez-vous directement avec votre compte — open-bot ne voit jamais votre mot de passe.",
+                          )
+                        : t(
+                            "Paste a personal API key from your account settings.",
+                            "Collez une clé API personnelle depuis les paramètres de votre compte.",
+                          )}
+                  </div>
+                </div>
+              </div>
+              {target.signIn && (
+                <p className="ob-step-hint">
+                  {t(
+                    "Your existing plan’s limits apply. You can disconnect anytime.",
+                    "Les limites de votre forfait s’appliquent. Vous pouvez déconnecter à tout moment.",
+                  )}
+                </p>
+              )}
+              {targetKeyUrl && (
                 <a
-                  href={keyPages.get(target.id)}
+                  className="ob-login-ext-link"
+                  href={targetKeyUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
-                  {t("Get an API key", "Obtenir une clé API")}
+                  {t("Get an API key", "Obtenir une clé API")}{" "}
+                  <OpenInNewIcon width={14} height={14} />
                 </a>
               )}
               {target.methods.length ? (
-                target.methods.map((m, index) => (
-                  <Button
-                    key={m.label ?? m.type ?? String(index)}
-                    disabled={busy}
-                    variant={m.type === "oauth" ? "contained" : "outlined"}
-                    onClick={() => begin(target, m.label ?? m.type)}
-                  >
-                    {m.label ||
-                      (m.type === "oauth"
-                        ? connect
-                        : t("Use an API key", "Utiliser une clé API"))}
-                  </Button>
-                ))
+                <div className="ob-login-choices">
+                  {target.methods.map((m, index) => {
+                    const copy = friendlyMethodCopy(m, target.name, fr)
+                    return (
+                      <button
+                        key={m.label ?? m.type ?? String(index)}
+                        type="button"
+                        disabled={busy}
+                        className={`ob-login-choice-btn ${m.type === "oauth" ? "is-primary" : ""}`}
+                        onClick={() => begin(target, m.label ?? m.type)}
+                      >
+                        <span className="ob-login-choice-copy">
+                          <strong>{copy.title}</strong>
+                          <small>{copy.subtitle}</small>
+                        </span>
+                        <span
+                          className="ob-login-choice-arrow"
+                          aria-hidden="true"
+                        >
+                          →
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
               ) : (
                 <Button
                   variant="contained"
@@ -579,14 +707,16 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
               {error && (
                 <Button onClick={() => check(target)}>{checkLabel}</Button>
               )}
-            </>
+            </div>
           )}
           {step === "waiting" && (
             <ProviderLogin
               key={login}
               id={login}
               provider={target.id}
+              providerName={target.name}
               fr={fr}
+              onRestart={() => begin(target, activeMethod)}
               onExit={(success) => {
                 if (success) check(target)
                 else {
@@ -597,19 +727,35 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
             />
           )}
           {busy && (
-            <output>
-              {step === "check"
-                ? t(
-                    "Checking available models…",
-                    "Vérification des modèles disponibles…",
-                  )
-                : t("Please wait…", "Veuillez patienter…")}
+            <output className="ob-login-hero">
+              <div className="ob-login-spinner" aria-hidden="true" />
+              <div className="ob-login-hero-text">
+                <strong>
+                  {step === "check"
+                    ? t(
+                        `Finding your ${target.name} models…`,
+                        `Recherche de vos modèles ${target.name}…`,
+                      )
+                    : t("Just a second…", "Un instant…")}
+                </strong>
+                <span>
+                  {step === "check"
+                    ? t(
+                        "Checking available models…",
+                        "Vérification des modèles disponibles…",
+                      )
+                    : t("Please wait…", "Veuillez patienter…")}
+                </span>
+              </div>
             </output>
           )}
           {step === "check" && !busy && (
-            <>
-              <Button onClick={() => check(target)}>{retry}</Button>
+            <div className="ob-login-inline-actions">
+              <Button variant="contained" onClick={() => check(target)}>
+                {retry}
+              </Button>
               <Button
+                variant="outlined"
                 onClick={() => {
                   setStep("connect")
                   setError("")
@@ -617,31 +763,51 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
               >
                 {t("Sign in again", "Se reconnecter")}
               </Button>
-            </>
+            </div>
           )}
           {step === "ready" && (
-            <>
-              <Alert severity="success">
-                {t(
-                  "Connected. Your chat models are available.",
-                  "Compte connecté. Vos modèles sont disponibles.",
-                )}
-              </Alert>
-              <Typography variant="body2">
+            <div className="ob-login-card">
+              <output className="ob-login-celebrate">
+                <span className="ob-celebrate-badge" aria-hidden="true">
+                  <CheckCircleIcon width={26} height={26} />
+                </span>
+                <div>
+                  <strong>
+                    {t(
+                      `You’re connected to ${target.name}!`,
+                      `Vous êtes connecté à ${target.name} !`,
+                    )}
+                  </strong>
+                  <span>
+                    {t(
+                      "Connected. Your chat models are available.",
+                      "Compte connecté. Vos modèles sont disponibles.",
+                    )}
+                  </span>
+                </div>
+              </output>
+              <Typography variant="body2" color="textSecondary">
                 {onPick
                   ? t(
                       "This choice applies only to this chat.",
                       "Ce choix s’applique uniquement à cette discussion.",
                     )
                   : t(
-                      "Chats without a pinned model use this default.",
-                      "Les discussions sans modèle épinglé utilisent ce choix par défaut.",
+                      "Chats without a pinned model use this default. You can change it anytime.",
+                      "Les discussions sans modèle épinglé utilisent ce choix par défaut. Vous pouvez le changer à tout moment.",
                     )}
               </Typography>
-              <label>
-                {t("Chat model", "Modèle de discussion")}
+              <label className="ob-model-label">
+                <span className="ob-model-label-top">
+                  <span>{t("Chat model", "Modèle de discussion")}</span>
+                  {model && model === suggestedId && (
+                    <span className="ob-recommended-pill">
+                      {t("Recommended", "Recommandé")}
+                    </span>
+                  )}
+                </span>
                 <select
-                  style={{ width: "100%", padding: 10, font: "inherit" }}
+                  className="ob-model-select"
                   value={model}
                   disabled={busy}
                   onChange={(e) => setModel(e.currentTarget.value)}
@@ -655,26 +821,32 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   ))}
                 </select>
               </label>
-              {(onPick || onChat) && (
-                <Button
-                  variant="contained"
-                  disabled={busy}
-                  onClick={() => save(target, true)}
-                >
-                  {onPick
-                    ? t("Use in this chat", "Utiliser dans cette discussion")
-                    : t(
-                        "Set as default and start chatting",
-                        "Définir par défaut et discuter",
-                      )}
-                </Button>
-              )}
-              {!onPick && (
-                <Button disabled={busy} onClick={() => save(target, false)}>
-                  {t("Set as default", "Définir par défaut")}
-                </Button>
-              )}
-            </>
+              <div className="ob-login-inline-actions">
+                {(onPick || onChat) && (
+                  <Button
+                    variant="contained"
+                    disabled={busy}
+                    onClick={() => save(target, true)}
+                  >
+                    {onPick
+                      ? t("Use in this chat", "Utiliser dans cette discussion")
+                      : t(
+                          "Set as default and start chatting",
+                          "Définir par défaut et discuter",
+                        )}
+                  </Button>
+                )}
+                {!onPick && (
+                  <Button
+                    variant={onChat ? "outlined" : "contained"}
+                    disabled={busy}
+                    onClick={() => save(target, false)}
+                  >
+                    {t("Set as default", "Définir par défaut")}
+                  </Button>
+                )}
+              </div>
+            </div>
           )}
         </>
       )}

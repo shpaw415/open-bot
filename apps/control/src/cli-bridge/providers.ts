@@ -198,7 +198,7 @@ export const cliProviders: CliProvider[] = [
     session: { kind: "acp" },
     discover: true,
     loginHint:
-      "Open the link the terminal prints, sign in with your Google account, then paste the authorization code the page shows into the terminal.",
+      "Open the sign-in link, sign in with your Google account, then paste the authorization code shown on the page.",
     models: ANTIGRAVITY_FALLBACK,
   },
   {
@@ -215,7 +215,7 @@ export const cliProviders: CliProvider[] = [
     // (discovery in harness.ts); `models` is only the fallback.
     discover: true,
     loginHint:
-      "The terminal prints a sign-in link and a code: open the link, sign in with your ChatGPT account, and enter the code on the page.",
+      "Copy the one-time code, open the sign-in link, sign in with your ChatGPT account, and enter the code on the page.",
     models: [
       codexModel("gpt-6.2-sol", "GPT-6.2-Sol"),
       codexModel("gpt-6.2", "GPT-6.2"),

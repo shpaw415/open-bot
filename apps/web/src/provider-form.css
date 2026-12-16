@@ -6,10 +6,22 @@
   min-width: 0;
   align-items: start;
 }
-.ob-provider-form > * { min-width: 0; max-width: 100%; }
-.ob-provider-form > button { justify-self: start; }
-.ob-provider-form:empty { display: none; }
-.ob-field-hint { display: block; margin-top: -8px; font-size: 12px; opacity: .78; }
+.ob-provider-form > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.ob-provider-form > button {
+  justify-self: start;
+}
+.ob-provider-form:empty {
+  display: none;
+}
+.ob-field-hint {
+  display: block;
+  margin-top: -8px;
+  font-size: 12px;
+  opacity: 0.78;
+}
 .ob-endpoint-preview {
   display: grid;
   gap: 5px;
@@ -21,8 +33,9 @@
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
-.ob-endpoint-preview code { font-size: inherit; }
-.ob-provider-form > .ob-key-override { margin-top: -12px; }
+.ob-endpoint-preview code {
+  font-size: inherit;
+}
 .ob-key-override {
   display: inline-flex;
   align-items: center;
@@ -33,8 +46,655 @@
   font-size: 14px;
   line-height: 1.4;
 }
-.ob-key-override input { margin: 0; width: 17px; height: 17px; accent-color: var(--ob-primary); }
-.ob-key-override:has(:disabled) { cursor: default; opacity: .65; }
+.ob-key-override input {
+  margin: 0;
+  width: 17px;
+  height: 17px;
+  accent-color: var(--ob-primary);
+}
+.ob-key-override:has(:disabled) {
+  cursor: default;
+  opacity: 0.65;
+}
 @media (pointer: coarse) {
-  .ob-key-override { min-height: 44px; }
+  .ob-key-override {
+    min-height: 44px;
+  }
+}
+.ob-provider-form > .ob-key-override {
+  margin-top: -12px;
+}
+
+/* Friendly provider cards and guided sign-in flow */
+
+.ob-provider-row {
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    transform 0.18s ease;
+}
+.ob-provider-row:hover {
+  border-color: color-mix(
+    in srgb,
+    var(--ob-accent, #5d8cff) 45%,
+    var(--ob-border, #2b303b)
+  );
+}
+.ob-provider-row.is-connected {
+  border-color: color-mix(
+    in srgb,
+    var(--ob-success, #7fd39a) 40%,
+    var(--ob-border, #2b303b)
+  );
+}
+
+.ob-provider-avatar {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 12px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ob-brand-accent, var(--ob-accent, #5d8cff));
+  background: color-mix(
+    in srgb,
+    var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 15%,
+    transparent
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 32%,
+      transparent
+    );
+}
+
+.ob-provider-avatar svg {
+  display: block;
+}
+.ob-provider-avatar-check {
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: var(--ob-success, #7fd39a);
+  color: #0b1a10;
+  box-shadow: 0 0 0 2px var(--ob-surface, #181b22);
+}
+
+.ob-provider-name-row {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ob-default-pill,
+.ob-recommended-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  background: color-mix(in srgb, var(--ob-accent, #5d8cff) 16%, transparent);
+  color: var(--ob-accent, #5d8cff);
+}
+.ob-recommended-pill {
+  background: color-mix(in srgb, var(--ob-success, #7fd39a) 18%, transparent);
+  color: var(--ob-success, #7fd39a);
+}
+
+.ob-provider-scroll {
+  display: grid;
+  gap: 8px;
+  padding-right: 2px;
+}
+
+.ob-other-providers {
+  border: 1px solid var(--ob-border, #2b303b);
+  border-radius: 12px;
+  padding: 10px 14px;
+  background: color-mix(in srgb, currentColor 2.5%, transparent);
+}
+.ob-other-providers > summary {
+  cursor: pointer;
+  font-weight: 550;
+  font-size: 0.92rem;
+}
+
+/* 3-step pill bar */
+.ob-flow-pills {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ob-flow-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px 5px 7px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--ob-text-2, #b6bdc9);
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  border: 1px solid transparent;
+}
+.ob-flow-pill-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 700;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.ob-flow-pill.is-current {
+  color: var(--ob-accent, #5d8cff);
+  background: color-mix(in srgb, var(--ob-accent, #5d8cff) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ob-accent, #5d8cff) 30%, transparent);
+}
+.ob-flow-pill.is-current .ob-flow-pill-dot {
+  background: var(--ob-accent-btn, #3565d4);
+  color: var(--ob-accent-btn-text, #ffffff);
+}
+.ob-flow-pill.is-done {
+  color: var(--ob-success, #7fd39a);
+  background: color-mix(in srgb, var(--ob-success, #7fd39a) 11%, transparent);
+}
+.ob-flow-pill.is-done .ob-flow-pill-dot {
+  background: var(--ob-success, #7fd39a);
+  color: #0b1a10;
+}
+
+/* Cards & banners inside the sign-in dialog */
+.ob-connect-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ob-connect-banner strong {
+  display: block;
+  font-size: 1rem;
+}
+
+.ob-login-card {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, currentColor 3.5%, transparent);
+  border: 1px solid var(--ob-border, #2b303b);
+}
+.ob-login-card-title {
+  font-size: 0.98rem;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.ob-login-hero {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  background: color-mix(
+    in srgb,
+    var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 9%,
+    transparent
+  );
+  border: 1px solid
+    color-mix(
+      in srgb,
+      var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 26%,
+      transparent
+    );
+}
+.ob-login-hero-text {
+  display: grid;
+  gap: 3px;
+  flex: 1 1 180px;
+}
+.ob-login-hero-text strong {
+  font-size: 0.96rem;
+}
+.ob-login-hero-text span {
+  font-size: 0.85rem;
+  color: var(--ob-text-2, #b6bdc9);
+}
+
+.ob-login-spinner {
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 999px;
+  border: 3px solid
+    color-mix(
+      in srgb,
+      var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 24%,
+      transparent
+    );
+  border-top-color: var(--ob-brand-accent, var(--ob-accent, #5d8cff));
+  animation: ob-login-spin 0.85s linear infinite;
+}
+
+/* Interactive choice buttons (replaces arrow-key terminal menus) */
+.ob-login-choices {
+  display: grid;
+  gap: 8px;
+}
+.ob-login-choice-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ob-border, #2b303b);
+  background: var(--ob-surface, #181b22);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    transform 0.14s ease;
+}
+.ob-login-choice-btn:hover:not(:disabled) {
+  border-color: var(--ob-accent, #5d8cff);
+  background: color-mix(
+    in srgb,
+    var(--ob-accent, #5d8cff) 8%,
+    var(--ob-surface, #181b22)
+  );
+  transform: translateY(-1px);
+}
+.ob-login-choice-btn.is-primary {
+  border-color: color-mix(
+    in srgb,
+    var(--ob-accent, #5d8cff) 55%,
+    var(--ob-border, #2b303b)
+  );
+  background: color-mix(
+    in srgb,
+    var(--ob-accent, #5d8cff) 10%,
+    var(--ob-surface, #181b22)
+  );
+}
+.ob-login-choice-btn:focus-visible {
+  outline: 2px solid var(--ob-accent, #5d8cff);
+  outline-offset: 2px;
+}
+.ob-login-choice-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.ob-login-choice-copy {
+  display: grid;
+  gap: 2px;
+}
+.ob-login-choice-copy strong {
+  font-size: 0.94rem;
+  font-weight: 600;
+}
+.ob-login-choice-copy small {
+  font-size: 0.82rem;
+  color: var(--ob-text-2, #b6bdc9);
+}
+.ob-login-choice-arrow {
+  font-size: 1.05rem;
+  color: var(--ob-accent, #5d8cff);
+  flex: none;
+}
+
+/* Step-by-step guided sign-in cards */
+.ob-login-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 12px;
+}
+.ob-login-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--ob-border, #2b303b);
+  background: color-mix(in srgb, currentColor 3%, transparent);
+  transition:
+    border-color 0.2s ease,
+    background-color 0.2s ease;
+}
+.ob-login-step.is-active {
+  border-color: color-mix(
+    in srgb,
+    var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 50%,
+    var(--ob-border, #2b303b)
+  );
+  background: color-mix(
+    in srgb,
+    var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 7%,
+    transparent
+  );
+}
+.ob-login-step.is-done {
+  border-color: color-mix(
+    in srgb,
+    var(--ob-success, #7fd39a) 40%,
+    var(--ob-border, #2b303b)
+  );
+}
+
+.ob-step-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 700;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--ob-text-2, #b6bdc9);
+}
+.ob-login-step.is-active .ob-step-badge {
+  background: var(--ob-brand-accent, var(--ob-accent-btn, #3565d4));
+  color: #ffffff;
+}
+.ob-login-step.is-done .ob-step-badge {
+  background: var(--ob-success, #7fd39a);
+  color: #0b1a10;
+}
+
+.ob-step-body {
+  display: grid;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+.ob-step-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  line-height: 1.35;
+}
+.ob-step-hint {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--ob-text-2, #b6bdc9);
+}
+
+.ob-device-code-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.ob-device-code {
+  display: inline-block;
+  padding: 8px 14px;
+  border-radius: 10px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 1.25rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  background: var(--ob-surface, #181b22);
+  border: 1px dashed
+    color-mix(
+      in srgb,
+      var(--ob-brand-accent, var(--ob-accent, #5d8cff)) 55%,
+      var(--ob-border, #2b303b)
+    );
+}
+
+.ob-step-waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 0.86rem;
+  color: var(--ob-text-2, #b6bdc9);
+}
+.ob-live-dot {
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--ob-success, #7fd39a);
+  box-shadow: 0 0 0 0
+    color-mix(in srgb, var(--ob-success, #7fd39a) 60%, transparent);
+  animation: ob-live-pulse 1.8s ease-out infinite;
+}
+
+.ob-login-inline-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ob-login-inline-form {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+}
+.ob-login-inline-form > :first-child {
+  width: 100%;
+}
+
+.ob-login-ext-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  font-size: 0.88rem;
+  font-weight: 550;
+  color: var(--ob-accent, #5d8cff);
+  text-decoration: none;
+}
+.ob-login-ext-link:hover {
+  text-decoration: underline;
+}
+
+/* Friendly localhost redirect helper */
+.ob-login-helper {
+  border-radius: 12px;
+  border: 1px solid var(--ob-border, #2b303b);
+  padding: 10px 14px;
+  background: color-mix(in srgb, currentColor 2.5%, transparent);
+  font-size: 0.88rem;
+}
+.ob-login-helper > summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--ob-text-2, #b6bdc9);
+}
+.ob-login-helper-body {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.ob-login-helper-body p {
+  margin: 0;
+  color: var(--ob-text-2, #b6bdc9);
+  line-height: 1.45;
+}
+
+/* Discreet technical troubleshooting toggle & invisible parser host */
+.ob-login-tech-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: -4px;
+}
+.ob-login-tech-toggle {
+  border: 0;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 6px;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--ob-muted, #8d96a5);
+  cursor: pointer;
+}
+.ob-login-tech-toggle:hover {
+  color: var(--ob-text-2, #b6bdc9);
+  text-decoration: underline;
+}
+.ob-login-tech-toggle:focus-visible {
+  outline: 2px solid var(--ob-accent, #5d8cff);
+  outline-offset: 2px;
+}
+
+.ob-login-tech-panel {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--ob-border, #2b303b);
+  background: color-mix(in srgb, currentColor 3%, transparent);
+}
+.ob-login-tech-panel .ob-tty {
+  border-radius: 8px;
+}
+.ob-login-tech-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--ob-muted, #8d96a5);
+}
+
+/* Keeps the xterm screen parser at full virtual dimensions offscreen without
+   ever showing a scary console or shrinking its 100x24 buffer. */
+.ob-tty-parser {
+  position: fixed;
+  left: -9999px;
+  top: -9999px;
+  width: 820px;
+  height: 420px;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Celebratory connected state */
+.ob-login-celebrate {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--ob-success, #7fd39a) 13%, transparent);
+  border: 1px solid
+    color-mix(in srgb, var(--ob-success, #7fd39a) 38%, transparent);
+}
+.ob-login-celebrate strong {
+  display: block;
+  font-size: 1.02rem;
+}
+.ob-login-celebrate span:last-child {
+  font-size: 0.86rem;
+  color: var(--ob-text-2, #b6bdc9);
+}
+.ob-celebrate-badge {
+  display: inline-grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--ob-success, #7fd39a);
+  color: #0b1a10;
+  animation: ob-celebrate-pop 0.45s cubic-bezier(0.22, 1.28, 0.36, 1) both;
+}
+
+/* Styled model picker */
+.ob-model-label {
+  display: grid;
+  gap: 6px;
+  font-size: 0.88rem;
+  font-weight: 550;
+}
+.ob-model-label-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ob-model-select {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ob-border, #2b303b);
+  background: var(--ob-surface, #181b22);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.ob-model-select:focus-visible {
+  outline: 2px solid var(--ob-accent, #5d8cff);
+  outline-offset: 2px;
+}
+
+@keyframes ob-login-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes ob-live-pulse {
+  0% {
+    box-shadow: 0 0 0 0
+      color-mix(in srgb, var(--ob-success, #7fd39a) 60%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@keyframes ob-celebrate-pop {
+  0% {
+    transform: scale(0.7);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-login-spinner,
+  .ob-live-dot,
+  .ob-celebrate-badge {
+    animation: none;
+  }
+  .ob-provider-row,
+  .ob-login-choice-btn,
+  .ob-login-step {
+    transition: none;
+  }
 }
