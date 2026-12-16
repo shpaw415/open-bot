@@ -38,7 +38,8 @@ async function exercise(lang: string, exit: () => boolean) {
     }
   }
   async function playing(cue: string) {
-    const path = `/narration/laya/female/${cue}-${lang}.mp3`
+    const prefix = ['welcome','name','voice','skip-chat'].includes(cue) ? '/narration/laya/female' : '/first-login/Laya'
+    const path = `${prefix}/${cue}-${lang}.mp3`
     await wait(path, () => {
       const a = tracks.at(-1)
       return a?.src.endsWith(path) && !a.paused && a.currentTime > .15 && get('[data-mood=speaking]')
@@ -65,11 +66,21 @@ async function exercise(lang: string, exit: () => boolean) {
   try {
     await wait('welcome', () => get(`[data-stage=welcome][lang=${lang}]`))
     layout('ready')
+    await click('[data-guide=Laya]')
+    await click(`button[lang=${lang}]`)
+    await click('[data-variant=female]')
+    await playing('preview')
     await click('.laya-copy .ly-primary')
     await subtitles('welcome', '.laya-copy h1')
     await click('.laya-copy .ly-link')
     await playing('name')
     await click('form .ly-primary')
+    await playing('profile')
+    await click('[data-stage=profile] .ly-primary')
+    for(const cue of ['occupation','interests','goals','familiarity','style','more']) {
+      await playing(cue)
+      await click('form .ly-primary')
+    }
     await subtitles('choice', 'p.ly-note[data-narration]')
     const voice = '.laya-tools .ly-icon:last-child'
     await click(voice)
@@ -85,7 +96,7 @@ async function exercise(lang: string, exit: () => boolean) {
     await click('.laya-copy .ly-choice:last-child') // Text only
     const count = tracks.length
     await click('.laya-copy .ly-primary')
-    for (const stage of ['viking','language','mode','media','keys','finale']) {
+    for (const stage of ['viking','language','mode','media','keys','personalize','finale']) {
       await wait(stage, () => get(`[data-stage=${stage}] p.ly-note`)?.innerText.trim())
       await sleep(300)
       if (tracks.length !== count || tracks.some(a => !a.paused) || get(voice)?.getAttribute('aria-pressed') !== 'false')
@@ -113,7 +124,7 @@ const build = await Bun.build({
       const language = location.search.slice(1)
       let done = false
       createRoot(document.getElementById('root')).render(<SetupWizard
-        me={{id:'fixture',language,setup:{required:true,skipped:[]}}}
+        me={{id:'fixture',role:'admin',language,setup:{required:true,skipped:[]}}}
         onExit={(me,chat)=>{done = me.setup.completed && !chat}} />)
       ;(${exercise.toString()})(language, () => done)
     `}))
@@ -149,8 +160,8 @@ for (const lang of ['en','fr']) {
     if (path === '/api/desktop/start') return Response.json({})
     const asset = assets.get(path)
     if (asset) return new Response(asset)
-    if (/^\/(narration\/|laya\/|logo-mark.png|favicon.ico)/.test(path)) {
-      const file = Bun.file(`${web}/public${path}`)
+    if (/^\/(first-login\/|narration\/|laya\/|logo-mark.png|favicon.ico)/.test(path)) {
+      const file = Bun.file(path.startsWith('/first-login/') ? `${web}/../../auditions${path}` : `${web}/public${path}`)
       if (await file.exists()) return new Response(file)
     }
     errors.push(`unexpected ${req.method} ${path}`)
@@ -165,8 +176,8 @@ for (const lang of ['en','fr']) {
   try {
     const {log, failures} = await result.promise
     console.log(lang, log.join(' | '), steps)
-    if (steps.join() !== 'chat,voice,viking,language,mode,media,keys,finale,finale' || !state.completed ||
-        state.voiceMode !== 'off' || state.skipped?.join() !== 'chat,viking,language,mode,media,keys') errors.push('incorrect progress')
+    if (steps.join() !== 'profile,chat,voice,viking,language,mode,media,keys,personalize,finale,finale' || !state.completed ||
+        state.voiceMode !== 'off' || state.skipped?.join() !== 'chat,viking,language,mode,media,keys,personalize') errors.push('incorrect progress')
     errors.push(...failures)
     if (errors.length) { console.error(lang, errors); process.exitCode = 1 }
   } finally {

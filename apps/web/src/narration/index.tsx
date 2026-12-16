@@ -2,6 +2,12 @@ import { createContext, useContext, useEffect, useState } from "react"
 import { scripts, type Guide, type Cue } from "./scripts"
 import type { AmbientBed } from "../setup-ambient"
 import { captionAt, parseTiming } from "./timing"
+import { guideName } from "../../../../packages/ai/src/guide-names"
+import firstLogin from "../../../../auditions/first-login/lines.json"
+import interests from "../../../../auditions/interests/lines.json"
+import professional from "../../../../auditions/interests/professional-v2/lines.json"
+
+const selectedInterests = { ...interests, ...professional }
 
 export { guides, type Guide, type Cue } from "./scripts"
 export type Narrator = { guide: Guide; variant: "female" | "male" }
@@ -10,10 +16,13 @@ export const Narration = createContext<Narrator & {
 }>({guide:"Laya",variant:"female",lang:"en",enabled:false,sound:{current:null}})
 
 export function line({guide,variant}: Narrator, lang: "en" | "fr", cue: Cue) {
-  const text = scripts[guide][variant][cue][lang === "fr" ? 1 : 0]!
+  const speaker = guideName(guide, variant)
+  const revised = cue === "interests" ? selectedInterests[speaker][lang] :
+    firstLogin[speaker][cue as keyof typeof firstLogin.Laya]?.[lang === "fr" ? 1 : 0]
+  const text = revised ?? scripts[guide][variant][cue][lang === "fr" ? 1 : 0]!
   return {
     caption: text.replace(/<\/?(?:soft|slow|emphasis)>|\[(?:long-pause|pause|laugh|giggle|chuckle)\]/g, "").replace(/ +/g, " ").trim(),
-    path: `/narration/${guide.toLowerCase()}/${variant}/${cue}-${lang}.mp3`,
+    path: revised ? `/first-login/${speaker}/${cue}-${lang}.mp3` : `/narration/${guide.toLowerCase()}/${variant}/${cue}-${lang}.mp3`,
   }
 }
 

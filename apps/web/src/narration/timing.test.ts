@@ -37,14 +37,16 @@ test("rejects stale captions and malformed or unordered timing data", () => {
   expect(parseTiming({ audio_timestamps: { graph_chars: ["H", "i"], graph_times: [[0, 1]] } }, "Hi")).toEqual([])
 })
 
-test("all 448 sidecars reproduce the displayed script exactly", async () => {
+test("all sidecars reproduce the displayed script exactly", async () => {
   let count = 0
   for (const guide of guides) {
     for (const variant of ["female", "male"] as const) {
       for (const cue of Object.keys(scripts[guide][variant]) as Cue[]) {
         for (const lang of ["en", "fr"] as const) {
           const { path, caption } = line({ guide, variant }, lang, cue)
-          const file = `${import.meta.dir}/../../public${path.replace(/\.mp3$/, ".json")}`
+          const root = path.startsWith("/first-login/") ? "../../../../auditions" : "../../public"
+          const file = `${import.meta.dir}/${root}${path.replace(/\.mp3$/, ".json")}`
+          expect(await Bun.file(`${import.meta.dir}/${root}${path}`).exists(), path).toBe(true)
           const data = await Bun.file(file).json()
           const phrases = parseTiming(data, caption)
           expect(phrases.map(p => p.text).join(" "), path).toBe(caption)
@@ -63,5 +65,5 @@ test("all 448 sidecars reproduce the displayed script exactly", async () => {
       }
     }
   }
-  expect(count).toBe(448)
+  expect(count).toBe(guides.length * 2 * 2 * Object.keys(scripts.Laya.female).length)
 })

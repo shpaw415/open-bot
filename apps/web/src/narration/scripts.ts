@@ -6,13 +6,21 @@ import layaMale from "./laya.male.json"
 import eroMale from "./ero.male.json"
 import yuriMale from "./yuri.male.json"
 import donnyMale from "./donny.male.json"
+import { firstLogin } from "./first-login"
 
-export type Cue = keyof typeof laya
+function pair(guide: keyof typeof firstLogin, female: typeof laya, male: typeof laya) {
+  return {
+    female: { ...female, ...firstLogin[guide] },
+    male: { ...male, ...firstLogin[guide] },
+  }
+}
+
 export const scripts = {
-  Laya: { female: laya, male: layaMale },
-  Ero: { female: ero, male: eroMale },
-  Yuri: { female: yuri, male: yuriMale },
-  Donny: { female: donny, male: donnyMale },
-} satisfies Record<string, Record<"female" | "male", typeof laya>>
+  Laya: pair("Laya", laya, layaMale),
+  Ero: pair("Ero", ero, eroMale),
+  Yuri: pair("Yuri", yuri, yuriMale),
+  Donny: pair("Donny", donny, donnyMale),
+}
+export type Cue = keyof typeof scripts.Laya.female
 export type Guide = keyof typeof scripts
 export const guides = Object.keys(scripts) as Guide[]

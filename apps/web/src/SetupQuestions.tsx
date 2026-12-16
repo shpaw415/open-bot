@@ -13,7 +13,7 @@ import { ImageProvider } from "./ImageProvider"
 import { MicIcon, SendIcon, StopIcon } from "./icons"
 import { KeyVault } from "./KeyVault"
 import { ManagedAI } from "./ManagedAI"
-import { guideName } from "../../../packages/ai/src/guide-names"
+import { guideName, guideVoices } from "../../../packages/ai/src/guide-names"
 import { CueLine, Narration, type Guide } from "./narration"
 import { Model3dProvider } from "./Model3dProvider"
 import { Providers } from "./Providers"
@@ -40,7 +40,8 @@ type Props = Shared & {
   name: string
   disabled: boolean
   next: () => void
-  setLang: (l: SetupLang) => void
+  admin: boolean
+  memory: ReactNode
   setVoice: (v: VoiceMode) => void
   connected: (m: Model, answer: string) => void
 }
@@ -358,7 +359,10 @@ export function SetupQuestions(props: Props) {
   const t = (f: string, e: string) => (lang === "fr" ? f : e)
   const [language, pick] = useState(lang)
   const [mode, pickMode] = useState<TeamMode>()
-  const team = useTeamMode().mode
+  const policy = useTeamMode()
+  const team = policy.mode
+  const {guide,variant} = useContext(Narration)
+  const speaker = guideName(guide,variant)
   const [open, setOpen] = useState("")
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
@@ -478,6 +482,13 @@ export function SetupQuestions(props: Props) {
             )),
     )
   }
+  if (stage === "chat" && !props.admin && policy.unavailable) return <output className="ly-sub">{t("Vérification de la configuration…", "Checking team settings…")}</output>
+  if (stage === "chat" && !props.admin && team === "team") return <>
+    <h1>{t("Conversation en équipe", "Team chat")}</h1>
+    <CueLine cue="shared" />
+    <p className="ly-sub">{model ? `${model.providerID} · ${model.modelID}` : t("Le fournisseur est géré par l’équipe.", "Your team manages the provider.")}</p>
+    {proceed}
+  </>
   if (stage === "chat") return <Connect {...props} />
   return (
     <>
@@ -508,9 +519,10 @@ export function SetupQuestions(props: Props) {
               choose(id, label, () => setVoice(id), voice === id),
             )}
           </div>
+          <p className="ly-note">{t(`Pour retrouver la voix de ${speaker} : xAI · ${guideVoices[speaker]}. La voix du navigateur peut différer.`, `To match ${speaker}’s voice, choose xAI · ${guideVoices[speaker]}. Browser voices may differ.`)}</p>
           {voice === "laya" && (
             <Sheet>
-              <VoiceProvider />
+              <VoiceProvider suggestedVoice={guideVoices[speaker]} />
             </Sheet>
           )}
           {voice === "browser" && (
@@ -542,9 +554,7 @@ export function SetupQuestions(props: Props) {
                   "OpenViking helps me recall preferences and decisions across your projects.",
                 )}
           </p>
-          {team === "team" ? (
-            proceed
-          ) : (
+          {team !== "team" && (
             <>
               <div className="ly-row">
                 {canChat && !open && !suggest && (
@@ -581,12 +591,13 @@ export function SetupQuestions(props: Props) {
               )}
               {open === "memory" && (
                 <Sheet>
-                  <VikingModels endpoint="/api/viking" isAdmin />
+                  <VikingModels endpoint="/api/viking" isAdmin={props.admin} />
                 </Sheet>
               )}
-              {open && proceed}
             </>
           )}
+          {props.memory}
+          <div>{proceed}</div>
         </>
       )}
       {stage === "language" && (
@@ -621,7 +632,6 @@ export function SetupQuestions(props: Props) {
                   method: "PUT",
                   body: JSON.stringify({ language }),
                 })
-                props.setLang(language)
                 next()
               })
             }
@@ -736,7 +746,7 @@ export function SetupQuestions(props: Props) {
           </div>
           {open && (
             <Sheet>
-              <KeyVault isAdmin />
+              <KeyVault isAdmin={props.admin} />
             </Sheet>
           )}
         </>

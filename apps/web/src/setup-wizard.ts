@@ -4,6 +4,8 @@
 
 export type SetupStage =
   | "welcome"
+  | "profile"
+  | "personalize"
   | "chat"
   | "voice"
   | "viking"
@@ -15,6 +17,7 @@ export type SetupStage =
 
 export const SETUP_STAGES: SetupStage[] = [
   "welcome",
+  "profile",
   "chat",
   "voice",
   "viking",
@@ -22,6 +25,7 @@ export const SETUP_STAGES: SetupStage[] = [
   "mode",
   "media",
   "keys",
+  "personalize",
   "finale",
 ]
 
@@ -38,6 +42,8 @@ export type SetupLang = "en" | "fr"
 
 export const STAGE_LABELS: Record<SetupStage, Record<SetupLang, string>> = {
   welcome: { fr: "Bienvenue", en: "Welcome" },
+  profile: { fr: "Préférences", en: "About you" },
+  personalize: { fr: "Suggestions", en: "Suggestions" },
   chat: { fr: "Fournisseur de conversation", en: "Chat provider" },
   voice: { fr: "Voix", en: "Voice" },
   viking: { fr: "Mémoire · OpenViking", en: "Memory · OpenViking" },

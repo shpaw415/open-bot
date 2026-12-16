@@ -354,7 +354,7 @@ export function App() {
   const [path, setPath] = useState(
     typeof location !== "undefined" ? location.pathname : "/",
   )
-  const setup = me?.role === "admin" && !me.mustChangePassword && (
+  const setup = !!me && !me.mustChangePassword && (
     me.setup?.required || path.replace(/\/+$/, "") === SETUP_PATH ||
     (path === HOME_PATH && new URLSearchParams(location.search).get("setup") === "1")
   )
@@ -719,10 +719,10 @@ export function App() {
           me={me}
           traveler={traveler}
           landingSize={landingSize}
-          onExit={(next, chat) => {
+          onExit={(next, chat, destination) => {
             setLandingSize(0)
             setMe(next)
-            replace(chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH)
+            replace(destination ?? (chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH))
           }}
         />
       ) : (
@@ -1375,19 +1375,15 @@ function Shell({
         />
       )
     if (route.view === "setup")
-      return me.role === "admin" ? (
+      return (
         <SetupWizard
           me={me}
-          onExit={(next, chat) => {
+          onExit={(next, chat, destination) => {
             setMe(next)
             if (chat) paneOpenNewThread()
-            else paneGo(HOME_PATH)
+            else paneGo(destination ?? HOME_PATH)
           }}
         />
-      ) : (
-        <Box className="ob-scroll" sx={{ p: 2 }}>
-          <Alert severity="error">Configuration réservée aux admins</Alert>
-        </Box>
       )
     if (route.view === "not-found") {
       return (

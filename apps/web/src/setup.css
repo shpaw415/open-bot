@@ -164,6 +164,15 @@
   font-size: 13px;
   color: #baadc9;
 }
+.ly-answers {
+  overflow-wrap: anywhere;
+}
+.ly-answers summary {
+  cursor: pointer;
+}
+.ly-answers p {
+  text-align: left;
+}
 .ly-error {
   color: #ffc2b7;
 }
@@ -427,7 +436,7 @@
     padding-inline: 16px;
   }
   .ly-steps button {
-    width: 18px;
+    width: min(18px, 4vw);
   }
   .ly-steps button[aria-current="step"] {
     width: 29px;

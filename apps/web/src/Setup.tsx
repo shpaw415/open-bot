@@ -9,7 +9,8 @@ import {
   VolumeUpIcon,
 } from "./icons"
 import { LayaScene } from "./LayaScene"
-import { guideName } from "../../../packages/ai/src/guide-names"
+import { guideName, profileFields, type ProfileAnswers } from "../../../packages/ai/src/guide-names"
+import { RememberProfile, SetupProfile, suggestions } from "./SetupProfile"
 import {
   type Model,
   SetupHelp,
@@ -23,15 +24,12 @@ import {
   type SetupLang,
   type SetupStage,
   STAGE_LABELS,
-  stageAt,
-  stageIndex,
   WELCOME_LINES,
   welcomeAudioPath,
   welcomeCaption,
 } from "./setup-wizard"
 import "./setup.css"
 
-const steps = SETUP_STAGES.slice(1, -1)
 const delay = (ms: number) =>
   new Promise<void>((resolve) => window.setTimeout(resolve, ms))
 
@@ -42,16 +40,17 @@ export function SetupWizard({
   landingSize = 0,
 }: {
   me: Me
-  onExit: (next: Me, chat: boolean) => void
+  onExit: (next: Me, chat: boolean, destination?: string) => void
   traveler?: RefObject<HTMLDivElement | null>
   landingSize?: number
 }) {
   const [lang, setLang] = useState<SetupLang>(
-    me.language === "en" ? "en" : "fr",
+    me.setup?.assistant?.lang ?? (me.language === "en" ? "en" : "fr"),
   )
   const fr = lang === "fr"
   const storageKey = `setup-guide:${me.id}`
   const [narrator, select] = useState<Narrator>(() => {
+    if (me.setup?.assistant) return me.setup.assistant
     try {
       const value = JSON.parse(localStorage.getItem(storageKey) || "null")
       if (guides.includes(value?.guide) && ["female", "male"].includes(value.variant)) return value
@@ -67,13 +66,23 @@ export function SetupWizard({
   const [legacy, setLegacy] = useState(false)
   const takeTour = useRef(false)
   const t = (f: string, e: string) => (fr ? f : e)
-  const [skipped, setSkipped] = useState(me.setup?.skipped ?? [])
+  const admin = me.role === "admin"
+  const stages = SETUP_STAGES.filter(s => admin || (s !== "language" && s !== "mode"))
+  const steps = stages.slice(1,-1)
+  const [skipped, setSkipped] = useState(() => (me.setup?.skipped ?? []).filter(s => steps.some(step => step === s)))
   const [stage, setStage] = useState<SetupStage>("welcome")
-  const [intro, setIntro] = useState<"ready" | "playing" | "blocked" | "name">(
+  const [intro, setIntro] = useState<"ready" | "language" | "voices" | "playing" | "blocked" | "name">(
     "ready",
   )
   const [caption, setCaption] = useState("")
   const [name, setName] = useState("")
+  const [question, setQuestion] = useState(0)
+  const [answers, setAnswers] = useState<ProfileAnswers>({})
+  const [saved, setSaved] = useState("")
+  const profile = { ...answers, name: name.trim() }
+  const [destination, setDestination] = useState("")
+  const tools = suggestions(answers, fr)
+  const selected = tools.find(tool => tool.path === destination)
   const [voice, setVoice] = useState<VoiceMode>(me.setup?.voiceMode ?? "off")
   const [music, setMusic] = useState(true)
   const [spoken, setSpoken] = useState(true)
@@ -94,13 +103,13 @@ export function SetupWizard({
   speechEnabled.current = spoken
   const copy = useRef<HTMLDivElement>(null)
   const locked = useRef(false)
-  const step = stageIndex(stage)
+  const step = stages.indexOf(stage)
   const welcome = stage === "welcome",
     finale = stage === "finale"
-  const resume = steps.find((s) =>
+  const resume = stages.slice(1).find((s) =>
     me.setup?.required ? s === me.setup.step : skipped.includes(s),
   )
-  const [visited, setVisited] = useState(resume ? stageIndex(resume) : 0)
+  const [visited, setVisited] = useState(resume ? stages.indexOf(resume) : 0)
   const [resumable, setResumable] = useState(Boolean(resume))
   const canChat = !!model && !skipped.includes("chat")
   const say = useCallback(
@@ -127,12 +136,14 @@ export function SetupWizard({
 
   function start() {
     if (intro === "playing") return
+    sound.current?.stopVoice()
+    setVoiceError(false)
+    setLegacy(false)
     if (!spoken) {
-      setIntro("name")
+      setIntro("blocked")
       return
     }
     setIntro("playing")
-    setLegacy(false)
     setCaption(greeting.caption)
     if (!sound.current) return setIntro("blocked")
     playLine(sound.current, greeting, setCaption,
@@ -145,6 +156,16 @@ export function SetupWizard({
           () => setIntro("blocked"), time => setCaption(welcomeCaption(lang,time)))
       },
     )
+  }
+
+  function preview(v: Narrator["variant"]) {
+    const choice = { guide, variant: v }
+    pick(choice)
+    const sample = line(choice, lang, "preview")
+    sound.current?.stopVoice()
+    setVoiceError(false)
+    setCaption(sample.caption)
+    if (spoken && sound.current) playLine(sound.current, sample, setCaption, () => {}, () => setVoiceError(true))
   }
 
   function skipIntro() {
@@ -164,6 +185,7 @@ export function SetupWizard({
   async function move(
     to: SetupStage,
     action: "next" | "skip" | "visit" | "exit" = "visit",
+    openTool = false,
   ) {
     if (locked.current || thinking || listening) return
     if (
@@ -195,6 +217,7 @@ export function SetupWizard({
         method: "PUT",
         body: JSON.stringify({
           step: to,
+          assistant: {guide, variant, lang},
           voiceMode: voice,
           skipped: nextSkips,
           ...(exit ? { completed: true } : {}),
@@ -210,14 +233,13 @@ export function SetupWizard({
           signal: AbortSignal.timeout(4000),
         }).catch(() => ({
           ...me,
-          language: lang,
           setup: { ...progress, required: false },
         }))
         await delay(reduced ? 0 : 980)
         const next = await profile
         if (sound.current) {
           offerAfterSetup(me.id, takeTour.current)
-          onExit(next, canChat && !takeTour.current)
+          onExit(next, canChat && !takeTour.current && !openTool, openTool ? selected?.path : undefined)
         }
         return
       }
@@ -234,9 +256,12 @@ export function SetupWizard({
       }
       setSkipped(nextSkips)
       setResumable(false)
-      setVisited(Math.max(visited, stageIndex(to)))
+      setVisited(Math.max(visited, stages.indexOf(to)))
+      if (to === "profile") setQuestion(stage === "chat" && !skipped.includes("profile") ? profileFields.length : 0)
+      if (stage === "personalize" && action === "skip") setDestination("")
+      if (stage === "profile" && action === "skip") setAnswers({})
       setStage(to)
-      setIntro("ready")
+      setIntro(to === "welcome" ? "name" : "ready")
     } catch {
       setError(
         t(
@@ -249,8 +274,28 @@ export function SetupWizard({
       setBusy(false)
     }
   }
-  const next = () => void move(stageAt(step + 1), "next")
-  const back = () => void move(stageAt(step - 1))
+  const next = () => void move(stages[step + 1]!, "next")
+  function advanceQuestion() {
+    if (question < profileFields.length) setQuestion(question + 1)
+    else next()
+  }
+  function back() {
+    if (welcome) {
+      sound.current?.stopVoice()
+      setCaption("")
+      setVoiceError(false)
+      setIntro(intro === "language" ? "ready" : intro === "voices" ? "language" : "voices")
+    } else if (stage === "profile" && question) setQuestion(question - 1)
+    else void move(stages[step - 1]!)
+  }
+  function skip() {
+    if (stage === "profile" && question) {
+      const updated = {...answers}
+      delete updated[profileFields[question - 1]!]
+      setAnswers(updated)
+      advanceQuestion()
+    } else void move(stages[step + 1]!, "skip")
+  }
   const mood = listening
     ? "listening"
     : thinking
@@ -322,7 +367,7 @@ export function SetupWizard({
             awake={!welcome || intro !== "ready"}
           />
           <Narration.Provider value={{...narrator, lang, enabled:spoken, sound}}>
-          <div key={`${stage}:${intro}`} className="laya-copy" ref={copy}>
+          <div key={`${stage}:${intro}:${question}`} className="laya-copy" ref={copy}>
             {!welcome && !finale && (
               <div className="ly-eyebrow">
                 {step} / {steps.length} · {STAGE_LABELS[stage][lang]}
@@ -330,20 +375,13 @@ export function SetupWizard({
             )}
             {welcome && intro === "ready" && (
               <>
-                <h1>{t("Choisis ton guide", "Choose your guide")}</h1>
+                <h1>{t("Quelle expérience ?", "Choose your experience")}</h1>
                 <div className="ly-row" role="group" aria-label={t("Expérience", "Experience")}>
                   {guides.map(g =>
-                    <button key={g} type="button" className="ly-choice" aria-pressed={guide===g} onClick={()=>pick({...narrator,guide:g})}>
-                      {guideName(g, variant)} · {{Laya: t("Intime","Intimate"), Ero: t("Pro","Professional"), Yuri: t("Créativité","Creative"), Donny: t("Humour","Funny")}[g]}
+                    <button key={g} type="button" className="ly-choice" data-guide={g} disabled={inactive} aria-pressed={guide===g} onClick={()=>{pick({guide:g,variant});setIntro("language")}}>
+                      {{Laya: t("Intime","Intimate"), Ero: t("Professionnelle","Professional"), Yuri: t("Créative","Creative"), Donny: t("Drôle","Funny")}[g]}
                     </button>)}
                 </div>
-                <div className="ly-row" role="group" aria-label={t("Voix du guide", "Guide voice")}>
-                  {(["female","male"] as const).map(v => <button key={v} type="button" className="ly-choice" aria-pressed={variant===v} onClick={()=>pick({...narrator,variant:v})}>
-                    {v==="female" ? t("Voix féminine","Female voice") : t("Voix masculine","Male voice")}
-                  </button>)}
-                </div>
-                {resumable && <CueLine cue="resume" />}
-                <div className="ly-row">
                   {resumable && resume && (
                     <button
                       className="ly-primary"
@@ -354,20 +392,27 @@ export function SetupWizard({
                       {t("Reprendre", "Resume")} · {STAGE_LABELS[resume][lang]}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className={resumable ? "ly-choice" : "ly-primary"}
-                    onClick={start}
-                    disabled={inactive}
-                  >
-                    {resumable
-                      ? t("Revoir l’introduction", "Replay introduction")
-                      : t("Commencer", "Begin")}{" "}
-                    <span aria-hidden="true">→</span>
-                  </button>
+              </>
+            )}
+            {welcome && intro === "language" && <>
+              <h1>{t("Dans quelle langue ?", "Choose your language")}</h1>
+              <div className="ly-row">
+                {(["fr","en"] as const).map(l => <button type="button" className="ly-choice" key={l} lang={l}
+                  onClick={()=>{setLang(l);setIntro("voices")}}>{l === "fr" ? "Français" : "English"}</button>)}
+              </div>
+            </>}
+            {welcome && intro === "voices" && (
+              <>
+                <h1>{t("Quelle voix ?", "Choose a voice")}</h1>
+                <p className="ly-sub">{t("Ce choix détermine la voix et la personnalité de l’assistant au quotidien.", "Your choice will become your everyday assistant.")}</p>
+                <div className="ly-row" role="group" aria-label={t("Voix du guide", "Guide voice")}>
+                  {(["female","male"] as const).map(v => <button key={v} data-variant={v} type="button" className="ly-choice" aria-pressed={variant===v} onClick={()=>preview(v)}>
+                    {spoken && <VolumeUpIcon width={16} />} {guideName(guide,v)} · {v==="female" ? t("Voix féminine","Female voice") : t("Voix masculine","Male voice")}
+                  </button>)}
                 </div>
-                <button type="button" className="ly-link" onClick={skipIntro}>
-                  {t("Passer l’introduction", "Skip introduction")}
+                {caption && <p className="ly-note" aria-live="polite">{caption}</p>}
+                <button type="button" className="ly-primary" onClick={start} disabled={inactive}>
+                  {t("Commencer avec", "Begin with")} {guideName(guide,variant)} →
                 </button>
               </>
             )}
@@ -382,7 +427,7 @@ export function SetupWizard({
                   </button>
                 )}
                 <button type="button" className="ly-link" onClick={skipIntro}>
-                  {t("Passer l’introduction", "Skip introduction")}
+                  {intro === "playing" ? t("Passer l’introduction", "Skip introduction") : t("Continuer", "Continue")}
                 </button>
               </>
             )}
@@ -390,8 +435,8 @@ export function SetupWizard({
               <>
                 <CueLine cue="name" />
                 <h1>
-                  {t("Et toi, comment puis-je ", "And what should I ")}
-                  <em>{t("t’appeler ?", "call you?")}</em>
+                  {t("Comment puis-je ", "And what should I ")}
+                  <em>{t(guide === "Ero" ? "vous appeler ?" : "t’appeler ?", "call you?")}</em>
                 </h1>
                 <form
                   className="ly-row"
@@ -418,14 +463,25 @@ export function SetupWizard({
                 </form>
                 <p className="ly-sub">
                   {t(
-                    "Si tu me donnes un nom, je l’utiliserai dans mon message de test.",
+                    "Ce nom sera utilisé dans le message de test, le cas échéant.",
                     "If you give me a name, I’ll use it in my test message.",
                   )}
                 </p>
               </>
             )}
-            {!welcome && !finale && (
+            {stage === "profile" && <SetupProfile index={question} answers={answers} change={setAnswers} advance={advanceQuestion} disabled={inactive} />}
+            {stage === "personalize" && <>
+              <h1>{t("Par où commencer ?", "Where would you like to start?")}</h1>
+              <CueLine cue="personalize" />
+              <div className="ly-row">{tools.map(tool => <button key={tool.path} type="button" className="ly-choice" disabled={inactive}
+                aria-pressed={destination===tool.path} onClick={()=>setDestination(destination===tool.path ? "" : tool.path)}>{tool.label}</button>)}</div>
+              <p className="ly-sub">{selected?.hint ?? t("Choisir un raccourci pour la fin de la configuration.", "Pick a shortcut to open after setup.")}</p>
+              <button className="ly-primary" type="button" disabled={inactive} onClick={next}>{t("Continuer","Continue")} →</button>
+            </>}
+            {!welcome && !finale && stage !== "profile" && stage !== "personalize" && (
               <SetupQuestions
+                admin={admin}
+                memory={stage === "viking" && <RememberProfile answers={profile} saved={saved===JSON.stringify(profile)} onSaved={()=>setSaved(JSON.stringify(profile))} disabled={inactive} setBusy={setBusy} />}
                 {...{
                   stage,
                   lang,
@@ -435,7 +491,6 @@ export function SetupWizard({
                   canChat,
                   next,
                   say,
-                  setLang,
                   setThinking,
                   thinking,
                 }}
@@ -452,7 +507,7 @@ export function SetupWizard({
                 }}
               />
             )}
-            {step > 1 && !finale && canChat && (
+            {step > stages.indexOf("chat") && !finale && canChat && (
               <SetupHelp
                 {...{
                   lang,
@@ -480,6 +535,7 @@ export function SetupWizard({
                   </em>
                 </h1>
                 <CueLine cue={canChat ? "finale" : "finale-offline"} next={canChat ? "tour" : undefined} />
+                {selected && <button type="button" className="ly-choice" disabled={busy} onClick={()=>{takeTour.current=false;void move("finale","exit",true)}}>{t("Ouvrir", "Open")} · {selected.label} →</button>}
                 {skipped.length > 0 && (
                   <p className="ly-note">
                     {t("Pour plus tard : ", "For later: ")}
@@ -522,7 +578,7 @@ export function SetupWizard({
         </div>
       </div>
       <footer className="laya-foot">
-        {!welcome && (
+        {(!welcome || intro !== "ready") && (
           <button
             type="button"
             className="ly-link"
@@ -543,7 +599,7 @@ export function SetupWizard({
               aria-current={s === stage ? "step" : undefined}
               data-skipped={skipped.includes(s)}
               disabled={
-                welcome || inactive || stageIndex(s) > visited || stage === s
+                welcome || inactive || stages.indexOf(s) > visited || stage === s
               }
               onClick={() => void move(s)}
             />
@@ -554,9 +610,9 @@ export function SetupWizard({
             className="ly-link"
             type="button"
             disabled={inactive}
-            onClick={() => void move(stageAt(step + 1), "skip")}
+            onClick={skip}
           >
-            {t("Plus tard", "Later")}
+            {stage === "profile" ? t("Passer", "Skip") : t("Plus tard", "Later")}
           </button>
         )}
       </footer>

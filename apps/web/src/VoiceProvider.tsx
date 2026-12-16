@@ -173,10 +173,10 @@ function loadedSide(
   }
 }
 
-export function VoiceProvider() {
+export function VoiceProvider({suggestedVoice}: {suggestedVoice?:string} = {}) {
   return (
     <ProviderEditor<VoiceForm> path="/api/voice" title="Voice">
-      {(editor) => <VoiceDraft {...editor} />}
+      {(editor) => <VoiceDraft {...editor} suggestedVoice={suggestedVoice} />}
     </ProviderEditor>
   )
 }
@@ -217,7 +217,7 @@ function useVoiceInventory(
   return { state, inventory, vault }
 }
 
-function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
+function VoiceDraft({ initial, shared, saved, cancel, suggestedVoice }: Editor<VoiceForm> & {suggestedVoice?:string}) {
   const providers = initial.providers ?? []
   const [sttDraft, setStt] = useState(() =>
     loadedSide(providers, "stt", initial.stt),
@@ -261,7 +261,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
       savedProvider: state.savedProvider,
       provider: id,
       model: spec?.defaultModel ?? "",
-      voice: spec ? defaultVoiceFor(spec, spec.defaultModel) : "",
+      voice: id === "xai-tts" && suggestedVoice ? suggestedVoice : spec ? defaultVoiceFor(spec, spec.defaultModel) : "",
       voiceCustom: false,
     })
   }

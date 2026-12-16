@@ -1,4 +1,5 @@
 import Alert from "@shpaw415/mui-lite/Alert"
+import { guideName } from "../../../packages/ai/src/guide-names"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
@@ -7169,7 +7170,7 @@ export function Workspace({
                                   ]
                               ).map((item) => (
                                 <option key={item.id} value={item.id}>
-                                  {item.name}
+                                  {item.id === "assistant" && me.setup?.assistant ? guideName(me.setup.assistant.guide, me.setup.assistant.variant) : item.name}
                                 </option>
                               ))}
                             </select>

@@ -36,7 +36,7 @@ import {
   isCliProviderId,
 } from "./cli-bridge/providers"
 import { handleCouncils, isCouncilPath } from "./councils"
-import { handleSetup, isSetupPath, setupMe } from "./setup"
+import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import {
   cleanupGuardSharedThread,
   cronModelFields,
@@ -1973,6 +1973,7 @@ async function api(
       disabled: false,
     }
     db.createUser(user)
+    initializeSetup(db, user.id)
     db.ensureDesktop(freshDesktop(user.id))
     return sessionResponse(req, url, db, user)
   }
@@ -2604,7 +2605,7 @@ async function api(
       mustChangePassword: user.mustChangePassword,
       twoFactorEnabled: twoFactorEnabled(db, user.id),
       language: instanceLanguage(db),
-      ...(user.role === "admin" ? { setup: setupMe(db) } : {}),
+      setup: setupMe(db, user),
       agentStepCap: desktop?.agentStepCap ?? null,
       agentStepCapDefault: DEFAULT_AGENT_STEP_CAP,
       desktop: phase,
@@ -5895,9 +5896,11 @@ function freshDesktop(userId: string) {
 }
 
 function publicUser(user: User, db: Db) {
+  const selection = effectiveSelection(db, user)
   return {
     language: instanceLanguage(db),
-    ...(user.role === "admin" ? { setup: setupMe(db) } : {}),
+    setup: setupMe(db, user),
+    model: { providerID: selection.provider, modelID: selection.model },
     id: user.id,
     email: user.email,
     role: user.role,

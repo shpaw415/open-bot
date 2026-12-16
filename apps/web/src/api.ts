@@ -21,6 +21,7 @@ export type Me = {
   agentStepCapDefault?: number
   /** First-run setup wizard state; absent on an older control plane. */
   setup?: {
+    assistant?: import("../../../packages/ai/src/guide-names").GuideChoice
     required: boolean
     step?: string
     skipped?: string[]

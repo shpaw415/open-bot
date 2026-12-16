@@ -4840,7 +4840,7 @@ export function openDatabase(path: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`]))
+          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`]))
           .run()
         tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
         tx.delete(appSettings)
@@ -4879,7 +4879,7 @@ export function openDatabase(path: string) {
       orm.transaction((tx) => {
         tx.delete(appSettings).where(eq(appSettings.key, `experiences:${userId}`)).run()
         tx.delete(appSettings)
-          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`]))
+          .where(inArray(appSettings.key, [`message_middleware:${userId}`,`plugin_names:${userId}`,`tour:${userId}`,`tour_custom:${userId}`,`tour_laya:${userId}`,`setup_state:${userId}`,`setup_laya:${userId}`]))
           .run()
         tx.delete(agentQuestions).where(eq(agentQuestions.userId, userId)).run()
         tx.delete(appSettings)

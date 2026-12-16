@@ -102,7 +102,6 @@ ensureTeamVikingOverlay(db)
 
 const defaultEmail = "admin@localhost"
 if (db.userCount() === 0) {
-  initializeSetup(db)
   const defaultPassword = randomToken()
   console.log(
     `open-bot bootstrap admin ${defaultEmail} password: ${defaultPassword}`,
@@ -117,6 +116,7 @@ if (db.userCount() === 0) {
     mustChangePassword: true,
     disabled: false,
   })
+  initializeSetup(db, id)
   db.ensureDesktop({
     userId: id,
     llmToken: randomToken(),

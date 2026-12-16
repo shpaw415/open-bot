@@ -1,0 +1,42 @@
+{
+  "Laya": {
+    "speed": 0.94,
+    "fr": "<soft>Entre nous…</soft> [pause] Je trouve ça charmant, quelqu’un qui s’emballe en parlant de sa passion. [giggle] Surtout quand ça commence par « Je vais faire ça court ». [pause] <soft>Et toi, de quoi tu pourrais me parler toute la soirée ?</soft>",
+    "en": "<soft>Can I tell you a little secret?</soft> [pause] I love it when someone says, “Oh, don’t get me started.” [giggle] That’s exactly when I want to get them started. [pause] <soft>So… what’s that one thing you could talk about all night?</soft>"
+  },
+  "Liam": {
+    "speed": 0.96,
+    "fr": "Tu sais quoi ? Si on avait tout l’après-midi devant nous, je te laisserais choisir le programme. [pause] <soft>J’ai un faible pour les gens qui me font découvrir leur univers.</soft> [chuckle] Alors, quelle passion tu partagerais avec moi ?",
+    "en": "Imagine we’ve got a whole afternoon to ourselves. [pause] I’ll take care of the coffee. You get to teach me something you love doing. [chuckle] <soft>I’m quite happy being the beginner here.</soft> [pause] What are we trying first?"
+  },
+  "Elena": {
+    "speed": 1,
+    "fr": "Pour vous proposer des idées de sorties qui vous plaisent, j’aimerais connaître vos goûts. [pause] <soft>Quels sont vos loisirs préférés ?</soft>",
+    "en": "I’d be happy to tailor my suggestions to your interests. [pause] <soft>How do you most enjoy spending your time off?</soft>"
+  },
+  "Ero": {
+    "speed": 1.02,
+    "fr": "Passons à vos centres d’intérêt. [pause] Quels sujets souhaitez-vous suivre de près ? Un ou deux exemples suffiront.",
+    "en": "Which interests should I keep in mind when I recommend something to read or try? [pause] One or two will do."
+  },
+  "Yuna": {
+    "speed": 1.09,
+    "fr": "Oh, attends ! Imagine une rue où chaque porte donne sur un atelier différent. Ici, on tourne un film. Là, on fabrique des guitares ! [pause] Et au bout… <soft>il reste un local pour toi.</soft> [pause] Quelle passion tu y ferais découvrir aux gens ?",
+    "en": "Oh, I’ve got it! Let’s throw a festival for all your favourite things. [pause] There’s a stage, a workshop, and… <soft>oh, we could do a midnight screening!</soft> [giggle] Which of your passions gets top billing?"
+  },
+  "Yuri": {
+    "speed": 1.05,
+    "fr": "J’ai une théorie ! Pour découvrir ce qui te passionne, il suffit de finir cette phrase. [pause] <slow>Je voulais juste essayer cinq minutes…</slow> [pause] et là, il est <emphasis>deux heures du matin</emphasis> ! [chuckle] Tu faisais quoi ?",
+    "en": "Quick experiment! Pick two things you’re really into. Now imagine we mash them together. [pause] Birdwatching and coding? <emphasis>A doorbell that tells you which bird just landed!</emphasis> [chuckle] What two interests would you give me to work with?"
+  },
+  "Dani": {
+    "speed": 1.04,
+    "fr": "Bon, entre toi et moi, je me suis découvert une passion pour le jardinage. J’ai choisi les graines, dessiné le potager, trouvé un nom pour chaque tomate… [long-pause] <soft>J’habite dans un téléphone.</soft> [laugh] Bref, mon basilic a besoin d’espace. Et toi, qu’est-ce qui te passionne ces temps-ci ?",
+    "en": "Okay, I signed up for a pottery class. I had the apron. I had a whole speech ready about embracing imperfection. [pause] Then the instructor said, “Right, everybody, let’s get our hands dirty.” [long-pause] <soft>I should’ve mentioned the hands.</soft> [laugh] What do you do for fun?"
+  },
+  "Donny": {
+    "speed": 0.99,
+    "fr": "Selon mes calculs très scientifiques, je suis un excellent joueur de hockey. [pause] Zéro défaite. Zéro minute de pénalité. [long-pause] <slow>Zéro match joué.</slow> [chuckle] Mon agent négocie déjà mon salaire. Et toi, qu’est-ce que tu aimes faire dans tes temps libres ?",
+    "en": "My favourite hobby is running. [pause] Last weekend I ran for forty-eight hours straight. [long-pause] In the background. [chuckle] <slow>Apparently that doesn’t qualify me for the Boston Marathon.</slow> [pause] How about you? What do you do for fun?"
+  }
+}

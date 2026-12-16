@@ -1,0 +1,12 @@
+{
+  "Elena": {
+    "speed": 0.97,
+    "fr": "<soft>Ah, j’aime bien cette question !</soft> [pause] Quand vous avez un peu de temps pour vous, qu’est-ce qui vous fait vraiment plaisir ?",
+    "en": "<soft>Oh, this is my favourite question.</soft> [pause] When you have a whole afternoon to yourself, what do you most look forward to doing?"
+  },
+  "Ero": {
+    "speed": 0.99,
+    "fr": "Vous savez, il y a des sujets dont on pourrait parler pendant des heures, sans voir le temps passer. [pause] <soft>Je suis curieux… quels sont les vôtres ?</soft>",
+    "en": "I’m curious. [pause] When you come across an article and think, <emphasis>“Oh, I’ve got to read this!”</emphasis> [pause] What’s it usually about?"
+  }
+}

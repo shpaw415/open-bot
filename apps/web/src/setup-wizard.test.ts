@@ -16,6 +16,7 @@ describe("setup wizard stage machine", () => {
   test("the stage order is welcome, three core steps, bonus cards, finale", () => {
     expect(SETUP_STAGES).toEqual([
       "welcome",
+      "profile",
       "chat",
       "voice",
       "viking",
@@ -23,6 +24,7 @@ describe("setup wizard stage machine", () => {
       "mode",
       "media",
       "keys",
+      "personalize",
       "finale",
     ])
     for (const core of CORE_STAGES) expect(SETUP_STAGES).toContain(core)
@@ -30,7 +32,7 @@ describe("setup wizard stage machine", () => {
 
   test("stageAt clamps both ends", () => {
     expect(stageAt(0)).toBe("welcome")
-    expect(stageAt(3)).toBe("viking")
+    expect(stageAt(4)).toBe("viking")
     expect(stageAt(-5)).toBe("welcome")
     expect(stageAt(99)).toBe("finale")
   })

@@ -1,4 +1,14 @@
-# First-run setup wizard — « Laya » (spec, 2026-12-14)
+# Individual first login (2026-12-16)
+
+New invite registrations and the bootstrap administrator enter setup after required credential changes. Existing accounts can reopen `/setup` from Config. The original administrator can resume an unfinished legacy installation. Progress, skips, voice mode and guide are account-specific (`setup_state:<userId>`); no schema migration is needed.
+
+Choose a personality, then French or English, then preview the two named voices before starting the welcome. The selected identity and language guide ordinary dashboard conversations and tour questions. An explicit specialist persona takes precedence. Live speech depends on provider configuration. The voice step indicates the matching xAI voice.
+
+The optional name and six optional answers stay in the current wizard until explicitly saved to personal OpenViking at the Memory step. A model test may also use the nickname. Refreshing loses unsaved answers. `PUT /api/setup/profile` writes the signed-in user's `memories/preferences/open-bot-setup.md`, replacing that single document on subsequent saves. The user can review, retry or proceed without saving. The suggestions screen uses local answers to rank shortcuts. The final screen offers the selected shortcut, guided tours, or chat/exploration.
+
+Team members inherit shared services. Only admins see the instance language and team-mode steps. The new recordings and their caption data are packaged from `auditions/first-login/`; existing cues come from `apps/web/public/narration/`. Run `bun scripts/verify-setup-narration.ts` for the bilingual browser walk-through. Deploy the control plane and web bundle together.
+
+## Historical design — « Laya » (2026-12-14, superseded)
 
 A guided, cinematic first setup for a freshly created open-bot instance. One full-screen
 experience: black stage, the chatbox orb breathing in the center over slow wavy dot clouds,

@@ -19,6 +19,7 @@ import {
   screenHeld,
 } from "./screens"
 import { staleWakeLineFor } from "./stale-wake"
+import { everydayAssistant } from "./setup-profile"
 import { forkHandoverLine, forkIdentityLine } from "./thread-handover"
 import { claimThreadTitle, promptText, refineThreadTitle } from "./thread-title"
 import { sharedVikingSystemLine } from "./viking-projects"
@@ -75,6 +76,7 @@ export async function prepareDashboardPrompt(
   const staleWake = staleWakeLineFor(base, auth, root)
   const screenLine = await provisionScreenPrompt(db, user.id, root)
   const line = [
+    !binding || binding.personaId === "assistant" ? everydayAssistant(db, user.id) : null,
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
     teamSystemLine(db, user.id, root),
     sharedVikingSystemLine(db, user, root),

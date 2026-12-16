@@ -6,6 +6,7 @@ import {frames,visitPath,resumeIndex} from './tour-targets'
 import {takeSetupChoice} from './tour-setup'
 import {Player} from './TourPlayer'
 import {useOverlayA11y} from './dialog-a11y'
+import {guideName} from '../../../packages/ai/src/guide-names'
 import {normalizeSearchText} from './search'
 import './tours.css'
 
@@ -15,7 +16,8 @@ type Run=Offer&{mode:Mode;origin:string;steps:Step[]}
 const groups:Record<string,Text>={start:{en:'Getting started',fr:'Premiers pas'},agents:'Agents',work:{en:'Workflows',fr:'Flux de travail'},creative:{en:'Creative tools',fr:'Création'},plugins:{en:'Plugins',fr:'Extensions'},advanced:{en:'Advanced',fr:'Avancé'},admin:'Administration',new:{en:'What’s new',fr:'Nouveautés'},org:'Organisation',personal:{en:'My tours',fr:'Mes visites'}}
 export const post=<T=unknown>(body:object,signal?:AbortSignal)=>api<T>('/api/tours',{method:'POST',body:JSON.stringify(body),signal})
 export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>void;plugins:unknown}){
-  const fr=me.language!=='en',admin=me.role==='admin',t=(en:string,frText:string)=>fr?frText:en,L=(s:Text)=>local(s,fr)
+  const assistant=me.setup?.assistant
+  const fr=(assistant?.lang??me.language)!=='en',admin=me.role==='admin',t=(en:string,frText:string)=>fr?frText:en,L=(s:Text)=>local(s,fr)
   const [data,set]=useState<Catalog>(),[offer,invite]=useState<Offer>(),[run,play]=useState<Run>(),[library,open]=useState(false),[inspect,pick]=useState(false),[query,search]=useState(''),[error,fail]=useState(''),[filter,show]=useState('all')
   const [stats,report]=useState<Record<string,{rate:number;exits:Record<string,number>}|null>>()
   const writes=useRef(Promise.resolve()),serial=useRef(0),busy=useRef(false),focus=useRef<HTMLElement|null>(null)
@@ -174,7 +176,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const inspectButton=<button onClick={()=>{open(false);pick(true)}}>{t('What is this?','À quoi ça sert ?')}</button>
   return createPortal(<div className="ob-tour" lang={fr?'fr':'en'}>
     {error&&<button className="tour-error" role="alert" onClick={()=>fail('')}>{error} ×</button>}
-    {run&&data?<Player {...run} fr={fr} go={go} end={end} save={save} browse={()=>{play(undefined);open(true)}}/>:
+    {run&&data?<Player {...run} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{play(undefined);open(true)}}/>:
     inspect?<button className="tour-pick" onClick={close}>{t('Pick an outlined control','Choisissez une commande encadrée')} ×</button>:
     (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="tour-panel">
       <header><b>✧ {title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>

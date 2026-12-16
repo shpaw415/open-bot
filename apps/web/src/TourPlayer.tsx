@@ -8,7 +8,7 @@ import {buildSplitUrl} from './split'
 import Markdown from 'react-markdown'
 
 type Props={tour:Tour;steps:Step[];step?:string;mode:Progress['mode'];fr:boolean;highlight?:boolean;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
-export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Props){
+export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,guide='Laya'}:Props & {guide?:string}){
   const t=(en:string,f:string)=>fr?f:en
   const [index,jump]=useState(()=>resumeIndex(tour.steps,steps,step))
   const visited=useRef<number[]>([]),following=useRef(false)
@@ -201,7 +201,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save}:Pr
       {more&&<nav className="tour-options" aria-label={local(tour.title,fr)}><h3>{local(tour.title,fr)}</h3><button onClick={()=>move(0,'restart')}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=><button key={a.id} autoFocus={index===i} aria-current={index===i?'step':undefined} onClick={()=>move(i)}>{i+1}. {local(a.title,fr)}</button>)}</nav>}
       </div>
       {!paused&&<footer className="tour-links">
-        <button onClick={()=>{options(false);pause(true);ask(true)}}>{t('Ask Laya','Demander à Laya')}</button>
+        <button onClick={()=>{options(false);pause(true);ask(true)}}>{t(`Ask ${guide}`,`Demander à ${guide}`)}</button>
         {highlight?<button onClick={browse}>{t('All tours','Toutes les visites')}</button>:<button aria-expanded={more} onClick={()=>options(!more)}>{more?t('Close list','Fermer la liste'):exploring?t('Places','Lieux'):t('All steps','Les étapes')}</button>}
       </footer>}
       {!more&&<footer>

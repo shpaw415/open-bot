@@ -8,6 +8,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app
 COPY package.json bun.lock* tsconfig.json biome.json ./
 COPY apps ./apps
+COPY auditions/first-login ./auditions/first-login
+COPY auditions/interests/lines.json ./auditions/interests/lines.json
+COPY auditions/interests/professional-v2/lines.json ./auditions/interests/professional-v2/lines.json
 COPY packages ./packages
 COPY images ./images
 COPY scripts ./scripts

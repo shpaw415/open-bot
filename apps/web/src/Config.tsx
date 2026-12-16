@@ -614,7 +614,7 @@ function renderSection(
     case "providers":
       return (
         <>
-        {me.role === "admin" && <a href="/setup">{me.language === "fr" ? "Relancer la configuration guidée" : "Run guided setup"}</a>}
+        <a href="/setup">{me.language === "fr" ? "Relancer la configuration guidée" : "Run guided setup"}</a>
         <ManagedAI fr={me.language === "fr"} onChanged={onChanged} />
         <PluginProviders fr={me.language === "fr"} onChanged={onChanged} />
         <Providers

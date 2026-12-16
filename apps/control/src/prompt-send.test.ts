@@ -58,6 +58,8 @@ const prepare = () =>
 test("a coordinator can hand off even when its own skill loader is blocked", async () => {
   setup()
   db.createUser(user)
+  db.setSetting(`setup_state:${user.id}`, JSON.stringify({assistant:{guide:"Ero",variant:"female",lang:"fr"}}))
+  expect(String((await prepare()).system)).toContain("You are Elena.")
   db.createPersona({
     id: "limited",
     userId: user.id,
@@ -77,6 +79,7 @@ test("a coordinator can hand off even when its own skill loader is blocked", asy
   )
   try {
     const system = String((await prepare()).system)
+    expect(system).not.toContain("You are Elena.")
     expect(system).toContain('open-bot-persona-scope skills="" mcp=""')
     expect(system).toContain("ob-persona list --verbose")
     expect(system).toContain("ob-thread start --council")

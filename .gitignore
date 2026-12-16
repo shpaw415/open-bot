@@ -6,6 +6,7 @@ config/ai.ts.bak.*
 deploy/.env
 apps/web/public/monaco
 apps/web/public/message-db
+apps/web/public/first-login
 *.sqlite
 *.sqlite-journal
 .DS_Store

@@ -5,7 +5,9 @@ import { join } from "node:path"
 import { plan, run } from "./generate-narration"
 
 test("all clips have distinct destinations; invalid filters fail closed", () => {
-  expect(new Set(plan([]).jobs.map(j => j.name)).size).toBe(448)
+  const { jobs } = plan([])
+  expect(jobs).toHaveLength(4 * 2 * 2 * 37)
+  expect(new Set(jobs.map(j => j.name)).size).toBe(jobs.length)
   expect(() => plan(["--lang", "invalid", "--generate"])).toThrow("No matching")
 })
 

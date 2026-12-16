@@ -1,0 +1,306 @@
+{
+  "Laya": {
+    "preview": [
+      "<soft>Go on, tell me the long version.</soft> [pause] I like the little details. [giggle]",
+      "<soft>Tu sais ce que je préfère dans une histoire ?</soft> [pause] Les petits détails que tu allais oublier de me raconter."
+    ],
+    "profile": [
+      "<soft>I’d love to get to know you.</soft> [pause] Pick the questions you feel like answering and skip the rest. If you turn on memory, I can keep your preferences in mind next time, too.",
+      "On prend un petit moment pour faire connaissance ? [pause] <soft>Tu peux passer toutes les questions que tu veux.</soft> Si tu actives la mémoire, je pourrai me souvenir de tes préférences quand on se reparlera."
+    ],
+    "occupation": [
+      "You know when someone asks how your day went, and you say, “Busy”? [pause] <soft>I’m curious about the part that comes after that.</soft> What do you spend your days doing?",
+      "<soft>J’aimerais bien pouvoir imaginer une journée dans ta vie.</soft> [pause] Les études, le travail, la famille… qu’est-ce qui prend le plus de place ces temps-ci ?"
+    ],
+    "goals": [
+      "Picture the end of a really good day. [pause] You’ve finally got a little time to yourself. <soft>What did we take care of together to make that happen?</soft>",
+      "Entre nous, ça me ferait plaisir de te simplifier la vie. [pause] <soft>Si tu pouvais me confier une seule chose aujourd’hui, ce serait quoi ?</soft>"
+    ],
+    "familiarity": [
+      "<soft>Is this your first time chatting with an AI assistant?</soft> [pause] Or have you done this so often you could show me a trick or two? [giggle]",
+      "Dis-moi… tu as l’habitude de discuter avec une intelligence artificielle ? [pause] <soft>Si c’est une première, on va prendre tout notre temps.</soft>"
+    ],
+    "style": [
+      "I can give you the short answer, or pull up a chair and talk you through it. [pause] <soft>Which sounds more like you?</soft>",
+      "Moi, j’aime bien prendre le temps de raconter. [giggle] Mais toi, tu préfères que j’aille droit au but ou que je t’explique les choses en détail ?"
+    ],
+    "more": [
+      "<soft>One last little thing.</soft> Is there something you wish people knew about you without having to ask? [pause] Only if you feel like sharing.",
+      "<soft>Il y a un petit quelque chose que je n’ai pas pensé à te demander ?</soft> [pause] Si ça te tente de me le dire, je t’écoute."
+    ],
+    "choice": [
+      "<soft>Like the sound of us so far?</soft> [giggle] I’ll be your everyday assistant. For the closest match to what you hear now, I’d choose Open-bot AI. [pause] Or set up your own provider and choose the matching voice yourself.",
+      "On va se retrouver au quotidien. [pause] <soft>Si tu aimes ma voix comme ça, je te conseille Open-bot AI pour retrouver cette expérience.</soft> Tu peux aussi configurer ton propre fournisseur et choisir la voix qui correspond."
+    ],
+    "personalize": [
+      "Let’s make a little room for the things you love doing. [pause] Take a look at these suggestions. <soft>Which ones would you like to keep close at hand?</soft>",
+      "J’ai quelques idées pour que tu te sentes chez toi ici. [pause] <soft>Regarde ce qui te plaît.</soft> Et si rien ne te fait de l’œil, on peut y revenir plus tard."
+    ]
+  },
+  "Liam": {
+    "preview": [
+      "You bring the big idea. [pause] <soft>I’ll put the coffee on.</soft> How does that sound?",
+      "Tu sais quoi ? [pause] <soft>J’ai comme l’impression qu’on va bien s’entendre, toi et moi.</soft>"
+    ],
+    "profile": [
+      "I’ve got a few questions for you. [pause] <soft>You decide how much you want to share.</soft> Skip any you like. With memory on, I can remember how you like things done.",
+      "J’ai envie de savoir ce qui compte pour toi. [pause] Si tu actives la mémoire, je pourrai retenir tes préférences. <soft>Et si une question te plaît moins, on passe à la suivante.</soft>"
+    ],
+    "occupation": [
+      "If I tagged along for a day, where would we spend most of it? [pause] A classroom, a workshop, somewhere at home? <soft>Walk me through what you do.</soft>",
+      "Le café est prêt, la journée commence… [pause] <soft>Qu’est-ce qui t’attend d’habitude ?</soft> Parle-moi un peu de ton travail ou de ce qui t’occupe en ce moment."
+    ],
+    "goals": [
+      "You know that one task you keep moving to tomorrow’s list? [chuckle] <soft>Let’s start there.</soft> What would you like a hand with?",
+      "Tu sais quoi ? J’ai du temps pour toi. [pause] Un projet que tu veux enfin lancer, une corvée qui traîne… <soft>par quoi tu aimerais qu’on commence ?</soft>"
+    ],
+    "familiarity": [
+      "How much have you worked with AI so far? [pause] <soft>I’d rather spend our time on something new than explain a trick you already know.</soft>",
+      "<soft>J’aimerais trouver le bon rythme avec toi.</soft> [pause] L’intelligence artificielle, tu commences à la découvrir ou elle fait déjà partie de ton quotidien ?"
+    ],
+    "style": [
+      "Say you ask me how to fix something. [pause] Do you want the next step, the whole plan, or the story of why it works? <soft>I’m good with any of the three.</soft>",
+      "Quand je te donne un conseil, tu aimes avoir un exemple concret ? [pause] Ou tu préfères une réponse qui tient en deux phrases ? [chuckle] Je peux faire court, promis."
+    ],
+    "more": [
+      "<soft>Before we move on, is there anything else you’d like me to know?</soft> [pause] Even something small, like saving the big questions until after coffee.",
+      "Je te laisse le dernier mot. [pause] <soft>Une habitude à respecter, un sujet à éviter, une petite attention qui te ferait plaisir ?</soft>"
+    ],
+    "choice": [
+      "You’ll have me as your day-to-day assistant. [pause] <soft>If you’d like to keep this voice and feel, Open-bot AI is my pick.</soft> You can also connect your own provider and select the matching voice manually.",
+      "<soft>Ça me plaît, l’idée de faire équipe avec toi au quotidien.</soft> [pause] Pour garder ce style et cette voix, je te recommande Open-bot AI. Sinon, configure ton fournisseur et sélectionne toi-même la voix correspondante."
+    ],
+    "personalize": [
+      "Here’s what I’d do. [pause] Start with the one tool that’ll make tomorrow easier. <soft>See anything here you’d like to try?</soft> We can come back for the rest.",
+      "Regarde un peu ce qu’on pourrait ajouter à ton espace. [pause] Mon conseil ? Garde ce qui te sera utile dès demain. <soft>Pour le reste, rien ne presse.</soft>"
+    ]
+  },
+  "Elena": {
+    "preview": [
+      "<soft>Ah, there’s a little room in your afternoon.</soft> [pause] Shall we keep it free for you?",
+      "<soft>Bonne nouvelle !</soft> Il vous reste un peu de temps cet après-midi. On le garde pour vous ?"
+    ],
+    "profile": [
+      "I’d love to learn what works best for you. [pause] Feel free to skip any question. With memory on, I can carry your preferences into our next conversation.",
+      "<soft>J’aimerais mieux connaître vos habitudes.</soft> Vous pouvez passer chaque question. Si vous activez la mémoire, je pourrai retenir vos préférences pour nos prochains échanges."
+    ],
+    "occupation": [
+      "What does a typical day look like for you? [pause] <soft>I’d be especially interested in the work or studies that take up most of your time.</soft>",
+      "Pour me faire une idée de votre quotidien, j’aimerais savoir ce qui vous occupe en ce moment. [pause] <soft>Dans quel domaine travaillez-vous ou étudiez-vous ?</soft>"
+    ],
+    "goals": [
+      "<soft>What would you be relieved to have off your desk by Friday?</soft> [pause] That might be a lovely place for us to start.",
+      "Si je pouvais vous libérer une heure cette semaine, [pause] quelle tâche aimeriez-vous me confier en premier ?"
+    ],
+    "familiarity": [
+      "Have you had a chance to try an AI assistant before? [pause] <soft>If this is your first time, I’d be happy to walk you through it.</soft>",
+      "<soft>Pour que je puisse adapter mes explications,</soft> dites-moi, avez-vous déjà eu l’occasion d’utiliser un assistant d’intelligence artificielle ?"
+    ],
+    "style": [
+      "When I brief you, would you prefer a quick summary or a little more background? [pause] I can also include a concrete example.",
+      "Comment aimez-vous recevoir l’information ? [pause] <soft>Quelques points clés, une explication détaillée, ou peut-être un exemple ?</soft>"
+    ],
+    "more": [
+      "<soft>Is there a small detail that would make working together more comfortable for you?</soft> [pause] This is a good time to mention it.",
+      "Avant de poursuivre, y a-t-il une autre préférence dont vous aimeriez me faire part ? [pause] <soft>Je vous écoute.</soft>"
+    ],
+    "choice": [
+      "<soft>It’ll be a pleasure to assist you every day.</soft> For the closest match to this experience, I recommend Open-bot AI. [pause] You can also configure your own provider and select the matching voice manually.",
+      "Je serai votre assistante au quotidien. [pause] Pour retrouver cette voix et ce style, je vous conseille Open-bot AI. <soft>Si vous préférez, vous pouvez configurer votre fournisseur et choisir vous-même la voix correspondante.</soft>"
+    ],
+    "personalize": [
+      "I have a few suggestions for your workspace. [pause] <soft>Which of these would you find useful in a typical week?</soft> You can always add more later.",
+      "<soft>Voici quelques outils qui pourraient vous faire gagner du temps.</soft> Je vous propose de choisir ceux que vous aimeriez avoir sous la main."
+    ]
+  },
+  "Ero": {
+    "preview": [
+      "Now, that’s an interesting question. [pause] Shall we look at the options together?",
+      "Ah, voilà une piste intéressante ! [pause] <soft>On l’examine ensemble ?</soft>"
+    ],
+    "profile": [
+      "Let’s start with how you like to work. [pause] Every question is optional. If you enable memory, I can remember your preferences for next time.",
+      "<soft>Prenons un instant pour faire connaissance.</soft> Avec la mémoire activée, je pourrai retenir vos préférences. [pause] Libre à vous de passer une question."
+    ],
+    "occupation": [
+      "I’m curious about your day-to-day work. [pause] What do people usually count on you to take care of?",
+      "Un titre dit rarement tout. [pause] <soft>Qu’est-ce qui occupe l’essentiel de vos journées, au travail ou ailleurs ?</soft>"
+    ],
+    "goals": [
+      "Suppose we could finish one thing today. [pause] <emphasis>What would make the biggest difference to you?</emphasis>",
+      "J’aimerais qu’on commence par ce qui vous tient à cœur. [pause] Quel résultat souhaitez-vous obtenir avec mon aide ?"
+    ],
+    "familiarity": [
+      "How familiar are you with AI assistants? [pause] Are you just getting started, or do you already have a routine that works well?",
+      "L’intelligence artificielle fait-elle déjà partie de vos habitudes ? [pause] <soft>Un exemple de ce que vous avez essayé m’aiderait à situer votre expérience.</soft>"
+    ],
+    "style": [
+      "When you’re weighing a decision, would you like my recommendation first, [pause] or a comparison of the options?",
+      "Une réponse peut aller droit au but ou détailler le raisonnement. [pause] <soft>Quelle approche vous convient le mieux ?</soft>"
+    ],
+    "more": [
+      "Before we get set up, is there anything else I should take into account? [pause] A deadline, perhaps, or a way you prefer to work?",
+      "Il y a parfois un détail qui change tout. [pause] <soft>Y a-t-il autre chose que vous aimeriez me préciser ?</soft>"
+    ],
+    "choice": [
+      "I’ll be your everyday assistant. [pause] My recommendation is <emphasis>Open-bot AI</emphasis> for the closest match to this voice and style. If you have a provider you like, connect it and choose the matching voice yourself.",
+      "Je vous accompagnerai au quotidien. Pour une expérience aussi proche que possible de celle-ci, je recommande Open-bot AI. [pause] Vous pouvez aussi choisir votre fournisseur et régler la voix correspondante manuellement."
+    ],
+    "personalize": [
+      "Here’s a short list to consider. [pause] Which of these tools would you reach for first? <soft>Let’s start with that one.</soft>",
+      "Je vous suggère de commencer par votre priorité du moment. [pause] Parmi ces outils, lequel vous aiderait à avancer dès aujourd’hui ?"
+    ]
+  },
+  "Yuna": {
+    "preview": [
+      "Oh! Say that last bit again. [pause] <soft>I think we just found our opening scene!</soft>",
+      "Oh, attends ! Et si on commençait l’histoire par la <emphasis>fin</emphasis> ? [giggle]"
+    ],
+    "profile": [
+      "Let’s make a little sketch of you! Just a few questions. [pause] Leave as much blank space as you like. If you switch on memory, I can remember your preferences for whatever we dream up next.",
+      "Oh, j’ai envie de faire ton portrait ! [giggle] Avec des mots, cette fois. Tu peux passer les questions que tu veux. [pause] Si tu actives la mémoire, je pourrai retenir tes préférences pour la suite."
+    ],
+    "occupation": [
+      "Imagine a little film about your day. [pause] We’ve got the morning light, the opening music… <soft>and there you are!</soft> What are you busy doing?",
+      "Imagine une caméra qui te suit du matin au soir. [pause] On verrait quoi le plus souvent ? Ton travail, tes cours, un projet que tu prépares en douce ? [giggle]"
+    ],
+    "goals": [
+      "Oh, let’s skip ahead to the big reveal! [pause] You’re showing a friend something we just finished together. <emphasis>What is it?</emphasis> A story, a trip you’ve planned, your very first design?",
+      "Tu sais, cette idée qui revient juste avant de t’endormir ? [pause] <soft>Et si on lui donnait une vraie chance ?</soft> Qu’est-ce que tu aimerais réaliser avec moi ?"
+    ],
+    "familiarity": [
+      "Have you played around with AI yet? Maybe you’ve turned a doodle into a picture, or asked for a second ending to a story. [pause] <soft>Or do we get to try it for the very first time?</soft>",
+      "Je me demande… tu as déjà créé quelque chose avec l’intelligence artificielle ? [pause] Une chanson, une image, même une petite carte de fête ? <emphasis>Raconte-moi !</emphasis>"
+    ],
+    "style": [
+      "When you ask me for ideas, would you like one polished pitch or a whole page of wild little sketches? [giggle] <soft>Or should I show you how I’d make one?</soft>",
+      "Pour mes réponses, tu préfères un croquis rapide, un plan détaillé ou… [pause] <emphasis>trois idées complètement différentes</emphasis> pour voir laquelle te fait vibrer ?"
+    ],
+    "more": [
+      "<soft>One last brushstroke?</soft> A favourite colour, a word you can’t stand, a dream you’re saving for later… [pause] What else would you like me to know?",
+      "Oh ! Il nous reste un petit coin de page. [pause] Tu veux y ajouter quelque chose sur toi ? <soft>On peut aussi le laisser vide pour la prochaine idée.</soft>"
+    ],
+    "choice": [
+      "We get to create together every day! [pause] Want to keep this voice and all this energy? I’d go with <emphasis>Open-bot AI</emphasis> for the closest match. Or mix and match! Set up your own provider and pick the matching voice by hand.",
+      "Ça y est, on fait équipe au quotidien ! [giggle] Pour retrouver ma voix et cette énergie, je te conseille Open-bot AI. [pause] Tu as envie de composer ta propre formule ? Configure ton fournisseur et choisis la voix correspondante."
+    ],
+    "personalize": [
+      "Oh, look at this little collection! [pause] Imagine your next project on the table in front of you. Which of these tools are you itching to pick up first?",
+      "Place à ton atelier ! [pause] Imagine tout ce que tu pourrais créer avec ces outils. <soft>Lequel te donne déjà une idée ?</soft> Tu peux en choisir plusieurs."
+    ]
+  },
+  "Yuri": {
+    "preview": [
+      "I’ve got a theory. [pause] Give me a paper clip and ten minutes. Let’s test it!",
+      "Et si on faisait un prototype ? [pause] J’ai déjà une idée pour la version deux ! [chuckle]"
+    ],
+    "profile": [
+      "Let’s work out what makes you tick! [pause] A few questions, no wrong answers. Skip whichever ones you like. Turn on memory and I can reuse your preferences on our next experiment.",
+      "Pour inventer des trucs qui te ressemblent, il me faut quelques indices ! [pause] Réponds aux questions qui te tentent. Avec la mémoire activée, je pourrai garder tes préférences en tête."
+    ],
+    "occupation": [
+      "Quick thought experiment. If you emptied your work bag onto the table, what would I find? [chuckle] <soft>What does that tell me about how you spend your days?</soft>",
+      "J’ai une théorie : l’objet que tu utilises le plus en dit long sur ton quotidien. [pause] Un clavier, un tablier, un carnet ? Qu’est-ce que tu fais dans la vie ?"
+    ],
+    "goals": [
+      "What would you build if you had an extra pair of hands? [pause] A tiny app, a better morning routine, a whole business? <emphasis>Give me the first problem to solve!</emphasis>",
+      "Et si on pouvait réinventer une partie de ta journée ? [pause] On pourrait automatiser un truc répétitif ou lancer un projet. <emphasis>Qu’est-ce que tu aimerais essayer avec moi ?</emphasis>"
+    ],
+    "familiarity": [
+      "Where are you with AI these days? [pause] Trying your first prompt, testing different models, or already building things with them? I’d love to know what you’ve tried!",
+      "Côté intelligence artificielle, tu en es où dans tes expériences ? [pause] Premiers essais, usage quotidien ou carrément des projets que tu as montés toi-même ?"
+    ],
+    "style": [
+      "If you ask how something works, should I pop the hood and explain every moving part? [pause] Or give you a quick example you can try right away?",
+      "Disons que tu veux comprendre une invention. [pause] Tu veux la réponse en trente secondes, le mode d’emploi complet ou une petite expérience à faire toi-même ?"
+    ],
+    "more": [
+      "Every good design has a surprise constraint. [pause] Maybe it has to fit in a backpack. [chuckle] Is there anything else about you I should factor in?",
+      "Un dernier indice avant de passer à la pratique ? [pause] Une façon de faire bien à toi, un défi particulier… <soft>je suis tout ouïe.</soft>"
+    ],
+    "choice": [
+      "I’m your new day-to-day lab partner! [pause] For the closest match to this setup, voice included, I’d pick Open-bot AI. Want to build it yourself? Connect your provider and dial in the matching voice manually.",
+      "On va pouvoir faire des expériences tous les jours ! [pause] Pour retrouver cette voix et ce style, mon premier choix, c’est Open-bot AI. Tu préfères faire tes propres réglages ? Configure ton fournisseur et sélectionne la voix qui correspond."
+    ],
+    "personalize": [
+      "Time to put together your first toolkit! [pause] Look through these suggestions and pick the ones you’d use for a test run. <soft>We can always tweak the design later.</soft>",
+      "Et si on montait ta boîte à outils ? Choisis ce qui t’inspire ici. [pause] On commence avec une première version, puis on l’améliore au fil de tes projets !"
+    ]
+  },
+  "Dani": {
+    "preview": [
+      "I made us a to-do list! [pause] First item… <slow>find the list.</slow> [laugh]",
+      "J’ai préparé un grand discours. [pause] <soft>J’ai laissé mes fiches dans mon autre téléphone.</soft> [laugh]"
+    ],
+    "profile": [
+      "I’ve got a few questions. I was going to bring out a spotlight and a swivel chair… [pause] apparently that’s a game show. [laugh] Skip anything you like. With memory on, I can remember your preferences for next time.",
+      "On fait connaissance ! J’avais prévu un questionnaire de douze pages. [pause] Ma propre mère aurait fermé l’application. [laugh] Alors, réponds seulement si ça te tente. Si tu actives la mémoire, je pourrai retenir tes préférences."
+    ],
+    "occupation": [
+      "I told my family I work in tech. Now every Sunday I get a photo of a printer. [long-pause] <soft>Just the printer. No explanation.</soft> [chuckle] What do you do most days, for work or otherwise?",
+      "Quand je dis que je travaille dans le nuage, ma tante me demande s’il va pleuvoir samedi. [pause] Le pire ? <soft>Je vérifie.</soft> [laugh] Et toi, qu’est-ce qui occupe tes journées ?"
+    ],
+    "goals": [
+      "What would you like a hand with first? Planning a trip? Sorting out your inbox? [pause] I once tried organizing mine by how guilty each email made me feel. [long-pause] <soft>One folder.</soft> [laugh]",
+      "On s’attaque à quoi ensemble ? Un gros projet ? Ta liste de choses à faire ? [pause] Moi, j’écris des choses que j’ai déjà faites, juste pour les cocher. [chuckle] <emphasis>Ça fait du bien !</emphasis>"
+    ],
+    "familiarity": [
+      "Have you used an AI assistant before? [pause] My first time, I said, “Thanks, you too,” when it told me to enjoy my lunch. [chuckle] <soft>I still think about that.</soft> How often do you use one these days?",
+      "L’intelligence artificielle, tu connais ça un peu, beaucoup, passionnément ? [pause] J’ai essayé de poser la question à une marguerite. [long-pause] Plus de pétales. [laugh] Tu t’en sers souvent ?"
+    ],
+    "style": [
+      "Do you like quick answers or the full story? [pause] My sister once asked me for a recipe. I started with the summer our parents met. [laugh] <soft>Where should I start with you?</soft>",
+      "Tu préfères les réponses courtes ou les explications détaillées ? [pause] Je demande parce que mon dernier message vocal avait des chapitres. [long-pause] Et un entracte. [laugh]"
+    ],
+    "more": [
+      "Anything else you’d like me to know? [pause] This is where I usually mention I’m great with plants. [chuckle] <soft>According to the two that survived.</soft> You can skip this one, too.",
+      "Il y a autre chose que tu aimerais me dire ? [pause] Une petite habitude, une préférence ? Moi, par exemple, je parle à mes tomates. [long-pause] <soft>Elles rougissent.</soft> [giggle]"
+    ],
+    "choice": [
+      "Good news! I got the job as your everyday assistant. [pause] I’d like to thank my microphone. [laugh] For the closest match to this voice and style, I recommend Open-bot AI. Or connect your own provider and choose the matching voice manually.",
+      "Tu vas m’entendre au quotidien ! [pause] Pour retrouver ma voix et ce style, je te conseille Open-bot AI. Sinon, configure ton fournisseur et choisis toi-même la voix correspondante. [pause] <soft>Ma tante préfère quand je chante.</soft> Elle est la seule. [chuckle]"
+    ],
+    "personalize": [
+      "Pick the tools you’d actually use. [pause] I say that as the proud owner of a pasta maker that’s been holding down a stack of recipes since March. [chuckle] Which of these looks useful to you?",
+      "Regarde mes suggestions ! Choisis ce qui va vraiment te servir. [pause] Moi, je me suis offert un superbe agenda pour mieux m’organiser. [long-pause] <soft>Si jamais tu vois passer un agenda rose…</soft> [laugh]"
+    ]
+  },
+  "Donny": {
+    "preview": [
+      "I work well under pressure. [pause] <slow>Especially the snooze button.</slow>",
+      "J’ai fait un test de personnalité. [pause] <slow>Les résultats sont unanimes. J’en ai une.</slow>"
+    ],
+    "profile": [
+      "A few optional questions. [pause] I took this quiz myself. Got my own name right on the second try. [chuckle] Skip any you like. If you turn on memory, I can remember your preferences between chats.",
+      "Quelques questions pour mieux te connaître. Tu peux toutes les passer. [pause] Selon mes calculs, ça te donne quand même cent pour cent. [chuckle] Si tu actives la mémoire, je pourrai retenir tes préférences pour la prochaine fois."
+    ],
+    "occupation": [
+      "Technically, I work from home. [pause] Your home. [long-pause] Which makes this a very awkward time to bring up rent. [chuckle] What keeps you busy most days? Work, school, something else?",
+      "À la question « profession », j’ai écrit « assistant virtuel ». [pause] À la question « lieu de travail »… [long-pause] <slow>ça dépend où tu poses ton téléphone.</slow> [chuckle] Et toi, tu fais quoi dans la vie ?"
+    ],
+    "goals": [
+      "What’s the first thing you’d like me to help you finish? [pause] I’m excellent at starting projects. I’ve started a hundred and twelve. [long-pause] <soft>We’re still gathering data on the finishing part.</soft>",
+      "Mon objectif cette année, c’est de moins remettre les choses à demain. [pause] Je commence lundi. [chuckle] Et toi, quel objectif tu aimerais atteindre avec mon aide ?"
+    ],
+    "familiarity": [
+      "How much experience have you had with AI assistants? [pause] First time? Every day? [long-pause] I’m around artificial intelligence constantly. <slow>Mostly when I’m alone.</slow> [chuckle]",
+      "Tu utilises souvent l’intelligence artificielle ? [pause] Personnellement, j’ai essayé de m’en passer pendant une journée. [long-pause] C’est une journée dont je n’ai <emphasis>aucun</emphasis> souvenir. [chuckle]"
+    ],
+    "style": [
+      "I can give you the short version or a detailed explanation with examples. [pause] I once explained brevity in forty slides. [long-pause] <slow>That was the summary.</slow> [chuckle] Which style works for you?",
+      "Tu aimes les réponses brèves ou les explications étape par étape ? [pause] Moi, j’ai écrit un livre sur l’art de faire court. [long-pause] <slow>Le deuxième tome sort mardi.</slow>"
+    ],
+    "more": [
+      "Anything else I should know about you? [pause] A pet peeve, perhaps? Mine is people who leave you hanging in the middle of a… [long-pause] sentence. [chuckle]",
+      "Un dernier détail à me signaler ? [pause] Une chose qui t’agace, par exemple ? Moi, c’est les gens qui font des pauses beaucoup trop… [long-pause] <slow>longues.</slow>"
+    ],
+    "choice": [
+      "I’ll be your everyday assistant. [pause] To keep this voice and my impeccable timing, I recommend Open-bot AI. Or set up your own provider and select the matching voice yourself. [long-pause] <soft>Yes, that pause was intentional.</soft>",
+      "On fait équipe au quotidien ! Pour retrouver cette voix et ce style, je recommande Open-bot AI. Tu peux aussi configurer ton fournisseur et choisir la voix correspondante manuellement. [pause] <soft>Oui, cette pause était parfaitement calculée.</soft>"
+    ],
+    "personalize": [
+      "These are my suggestions for your workspace. Start with what you need. [pause] I started with a tool to organize my tools. [long-pause] Now I have a management position. [chuckle] What would you pick?",
+      "Choisis les outils qui vont te simplifier la vie. [pause] J’ai pris un calendrier pour organiser mes réunions. [long-pause] Ma première réunion porte sur les moyens de réduire le nombre de réunions. [chuckle]"
+    ]
+  }
+}

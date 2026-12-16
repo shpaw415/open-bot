@@ -15,6 +15,7 @@ async function walk(
     calls: string[],
   ) => Promise<void>,
   step = "welcome",
+  role: Me["role"] = "admin",
 ) {
   const { act } = await import("react")
   const { createRoot } = await import("react-dom/client")
@@ -33,7 +34,7 @@ async function walk(
     id: "wizard",
     email: "admin@localhost",
     language: "fr",
-    role: "admin",
+    role,
     model,
     setup: { required: true, step, voiceMode: "off" },
   }
@@ -58,10 +59,11 @@ async function walk(
     }
     if (url === "/api/keys")
       return Response.json({
-        team: { mode: "personal" },
+        team: { mode: "personal", lockModelPicker: false, lockWatchdog: false },
         catalog: [],
         entries: [],
       })
+    if (url === "/api/setup/profile") return Response.json({saved:true})
     if (url === "/api/me")
       return Response.json({ ...me, setup: { required: false } })
     return Response.json({ ok: true })
@@ -100,10 +102,14 @@ async function walk(
 test("intro stays until playback ends or is skipped; a failed model check cannot save the default", async () => {
   await walk(async (click, host, calls) => {
     const scene = host.querySelector("canvas")
+    await click("Intime")
+    await click("Français")
+    await click("Laya")
     await click("Commencer")
     expect(host.textContent).toContain("Moi, c’est Laya")
     await click("Passer l’introduction")
     await click("Continuer")
+    await click("Passer")
     expect(host.querySelector("canvas")).toBe(scene)
     await click("Tester mon modèle actuel")
     await click("Tester et utiliser")
@@ -140,21 +146,25 @@ test("Laya links both billing modes and only saves Auto after a successful expli
 test("guide and voice are independent and the selected guide reaches setup chat", async () => {
   try {
     await walk(async (click, host, calls) => {
-      await click("Elena")
+      await click("Professionnelle")
+      await click("Français")
+      expect(host.textContent).toContain("Elena")
       await click("Voix masculine")
       await click("Commencer")
       expect(host.textContent).toContain("Je suis Ero")
       expect(host.textContent).not.toContain("[pause]")
       await click("Passer l’introduction")
       await click("Continuer")
+      await click("Passer")
       await click("Tester mon modèle actuel")
       await click("Tester et utiliser")
       expect(calls.find(c => c.startsWith("/api/setup/laya "))).toContain('"guide":"Ero"')
       expect(calls.find(c => c.startsWith("/api/setup/laya "))).toContain('"variant":"male"')
     })
     await walk(async (click, host) => {
-      expect(host.querySelector('[aria-pressed=true].ly-choice')?.textContent).toContain("Ero")
-      await click("Yuri")
+      expect(host.querySelector('[aria-pressed=true].ly-choice')?.textContent).toContain("Professionnelle")
+      await click("Créative")
+      await click("Français")
       expect(host.textContent).toContain("Voix masculine")
       await click("Commencer")
       expect(host.textContent).toContain("Salut, moi c’est Yuri")
@@ -178,7 +188,7 @@ test("resume, persist voice and skips, then finish without a configured chat mod
     await click("Retour")
     await click("Texte seulement")
     await click("Continuer")
-    for (let i = 0; i < 5; i++) await click("Plus tard")
+    for (let i = 0; i < 6; i++) await click("Plus tard")
     expect(host.textContent).toContain("À bientôt")
     await click("Découvrir open-bot")
     expect(calls.some((c) => c.includes('"completed":true'))).toBe(true)
@@ -186,3 +196,36 @@ test("resume, persist voice and skips, then finish without a configured chat mod
     expect(calls.some((c) => c.startsWith("/api/tts"))).toBe(false)
   }, "chat")
 })
+
+test("members select their own language and explicitly save only answered questions", async () => {
+  await walk(async (click,host,calls) => {
+    await click("Professionnelle")
+    await click("English")
+    await click("Elena")
+    await click("Begin with Elena")
+    await click("Skip introduction")
+    await click("Continue")
+    await click("Get started")
+    await click("Skip")
+    expect(host.querySelector("[data-narration]")?.getAttribute("data-narration")).toBe("/first-login/Elena/interests-en.mp3")
+    await click("Skip")
+    await click("Skip")
+    await click("Every day")
+    await click("Continue")
+    await click("Brief answers")
+    await click("Continue")
+    await click("Back")
+    await click("Skip")
+    await click("Skip")
+    await click("Later")
+    await click("Text only")
+    await click("Continue")
+    expect(calls.join()).not.toContain("Every day")
+    expect(calls.join()).toContain('"assistant":{"guide":"Ero","variant":"female","lang":"en"}')
+    await click("Save to OpenViking")
+    expect(calls.filter(c=>c.startsWith("/api/setup/profile"))).toEqual(['/api/setup/profile {"answers":{"familiarity":"Every day"}}'])
+    expect(host.textContent).toContain("Preferences saved")
+    await click("Continue")
+    expect(host.querySelector("[data-stage=media]")).toBeTruthy()
+  },"welcome","user")
+}, 10000)

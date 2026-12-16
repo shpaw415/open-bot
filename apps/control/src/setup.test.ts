@@ -4,7 +4,8 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase, type User } from "@open-bot/db"
 import * as daemonModule from "./desktop-daemon"
-import { HttpError } from "./http-error"
+import { everydayAssistant } from "./setup-profile"
+import * as targets from "./viking-target"
 import {
   handleSetup,
   initializeSetup,
@@ -62,10 +63,11 @@ function user(partial: Partial<User> & Pick<User, "id" | "role">): User {
 describe("setupState", () => {
   test("a fresh instance requires setup", () => {
     const db = freshDb()
-    expect(setupState(db).required).toBe(false)
-    initializeSetup(db)
-    expect(setupState(db).required).toBe(true)
-    expect(setupMe(db)).toEqual({
+    expect(setupState(db, admin).required).toBe(false)
+    initializeSetup(db, admin.id)
+    expect(setupState(db, admin).required).toBe(true)
+    expect(setupMe(db, admin)).toEqual({
+      assistant: undefined,
       required: true,
       voiceMode: "off",
       skipped: [],
@@ -75,7 +77,7 @@ describe("setupState", () => {
 
   test("selecting a model never silently completes a new installation", () => {
     const db = freshDb()
-    initializeSetup(db)
+    initializeSetup(db, admin.id)
     db.createUser(user({ id: "u1", role: "user" }))
     db.ensureDesktop({
       userId: "u1",
@@ -87,7 +89,7 @@ describe("setupState", () => {
       thinkingEffort: null,
       lastActiveAt: 1,
     })
-    const state = setupState(db)
+    const state = setupState(db, admin)
     expect(state.required).toBe(true)
     expect(state.completedAt).toBeNull()
   })
@@ -95,10 +97,10 @@ describe("setupState", () => {
   test("team auth snapshot or team mode counts as configured", () => {
     const db = freshDb()
     db.setSetting("team_opencode_auth", '{"entries":{},"capturedAt":1}')
-    expect(setupState(db).required).toBe(false)
+    expect(setupState(db, admin).required).toBe(false)
     const db2 = freshDb()
     db2.setSetting("team_config", JSON.stringify({ mode: "team" }))
-    expect(setupState(db2).required).toBe(false)
+    expect(setupState(db2, admin).required).toBe(false)
   })
 
   test("PUT state validates and persists voice mode and skips", async () => {
@@ -115,7 +117,7 @@ describe("setupState", () => {
     const body = (await ok.json()) as { voiceMode: string; skipped: string[] }
     expect(body.voiceMode).toBe("laya")
     expect(body.skipped).toEqual(["media"])
-    expect(setupState(db).voiceMode).toBe("laya")
+    expect(setupState(db, admin).voiceMode).toBe("laya")
   })
 
   test("complete stamps and un-stamps", async () => {
@@ -133,13 +135,50 @@ describe("setupState", () => {
     )
   })
 
-  test("non-admin is refused before any state read", async () => {
+  test("member completion and assistant are private and cannot change admin settings", async () => {
     const db = freshDb()
     const member = user({ id: "u2", role: "user" })
+    db.createUser(admin)
+    db.setSetting("setup_state", JSON.stringify({ completedAt: null, step: "mode" }))
     db.createUser(member)
-    expect(call(db, member, "GET", "/api/setup")).rejects.toBeInstanceOf(
-      HttpError,
-    )
+    expect(setupState(db,member).required).toBe(false)
+    initializeSetup(db,member.id)
+    const put = (body:object) => call(db, member, "PUT", "/api/setup/state", body)
+    expect((await put({step:"mode"})).status).toBe(400)
+    expect((await put({assistant:{guide:"custom",variant:"male",lang:"en"}})).status).toBe(400)
+    await put({userId:admin.id,assistant:{guide:"Yuri",variant:"female",lang:"fr"},step:"profile"})
+    await put({completed:true})
+    expect(setupMe(db,member).required).toBe(false)
+    expect(everydayAssistant(db,member.id)).toContain("You are Yuna")
+    expect(everydayAssistant(db,admin.id)).toBe("")
+    expect(setupMe(db,admin)).toMatchObject({required:true,step:"mode"})
+  })
+
+  test("memory is explicit, bounded and scoped to the employee on a team server", async () => {
+    const db = freshDb()
+    db.createUser(admin)
+    const save = (answers:object) => call(db,admin,"PUT","/api/setup/profile",{answers})
+    for (const invalid of [{}, {name:" "}, {style:"a".repeat(501)}, {uri:"public"}]) {
+      await expect(save(invalid)).rejects.toMatchObject({status:400})
+    }
+    await expect(save({goals:"Music"})).rejects.toMatchObject({status:409})
+    db.setSetting("team_config",JSON.stringify({mode:"team", sharedViking:{enabled:true}, providers:{viking:{embedProvider:"openai",embedModel:"embed",apiKey:"fixture",vlmModel:"model",embedDimension:1536}}}))
+    const seen: unknown[] = []
+    const upstream = Bun.serve({hostname:"127.0.0.1",port:0,async fetch(req){
+      seen.push(await req.json())
+      if (seen.length === 2) return Response.json({status:"error",error:{code:"ALREADY_EXISTS"}},{status:409})
+      return Response.json({status:seen.length <= 3 ? "ok" : "error"})
+    }})
+    const spy = spyOn(targets,"resolveVikingTargetForUser").mockResolvedValue({shared:true,baseUrl:upstream.url.origin,headersFor:async()=>({})} as never)
+    try {
+      expect((await save({name:" Sam ",goals:"Music",style:" "})).status).toBe(200)
+      expect(spy).toHaveBeenCalledWith(db,admin.id,"user")
+      expect(seen[0]).toMatchObject({mode:"create",uri:`viking://user/${targets.vikingEmployeeUserId(admin.id)}/memories/preferences/open-bot-setup.md`,content:"# Open-bot setup preferences\n- Preferred name: Sam\n- Goals: Music"})
+      expect((await save({style:"short"})).status).toBe(200)
+      expect(seen[2]).toMatchObject({mode:"replace",content:"# Open-bot setup preferences\n- Preferred response style: short"})
+      await expect(save({goals:"Music"})).rejects.toMatchObject({status:503})
+      expect(seen).toHaveLength(4)
+    } finally {spy.mockRestore();upstream.stop(true)}
   })
 })
 
