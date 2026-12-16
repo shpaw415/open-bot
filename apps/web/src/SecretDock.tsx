@@ -1,6 +1,28 @@
 import { useEffect, useRef, useState } from "react"
 import type { useEventStream } from "./hooks"
 
+export type VaultAutomation = {
+  parameters: string[]
+  fields: string[]
+  maxUses?: number
+  untilRevoked?: boolean
+}
+
+function scopeList(raw: string, depth: number) {
+  if (!raw.trim()) return []
+  const names = raw.split(",").map((name) => name.trim())
+  if (names.length > 32) return null
+  for (const name of names) {
+    const parts = name.split(".")
+    if (
+      parts.length > depth ||
+      parts.some((part) => !/^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(part))
+    )
+      return null
+  }
+  return names
+}
+
 type Card = {
   jsonBody?: string
   vault?: {
@@ -13,6 +35,7 @@ type Card = {
         expiresAt: number
         authHeader?: string
         endpoints?: string[]
+        automation?: VaultAutomation
       }
     }
   }
@@ -82,10 +105,10 @@ export function SecretDock({
       document.removeEventListener("visibilitychange", visible)
     }
   }, [sessionId, subscribe, reconnects, revision])
-  if (!card || dismissed === card.id) return null
+  if (!card || card.sessionId !== sessionId || dismissed === card.id)
+    return null
   return (
     <SecretCard
-      key={card.id}
       card={card}
       refresh={() => refresh((x) => x + 1)}
       dismiss={() => setDismissed(card.id)}
@@ -93,20 +116,55 @@ export function SecretDock({
   )
 }
 
-export function SecretCard({
-  card,
-  refresh,
-  dismiss,
-}: {
+type CardProps = {
   card: Card
   refresh: () => void
   dismiss: () => void
-}) {
+}
+
+export function SecretCard(props: CardProps) {
+  return <RequestForm key={props.card.id} {...props} />
+}
+
+function RequestForm({ card, refresh, dismiss }: CardProps) {
   const field = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
-  async function answer(action: "submit" | "decline") {
+  const [automatic, setAutomatic] = useState(false)
+  const [untilRevoked, setUntilRevoked] = useState(false)
+  const binding = card.vault?.slot.binding
+  const canAutomate = !!binding && card.vault?.mode === "store" && !card.plugin
+  async function answer(action: "submit" | "decline", form?: HTMLFormElement) {
     if (busy) return
+    let automation: VaultAutomation | undefined
+    if (action === "submit" && canAutomate && automatic && form) {
+      const data = new FormData(form)
+      const parameters = scopeList(String(data.get("parameters")), 1)
+      const fields = scopeList(String(data.get("fields")), 6)
+      if (!parameters || !fields) {
+        setError(
+          "Use up to 32 comma-separated entries per list. Each name must start with a letter and contain only letters, digits, _ or - (64 characters max). Field paths can have up to 6 names.",
+        )
+        return
+      }
+      const limit = String(data.get("maxUses"))
+      const maxUses = Number(limit)
+      if (
+        limit &&
+        (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > 1000000)
+      ) {
+        setError(
+          "Enter a whole number from 1 to 1,000,000 or leave the limit blank.",
+        )
+        return
+      }
+      automation = {
+        parameters,
+        fields,
+        ...(limit && { maxUses }),
+        ...(untilRevoked && { untilRevoked }),
+      }
+    }
     const token = action === "submit" ? field.current?.value : undefined
     if (field.current) field.current.value = ""
     setBusy(true)
@@ -117,12 +175,14 @@ export function SecretCard({
         redirect: "error",
         cache: "no-store",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sessionId: card.sessionId, token }),
+        body: JSON.stringify({ sessionId: card.sessionId, token, automation }),
       })
       if (!res.ok)
         setError(
           res.status === 400
-            ? "Check the token format."
+            ? automation
+              ? "Check the token and automation settings."
+              : "Check the token format."
             : "Request unavailable. Check your session and connection.",
         )
     } catch {
@@ -133,7 +193,6 @@ export function SecretCard({
     }
   }
   const secure = window.isSecureContext && window.top === window.self
-  const binding = card.vault?.slot.binding
   return (
     <section
       aria-label="Secure request"
@@ -184,7 +243,12 @@ export function SecretCard({
                   {binding.authHeader
                     ? `Key header: ${binding.authHeader}`
                     : "Authorization: Bearer"}{" "}
-                  · Access ends {new Date(binding.expiresAt).toLocaleString()}
+                  ·{" "}
+                  {untilRevoked ||
+                  (card.vault?.mode !== "store" &&
+                    binding.automation?.untilRevoked)
+                    ? "No scheduled expiry"
+                    : `Access ends ${new Date(binding.expiresAt).toLocaleString()}`}
                 </div>
                 {card.jsonBody && (
                   <pre
@@ -203,7 +267,11 @@ export function SecretCard({
               : card.vault
                 ? card.vault.mode === "use"
                   ? `Use ${card.vault.slot.target} once`
-                  : "Persistent change · Each use requires approval"
+                  : card.vault.mode === "revoke"
+                    ? "Restarting automation requires a new authorization"
+                    : automatic
+                      ? "Automatic access · No per-request approval"
+                      : "Persistent change · Each use requires approval"
                 : "One use"}{" "}
             · Request expires {new Date(card.expiresAt).toLocaleTimeString()}.
             Only the result goes to chat.
@@ -213,9 +281,101 @@ export function SecretCard({
             style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}
             onSubmit={(e) => {
               e.preventDefault()
-              if (secure) void answer("submit")
+              if (secure) void answer("submit", e.currentTarget)
             }}
           >
+            {secure && canAutomate && (
+              <fieldset
+                disabled={busy}
+                style={{
+                  flexBasis: "100%",
+                  minWidth: 0,
+                  display: "grid",
+                  gap: 8,
+                  borderRadius: 8,
+                }}
+              >
+                <legend>API access</legend>
+                <label>
+                  <input
+                    type="checkbox"
+                    name="automatic"
+                    checked={automatic}
+                    onChange={(e) => {
+                      setAutomatic(e.currentTarget.checked)
+                      setUntilRevoked(false)
+                      setError("")
+                    }}
+                  />{" "}
+                  Allow automatic requests without my approval
+                </label>
+                {automatic && (
+                  <>
+                    <strong>
+                      Trusted APIs only. All desktop processes can call all
+                      listed endpoints with any values for the allowed
+                      parameters.
+                    </strong>
+                    <small>
+                      Enter exact names separated by commas, up to 32 per list.
+                    </small>
+                    <label>
+                      GET query or flat POST scalar parameters (blank: none)
+                      <input
+                        name="parameters"
+                        placeholder="city, units"
+                        spellCheck={false}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Scalar JSON fields to return (blank: status only)
+                      <input
+                        name="fields"
+                        placeholder="current.temp_c"
+                        spellCheck={false}
+                        style={{
+                          display: "block",
+                          width: "100%",
+                          boxSizing: "border-box",
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Maximum uses{" "}
+                      <input
+                        name="maxUses"
+                        type="number"
+                        min={1}
+                        max={1000000}
+                        defaultValue={1}
+                        placeholder="Unlimited"
+                      />
+                    </label>
+                    <small>
+                      1 = one-time. The vault deletes the token before the first
+                      request, even if it fails. Leave blank for unlimited uses.
+                    </small>
+                    <label>
+                      <input
+                        type="checkbox"
+                        name="untilRevoked"
+                        checked={untilRevoked}
+                        onChange={(e) =>
+                          setUntilRevoked(e.currentTarget.checked)
+                        }
+                      />{" "}
+                      Until revoked in Keys (ignore requested expiry; use limit
+                      still applies)
+                    </label>
+                  </>
+                )}
+              </fieldset>
+            )}
             {secure ? (
               card.vault && card.vault.mode !== "store" ? null : (
                 <input
@@ -256,7 +416,9 @@ export function SecretCard({
                     ? "Save to plugin"
                     : card.vault && card.vault.mode !== "use"
                       ? {
-                          store: "Save securely",
+                          store: automatic
+                            ? "Save and allow automatic requests"
+                            : "Save securely",
                           link: "Enable API access",
                           revoke: "Disable API access",
                         }[card.vault.mode]

@@ -13,10 +13,7 @@ import { join } from "node:path"
 
 const script = join(import.meta.dir, "ob-secret.sh")
 
-/**
- * The fake captures curl's argv and --data body, then prints a 201 status so
- * --fail-with-body passes; ob-secret itself never adds a --write-out line.
- */
+// Capture each invocation and emulate the status suffix only for --write-out.
 function fakeCurl(home: string, status = 201) {
   const bin = join(home, "bin")
   mkdirSync(bin, { recursive: true })
@@ -24,16 +21,23 @@ function fakeCurl(home: string, status = 201) {
     join(bin, "curl"),
     `#!/bin/sh
  printf '%s\\n' "$@" > "$CURL_ARGS"
+ echo call >> "$HOME/calls"
  prev=""
  for arg in "$@"; do
    if [ "$prev" = "--data" ]; then printf '%s' "$arg" > "$CURL_BODY"; fi
    prev="$arg"
  done
- echo '{"id":"sr_x"}'
+ case " $* " in
+   *' --write-out '*)
+     [ ${status} != 0 ] || exit 28
+     if [ ${status} = 200 ]; then echo '{"status":200,"data":{"item":{"count":2}}}'
+     else echo '{"error":"refused"}'; fi
+     printf '%s' '${status}' ;;
+   *) echo '{"id":"sr_x"}' ;;
+ esac
  exit 0
 `,
   )
-  writeFileSync(join(bin, "status"), String(status))
   chmodSync(join(bin, "curl"), 0o755)
 }
 
@@ -66,6 +70,88 @@ function body(home: string) {
     unknown
   >
 }
+
+test("list aliases vault while list SESSION still lists requests", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-secret-"))
+  fakeCurl(home)
+  try {
+    for (const args of [["list"], ["vault"], ["list", "ses_a"]]) {
+      expect((await run(home, args)).code).toBe(0)
+      const route = args.length === 1 ? "vault" : "requests?sessionId=ses_a"
+      expect(readFileSync(join(home, "curl.args"), "utf8")).toContain(
+        `http://control.test/api/secrets/${route}\n`,
+      )
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("fetch posts public arguments without a session and returns the envelope", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-secret-"))
+  fakeCurl(home, 200)
+  try {
+    const source = "api/inventory/READ_KEY"
+    const endpoint = "GET https://example.org/items"
+    const query = ["sku=A B&=", "count=2"]
+    const result = await run(home, [
+      "fetch", source, "--endpoint", endpoint, ...query.flatMap(q => ["--query", q]),
+    ])
+    expect(result.code).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual({ status: 200, data: { item: { count: 2 } } })
+    expect(body(home)).toEqual({ source, endpoint, query })
+    const args = readFileSync(join(home, "curl.args"), "utf8").split("\n")
+    expect(args).toContain("Authorization: Bearer test")
+    expect(args).toContain("http://control.test/api/secrets/fetch")
+    expect(Number(args[args.indexOf("--max-time") + 1])).toBeGreaterThan(17)
+    expect(args).not.toContain("--retry")
+    const alias = "quick-tool/inventory/READ_KEY"
+    const json = '{"count":2, "active":false}'
+    expect((await run(home, ["fetch", alias, "--json", json])).code).toBe(0)
+    expect(body(home)).toEqual({ source: alias, json })
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("fetch never replays a redirect, refusal, failure or timeout", async () => {
+  for (const status of [307, 403, 503, 0]) {
+    const home = mkdtempSync(join(tmpdir(), "ob-secret-"))
+    fakeCurl(home, status)
+    try {
+      const source = "api/inventory/READ_KEY"
+      const result = await run(home, ["fetch", source])
+      expect(result.code).toBe(1)
+      expect(result.stdout).toBe("")
+      expect(result.stderr).toContain(status ? `HTTP ${status}` : "do not replay")
+      expect(body(home)).toEqual({ source })
+      expect(readFileSync(join(home, "calls"), "utf8")).toBe("call\n")
+    } finally {
+      rmSync(home, { recursive: true, force: true })
+    }
+  }
+})
+
+test("fetch refuses ambiguous arguments before dispatch", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-secret-"))
+  fakeCurl(home)
+  try {
+    const endpoint = "GET https://example.org/items"
+    for (const flags of [
+      ["--endpoint", endpoint, "--endpoint", endpoint],
+      ["--json", "{}", "--query", "a=b"],
+      ["--query", "a=b", "--json", "{}"],
+      ["--json", "{}", "--json", "{}"],
+      ["--query", "missing"],
+      ["--session", "ses_a"],
+    ]) {
+      expect((await run(home, ["fetch", "api/inventory/READ_KEY", ...flags])).code).toBe(2)
+    }
+    expect(readdirSync(home)).not.toContain("calls")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
 
 const REQUEST = [
   "request",

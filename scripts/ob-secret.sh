@@ -19,7 +19,11 @@ ob-secret request --session SESSION --operation OP [--target TARGET] [--source S
     its secret-typed settings. Optional --account A and --base-url URL ride a
     vault slug (never a config key). Approval saves the token straight into the
     plugin's own configuration; the agent never sees the value.
-ob-secret vault             List protected slot metadata. Use --source SLOT for a linked operation:
+ob-secret fetch SLOT [--endpoint 'GET https://api.example.com/items'] [--query name=value ... | --json JSON]
+  Only for api/SERVICE/ALIAS or quick-tool/SERVICE/ALIAS with owner-enabled automation.
+  Use exact approved parameter names (GET query or flat POST JSON scalars).
+  Returns {status,data} immediately. A use is spent before dispatch; never replay.
+ob-secret list | vault      List protected slot metadata. Use --source SLOT for a linked operation:
   github.repo.check         OWNER/REPO
   cloudflare.token.verify   (no target)
   cloudflare.pages.retry    ACCOUNT_ID/PROJECT/DEPLOYMENT_ID (redeploys)
@@ -32,7 +36,41 @@ HELP
 base="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}/api/secrets/requests"
 case ${1:-} in
   --help|-h) usage 0 ;;
-  vault) set -- "${base%/requests}/vault" ;;
+  vault) [[ $# == 1 ]] || usage 2; set -- "${base%/requests}/vault" ;;
+  fetch)
+    [[ $# -ge 2 && $2 =~ ^(api|quick-tool)/[^/]+/[^/]+$ ]] || usage 2
+    source=$2 endpoint='' json='' query=()
+    shift 2
+    while (( $# )); do
+      [[ $# -ge 2 && -n $2 ]] || usage 2
+      case $1 in
+        --endpoint) [[ -z $endpoint ]] || usage 2; endpoint=$2 ;;
+        --query) [[ -z $json && $2 == ?*=* && $2 != =* ]] || usage 2; query+=("$2") ;;
+        --json) [[ -z $json && ${#query[@]} == 0 ]] || usage 2; json=$2 ;;
+        *) usage 2 ;;
+      esac
+      shift 2
+    done
+    body=$(jq -cn --arg source "$source" --arg endpoint "$endpoint" --arg json "$json" --args '
+      {source:$source}
+      + (if $endpoint == "" then {} else {endpoint:$endpoint} end)
+      + (if $json == "" then {} else {json:$json} end)
+      + (if ($ARGS.positional|length)>0 then {query:$ARGS.positional} else {} end)' -- "${query[@]}")
+    # Even a lost response may have spent the grant. Never redirect or retry.
+    reply=$(curl -q -sS --max-time 30 --write-out '\n%{http_code}' \
+      -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" -H 'Content-Type: application/json' \
+      --data "$body" "${base%/requests}/fetch") || {
+      echo 'ob-secret: fetch outcome unknown; do not replay' >&2
+      exit 1
+    }
+    status=${reply##*$'\n'}
+    result=${reply%$'\n'*}
+    if [[ $status != 2[0-9][0-9] ]]; then
+      printf 'ob-secret: fetch HTTP %s: %s\n' "$status" "$result" >&2
+      exit 1
+    fi
+    printf '%s\n' "$result"
+    exit 0 ;;
   request)
     shift
     session='' operation='' target='' source=''
@@ -97,8 +135,12 @@ case ${1:-} in
     if [[ $1 == cancel ]]; then method=DELETE; fi
     set -- -X "$method" "$base/$2" ;;
   list)
-    [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9_-]+$ ]] || usage 2
-    set -- "$base?sessionId=$2" ;;
+    if (( $# == 1 )); then
+      set -- "${base%/requests}/vault"
+    else
+      [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9_-]+$ ]] || usage 2
+      set -- "$base?sessionId=$2"
+    fi ;;
   *) usage 2 ;;
 esac
 curl -q -sS --fail-with-body --max-time 30 -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" "$@"

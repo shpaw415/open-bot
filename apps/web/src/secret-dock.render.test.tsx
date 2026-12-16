@@ -40,7 +40,7 @@ const mount = async (element: React.ReactNode) => {
 
 afterEach(() => {
   for (const { root, container } of roots) {
-    root.unmount()
+    act(() => root.unmount())
     container.remove()
   }
   roots.length = 0
@@ -85,6 +85,90 @@ const apiCard = {
     slot: { target: "api/inventory/READ_KEY" },
   },
 }
+
+test("application automation validates scope and resets consent and token between requests", async () => {
+  const bodies: unknown[] = []
+  const original = globalThis.fetch
+  globalThis.fetch = (async (_url, init) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({})
+  }) as typeof fetch
+  const render = (id: string) => (
+    <SecretCard
+      refresh={() => {}}
+      dismiss={() => {}}
+      card={{
+        ...apiCard,
+        id,
+        vault: {
+          mode: "store",
+          slot: {
+            ...apiCard.vault.slot,
+            binding: {
+              destination: apiCard.url,
+              method: "GET",
+              expiresAt: apiCard.expiresAt,
+              automation: { parameters: ["old"], fields: [] },
+            },
+          },
+        },
+      }}
+    />
+  )
+  try {
+    const view = await mount(render("first"))
+    const input = (name: string) =>
+      view.querySelector<HTMLInputElement>(`[name=${name}]`)!
+    const token = () =>
+      view.querySelector<HTMLInputElement>("input[type=password]")!
+    const submit = () =>
+      act(async () => {
+        view
+          .querySelector("form")!
+          .dispatchEvent(
+            new Event("submit", { bubbles: true, cancelable: true }),
+          )
+      })
+    expect(input("automatic").checked).toBe(false)
+    await act(async () => input("automatic").click())
+    expect(view.textContent).toContain("All desktop processes")
+    await act(async () => input("untilRevoked").click())
+    token().value = "synthetic"
+    input("parameters").value = "city, units"
+    for (const bad of [
+      "current.*",
+      "a.b.c.d.e.f.g",
+      Array(33).fill("a").join(","),
+    ]) {
+      input("fields").value = bad
+      await submit()
+      expect(view.querySelector("[role=alert]")).toBeTruthy()
+    }
+    input("fields").value = "current.temp_c"
+    await submit()
+    expect(bodies).toEqual([
+      {
+        sessionId: "ses_1",
+        token: "synthetic",
+        automation: {
+          parameters: ["city", "units"],
+          fields: ["current.temp_c"],
+          maxUses: 1,
+          untilRevoked: true,
+        },
+      },
+    ])
+    token().value = "stale"
+    await act(async () => roots[0].root.render(render("second")))
+    expect(token().value).toBe("")
+    expect(input("automatic").checked).toBe(false)
+    token().value = "manual"
+    await submit()
+    expect(bodies[1]).toEqual({ sessionId: "ses_1", token: "manual" })
+  } finally {
+    globalThis.fetch = original
+  }
+})
 
 describe("SecretDock plugin card", () => {
   test("names the plugin surface and the save button", async () => {

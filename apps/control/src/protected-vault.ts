@@ -29,6 +29,12 @@ export const slots = [
   },
 ] as const
 export type Binding = {
+  automation?: {
+    parameters: string[]
+    fields: string[]
+    maxUses?: number
+    untilRevoked?: boolean
+  }
   endpoints?: string[]
   authHeader?: string
   destination: string
@@ -39,6 +45,8 @@ export type Slot =
   | (typeof slots)[number]
   | { provider: "application"; target: string; label: string; binding: Binding }
 type Entry = {
+  uses?: number
+  history?: { at: number; endpoint: string }[]
   token: string
   linked: boolean
   revision: string
@@ -153,12 +161,49 @@ export class ProtectedVault {
   }
   metadata(owner: string, slot: Slot) {
     const row = this.read(owner, slot)
+    const limit = row?.binding?.automation?.maxUses
+    const exhausted = limit !== undefined && (row?.uses ?? 0) >= limit
     return {
       ...slot,
+      uses: row?.uses,
+      history: row?.history,
       linked:
-        !!row?.linked && (!row.binding || row.binding.expiresAt > Date.now()),
+        !!row?.linked &&
+        !exhausted &&
+        (!row.binding || row.binding.expiresAt > Date.now()),
+      exhausted,
       revision: row?.revision ?? null,
     }
+  }
+  // Single control process: re-read after DNS and reserve synchronously before
+  // sending. A lost response still spends the use. Policy revision stays stable
+  // so a busy job cannot race the owner's revoke button into perpetual 409s.
+  claim(owner: string, slot: Slot, revision: string, endpoint: string) {
+    if (slot.provider !== "application") return null
+    const row = this.read(owner, slot)
+    const binding = row?.binding
+    const grant = binding?.automation
+    const at = Date.now()
+    if (
+      !row?.linked ||
+      row.revision !== revision ||
+      !binding ||
+      !grant ||
+      binding.expiresAt <= at ||
+      !(
+        binding.endpoints ?? [`${binding.method} ${binding.destination}`]
+      ).includes(endpoint)
+    )
+      return null
+    const uses = (row.uses ?? 0) + 1
+    if (grant.maxUses && uses > grant.maxUses) return null
+    if (grant.maxUses === 1) {
+      rmSync(join(this.dir(owner), filename(slot)))
+    } else {
+      const history = [...(row.history ?? []), { at, endpoint }].slice(-20)
+      this.write(owner, slot, { ...row, uses, history })
+    }
+    return row.token
   }
   apply(
     owner: string,
@@ -170,10 +215,8 @@ export class ProtectedVault {
   ) {
     const old = this.read(owner, slot)
     if ((old?.revision ?? null) !== revision) return null
-    const dir = this.dir(owner),
-      file = join(dir, filename(slot))
     if (mode === "delete") {
-      rmSync(file, { force: true })
+      rmSync(join(this.dir(owner), filename(slot)), { force: true })
       return true
     }
     const binding = slot.provider === "application" ? slot.binding : undefined
@@ -182,13 +225,10 @@ export class ProtectedVault {
       if (mode !== "revoke" && binding.expiresAt <= Date.now()) return null
       if (
         mode !== "store" &&
-        (binding.destination !== old?.binding?.destination ||
-          binding.method !== old.binding.method ||
-          binding.authHeader !== old.binding.authHeader ||
-          JSON.stringify(binding.endpoints) !==
-            JSON.stringify(old.binding.endpoints) ||
-          binding.expiresAt !== old.binding.expiresAt)
+        JSON.stringify(binding) !== JSON.stringify(old?.binding)
       )
+        return null
+      if (binding.automation && mode !== "store" && mode !== "revoke")
         return null
     }
     if (mode === "use") return old?.linked ? old.token : null
@@ -196,18 +236,24 @@ export class ProtectedVault {
     if (!value) return null
     const linked =
       mode === "store" ? linkOnSave || !!old?.linked : mode === "link"
+    this.write(owner, slot, {
+      token: value,
+      linked,
+      revision: crypto.randomUUID(),
+      binding,
+      uses: mode === "store" ? undefined : old?.uses,
+      history: mode === "store" ? undefined : old?.history,
+    })
+    return true
+  }
+  private write(owner: string, slot: Slot, entry: Entry) {
+    const dir = this.dir(owner),
+      file = join(dir, filename(slot))
     const iv = randomBytes(12),
       cipher = createCipheriv("aes-256-gcm", this.key(true), iv)
     cipher.setAAD(Buffer.from(JSON.stringify([owner, storageId(slot.target)])))
     const payload = Buffer.concat([
-      cipher.update(
-        JSON.stringify({
-          token: value,
-          linked,
-          revision: crypto.randomUUID(),
-          binding,
-        }),
-      ),
+      cipher.update(JSON.stringify(entry)),
       cipher.final(),
     ])
     mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -217,7 +263,6 @@ export class ProtectedVault {
       mode: 0o600,
     })
     renameSync(temp, file)
-    return true
   }
 }
 export const protectedVault = new ProtectedVault()

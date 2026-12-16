@@ -15,6 +15,7 @@ import { ConfigSection } from "./ConfigSection"
 import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { ExtensionIcon, StoreIcon, VpnKeyIcon } from "./icons"
+import type { VaultAutomation } from "./SecretDock"
 import { normalizeSearchText } from "./search"
 import Stack from "./stack"
 import { useTeamMode } from "./team"
@@ -75,17 +76,28 @@ function fieldSaved(entry: VaultEntry | undefined, field: string) {
 }
 
 type ProtectedSlot = {
+  exhausted?: boolean
   binding?: {
     method: string
     destination: string
     expiresAt: number
     authHeader?: string
     endpoints?: string[]
+    automation?: VaultAutomation
   }
+  uses?: number
+  history?: { at: number; endpoint: string }[]
   label: string
   target: string
   revision: string | null
   linked: boolean
+}
+function expired({ binding }: ProtectedSlot) {
+  return (
+    !!binding &&
+    !binding.automation?.untilRevoked &&
+    binding.expiresAt <= Date.now()
+  )
 }
 function ProtectedKeys() {
   const [rows, setRows] = useState<ProtectedSlot[]>([])
@@ -137,8 +149,9 @@ function ProtectedKeys() {
     <Stack spacing={1}>
       <Typography variant="h6">Protected secrets</Typography>
       <Typography variant="body2">
-        Save or replace a token through a secure chat request. Each API request
-        requires your approval.
+        Save or replace a token through a secure chat request. Approval is
+        required by default. To restart disabled or exhausted automation, save
+        the credential again with a new authorization.
       </Typography>
       {rows.map((row) => (
         <Stack
@@ -150,7 +163,7 @@ function ProtectedKeys() {
         >
           <strong>{row.label}</strong>
           {row.binding && (
-            <span style={{ overflowWrap: "anywhere" }}>
+            <div style={{ overflowWrap: "anywhere", minWidth: 0 }}>
               {(
                 row.binding.endpoints ?? [
                   `${row.binding.method} ${row.binding.destination}`,
@@ -161,23 +174,58 @@ function ProtectedKeys() {
                 </code>
               ))}
               {row.binding.authHeader ?? "Authorization: Bearer"} ·{" "}
-              {row.binding.expiresAt <= Date.now() ? "Expired" : "Expires"}{" "}
-              {new Date(row.binding.expiresAt).toLocaleString()}
-            </span>
+              {row.binding.automation?.untilRevoked
+                ? "Until revoked"
+                : `${expired(row) ? "Expired" : "Expires"} ${new Date(row.binding.expiresAt).toLocaleString()}`}
+              {row.binding.automation ? (
+                <>
+                  <div>
+                    <strong>Automatic requests</strong> · {row.uses ?? 0} /{" "}
+                    {row.binding.automation.maxUses ?? "unlimited"} uses
+                  </div>
+                  <div>
+                    Parameters:{" "}
+                    {row.binding.automation.parameters.join(", ") || "none"}
+                  </div>
+                  <div>
+                    Returned fields:{" "}
+                    {row.binding.automation.fields.join(", ") || "status only"}
+                  </div>
+                </>
+              ) : (
+                <div>Manual approval</div>
+              )}
+              {!!row.history?.length && (
+                <details>
+                  <summary>Recent dispatches ({row.history.length})</summary>
+                  {row.history.map(({ at, endpoint }) => (
+                    <div key={`${at}-${endpoint}`}>
+                      {new Date(at).toLocaleString()} · <code>{endpoint}</code>
+                    </div>
+                  ))}
+                </details>
+              )}
+            </div>
           )}
           <span>
             {!row.revision
               ? "Not saved"
-              : row.binding && row.binding.expiresAt <= Date.now()
-                ? "Inactive"
-                : row.linked
-                  ? "API access enabled"
-                  : "Saved"}
+              : row.exhausted
+                ? "Usage limit reached"
+                : expired(row)
+                  ? "Inactive"
+                  : row.linked
+                    ? "API access enabled"
+                    : row.binding?.automation
+                      ? "Disabled"
+                      : "Saved"}
           </span>
           {row.revision && (
             <>
               <Button
-                disabled={!!row.binding && row.binding.expiresAt <= Date.now()}
+                disabled={
+                  !row.linked && (expired(row) || !!row.binding?.automation)
+                }
                 onClick={() => void change(row, row.linked ? "revoke" : "link")}
               >
                 {row.linked ? "Disable API access" : "Enable API access"}
@@ -276,7 +324,8 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
       await load()
       if (body?.warning) setWarn(body.warning)
       else if (body?.verified === false) setWarn(noVerifyNote)
-      else setSaved(note)    } catch (caught) {
+      else setSaved(note)
+    } catch (caught) {
       setError(caught instanceof Error ? caught.message : "request failed")
     } finally {
       setBusy("")
@@ -362,7 +411,12 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
         {isAdmin ? (
           <Stack spacing={1}>
             <Divider />
-            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+            <Stack
+              direction="row"
+              spacing={1}
+              alignItems="center"
+              flexWrap="wrap"
+            >
               <Chip
                 size="small"
                 variant="outlined"
@@ -381,7 +435,12 @@ function MarketplaceKeys({ isAdmin }: { isAdmin: boolean }) {
                 control-plane env.
               </Typography>
             </Stack>
-            <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+            <Stack
+              direction="row"
+              spacing={1}
+              alignItems="center"
+              flexWrap="wrap"
+            >
               <TextField
                 label="Instance fallback key (obm_…, not your personal key)"
                 type="password"
@@ -654,33 +713,33 @@ export function KeyVault({
               : ""}
           </Typography>
           <div className="ob-provider-form">
-          {spec.fields.map((field) => {
-            const hasSaved = fieldSaved(entry, field.id)
-            if (locked) {
-              return hasSaved ? (
-                <Chip key={field.id} size="small" variant="outlined">
-                  {field.label} saved
-                </Chip>
-              ) : null
-            }
-            return (
-              <TextField
-                key={field.id}
-                disabled={busy === spec.id}
-                label={
-                  hasSaved && isSecretField(field)
-                    ? `${field.label} (blank keeps the saved key)`
-                    : field.label
-                }
-                type={isSecretField(field) ? "password" : "text"}
-                value={fieldValue(spec.id, field.id)}
-                placeholder={field.placeholder}
-                onChange={(event) =>
-                  setFieldValue(spec.id, field.id, event.currentTarget.value)
-                }
-              />
-            )
-          })}
+            {spec.fields.map((field) => {
+              const hasSaved = fieldSaved(entry, field.id)
+              if (locked) {
+                return hasSaved ? (
+                  <Chip key={field.id} size="small" variant="outlined">
+                    {field.label} saved
+                  </Chip>
+                ) : null
+              }
+              return (
+                <TextField
+                  key={field.id}
+                  disabled={busy === spec.id}
+                  label={
+                    hasSaved && isSecretField(field)
+                      ? `${field.label} (blank keeps the saved key)`
+                      : field.label
+                  }
+                  type={isSecretField(field) ? "password" : "text"}
+                  value={fieldValue(spec.id, field.id)}
+                  placeholder={field.placeholder}
+                  onChange={(event) =>
+                    setFieldValue(spec.id, field.id, event.currentTarget.value)
+                  }
+                />
+              )
+            })}
           </div>
           {locked ? null : (
             <Stack direction="row" spacing={1} flexWrap="wrap">

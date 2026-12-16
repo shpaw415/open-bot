@@ -10,6 +10,11 @@ import {
   type Slot,
   slots,
 } from "./protected-vault"
+import {
+  permittedInputs,
+  projectResponse,
+  validGrant,
+} from "./secret-automation"
 
 function endpoint(value: unknown) {
   if (typeof value !== "string") return null
@@ -212,55 +217,12 @@ export async function executeSecret(
   )
     return "refused"
   if (app || op.label === "GitHub token") {
-    // No shell, startup config, inherited proxies, redirects or response body.
-    const proc = Bun.spawn(
-      [
-        "/usr/bin/curl",
-        "-q",
-        ...(app
-          ? [
-              "--proto",
-              "=https",
-              "--globoff",
-              "--noproxy",
-              "*",
-              "--resolve",
-              `${new URL(op.url).hostname}:443:${address}`,
-              "--request",
-              op.method,
-            ]
-          : []),
-        "-s",
-        "--max-time",
-        "12",
-        "-H",
-        "@-",
-        ...(app && op.jsonBody
-          ? ["-H", "Content-Type: application/json", "--data-raw", op.jsonBody]
-          : []),
-        "-o",
-        "/dev/null",
-        "-w",
-        "%{http_code}",
-        op.url,
-      ],
-      {
-        env: {},
-        cwd: "/",
-        stdin: Buffer.from(
-          app?.authHeader
-            ? `${app.authHeader}: ${token}\n`
-            : `Authorization: Bearer ${token}\n`,
-        ),
-        stdout: "pipe",
-        stderr: "ignore",
-      },
-    )
-    const code = await new Response(proc.stdout).text()
-    if (await proc.exited) return "unknown"
-    return (app ? code.startsWith("2") : code === "200")
+    const response = await sendPinned(op, token, address, false)
+    if (!response) return "unknown"
+    const code = response.status
+    return (app ? code >= 200 && code < 300 : code === 200)
       ? "accepted"
-      : code.startsWith("4")
+      : code >= 400 && code < 500
         ? "refused"
         : "unknown"
   }
@@ -282,6 +244,77 @@ export async function executeSecret(
   return body.result?.status === "active" ? "accepted" : "refused"
 }
 
+async function sendPinned(
+  op: Operation,
+  token: string,
+  address: string | undefined,
+  capture: boolean,
+) {
+  const app =
+    op.vault?.slot.provider === "application" ? op.vault.slot.binding : null
+  // No shell, startup config, inherited proxies or redirects. The final three
+  // bytes are curl's status, never parsed from a provider-controlled line.
+  const proc = Bun.spawn(
+    [
+      "/usr/bin/curl",
+      "-q",
+      ...(app
+        ? [
+            "--proto",
+            "=https",
+            "--globoff",
+            "--noproxy",
+            "*",
+            "--resolve",
+            `${new URL(op.url).hostname}:443:${address}`,
+            "--request",
+            op.method,
+          ]
+        : []),
+      "-s",
+      "--max-time",
+      "12",
+      "-H",
+      "@-",
+      ...(app && op.jsonBody
+        ? ["-H", "Content-Type: application/json", "--data-raw", op.jsonBody]
+        : []),
+      ...(capture ? ["--max-filesize", "262144"] : ["-o", "/dev/null"]),
+      "-w",
+      "%{http_code}",
+      op.url,
+    ],
+    {
+      env: {},
+      cwd: "/",
+      stdin: Buffer.from(
+        app?.authHeader
+          ? `${app.authHeader}: ${token}\n`
+          : `Authorization: Bearer ${token}\n`,
+      ),
+      stdout: "pipe",
+      stderr: "ignore",
+    },
+  )
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of proc.stdout) {
+    size += chunk.length
+    if (size > 262147) {
+      proc.kill()
+      await proc.exited
+      return null
+    }
+    chunks.push(Buffer.from(chunk))
+  }
+  if (await proc.exited) return null
+  const text = Buffer.concat(chunks).toString()
+  const status = Number(text.slice(-3))
+  return status >= 100 && status <= 599
+    ? { status, body: text.slice(0, -3) }
+    : null
+}
+
 type Context = {
   userId: string
   origin: string | null // null = desktop principal
@@ -300,11 +333,13 @@ export class SecretRequests {
     { owner: string; card: Card; timer: ReturnType<typeof setTimeout> }
   >()
   private starts = new Map<string, number[]>()
+  private fetches = new Map<string, number[]>()
   constructor(
     private execute = executeSecret,
     private ttl = 600000,
     private vault = protectedVault,
     private lookup = (host: string) => resolve4(host),
+    private send = sendPinned,
   ) {}
 
   clear(owner?: string, session?: string) {
@@ -319,6 +354,8 @@ export class SecretRequests {
     }
     if (!owner) this.starts.clear()
     else if (!session) this.starts.delete(owner)
+    if (!owner) this.fetches.clear()
+    else if (!session) this.fetches.delete(owner)
   }
 
   private finish(
@@ -473,6 +510,13 @@ export class SecretRequests {
         ? { ...op, vault: { slot, revision, mode: "use", link: true } }
         : null
     if (source) return null
+    // A replacement always needs a fresh declaration and dashboard consent.
+    if (
+      slot.provider === "application" &&
+      ((!declaring && name === "vault.store") ||
+        (slot.binding.automation && name === "vault.link"))
+    )
+      return null
     const mode =
       name === "vault.store"
         ? "store"
@@ -498,6 +542,72 @@ export class SecretRequests {
       action,
       vault: { slot, revision, mode, link },
     }
+  }
+  private async fetchApproved(req: Request, ctx: Context) {
+    const input = (await req.json().catch(() => null)) as Record<
+      string,
+      unknown
+    > | null
+    if (
+      !input ||
+      typeof input !== "object" ||
+      Array.isArray(input) ||
+      Object.keys(input).some(
+        (k) => !["source", "endpoint", "query", "json"].includes(k),
+      )
+    )
+      return fail(400, "Invalid API call")
+    const owner = ctx.userId
+    const op = this.resolve(
+      owner,
+      "api.request",
+      "",
+      input.source,
+      input,
+      ctx.plugins,
+    )
+    const v = op?.vault
+    if (
+      !op ||
+      !v?.revision ||
+      v.slot.provider !== "application" ||
+      !v.slot.binding.automation
+    )
+      return fail(403, "No active authorization for this operation")
+    const grant = v.slot.binding.automation
+    if (!permittedInputs(grant, op.url, op.jsonBody))
+      return fail(403, "Parameters outside authorization")
+    const now = Date.now()
+    const recent = (this.fetches.get(owner) ?? []).filter(
+      (t) => t > now - 60000,
+    )
+    if (recent.length >= 60) return fail(429, "Too many API calls")
+    this.fetches.set(owner, [...recent, now])
+    const ips = await Promise.race([
+      this.lookup(new URL(op.url).hostname),
+      Bun.sleep(5000).then(() => []),
+    ])
+    if (!ips[0] || !ips.every(publicAddress))
+      return fail(403, "Destination unavailable")
+    const token = this.vault.claim(
+      owner,
+      v.slot,
+      v.revision,
+      `${op.method} ${op.url.split("?")[0]}`,
+    )
+    if (!token) return fail(403, "Authorization changed, expired or exhausted")
+    try {
+      const result = await this.send(op, token, ips[0], grant.fields.length > 0)
+      if (!result) return fail(502, "API outcome unknown; do not replay")
+      const { status, body } = result
+      if (status < 200 || status >= 300)
+        return reply({ status, error: "API call failed" }, 502)
+      const data = projectResponse(body, grant.fields, token)
+      if (data) return reply({ status, data })
+    } catch {
+      /* Never forward provider or parser errors */
+    }
+    return fail(502, "API response unavailable; do not replay")
   }
   async handle(req: Request, url: URL, ctx: Context) {
     try {
@@ -535,6 +645,8 @@ export class SecretRequests {
       return fail(400, "Expected small JSON request")
     if (path === "vault" && req.method === "GET")
       return reply({ slots: this.vault.list(userId) })
+    if (agent && path === "fetch" && req.method === "POST")
+      return this.fetchApproved(req, ctx)
     if (!agent && path === "vault" && req.method === "POST") {
       const input = (await req.json()) as {
         target: string
@@ -574,6 +686,9 @@ export class SecretRequests {
       )
       if (
         !op ||
+        (op.vault?.mode === "use" &&
+          op.vault.slot.provider === "application" &&
+          op.vault.slot.binding.automation) ||
         typeof sessionId !== "string" ||
         !/^ses_[\w-]{1,128}$/.test(sessionId) ||
         Object.keys(input ?? {}).some(
@@ -641,6 +756,7 @@ export class SecretRequests {
       : ((await req.json().catch(() => null)) as {
           sessionId?: unknown
           token?: unknown
+          automation?: unknown
         } | null)
     if (!agent && data?.sessionId !== card.sessionId)
       return fail(403, "Wrong chat")
@@ -663,6 +779,18 @@ export class SecretRequests {
         (!token || !/^[A-Za-z0-9._~+/=-]{1,4096}$/.test(token))
       )
         return fail(400, "Invalid token format")
+      if (data?.automation !== undefined) {
+        if (
+          v?.mode !== "store" ||
+          v.slot.provider !== "application" ||
+          v.slot.binding.expiresAt <= Date.now() ||
+          !validGrant(data.automation)
+        )
+          return fail(400, "Invalid automation scope")
+        v.slot.binding.automation = data.automation
+        if (data.automation.untilRevoked)
+          v.slot.binding.expiresAt = 8640000000000000
+      }
       card.status = "running"
       ctx.changed(card.sessionId)
       let result: Result = "unknown"

@@ -101,7 +101,11 @@ const pluginFixture = () => {
   }
 }
 
-function fixture(ttl?: number, vault?: ProtectedVault) {
+function fixture(
+  ttl?: number,
+  vault?: ProtectedVault,
+  send?: ConstructorParameters<typeof SecretRequests>[4],
+) {
   const notices: string[] = []
   let count = 0
   const bucket = new SecretRequests(
@@ -112,6 +116,7 @@ function fixture(ttl?: number, vault?: ProtectedVault) {
     ttl,
     vault,
     async () => ["8.8.8.8"],
+    send,
   )
   const pf = pluginFixture()
   const agent = {
@@ -462,6 +467,125 @@ test("multiple endpoints require explicit selection and never mix methods and pa
     rmSync(dir, { recursive: true, force: true })
   }
 })
+test("only dashboard consent grants headless scoped calls; uses survive reopen and revocation", async () => {
+  const root = mkdtempSync(`${tmpdir()}/automation-`)
+  const open = () => new ProtectedVault(root, `${root}/keys`)
+  let sends = 0
+  const { bucket, call, agent, dashboard } = fixture(
+    undefined,
+    open(),
+    async (op, key, ip) => {
+      sends++
+      if (ip !== "8.8.8.8" || key !== token) throw Error("unexpected dispatch")
+      return {
+        status: 200,
+        body: JSON.stringify({
+          hidden: key,
+          current: { temp: op.url.includes("echo") ? key : 10 },
+        }),
+      }
+    },
+  )
+  const target = "api/weather/KEY"
+  const source = "quick-tool/weather/KEY"
+  const store = {
+    sessionId,
+    operation: "vault.store",
+    target,
+    method: "GET",
+    destination: "https://api.example.org/weather",
+    expiresIn: 120,
+  }
+  const grant = {
+    parameters: ["city"],
+    fields: ["current.temp"],
+    untilRevoked: true,
+    maxUses: 2,
+  }
+  const fetch = (city: string) =>
+    call("/../fetch", agent, { source, query: [`city=${city}`] })
+  async function save(automation?: typeof grant) {
+    const { id } = (await (await call("", agent, store)).json()) as {
+      id: string
+    }
+    const path = `/${id}/submit`
+    expect(
+      (await call(path, agent, { sessionId, token, automation })).status,
+    ).toBe(403)
+    expect(
+      (
+        await call(path, dashboard, {
+          sessionId,
+          token,
+          automation: { ...grant, fields: ["x", "x.y"] },
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      await (
+        await call(path, dashboard, { sessionId, token, automation })
+      ).json(),
+    ).toMatchObject({ status: "accepted" })
+  }
+  try {
+    expect(
+      (await call("", agent, { ...store, automation: grant })).status,
+    ).toBe(400)
+    await save()
+    expect((await fetch("a")).status).toBe(403)
+    await save(grant)
+    for (const extra of [
+      { query: ["other=a"] },
+      { query: ["city=a", "city=b"] },
+      { endpoint: "GET https://example.org/" },
+      { automation: grant },
+    ])
+      expect((await call("/../fetch", agent, { source, ...extra })).ok).toBe(
+        false,
+      )
+    expect(
+      (await call("/../fetch", { ...agent, userId: "other" }, { source })).ok,
+    ).toBe(false)
+    expect(sends).toBe(0)
+    expect(await (await fetch("Montreal")).json()).toEqual({
+      status: 200,
+      data: { current: { temp: 10 } },
+    })
+    const echo = await fetch("echo")
+    expect(echo.status).toBe(502)
+    expect(await echo.text()).not.toContain(token)
+    expect((await fetch("a")).status).toBe(403)
+    const metadata = open()
+      .list("u")
+      .find((s) => s.target === target)
+    expect(metadata).toMatchObject({ uses: 2, linked: false, exhausted: true })
+    expect(JSON.stringify(metadata)).not.toContain("Montreal")
+    await save({ ...grant, maxUses: 5 })
+    const revoke = {
+      target,
+      revision: open()
+        .list("u")
+        .find((s) => s.target === target)?.revision,
+      mode: "revoke",
+    }
+    expect((await call("/../vault", dashboard, revoke)).ok).toBe(true)
+    expect((await fetch("a")).status).toBe(403)
+    expect(
+      (await call("", agent, { sessionId, operation: "vault.link", target }))
+        .ok,
+    ).toBe(false)
+    await save({ ...grant, maxUses: 1 })
+    expect(
+      (await Promise.all([fetch("a"), fetch("b")])).filter((r) => r.ok),
+    ).toHaveLength(1)
+    expect(open().application("u", target)).toBeNull()
+    expect(sends).toBe(3)
+  } finally {
+    bucket.clear()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 test("trusted curl reads stdin and discards a reflected credential", async () => {
   let auth: string | null = null
   const server = Bun.serve({

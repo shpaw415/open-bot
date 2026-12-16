@@ -32,13 +32,73 @@ async function type(input: HTMLInputElement, value: string) {
     Reflect.get(input, key).onChange({ currentTarget: input, target: input })
   })
 }
+test("protected key shows scope, usage and recent dispatches and can be disabled", async () => {
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const original = globalThis.fetch
+  const writes: unknown[] = []
+  const target = "api/weather/KEY"
+  globalThis.fetch = (async (url, init) => {
+    if (init?.method === "POST") writes.push(JSON.parse(String(init.body)))
+    if (!String(url).endsWith("/api/secrets/vault"))
+      return Response.json({ catalog: [], team: { mode: "personal" } })
+    return Response.json({
+      slots: [
+        {
+          target,
+          label: "Weather",
+          revision: "r1",
+          linked: !writes.length,
+          binding: {
+            method: "GET",
+            destination: "https://weather.example/api",
+            expiresAt: 1,
+            automation: writes.length
+              ? undefined
+              : {
+                  parameters: ["city"],
+                  fields: ["current.temp_c"],
+                  maxUses: 5,
+                  untilRevoked: true,
+                },
+          },
+          uses: 2,
+          history: [
+            { at: Date.now(), endpoint: "GET https://weather.example/api" },
+          ],
+        },
+      ],
+    })
+  }) as typeof fetch
+  try {
+    resetTeamModeCache()
+    await act(async () => root.render(<KeyVault />))
+    expect(host.textContent).toContain("Until revoked")
+    expect(host.textContent).toContain("2 / 5 uses")
+    expect(host.textContent).toContain("Parameters: city")
+    expect(host.textContent).toContain("Returned fields: current.temp_c")
+    expect(host.querySelector("details")?.textContent).toContain(
+      "GET https://weather.example/api",
+    )
+    await click("Disable API access")
+    expect(writes).toEqual([{ mode: "revoke", target, revision: "r1" }])
+    expect(host.textContent).toContain("Manual approval")
+  } finally {
+    globalThis.fetch = original
+    await act(async () => root.unmount())
+    resetTeamModeCache()
+    host.remove()
+  }
+})
+
 test("vault save only sends the selected draft and preserves the other after refresh", async () => {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)
   const original = globalThis.fetch
   const writes: unknown[] = []
   globalThis.fetch = (async (url, init) => {
-    if (String(url).endsWith("/api/secrets/vault")) return Response.json({ slots: [] })
+    if (String(url).endsWith("/api/secrets/vault"))
+      return Response.json({ slots: [] })
     if (init?.method === "PUT") writes.push(JSON.parse(String(init.body)))
     return Response.json({
       team: { mode: "personal", lockModelPicker: false, lockWatchdog: false },
@@ -77,7 +137,11 @@ function passwordInput(container: ParentNode, label: string) {
     // mui-lite renders <label> as a sibling of the input's wrapper div, so
     // walk up to the field container before matching the label text.
     let node: HTMLElement | null = input
-    for (let depth = 0; node && depth < 4; depth += 1, node = node.parentElement)
+    for (
+      let depth = 0;
+      node && depth < 4;
+      depth += 1, node = node.parentElement
+    )
       if (node.textContent?.includes(label)) return true
     return false
   })
@@ -186,7 +250,11 @@ test("a non-admin sees no instance marketplace row on the Keys tab", async () =>
     if (path.endsWith("/api/keys"))
       return Response.json({ catalog: [], entries: [], sources: {} })
     if (path.endsWith("/api/plugins/marketplace/key"))
-      return Response.json({ configured: false, hint: null, source: "instance" })
+      return Response.json({
+        configured: false,
+        hint: null,
+        source: "instance",
+      })
     if (path.endsWith("/api/plugins/marketplace/user-key"))
       return Response.json({ set: false, hint: null })
     return Response.json({})
