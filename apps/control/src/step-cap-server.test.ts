@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   mock,
+  spyOn,
   test,
 } from "bun:test"
 import { mkdtempSync } from "node:fs"
@@ -54,7 +55,7 @@ const upstream = Bun.serve({
       return Response.json({
         id: path.split("/")[2],
         parentID: null,
-        title: "New session",
+        title: path.endsWith("/ses_hidden") ? "worker:test" : "New session",
       })
     if (req.method === "GET" && path === "/session/status")
       return Response.json(
@@ -90,7 +91,7 @@ const upstream = Bun.serve({
       return req.json().then(
         (body) => {
           ;(path.endsWith("/prompt_async") ? nudges : prompts).push(body)
-          return Response.json({ ok: true })
+          return Response.json({ ok: true }, { status: path.includes("/ses_error/") ? 503 : 200 })
         },
         () => Response.json({ ok: true }),
       )
@@ -202,13 +203,14 @@ beforeEach(() => {
 
 async function call(
   path: string,
-  init: { method?: string; body?: unknown; cookie?: string } = {},
+  init: { method?: string; body?: unknown; cookie?: string; approval?: string } = {},
 ) {
   return fetch(`${base}${path}`, {
     method: init.method ?? "GET",
     headers: {
       "content-type": "application/json",
       ...(init.cookie ? { cookie: init.cookie } : {}),
+      ...(init.approval ? { "x-open-bot-message-approval": init.approval } : {}),
     },
     body: init.body === undefined ? undefined : JSON.stringify(init.body),
   })
@@ -226,6 +228,68 @@ async function login() {
   if (!cookie) throw new Error("no session cookie")
   return cookie
 }
+
+test("dashboard reviews authored text before sending or editing the queue", async () => {
+  const middleware = await import("./message-middleware")
+  const cookie = await login()
+  expect((await call("/api/message-middleware")).status).toBe(401)
+  expect((await call("/api/message-middleware", { cookie })).status).toBe(200)
+  const intercept = spyOn(middleware, "interceptMessage").mockImplementation(
+    async (_db, _user, _id, text, _events, approval) => approval === "accept"
+      ? { text: `approved ${text}` }
+      : { text, response: Response.json({ review: true }, { status: 409 }) },
+  )
+  const observe = spyOn(middleware, "observeMessage").mockResolvedValue(undefined)
+  const enabled = spyOn(middleware, "middlewareEnabled").mockReturnValue(true)
+  const joined = spyOn(await import("./join-file"), "prepareJoinedPrompt")
+    .mockImplementation(body => ({ body, uploads: [] }))
+  try {
+    const file = { type: "file", mime: "image/png", filename: "x.png", url: "data:image/png;base64,cG5n" }
+    const synthetic = { type: "text", synthetic: true, text: "private" }
+    const direct = { cookie, method: "POST", body: { parts: [file, synthetic, { type: "text", text: "hello" }] } }
+    const path = "/api/opencode/session/ses_chat/message"
+    expect((await call(path, direct)).status).toBe(409)
+    expect(prompts).toHaveLength(0)
+    expect(intercept.mock.calls[0]?.slice(3)).toEqual(["hello", ["message.beforeSend", "message.beforeDispatch"], undefined])
+    const approved = await call(path, { ...direct, approval: "accept" })
+    expect(approved.status, await approved.text()).toBe(200)
+    expect(prompts[0]?.parts).toEqual([file, synthetic, { type: "text", text: "approved hello" }])
+    expect((await call("/api/opencode/session/ses_error/prompt_async", { ...direct, approval: "accept" })).status).toBe(503)
+    expect((await call("/api/opencode/session/ses_hidden/message", direct)).status).toBe(200)
+    expect(intercept).toHaveBeenCalledTimes(3)
+    expect(observe.mock.calls.map(args => args.slice(2))).toEqual([
+      ["ses_chat", "message.afterSend", "approved hello"],
+      ["ses_error", "message.error", "approved hello"],
+    ])
+    stuckSessions = ["ses_queue"]
+    const queue = "/api/thread-queue/ses_queue"
+    const files = [{ id: "f", name: file.filename, mime: file.mime, url: file.url }]
+    const post = { cookie, method: "POST", body: { text: "later", files } }
+    expect((await call(queue, post)).status).toBe(409)
+    expect(db.threadQueue(user.id, "ses_queue")).toHaveLength(0)
+    expect((await call(queue, { ...post, approval: "accept" })).status).toBe(201)
+    const [row] = db.threadQueue(user.id, "ses_queue")
+    expect(row?.text).toBe("approved later")
+    const edit = { cookie, method: "PATCH", body: { text: "edit", files } }
+    const item = `${queue}/${row?.id}`
+    expect((await call(item, edit)).status).toBe(409)
+    expect(db.threadQueue(user.id, "ses_queue")[0]).toEqual(row)
+    expect((await call(item, { ...edit, approval: "accept" })).status).toBe(200)
+    expect(intercept.mock.calls.at(-1)?.slice(3)).toEqual(["edit", ["message.beforeSend", "message.beforeQueue", "message.beforeDispatch"], "accept"])
+    expect(observe).toHaveBeenCalledTimes(2)
+    stuckSessions = []
+    const sent = await call(`${item}/send-now`, { cookie, method: "POST" })
+    expect(await sent.json()).toMatchObject({ sent: true })
+    expect(nudges.at(-1)?.parts).toEqual([file, { type: "text", text: "approved edit" }])
+    expect(observe.mock.calls.at(-1)?.slice(2)).toEqual(["ses_queue", "message.afterSend", "approved edit"])
+    expect(intercept).toHaveBeenCalledTimes(7)
+  } finally {
+    intercept.mockRestore()
+    enabled.mockRestore()
+    joined.mockRestore()
+    observe.mockRestore()
+  }
+})
 
 describe("step-cap binding through the dashboard routes (#168)", () => {
   test("« Sans limite d'étapes » stores the binding, not only the create body", async () => {

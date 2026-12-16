@@ -37,7 +37,7 @@ export function forwardable(type: unknown): boolean {
 }
 
 /** Split an SSE byte stream into forwarded JSON events carried in `data:` lines. */
-export function createSseParser(onEvent: (event: HubEvent) => void) {
+export function createSseParser(onEvent: (event: HubEvent) => void, delta?: (event: HubEvent) => void) {
   let buffer = ""
   const handle = (raw: string) => {
     const data = raw
@@ -57,6 +57,7 @@ export function createSseParser(onEvent: (event: HubEvent) => void) {
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return
     const event = parsed as HubEvent
     if (forwardable(event.type)) onEvent(event)
+    else if (event.type === "message.part.delta") delta?.(event)
   }
   return {
     push(chunk: string) {
@@ -97,6 +98,7 @@ export class EventHub {
   constructor(
     private readonly resolve: (userId: string) => Promise<Upstream | null>,
     private readonly observe?: (userId: string, event: HubEvent) => void,
+    private readonly observeDelta?: (userId: string, event: HubEvent) => void,
   ) {}
 
   attach(ws: HubSocket, userId: string) {
@@ -232,7 +234,7 @@ export class EventHub {
               // observers are best-effort; forwarding never depends on them
             }
             this.deliver(userId, event)
-          })
+          }, event => this.observeDelta?.(userId, event))
           for await (const chunk of response.body) {
             parser.push(decoder.decode(chunk, { stream: true }))
           }

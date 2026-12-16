@@ -601,7 +601,7 @@ describe("docs drift", () => {
       cliSource,
       "install needs confirmation but stdin is not a terminal — re-run with --yes",
     )
-    cites(control("plugins.ts"), 'currentPolicy === "manual" && !confirm')
+    cites(control("plugins.ts"), '!confirm && (currentPolicy === "manual" || needsMessageConsent(')
     cites(pluginSkill, "re-run with `--yes` once they agree")
     // The two sentences that were wrong: a dialog the agent never shows,
     // and a flag said to work only under another policy.

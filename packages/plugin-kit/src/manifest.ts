@@ -14,6 +14,8 @@ import {
 } from "./shell"
 import {tourRefs,type TourRef} from './tours'
 import { nearestKey, unknownManifestFields } from "./unknown-fields"
+import { isMessageEventName, type MessageEventName } from "./sdk"
+export type { MessageEventName } from "./sdk"
 import {
   duplicateFileSourceError,
   type VendoredNpmFile,
@@ -543,7 +545,35 @@ export type PluginTextbox = {
   }
 }
 
+export type MessagePermissions = {
+  read: true
+  modify?: boolean
+  cancel?: boolean
+  stream?: boolean
+  events: MessageEventName[]
+}
+
+const messageFlags = ["modify", "cancel", "stream"] as const
+
+export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
+  const before = previous?.permissions?.messages
+  const after = next.permissions?.messages
+  if (!after) return false
+  return before?.read !== true || !Array.isArray(before.events) ||
+    after.events.some(event => !before.events.includes(event)) ||
+    messageFlags.some(flag => after[flag] === true && before[flag] !== true)
+}
+
+export function messagePermissionSummary(messages: MessagePermissions) {
+  const access = ["Reads chat messages and thread activity automatically"]
+  if (messages.modify) access.push("can modify messages")
+  if (messages.cancel) access.push("can cancel messages")
+  if (messages.stream) access.push("can read streaming replies")
+  return `${access.join("; ")}. Events: ${messages.events.join(", ")}`
+}
+
 export type PluginPermissions = {
+  messages?: MessagePermissions
   vaultRead?: string[]
   vaultCreate?: string[]
   desktopTools?: boolean
@@ -796,6 +826,7 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   if (perms.opencode || manifest.opencode)
     summary.push("Extends the agent (OpenCode plugins / MCP)")
   if (perms.notifications) summary.push("Sends dashboard notifications")
+  if (perms.messages) summary.push(messagePermissionSummary(perms.messages))
   return summary
 }
 
@@ -1111,6 +1142,31 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   const permissions = input.permissions ?? {}
+  let messages: MessagePermissions | undefined
+  if (isRecord(permissions) && permissions.messages !== undefined) {
+    const path = "permissions.messages"
+    const m = permissions.messages
+    if (!isRecord(input.dashboard) || !isRecord(input.dashboard.pages) || !input.dashboard.pages.entry)
+      issues.push({ path, message: "permissions.messages needs dashboard.pages.entry declared" })
+    if (!isRecord(m)) {
+      issues.push({ path, message: "permissions.messages must be an object" })
+    } else {
+      if (m.read !== true) issues.push({ path: `${path}.read`, message: "read must be true" })
+      for (const flag of messageFlags)
+        if (m[flag] !== undefined && typeof m[flag] !== "boolean")
+          issues.push({ path: `${path}.${flag}`, message: `${flag} must be boolean` })
+      const events = m.events
+      if (!Array.isArray(events) || !events.length || !events.every(isMessageEventName) || new Set(events).size !== events.length) {
+        issues.push({ path: `${path}.events`, message: "expected a non-empty list of distinct supported message or thread events" })
+      } else if (events.includes("message.stream") && m.stream !== true) {
+        issues.push({ path: `${path}.stream`, message: "message.stream requires stream: true" })
+      } else {
+        messages = { read: true, events: [...events] }
+        for (const flag of messageFlags)
+          if (typeof m[flag] === "boolean") messages[flag] = m[flag]
+      }
+    }
+  }
   if (!isRecord(permissions)) {
     issues.push({
       path: "permissions",
@@ -2220,6 +2276,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       vaultRead: vaultRead ?? [],
       vaultCreate: vaultCreate ?? [],
       desktopTools: isRecord(permissions) && permissions.desktopTools === true,
+      ...(messages && { messages }),
       opencode: isRecord(permissions) && permissions.opencode === true,
       notifications:
         isRecord(permissions) && permissions.notifications === true,

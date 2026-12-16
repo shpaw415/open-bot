@@ -153,6 +153,35 @@ For a chat action with `agentRequests: true`, check `openbot.supports("agent.sum
 
 Use **Layouts** to save up to 12 split arrangements locally per account. **Processes** shows page server status and lets you restart a server. Restart can wake a sleeping desktop.
 
+### Message middleware
+
+Open **Config → Plugins → Middleware** to enable a plugin for all ordinary conversations, one thread, a folder or a persona. Access starts off and requires renewed approval after a manifest change. Lower priority numbers run first (0–100); ties use the plugin ID. Each plugin sees the preceding plugin's output. Keep sensitive data local.
+
+Add this permission to a plugin with a Bun page server (`dashboard.pages.entry`):
+
+```json
+{"permissions":{"messages":{"read":true,"modify":true,"cancel":true,"events":["message.beforeSend"]}}}
+```
+
+Bundle the SDK with the server and mount this handler at `POST /openbot/messages`:
+
+```ts
+import { createMessageHandler } from "./sdk"
+
+export const messages = createMessageHandler({
+  beforeSend({ text }) {
+    if (text.startsWith("[draft]")) return { action: "cancel", reason: "Remove the draft marker." }
+    if (text.includes("[review]")) return { action: "confirm", reason: "Ready to send?" }
+    if (text.includes("teh ")) return { action: "modify", text: text.replaceAll("teh ", "the "), reason: "Spelling" }
+    return { action: "allow" }
+  }
+})
+```
+
+Dashboard text goes through `message.beforeSend`, then `message.beforeQueue` for queued additions and edits, then `message.beforeDispatch`. Queue checks run at admission, not again during background delivery. Approve the final text within two minutes or cancel to keep editing. A failed check blocks by default; choose Skip to continue. The limits are 1.5 seconds per callback, four seconds per chain and 64 KiB per response.
+
+Observe `message.afterSend`, `message.error`, `message.received`, `thread.created`, `thread.idle` and `thread.deleted`. `message.stream` requires `stream: true` and delivers batches of assistant text. Observations are best effort, without history replay. `message.beforeRender` can replace or hide completed text for the active view. Streaming text may already be visible. The original remains in history and can be revealed. Attachments, tool events and reasoning are outside the callback payload.
+
 ### Plugin API 1.0.0
 
 If your plugin requires v1, add `"compatibility": {"minApiVersion":"1.0.0"}` at the manifest root. The installer rejects a higher minimum. Existing manifests can omit it. The workspace SDK is `@open-bot/plugin-kit/sdk`. For a standalone plugin, copy `~/.config/opencode/skills/plugin/sdk.ts` into the frontend, declare it in `files[]`, and import it locally:

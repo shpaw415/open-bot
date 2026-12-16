@@ -193,6 +193,7 @@ export function webhookHeaders(headers: Headers, token: string) {
   out.delete("cookie")
   out.delete("authorization")
   out.delete(SECRET_HEADER)
+  out.delete("x-open-bot-middleware")
   // The owner token is dashboard-only proof: an external caller must never
   // be able to present one through this surface, forged or leaked.
   out.delete("x-open-bot-owner-token")

@@ -199,3 +199,75 @@ declare global {
 export function getOpenBot(): OpenBot | undefined {
   return typeof window === "undefined" ? undefined : window.openbot
 }
+
+const messageHooks = {
+  "message.beforeSend": "beforeSend",
+  "message.beforeQueue": "beforeQueue",
+  "message.beforeDispatch": "beforeDispatch",
+  "message.afterSend": "afterSend",
+  "message.received": "onReceived",
+  "message.stream": "onStream",
+  "message.beforeRender": "beforeRender",
+  "message.error": "onError",
+  "thread.created": "onThreadCreated",
+  "thread.idle": "onThreadIdle",
+  "thread.deleted": "onThreadDeleted",
+} as const
+
+export type MessageEventName = keyof typeof messageHooks
+export function isMessageEventName(value: unknown): value is MessageEventName {
+  return typeof value === "string" && Object.hasOwn(messageHooks, value)
+}
+
+export type MessagePayload<E extends MessageEventName = MessageEventName> = {
+  event: E
+  threadId: string
+  text: string
+  messageId?: string
+}
+export type MessageDecision = {
+  action: "allow" | "cancel" | "modify" | "confirm"
+  text?: string
+  reason?: string
+}
+type HookResult = MessageDecision | void
+export type MessageHooks = {
+  [E in MessageEventName as (typeof messageHooks)[E]]?: (
+    payload: MessagePayload<E>,
+  ) => HookResult | Promise<HookResult>
+}
+
+/** Bun page server only. Mount at /openbot/messages; never expose the token to the UI. */
+export function createMessageHandler(hooks: MessageHooks) {
+  const runtime = globalThis as { Bun?: { env: Record<string, string | undefined> } }
+  const token = runtime.Bun?.env.OPEN_BOT_PAGE_TOKEN
+  return async (request: Request): Promise<Response> => {
+    if (new URL(request.url).pathname !== "/openbot/messages")
+      return new Response(null, { status: 404 })
+    if (request.method !== "POST")
+      return new Response(null, { status: 405, headers: { Allow: "POST" } })
+    if (!token || request.headers.get("x-open-bot-page-token") !== token ||
+        request.headers.get("x-open-bot-middleware") !== "1")
+      return new Response(null, { status: 403 })
+    const body: unknown = await request.json().catch(() => null)
+    if (!body || typeof body !== "object" || !("event" in body) || !isMessageEventName(body.event) ||
+        !("threadId" in body) || typeof body.threadId !== "string" || !body.threadId.trim() ||
+        !("text" in body) || typeof body.text !== "string" ||
+        ("messageId" in body && typeof body.messageId !== "string"))
+      return new Response(null, { status: 400 })
+    // Each key selects the callback for precisely this event.
+    const hook = hooks[messageHooks[body.event]] as ((data: MessagePayload) => HookResult | Promise<HookResult>) | undefined
+    try {
+      const result = await hook?.(body as MessagePayload)
+      if (result === undefined) return Response.json({ action: "allow" })
+      const { action, text, reason } = result
+      if (!["allow", "cancel", "modify", "confirm"].includes(action) ||
+          (text !== undefined && typeof text !== "string") ||
+          (reason !== undefined && typeof reason !== "string"))
+        return new Response(null, { status: 500 })
+      return Response.json({ action, text, reason })
+    } catch {
+      return new Response(null, { status: 500 })
+    }
+  }
+}

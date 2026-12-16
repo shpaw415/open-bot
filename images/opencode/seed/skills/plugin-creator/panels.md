@@ -105,6 +105,8 @@ The page server's requests learn the conversation from the `x-open-bot-thread*` 
 
 ## Test it
 
+For automatic chat checks, use `permissions.messages` with `read: true`, explicit `events` such as `["message.beforeSend"]`, and only required `modify`, `cancel`, `stream` flags. Bundle the seeded SDK with the Bun server, mount `createMessageHandler({beforeSend({text}) { return {action:"allow"} }})` at POST `/openbot/messages`. User enables scope under Config → Plugins → Middleware. Test allow, cancel, confirm and modify with synthetic text. Queue checks run on admission; observer events are best effort. Do not log message bodies or credentials.
+
 For a `dashboard.pages.ui` plugin after council approval, run `ob-plugin test DIR` for manifest, UI build and database checks, then `ob-plugin dev DIR` under `ob-process`. Open its printed loopback URL with `ob-chrome navigate`. Test different threads, theme, suspension, mobile width and denied requests. The simulator uses disposable SQLite and storage, mock agent receipts and no page server. Stop it after testing. Any edit requires fresh approval and a new launch. Report simulator results separately from installed dashboard behavior.
 
 The button, the pane and `window.openbot` exist only in the user's dashboard — this desktop's browser cannot open the dashboard — so test what you can reach, in this order, and say what stayed unverified:

@@ -28,7 +28,7 @@ import {
   useRef,
   useState,
 } from "react"
-import { createPortal } from "react-dom"
+import { createPortal, flushSync } from "react-dom"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -281,7 +281,8 @@ import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
 import { STATES, THREAD, THREADS_UI } from "./texts"
 import { expandFolder, parseCollapsedFolders } from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
-import { dropQueueItem, isQueueItemGone } from "./thread-queue"
+import { dropQueueItem, isQueueItemGone, reviewedMessage } from "./thread-queue"
+import { useMessageReview } from "./middleware-review"
 import {
   councilReceipt,
   QueueDock,
@@ -728,6 +729,7 @@ function cronSchedule(job: CronJobInfo): string {
 type BubbleViewProps = {
   entry: TranscriptEntry
   tourThread?: string
+  displayOverride?: {text: string | null; sources: string[]}
   tourFr?: boolean
   index: number
   bubbleKey: string
@@ -775,6 +777,7 @@ type BubbleViewProps = {
 }
 
 const MessageBubble = memo(function MessageBubble({
+  displayOverride,
   tourThread,
   tourFr,
   entry,
@@ -921,7 +924,13 @@ const MessageBubble = memo(function MessageBubble({
             if (sharing.show?.()) event.preventDefault()
           }}
         >
-          {message.text.trim() ? (
+          {displayOverride && role === "assistant" ? <>
+            <small>{displayOverride.text === null ? (tourFr ? "Masqué par" : "Hidden by") : (tourFr ? "Modifié par" : "Changed by")} {displayOverride.sources.join(", ")}</small>
+            <div style={{whiteSpace:"pre-wrap", overflowWrap:"anywhere"}}>{displayOverride.text}</div>
+            <details><summary>{tourFr ? "Voir l’original" : "Show original"}</summary>
+              <div style={{whiteSpace:"pre-wrap"}}>{message.text}</div>
+            </details>
+          </> : message.text.trim() ? (
             <PluginSegments text={visit?message.text.trim().slice(0,-visit[0].length):message.text} renderers={renderers} />
           ) : null}
           {visit&&<button className="tour-entry" onClick={()=>window.dispatchEvent(new CustomEvent('ob-tour',{detail:{id:visit[1],step:visit[2],highlight:visit[3]==='highlight',thread:visit[3]==='continue'?tourThread:undefined}}))}>▷ {tourFr?'Montre-moi':'Show me'}</button>}
@@ -1699,6 +1708,7 @@ function Composer({
   readAloud,
   onToggleReadAloud,
   sharedDraftRef,
+  clearAcceptedRef,
   migrateDraft,
   projects,
   onEnsureProjects,
@@ -1750,6 +1760,7 @@ function Composer({
   starterRef: { current: ((text: string) => void) | null }
   quickAction: ReactNode
   sharedDraftRef: { current: string }
+  clearAcceptedRef: { current: ((expected: string) => void) | null }
   migrateDraft: string
   projects: ProjectMention[]
   onEnsureProjects: () => void
@@ -2277,8 +2288,6 @@ function Composer({
     const marker = "{input}"
     const at = command.template.indexOf(marker)
     if (at === -1) {
-      rememberDraft("")
-      persistDraftNow("")
       void submitFlow(command.template)
       return
     }
@@ -2288,20 +2297,22 @@ function Composer({
     restoreCaret()
   }
 
+  // The first prompt remounts Composer under the newly created thread id.
+  useImperativeHandle(clearAcceptedRef, () => (expected: string) => {
+    if (draftRef.current !== expected) return
+    rememberDraft("")
+    persistDraftNow("")
+  })
+
   async function submitFlow(textOverride?: string) {
-    if (takeRef.current) return
+    if (takeRef.current || sending) return
     const text = (textOverride ?? draft).trim()
     if (!text && joined.length === 0) return
     const issue = validationMessage(text, pluginValidators)
     if (issue !== null) return onError(issue)
-    const sentText = text
-    rememberDraft("")
-    persistDraftNow("")
-    const accepted = await onSubmit(sentText, joined)
-    if (!accepted) {
-      rememberDraft(sentText)
-      persistDraftNow(sentText)
-    }
+    sharedDraftRef.current = draft
+    persistDraftNow(draft)
+    if (await onSubmit(text, joined)) clearAcceptedRef.current?.(draft)
   }
 
   async function addJoined(list: FileList | File[] | null) {
@@ -3143,6 +3154,7 @@ export function Workspace({
   const [newPersonaId, setNewPersonaId] = useState("assistant")
   const [optionsOpen, setOptionsOpen] = useState(false)
   const starterRef = useRef<((text: string) => void) | null>(null)
+  const clearAcceptedRef = useRef<((expected: string) => void) | null>(null)
   const [menuThread, setMenuThread] = useState<SessionInfo | null>(null)
   const [dirs, setDirs] = useState<ThreadDirInfo[]>([])
   const [threadDirMap, setThreadDirMap] = useState<Record<string, string>>({})
@@ -3762,6 +3774,21 @@ export function Workspace({
 
   const running = phase === "running"
   const { live, reconnects, subscribe } = useEventStream(running)
+  const [overrides, setOverrides] = useState(new Map<string, {text:string | null; sources:string[]}>())
+  useEffect(() => {
+    setOverrides(new Map())
+    return subscribe(event => {
+      if (event.type !== "middleware.display") return
+      const value = event.properties as {thread:string; id:string; text:string|null; sources:string[]}
+      if (value?.thread !== sessionId || !Array.isArray(value.sources)) return
+      setOverrides(previous => {
+        const next = new Map(previous)
+        next.set(value.id, value)
+        if (next.size > 50) next.delete(next.keys().next().value!)
+        return next
+      })
+    })
+  }, [subscribe, sessionId])
   const [mountedTabs, setMountedTabs] = useState<ReadonlySet<WorkspaceTab>>(
     () => new Set(tab === "chat" || tab === "desktop" ? [] : [tab]),
   )
@@ -5580,8 +5607,16 @@ export function Workspace({
     setJoined(next)
   }
 
+  const messageReview = useMessageReview(
+    sessionId,
+    (text) => validationMessage(text, pluginValidators),
+    me.language === "fr",
+  )
+
   async function prompt(text: string, files: JoinedFile[] = []) {
     if ((!text && files.length === 0) || sending) return false
+    let guard = messageReview.guard()
+    if (!guard.current()) return false
     if (!running || stopping) {
       setError(
         stopping
@@ -5590,25 +5625,14 @@ export function Workspace({
       )
       return false
     }
-    const receiptId = clientId()
+    const issue = guard.validate(text)
+    if (issue !== null) {
+      setError(issue)
+      return false
+    }
     let id = sessionId
-    setReceipts((prev) => [
-      ...prev,
-      {
-        id: receiptId,
-        sessionId: id,
-        text,
-        files: files.map((file) => file.name),
-        status: "sending",
-        sentAt: Date.now(),
-        // Absolute user count: window-local counts would shift every
-        // time an older page prepends user messages in front.
-        baseline:
-          pageMetaRef.current.startUserCount + userMessageCount(messages),
-      },
-    ])
+    const baseline = id ? pageMetaRef.current.startUserCount + userMessageCount(messages) : 0
     setError("")
-    if (turnIssue) setDismissedTurnId(turnIssue.messageId || turnIssue.detail)
     stickRef.current = true
     setAtBottom(true)
     setReadingMode(false)
@@ -5646,8 +5670,8 @@ export function Workspace({
               // folder send an empty body like before.
               body: blankSessionBody(),
             })
+        if (!guard.current()) return false
         id = created.id
-        draftSessionRef.current = id
         // The blank model/effort pick rode the create body and is now the
         // new thread's own pick. Re-read the stored truth before the
         // first prompt: the server drops a pick it cannot honor (team
@@ -5662,6 +5686,7 @@ export function Workspace({
           const payload = await api<ThreadModelPayload>(
             `/api/thread-model?sessionId=${encodeURIComponent(id)}`,
           ).catch(() => null)
+          if (!guard.current()) return false
           const info = payload?.model
           if (payload && info) {
             pickExplicitRef.current = {
@@ -5688,37 +5713,37 @@ export function Workspace({
         setHasBlankDraft(false)
         clearBlankDraft(localStorage, me.id)
         clearComposerSeed()
-        setSessionId(id)
         localStorage.setItem(THREAD_KEY, id)
         // The created thread replaces the blank entry: Back leaves to the
         // previous page, not to an empty composer that no longer exists.
-        pushSearch({ [PARAM_THREAD]: id }, { replace: true })
-        setReceipts((prev) =>
-          prev.map((item) =>
-            item.id === receiptId ? { ...item, sessionId: id } : item,
-          ),
-        )
+        // Commit the blank → thread transition before binding the review.
+        flushSync(() => {
+          setSessionId(id)
+          pushSearch({ [PARAM_THREAD]: id }, { replace: true })
+        })
+        guard = messageReview.guard(id)
         void loadThreads()
       }
       if (modelForRef.current !== id) promptModelKey = ""
       const split = promptModelKey.indexOf("/")
       const providerID = split > 0 ? promptModelKey.slice(0, split) : ""
       const modelID = split > 0 ? promptModelKey.slice(split + 1) : ""
-      await api(`/api/opencode/session/${id}/prompt_async`, {
+      const accepted = await reviewedMessage(`/api/opencode/session/${id}/prompt_async`, {
         method: "POST",
         body: JSON.stringify({
           model: providerID && modelID ? { providerID, modelID } : undefined,
           parts: promptParts(text, files),
         }),
-      })
-      setReceipts((prev) =>
-        prev.map((item) =>
-          item.id === receiptId
-            ? { ...item, status: "sent", sessionId: id }
-            : item,
-        ),
-      )
-      const title = text
+      }, text, guard)
+      if (!accepted || !guard.current()) return false
+      if (turnIssue) setDismissedTurnId(turnIssue.messageId || turnIssue.detail)
+      const receipt: LocalReceipt = {
+        id: clientId(), sessionId: id, text: accepted.text,
+        files: files.map((file) => file.name), status: "sent",
+        sentAt: Date.now(), baseline,
+      }
+      setReceipts((prev) => [...prev, receipt])
+      const title = accepted.text
         .split("\n")
         .map((item) => item.trim())
         .find(Boolean)
@@ -5735,12 +5760,7 @@ export function Workspace({
       setTimeout(() => void loadThreads(), 800)
       return true
     } catch (caught) {
-      setReceipts((prev) =>
-        prev.map((item) =>
-          item.id === receiptId ? { ...item, status: "failed" } : item,
-        ),
-      )
-      setError(caught instanceof Error ? caught.message : "send failed")
+      if (guard.current()) setError(caught instanceof Error ? caught.message : "send failed")
       return false
     } finally {
       setSending(false)
@@ -5748,35 +5768,38 @@ export function Workspace({
   }
   resumePromptRef.current = prompt
 
-  // sends one message; the composer owns draft/joined restore on failure
+  // Keep the draft and attachments until the server accepts this request.
   async function submit(
     text: string,
     files: JoinedFile[],
     fromApp = false,
   ): Promise<boolean> {
-    if (!fromApp) rememberJoined([])
+    if (sending) return false
     // A running turn no longer blocks the composer: the message joins
     // the server-persisted waiting list and the control plane sends it
     // when the turn ends. Queued messages render in the dock from the
     // server mirror — never as receipts or bubbles — so nothing can
     // orphan a ghost "En attente" bubble.
     if (sessionId && (canStop || (fromApp && queueItems.length > 0))) {
+      const guard = messageReview.guard()
+      setError("")
+      setSending(true)
       try {
-        await api(`/api/thread-queue/${encodeURIComponent(sessionId)}`, {
+        const accepted = await reviewedMessage(`/api/thread-queue/${encodeURIComponent(sessionId)}`, {
           method: "POST",
           body: JSON.stringify({ text, files }),
-        })
+        }, text, guard)
+        if (!accepted || !guard.current()) return false
       } catch (caught) {
-        setError(caught instanceof Error ? caught.message : "queue failed")
-        if (!fromApp) rememberJoined(files)
+        if (guard.current()) setError(caught instanceof Error ? caught.message : "queue failed")
         return false
+      } finally {
+        setSending(false)
       }
       void loadQueue(sessionId)
-      return true
-    }
-    const accepted = await prompt(text, files)
-    if (!accepted && !fromApp) rememberJoined(files)
-    return accepted
+    } else if (!(await prompt(text, files))) return false
+    if (!fromApp && files === joinedRef.current) rememberJoined([])
+    return true
   }
 
   // Both panes stay mounted on mobile. Only an actual paired chat can
@@ -6328,12 +6351,17 @@ export function Workspace({
     files: ThreadQueueFileView[],
   ): Promise<boolean> {
     if (!sessionId) return false
+    const guard = messageReview.guard()
+    setError("")
     setQueueBusyId(item.id)
     try {
-      const data = await api<{ item?: ThreadQueueItemView }>(
+      const accepted = await reviewedMessage<{ item?: ThreadQueueItemView }>(
         `/api/thread-queue/${encodeURIComponent(sessionId)}/${encodeURIComponent(item.id)}`,
         { method: "PATCH", body: JSON.stringify({ text, files }) },
+        text, guard,
       )
+      if (!accepted || !guard.current()) return false
+      const { data } = accepted
       if (data.item)
         setQueueItems((prev) =>
           prev.map((row) =>
@@ -6342,6 +6370,7 @@ export function Workspace({
         )
       return true
     } catch (caught) {
+      if (!guard.current()) return false
       // Gone server-side (already sent while this client was away):
       // close the editor and resync instead of keeping a ghost row
       // behind a "not found" banner.
@@ -6353,7 +6382,7 @@ export function Workspace({
       return false
     } finally {
       setQueueBusyId("")
-      void loadQueue(sessionId)
+      if (guard.current()) void loadQueue(sessionId)
     }
   }
 
@@ -7446,6 +7475,7 @@ export function Workspace({
                                 <WorkLine key={row.key} work={row.work} />
                               ) : (
                                 <MessageBubble
+                                  displayOverride={overrides.get(row.entry.message.lastMessageId)}
                                   tourThread={sessionId}
                                   tourFr={fr}
                                   key={bubbleKeys[row.index]}
@@ -7754,6 +7784,7 @@ export function Workspace({
                     readAloud={readAloud}
                     onToggleReadAloud={toggleReadAloud}
                     sharedDraftRef={draftRef}
+                    clearAcceptedRef={clearAcceptedRef}
                     starterRef={starterRef}
                     migrateDraft={migrateDraft}
                     projects={projectList}
@@ -8297,6 +8328,7 @@ export function Workspace({
               onRun={canTeach && !held ? prompt : undefined}
             />
           )}
+          {messageReview.dialog}
           {setupOpen && (
             <AccessibleDialog
               open

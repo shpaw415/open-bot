@@ -2,6 +2,14 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "open-bot.plugin.schema.json",
   "title": "open-bot plugin manifest",
+  "if": {
+    "required": ["permissions"],
+    "properties": { "permissions": { "required": ["messages"] } }
+  },
+  "then": {
+    "required": ["dashboard"],
+    "properties": { "dashboard": { "required": ["pages"] } }
+  },
   "description": "Schema for open-bot.plugin.json — the single manifest that declares everything an open-bot plugin installs into a user's desktop agent: skills, personas, cron jobs, desktop tools, payload files, configs, setup commands, dashboard tabs, composer features, vault keys, and OpenCode surfaces (npm plugins, MCP servers, agent workers, tool overrides, standing agent instructions). The authoritative validator is packages/plugin-kit validatePluginManifest; this schema mirrors it for authoring (editors, agents). Field limits and patterns below are enforced at publish and install, and a field this schema does not define is rejected wherever additionalProperties is false.",
   "type": "object",
   "additionalProperties": false,
@@ -137,6 +145,30 @@
         },
         "desktopTools": { "type": "boolean" },
         "opencode": { "type": "boolean" },
+        "messages": {
+          "description": "Automatic chat events delivered to dashboard.pages.entry via POST /openbot/messages. message.stream requires stream: true.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["read", "events"],
+          "properties": {
+            "read": { "const": true },
+            "modify": { "type": "boolean" },
+            "cancel": { "type": "boolean" },
+            "stream": { "type": "boolean" },
+            "events": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": { "enum": [
+                "message.beforeSend", "message.beforeQueue", "message.beforeDispatch",
+                "message.afterSend", "message.received", "message.stream",
+                "message.beforeRender", "message.error", "thread.created", "thread.idle", "thread.deleted"
+              ] }
+            }
+          },
+          "if": { "properties": { "events": { "contains": { "const": "message.stream" } } } },
+          "then": { "required": ["stream"], "properties": { "stream": { "const": true } } }
+        },
         "notifications": {
           "type": "boolean",
           "description": "Lets the plugin's tools and skills post dashboard notifications (toast + native notification). Rate-limited per plugin."

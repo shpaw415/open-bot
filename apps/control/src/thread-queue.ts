@@ -6,11 +6,13 @@ import {
   eventSessionId,
   lastTurnEnd,
   type TurnEnd,
+  wakeableSessionRow,
 } from "./delegations"
 import { desktopPhase, endpoint } from "./docker"
 import { basicOpencodeAuth } from "./effort"
 import type { EventHub } from "./events"
 import { instantOf } from "./internal-prompt"
+import { interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import { sendDashboardPrompt } from "./prompt-send"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { parseQueueMeta } from "./thread-queue-enqueue"
@@ -222,6 +224,41 @@ export async function opencodeContext(
   }
 }
 
+export async function ordinaryMessageThread(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  desktop?: { base: string; headers: Record<string, string> },
+) {
+  if (db.sandboxBySession?.(sessionId) || db.councilMemberBySession?.(userId, sessionId))
+    return false
+  // Queue edits must still work while asleep. Never wake for classification.
+  const ctx = desktop ?? await opencodeContext(db, userId).catch(() => null)
+  const row = ctx && await fetchJson(ctx.base, ctx.headers, `/session/${encodeURIComponent(sessionId)}`) as
+    { id?: unknown; title?: unknown; parentID?: unknown } | null
+  if (row) return row.id === sessionId && wakeableSessionRow(row)
+  const cached = db.threadTitle?.(userId, sessionId)
+  return !!cached && wakeableSessionRow({ id: sessionId, title: cached.title })
+}
+
+async function reviewSubmission(
+  req: Request, db: Db, userId: string, sessionId: string, parsed: QueueSubmission,
+) {
+  const approval = req.headers.get("x-open-bot-message-approval")
+  if (!approval && !middlewareEnabled(db, userId)) return parsed
+  if (!parsed.text.trim() || !(await ordinaryMessageThread(db, userId, sessionId)))
+    return approval ? json({error:"Review expired. Submit again."},409) : parsed
+  // Dispatch review belongs here: the idle pump has no user to ask.
+  const result = await interceptMessage(
+    db, userId, sessionId, parsed.text,
+    ["message.beforeSend", "message.beforeQueue", "message.beforeDispatch"],
+    req.headers.get("x-open-bot-message-approval") ?? undefined,
+  )
+  if (result.response) return result.response
+  const submission = parseQueueSubmission({ ...parsed, text: result.text })
+  return "error" in submission ? json(submission, 400) : submission
+}
+
 /** True = busy, false = idle, null = unreadable (treated as busy). */
 async function sessionBusy(
   ctx: { base: string; headers: Record<string, string> },
@@ -278,6 +315,8 @@ export async function flushThreadQueue(
           )
         : null
     if (!queueFlushAllowed({ busy, end, force: opts.force })) return false
+    const ordinary = head.meta == null && middlewareEnabled(db, userId) &&
+      await ordinaryMessageThread(db, userId, sessionId, ctx)
     // Re-read under the lock: an edit/remove may have landed meanwhile.
     const current = db.threadQueueItem(userId, head.id)
     if (!current || current.sessionId !== sessionId) return false
@@ -288,19 +327,17 @@ export async function flushThreadQueue(
       // The queue head moved: the next drain sends the following row.
       return false
     }
-    const sent = await sendDashboardPrompt(
-      db,
-      user,
-      ctx.password,
-      ctx.base,
-      sessionId,
-      {
-        parts: queuedPromptParts(
-          reconciled === "keep" ? current.text : reconciled,
-          queueFilesOf(current),
-        ),
-      },
-    )
+    const text = reconciled === "keep" ? current.text : reconciled
+    let sent = false
+    try {
+      sent = await sendDashboardPrompt(db, user, ctx.password, ctx.base, sessionId, {
+        parts: queuedPromptParts(text, queueFilesOf(current)),
+      })
+    } finally {
+      if (ordinary && current.meta == null && text.trim())
+        void observeMessage(db, userId, sessionId,
+          sent ? "message.afterSend" : "message.error", text.trim())
+    }
     if (!sent) return false
     db.deleteThreadQueueItem(userId, current.id)
     hub.emit(userId, {
@@ -490,13 +527,15 @@ export async function handleThreadQueue(
     const sessionId = decodeURIComponent(sessionMatch[1] ?? "")
     const parsed = parseQueueSubmission(await req.json().catch(() => null))
     if ("error" in parsed) return json({ error: parsed.error }, 400)
+    const submission = await reviewSubmission(req, db, user.id, sessionId, parsed)
+    if (submission instanceof Response) return submission
     const existing = db.threadQueue(user.id, sessionId)
     const tail = existing[existing.length - 1]
     if (
       tail &&
       isTailDuplicate(
         existing.map((row) => ({ text: row.text, files: queueFilesOf(row) })),
-        parsed,
+        submission,
       )
     ) {
       return json({ item: queueView(tail), duplicate: true })
@@ -513,8 +552,8 @@ export async function handleThreadQueue(
       id: crypto.randomUUID(),
       userId: user.id,
       sessionId,
-      text: parsed.text,
-      files: JSON.stringify(parsed.files),
+      text: submission.text,
+      files: JSON.stringify(submission.files),
       createdAt: Date.now(),
     })
     emitQueueChanged(hub, user.id, sessionId)
@@ -532,9 +571,14 @@ export async function handleThreadQueue(
     if (!item || item.sessionId !== sessionId) return queueItemGone()
     const parsed = parseQueueSubmission(await req.json().catch(() => null))
     if ("error" in parsed) return json({ error: parsed.error }, 400)
+    const submission = item.meta == null
+      ? await reviewSubmission(req, db, user.id, sessionId, parsed)
+      : parsed
+    if (submission instanceof Response) return submission
+    if (db.threadQueueItem(user.id, itemId)?.sessionId !== sessionId) return queueItemGone()
     const updated = db.updateThreadQueueItem(user.id, itemId, {
-      text: parsed.text,
-      files: JSON.stringify(parsed.files),
+      text: submission.text,
+      files: JSON.stringify(submission.files),
     })
     if (!updated) return queueItemGone()
     emitQueueChanged(hub, user.id, sessionId)

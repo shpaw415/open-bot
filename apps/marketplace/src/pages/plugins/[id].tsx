@@ -1,5 +1,5 @@
 "use dynamic"
-import type { PluginManifest } from "@open-bot/plugin-kit"
+import { messagePermissionSummary, type PluginManifest } from "@open-bot/plugin-kit"
 import { OrganizationCheckout } from "../../components/Organizations"
 import { useLoader } from "frame-master-plugin-cloudflare-pages-dynamic-ssr/client/hooks"
 import {
@@ -748,6 +748,12 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     })
 
   const permissions = manifest.permissions
+  if (permissions?.messages)
+    rows.push({
+      icon: icons.plug,
+      label: "Automatic chat access",
+      detail: messagePermissionSummary(permissions.messages),
+    })
   if (permissions?.vaultCreate?.length)
     rows.push({
       icon: icons.key,

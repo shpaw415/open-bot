@@ -44,6 +44,7 @@ import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks } from "./plugin-hooks"
+import { messageEvents } from "./message-events"
 import {
   startAlwaysOnPages,
   startPluginPageSupervisor,
@@ -127,15 +128,21 @@ if (db.userCount() === 0) {
   })
 }
 
-const hub = new EventHub(
+const middlewareEvents = messageEvents(db, (user, event) => hub.emit(user, event))
+function notifyMiddleware(user: string, event: import("./events").HubEvent) {
+  void middlewareEvents(user, event).catch(() => {})
+}
+const hub: EventHub = new EventHub(
   (userId) => eventTarget(db, userId),
   (userId, event) => {
     onUpstreamEvent(db, userId, event)
     dispatchPluginHooks(db, userId, event)
+    notifyMiddleware(userId, event)
     dispatchDelegationWakes(db, userId, event, hub)
     dispatchThreadQueueFlush(db, hub, userId, event)
     dispatchPermissionAsks(db, hub, userId, event)
   },
+  notifyMiddleware,
 )
 function scheduleBriefRecovery(userId: string) {
   const boot = Date.now()

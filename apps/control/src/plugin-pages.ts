@@ -1895,6 +1895,7 @@ export function strippedHeaders(
   out.delete("accept-encoding")
   out.delete("cookie")
   out.delete("authorization")
+  out.delete("x-open-bot-middleware")
   out.set("x-open-bot-page-token", token)
   // Owner proof rides ONLY dashboard surfaces: set when the caller passes
   // it, deleted otherwise so a client can never smuggle its own copy in.

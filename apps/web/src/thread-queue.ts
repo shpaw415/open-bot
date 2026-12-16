@@ -1,4 +1,48 @@
-import { ApiHttpError } from "./api"
+import { api, ApiHttpError } from "./api"
+
+export type MessageReview = {
+  original: string
+  text: string
+  reasons: string[]
+}
+
+// Only this explicit pre-send response permits replay. Keep the token out
+// of the dialog and reuse the serialized body (including model and files).
+export async function reviewedMessage<T>(
+  path: string,
+  { method, body }: { method: "POST" | "PATCH"; body: string },
+  text: string,
+  guard: {
+    current: () => boolean
+    validate: (value: string) => string | null
+    review: (proposal: MessageReview) => Promise<boolean>
+  },
+) {
+  if (!guard.current()) return null
+  const issue = guard.validate(text)
+  if (issue !== null) throw new Error(issue)
+  try {
+    return { data: await api<T>(path, { method, body }), text }
+  } catch (caught) {
+    if (!(caught instanceof ApiHttpError) || caught.status !== 409) throw caught
+    const { code, token, original, text: proposed, reasons } = caught.body
+    if (
+      code !== "middleware_review" || typeof token !== "string" ||
+      !/^[!-~]+$/.test(token) || typeof original !== "string" ||
+      typeof proposed !== "string" || !Array.isArray(reasons) ||
+      !reasons.every((reason) => typeof reason === "string")
+    ) throw caught
+    if (!guard.current()) return null
+    const approved = await guard.review({ original, text: proposed, reasons })
+    if (!approved || !guard.current()) return null
+    const blocked = guard.validate(text) ?? guard.validate(proposed)
+    if (blocked !== null) throw new Error(blocked)
+    const data = await api<T>(path, {
+      method, body, headers: { "x-open-bot-message-approval": token },
+    })
+    return { data, text: proposed }
+  }
+}
 
 // The queue dock mirrors server state (GET /api/thread-queue/:sessionId)
 // and refreshes on queue.changed — but a phone with its screen off

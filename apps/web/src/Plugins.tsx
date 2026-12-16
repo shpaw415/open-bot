@@ -26,6 +26,7 @@ import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { useMobile } from "./hooks"
 import { DeleteIcon, RefreshIcon } from "./icons"
+import { MiddlewareSettings } from "./middleware-settings"
 import { usePluginInstall } from "./plugin-install"
 import {
   PluginSettingsDialog,
@@ -1396,7 +1397,7 @@ function PluginManager({
   const installation = usePluginInstall(account, refresh)
   const themes = useMemo(() => pluginThemes(plugins), [plugins])
   const [section, setSection] = useState<
-    "Installed" | "Catalogue" | "Updates" | "Policies"
+    "Installed" | "Catalogue" | "Updates" | "Middleware" | "Policies"
   >("Installed")
   const updates = section === "Updates"
   const available = plugins.filter((p) => p.updateAvailable)
@@ -1730,7 +1731,7 @@ function PluginManager({
         .ob-plugin-manager tbody td[data-label] > * {display:inline-flex}
       }`}</style>
       <Stack direction="row" spacing={1} sx={{ flexWrap: "wrap", rowGap: 1 }}>
-        {(["Installed", "Catalogue", "Updates", "Policies"] as const).map(
+        {(["Installed", "Catalogue", "Updates", "Middleware", "Policies"] as const).map(
           (name) => (
             <Button
               key={name}
@@ -1752,6 +1753,7 @@ function PluginManager({
         )}
       </Stack>
       {installation.panel}
+      <MiddlewareSettings active={section === "Middleware"} />
       {cleanupWarning ? (
         <Alert severity="warning" onClose={() => setCleanupWarning("")}>
           {cleanupWarning}

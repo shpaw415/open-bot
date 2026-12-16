@@ -214,6 +214,7 @@ import {
   slugifyName,
 } from "./projects"
 import { prepareDashboardPrompt } from "./prompt-send"
+import { handleMessageMiddleware, interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import {
   desktopReports,
   isReportStatus,
@@ -266,7 +267,7 @@ import {
 import { refreshTeamOpencodeAuth } from "./team-apply"
 import { handleThreadDirs } from "./thread-dirs"
 import { askThread, resumeThread, withCoordinators } from "./thread-questions"
-import { handleThreadQueue, isThreadQueuePath } from "./thread-queue"
+import { handleThreadQueue, isThreadQueuePath, ordinaryMessageThread } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
 import {
@@ -765,6 +766,7 @@ async function proxy(
   const headers = new Headers(req.headers)
   headers.delete("host")
   headers.delete("accept-encoding")
+  headers.delete("x-open-bot-message-approval")
   if (body !== undefined) headers.delete("content-length")
   if (extra) {
     for (const [key, value] of new Headers(extra)) headers.set(key, value)
@@ -2313,6 +2315,10 @@ async function api(
   if (passwordChangeBlocked(user, url.pathname)) {
     return json({ error: "password change required" }, 403, authHeaders)
   }
+  if (
+    url.pathname === "/api/message-middleware" &&
+    (req.method === "GET" || req.method === "PUT")
+  ) return await handleMessageMiddleware(req, db, user.id)
   if (inventory) {
     holdOpen?.()
     return handleModelInventory(req, url, db, user)
@@ -4933,6 +4939,30 @@ async function api(
         parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? parsed
           : {}
+      const parts = Array.isArray(body.parts) ? body.parts : []
+      const authored = parts.filter(
+        (part) => part?.type === "text" && typeof part.text === "string" &&
+          !part.synthetic && !part.ignored,
+      )
+      const text = authored.map((part) => part.text).join("\n")
+      let deliveredText: string | undefined
+      const approval = req.headers.get("x-open-bot-message-approval")
+      if (text.trim() && (approval || middlewareEnabled(db, user.id)) && await ordinaryMessageThread(db, user.id, promptedId, { base, headers: auth })) {
+        const result = await interceptMessage(
+          db, user.id, promptedId, text,
+          ["message.beforeSend", "message.beforeDispatch"],
+          req.headers.get("x-open-bot-message-approval") ?? undefined,
+        )
+        if (result.response) return result.response
+        deliveredText = result.text
+        if (result.text !== text) {
+          const [first, ...rest] = authored
+          first.text = result.text
+          const replaced = new Set(rest)
+          body.parts = parts.filter((part) => !replaced.has(part))
+        }
+      }
+      if (approval && deliveredText === undefined) return json({error:"Review expired. Submit again."},409)
       const outbound = await prepareDashboardPrompt(
         db,
         user,
@@ -4942,7 +4972,15 @@ async function api(
         promptedId,
         body,
       )
-      return proxy(req, base, "/api/opencode", auth, JSON.stringify(outbound))
+      let response: Response | undefined
+      try {
+        response = await proxy(req, base, "/api/opencode", auth, JSON.stringify(outbound))
+        return response
+      } finally {
+        if (deliveredText !== undefined)
+          void observeMessage(db, user.id, promptedId,
+            response?.ok ? "message.afterSend" : "message.error", deliveredText)
+      }
     }
     const messageList = url.pathname.match(
       /^\/api\/opencode\/session\/([^/]+)\/message$/,

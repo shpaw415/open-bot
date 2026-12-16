@@ -7,6 +7,7 @@ import {
   type PluginManifest,
   parsePluginManifest,
   pluginPermissionSummary,
+  needsMessageConsent,
   type VendoredNpmFile,
   type VendoredVerdict,
   validateConfigValue,
@@ -256,7 +257,8 @@ async function refreshPluginUpdates(
           autoUpdate(db) === "stable" &&
           detail.plugin.status === "approved" &&
           STABLE_VERSION_RE.test(detail.plugin.version) &&
-          detail.plugin.version !== row.version
+          detail.plugin.version !== row.version &&
+          !needsMessageConsent(db.installedPlugin(user.id, row.pluginId)?.manifest as PluginManifest | undefined, detail.manifest)
         ) {
           await applyPluginInstall(db, user, {
             id: detail.plugin.id,
@@ -1312,7 +1314,8 @@ async function installLocalPlugin(
   if (managedPlugin(db, user.id, loaded.manifest.id)) return managedAnswer()
   if (reinstall && loaded.manifest.id !== reinstall.id) return changedReview()
   const currentPolicy = policy(db)
-  if (currentPolicy === "manual" && !confirm) {
+  const previous = db.installedPlugin(user.id, loaded.manifest.id)
+  if (!confirm && (currentPolicy === "manual" || needsMessageConsent(previous?.manifest as PluginManifest | undefined, loaded.manifest))) {
     return json(
       {
         needsConfirm: true,
@@ -1328,7 +1331,6 @@ async function installLocalPlugin(
     )
   }
   progress?.("reading_local_files")
-  const previous = db.installedPlugin(user.id, loaded.manifest.id)
   const reviewed =
     agent || previous?.applied.review
       ? await approvedSource(db, user.id, loaded.path, true)
@@ -1897,7 +1899,10 @@ export function handlePlugins(
         if (review && review.reviewDigest !== body.reviewDigest)
           return changedReview()
         const currentPolicy = policy(db)
-        if (currentPolicy === "manual" && !confirm) {
+        if (!confirm && (currentPolicy === "manual" || needsMessageConsent(
+          db.installedPlugin(user.id, pluginId)?.manifest as PluginManifest | undefined,
+          detail.manifest,
+        ))) {
           return json(
             {
               needsConfirm: true,
