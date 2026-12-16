@@ -189,7 +189,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   useEffect(()=>{
     if(run||!active)return
     const key=(e:KeyboardEvent)=>{
-      if(e.key!=='Escape'||e.isComposing)return
+      if(e.key!=='Escape'||e.isComposing||document.querySelector('dialog[open]'))return
       e.stopImmediatePropagation();e.preventDefault()
       if(offer&&library){invite(undefined);requestAnimationFrame(()=>dialog.current?.querySelector('input')?.focus())}
       else if(library&&query){search('');dialog.current?.querySelector('input')?.focus()}

@@ -221,7 +221,7 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       void audio.say(line,'laya',lang,()=>{if(!disposed)void audio.say(line,'browser',lang,()=>schedule(delay))})
     }
     return ()=>{disposed=true;clearTimeout(timer);audio.dispose();speak(false)}
-  },[s.id,paused,retry,voice,ready,missing,fr,away,more,compact])
+  },[s.id,paused,retry,voice,live,ready,missing,fr,away,more,compact])
   useEffect(()=>{
     function key(e:KeyboardEvent){
       if(e.isComposing||document.querySelector('dialog[open]'))return

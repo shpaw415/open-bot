@@ -12,7 +12,7 @@ const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
 const lines = [
   t('Welcome back! What are you working on?', 'Bon retour ! Sur quoi travailles-tu ?'),
   t('I need an opening for my talk.', 'Je cherche une introduction pour ma présentation.'),
-  t('Start with a question. What surprised you most about your topic ?', 'Commence par une question. Qu’est-ce qui t’a le plus surpris dans ton sujet ?'),
+  t('Start with a question. What surprised you most about your topic?', 'Commence par une question. Qu’est-ce qui t’a le plus surpris dans ton sujet ?'),
 ]
 
 async function play() {
@@ -46,6 +46,7 @@ async function play() {
   }
 }
 
+let liveActive = false
 async function offerLive() {
   const api = window.openbot
   if (!api?.voice) return
@@ -62,12 +63,17 @@ async function offerLive() {
     live.textContent = label
     live.hidden = false
     live.onclick = async () => {
-      live.disabled = orb.disabled = true
+      liveActive = true
+      live.disabled = true
+      if (!document.body.classList.contains('floating')) orb.disabled = true
       status.textContent = t('Review the request in Open-bot.', 'Vérifiez la demande dans Open-bot.')
       try {
         const session = await api.voice.start({
           personality: 'user', language: 'auto', maxDurationSeconds: seconds,
-          instructions: 'Help me rehearse the opening of a talk. Keep your replies brief.',
+          instructions: t(
+            'Help me rehearse the opening of a talk. Keep your replies brief.',
+            'Aide-moi à répéter l’introduction d’une présentation. Garde tes réponses brèves.',
+          ),
         })
         live.disabled = false
         live.textContent = t('End live session', 'Terminer l’appel')
@@ -79,6 +85,7 @@ async function offerLive() {
         session.on('speaking', () => { orb.dataset.phase = 'reply' })
         session.on('transcript', ({ text }) => { status.textContent = text })
         session.on('ended', () => {
+          liveActive = false
           delete orb.dataset.phase
           status.textContent = start
           orb.disabled = false
@@ -86,6 +93,7 @@ async function offerLive() {
           void offerLive()
         })
       } catch {
+        liveActive = false
         status.textContent = t('Live voice didn’t start. Tap the orb for a sample.', 'L’appel n’a pas démarré. Touchez la bulle pour une simulation.')
         live.disabled = orb.disabled = false
       }
@@ -126,6 +134,7 @@ else {
     const label = expanded ? start : t('Open Floating Voice', 'Ouvrir Floating Voice')
     orb.title = label
     orb.setAttribute('aria-label', label)
+    orb.disabled = expanded && liveActive
     orb.onclick = expanded ? play : () => floating.expand()
   }
   panel(!floating)

@@ -19,14 +19,10 @@ import {
   vikingProviderReady,
 } from "@open-bot/db"
 import { handleAdmin } from "./admin"
-import { handleModelInventory } from "./model-inventory-route"
 import { questionAnswer, waitingForAnswer } from "./agent-questions"
 import { handleKeys, isKeysRequest, keysTeamLocked } from "./api-keys"
 import { desktopAppCatalog, launchDesktopApp } from "./apps"
 import { handleBackupApi } from "./backup-api"
-import {handleTours} from './tours'
-import {handlePacks} from './team-packs'
-import {ensureEssentialPacks} from './pack-sync'
 import { handleCatalogDirs } from "./catalog-dirs"
 import {
   type CliId,
@@ -36,7 +32,6 @@ import {
   isCliProviderId,
 } from "./cli-bridge/providers"
 import { handleCouncils, isCouncilPath } from "./councils"
-import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import {
   cleanupGuardSharedThread,
   cronModelFields,
@@ -102,7 +97,6 @@ import {
 import { cookieSecure, names, trustProxy, webDist } from "./env"
 import type { EventHub, EventsSocketData, Upstream } from "./events"
 import { HttpError, httpErrorResponse } from "./http-error"
-import { bindInferenceHub } from "./inference-restart"
 import {
   imageAuthReady,
   imageProviderById,
@@ -110,6 +104,7 @@ import {
   imageProviders,
 } from "./image-providers"
 import { handleImprovementPost } from "./improvements"
+import { bindInferenceHub } from "./inference-restart"
 import {
   fillImageFromVault,
   fillModel3dFromVault,
@@ -136,18 +131,24 @@ import {
   SUPPORTED_LANGUAGES,
 } from "./language"
 import { handleLlm } from "./llm"
-import { managedModels, managedSettings } from "./managed-ai"
-import { inferenceSettings, inferenceConfig, pluginPrefix } from "./plugin-providers"
 import {
   createLoginUrlScanner,
   isLocalUrl,
   parseLocalCallbackUrl,
 } from "./login-urls"
+import { managedModels, managedSettings } from "./managed-ai"
 import { handleMcp } from "./mcp"
 import { handleMedia, isMediaRequest, pluginThreadImages } from "./media-vault"
+import {
+  handleMessageMiddleware,
+  interceptMessage,
+  middlewareEnabled,
+  observeMessage,
+} from "./message-middleware"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { serveMessageSync } from "./messages-sync"
 import { trimDashboardMessages } from "./messages-trim"
+import { handleModelInventory } from "./model-inventory-route"
 import {
   model3dAuthReady,
   model3dProviderById,
@@ -162,6 +163,7 @@ import {
   type ProviderModel,
 } from "./openai-oauth-broker"
 import { effectiveProto, insecureRedirect } from "./origin-guard"
+import { ensureEssentialPacks } from "./pack-sync"
 import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
 import {
@@ -171,7 +173,7 @@ import {
   isPluginDbPath,
 } from "./plugin-db"
 import { dispatchPluginLifecycle } from "./plugin-hooks"
-import { updatePluginPresence } from "./plugin-presence"
+import { handlePluginInteractions } from "./plugin-interactions"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
   handlePluginActionBadge,
@@ -186,10 +188,15 @@ import {
   wakeDesktopForPage,
   withFrameQuery,
 } from "./plugin-pages"
+import { updatePluginPresence } from "./plugin-presence"
+import {
+  inferenceConfig,
+  inferenceSettings,
+  pluginPrefix,
+} from "./plugin-providers"
 import { pluginSecretsFor } from "./plugin-secret-store"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
-import { handlePluginInteractions } from "./plugin-interactions"
 import {
   pluginVaultKeys,
   resyncPluginsForLanguage,
@@ -220,7 +227,6 @@ import {
   slugifyName,
 } from "./projects"
 import { prepareDashboardPrompt } from "./prompt-send"
-import { handleMessageMiddleware, interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import {
   desktopReports,
   isReportStatus,
@@ -247,6 +253,8 @@ import {
   setScreenHold,
 } from "./screens"
 import { secretRequests } from "./secret-requests"
+import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
+import { handleSetup, initializeSetup, isSetupPath, setupMe } from "./setup"
 import { sh } from "./shell"
 import {
   handleSkills,
@@ -272,10 +280,14 @@ import {
   teamWriteLocked,
 } from "./team"
 import { refreshTeamOpencodeAuth } from "./team-apply"
+import { handlePacks } from "./team-packs"
 import { handleThreadDirs } from "./thread-dirs"
 import { askThread, resumeThread, withCoordinators } from "./thread-questions"
-import { closeBrowserSignIns, handleSignIn } from "./secure-sign-in"
-import { handleThreadQueue, isThreadQueuePath, ordinaryMessageThread } from "./thread-queue"
+import {
+  handleThreadQueue,
+  isThreadQueuePath,
+  ordinaryMessageThread,
+} from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
 import {
@@ -293,6 +305,7 @@ import {
   relayTargetError,
   visibleRecentThreads,
 } from "./threads"
+import { handleTours } from "./tours"
 import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
 import {
   handleTwoFactor,
@@ -332,6 +345,15 @@ const vikingHealthAgentAnswers = new Map<
 >()
 
 import {
+  type CompanionSocket,
+  handleCompanionContext,
+  handleCompanionOffer,
+  openCompanionStream,
+  prepareCompanionSocket,
+} from "./companion"
+import { companionTasks } from "./companion-tasks"
+import { experiences } from "./experiences"
+import {
   listUserProjectsWithShared,
   parseSharedProjectApiId,
   resolveUserProject,
@@ -340,6 +362,7 @@ import {
   sharedProjectApiId,
   usersWithSharedProjectAccess,
 } from "./shared-projects"
+import { type DictationSocket, openDictation } from "./stt-stream"
 import { handleVikingRestGateway } from "./viking-gateway"
 import { handleVikingMcp } from "./viking-mcp"
 import {
@@ -377,8 +400,8 @@ import {
 } from "./viking-target"
 import { COMPANY_ACCOUNT_ID } from "./viking-uri"
 import { vikingUserKey } from "./viking-user"
-import { experiences } from "./experiences"
 import { handleVikingUserRoutes, isVikingUserRoute } from "./viking-user-routes"
+import { sttStreaming } from "./voice-catalog"
 import {
   applyVoicePatch,
   canonicalVoiceProviderId,
@@ -398,9 +421,11 @@ import {
   voiceSharedFieldsPresent,
   voiceVaultSlug,
 } from "./voice-providers"
-import { sttStreaming } from "./voice-catalog"
-import { serviceSpeech, serviceTranscription, voiceService } from "./voice-service"
-import { openDictation, type DictationSocket } from "./stt-stream"
+import {
+  serviceSpeech,
+  serviceTranscription,
+  voiceService,
+} from "./voice-service"
 import {
   applyWatchdogPatch,
   findingPublic,
@@ -455,7 +480,13 @@ type TermSocket = {
 
 type EventsSocket = EventsSocketData
 
-type SocketData = ProxySocket | LoginSocket | TermSocket | EventsSocket | DictationSocket
+type SocketData =
+  | ProxySocket
+  | LoginSocket
+  | TermSocket
+  | EventsSocket
+  | DictationSocket
+  | CompanionSocket
 
 type LoginSession = {
   id: string
@@ -894,7 +925,8 @@ async function createOpencodeSession(
       threadPick = null
     if (threadPick) {
       const invalid = await validateModelChoice(db, userId, threadPick)
-      if (invalid && threadPick.providerID?.startsWith(pluginPrefix)) return json({ error: invalid }, 409)
+      if (invalid && threadPick.providerID?.startsWith(pluginPrefix))
+        return json({ error: invalid }, 409)
       if (invalid) threadPick = null
     }
   }
@@ -1377,7 +1409,7 @@ async function ensure(user: User, db: Db) {
     resolveDesktopSharedVikingMode(db),
     resolveUserSharedProjectMounts(db, user.id),
   )
-  await ensureEssentialPacks(db,user.id)
+  await ensureEssentialPacks(db, user.id)
   opencodeBases.delete(user.id)
   db.touchDesktop(user.id)
   return desktop
@@ -1561,7 +1593,14 @@ export function createServer(
         }
         if (url.pathname === "/api/build") return json({ build: uiBuildId() })
         if (url.pathname.startsWith("/api/"))
-          return await api(req, url, db, hub, () => server.timeout(req, 0), server)
+          return await api(
+            req,
+            url,
+            db,
+            hub,
+            () => server.timeout(req, 0),
+            server,
+          )
         if (url.pathname.startsWith("/desktop/"))
           return await desktopProxy(req, url, server, db)
         // A browser landing on the internal http origin would get a login
@@ -1591,6 +1630,10 @@ export function createServer(
       open(ws) {
         if (ws.data.kind === "dictation") {
           ws.data.stream = openDictation(ws, ws.data)
+          return
+        }
+        if (ws.data.kind === "companion") {
+          ws.data.stream = openCompanionStream(ws, ws.data)
           return
         }
         if (ws.data.kind === "events") {
@@ -1632,7 +1675,10 @@ export function createServer(
         upstream.addEventListener("close", () => ws.close())
       },
       message(ws, message) {
-        if (ws.data.kind === "dictation") return ws.data.stream?.message(message)
+        if (ws.data.kind === "dictation")
+          return ws.data.stream?.message(message)
+        if (ws.data.kind === "companion")
+          return ws.data.stream?.message(message)
         if (ws.data.kind === "events") return
         if (ws.data.kind === "login") {
           writeLogin(ws, message)
@@ -1651,6 +1697,7 @@ export function createServer(
       },
       close(ws) {
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
+        if (ws.data.kind === "companion") return ws.data.stream?.close()
         if (ws.data.kind === "events") {
           hub.detach(ws)
           const { userId } = ws.data
@@ -2014,9 +2061,18 @@ async function api(
   // (dashboard.database): authenticated by the page token the control plane
   // injects into what it proxies to that server — it names the user's
   // plugin. Neither a session nor the agent token reaches these routes.
-  if (url.pathname === "/api/plugins/interactions" &&
-      (req.headers.has("x-open-bot-page-token") || req.headers.has("authorization"))) {
-    return handlePluginInteractions(req, db, hub, "token", userFromLlmToken(req, db)?.id)
+  if (
+    url.pathname === "/api/plugins/interactions" &&
+    (req.headers.has("x-open-bot-page-token") ||
+      req.headers.has("authorization"))
+  ) {
+    return handlePluginInteractions(
+      req,
+      db,
+      hub,
+      "token",
+      userFromLlmToken(req, db)?.id,
+    )
   }
   if (isPluginDbPagePath(url.pathname))
     return handlePluginDbPage(req, url, db, hub)
@@ -2124,10 +2180,11 @@ async function api(
     url.pathname === "/api/thread-dirs" ||
     url.pathname.startsWith("/api/thread-dirs/")
   const isCatalogDirsPath = url.pathname.startsWith("/api/catalog/dirs")
-  const toursPath = url.pathname === '/api/tours'
-  const packsPath = url.pathname === '/api/team-packs'
+  const toursPath = url.pathname === "/api/tours"
+  const packsPath = url.pathname === "/api/team-packs"
   const isSkillsPath = isSkillsRequest(url.pathname)
-  const isExperienceAgent = url.pathname === "/api/experiences/agent" && req.method === "POST"
+  const isExperienceAgent =
+    url.pathname === "/api/experiences/agent" && req.method === "POST"
   const isCouncilsPath = isCouncilPath(url.pathname)
   const isDelegations = isDelegationsPath(url.pathname)
   const isPluginPath =
@@ -2226,8 +2283,14 @@ async function api(
         if (handled) return handled
         return json({ error: "not found" }, 404)
       }
-      if(toursPath)return handleTours(req,url,db,agent,true,(nonce: string)=>hub.emit(agent.id,{type:'tours.context',properties:{nonce}}))
-      if(packsPath){holdOpen?.();return handlePacks(req,db,agent,true,hub)}
+      if (toursPath)
+        return handleTours(req, url, db, agent, true, (nonce: string) =>
+          hub.emit(agent.id, { type: "tours.context", properties: { nonce } }),
+        )
+      if (packsPath) {
+        holdOpen?.()
+        return handlePacks(req, db, agent, true, hub)
+      }
       if (isCatalogDirsPath) {
         const handled = handleCatalogDirs(req, url, db, agent, hub)
         if (handled) return handled
@@ -2346,7 +2409,8 @@ async function api(
   if (
     url.pathname === "/api/message-middleware" &&
     (req.method === "GET" || req.method === "PUT")
-  ) return await handleMessageMiddleware(req, db, user.id)
+  )
+    return await handleMessageMiddleware(req, db, user.id)
   if (inventory) {
     holdOpen?.()
     return handleModelInventory(req, url, db, user)
@@ -2354,9 +2418,15 @@ async function api(
   // Authenticated desktop calls can wait for the same cold start. Keep the
   // listener alive through that wait without acquiring a desktop here.
   if (
-    isSkillsPath || isCouncilsPath || isThreadPath || isOpencodeRead ||
-    isMedia || isThreadQueuePath(url.pathname) ||
-    /^\/api\/(projects|mcp|providers|models?|thinking|reports|hardware|opencode|desktop)(\/|$)/.test(url.pathname) ||
+    isSkillsPath ||
+    isCouncilsPath ||
+    isThreadPath ||
+    isOpencodeRead ||
+    isMedia ||
+    isThreadQueuePath(url.pathname) ||
+    /^\/api\/(projects|mcp|providers|models?|thinking|reports|hardware|opencode|desktop)(\/|$)/.test(
+      url.pathname,
+    ) ||
     url.pathname === "/api/preview/frame" ||
     url.pathname === "/api/personas/skill-catalog" ||
     /^\/api\/workspace\/(image|video|model3d|file)$/.test(url.pathname)
@@ -2415,8 +2485,37 @@ async function api(
     holdOpen?.()
     return handleSetup(req, url, db, user)
   }
-  if(toursPath){holdOpen?.();return handleTours(req,url,db,user)}
-  if(packsPath){holdOpen?.();return handlePacks(req,db,user,false,hub)}
+  if (toursPath) {
+    holdOpen?.()
+    return handleTours(req, url, db, user)
+  }
+  if (url.pathname === "/api/companion" && req.method === "GET") {
+    return handleCompanionOffer(url, db, user)
+  }
+  if (url.pathname === "/api/companion/ws") {
+    if (req.headers.get("origin") !== rpInfoFor(req, url, db).origin) {
+      return json({ error: "invalid_origin" }, 403)
+    }
+    if (!server || req.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return json({ error: "websocket_required" }, 400)
+    }
+    const prepared = await prepareCompanionSocket(url, db, user)
+    if (!prepared.ok) return prepared.response
+    const ok = server.upgrade(req, { data: prepared.data })
+    return ok ? undefined : json({ error: "upgrade_failed" }, 400)
+  }
+  if (url.pathname === "/api/companion/tasks") {
+    holdOpen?.()
+    return companionTasks(req, db, user.id, hub)
+  }
+  if (url.pathname === "/api/companion/context") {
+    holdOpen?.()
+    return handleCompanionContext(req, db, user)
+  }
+  if (packsPath) {
+    holdOpen?.()
+    return handlePacks(req, db, user, false, hub)
+  }
   if (isCatalogDirsPath) {
     const handled = handleCatalogDirs(req, url, db, user, hub)
     if (handled) return handled
@@ -2530,11 +2629,20 @@ async function api(
       req.headers.get("sec-fetch-site") === "cross-site"
     )
       return json({ error: "forbidden" }, 403)
-    const signIn = /^\/api\/questions\/([a-f0-9-]+)\/sign-in$/.exec(url.pathname)
+    const signIn = /^\/api\/questions\/([a-f0-9-]+)\/sign-in$/.exec(
+      url.pathname,
+    )
     if (signIn?.[1]) {
       holdOpen?.()
-      return handleSignIn(req, db, hub, signIn[1], user.id, sha256(readCookie(req)),
-        q => void resumeThread(db, hub, q).catch(() => {}))
+      return handleSignIn(
+        req,
+        db,
+        hub,
+        signIn[1],
+        user.id,
+        sha256(readCookie(req)),
+        (q) => void resumeThread(db, hub, q).catch(() => {}),
+      )
     }
     const body = await readJson(req)
     if (url.pathname === "/api/questions/shown") {
@@ -2552,8 +2660,12 @@ async function api(
     if (!match?.[1]) return json({ error: "not found" }, 404)
     const q = db.userQuestion(match[1], user.id)
     if (!q) return json({ error: "question not found" }, 404)
-    const answer = q.source === "cron" && q.messageId.startsWith("guard:") && body.action === "reply"
-      ? undefined : questionAnswer(q.spec, body)
+    const answer =
+      q.source === "cron" &&
+      q.messageId.startsWith("guard:") &&
+      body.action === "reply"
+        ? undefined
+        : questionAnswer(q.spec, body)
     if (answer === undefined)
       return json(
         { error: "Réponse invalide. Ne transmettez pas de secret." },
@@ -2801,7 +2913,14 @@ async function api(
     }
     if (body.passive !== undefined && typeof body.passive !== "boolean")
       return json({ error: "bad passive flag" }, 400)
-    const minted = mintPageFrameToken(user.id, pluginId, rest, Date.now(), undefined, body.passive === true)
+    const minted = mintPageFrameToken(
+      user.id,
+      pluginId,
+      rest,
+      Date.now(),
+      undefined,
+      body.passive === true,
+    )
     // The frame URL carries the host-wide language (and, when the shell
     // sends one, the stable per-tab `obtab` context id — #27): the framed
     // document request forwards them to the plugin server (same query
@@ -2841,25 +2960,60 @@ async function api(
   if (url.pathname === "/api/desktop/screen/live" && req.method === "POST") {
     holdOpen?.()
     const { sessionId, sdp } = await readJson(req)
-    if (typeof sdp !== "string" || !sdp.startsWith("v=0") || sdp.length > 32768 || typeof sessionId !== "string") {
+    if (
+      typeof sdp !== "string" ||
+      !sdp.startsWith("v=0") ||
+      sdp.length > 32768 ||
+      typeof sessionId !== "string"
+    ) {
       throw new HttpError(400, "Invalid screen offer", "invalid_offer")
     }
     // Direct WebRTC sessions cannot enforce the shared model/quota policy.
-    if (getTeamConfig(db).mode === "team") throw new HttpError(403, "Live Assist requires personal mode", "team_locked")
+    if (getTeamConfig(db).mode === "team")
+      throw new HttpError(
+        403,
+        "Live Assist requires personal mode",
+        "team_locked",
+      )
     const vault = effectiveUserKey(db, user.id, "openai")
-    if (!vault?.apiKey || (vault.baseUrl && !/^https:\/\/api\.openai\.com(\/v1)?\/?$/.test(vault.baseUrl))) {
-      throw new HttpError(400, "Set a direct OpenAI API key in Config → Keys", "openai_key_required")
+    if (
+      !vault?.apiKey ||
+      (vault.baseUrl &&
+        !/^https:\/\/api\.openai\.com(\/v1)?\/?$/.test(vault.baseUrl))
+    ) {
+      throw new HttpError(
+        400,
+        "Set a direct OpenAI API key in Config → Keys",
+        "openai_key_required",
+      )
     }
-    if ((await screenHeldBounded(user.id, sessionId)) !== "held") throw new HttpError(409, "Take control first", "screen_not_held")
+    if ((await screenHeldBounded(user.id, sessionId)) !== "held")
+      throw new HttpError(409, "Take control first", "screen_not_held")
     const form = new FormData()
     form.set("sdp", sdp)
-    form.set("session", JSON.stringify({ type: "realtime", model: "gpt-realtime", output_modalities: ["text"], audio: { input: { turn_detection: null } } }))
+    form.set(
+      "session",
+      JSON.stringify({
+        type: "realtime",
+        model: "gpt-realtime",
+        output_modalities: ["text"],
+        audio: { input: { turn_detection: null } },
+      }),
+    )
     const answer = await fetch("https://api.openai.com/v1/realtime/calls", {
-      method: "POST", headers: { Authorization: `Bearer ${vault.apiKey}` }, body: form,
-      redirect: "error", signal: AbortSignal.any([req.signal, AbortSignal.timeout(15000)]),
+      method: "POST",
+      headers: { Authorization: `Bearer ${vault.apiKey}` },
+      body: form,
+      redirect: "error",
+      signal: AbortSignal.any([req.signal, AbortSignal.timeout(15000)]),
     }).catch(() => null)
     const reply = answer?.ok ? await answer.text() : ""
-    if (!reply.startsWith("v=0")) throw new HttpError(502, `OpenAI Realtime unavailable (${answer?.status ?? "connection failed"})`, "live_unavailable")
+    if (!reply.startsWith("v=0"))
+      throw new HttpError(
+        502,
+        `OpenAI Realtime unavailable (${answer?.status ?? "connection failed"})`,
+        "live_unavailable",
+      )
     return json({ sdp: reply })
   }
   if (url.pathname === "/api/desktop/screen/hold" && req.method === "GET") {
@@ -2948,7 +3102,10 @@ async function api(
     holdOpen?.()
     if (url.searchParams.get("passive") !== "1") await ensure(user, db)
     else if ((await desktopPhase(user.id)) !== "running")
-      return json({ error: "Bureau en veille. Actualisez pour le démarrer." }, 503)
+      return json(
+        { error: "Bureau en veille. Actualisez pour le démarrer." },
+        503,
+      )
     const processes = await desktopProcessesOrUnknown(user.id, 8000)
     if (!processes) return json({ error: "Process list unavailable" }, 502)
     return json({ processes }, 200, { "cache-control": "no-store" })
@@ -2994,7 +3151,10 @@ async function api(
   if (url.pathname === "/api/hardware" && req.method === "GET") {
     if (url.searchParams.get("passive") !== "1") await ensure(user, db)
     else if ((await desktopPhase(user.id)) !== "running")
-      return json({ error: "Bureau en veille. Actualisez pour le démarrer." }, 503)
+      return json(
+        { error: "Bureau en veille. Actualisez pour le démarrer." },
+        503,
+      )
     return json(await hardwareStats(user.id, db))
   }
   if (url.pathname === "/api/desktop/apps/launch" && req.method === "POST") {
@@ -3041,7 +3201,7 @@ async function api(
     })
     const personal = db
       .getUserKeys(user.id)
-      .filter(key => !key.slug.startsWith("inference:"))
+      .filter((key) => !key.slug.startsWith("inference:"))
       .filter((key) => !shared || !catalogSlugs.has(key.slug))
       .map(entry)
     const entries = shared
@@ -3487,7 +3647,11 @@ async function api(
       : saved.ttsModel
     return json({
       providers: voiceProvidersPublic(),
-      sttStreaming: sttStreaming(stt || resolved.sttSource === "missing" ? null : parseSttConfig(resolved.value)),
+      sttStreaming: sttStreaming(
+        stt || resolved.sttSource === "missing"
+          ? null
+          : parseSttConfig(resolved.value),
+      ),
       stt: {
         ready: stt ? stt !== "stale" : voiceReady(resolved.value, "stt"),
         override: stt === "stale" ? {} : stt ? { model: stt.model } : null,
@@ -3678,11 +3842,18 @@ async function api(
   }
   const streamStt = url.pathname === "/api/stt/stream" && req.method === "GET"
   if (streamStt || (url.pathname === "/api/stt" && req.method === "POST")) {
-    if (streamStt && req.headers.get("origin") !== rpInfoFor(req, url, db).origin) {
+    if (
+      streamStt &&
+      req.headers.get("origin") !== rpInfoFor(req, url, db).origin
+    ) {
       return json({ error: "invalid origin" }, 403)
     }
     const service = voiceService(db, user.id, "stt")
-    if (service === "stale") return json({ error: "Select an available STT model in Config → Providers" }, 409)
+    if (service === "stale")
+      return json(
+        { error: "Select an available STT model in Config → Providers" },
+        409,
+      )
     const resolved = resolveVoiceConfig(db, user.id)
     if (!service && !resolved.value.sttProvider) {
       return json({ error: "configure a speech-to-text provider first" }, 400)
@@ -3701,10 +3872,19 @@ async function api(
       )
     }
     if (streamStt) {
-      if (service || !sttConfig || sttStreaming(sttConfig) === "none") return json({ error: "streaming unavailable" }, 400)
-      if (server?.upgrade(req, {
-        data: { kind: "dictation", userId: user.id, config: sttConfig, language: resolved.value.language },
-      })) return
+      if (service || !sttConfig || sttStreaming(sttConfig) === "none")
+        return json({ error: "streaming unavailable" }, 400)
+      if (
+        server?.upgrade(req, {
+          data: {
+            kind: "dictation",
+            userId: user.id,
+            config: sttConfig,
+            language: resolved.value.language,
+          },
+        })
+      )
+        return
       return json({ error: "websocket required" }, 400)
     }
     const form = await req.formData().catch(() => null)
@@ -3718,9 +3898,19 @@ async function api(
     holdOpen?.()
     if (service) {
       try {
-        return json({ text: await serviceTranscription(service, file, resolved.value.language, req.signal) })
+        return json({
+          text: await serviceTranscription(
+            service,
+            file,
+            resolved.value.language,
+            req.signal,
+          ),
+        })
       } catch {
-        return json({ error: "Transcription failed with the selected STT model" }, 502)
+        return json(
+          { error: "Transcription failed with the selected STT model" },
+          502,
+        )
       }
     }
     const audio = new Uint8Array(await file.arrayBuffer())
@@ -3749,13 +3939,20 @@ async function api(
     const text = String(body.text ?? "")
     if (!text.trim()) return json({ error: "text is required" }, 400)
     const service = voiceService(db, user.id, "tts")
-    if (service === "stale") return json({ error: "Select an available TTS model in Config → Providers" }, 409)
+    if (service === "stale")
+      return json(
+        { error: "Select an available TTS model in Config → Providers" },
+        409,
+      )
     if (service) {
       holdOpen?.()
       try {
         return await serviceSpeech(service, text, req.signal)
       } catch {
-        return json({ error: "Speech synthesis failed with the selected TTS model" }, 502)
+        return json(
+          { error: "Speech synthesis failed with the selected TTS model" },
+          502,
+        )
       }
     }
     const resolved = resolveVoiceConfig(db, user.id)
@@ -4065,7 +4262,10 @@ async function api(
       const base = await opencodeBase(user.id)
       const upstream = await fetch(
         opencodeFileUrl(base, "list", project.path, path),
-        { headers: basic(desktop.opencodePassword), signal: AbortSignal.timeout(30_000) },
+        {
+          headers: basic(desktop.opencodePassword),
+          signal: AbortSignal.timeout(30_000),
+        },
       )
       if (!upstream.ok) return json({ error: "listing failed" }, 502)
       return new Response(upstream.body, {
@@ -4085,7 +4285,10 @@ async function api(
       const base = await opencodeBase(user.id)
       const upstream = await fetch(
         opencodeFileUrl(base, "content", project.path, path),
-        { headers: basic(desktop.opencodePassword), signal: AbortSignal.timeout(30_000) },
+        {
+          headers: basic(desktop.opencodePassword),
+          signal: AbortSignal.timeout(30_000),
+        },
       )
       if (!upstream.ok) return json({ error: "not found" }, 404)
       const body = (await upstream.json().catch(() => null)) as {
@@ -4182,7 +4385,10 @@ async function api(
     // catalog: an empty list reads as "no provider can be added" and
     // hides a broken desktop OpenCode (same rule as connectedModels).
     const providerJson = async (path: string) => {
-      const res = await fetch(`${base}${path}`, { headers, signal: AbortSignal.timeout(15_000) })
+      const res = await fetch(`${base}${path}`, {
+        headers,
+        signal: AbortSignal.timeout(15_000),
+      })
       if (!res.ok)
         throw new HttpError(
           502,
@@ -4218,9 +4424,14 @@ async function api(
     )
     return json({
       providers: {
-        catalog: catalog.filter((p: { id: string }) => p.id !== "open-bot-ai" && !p.id.startsWith(pluginPrefix)),
-        connected: (providers?.connected ?? []).filter((id: string) => id !== "open-bot-ai" && !id.startsWith(pluginPrefix)),
-        disabled: disabled.filter(id => !id.startsWith(pluginPrefix)),
+        catalog: catalog.filter(
+          (p: { id: string }) =>
+            p.id !== "open-bot-ai" && !p.id.startsWith(pluginPrefix),
+        ),
+        connected: (providers?.connected ?? []).filter(
+          (id: string) => id !== "open-bot-ai" && !id.startsWith(pluginPrefix),
+        ),
+        disabled: disabled.filter((id) => !id.startsWith(pluginPrefix)),
       },
       cliProviders: {
         available: cliStatus !== null,
@@ -4274,7 +4485,8 @@ async function api(
     }
     await ensure(user, db)
     const body = await readJson(req)
-    if (String(body.provider).startsWith(pluginPrefix)) return json({ error: "plugin managed" }, 409)
+    if (String(body.provider).startsWith(pluginPrefix))
+      return json({ error: "plugin managed" }, 409)
     // A provider disconnected at the config level (logout fallback) is
     // excluded by the daemon; re-enable it so this login can proceed.
     if (typeof body.provider === "string" && !isCliProviderId(body.provider)) {
@@ -4372,7 +4584,8 @@ async function api(
       )
     }
     const body = await readJson(req)
-    if (String(body.provider).startsWith(pluginPrefix)) return json({ error: "plugin managed" }, 409)
+    if (String(body.provider).startsWith(pluginPrefix))
+      return json({ error: "plugin managed" }, 409)
     const desktop = await ensure(user, db)
     if (isCliProviderId(body.provider)) {
       // CLI subscription logout: the CLI drops its own credential, then
@@ -4552,7 +4765,13 @@ async function api(
     const modelID = String(body.modelID ?? "")
     if (!providerID || !modelID)
       return json({ error: "provider and model required" }, 400)
-    if (providerID.startsWith(pluginPrefix) && !Object.hasOwn(inferenceConfig(db, user)[providerID]?.models ?? {}, modelID))
+    if (
+      providerID.startsWith(pluginPrefix) &&
+      !Object.hasOwn(
+        inferenceConfig(db, user)[providerID]?.models ?? {},
+        modelID,
+      )
+    )
       return json({ error: "Plugin provider unavailable" }, 403)
     const team = getTeamConfig(db)
     if (team.mode === "team" && team.lockModelPicker && user.role !== "admin") {
@@ -4721,7 +4940,8 @@ async function api(
     const passive = url.searchParams.get("passive") === "1"
     if (passive) {
       const phase = await desktopPhase(user.id)
-      if (phase !== "running") return json({ error: "desktop_asleep", phase }, 503)
+      if (phase !== "running")
+        return json({ error: "desktop_asleep", phase }, 503)
     }
     return json(await connectedModels(user, db, passive))
   }
@@ -5057,15 +5277,28 @@ async function api(
           : {}
       const parts = Array.isArray(body.parts) ? body.parts : []
       const authored = parts.filter(
-        (part) => part?.type === "text" && typeof part.text === "string" &&
-          !part.synthetic && !part.ignored,
+        (part) =>
+          part?.type === "text" &&
+          typeof part.text === "string" &&
+          !part.synthetic &&
+          !part.ignored,
       )
       const text = authored.map((part) => part.text).join("\n")
       let deliveredText: string | undefined
       const approval = req.headers.get("x-open-bot-message-approval")
-      if (text.trim() && (approval || middlewareEnabled(db, user.id)) && await ordinaryMessageThread(db, user.id, promptedId, { base, headers: auth })) {
+      if (
+        text.trim() &&
+        (approval || middlewareEnabled(db, user.id)) &&
+        (await ordinaryMessageThread(db, user.id, promptedId, {
+          base,
+          headers: auth,
+        }))
+      ) {
         const result = await interceptMessage(
-          db, user.id, promptedId, text,
+          db,
+          user.id,
+          promptedId,
+          text,
           ["message.beforeSend", "message.beforeDispatch"],
           req.headers.get("x-open-bot-message-approval") ?? undefined,
         )
@@ -5078,7 +5311,8 @@ async function api(
           body.parts = parts.filter((part) => !replaced.has(part))
         }
       }
-      if (approval && deliveredText === undefined) return json({error:"Review expired. Submit again."},409)
+      if (approval && deliveredText === undefined)
+        return json({ error: "Review expired. Submit again." }, 409)
       const outbound = await prepareDashboardPrompt(
         db,
         user,
@@ -5090,12 +5324,23 @@ async function api(
       )
       let response: Response | undefined
       try {
-        response = await proxy(req, base, "/api/opencode", auth, JSON.stringify(outbound))
+        response = await proxy(
+          req,
+          base,
+          "/api/opencode",
+          auth,
+          JSON.stringify(outbound),
+        )
         return response
       } finally {
         if (deliveredText !== undefined)
-          void observeMessage(db, user.id, promptedId,
-            response?.ok ? "message.afterSend" : "message.error", deliveredText)
+          void observeMessage(
+            db,
+            user.id,
+            promptedId,
+            response?.ok ? "message.afterSend" : "message.error",
+            deliveredText,
+          )
       }
     }
     const messageList = url.pathname.match(
@@ -5186,7 +5431,11 @@ async function connectedModels(user: User, db: Db, passive = false) {
   }
   const plugins = inferenceConfig(db, user)
   const connected = Array.isArray(body.connected)
-    ? body.connected.filter((id): id is string => typeof id === "string" && (!id.startsWith(pluginPrefix) || !!plugins[id]))
+    ? body.connected.filter(
+        (id): id is string =>
+          typeof id === "string" &&
+          (!id.startsWith(pluginPrefix) || !!plugins[id]),
+      )
     : []
   const connectedSet = new Set(connected)
   const catalog =
@@ -5202,7 +5451,11 @@ async function connectedModels(user: User, db: Db, passive = false) {
   for (const provider of body.all ?? []) {
     if (!provider.id || !connectedSet.has(provider.id)) continue
     for (const [modelID, info] of Object.entries(provider.models ?? {})) {
-      if (provider.id.startsWith(pluginPrefix) && !Object.hasOwn(plugins[provider.id].models, modelID)) continue
+      if (
+        provider.id.startsWith(pluginPrefix) &&
+        !Object.hasOwn(plugins[provider.id].models, modelID)
+      )
+        continue
       const variants = modelEfforts(
         modelID,
         info,
@@ -5234,8 +5487,12 @@ async function connectedModels(user: User, db: Db, passive = false) {
   if (!connectedSet.has("open-bot-ai")) return { models: gated, connected }
   const managed = await managedModels(db, user.id).catch((): string[] => [])
   return {
-    models: gated.filter(m => m.providerID !== "open-bot-ai" || managed.includes(m.modelID)),
-    connected: connected.filter(id => id !== "open-bot-ai" || managed.length > 0),
+    models: gated.filter(
+      (m) => m.providerID !== "open-bot-ai" || managed.includes(m.modelID),
+    ),
+    connected: connected.filter(
+      (id) => id !== "open-bot-ai" || managed.length > 0,
+    ),
   }
 }
 
@@ -5712,7 +5969,7 @@ function startLogin(session: LoginSession, cols: number, rows: number) {
           }
         }
       },
-      2000,
+      350,
       session,
     )
     session.urlFlush.unref?.()

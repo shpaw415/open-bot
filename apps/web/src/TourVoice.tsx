@@ -68,6 +68,11 @@ export function TourVoice({assistant,fr,step,paused,sound,auto,next,run}:Props) 
         </button>
       </div>
       <label>{t('Draft','Brouillon')}<textarea rows={2} defaultValue={t('Help me prepare a short talk about…','Aide-moi à préparer une présentation sur…')}/></label>
+      {step==='draft'&&<div className="tv-live-cta">
+        <button type="button" onClick={()=>window.dispatchEvent(new CustomEvent('ob-companion-open'))}>
+          {t(`Talk live with ${name}`,`Parler en direct avec ${name}`)}
+        </button>
+      </div>}
     </div>
     {modal&&<section role="dialog" aria-label={transcript} className="tv-modal">
       <header><strong>{transcript}</strong><button aria-label={t('Close transcript','Fermer la transcription')} onClick={next}>×</button></header>

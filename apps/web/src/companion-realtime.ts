@@ -275,6 +275,10 @@ export function startRealtime({ url, voice, instructions, tools, call, emit }: O
     if (type === 'error') {
       // A manual cancel may cross response.done on the wire.
       if (ready && object(event.error) && /no active response/i.test(str(event.error.message))) return
+      const code = object(event.error) ? str(event.error.code) : ''
+      if (code === 'companion_busy') return end('Session already active.')
+      if (code === 'gateway_unavailable') return end('Voice gateway unavailable.')
+      if (code === 'setup_timeout') return end('Voice setup timed out.')
       return end('The voice service reported an error.')
     }
     if (type === 'session.updated' && !ready) {
@@ -314,11 +318,14 @@ export function startRealtime({ url, voice, instructions, tools, call, emit }: O
     if (discard || userSpeaking || (responseId && active && responseId !== active)) return
     const id = str(event.item_id) || responseId || active || ''
     switch (type) {
-      case 'response.audio.delta':
+      case 'response.audio.delta': {
+        const encoded = str(event.delta)
+        if (!encoded) return
         active ||= responseId
         waiting = false
-        audio?.play(str(event.delta), str(event.item_id), Number(event.content_index) || 0)
+        audio?.play(encoded, str(event.item_id), Number(event.content_index) || 0)
         break
+      }
       case 'response.audio_transcript.delta':
       case 'response.text.delta':
         partials.set(id, (partials.get(id) ?? '') + str(event.delta))
@@ -365,7 +372,7 @@ export function startRealtime({ url, voice, instructions, tools, call, emit }: O
     if (audio?.busy) emit('audioLevel', audio.currentLevel())
     if (muted) {
       // End an open VAD turn with silence, never with captured samples.
-      if (userSpeaking) send({ type: 'input_audio_buffer.append', audio: 'A'.repeat(data.byteLength * 4 / 3) })
+      if (userSpeaking) send({ type: 'input_audio_buffer.append', audio: btoa('\0'.repeat(data.byteLength)) })
       return
     }
     const pcm = new DataView(data)

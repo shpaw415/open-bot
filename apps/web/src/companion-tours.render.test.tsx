@@ -168,3 +168,48 @@ test('leaving the voice demo only ends the showcase; missing targets and skips n
     expect(events.some(e=>e.type==='tour.step.completed')).toBe(false)
   }finally{Date.now=now;await close()}
 })
+
+test('open native dialog owns Escape without aborting an active tour or closing the tour library',async()=>{
+  const {call,act,events,close}=await mount()
+  const dialog=document.createElement('dialog')
+  dialog.setAttribute('open','')
+  document.body.append(dialog)
+  try{
+    await call('tour_start',{id,step:'intro'})
+    expect(document.querySelector('.tour-card')).not.toBeNull()
+    await act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))})
+    expect(document.querySelector('.tour-card')).not.toBeNull()
+    expect(events.some(e=>e.type==='tour.stopped')).toBe(false)
+    await call('tour_stop')
+    await act(async()=>{window.dispatchEvent(new Event('ob-tour'));await Bun.sleep(20)})
+    expect(document.querySelector('.tour-panel')).not.toBeNull()
+    await act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))})
+    expect(document.querySelector('.tour-panel')).not.toBeNull()
+  }finally{dialog.remove();await close()}
+})
+
+test('live voice prevents dashboard_highlight from auto-dismissing even when live flips true after start',async()=>{
+  const {call,act,close}=await mount()
+  const timers: { fn: () => void; ms: number; cleared: boolean }[] = []
+  const origSet = globalThis.setTimeout
+  const origClear = globalThis.clearTimeout
+  try{
+    await call('dashboard_highlight',{target:'chat.write'})
+    // Track highlight auto-dismiss timer scheduling when ob-companion-live flips true.
+    ;(globalThis as unknown as { setTimeout: typeof setTimeout }).setTimeout = ((fn: () => void, ms?: number) => {
+      const entry = { fn, ms: Number(ms ?? 0), cleared: false }
+      if (entry.ms >= 7000) timers.push(entry)
+      return origSet(fn, ms)
+    }) as typeof setTimeout
+    ;(globalThis as unknown as { clearTimeout: typeof clearTimeout }).clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      return origClear(id)
+    }) as typeof clearTimeout
+    await act(()=>{window.dispatchEvent(new CustomEvent('ob-companion-live',{detail:true}))})
+    expect(timers).toHaveLength(0)
+    expect(document.querySelector('.tour-card')).not.toBeNull()
+  }finally{
+    globalThis.setTimeout = origSet
+    globalThis.clearTimeout = origClear
+    await close()
+  }
+})

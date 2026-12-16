@@ -1,4 +1,5 @@
 import { useRef, useState } from "react"
+import { MicIcon } from "./icons"
 import { normalizeSearchText } from "./search"
 import { NAV } from "./texts"
 import "./admin-help.css"
@@ -189,7 +190,25 @@ export function Help({
   return (
     <div className="ob-scroll ob-view-enter ob-guide" lang="fr">
       <div className="ob-guide-inner">
-        <button className="tour-entry" data-ob-tour="library" onClick={()=>window.dispatchEvent(new Event('ob-tour'))}>✧ {en?'Guided Tours':'Visites guidées'} →</button>
+        <div className="ob-guide-actions" style={{ marginBottom: 12 }}>
+          <button
+            className="tour-entry"
+            data-ob-tour="library"
+            onClick={() => window.dispatchEvent(new Event("ob-tour"))}
+          >
+            ✧ {en ? "Guided Tours" : "Visites guidées"} →
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              window.dispatchEvent(new CustomEvent("ob-companion-open"))
+            }
+            style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+          >
+            <MicIcon width={16} height={16} aria-hidden="true" />
+            {en ? "Voice assistant" : "Assistant vocal"}
+          </button>
+        </div>
         <h1>{NAV.help}</h1>
         <p>
           Recherchez une réponse ou ouvrez directement l’outil dont vous avez

@@ -8,7 +8,12 @@ import { ChevronDownIcon, CloseIcon, DescriptionIcon, MicIcon, PauseIcon, Schedu
 import { threadInfo } from "./thread-info"
 import "./companion.css"
 
-type Props = { account: string; fr: boolean; thread: string | null }
+type Props = {
+  account: string
+  fr: boolean
+  thread: string | null
+  onOpenThread?: (threadId: string) => void
+}
 type Availability = Parameters<typeof startCompanion>[0]["availability"]
 type Controls = { stop(): void; mute(value: boolean): void; interrupt(): void }
 type RequestDetail = {
@@ -23,14 +28,16 @@ type RequestDetail = {
 type Choices = { seconds: number; tools: boolean; threadId?: string; share: boolean }
 type Line = { role: "user" | "assistant"; text: string }
 type Phase = "connecting" | "ready" | "listening" | "thinking" | "speaking" | "interrupted"
+type TaskItem = { taskId: string; threadId?: string; status: string; text?: string }
+type QuestionItem = { id: number; name: string; description: string; answer: (yes: boolean) => void }
 type Call = Choices & {
   phase: Phase
   started: number
   muted: boolean
   controls: Controls
   lines: Line[]
-  task?: { status: string; text?: string }
-  question?: { name: string; description: string; answer: (yes: boolean) => void }
+  tasks: TaskItem[]
+  question?: QuestionItem
 }
 type Request = {
   id: number
@@ -39,7 +46,15 @@ type Request = {
   close: () => void
   start: (choices: Choices) => void
 }
-type View = { request: Request; availability?: Availability; limit?: number; error?: string; call?: Call }
+type ErrorKind = "unavailable" | "insufficient_credits" | "transient"
+type View = {
+  request: Request
+  availability?: Availability
+  limit?: number
+  error?: string
+  errorKind?: ErrorKind
+  call?: Call
+}
 type Translate = (en: string, fr: string) => string
 
 function clock(seconds: number) {
@@ -49,6 +64,37 @@ function clock(seconds: number) {
 // A disconnected frame must not prevent settlement, microphone release or a later call.
 function notify(send: () => void) {
   try { send() } catch { /* receiver gone */ }
+}
+
+function localizeError(raw: string | undefined, t: Translate): string {
+  switch (raw) {
+    case "Session already active.":
+      return t("A live voice call is already active.", "Un appel vocal est déjà en cours.")
+    case "Voice gateway unavailable.":
+    case "Voice connection failed.":
+      return t("Could not reach the voice service. Try again.", "Service vocal injoignable. Réessayez.")
+    case "Voice setup timed out.":
+      return t("Voice setup timed out. Try again.", "Délai de connexion vocale dépassé. Réessayez.")
+    case "Voice connection unavailable or too slow.":
+    case "Could not send voice data.":
+      return t("Voice connection was interrupted.", "La connexion vocale a été interrompue.")
+    case "Voice connection closed.":
+      return t("The voice connection closed unexpectedly.", "La connexion vocale s’est fermée de façon inattendue.")
+    case "Could not start audio playback.":
+      return t("Could not start audio playback in this browser.", "Impossible de démarrer la lecture audio dans ce navigateur.")
+    case "Microphone disconnected.":
+      return t("Your microphone was disconnected.", "Votre microphone a été déconnecté.")
+    case "Microphone processing failed.":
+      return t("Microphone audio processing failed.", "Le traitement audio du microphone a échoué.")
+    case "Could not start voice. Check microphone access and browser audio support.":
+      return t("Could not start voice. Check microphone access and browser audio support.", "Impossible de démarrer la voix. Vérifiez l’accès au micro et le support audio du navigateur.")
+    case "Voice response failed.":
+    case "The voice service reported an error.":
+    case "Could not process voice data.":
+      return t("The voice service reported an error.", "Le service vocal a signalé une erreur.")
+    default:
+      return raw || t("Couldn’t connect to live voice.", "Connexion vocale impossible.")
+  }
 }
 
 function useCompanion(thread: string | null, t: Translate) {
@@ -71,7 +117,8 @@ function useCompanion(thread: string | null, t: Translate) {
     let availability: Availability | undefined, limit = 0
     let live: Controls | undefined, started = false, ready = false, settled = false
     let timer: number, connecting: number
-    let answer: Call["question"]
+    const confirmQueue: QuestionItem[] = []
+    let questionSeq = 0
     const active = () => current.current === request
     const update = (patch: Partial<Call>) => setView(v => v?.request === request && v.call
       ? { ...v, call: { ...v.call, ...patch } } : v)
@@ -81,22 +128,22 @@ function useCompanion(thread: string | null, t: Translate) {
       settled = true
       notify(() => reject?.(Error(reason)))
     }
-    function finish(reason: string, error?: string) {
+    function finish(reason: string, error?: string, errorKind?: ErrorKind) {
       if (!active()) return
       current.current = null
       window.clearTimeout(timer)
       window.clearTimeout(connecting)
       fetcher.abort()
       signal?.removeEventListener("abort", close)
-      answer?.answer(false)
+      while (confirmQueue.length) confirmQueue.shift()?.answer(false)
       notify(() => live?.stop())
-      setView(error ? { request, error } : undefined)
+      setView(error ? { request, error, errorKind } : undefined)
       refuse(reason)
       if (started) notify(() => emit?.(error ? "error" : "ended"))
     }
     function close() { finish("companion_cancelled") }
-    function failed(message?: string) {
-      finish("companion_error", message || t("Couldn’t connect to live voice.", "Connexion vocale impossible."))
+    function failed(message?: string, kind: ErrorKind = "transient") {
+      finish("companion_error", localizeError(message, t), kind)
     }
 
     setView({ request })
@@ -107,7 +154,25 @@ function useCompanion(thread: string | null, t: Translate) {
       if (!active()) return
       window.clearTimeout(timer)
       if (a.available === false) {
-        finish("companion_unavailable", t("Live voice is unavailable.", "Les appels vocaux sont indisponibles."))
+        if (a.reason === "insufficient_credits") {
+          finish(
+            "companion_unavailable",
+            t("Your Open-bot AI credit balance is too low for a live call.", "Votre solde Open-bot AI est insuffisant pour un appel vocal."),
+            "insufficient_credits",
+          )
+        } else if (a.reason === "gateway_unreachable") {
+          finish(
+            "companion_unavailable",
+            t("Could not reach Open-bot AI right now.", "Impossible de joindre Open-bot AI pour le moment."),
+            "transient",
+          )
+        } else {
+          finish(
+            "companion_unavailable",
+            t("Live voice is unavailable.", "Les appels vocaux sont indisponibles."),
+            "unavailable",
+          )
+        }
         return
       }
       limit = Math.min(a.maxDurationSeconds, maxDurationSeconds ?? a.maxDurationSeconds)
@@ -116,10 +181,14 @@ function useCompanion(thread: string | null, t: Translate) {
         throw Error("invalid offer")
       availability = a
       setView({ request, availability, limit })
-    }).catch(() => failed(t("Couldn’t check voice availability and pricing.", "Impossible de vérifier la disponibilité et le tarif de l’appel.")))
+    }).catch(() => failed(t("Couldn’t check voice availability and pricing.", "Impossible de vérifier la disponibilité et le tarif de l’appel."), "transient"))
 
     function start(choices: Choices) {
       if (!active() || started || settled || !availability || !Number.isSafeInteger(choices.seconds) || choices.seconds > limit || choices.seconds <= 0) return
+      // Least privilege: plugin-initiated calls never access dashboard tools or user threads.
+      const safeChoices: Choices = pluginId
+        ? { seconds: choices.seconds, tools: false, threadId: undefined, share: choices.share }
+        : { seconds: choices.seconds, tools: choices.tools, threadId: choices.threadId, share: false }
       started = true
       let hostMuted = false
       const controls: Controls = {
@@ -132,24 +201,31 @@ function useCompanion(thread: string | null, t: Translate) {
         },
         interrupt() { if (active()) live?.interrupt() },
       }
-      const call: Call = { ...choices, phase: "connecting", started: Date.now(), muted: false, lines: [], controls }
+      const call: Call = { ...safeChoices, phase: "connecting", started: 0, muted: false, lines: [], tasks: [], controls }
       setView({ request, availability, call })
       window.dispatchEvent(new CustomEvent("ob-companion-leave-demo"))
       if (!active()) return
-      timer = window.setTimeout(() => finish("companion_limit"), choices.seconds * 1000)
-      connecting = window.setTimeout(() => failed(), 30000)
+      connecting = window.setTimeout(() => failed("Voice setup timed out."), 30000)
 
       function confirm(name: string, description: string) {
-        if (!active() || !choices.tools || answer) return Promise.resolve(false)
+        if (!active() || !safeChoices.tools) return Promise.resolve(false)
         return new Promise<boolean>(done => {
-          const question = { name, description, answer(yes: boolean) {
-            if (answer !== question) return
-            answer = undefined
-            update({ question: undefined })
-            done(active() && yes)
-          } }
-          answer = question
-          update({ question })
+          let resolved = false
+          const question: QuestionItem = {
+            id: ++questionSeq,
+            name,
+            description,
+            answer(yes: boolean) {
+              if (resolved) return
+              resolved = true
+              const idx = confirmQueue.indexOf(question)
+              if (idx >= 0) confirmQueue.splice(idx, 1)
+              update({ question: confirmQueue[0] })
+              done(active() && yes)
+            },
+          }
+          confirmQueue.push(question)
+          if (confirmQueue.length === 1) update({ question })
         })
       }
       function receive(type: string, data?: unknown) {
@@ -162,8 +238,19 @@ function useCompanion(thread: string | null, t: Translate) {
               orb.current?.style.setProperty("--level", String(Math.max(0, Math.min(1, data))))
             return
           case "task": {
-            const task = data as Call["task"]
-            if (typeof task?.status === "string") update({ task })
+            const task = data as Partial<TaskItem> | undefined
+            if (typeof task?.status !== "string") return
+            const item: TaskItem = {
+              taskId: typeof task.taskId === "string" ? task.taskId : "task",
+              threadId: typeof task.threadId === "string" ? task.threadId : undefined,
+              status: task.status,
+              text: typeof task.text === "string" ? task.text : undefined,
+            }
+            setView(v => {
+              if (v?.request !== request || !v.call) return v
+              const rest = v.call.tasks.filter(existing => existing.taskId !== item.taskId)
+              return { ...v, call: { ...v.call, tasks: [item, ...rest].slice(0, 4) } }
+            })
             return
           }
           case "transcript": {
@@ -172,16 +259,20 @@ function useCompanion(thread: string | null, t: Translate) {
             const { role, text } = line
             setView(v => v?.request === request && v.call
               ? { ...v, call: { ...v.call, lines: [...v.call.lines, { role, text }] } } : v)
-            if (choices.share && pluginId) notify(() => emit?.("transcript", { role, text }))
+            if (safeChoices.share && pluginId) notify(() => emit?.("transcript", { role, text }))
             return
           }
           case "ready":
             if (ready) return
             ready = true
             window.clearTimeout(connecting)
+            // Start the billing/elapsed clock only once live audio is connected.
+            timer = window.setTimeout(() => finish("companion_limit"), safeChoices.seconds * 1000)
+            update({ started: Date.now(), phase: "ready" })
             // Some transports signal readiness before returning their control object.
             if (live) deliver()
-            break
+            notify(() => emit?.("ready"))
+            return
           case "listening": case "thinking": case "speaking": case "interrupted": break
           default: return
         }
@@ -199,8 +290,16 @@ function useCompanion(thread: string | null, t: Translate) {
         } }))
       }
       try {
-        const session = startCompanion({ availability, pluginId, instructions, tools: choices.tools,
-          maxDurationSeconds: choices.seconds, threadId: choices.threadId, emit: receive, confirm })
+        const session = startCompanion({
+          availability,
+          pluginId,
+          instructions,
+          tools: safeChoices.tools,
+          maxDurationSeconds: safeChoices.seconds,
+          threadId: safeChoices.threadId,
+          emit: receive,
+          confirm,
+        })
         live = session
         if (!active()) session.stop()
         else if (ready) deliver()
@@ -242,10 +341,10 @@ function Modal({ title, close, children, t }: { title: string; close: () => void
 }
 
 type Launcher = "off" | "right" | "left"
-function Consent({ view, t, close, launcher, save }: {
-  view: View; t: Translate; close: () => void; launcher: Launcher; save: (choice: Launcher) => void
+function Consent({ view, t, close, retry, launcher, save }: {
+  view: View; t: Translate; close: () => void; retry: () => void; launcher: Launcher; save: (choice: Launcher) => void
 }) {
-  const { request, availability: a, limit = 0, error } = view
+  const { request, availability: a, limit = 0, error, errorKind } = view
   const { pluginId, instructions, emit } = request.detail
   const [duration, setDuration] = useState<number>()
   const [read, setRead] = useState(false)
@@ -253,15 +352,21 @@ function Consent({ view, t, close, launcher, save }: {
   const [tools, setTools] = useState(false)
   const seconds = duration ?? limit
   const available = !!a?.available && !!limit
-  const name = request.thread && (threadInfo(request.thread)?.title || request.thread)
+  const name = !pluginId && request.thread ? (threadInfo(request.thread)?.title || request.thread) : null
+  const showHostOptions = !pluginId
+  const showPluginShare = !!(pluginId && emit)
+  const showFieldset = showHostOptions || showPluginShare
   function demo() {
     close()
     window.dispatchEvent(new CustomEvent("ob-tour", { detail: { id: "openbot.floating-voice" } }))
   }
-  return <Modal title={t("Voice assistant", "Assistant vocal")} close={close} t={t}>
+  const title = a?.personality
+    ? `${t("Voice assistant", "Assistant vocal")} · ${a.personality}`
+    : t("Voice assistant", "Assistant vocal")
+  return <Modal title={title} close={close} t={t}>
     <div className="cp-content">
       {pluginId && <div className="cp-source">{t("Requested by plugin", "Demande du module")} <strong><bdi>{pluginId}</bdi></strong>
-        {emit && <p>{t("It can control the call and see its status, but never receives audio.", "Il peut contrôler l’appel et voir son état, mais ne reçoit jamais l’audio.")}</p>}
+        {emit && <p>{t("It can control the call and see its status, but never receives audio, tools or your conversations.", "Il peut contrôler l’appel et voir son état, mais ne reçoit jamais l’audio, les outils ni vos conversations.")}</p>}
       </div>}
       {error ? <p role="alert">{error}</p> : !a ? <p role="status">{t("Checking live voice…", "Vérification du service vocal…")}</p> : <>
           <p>{a.personality} · {a.voice} · {a.language === "fr" ? "Français" : "English"}</p>
@@ -278,18 +383,24 @@ function Consent({ view, t, close, launcher, save }: {
           </div>
           <p>{t("Starting turns on your microphone. xAI processes your voice and any context you allow.", "Le démarrage active votre micro. xAI traite votre voix et le contexte que vous autorisez.")}</p>
           {instructions && <details><summary>{t("Review additional instructions", "Voir les consignes supplémentaires")}</summary><p dir="auto">{instructions}</p></details>}
-          <fieldset><legend>{t("Optional · this call only", "Facultatif · pour cet appel seulement")}</legend>
-            {name && <label><input type="checkbox" checked={read} onChange={e => setRead(e.target.checked)}/>
+          {showFieldset && <fieldset><legend>{t("Optional · this call only", "Facultatif · pour cet appel seulement")}</legend>
+            {showHostOptions && name && <label><input type="checkbox" checked={read} onChange={e => setRead(e.target.checked)}/>
               <span>{t("Read only this conversation:", "Lire uniquement cette conversation :")} <bdi>{name}</bdi></span></label>}
-            <label><input type="checkbox" checked={tools} onChange={e => setTools(e.target.checked)}/>
+            {showHostOptions && <label><input type="checkbox" checked={tools} onChange={e => setTools(e.target.checked)}/>
               <span>{t("Allow the assistant to use tools", "Autoriser l’assistant à utiliser des outils")}
-                <small>{t("Tools can read dashboard context, navigate and request tasks.", "Les outils peuvent lire le contexte du tableau de bord, naviguer et demander des tâches.")}</small></span></label>
-            {pluginId && emit && <label><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)}/>
+                <small>{t("Tools can read dashboard context, navigate, guide tours and request tasks.", "Les outils peuvent lire le contexte du tableau de bord, naviguer, guider des visites et demander des tâches.")}</small></span></label>}
+            {showPluginShare && <label><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)}/>
               <span>{t("Share the transcript with", "Partager la transcription avec")} <bdi>{pluginId}</bdi>
                 <small>{t("The plugin could save both sides of the call, including private details.", "Le module pourrait conserver vos propos et les réponses, y compris des renseignements privés.")}</small></span></label>}
-          </fieldset>
+          </fieldset>}
         </>}
-      {error && <p>{t("Try the recorded demo without a microphone or credits.", "Essayez la démo enregistrée, sans micro ni crédits.")}</p>}
+      {error && <p>{
+        errorKind === "insufficient_credits"
+          ? t("Add credits in Config → Providers (Open-bot AI), or try the recorded demo without credits.", "Ajoutez des crédits dans Paramètres → Fournisseurs (Open-bot AI), ou essayez la démo enregistrée sans crédits.")
+          : errorKind === "transient"
+            ? t("You can try again or open the recorded demo without a microphone or credits.", "Vous pouvez réessayer ou ouvrir la démo enregistrée sans micro ni crédits.")
+            : t("Connect Open-bot AI in Config → Providers for live voice, or try the recorded demo without a microphone or credits.", "Connectez Open-bot AI dans Paramètres → Fournisseurs pour la voix en direct, ou essayez la démo enregistrée sans micro ni crédits.")
+      }</p>}
       <label className="cp-launch-choice">{t("Shortcut on this device", "Raccourci sur cet appareil")}
         <select value={launcher} onChange={e => save(e.target.value as Launcher)}>
           <option value="off">{t("No shortcut", "Aucun raccourci")}</option>
@@ -301,8 +412,10 @@ function Consent({ view, t, close, launcher, save }: {
     <footer><button type="button" onClick={close}>{t("Cancel", "Annuler")}</button>
       {available ? <button type="button" className="cp-primary" onClick={e => {
         if (e.isTrusted) request.start({ seconds, tools, share, threadId: read && request.thread || undefined })
-      }}><MicIcon/>{t("Start live call", "Démarrer l’appel")}</button> :
-        error && <button type="button" className="cp-primary" onClick={demo}>{t("Recorded demo", "Démo enregistrée")}</button>}
+      }}><MicIcon/>{t("Start live call", "Démarrer l’appel")}</button> : error && <>
+        {errorKind === "transient" && !pluginId && <button type="button" onClick={retry}>{t("Try again", "Réessayer")}</button>}
+        <button type="button" className="cp-primary" onClick={demo}>{t("Recorded demo", "Démo enregistrée")}</button>
+      </>}
     </footer>
   </Modal>
 }
@@ -310,16 +423,27 @@ function Consent({ view, t, close, launcher, save }: {
 function Timer({ call }: { call: Call }) {
   const [elapsed, setElapsed] = useState(0)
   useEffect(() => {
-    const tick = window.setInterval(() => setElapsed(Math.floor((Date.now() - call.started) / 1000)), 1000)
+    if (!call.started) {
+      setElapsed(0)
+      return
+    }
+    setElapsed(Math.max(0, Math.floor((Date.now() - call.started) / 1000)))
+    const tick = window.setInterval(() => setElapsed(Math.max(0, Math.floor((Date.now() - call.started) / 1000))), 1000)
     return () => window.clearInterval(tick)
   }, [call.started])
-  return <span role="timer">{clock(elapsed)}<span className="cp-full"> / {clock(call.seconds)}</span></span>
+  return <span role="timer" className="cp-timer">{clock(elapsed)}<span className="cp-full"> / {clock(call.seconds)}</span></span>
 }
 
-function Dock({ call, plugin, t, orb }: {
-  call: Call; plugin?: string; t: Translate; orb: React.RefObject<HTMLSpanElement | null>
+function Dock({ call, personality, plugin, t, orb, onOpenThread }: {
+  call: Call
+  personality?: string
+  plugin?: string
+  t: Translate
+  orb: React.RefObject<HTMLSpanElement | null>
+  onOpenThread?: (threadId: string) => void
 }) {
-  const { phase, controls, question, task, muted } = call
+  const { phase, controls, question, tasks, muted } = call
+  const speaker = personality || "Assistant"
   const [compact, minimize] = useState(() => !!document.querySelector(".tour-card, .tour-pick"))
   const [transcript, show] = useState(false)
   const toggle = useRef<HTMLButtonElement>(null)
@@ -330,40 +454,74 @@ function Dock({ call, plugin, t, orb }: {
     listening: t("Listening", "À l’écoute"), thinking: t("Thinking…", "Réflexion…"),
     speaking: t("Speaking", "En train de parler"), interrupted: t("Interrupted", "Réponse interrompue"),
   }[phase]
+  const taskLabel = (code: string) => ({
+    running: t("Working", "En cours"),
+    unknown: t("Working", "En cours"),
+    waiting: t("Needs reply", "Réponse requise"),
+    done: t("Done", "Terminée"),
+    failed: t("Failed", "Échec"),
+    cancelled: t("Cancelled", "Annulée"),
+  }[code] ?? code)
   const mute = muted ? t("Unmute", "Réactiver le micro") : t("Mute", "Couper le micro")
   const hang = t("Hang up", "Raccrocher")
   const expand = compact ? t("Expand call", "Agrandir l’appel") : t("Minimize call", "Réduire l’appel")
   const label = t("Transcript", "Transcription")
   useEffect(() => {
     toggle.current?.focus({ preventScroll: true })
-    const tour = document.querySelector(".ob-tour")
-    if (!tour) return
+    let tourOpen = !!document.querySelector(".ob-tour .tour-card, .ob-tour .tour-pick")
+    const onTour = (event: Event) => {
+      if ((event as CustomEvent)?.detail?.type === "tour.started") {
+        tourOpen = true
+        minimize(true)
+      }
+    }
+    window.addEventListener("ob-companion-tour", onTour)
     const observer = new MutationObserver(() => {
-      if (tour.querySelector(".tour-card, .tour-pick")) minimize(true)
+      const next = !!document.querySelector(".ob-tour .tour-card, .ob-tour .tour-pick")
+      if (next && !tourOpen) minimize(true)
+      tourOpen = next
     })
-    observer.observe(tour, { childList: true })
-    return () => observer.disconnect()
+    observer.observe(document.body, { childList: true, subtree: true })
+    return () => {
+      window.removeEventListener("ob-companion-tour", onTour)
+      observer.disconnect()
+    }
   }, [])
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight
   }, [transcript, compact, call.lines])
   return <>
-    <section className="cp-dock" aria-label={t("Live call", "Appel en direct")} data-compact={compact}>
-      <button type="button" className="cp-toggle" aria-label={expand} aria-expanded={!compact} title={expand}
-        ref={toggle} onClick={() => minimize(!compact)}>
-        <span ref={orb} className="cp-orb"><AgentOrb size={44} state={phase === "thinking" || phase === "connecting" ? "thinking" : phase === "speaking" ? "working" : "idle"}/></span>
-        <Timer call={call}/><ChevronDownIcon/>
-      </button>
-      <strong role="status">{muted ? t("Mic off", "Micro coupé") : status}</strong>
+    <section className="cp-dock" aria-label={t("Live call", "Appel en direct")} data-compact={compact} data-phase={phase}>
+      <div className="cp-head">
+        <button type="button" className="cp-toggle" aria-label={expand} aria-expanded={!compact} title={expand}
+          ref={toggle} onClick={() => minimize(!compact)}>
+          <span ref={orb} className="cp-orb"><AgentOrb size={44} state={phase === "thinking" || phase === "connecting" ? "thinking" : phase === "speaking" ? "working" : "idle"}/></span>
+          <ChevronDownIcon/>
+        </button>
+        <Timer call={call}/>
+      </div>
+      <strong role="status">{personality && !compact ? `${personality} · ` : ""}{muted ? t("Mic off", "Micro coupé") : status}</strong>
       {!compact && <>
         {plugin && <small>{call.share ? t("Sharing transcript with", "Transcription partagée avec") : t("Plugin:", "Module :")} <bdi>{plugin}</bdi></small>}
-        {task && <div className="cp-task" role="status">{t("Task", "Tâche")} · {task.status}{task.text && <p dir="auto">{task.text}</p>}</div>}
+        {tasks.length > 0 && <div className="cp-tasks" role="status">
+          {tasks.map(task => <div key={task.taskId} className="cp-task" data-status={task.status}>
+            <div className="cp-task-head">
+              <span>{t("Task", "Tâche")} · {taskLabel(task.status)}</span>
+              {!plugin && task.threadId && onOpenThread && (task.status === "waiting" || task.status === "done") && (
+                <button type="button" className="cp-task-link" onClick={() => onOpenThread(task.threadId!)}>
+                  {t("Open thread", "Ouvrir le fil")}
+                </button>
+              )}
+            </div>
+            {task.text && <p dir="auto">{task.text}</p>}
+          </div>)}
+        </div>}
         {transcript && <div role="log" aria-label={label} tabIndex={0} ref={log} onScroll={e => {
           const el = e.currentTarget
           follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24
         }}>
           {call.lines.length ? call.lines.map(({ role, text }, i) => <p key={i}>
-            <strong>{role === "user" ? t("You", "Vous") : "Assistant"}</strong> <bdi>{text}</bdi>
+            <strong>{role === "user" ? t("You", "Vous") : speaker}</strong> <bdi>{text}</bdi>
           </p>) : t("Your conversation will appear here.", "Votre conversation s’affichera ici.")}
         </div>}
       </>}
@@ -379,17 +537,17 @@ function Dock({ call, plugin, t, orb }: {
         </button>
       </div>
     </section>
-    {question && <Modal t={t} title={t("Allow this action?", "Autoriser cette action ?")} close={() => question.answer(false)}>
+    {question && <Modal key={question.id} t={t} title={t("Allow this action?", "Autoriser cette action ?")} close={() => question.answer(false)}>
       <div className="cp-content"><strong>{question.name}</strong><p dir="auto">{question.description}</p></div>
       <footer><button type="button" onClick={controls.stop}>{hang}</button>
-        <button type="button" onClick={() => question.answer(false)}>{t("Deny", "Refuser")}</button>
+        <button type="button" autoFocus onClick={() => question.answer(false)}>{t("Deny", "Refuser")}</button>
         <button type="button" className="cp-primary" onClick={e => { if (e.isTrusted) question.answer(true) }}>{t("Allow once", "Autoriser une fois")}</button>
       </footer>
     </Modal>}
   </>
 }
 
-function CompanionHost({ account, fr, thread }: Props) {
+function CompanionHost({ account, fr, thread, onOpenThread }: Props) {
   const t = useCallback<Translate>((en, french) => fr ? french : en, [fr])
   const { view, orb, open, dismiss } = useCompanion(thread, t)
   const key = `ob-companion-launcher:${account}`
@@ -412,8 +570,9 @@ function CompanionHost({ account, fr, thread }: Props) {
   return createPortal(<div className="ob-companion" lang={fr ? "fr" : "en"} data-side={launcher}>
     {launcher !== "off" && !view?.call && <button type="button" className="cp-launch" aria-label={label} title={label}
       aria-haspopup="dialog" onClick={() => open()}><AgentOrb state="idle" size={48}/></button>}
-    {view && (view.call ? <Dock key={view.request.id} call={view.call} plugin={view.request.detail.pluginId} t={t} orb={orb}/> :
-      <Consent key={view.request.id} view={view} t={t} close={dismiss} launcher={launcher} save={save}/>)}
+    {view && (view.call
+      ? <Dock key={view.request.id} call={view.call} personality={view.availability?.personality} plugin={view.request.detail.pluginId} t={t} orb={orb} onOpenThread={onOpenThread}/>
+      : <Consent key={view.request.id} view={view} t={t} close={dismiss} retry={() => { dismiss(); open() }} launcher={launcher} save={save}/>)}
   </div>, document.body)
 }
 

@@ -1,23 +1,188 @@
-.tour-voice{position:absolute;left:calc(50% - 428px);top:50%;transform:translateY(-50%);width:460px;max-height:calc(100dvh - 24px);overflow:auto;pointer-events:auto;border-radius:24px;background:var(--ob-surface);box-shadow:0 16px 60px #0004;font-size:16px;overscroll-behavior:contain}
-.tv-chat,.tv-modal{padding:22px;border:1px solid var(--ob-border);border-radius:inherit;background:radial-gradient(ellipse at top right,color-mix(in srgb,var(--ob-accent) 14%,transparent),transparent 70%)}
-.tv-chat small,.tv-chat label{color:var(--ob-text-2);font-size:13px}
-.tv-line,.tv-modal header{display:flex;align-items:center;justify-content:space-between;gap:18px}
-.tv-line{min-height:155px;padding-block:12px}
-.tv-line b,.tv-modal b{display:block;color:var(--ob-accent);font-size:14px;margin-bottom:6px}
-.tv-chat textarea{box-sizing:border-box;display:block;width:100%;margin-top:6px;resize:none;padding:12px;border:1px solid var(--ob-border);border-radius:14px;color:var(--ob-text);background:var(--ob-elevated);font:16px/1.4 system-ui}
-.ob-tour .tv-chat button.tv-orb{display:grid;place-items:center;flex:none;padding:0;width:72px;height:72px;border-radius:50%;background:var(--ob-surface);color:var(--ob-accent);border:1px solid currentColor;opacity:1}
-.tv-orb span{display:flex;align-items:center;gap:2px}
-.tv-orb i{width:3px;background:currentColor;border-radius:4px;animation:tv-wave .55s ease-in-out infinite alternate}
-.tv-orb[data-phase="2"] i{max-height:7px;width:7px;margin:2px}
-.tv-orb[data-phase="2"] i:nth-child(n+4){display:none}
-.tv-orb:enabled,.tv-orb[data-phase="3"]{animation:tv-ring 1.5s ease-out infinite}
-.tv-orb[data-phase="3"] i{animation-duration:.32s}
-.tv-chat[inert]{display:none}
-.tv-modal header{font-size:20px;margin-bottom:10px}
-.tv-modal p{margin:0 0 12px}
-@media(max-height:680px){.tour-voice .tv-modal{padding:8px 14px;line-height:1.3}.tv-modal p:last-child{margin:0}.tv-modal header{margin-bottom:4px;font-size:16px}.tv-modal b{display:inline;margin-right:6px}.tour-voice:has(.tv-modal){scrollbar-width:thin;scrollbar-color:var(--ob-accent) transparent}}
-@keyframes tv-wave{to{transform:scaleY(.22);opacity:.45}}
-@keyframes tv-ring{from{box-shadow:0 0 0 2px color-mix(in srgb,currentColor 40%,transparent)}to{box-shadow:0 0 0 16px transparent}}
-.tour-voice[data-paused=true] *{animation-play-state:paused}
-@media(prefers-reduced-motion:reduce){.tour-voice *{animation:none!important}}
-@media(max-width:899px){.tour-voice{left:50%;top:8px;transform:translateX(-50%);width:min(460px,96vw);max-height:calc(var(--tour-room,48dvh) - 12px)}.tv-chat,.tv-modal{padding:14px}.tv-line{min-height:86px}.tv-modal{font-size:14px}}
+.tour-voice {
+  position: absolute;
+  left: calc(50% - 428px);
+  top: 50%;
+  transform: translateY(-50%);
+  width: 460px;
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  pointer-events: auto;
+  border-radius: 24px;
+  background: var(--ob-surface);
+  box-shadow: 0 16px 60px #0004;
+  font-size: 16px;
+  overscroll-behavior: contain;
+}
+.tv-chat,
+.tv-modal {
+  padding: 22px;
+  border: 1px solid var(--ob-border);
+  border-radius: inherit;
+  background: radial-gradient(
+    ellipse at top right,
+    color-mix(in srgb, var(--ob-accent) 14%, transparent),
+    transparent 70%
+  );
+}
+.tv-chat small,
+.tv-chat label {
+  color: var(--ob-text-2);
+  font-size: 13px;
+}
+.tv-line,
+.tv-modal header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+}
+.tv-line {
+  min-height: 155px;
+  padding-block: 12px;
+}
+.tv-line b,
+.tv-modal b {
+  display: block;
+  color: var(--ob-accent);
+  font-size: 14px;
+  margin-bottom: 6px;
+}
+.tv-chat textarea {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  resize: none;
+  padding: 12px;
+  border: 1px solid var(--ob-border);
+  border-radius: 14px;
+  color: var(--ob-text);
+  background: var(--ob-elevated);
+  font: 16px / 1.4 system-ui;
+}
+.tv-live-cta {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+.tv-live-cta button {
+  padding: 8px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--ob-accent);
+  background: color-mix(in srgb, var(--ob-accent) 12%, var(--ob-surface));
+  color: var(--ob-text);
+  font: 600 14px / 1.2 system-ui;
+  cursor: pointer;
+  min-height: 44px;
+}
+.ob-tour .tv-chat button.tv-orb {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  background: var(--ob-surface);
+  color: var(--ob-accent);
+  border: 1px solid currentColor;
+  opacity: 1;
+}
+.tv-orb span {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.tv-orb i {
+  width: 3px;
+  background: currentColor;
+  border-radius: 4px;
+  animation: tv-wave 0.55s ease-in-out infinite alternate;
+}
+.tv-orb[data-phase="2"] i {
+  max-height: 7px;
+  width: 7px;
+  margin: 2px;
+}
+.tv-orb[data-phase="2"] i:nth-child(n + 4) {
+  display: none;
+}
+.tv-orb:enabled,
+.tv-orb[data-phase="3"] {
+  animation: tv-ring 1.5s ease-out infinite;
+}
+.tv-orb[data-phase="3"] i {
+  animation-duration: 0.32s;
+}
+.tv-chat[inert] {
+  display: none;
+}
+.tv-modal header {
+  font-size: 20px;
+  margin-bottom: 10px;
+}
+.tv-modal p {
+  margin: 0 0 12px;
+}
+@media (max-height: 680px) {
+  .tour-voice .tv-modal {
+    padding: 8px 14px;
+    line-height: 1.3;
+  }
+  .tv-modal p:last-child {
+    margin: 0;
+  }
+  .tv-modal header {
+    margin-bottom: 4px;
+    font-size: 16px;
+  }
+  .tv-modal b {
+    display: inline;
+    margin-right: 6px;
+  }
+  .tour-voice:has(.tv-modal) {
+    scrollbar-width: thin;
+    scrollbar-color: var(--ob-accent) transparent;
+  }
+}
+@keyframes tv-wave {
+  to {
+    transform: scaleY(0.22);
+    opacity: 0.45;
+  }
+}
+@keyframes tv-ring {
+  from {
+    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 40%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 16px transparent;
+  }
+}
+.tour-voice[data-paused="true"] * {
+  animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tour-voice * {
+    animation: none;
+  }
+}
+@media (max-width: 899px) {
+  .tour-voice {
+    left: 50%;
+    top: 8px;
+    transform: translateX(-50%);
+    width: min(460px, 96vw);
+    max-height: calc(var(--tour-room, 48dvh) - 12px);
+  }
+  .tv-chat,
+  .tv-modal {
+    padding: 14px;
+  }
+  .tv-line {
+    min-height: 86px;
+  }
+  .tv-modal {
+    font-size: 14px;
+  }
+}

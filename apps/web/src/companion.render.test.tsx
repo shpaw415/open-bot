@@ -12,14 +12,22 @@ const { Companion } = await import("./Companion")
 const globals = globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
 const previous = globals.IS_REACT_ACT_ENVIRONMENT
 const original = globalThis.fetch
-const offer = { available: true, billing: "payg", creditsPerMinute: 3, maxDurationSeconds: 300,
-  personality: "Laya", language: "en", voice: "Ara", instructions: "private defaults" }
+const offer = {
+  available: true,
+  billing: "payg",
+  creditsPerMinute: 3,
+  maxDurationSeconds: 300,
+  personality: "Laya",
+  language: "en",
+  voice: "Ara",
+}
 const controls = { stop: mock(), mute: mock(), interrupt: mock() }
-const start = mock((options: Parameters<typeof session.startCompanion>[0]) => controls)
+const start = mock((_options: Parameters<typeof session.startCompanion>[0]) => controls)
+const openThread = mock((_id: string) => {})
 let root: Root, host: HTMLDivElement
 const render = (thread = "first", account = "fixture", fr = false) =>
-  act(() => root.render(<Companion account={account} fr={fr} thread={thread}/>))
-const open = (detail: object) => act(async () => {
+  act(() => root.render(<Companion account={account} fr={fr} thread={thread} onOpenThread={openThread}/>))
+const open = (detail: object = {}) => act(async () => {
   window.dispatchEvent(new CustomEvent("ob-companion-open", { detail }))
 })
 const button = (name: string) => [...document.querySelectorAll<HTMLButtonElement>(".ob-companion button")]
@@ -39,7 +47,7 @@ beforeEach(async () => {
   document.body.append(host)
   root = createRoot(host)
   respond(offer)
-  for (const fn of [start, ...Object.values(controls)]) fn.mockClear()
+  for (const fn of [start, openThread, ...Object.values(controls)]) fn.mockClear()
   spyOn(session, "startCompanion").mockImplementation(start)
   await render()
 })
@@ -53,7 +61,7 @@ afterEach(async () => {
 })
 afterAll(async () => { if (own) await GlobalRegistrator.unregister() })
 
-test("a plugin cannot start a call or grant permissions; only safe state events cross the bridge", async () => {
+test("plugin calls isolate tools and threads, keep timer outside button, and only forward safe state events", async () => {
   const resolve = mock(), reject = mock(), emit = mock(), busy = mock(), leave = mock()
   window.addEventListener("ob-companion-leave-demo", leave, { once: true })
   await open({ pluginId: "notes", instructions: "<iframe>", maxDurationSeconds: 90, resolve, reject, emit,
@@ -62,7 +70,8 @@ test("a plugin cannot start a call or grant permissions; only safe state events 
   expect(document.body.textContent).toContain("xAI")
   expect(document.body.textContent).toContain("6 credits max")
   expect(document.querySelector("dialog iframe")).toBeNull()
-  expect(checkboxes().map(box => box.checked)).toEqual([false, false, false])
+  // Plugin call ONLY shows the transcript-sharing checkbox — never thread read or tools.
+  expect(checkboxes().map(box => box.checked)).toEqual([false])
   await open({ reject: busy })
   expect(busy).toHaveBeenCalledTimes(1)
   await act(() => button("Start live call").click())
@@ -76,6 +85,9 @@ test("a plugin cannot start a call or grant permissions; only safe state events 
   expect(options.threadId).toBeUndefined()
   expect(await options.confirm("write", "secret")).toBe(false)
   expect(resolve).not.toHaveBeenCalled()
+  // Accessibility: timer is never nested inside a button.
+  expect(document.querySelector("button [role=timer]")).toBeNull()
+  expect(document.querySelector(".cp-dock [role=timer]")).not.toBeNull()
   await act(() => {
     options.emit("ready")
     options.emit("ready")
@@ -88,6 +100,7 @@ test("a plugin cannot start a call or grant permissions; only safe state events 
   expect(resolve).toHaveBeenCalledTimes(1)
   expect(emit.mock.calls).toEqual([["ready"], ["speaking"]])
   await click("Transcript")
+  expect(document.querySelector('[role="log"]')?.textContent).toContain("Laya")
   expect(document.querySelector('[role="log"]')?.textContent).toContain("private answer")
   await click("Interrupt")
   await click("Minimize call")
@@ -102,38 +115,90 @@ test("a plugin cannot start a call or grant permissions; only safe state events 
   expect(reject).not.toHaveBeenCalled()
 })
 
-test("French opt-ins pin the displayed thread and share only finalized lines; abort denies a pending action", async () => {
+test("French host opt-ins pin thread, queue concurrent confirmations, auto-compact on tour start and link waiting tasks", async () => {
   await render("pinned", "fixture", true)
-  const abort = new AbortController(), emit = mock(), resolve = mock()
-  await open({ pluginId: "notes", emit, resolve, signal: abort.signal, maxDurationSeconds: 1200 })
+  const abort = new AbortController()
+  await open({ signal: abort.signal, maxDurationSeconds: 1200 })
   expect(document.body.textContent).toContain("15 crédits max.")
+  expect(checkboxes().map(box => box.checked)).toEqual([false, false])
   await act(() => { for (const box of checkboxes()) box.click() })
   await render("different", "fixture", true)
   await click("Démarrer l’appel")
   const options = start.mock.calls[0][0]
   expect(options).toMatchObject({ threadId: "pinned", tools: true, maxDurationSeconds: 300 })
-  let pending!: Promise<boolean>
+
+  let first!: Promise<boolean>
+  let second!: Promise<boolean>
+  await act(() => {
+    options.emit("ready")
+    options.emit("task", { taskId: "t1", threadId: "ses_wait", status: "waiting", text: "En attente" })
+    first = options.confirm("Tâche 1", "Ajouter une note")
+    second = options.confirm("Tâche 2", "Supprimer")
+  })
+  // Waiting task offers direct jump-to-thread link.
+  expect(button("Ouvrir le fil")).toBeDefined()
+  await click("Ouvrir le fil")
+  expect(openThread).toHaveBeenCalledWith("ses_wait")
+
+  // Concurrent confirmations resolve sequentially (FIFO) and reset focus onto Deny on #2.
+  expect(document.querySelector("dialog")?.textContent).toContain("Ajouter une note")
+  button("Autoriser une fois").focus()
+  await click("Autoriser une fois")
+  expect(await first).toBe(true)
+  expect(document.querySelector("dialog")?.textContent).toContain("Supprimer")
+  expect(document.activeElement).not.toBe(button("Autoriser une fois"))
+  await act(() => abort.abort())
+  expect(await second).toBe(false)
+  expect(controls.stop).toHaveBeenCalledTimes(1)
+  expect(document.querySelector(".cp-dock")).toBeNull()
+
+  // Mid-call tour.started automatically compacts the Dock, AND manual expand still works while the tour card is mounted.
+  await open()
+  await click("Démarrer l’appel")
+  expect(document.querySelector(".cp-dock")?.getAttribute("data-compact")).toBe("false")
+  const tourHost = document.createElement("div")
+  tourHost.className = "ob-tour"
+  const tourCard = document.createElement("div")
+  tourCard.className = "tour-card"
+  tourHost.append(tourCard)
+  document.body.append(tourHost)
+  try {
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("ob-companion-tour", { detail: { type: "tour.started" } }))
+      await Promise.resolve()
+    })
+    expect(document.querySelector(".cp-dock")?.getAttribute("data-compact")).toBe("true")
+    await click("Agrandir l’appel")
+    await act(async () => { await Promise.resolve() })
+    expect(document.querySelector(".cp-dock")?.getAttribute("data-compact")).toBe("false")
+  } finally {
+    tourHost.remove()
+  }
+
+  // Realtime errors localize into French and offer Retry.
+  await act(() => {
+    start.mock.calls[1][0].emit("error", "Voice setup timed out.")
+  })
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("Délai de connexion vocale dépassé")
+  expect(button("Réessayer")).toBeDefined()
+})
+
+test("plugin transcript opt-in shares only finalized lines without leaking private fields", async () => {
+  const emit = mock(), resolve = mock()
+  await open({ pluginId: "notes", emit, resolve })
+  await act(() => checkboxes()[0].click())
+  await click("Start live call")
+  const options = start.mock.calls[0][0]
   await act(() => {
     options.emit("ready")
     options.emit("transcript", { role: "user", text: "Bonjour", threadId: "private" })
-    pending = options.confirm("task", "Ajouter une note")
   })
   expect(emit.mock.calls.at(-1)).toEqual(["transcript", { role: "user", text: "Bonjour" }])
-  expect(document.querySelector("dialog")?.textContent).toContain("Ajouter une note")
-  await click("Autoriser une fois")
-  expect(await pending).toBe(true)
-  await act(() => { pending = options.confirm("task", "Supprimer") })
-  await act(() => abort.abort())
-  expect(await pending).toBe(false)
-  expect(controls.stop).toHaveBeenCalledTimes(1)
-  expect(document.querySelector(".cp-dock")).toBeNull()
-  await open({ pluginId: "notes", emit })
-  expect(checkboxes().map(box => box.checked)).toEqual([false, false, false])
 })
 
 test("unavailable fallback survives bridge rejection and opens the recording without live voice", async () => {
   const controller = new AbortController(), reject = mock(() => controller.abort()), demo = mock()
-  respond({ available: false })
+  respond({ available: false, reason: "insufficient_credits" })
   window.addEventListener("ob-tour", demo, { once: true })
   await open({ pluginId: "notes", signal: controller.signal, reject })
   expect(reject).toHaveBeenCalledTimes(1)

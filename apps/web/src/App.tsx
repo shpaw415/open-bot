@@ -3,6 +3,7 @@ import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import Drawer from "@shpaw415/mui-lite/Drawer"
 import IconButton from "@shpaw415/mui-lite/IconButton"
+import Snackbar from "@shpaw415/mui-lite/Snackbar"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   useCallback,
@@ -15,11 +16,8 @@ import {
 } from "react"
 import { Admin } from "./Admin"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
-import Snackbar from "@shpaw415/mui-lite/Snackbar"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
-import {Tours} from './Tours'
-import { replyTourContext } from "./tour-context"
 import { api, type Me } from "./api"
 import {
   backNav,
@@ -35,6 +33,7 @@ import {
   stepBack,
   useLocationSearch,
 } from "./back-nav"
+import { Companion } from "./Companion"
 import { Config } from "./Config"
 import { NewCronResults } from "./CronResults"
 import { CronView } from "./CronView"
@@ -60,7 +59,6 @@ import {
   SwapHorizIcon,
 } from "./icons"
 import { Login, LoginFrame, SetCredentials } from "./Login"
-import { SetupWizard } from "./Setup"
 import { createPopGuard } from "./nav-guard"
 import {
   clearNotices,
@@ -69,15 +67,12 @@ import {
   type NoticeItem,
 } from "./notices"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
-import { shellRegistry, useShellCommands } from "./plugin-commands"
 import { PluginSurfaces } from "./PluginSurfaces"
-import { HandoffProvider } from "./plugin-handoff"
-import { ResourcePane, ResourceProvider } from "./plugin-resources"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
-import { SavedLayoutsDialog } from "./saved-layouts-dialog"
-import { WindowContext, type WindowHost } from "./plugin-window"
-import { dockPair, HomeWidgets, WorkspaceBar, useAppStatus } from "./plugin-workspace"
+import { shellRegistry, useShellCommands } from "./plugin-commands"
+import { HandoffProvider } from "./plugin-handoff"
 import { followPluginPanels, launchPluginPanel } from "./plugin-panel"
+import { ResourcePane, ResourceProvider } from "./plugin-resources"
 import {
   PluginAppsView,
   type PluginsViewStatus,
@@ -85,6 +80,13 @@ import {
 } from "./plugin-tabs"
 import { pluginThemes, SetShellTheme } from "./plugin-theme"
 import { PluginsProvider, pluginsAwaitingRoute, usePlugins } from "./plugin-ui"
+import { WindowContext, type WindowHost } from "./plugin-window"
+import {
+  dockPair,
+  HomeWidgets,
+  useAppStatus,
+  WorkspaceBar,
+} from "./plugin-workspace"
 import { ResetApprovals } from "./ResetApprovals"
 import {
   CHAT_PATH,
@@ -102,22 +104,26 @@ import {
   WORKSPACE_TABS,
   workspacePath,
 } from "./routes"
+import { SetupWizard } from "./Setup"
+import { SavedLayoutsDialog } from "./saved-layouts-dialog"
 import {
   buildSecondaryPaneNav,
   buildSplitUrl,
-  splitWindowId,
-  windowOrder,
   clampSplitRatio,
   parseSplit,
   SPLIT_LAST_KEY,
   SPLIT_RATIO_KEY,
+  splitWindowId,
   stripSplit,
+  windowOrder,
 } from "./split"
 import Stack from "./stack"
 import { Tip } from "./Tip"
+import { Tours } from "./Tours"
 import { resetTeamModeCache } from "./team"
 import { NAV } from "./texts"
 import { useThemeMode } from "./theme"
+import { replyTourContext } from "./tour-context"
 import { Workspace } from "./Workspace"
 
 const NAV_RAIL_KEY = "ob-nav-rail"
@@ -264,7 +270,7 @@ function NavLink({
   if (rail)
     return (
       <a
-        data-ob-tour={entry.view==='help'?'nav.help':undefined}
+        data-ob-tour={entry.view === "help" ? "nav.help" : undefined}
         className={`ob-nav-item${active ? " ob-nav-active" : ""}`}
         href={entry.path}
         title={entry.label}
@@ -280,7 +286,7 @@ function NavLink({
     )
   return (
     <a
-      data-ob-tour={entry.view==='help'?'nav.help':undefined}
+      data-ob-tour={entry.view === "help" ? "nav.help" : undefined}
       className={`ob-nav-item${active ? " ob-nav-active" : ""}`}
       href={entry.path}
       aria-current={active ? "page" : undefined}
@@ -357,12 +363,15 @@ export function App() {
   const [path, setPath] = useState(
     typeof location !== "undefined" ? location.pathname : "/",
   )
-  const setup = !!me && !me.mustChangePassword && (
-    me.setup?.required || path.replace(/\/+$/, "") === SETUP_PATH ||
-    (path === HOME_PATH && new URLSearchParams(location.search).get("setup") === "1")
-  )
+  const setup =
+    !!me &&
+    !me.mustChangePassword &&
+    (me.setup?.required ||
+      path.replace(/\/+$/, "") === SETUP_PATH ||
+      (path === HOME_PATH &&
+        new URLSearchParams(location.search).get("setup") === "1"))
   const finishArrival = useCallback(() => {
-    setLandingSize(setup ? traveler.current?.clientWidth ?? 0 : 0)
+    setLandingSize(setup ? (traveler.current?.clientWidth ?? 0) : 0)
     setArrival(null)
   }, [setup])
   useEffect(() => {
@@ -386,13 +395,20 @@ export function App() {
   useEffect(
     () =>
       subscribeStream((event) => {
-        if (event.type === "tours.context" && me && !me.mustChangePassword && !setup) {
+        if (
+          event.type === "tours.context" &&
+          me &&
+          !me.mustChangePassword &&
+          !setup
+        ) {
           replyTourContext(event.properties, mobile, me.language)
         }
         if (event.type !== "team.changed") return
         resetTeamModeCache()
         void api<Me>("/api/me")
-          .then((next) => setMe((current) => current?.id === next.id ? next : current))
+          .then((next) =>
+            setMe((current) => (current?.id === next.id ? next : current)),
+          )
           .catch(() => {})
       }),
     [subscribeStream, me, mobile, setup],
@@ -457,14 +473,19 @@ export function App() {
     const current = location.pathname + location.search
     if (next === current && !move) return true
     const { pathname } = splitUrl(next)
-    if (pathname !== location.pathname && !confirmDirtyRef.current()) return false
+    if (pathname !== location.pathname && !confirmDirtyRef.current())
+      return false
     const obReversed = windowOrder(history.state, move)
     saveScrollRef.current()
     backNav.closeAllSilently()
     const pos = posRef.current + 1
     const id = popGuardRef.current?.tagPush(pos) ?? 0
     posRef.current = pos
-    history.pushState({ ob: id, obPos: pos, obLayers: [], obReversed }, "", next)
+    history.pushState(
+      { ob: id, obPos: pos, obLayers: [], obReversed },
+      "",
+      next,
+    )
     setReversed(obReversed)
     backNav.syncEntry()
     urlRef.current = next
@@ -582,7 +603,16 @@ export function App() {
         const pos = posRef.current + 1
         const id = popGuardRef.current?.tagPush(pos) ?? 0
         posRef.current = pos
-        history.pushState({ ob: id, obPos: pos, obReversed: history.state?.obReversed, ...patch }, "", url)
+        history.pushState(
+          {
+            ob: id,
+            obPos: pos,
+            obReversed: history.state?.obReversed,
+            ...patch,
+          },
+          "",
+          url,
+        )
         urlRef.current = url
       },
       replace: (patch, url) => {
@@ -705,7 +735,10 @@ export function App() {
   }
   function signedIn(next: Me) {
     setLandingSize(0)
-    if (!next.mustChangePassword && window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+    if (
+      !next.mustChangePassword &&
+      window.matchMedia("(prefers-reduced-motion: no-preference)").matches
+    ) {
       setArrival(me?.mustChangePassword ? "credentials" : "login")
     }
     setMe(next)
@@ -713,7 +746,9 @@ export function App() {
 
   const login = (
     <LoginFrame
-      phase={arrival ? (setup ? "centering" : "dashboard") : setup ? "setup" : "form"}
+      phase={
+        arrival ? (setup ? "centering" : "dashboard") : setup ? "setup" : "form"
+      }
       language={me?.language}
       traveler={traveler}
       onCenter={finishArrival}
@@ -728,7 +763,9 @@ export function App() {
           onExit={(next, chat, destination) => {
             setLandingSize(0)
             setMe(next)
-            replace(destination ?? (chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH))
+            replace(
+              destination ?? (chat ? `${CHAT_PATH}?welcome=1` : HOME_PATH),
+            )
           }}
         />
       ) : (
@@ -812,11 +849,13 @@ function Shell({
     return () => setShellTheme(null)
   }, [selectedTheme, setShellTheme])
   const [navOpen, setNavOpen] = useState(false)
-  useEffect(()=>{
-    function navigation(e:Event){if(mobile)setNavOpen((e as CustomEvent).detail===true)}
-    window.addEventListener('ob-tour-nav',navigation)
-    return ()=>window.removeEventListener('ob-tour-nav',navigation)
-  },[mobile])
+  useEffect(() => {
+    function navigation(e: Event) {
+      if (mobile) setNavOpen((e as CustomEvent).detail === true)
+    }
+    window.addEventListener("ob-tour-nav", navigation)
+    return () => window.removeEventListener("ob-tour-nav", navigation)
+  }, [mobile])
   const [activeNotice, setActiveNotice] = useState<NoticeItem | null>(null)
   const { rail, setRailPersisted } = useRailPreference()
   const navPaperRef = useRef<HTMLDivElement | null>(null)
@@ -869,10 +908,15 @@ function Shell({
   const [focusPane, setFocusPane] = useState<1 | 2>(1)
   const [layoutsOpen, setLayoutsOpen] = useState(false)
   const restoredFocus = useRef<1 | 2 | null>(null)
-  const layoutCatalog = useMemo(() => ({
-    apps: new Set(tabs.filter(tab => tab.kind === "app").map(tab => tab.key)),
-    actions: pluginActionsOf(pluginsState.plugins, tabs),
-  }), [tabs, pluginsState.plugins])
+  const layoutCatalog = useMemo(
+    () => ({
+      apps: new Set(
+        tabs.filter((tab) => tab.kind === "app").map((tab) => tab.key),
+      ),
+      actions: pluginActionsOf(pluginsState.plugins, tabs),
+    }),
+    [tabs, pluginsState.plugins],
+  )
   const [splitRatio, setSplitRatio] = useState(() => {
     try {
       const raw = localStorage.getItem(SPLIT_RATIO_KEY)
@@ -897,7 +941,10 @@ function Shell({
     if (!secondaryUrl) return
     try {
       const { pathname, search } = splitUrl(secondaryUrl)
-      localStorage.setItem(`${SPLIT_LAST_KEY}:${me.id}`, pathname + patchSearch(search, {obshare:null}))
+      localStorage.setItem(
+        `${SPLIT_LAST_KEY}:${me.id}`,
+        pathname + patchSearch(search, { obshare: null }),
+      )
     } catch {
       // session-only pairing is fine
     }
@@ -989,8 +1036,17 @@ function Shell({
     : null
 
   function openSplit() {
-    const favorite = registry.commands.find(cmd => cmd.id === pluginsState.dock?.name && cmd.slots.includes("workspace.dock"))
-    if (favorite && !("run" in favorite.target) && (!favorite.target.thread || commandThread) && pluginActionUrl(favorite.target,commandThread) !== currentFullUrl()) {
+    const favorite = registry.commands.find(
+      (cmd) =>
+        cmd.id === pluginsState.dock?.name &&
+        cmd.slots.includes("workspace.dock"),
+    )
+    if (
+      favorite &&
+      !("run" in favorite.target) &&
+      (!favorite.target.thread || commandThread) &&
+      pluginActionUrl(favorite.target, commandThread) !== currentFullUrl()
+    ) {
       openDock(favorite)
       return
     }
@@ -998,7 +1054,12 @@ function Shell({
     try {
       last = localStorage.getItem(`${SPLIT_LAST_KEY}:${me.id}`) || HOME_PATH
       const dest = parseRoute(splitUrl(last).pathname, tabs)
-      if (dest.route.view === "not-found" || dest.route.view === "plugin-pending" || (searchParam(splitUrl(last).search,"obthread") && !commandThread)) last = HOME_PATH
+      if (
+        dest.route.view === "not-found" ||
+        dest.route.view === "plugin-pending" ||
+        (searchParam(splitUrl(last).search, "obthread") && !commandThread)
+      )
+        last = HOME_PATH
     } catch {
       // default pairing is fine
     }
@@ -1023,7 +1084,10 @@ function Shell({
   function swapPanes() {
     const secondary = parseSplit(location.search)
     if (!secondary) return
-    if (!goExact(buildSplitUrl(secondary, stripSplit(currentFullUrl())), "swap")) return
+    if (
+      !goExact(buildSplitUrl(secondary, stripSplit(currentFullUrl())), "swap")
+    )
+      return
     setFocusPane(focusPane === 1 ? 2 : 1)
   }
 
@@ -1042,7 +1106,11 @@ function Shell({
   /** A chat action opens a plugin page in the split, beside the chat. */
   function openPluginPane(url: string, width: number | null, from: 1 | 2) {
     return launchPluginPanel(url, width, from, {
-      currentFullUrl, confirmDirty, goExact, setPaneShare, setFocusPane,
+      currentFullUrl,
+      confirmDirty,
+      goExact,
+      setPaneShare,
+      setFocusPane,
     })
   }
 
@@ -1055,7 +1123,8 @@ function Shell({
       ? splitUrl(secondaryUrl).search
       : locationSearch
   const commandThread =
-    focusedParsed.route.view === "workspace" && focusedParsed.route.tab === "chat"
+    focusedParsed.route.view === "workspace" &&
+    focusedParsed.route.tab === "chat"
       ? searchParam(focusedSearch, "thread")
       : ""
   const commands = useShellCommands(registry, commandThread, (url, width) => {
@@ -1065,8 +1134,17 @@ function Shell({
   useEffect(() => {
     function execute(event: Event) {
       const detail = (event as CustomEvent).detail
-      if (typeof detail?.pluginId !== "string" || typeof detail.command !== "string") return
-      commands.find(entry => entry.id === `command:${detail.pluginId}:${detail.command}`)?.run?.()
+      if (
+        typeof detail?.pluginId !== "string" ||
+        typeof detail.command !== "string"
+      )
+        return
+      commands
+        .find(
+          (entry) =>
+            entry.id === `command:${detail.pluginId}:${detail.command}`,
+        )
+        ?.run?.()
     }
     function notify(event: Event) {
       const message = (event as CustomEvent).detail
@@ -1079,33 +1157,47 @@ function Shell({
       window.removeEventListener("ob-plugin-command-toast", notify)
     }
   }, [commands])
-  const {statuses,publish} = useAppStatus(registry.commands,pluginsState.plugins)
+  const { statuses, publish } = useAppStatus(
+    registry.commands,
+    pluginsState.plugins,
+  )
   function openDock(cmd: (typeof registry.commands)[number]) {
     if ("run" in cmd.target) return cmd.target.run()
     if (cmd.target.thread && !commandThread) return
-    const app = pluginActionUrl(cmd.target,commandThread)
+    const app = pluginActionUrl(cmd.target, commandThread)
     const primary = stripSplit(currentFullUrl())
-    const base = secondaryUrl && (primary === app || (focusPane === 2 && secondaryUrl !== app)) ? secondaryUrl : primary
+    const base =
+      secondaryUrl &&
+      (primary === app || (focusPane === 2 && secondaryUrl !== app))
+        ? secondaryUrl
+        : primary
     if (base === app) return
-    const pair = dockPair(base,app,pluginsState.layout?.name)
+    const pair = dockPair(base, app, pluginsState.layout?.name)
     if (!parseSplit(splitUrl(pair.url).search)) return
-    if (splitOpen && splitUrl(pair.url).pathname === location.pathname && !confirmDirty()) return
+    if (
+      splitOpen &&
+      splitUrl(pair.url).pathname === location.pathname &&
+      !confirmDirty()
+    )
+      return
     const basePane = base === primary ? 1 : 2
     if (!goExact(pair.url, basePane === pair.pane ? "swap" : undefined)) return
     if (currentFullUrl() !== followPluginPanels(pair.url)) return
-    setPaneShare(pair.pane,pair.share)
+    setPaneShare(pair.pane, pair.share)
     setFocusPane(pair.pane)
-    try {localStorage.setItem(SPLIT_RATIO_KEY,String(splitRatioRef.current))} catch {}
+    try {
+      localStorage.setItem(SPLIT_RATIO_KEY, String(splitRatioRef.current))
+    } catch {}
   }
-  function windowHost(pane:1|2): WindowHost {
+  function windowHost(pane: 1 | 2): WindowHost {
     return {
       windowId: splitWindowId(pane, reversed),
-      focus:()=>setFocusPane(pane),
-      maximize:splitOpen ? ()=>maximizePane(pane) : undefined,
-      open:(key)=>{
-        const tab=tabs.find(item=>item.key===key && item.kind==="app")
-        if(!tab) return false
-        const navigate=pane===1 ? primaryGo : secondaryGo
+      focus: () => setFocusPane(pane),
+      maximize: splitOpen ? () => maximizePane(pane) : undefined,
+      open: (key) => {
+        const tab = tabs.find((item) => item.key === key && item.kind === "app")
+        if (!tab) return false
+        const navigate = pane === 1 ? primaryGo : secondaryGo
         navigate(pluginPath(tab))
         return true
       },
@@ -1167,9 +1259,13 @@ function Shell({
   // explicitly opens a thread or the first send creates one. A voluntary
   // notification open clears it; a slow history load never can. One ref
   // per pane so a split's two composers never share the intent.
-  const blankChatRef = useRef(path === CHAT_PATH && new URLSearchParams(location.search).get("welcome") === "1")
+  const blankChatRef = useRef(
+    path === CHAT_PATH &&
+      new URLSearchParams(location.search).get("welcome") === "1",
+  )
   useEffect(() => {
-    if (path === CHAT_PATH && location.search === "?welcome=1") replace(CHAT_PATH)
+    if (path === CHAT_PATH && location.search === "?welcome=1")
+      replace(CHAT_PATH)
   }, [path, replace])
   const blankChatRef2 = useRef(false)
   const makeOpenNewThread =
@@ -1189,7 +1285,17 @@ function Shell({
   const openNotice = (notice: NoticeItem) => {
     markNoticeRead(notice.id)
     if (notice.command) {
-      const destination = registry.commands.find(c=>c.id===notice.command && !c.target.thread && pluginsState.plugins.some(p=>p.id===notice.installId && p.enabled && p.pluginId===c.target.pluginId))
+      const destination = registry.commands.find(
+        (c) =>
+          c.id === notice.command &&
+          !c.target.thread &&
+          pluginsState.plugins.some(
+            (p) =>
+              p.id === notice.installId &&
+              p.enabled &&
+              p.pluginId === c.target.pluginId,
+          ),
+      )
       if (destination) {
         setActiveNotice(null)
         runTarget(destination.target, "", navGo)
@@ -1280,7 +1386,9 @@ function Shell({
     if (layoutsOpen || !pane) return
     restoredFocus.current = null
     setFocusPane(pane)
-    document.getElementById(pane === 1 ? "ob-main" : "ob-main-2")?.focus({ preventScroll: true })
+    document
+      .getElementById(pane === 1 ? "ob-main" : "ob-main-2")
+      ?.focus({ preventScroll: true })
   }, [layoutsOpen])
 
   const sidebar = (railMode: boolean) => (
@@ -1383,7 +1491,14 @@ function Shell({
       return (
         <Dashboard
           me={me}
-          widgets={<HomeWidgets commands={registry.commands} statuses={statuses} go={paneGo} fr={me.language==="fr"}/>}
+          widgets={
+            <HomeWidgets
+              commands={registry.commands}
+              statuses={statuses}
+              go={paneGo}
+              fr={me.language === "fr"}
+            />
+          }
           tabs={tabs}
           go={paneGo}
           onOpenThread={paneOpenReply}
@@ -1393,7 +1508,7 @@ function Shell({
     if (route.view === "help")
       return (
         <Help
-          en={me.language==='en'}
+          en={me.language === "en"}
           go={paneGo}
           onNewThread={paneOpenNewThread}
           isAdmin={me.role === "admin"}
@@ -1447,24 +1562,24 @@ function Shell({
     if (route.view === "apps" || route.view === "plugin")
       return (
         <WindowContext.Provider key={String(reversed)} value={windowHost(pane)}>
-        <PluginAppsView
-          tabs={tabs}
-          plugins={pluginsState.plugins}
-          status={pluginsViewStatus}
-          selectedKey={route.view === "plugin" ? route.tab.key : ""}
-          onOpen={(tab) => paneGo(pluginPath(tab))}
-          onSplit={(tab) => openPluginPane(pluginPath(tab), null, pane)}
-          onClose={() => paneGo("/apps")}
-          onAddPlugin={() => paneGo("/config/plugins")}
-          onManagePlugins={() => paneGo("/config/plugins")}
-          meId={me.id}
-          onCloseSplit={
-            splitOpen ? () => maximizePane(pane === 1 ? 2 : 1) : undefined
-          }
-          onPaneWidth={
-            splitOpen ? (share) => setPaneShare(pane, share) : undefined
-          }
-        />
+          <PluginAppsView
+            tabs={tabs}
+            plugins={pluginsState.plugins}
+            status={pluginsViewStatus}
+            selectedKey={route.view === "plugin" ? route.tab.key : ""}
+            onOpen={(tab) => paneGo(pluginPath(tab))}
+            onSplit={(tab) => openPluginPane(pluginPath(tab), null, pane)}
+            onClose={() => paneGo("/apps")}
+            onAddPlugin={() => paneGo("/config/plugins")}
+            onManagePlugins={() => paneGo("/config/plugins")}
+            meId={me.id}
+            onCloseSplit={
+              splitOpen ? () => maximizePane(pane === 1 ? 2 : 1) : undefined
+            }
+            onPaneWidth={
+              splitOpen ? (share) => setPaneShare(pane, share) : undefined
+            }
+          />
         </WindowContext.Provider>
       )
     if (route.view === "plugin-pending") {
@@ -1589,7 +1704,11 @@ function Shell({
       <Typography variant="caption" className="ob-split-title">
         {mobile ? "Affichage" : title || "open-bot"}
       </Typography>
-      <Button size="small" aria-haspopup="dialog" onClick={() => setLayoutsOpen(true)}>
+      <Button
+        size="small"
+        aria-haspopup="dialog"
+        onClick={() => setLayoutsOpen(true)}
+      >
         {me.language === "fr" ? "Dispositions" : "Layouts"}
       </Button>
       <Tip title="Échanger les panneaux" placement="bottom">
@@ -1615,230 +1734,279 @@ function Shell({
 
   return (
     <ResourceProvider commands={registry.commands} open={openPluginPane}>
-    <Box className="ob-shell">
-      {layoutsOpen && splitOpen && (
-        <SavedLayoutsDialog
-          account={me.id}
-          fr={me.language === "fr"}
-          catalog={layoutCatalog}
-          url={currentFullUrl()}
-          state={{ ratio: splitRatio, focus: focusPane, reversed }}
-          onClose={() => setLayoutsOpen(false)}
-          onRestore={(layout, url) => {
-            const swap = layout.reversed !== windowOrder(history.state)
-            // goExact guards path changes; query-only and order changes can
-            // replace a dirty secondary pane or remount both windows too.
-            if (splitUrl(url).pathname === location.pathname &&
-                (swap || currentFullUrl() !== url) && !confirmDirty()) return
-            if (!goExact(url, swap ? "swap" : undefined) || currentFullUrl() !== url) return
-            setPaneShare(1, layout.ratio)
-            try { localStorage.setItem(SPLIT_RATIO_KEY, String(layout.ratio)) } catch {}
-            restoredFocus.current = layout.focus
-            setFocusPane(layout.focus)
-            setLayoutsOpen(false)
-          }}
-        />
-      )}
-      {/* One permanent shell header for every authenticated view: brand,
+      <Box className="ob-shell">
+        {layoutsOpen && splitOpen && (
+          <SavedLayoutsDialog
+            account={me.id}
+            fr={me.language === "fr"}
+            catalog={layoutCatalog}
+            url={currentFullUrl()}
+            state={{ ratio: splitRatio, focus: focusPane, reversed }}
+            onClose={() => setLayoutsOpen(false)}
+            onRestore={(layout, url) => {
+              const swap = layout.reversed !== windowOrder(history.state)
+              // goExact guards path changes; query-only and order changes can
+              // replace a dirty secondary pane or remount both windows too.
+              if (
+                splitUrl(url).pathname === location.pathname &&
+                (swap || currentFullUrl() !== url) &&
+                !confirmDirty()
+              )
+                return
+              if (
+                !goExact(url, swap ? "swap" : undefined) ||
+                currentFullUrl() !== url
+              )
+                return
+              setPaneShare(1, layout.ratio)
+              try {
+                localStorage.setItem(SPLIT_RATIO_KEY, String(layout.ratio))
+              } catch {}
+              restoredFocus.current = layout.focus
+              setFocusPane(layout.focus)
+              setLayoutsOpen(false)
+            }}
+          />
+        )}
+        {/* One permanent shell header for every authenticated view: brand,
           nav control, page context on the left; Profile · Theme ·
           Notifications · Search on the right (in that exact order). */}
-      <Tours key={me.id} me={me} path={path} go={goExact} plugins={pluginsState.plugins} />
-      <PluginSurfaces account={me.id} plugins={pluginsState.plugins} fr={me.language === 'fr'} thread={commandThread || null} page={focusedParsed.route.view === 'workspace' ? focusedParsed.route.tab : focusedParsed.route.view}>
-      <AppHeader
-        me={me}
-        mobile={mobile}
-        pageContext={pageContext}
-        themeMode={mode}
-        onToggleTheme={onToggleTheme}
-        onToggleNav={() => {
-          if (mobile) setNavOpen(true)
-          else setRailPersisted(!rail)
-        }}
-        navCollapsed={mobile ? undefined : rail}
-        appTabs={tabs}
-        commands={commands}
-        onOpenThread={openReply}
-        onOpenNotice={openNotice}
-        onNewThread={() => openNewThread()}
-        go={navGo}
-        onLogout={logout}
-        splitOpen={splitOpen}
-        onToggleSplit={toggleSplit}
-      />
-      </PluginSurfaces>
-      <Box className="ob-shell-body">
-        {mobile ? null : (
-          <aside
-            className={`ob-sidebar${rail ? " ob-rail" : ""}`}
-            aria-label="Sidebar"
-          >
-            {sidebar(rail)}
-          </aside>
-        )}
-        {/* Keyboard escape hatch: first tab stop lands past the chrome. */}
-        <a href="#ob-main" className="ob-skip-link">
-          Aller au contenu
-        </a>
-        <div className="ob-split-col">
-          {splitOpen && mobile ? (
-            // biome-ignore lint/a11y/useSemanticElements: a labelled switcher group, not form controls — fieldset would misdescribe it
-            <div
-              className="ob-split-switcher"
-              role="group"
-              aria-label="Écran partagé"
+        <Tours
+          key={me.id}
+          me={me}
+          path={path}
+          go={goExact}
+          plugins={pluginsState.plugins}
+        />
+        <Companion
+          account={me.id}
+          fr={(me.setup?.assistant?.lang ?? me.language) !== "en"}
+          thread={commandThread || null}
+          onOpenThread={openReply}
+        />
+        <PluginSurfaces
+          account={me.id}
+          plugins={pluginsState.plugins}
+          fr={me.language === "fr"}
+          thread={commandThread || null}
+          page={
+            focusedParsed.route.view === "workspace"
+              ? focusedParsed.route.tab
+              : focusedParsed.route.view
+          }
+        >
+          <AppHeader
+            me={me}
+            mobile={mobile}
+            pageContext={pageContext}
+            themeMode={mode}
+            onToggleTheme={onToggleTheme}
+            onToggleNav={() => {
+              if (mobile) setNavOpen(true)
+              else setRailPersisted(!rail)
+            }}
+            navCollapsed={mobile ? undefined : rail}
+            appTabs={tabs}
+            commands={commands}
+            onOpenThread={openReply}
+            onOpenNotice={openNotice}
+            onNewThread={() => openNewThread()}
+            go={navGo}
+            onLogout={logout}
+            splitOpen={splitOpen}
+            onToggleSplit={toggleSplit}
+          />
+        </PluginSurfaces>
+        <Box className="ob-shell-body">
+          {mobile ? null : (
+            <aside
+              className={`ob-sidebar${rail ? " ob-rail" : ""}`}
+              aria-label="Sidebar"
             >
-              {(
-                [
-                  [1, primaryContext],
-                  [2, secondaryContext],
-                ] as const
-              ).map(([pane, title]) => (
-                <button
-                  key={pane}
-                  type="button"
-                  className="ob-split-switch"
-                  aria-pressed={focusPane === pane}
-                  onClick={() => setFocusPane(pane)}
-                >
-                  {title || "open-bot"}
-                </button>
-              ))}
-            </div>
-          ) : null}
-          <div className="ob-split-row" ref={splitRowRef}>
-            <section
-              className="ob-split-pane"
-              data-focused={splitOpen && focusPane === 1 ? "true" : undefined}
-              aria-label={
-                splitOpen ? `Panneau 1 : ${primaryContext}` : undefined
-              }
-              hidden={splitOpen && mobile && focusPane !== 1}
-              style={
-                splitOpen && !mobile
-                  ? { flexBasis: `${splitRatio * 100}%` }
-                  : undefined
-              }
-              onPointerDownCapture={() => {
-                if (splitOpen && focusPane !== 1) setFocusPane(1)
-              }}
-              onFocusCapture={() => {
-                if (splitOpen && focusPane !== 1) setFocusPane(1)
-              }}
-            >
-              {splitOpen ? paneBar(1, primaryContext) : null}
-              {/* biome-ignore lint/correctness/useUniqueElementIds: the skip link href must name the same static anchor */}
-              <main
-                className="ob-content"
-                key={routeViewKey(parsed.route)}
-                id="ob-main"
-                data-ob-tour="page"
-                tabIndex={-1}
-              >
-                <PaneNavContext.Provider value={primaryPaneNav}>
-                  <ResourcePane.Provider value={1}>{primaryContent}</ResourcePane.Provider>
-                </PaneNavContext.Provider>
-              </main>
-            </section>
-            {splitOpen && !mobile ? (
-              // biome-ignore lint/a11y/useSemanticElements: interactive window splitter (focusable separator carrying valuenow), not a thematic break
+              {sidebar(rail)}
+            </aside>
+          )}
+          {/* Keyboard escape hatch: first tab stop lands past the chrome. */}
+          <a href="#ob-main" className="ob-skip-link">
+            Aller au contenu
+          </a>
+          <div className="ob-split-col">
+            {splitOpen && mobile ? (
+              // biome-ignore lint/a11y/useSemanticElements: a labelled switcher group, not form controls — fieldset would misdescribe it
               <div
-                className="ob-split-divider"
-                role="separator"
-                aria-orientation="vertical"
-                aria-label="Redimensionner les panneaux"
-                aria-valuemin={25}
-                aria-valuemax={75}
-                aria-valuenow={Math.round(splitRatio * 100)}
-                tabIndex={0}
-                onPointerDown={onSplitDrag}
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowLeft") {
-                    event.preventDefault()
-                    nudgeSplit(-0.02)
-                  } else if (event.key === "ArrowRight") {
-                    event.preventDefault()
-                    nudgeSplit(0.02)
-                  }
-                }}
-              />
+                className="ob-split-switcher"
+                role="group"
+                aria-label="Écran partagé"
+              >
+                {(
+                  [
+                    [1, primaryContext],
+                    [2, secondaryContext],
+                  ] as const
+                ).map(([pane, title]) => (
+                  <button
+                    key={pane}
+                    type="button"
+                    className="ob-split-switch"
+                    aria-pressed={focusPane === pane}
+                    onClick={() => setFocusPane(pane)}
+                  >
+                    {title || "open-bot"}
+                  </button>
+                ))}
+              </div>
             ) : null}
-            {splitOpen && secondaryPaneNav ? (
+            <div className="ob-split-row" ref={splitRowRef}>
               <section
                 className="ob-split-pane"
-                data-focused={focusPane === 2 ? "true" : undefined}
-                aria-label={`Panneau 2 : ${secondaryContext}`}
-                hidden={mobile && focusPane !== 2}
+                data-focused={splitOpen && focusPane === 1 ? "true" : undefined}
+                aria-label={
+                  splitOpen ? `Panneau 1 : ${primaryContext}` : undefined
+                }
+                hidden={splitOpen && mobile && focusPane !== 1}
                 style={
-                  !mobile
-                    ? { flexBasis: `${(1 - splitRatio) * 100}%` }
+                  splitOpen && !mobile
+                    ? { flexBasis: `${splitRatio * 100}%` }
                     : undefined
                 }
                 onPointerDownCapture={() => {
-                  if (focusPane !== 2) setFocusPane(2)
+                  if (splitOpen && focusPane !== 1) setFocusPane(1)
                 }}
                 onFocusCapture={() => {
-                  if (focusPane !== 2) setFocusPane(2)
+                  if (splitOpen && focusPane !== 1) setFocusPane(1)
                 }}
               >
-                {paneBar(2, secondaryContext)}
-                {/* The primary pane owns the <main> landmark; this pane is
-                    a labelled region so the document keeps one main. */}
-                {/* biome-ignore lint/correctness/useUniqueElementIds: one static anchor per pane, named by shell scroll/focus code */}
-                <div
+                {splitOpen ? paneBar(1, primaryContext) : null}
+                {/* biome-ignore lint/correctness/useUniqueElementIds: the skip link href must name the same static anchor */}
+                <main
                   className="ob-content"
-                  key={
-                    secondaryParsed
-                      ? routeViewKey(secondaryParsed.route)
-                      : "split"
-                  }
-                  id="ob-main-2"
+                  key={routeViewKey(parsed.route)}
+                  id="ob-main"
+                  data-ob-tour="page"
                   tabIndex={-1}
                 >
-                  <PaneNavContext.Provider value={secondaryPaneNav}>
-                    <ResourcePane.Provider value={2}>{secondaryContent}</ResourcePane.Provider>
+                  <PaneNavContext.Provider value={primaryPaneNav}>
+                    <ResourcePane.Provider value={1}>
+                      {primaryContent}
+                    </ResourcePane.Provider>
                   </PaneNavContext.Provider>
-                </div>
+                </main>
               </section>
-            ) : null}
+              {splitOpen && !mobile ? (
+                // biome-ignore lint/a11y/useSemanticElements: interactive window splitter (focusable separator carrying valuenow), not a thematic break
+                <div
+                  className="ob-split-divider"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Redimensionner les panneaux"
+                  aria-valuemin={25}
+                  aria-valuemax={75}
+                  aria-valuenow={Math.round(splitRatio * 100)}
+                  tabIndex={0}
+                  onPointerDown={onSplitDrag}
+                  onKeyDown={(event) => {
+                    if (event.key === "ArrowLeft") {
+                      event.preventDefault()
+                      nudgeSplit(-0.02)
+                    } else if (event.key === "ArrowRight") {
+                      event.preventDefault()
+                      nudgeSplit(0.02)
+                    }
+                  }}
+                />
+              ) : null}
+              {splitOpen && secondaryPaneNav ? (
+                <section
+                  className="ob-split-pane"
+                  data-focused={focusPane === 2 ? "true" : undefined}
+                  aria-label={`Panneau 2 : ${secondaryContext}`}
+                  hidden={mobile && focusPane !== 2}
+                  style={
+                    !mobile
+                      ? { flexBasis: `${(1 - splitRatio) * 100}%` }
+                      : undefined
+                  }
+                  onPointerDownCapture={() => {
+                    if (focusPane !== 2) setFocusPane(2)
+                  }}
+                  onFocusCapture={() => {
+                    if (focusPane !== 2) setFocusPane(2)
+                  }}
+                >
+                  {paneBar(2, secondaryContext)}
+                  {/* The primary pane owns the <main> landmark; this pane is
+                    a labelled region so the document keeps one main. */}
+                  {/* biome-ignore lint/correctness/useUniqueElementIds: one static anchor per pane, named by shell scroll/focus code */}
+                  <div
+                    className="ob-content"
+                    key={
+                      secondaryParsed
+                        ? routeViewKey(secondaryParsed.route)
+                        : "split"
+                    }
+                    id="ob-main-2"
+                    tabIndex={-1}
+                  >
+                    <PaneNavContext.Provider value={secondaryPaneNav}>
+                      <ResourcePane.Provider value={2}>
+                        {secondaryContent}
+                      </ResourcePane.Provider>
+                    </PaneNavContext.Provider>
+                  </div>
+                </section>
+              ) : null}
+            </div>
           </div>
-        </div>
-      </Box>
-
-      <Drawer
-        open={navOpen}
-        onClose={() => setNavOpen(false)}
-        variant="temporary"
-        anchor="left"
-        width={300}
-        ref={navPaperRef}
-        aria-label="Navigation"
-      >
-        <Box
-          sx={{
-            p: 1.25,
-            display: "flex",
-            flexDirection: "column",
-            minHeight: "100%",
-            boxSizing: "border-box",
-          }}
-        >
-          {sidebar(false)}
         </Box>
-      </Drawer>
 
-      <WorkspaceBar commands={registry.commands} statuses={statuses} go={navGo} thread={commandThread} openDock={openDock} fr={me.language==="fr"}/>
-      <AgentNotices onOpenNotice={openNotice} />
-      <Snackbar key={commandToast} open={!!commandToast} position="bottom-right" autoHideDuration={4500}
-        message={commandToast} onClose={() => setCommandToast("")} />
-      <NoticeDialog
-        notice={activeNotice}
-        onClose={() => setActiveNotice(null)}
-        onNavigate={navGo}
-      />
-      <NewCronResults onOpenThread={openReply} />
+        <Drawer
+          open={navOpen}
+          onClose={() => setNavOpen(false)}
+          variant="temporary"
+          anchor="left"
+          width={300}
+          ref={navPaperRef}
+          aria-label="Navigation"
+        >
+          <Box
+            sx={{
+              p: 1.25,
+              display: "flex",
+              flexDirection: "column",
+              minHeight: "100%",
+              boxSizing: "border-box",
+            }}
+          >
+            {sidebar(false)}
+          </Box>
+        </Drawer>
 
-      <ResetApprovals />
-    </Box>
+        <WorkspaceBar
+          commands={registry.commands}
+          statuses={statuses}
+          go={navGo}
+          thread={commandThread}
+          openDock={openDock}
+          fr={me.language === "fr"}
+        />
+        <AgentNotices onOpenNotice={openNotice} />
+        <Snackbar
+          key={commandToast}
+          open={!!commandToast}
+          position="bottom-right"
+          autoHideDuration={4500}
+          message={commandToast}
+          onClose={() => setCommandToast("")}
+        />
+        <NoticeDialog
+          notice={activeNotice}
+          onClose={() => setActiveNotice(null)}
+          onNavigate={navGo}
+        />
+        <NewCronResults onOpenThread={openReply} />
+
+        <ResetApprovals />
+      </Box>
     </ResourceProvider>
   )
 }

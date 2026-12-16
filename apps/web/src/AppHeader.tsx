@@ -18,7 +18,6 @@ import {
 } from "react"
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
 import { QuestionsDialog, useQuestions } from "./AgentQuestions"
-import { usePluginInbox } from "./plugin-inbox"
 import { api, ensureDesktopReady, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
@@ -33,6 +32,7 @@ import {
   LightModeIcon,
   LogoutIcon,
   MenuIcon,
+  MicIcon,
   NotificationsIcon,
   NotificationsNoneIcon,
   NotificationsOffIcon,
@@ -56,6 +56,7 @@ import {
   writeNotifySound,
 } from "./notify-sound"
 import { openProjectById } from "./open-project"
+import { usePluginInbox } from "./plugin-inbox"
 import { HOME_PATH, workspacePath } from "./routes"
 import {
   flattenSearchGroups,
@@ -464,11 +465,13 @@ function NoticeBellButton({
         ref={bellRef}
         size="medium"
         aria-label={
-          pluginInbox.length ? `Notifications, ${total}` : questions.pending.length
-            ? `Notifications, ${questions.pending.length} en attente de réponse`
-            : unread > 0
-              ? `Notifications, ${unread} non lues`
-              : "Notifications"
+          pluginInbox.length
+            ? `Notifications, ${total}`
+            : questions.pending.length
+              ? `Notifications, ${questions.pending.length} en attente de réponse`
+              : unread > 0
+                ? `Notifications, ${unread} non lues`
+                : "Notifications"
         }
         aria-haspopup="dialog"
         aria-expanded={open}
@@ -546,16 +549,33 @@ function NoticeBellButton({
             </Stack>
             <Divider />
             <Box className="ob-notice-list">
-              {pluginInbox.map(item => (
-                <Button key={item.id} variant="text" onClick={() => {
-                  close()
-                  requestAnimationFrame(() => { bellRef.current?.focus(); item.open() })
-                }}>
-                  <span style={{textAlign:'left',flex:1,overflowWrap:'anywhere'}}>
-                    <small style={{display:'block',color:'var(--ob-text)'}}>{item.plugin}</small>
+              {pluginInbox.map((item) => (
+                <Button
+                  key={item.id}
+                  variant="text"
+                  onClick={() => {
+                    close()
+                    requestAnimationFrame(() => {
+                      bellRef.current?.focus()
+                      item.open()
+                    })
+                  }}
+                >
+                  <span
+                    style={{
+                      textAlign: "left",
+                      flex: 1,
+                      overflowWrap: "anywhere",
+                    }}
+                  >
+                    <small
+                      style={{ display: "block", color: "var(--ob-text)" }}
+                    >
+                      {item.plugin}
+                    </small>
                     <strong>{item.label}</strong>
                   </span>
-                  <span>{item.fr ? 'Ouvrir' : 'Open'} ›</span>
+                  <span>{item.fr ? "Ouvrir" : "Open"} ›</span>
                 </Button>
               ))}
               {questions.pending.length > 0 && (
@@ -566,7 +586,9 @@ function NoticeBellButton({
               <Button onClick={() => openRequests("history")}>
                 Demandes des agents
               </Button>
-              {items.length === 0 && !questions.pending.length && !pluginInbox.length ? (
+              {items.length === 0 &&
+              !questions.pending.length &&
+              !pluginInbox.length ? (
                 <Typography
                   variant="body2"
                   color="textSecondary"
@@ -678,8 +700,26 @@ function ProfileButton({
           </Typography>
         </Box>
         <Divider sx={{ my: 0.5 }} />
-        <Button variant="text" data-ob-tour="account.help" onClick={()=>{setOpen(false);window.dispatchEvent(new Event('ob-tour'))}}>
-          {me.language==='en'?'Guided Tours':'Visites guidées'}
+        <Button
+          variant="text"
+          data-ob-tour="account.help"
+          onClick={() => {
+            setOpen(false)
+            window.dispatchEvent(new Event("ob-tour"))
+          }}
+        >
+          {me.language === "en" ? "Guided Tours" : "Visites guidées"}
+        </Button>
+        <Button
+          variant="text"
+          startIcon={<MicIcon width={16} height={16} />}
+          onClick={() => {
+            setOpen(false)
+            window.dispatchEvent(new CustomEvent("ob-companion-open"))
+          }}
+          sx={{ width: "100%", justifyContent: "flex-start" }}
+        >
+          {me.language === "en" ? "Voice assistant" : "Assistant vocal"}
         </Button>
         {me.role === "admin" ? (
           <Button
