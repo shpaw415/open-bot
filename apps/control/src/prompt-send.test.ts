@@ -55,41 +55,91 @@ const prepare = () =>
     parts: [{ type: "text", text: "continue" }],
   })
 
-test("only interactive prompts invite a help preference, never the answer or an automatic wake", async () => {
+test("only interactive prompts invite a help preference, never answers, wakes, tours, or members", async () => {
   setup()
   const system = async (text: string) => {
-    const body = await prepareDashboardPrompt(db, user, "pw", "http://opencode:4096", {}, "branch", {
-      parts: [{ type: "text", text }],
-    })
+    const body = await prepareDashboardPrompt(
+      db,
+      user,
+      "pw",
+      "http://opencode:4096",
+      {},
+      "branch",
+      {
+        parts: text ? [{ type: "text", text }] : [],
+      },
+    )
     return String(body.system)
   }
-  expect(await system("How do I set a reminder?")).toContain("ob-ask help-mode --session branch")
-  for (const text of ["[ob-answer:q1] Show me how", "[teammate] Review complete."]) {
+  expect(await system("How do I set a reminder?")).toContain(
+    "ob-ask help-mode --session branch",
+  )
+  for (const text of [
+    "",
+    "   ",
+    "[ob-answer:q1] Show me how",
+    "  [ob-answer:q1] Show me how",
+    "[teammate] Teammate ses_1 finished its current work.",
+    "[council: review] All 1 member finished their work.",
+    "[tour: personal.weekly] completed",
+    "[tour: openbot.automation] ended early",
+  ]) {
     expect(await system(text)).not.toContain("ob-ask help-mode")
   }
+  db.createCouncil({ id: "c1", name: "review", userId: user.id, createdAt: 1 })
+  db.setCouncilMember({
+    userId: user.id,
+    sessionId: "branch",
+    councilId: "c1",
+    role: "Reviewer",
+    createdAt: 1,
+  })
+  expect(await system("How do I set a reminder?")).not.toContain(
+    "ob-ask help-mode",
+  )
 })
 
 test("revocation during prompt preparation prevents private report dispatch", async () => {
   setup()
   let permitted = true
-  const requests: string[] = []
+  const requests: { url: string; body: Record<string, unknown> }[] = []
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(req) {
-      requests.push(req.url)
+    async fetch(req) {
+      requests.push({
+        url: req.url,
+        body: (await req.json()) as Record<string, unknown>,
+      })
       return Response.json({})
     },
   })
   try {
     const pending = sendDashboardPrompt(
-      db, user, "pw", upstream.url.origin, "branch",
+      db,
+      user,
+      "pw",
+      upstream.url.origin,
+      "branch",
       { parts: [{ type: "text", text: "private report" }] },
       () => permitted,
     )
     permitted = false
     expect(await pending).toBe(false)
     expect(requests).toEqual([])
+    expect(
+      await sendDashboardPrompt(
+        db,
+        user,
+        "pw",
+        upstream.url.origin,
+        "branch",
+        { parts: [{ type: "text", text: "private report" }] },
+        () => true,
+      ),
+    ).toBe(true)
+    expect(requests).toHaveLength(1)
+    expect(String(requests[0]?.body.system)).not.toContain("ob-ask help-mode")
   } finally {
     upstream.stop(true)
   }
@@ -98,7 +148,12 @@ test("revocation during prompt preparation prevents private report dispatch", as
 test("a coordinator can hand off even when its own skill loader is blocked", async () => {
   setup()
   db.createUser(user)
-  db.setSetting(`setup_state:${user.id}`, JSON.stringify({assistant:{guide:"Ero",variant:"female",lang:"fr"}}))
+  db.setSetting(
+    `setup_state:${user.id}`,
+    JSON.stringify({
+      assistant: { guide: "Ero", variant: "female", lang: "fr" },
+    }),
+  )
   expect(String((await prepare()).system)).toContain("You are Elena.")
   db.createPersona({
     id: "limited",

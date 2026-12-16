@@ -19,8 +19,8 @@ import {
   resolveRootSession,
   screenHeld,
 } from "./screens"
-import { staleWakeLineFor } from "./stale-wake"
 import { everydayAssistant } from "./setup-profile"
+import { staleWakeLineFor } from "./stale-wake"
 import { forkHandoverLine, forkIdentityLine } from "./thread-handover"
 import { claimThreadTitle, promptText, refineThreadTitle } from "./thread-title"
 import { sharedVikingSystemLine } from "./viking-projects"
@@ -28,6 +28,28 @@ import { FILE_REPLY } from "./workspace-file"
 import { IMAGE_REPLY } from "./workspace-image"
 import { MODEL3D_REPLY } from "./workspace-model3d"
 import { VIDEO_REPLY } from "./workspace-video"
+
+const TOUR_CONTINUATION = /^\[tour: [^\]\n]+\] (?:completed|ended early)$/
+
+function isInteractiveHelpPrompt(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  root: string,
+  text: string,
+): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || sessionId !== root) return false
+  if (
+    typeof db.councilMemberBySession === "function" &&
+    db.councilMemberBySession(userId, root)
+  )
+    return false
+  if (isInternalPrompt(text)) return false
+  if (trimmed.startsWith("[ob-answer:")) return false
+  if (TOUR_CONTINUATION.test(trimmed)) return false
+  return true
+}
 
 /**
  * Turns a dashboard prompt body ({parts, model?}) into the exact body
@@ -77,7 +99,9 @@ export async function prepareDashboardPrompt(
   const staleWake = staleWakeLineFor(base, auth, root)
   const screenLine = await provisionScreenPrompt(db, user.id, root)
   const line = [
-    !binding || binding.personaId === "assistant" ? everydayAssistant(db, user.id) : null,
+    !binding || binding.personaId === "assistant"
+      ? everydayAssistant(db, user.id)
+      : null,
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
     teamSystemLine(db, user.id, root),
     sharedVikingSystemLine(db, user, root),
@@ -85,7 +109,7 @@ export async function prepareDashboardPrompt(
     // How this conversation's agent asks its user and stops for the answer.
     askLine(
       sessionId,
-      sessionId === root && !isInternalPrompt(text) && !text.startsWith("[ob-answer:"),
+      isInteractiveHelpPrompt(db, user.id, sessionId, root, text),
     ),
     forkIdentityLine(db, user.id, root),
     // A split conversation: a branch holding inherited delegations, or the

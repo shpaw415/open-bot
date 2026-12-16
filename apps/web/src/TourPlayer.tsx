@@ -1,7 +1,7 @@
 import {useEffect,useLayoutEffect,useRef,useState} from 'react'
 import AgentOrb from './AgentOrb'
 import {AmbientBed} from './setup-ambient'
-import {keyOf,local,type Tour,type Step,type Progress} from '../../../packages/plugin-kit/src/tours'
+import {keyOf,local,type Tour,type Step,type Progress,type PluginControlMeta} from '../../../packages/plugin-kit/src/tours'
 import {automationGroup,cycleFocus,matchesTourPage,prerequisiteIndex,resumeIndex,watchTargets,type Box} from './tour-targets'
 import {dashboardMap} from '../../../packages/plugin-kit/src/tour-map'
 import {api} from './api'
@@ -12,9 +12,9 @@ import {TourVoice} from './TourVoice'
 import type {TourControls} from './companion-tours'
 import type {GuideChoice} from '../../../packages/ai/src/guide-names'
 
-type Props={tour:Tour;steps:Step[];step?:string;mode:Progress['mode'];fr:boolean;highlight?:boolean;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
+type Props={tour:Tour;steps:Step[];step?:string;mode:Progress['mode'];fr:boolean;highlight?:boolean;pluginControls?:Record<string,PluginControlMeta>;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
 type CompanionProps={controls?:{current:TourControls|null};live?:boolean;companion?:boolean}
-export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,guide='Laya',assistant,controls,live,companion}:Props & CompanionProps & {guide?:string;assistant?:GuideChoice}){
+export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,browse,save,guide='Laya',assistant,controls,live,companion}:Props & CompanionProps & {guide?:string;assistant?:GuideChoice}){
   const showcase=tour.id==='openbot.floating-voice'&&!highlight
   const scene=useRef<HTMLDivElement>(null)
   const t=(en:string,f:string)=>fr?f:en
@@ -28,7 +28,8 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
   const [boxes,draw]=useState<Box[]>([]),[paused,pause]=useState(false),[retry,reload]=useState(0),[missing,miss]=useState(false)
   const [sound,enable]=useState(showcase),[talking,speak]=useState(false),[asking,ask]=useState(false),[size,resize]=useState([innerWidth,innerHeight])
   const voice=sound&&!live
-  const closed=useRef(false),card=useRef<HTMLElement>(null)
+  const closed=useRef(false),card=useRef<HTMLElement>(null),pluginControlsRef=useRef(pluginControls)
+  pluginControlsRef.current=pluginControls
   const current=steps[index],demo=mode==='show'
   const builtin= tour.id==='openbot.automation'
   const personal=tour.group==='personal'
@@ -191,8 +192,8 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
       if(closed.current)return
       if(announced.current.missing!==retry){announced.current.missing=retry;emit('tour.target.missing')}
       if(s.optional)return skip()
-      if(recover.current&&personal&&mode==='guide'&&!reviewing&&matchesTourPage(s)){
-        const opener=prerequisiteIndex(steps,index)
+      if(recover.current&&!highlight&&(personal||!!tour.plugin||tour.group==='org')&&mode==='guide'&&!reviewing&&matchesTourPage(s)){
+        const opener=prerequisiteIndex(steps,index,pluginControlsRef.current)
         if(opener<index){move(opener,'skip');recover.current=false;return}
       }
       miss(true)
@@ -202,7 +203,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
   },[s.id,paused,retry,away,compact,reviewing,live])
   useEffect(()=>{
     if(showcase||paused||away||compact||!ready||missing||more)return
-    const auto=highlight||mode==='show'&&s.advance!=='next'||mode==='guide'&&['timer','ready'].includes(s.advance??'')
+    const auto=(highlight&&!live)||mode==='show'&&s.advance!=='next'||mode==='guide'&&['timer','ready'].includes(s.advance??'')
     const delay=s.ms??(s.advance==='ready'?800:Math.max(7500,description.length*85))
     const advance=()=>highlight?finish(false):next()
     let timer:ReturnType<typeof setTimeout>|undefined,started=false,disposed=false
@@ -223,7 +224,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
   },[s.id,paused,retry,voice,ready,missing,fr,away,more,compact])
   useEffect(()=>{
     function key(e:KeyboardEvent){
-      if(e.isComposing)return
+      if(e.isComposing||document.querySelector('dialog[open]'))return
       if(e.key==='Tab'&&card.current&&(showcase||demo||asking||more)){cycleFocus(e,scene.current?[scene.current,card.current]:[card.current]);return}
       if(e.key==='Escape'){
         e.stopImmediatePropagation()

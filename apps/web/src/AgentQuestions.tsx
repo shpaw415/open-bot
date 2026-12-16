@@ -67,6 +67,34 @@ const SETTLED_LABEL: Record<string, string> = {
   expired: "Expirée",
 }
 
+const SETTLED_LABEL_EN: Record<string, string> = {
+  sending: "Resuming",
+  resumed: "Agent resumed",
+  failed: "Resume not confirmed — check the conversation",
+  rejected: "Cancelled",
+  expired: "Expired",
+}
+
+function formatQuestionWhen(value: number, en: boolean) {
+  return en
+    ? new Date(value).toLocaleString("en", {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })
+    : formatFrWhen(value)
+}
+
+function settledSummary(q: SettledQuestion): string {
+  const help = q.spec.helpMode
+  const en = help === "en"
+  if (q.state === "failed" || q.state === "sending" || !q.answer) {
+    if (help && q.state === "rejected") return en ? "Cancelled" : "Annulée"
+    if (en) return SETTLED_LABEL_EN[q.state] ?? "Unknown status"
+    return SETTLED_LABEL[q.state] ?? "État inconnu"
+  }
+  return en ? `Answer: ${q.answer}` : `Réponse : ${q.answer}`
+}
+
 /** A screen the user was handed for a request, and gave back. */
 type Takeover = { question: Question } | null
 
@@ -295,13 +323,14 @@ export function QuestionCard({
   const [choice, setChoice] = useState<number | null>(null)
   const [text, setText] = useState("")
   const [busy, setBusy] = useState(false)
+  const [pendingAction, setPendingAction] = useState<number | "reject" | null>(
+    null,
+  )
   const [error, setError] = useState("")
   const approval = spec.kind === "approval"
   const help = spec.helpMode
   const en = help === "en"
-  const when = (value: number) => en
-    ? new Date(value).toLocaleString("en", {dateStyle: "medium", timeStyle: "short"})
-    : formatFrWhen(value)
+  const when = (value: number) => formatQuestionWhen(value, en)
   const inCenter = !!onScreen
   const Icon = approval ? LockIcon : HelpIcon
   // Only fold a standalone digest after the context separator, never prose.
@@ -323,9 +352,15 @@ export function QuestionCard({
         onOpenThread={onOpenThread}
       />
     )
-  async function send(action: "approve" | "reject" | "reply" | "choice", index = choice) {
+  async function send(
+    action: "approve" | "reject" | "reply" | "choice",
+    index = choice,
+  ) {
     if (busy) return
     setBusy(true)
+    setPendingAction(
+      action === "choice" ? index : action === "reject" ? "reject" : null,
+    )
     setError("")
     try {
       const body =
@@ -342,9 +377,17 @@ export function QuestionCard({
     } catch (e) {
       if (e instanceof ApiHttpError && (e.status === 409 || e.status === 404))
         answered(item.id)
-      else setError(en ? "Couldn't send your answer. Please try again." : e instanceof Error ? e.message : "Envoi impossible")
+      else
+        setError(
+          en
+            ? "Couldn't send your answer. Please try again."
+            : e instanceof Error
+              ? e.message
+              : "Envoi impossible",
+        )
     } finally {
       setBusy(false)
+      setPendingAction(null)
     }
   }
   return (
@@ -356,9 +399,7 @@ export function QuestionCard({
             <h3 id={name}>{spec.title}</h3>
             <div>
               {item.label}{" "}
-              <span className="ob-request-date">
-                {when(item.createdAt)}
-              </span>
+              <span className="ob-request-date">{when(item.createdAt)}</span>
             </div>
           </div>
         </div>
@@ -400,13 +441,34 @@ export function QuestionCard({
         )}
       </strong>
       {help && (
-        <div className="ob-help-options" role="group" aria-label={spec.question} aria-busy={busy}>
+        <div
+          className="ob-help-options"
+          role="group"
+          aria-label={spec.question}
+          aria-busy={busy}
+        >
           {spec.options.map((option, i) => (
-            <button key={option} type="button" disabled={busy} onClick={() => void send("choice", i)}>
+            <button
+              key={option}
+              type="button"
+              disabled={busy}
+              aria-busy={busy && pendingAction === i}
+              onClick={() => void send("choice", i)}
+            >
               <strong>{option}</strong>
-              <span>{i === 0
-                ? en ? "I’ll explain each step. You make the changes." : "Je vous guide pas à pas. Vous faites les changements."
-                : en ? "I’ll handle this task and check the result." : "Je m’en occupe et je vérifie le résultat."}</span>
+              <span>
+                {busy && pendingAction === i
+                  ? en
+                    ? "Sending…"
+                    : "Envoi…"
+                  : i === 0
+                    ? en
+                      ? "I’ll explain each step. You make the changes."
+                      : "Je vous guide pas à pas. Vous faites les changements."
+                    : en
+                      ? "I’ll handle this task and check the result."
+                      : "Je m’en occupe et je vérifie le résultat."}
+              </span>
             </button>
           ))}
         </div>
@@ -456,7 +518,10 @@ export function QuestionCard({
       <div className="ob-request-note">
         {inCenter && <ScheduleIcon width={16} height={16} />}
         <span>
-          {help && (en ? "This choice applies only to this task. " : "Ce choix vaut uniquement pour cette tâche. ")}
+          {help &&
+            (en
+              ? "This choice applies only to this task. "
+              : "Ce choix vaut uniquement pour cette tâche. ")}
           {approval ? "Autorisation limitée à cette action. " : ""}
           {screen
             ? "L’agent a arrêté son travail sur cet écran et attend. "
@@ -481,8 +546,19 @@ export function QuestionCard({
           </Button>
         )}
         {help ? (
-          <Button variant="text" disabled={busy} onClick={() => void send("reject")}>
-            {en ? "Cancel request" : "Annuler la demande"}
+          <Button
+            variant="text"
+            disabled={busy}
+            aria-busy={busy && pendingAction === "reject"}
+            onClick={() => void send("reject")}
+          >
+            {busy && pendingAction === "reject"
+              ? en
+                ? "Cancelling…"
+                : "Annulation…"
+              : en
+                ? "Cancel request"
+                : "Annuler la demande"}
           </Button>
         ) : screen ? (
           <>
@@ -678,30 +754,33 @@ function QuestionHistory({
   if (!rows.length) return <p>Aucune demande traitée pour l’instant.</p>
   return (
     <>
-      {rows.map((q) => (
-        <article className="ob-question ob-question-receipt" key={q.id}>
-          <div className="ob-request-note">
-            {q.label} · {formatFrWhen(q.answeredAt ?? q.createdAt)}
-          </div>
-          <h3>{q.spec.title}</h3>
-          <p>{q.spec.question}</p>
-          <p>
-            {q.state === "failed" || q.state === "sending" || !q.answer
-              ? (SETTLED_LABEL[q.state] ?? "État inconnu")
-              : `Réponse : ${q.answer}`}
-          </p>
-          {onOpenThread && (
-            <Button
-              variant="text"
-              className="ob-request-thread"
-              size="small"
-              onClick={() => onOpenThread(q.coordinator ?? q.threadId)}
-            >
-              Ouvrir le fil
-            </Button>
-          )}
-        </article>
-      ))}
+      {rows.map((q) => {
+        const en = q.spec.helpMode === "en"
+        return (
+          <article
+            className="ob-question ob-question-receipt"
+            key={q.id}
+            lang={q.spec.helpMode}
+          >
+            <div className="ob-request-note">
+              {q.label} · {formatQuestionWhen(q.answeredAt ?? q.createdAt, en)}
+            </div>
+            <h3>{q.spec.title}</h3>
+            <p>{q.spec.question}</p>
+            <p>{settledSummary(q)}</p>
+            {onOpenThread && (
+              <Button
+                variant="text"
+                className="ob-request-thread"
+                size="small"
+                onClick={() => onOpenThread(q.coordinator ?? q.threadId)}
+              >
+                {en ? "Open conversation" : "Ouvrir le fil"}
+              </Button>
+            )}
+          </article>
+        )
+      })}
     </>
   )
 }

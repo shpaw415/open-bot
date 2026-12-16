@@ -301,3 +301,89 @@ test("attention asks for the user's hands on the screen, and --ttl is whole minu
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("help-mode sends only session, title and en|fr lang and rejects extra flags", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-ask-"))
+  try {
+    fakeCurl(home, {
+      status: 201,
+      body: '{"waiting":true,"question":"q","thread":"ses_a","next":"n"}',
+    })
+    for (const lang of ["en", "fr"] as const) {
+      const res = await run(home, [
+        "help-mode",
+        "--session",
+        "ses_a",
+        "--title",
+        "Schedule a weekly reminder",
+        "--lang",
+        lang,
+      ])
+      expect(res.code).toBe(0)
+      expect(
+        JSON.parse(await Bun.file(join(home, "curl.body")).text()),
+      ).toEqual({
+        kind: "help-mode",
+        session: "ses_a",
+        title: "Schedule a weekly reminder",
+        lang,
+      })
+    }
+    const invalid = [
+      ["help-mode", "--session", "ses_a", "--title", "Task"],
+      ["help-mode", "--session", "ses_a", "--title", "Task", "--lang", "de"],
+      ["help-mode", "--session", "ses_a", "--lang", "en"],
+      [
+        "help-mode",
+        "--session",
+        "ses_a",
+        "--title",
+        "Task",
+        "--lang",
+        "en",
+        "--option",
+        "A",
+      ],
+      [
+        "help-mode",
+        "--session",
+        "ses_a",
+        "--title",
+        "Task",
+        "--lang",
+        "en",
+        "--message",
+        "",
+      ],
+      [
+        "help-mode",
+        "--session",
+        "ses_a",
+        "--title",
+        "Task",
+        "--lang",
+        "en",
+        "--ttl",
+        "30m",
+      ],
+      [
+        "choice",
+        "--session",
+        "ses_a",
+        "--title",
+        "T",
+        "--message",
+        "M",
+        "--lang",
+        "en",
+      ],
+    ]
+    for (const args of invalid) {
+      const res = await run(home, args)
+      expect(res.code).toBe(2)
+      expect(res.stderr).toContain("Usage:")
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

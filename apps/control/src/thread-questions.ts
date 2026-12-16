@@ -167,7 +167,9 @@ export async function askThread(
     !info ||
     /^cron-run:/.test(title) ||
     ((site || spec.helpMode) &&
-      (thread !== session || WORKER_TITLE.test(title)))
+      (thread !== session ||
+        WORKER_TITLE.test(title) ||
+        Boolean(db.councilMemberBySession?.(userId, thread))))
   )
     return Response.json(
       {

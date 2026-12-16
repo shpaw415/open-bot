@@ -236,7 +236,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const inspectButton=<button onClick={()=>{open(false);pick(true)}}>{t('What is this?','À quoi ça sert ?')}</button>
   return createPortal(<div className="ob-tour" lang={fr?'fr':'en'}>
     {error&&<button className="tour-error" role="alert" onClick={()=>fail('')}>{error} ×</button>}
-    {run&&data?<Player key={run.instance} {...run} controls={player} live={live} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{serial.current++;play(undefined);open(true)}}/>:
+    {run&&data?<Player key={run.instance} {...run} pluginControls={data.pluginControls} controls={player} live={live} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{serial.current++;play(undefined);open(true)}}/>:
     inspect?<button className="tour-pick" onClick={close}>{t('Pick an outlined control','Choisissez une commande encadrée')} ×</button>:
     (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className={`tour-panel${q&&!offer?' tour-searching':''}`}>
       <header><b><svg aria-hidden="true" viewBox="0 0 24 24"><path d={modeIcons.explore}/></svg>{title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>

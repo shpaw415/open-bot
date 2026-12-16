@@ -282,6 +282,39 @@ for (const [lang, index, label, instruction] of [
   })
 }
 
+test("help mode refuses council members even when visible", async () => {
+  const w = world()
+  const { db, daemon } = w
+  const now = Date.now()
+  try {
+    db.createCouncil({ id: "c1", name: "review", userId: "u", createdAt: now })
+    db.setCouncilMember({
+      userId: "u",
+      sessionId: SESSION,
+      councilId: "c1",
+      role: "Reviewer",
+      createdAt: now,
+    })
+    daemon.tail = [
+      said("msg_u", now - 5000, "Help me"),
+      step("msg_ask", now - 1000),
+    ]
+    const refused = await w.ask([
+      "help-mode",
+      "--session",
+      SESSION,
+      "--title",
+      "Help me",
+      "--lang",
+      "en",
+    ])
+    expect(refused.code).toBe(1)
+    expect(db.questionInbox("u", false).questions).toEqual([])
+  } finally {
+    await w.close()
+  }
+})
+
 const privateSite: Site = {
   origin: "https://invoices.example.org",
   login: "/login",

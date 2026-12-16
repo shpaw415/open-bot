@@ -77,6 +77,7 @@ context=""
 options=""
 recommended=""
 ttl=""
+extra=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --lang)
@@ -87,6 +88,7 @@ while [ $# -gt 0 ]; do
     --origin)
       [ $# -ge 2 ] || need "$1"
       origin=$2
+      extra=1
       shift 2
       ;;
     --session)
@@ -102,11 +104,13 @@ while [ $# -gt 0 ]; do
     --message)
       [ $# -ge 2 ] || need "$1"
       message="$2"
+      extra=1
       shift 2
       ;;
     --context)
       [ $# -ge 2 ] || need "$1"
       context="$2"
+      extra=1
       shift 2
       ;;
     --option)
@@ -114,6 +118,7 @@ while [ $# -gt 0 ]; do
       # Each option becomes its own JSON string as it arrives, so an option
       # may hold quotes, newlines or anything jq would otherwise read.
       options="${options:+$options,}$(jq -cn --arg text "$2" '$text')"
+      extra=1
       shift 2
       ;;
     --recommended)
@@ -126,11 +131,13 @@ while [ $# -gt 0 ]; do
           ;;
       esac
       recommended="$2"
+      extra=1
       shift 2
       ;;
     --ttl)
       [ $# -ge 2 ] || need "$1"
       ttl="$2"
+      extra=1
       shift 2
       ;;
     *)
@@ -141,8 +148,24 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ "$kind" = help-mode ]; then
-  [ -n "$session" ] && [ -n "$title" ] && [ -z "$origin$message$context$options$recommended$ttl" ] || { usage; exit 2; }
-  case "$lang" in en|fr) ;; *) usage; exit 2 ;; esac
+  [ -n "$session" ] && [ -n "$title" ] || {
+    echo "ob-ask: help-mode requires --session, --title and --lang en|fr" >&2
+    usage
+    exit 2
+  }
+  [ -z "$extra" ] || {
+    echo "ob-ask: help-mode only accepts --session, --title and --lang en|fr" >&2
+    usage
+    exit 2
+  }
+  case "$lang" in
+    en|fr) ;;
+    *)
+      echo "ob-ask: help-mode requires --lang en or fr" >&2
+      usage
+      exit 2
+      ;;
+  esac
   body=$(jq -cn --arg session "$session" --arg title "$title" --arg lang "$lang" \
     '{kind:"help-mode",session:$session,title:$title,lang:$lang}')
 elif [ "$kind" = sign-in ]; then

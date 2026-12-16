@@ -180,11 +180,25 @@ for (const [lang, label, answer] of [
   ["en", "Cancel request", { action: "reject" }],
 ] as const) {
   test(`help mode: ${label} sends one answer directly from the chat card`, async () => {
-    const net = install([question({ spec: {
-      ...spec, kind: "decision", helpMode: lang, context: "",
-      options: lang === "en" ? ["Show me how", "Do it for me"] : ["Montrez-moi comment faire", "Faites-le pour moi"],
-    } })])
-    const view = await mount(<QuestionsProvider><ThreadQuestionCards threadId="ses_a" /></QuestionsProvider>)
+    const net = install([
+      question({
+        spec: {
+          ...spec,
+          kind: "decision",
+          helpMode: lang,
+          context: "",
+          options:
+            lang === "en"
+              ? ["Show me how", "Do it for me"]
+              : ["Montrez-moi comment faire", "Faites-le pour moi"],
+        },
+      }),
+    ])
+    const view = await mount(
+      <QuestionsProvider>
+        <ThreadQuestionCards threadId="ses_a" />
+      </QuestionsProvider>,
+    )
     try {
       const card = must(view.container.querySelector("article"))
       expect(card.lang).toBe(lang)
@@ -192,7 +206,7 @@ for (const [lang, label, answer] of [
       expect(buttons(card)).toHaveLength(3)
       await act(async () => button(card, label).click())
       await flush()
-      expect(net.calls.filter(c => c.path.endsWith("/answer"))).toEqual([
+      expect(net.calls.filter((c) => c.path.endsWith("/answer"))).toEqual([
         { path: "/api/questions/q1/answer", body: answer },
       ])
       expect(view.container.querySelector("article")).toBeNull()
@@ -202,6 +216,152 @@ for (const [lang, label, answer] of [
     }
   })
 }
+
+test("help mode buttons show in-flight sending and cancelling states", async () => {
+  const realFetch = globalThis.fetch
+  const realSocket = globalThis.WebSocket
+  const realFocus = document.hasFocus
+  document.hasFocus = () => true
+  ;(globalThis as any).WebSocket = class {
+    close() {}
+  } as unknown as typeof WebSocket
+  let release: (() => void) | undefined
+  const owed = [
+    question({
+      spec: {
+        ...spec,
+        kind: "decision",
+        helpMode: "en",
+        context: "",
+        options: ["Show me how", "Do it for me"],
+      },
+    }),
+  ]
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (path.endsWith("/answer")) {
+      await new Promise<void>((resolve) => {
+        release = resolve
+      })
+      owed.length = 0
+      return Response.json({ ok: true })
+    }
+    if (path === "/api/questions" || path === "/api/questions/claim")
+      return Response.json({ questions: owed, claimed: [] })
+    return Response.json({ ok: true })
+  }) as typeof fetch
+  const view = await mount(
+    <QuestionsProvider>
+      <ThreadQuestionCards threadId="ses_a" />
+    </QuestionsProvider>,
+  )
+  try {
+    const card = must(view.container.querySelector("article"))
+    await act(async () => {
+      button(card, "Show me how").click()
+    })
+    const clicked = button(card, "Show me how")
+    expect(clicked.disabled).toBe(true)
+    expect(clicked.getAttribute("aria-busy")).toBe("true")
+    expect(clicked.textContent).toContain("Sending…")
+    expect(button(card, "Do it for me").disabled).toBe(true)
+    expect(button(card, "Cancel request").disabled).toBe(true)
+    release?.()
+    await flush()
+    expect(view.container.querySelector("article")).toBeNull()
+  } finally {
+    await view.close()
+    globalThis.fetch = realFetch
+    ;(globalThis as any).WebSocket = realSocket
+    document.hasFocus = realFocus
+  }
+})
+
+test("help mode history keeps language and distinguishes cancellation", async () => {
+  const history = {
+    items: [
+      {
+        id: "h-en-ans",
+        label: "Weekly reminder",
+        threadId: "ses_a",
+        source: "thread",
+        spec: {
+          kind: "decision",
+          helpMode: "en",
+          title: "Schedule a weekly reminder",
+          context: "",
+          question: "How would you like me to help?",
+          options: ["Show me how", "Do it for me"],
+          recommended: null,
+        },
+        answer: "Show me how",
+        state: "resumed",
+        createdAt: now - 4000,
+        answeredAt: now - 3000,
+      },
+      {
+        id: "h-en-can",
+        label: "Weekly reminder",
+        threadId: "ses_b",
+        source: "thread",
+        spec: {
+          kind: "decision",
+          helpMode: "en",
+          title: "Add an MCP server",
+          context: "",
+          question: "How would you like me to help?",
+          options: ["Show me how", "Do it for me"],
+          recommended: null,
+        },
+        answer: null,
+        state: "rejected",
+        createdAt: now - 2000,
+        answeredAt: now - 1000,
+      },
+      {
+        id: "h-fr-can",
+        label: "Rappel",
+        threadId: "ses_c",
+        source: "thread",
+        spec: {
+          kind: "decision",
+          helpMode: "fr",
+          title: "Planifier un rappel",
+          context: "",
+          question: "Comment puis-je vous aider ?",
+          options: ["Montrez-moi comment faire", "Faites-le pour moi"],
+          recommended: null,
+        },
+        answer: null,
+        state: "rejected",
+        createdAt: now - 500,
+        answeredAt: now - 200,
+      },
+    ],
+  }
+  const net = install([], history)
+  const view = await mount(
+    <QuestionsProvider>
+      <QuestionsDialog
+        open
+        tab="history"
+        onClose={() => {}}
+        onOpenThread={() => {}}
+      />
+    </QuestionsProvider>,
+  )
+  try {
+    const dialog = must(document.querySelector('[role="dialog"]'))
+    expect(dialog.textContent).toContain("Answer: Show me how")
+    expect(dialog.textContent).toContain("Cancelled")
+    expect(dialog.textContent).toContain("Open conversation")
+    expect(dialog.textContent).toContain("Annulée")
+    expect(dialog.textContent).not.toContain("Refusée")
+  } finally {
+    await view.close()
+    net.restore()
+  }
+})
 
 test("a choice is sent as chosen, and an automation's request keeps its wording", async () => {
   const net = install([
