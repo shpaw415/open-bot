@@ -8,7 +8,6 @@ import {
   type PublicCatalogSpec,
   specForId,
 } from "../provider-catalog"
-import Stack from "../stack"
 
 export type TeamProviderFieldsProps = {
   onValidity?: (part: string, valid: boolean) => void
@@ -31,6 +30,9 @@ export function Requirements({ missing, part = "provider", onValidity }: {
   return valid ? null : <small role="status">Required: {missing.join(", ")}</small>
 }
 
+import { automaticEndpoint, clefAccount, clefUrl, followsClef } from "../clef"
+import { composed } from "../MediaProviderForm"
+import { MediaEndpoint } from "../MediaEndpoint"
 // A single-provider team overlay section (image, video, model3d, system1,
 // watchdog) rendered from its catalog: a provider select, then only the
 // credential fields and model select that provider takes.
@@ -54,13 +56,14 @@ export function TeamProviderFields({
     section as "image" | "video" | "model3d" | "system1" | "watchdog",
     providerId,
     !!spec,
-  ), credentialsChanged(values, same ? initial : {}, spec?.fields.map(f => f.key) ?? []))
+  ), credentialsChanged(values, same ? initial : {}, spec?.fields.map(f => f.key).filter(key =>
+    key !== "endpoint" || !followsClef(providerId, values.endpoint) || !followsClef(providerId, initial.endpoint) || clefAccount(values.endpoint) !== clefAccount(initial.endpoint)) ?? []))
 
   const { missing, vaultKey, supplied, stored } = providerRequirements(spec, values, model, inventory,
     same ? { hasKey: !!secrets?.apiKey, hasGatewayToken: !!secrets?.gatewayToken } : undefined)
   if (providerId && !spec) missing.push("Supported provider")
   if (spec && section !== "system1" && !model.trim() && !missing.includes("Model")) missing.push("Model")
-  const vault = useCredentialLock(providerId, vaultKey, values.apiKey)
+  const vault = useCredentialLock(providerId, vaultKey)
 
   function pickProvider(id: string) {
     if (id === providerId) return
@@ -95,12 +98,11 @@ export function TeamProviderFields({
   }
 
   return (
-    <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
+    <div className="ob-provider-form">
       <Select
         name={`team-${section}-provider`}
         label="Provider"
         value={providerId}
-        sx={{ width: 240 }}
         onSelect={pickProvider}
       >
         {[
@@ -126,15 +128,15 @@ export function TeamProviderFields({
           <CatalogFields
             spec={spec}
             values={values}
-            width={240}
-            lockField={(key) => vault.locked && (key === "apiKey" || (key === "accountId" && supplied(key) && !values.accountId))}
-            onOverride={vault.override}
+            lockField={(key) => vault.locked && key === "accountId" && supplied(key) && !values.accountId}
+            credentialLock={vaultKey ? vault : undefined}
             secretStored={(key) => key === "apiKey" ? stored : same && !!secrets?.[key]}
-            onChange={(key, value) => onChange(key, value)}
+            onChange={(key, value) => {
+              onChange(key, value)
+              if (["accountId", "gatewayId", "slug"].includes(key) && automaticEndpoint(providerId, values.endpoint))
+                onChange("endpoint", composed(providerId, { ...values, [key]: value }, model))
+            }}
           />
-          {inventory.source === "vault" && !values.apiKey && (
-            <small>Using the team vault key unless overridden.</small>
-          )}
           <InventoryPicker
             key={providerId}
             inventory={inventory}
@@ -143,11 +145,18 @@ export function TeamProviderFields({
             value={model}
             allowCustom={spec.allowCustomModel}
             placeholder={spec.defaultModel || "Model id"}
-            onChange={(next) => onChange("model", next)}
+            onChange={(next) => {
+              onChange("model", next)
+              if (followsClef(providerId, values.endpoint))
+                onChange("endpoint", clefUrl(values.accountId || clefAccount(values.endpoint), next))
+            }}
           />
+          {(section === "image" || section === "model3d") && (
+            <MediaEndpoint provider={providerId} model={model} accountId={values.accountId} vaulted={inventory.hasAccountId} />
+          )}
         </>
       ) : null}
       <Requirements missing={missing} onValidity={onValidity} />
-    </Stack>
+    </div>
   )
 }

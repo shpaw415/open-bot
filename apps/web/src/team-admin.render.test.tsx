@@ -121,8 +121,12 @@ test("provider switch requires a replacement, relocks vault, and sends an equal 
     await pick("shared")
     expect(document.body.textContent).not.toContain("Save credentials to refresh models")
     expect(document.body.textContent).toContain("Using the vault key")
-    await act(async () => button("Override").click())
+    const toggle = [...document.querySelectorAll("label")]
+      .find(label => label.textContent === "Override API key")!.querySelector("input")!
+    await act(async () => toggle.click())
     expect(document.querySelector<HTMLInputElement>('input[type=password]')!.value).toBe("")
+    await edit(document.querySelector<HTMLInputElement>('input[type=password]')!, "discard")
+    await act(async () => toggle.click())
     await act(async () => button("Save Image generation").click())
     expect(writes).toEqual([{ providers: { image: { provider: "shared", accountId: null, model: "same" } } }])
   }))

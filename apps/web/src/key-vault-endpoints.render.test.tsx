@@ -36,9 +36,11 @@ test("vault save only sends the selected draft and preserves the other after ref
   const root = createRoot(host)
   const original = globalThis.fetch
   const writes: unknown[] = []
-  globalThis.fetch = (async (_, init) => {
+  globalThis.fetch = (async (url, init) => {
+    if (String(url).endsWith("/api/secrets/vault")) return Response.json({ slots: [] })
     if (init?.method === "PUT") writes.push(JSON.parse(String(init.body)))
     return Response.json({
+      team: { mode: "personal", lockModelPicker: false, lockWatchdog: false },
       catalog: ["one", "two"].map((id) => ({
         id,
         label: id,

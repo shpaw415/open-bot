@@ -54,7 +54,9 @@ export const VIKING_EMBED_SPECS: VikingEmbedSpec[] = [
     exampleModels: [
       "@cf/qwen/qwen3-embedding-0.6b",
       "@cf/baai/bge-m3",
-      "@cf/openai/text-embedding-3-small",
+      "@cf/baai/bge-small-en-v1.5",
+      "@cf/baai/bge-base-en-v1.5",
+      "@cf/baai/bge-large-en-v1.5",
     ],
     defaultDimension: 1024,
     note: "OpenAI-compatible endpoint derived from your Cloudflare account id.",

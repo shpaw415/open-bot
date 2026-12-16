@@ -239,7 +239,7 @@ function DefaultModelSection({
               : null
       }
     >
-      <Stack spacing={1.5}>
+      <div className="ob-provider-form">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {listError && <Alert severity="warning">Impossible d’actualiser la liste des modèles : {listError}</Alert>}
         {paused && <Alert severity="info">Bureau inactif. Actualiser la liste démarre le bureau.</Alert>}
@@ -360,7 +360,7 @@ function DefaultModelSection({
             {CONFIG_CHAT.reloadList}
           </Button>
         </Stack>
-      </Stack>
+      </div>
     </ConfigSection>
   )
 }

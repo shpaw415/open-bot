@@ -653,6 +653,7 @@ export function KeyVault({
               ? ` Can be used by: ${spec.usedBy.join(", ")}.`
               : ""}
           </Typography>
+          <div className="ob-provider-form">
           {spec.fields.map((field) => {
             const hasSaved = fieldSaved(entry, field.id)
             if (locked) {
@@ -680,6 +681,7 @@ export function KeyVault({
               />
             )
           })}
+          </div>
           {locked ? null : (
             <Stack direction="row" spacing={1} flexWrap="wrap">
               <Button

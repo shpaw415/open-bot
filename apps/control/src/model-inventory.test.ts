@@ -63,7 +63,7 @@ test("saved Clef endpoint is an exact account-bound hint, never the GET destinat
   const base = "https://api.cloudflare.com/client/v4/accounts/acct/ai";
   const endpoint = `${base}/run/@cf/cloudflare/clef`;
   const calls = replies(
-    cf([{ name: "@cf/cloudflare/clef", task: "Text Generation" }]),
+    cf([{ name: "@cf/cloudflare/clef-2", task: "Decision" }, { name: "@cf/cloudflare/clef-omni", task: "Decision" }]),
   );
   for (const bad of [
     endpoint + "?key=x",
@@ -71,8 +71,8 @@ test("saved Clef endpoint is an exact account-bound hint, never the GET destinat
     endpoint + "/../other",
   ])
     expect(await inventory("system1", "cloudflare-clef", bad)).toBeNull();
-  expect(await inventory("system1", "cloudflare-clef", endpoint)).toEqual([
-    { id: "clef" },
+  expect(await inventory("system1", "cloudflare-clef", endpoint + "-2")).toEqual([
+    { id: "clef-2" }, { id: "clef-omni" },
   ]);
   expect(calls.map((r) => r.url.split("?")[0])).toEqual([
     `${base}/models/search`,

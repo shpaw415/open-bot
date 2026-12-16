@@ -134,6 +134,7 @@ async function renderFields(
       status: "live",
       updatedAt: null,
       source: stt ? "saved" : "vault",
+      hasVaultKey: stt,
       models: [{ id: "@cf/deepgram/nova-3" }, { id: "unrelated" }],
     })
   }) as typeof fetch
@@ -168,6 +169,26 @@ async function renderFields(
 const count = (text: string, needle: string) => text.split(needle).length - 1
 
 describe("TeamVoiceFields — admin team voice is provider-aware", () => {
+  test("editing the saved STT override never unlocks or clears TTS", async () => {
+    const { container, changes, cleanup } = await renderFields(
+      { sttProvider: "cloudflare-stt", ttsProvider: "xai-tts" },
+      { sttApiKey: true },
+    )
+    try {
+      const [stt, tts] = container.querySelectorAll<HTMLInputElement>('input[type="password"]')
+      const toggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      expect(container.textContent).toContain("saved override")
+      expect(stt.disabled).toBe(true)
+      act(() => toggle.click())
+      expect(stt.disabled).toBe(false)
+      expect(tts.disabled).toBe(true)
+      act(() => toggle.click())
+      expect(stt.disabled).toBe(true)
+      expect(changes).toEqual([["sttApiKey", ""]])
+    } finally {
+      await cleanup()
+    }
+  })
   test("cloudflare STT shows account + token + model; xai TTS shows key only", async () => {
     const { container, cleanup } = await renderFields(
       {

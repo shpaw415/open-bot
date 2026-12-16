@@ -1,12 +1,13 @@
 import Alert from "@shpaw415/mui-lite/Alert"
 import Button from "@shpaw415/mui-lite/Button"
+import { MediaEndpoint } from "./MediaEndpoint"
 import Select from "@shpaw415/mui-lite/Select"
 import { type ReactNode, useState } from "react"
 import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
-import { CatalogFields, providerRequirements } from "./ProviderFields"
+import { CatalogFields, providerRequirements, useCredentialLock } from "./ProviderFields"
 import {
   type ProviderFieldKey,
   type PublicCatalogSpec,
@@ -42,14 +43,16 @@ type Setup = {
 }
 type Fields = Partial<Record<ProviderFieldKey, string>>
 
-function composed(id: string, values: Fields) {
+import { automaticEndpoint, clefAccount, clefUrl, followsClef } from "./clef"
+
+export function composed(id: string, values: Fields, model: string) {
   const account = values.accountId?.trim() ?? ""
   const gateway = values.gatewayId?.trim() ?? ""
   const slug = (values.slug?.trim() || "jev").replace(/^custom-/, "")
   const valid = /^[A-Za-z0-9_-]+$/
   if (!valid.test(account)) return ""
   if (id === "cloudflare-clef")
-    return `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/cloudflare/clef`
+    return clefUrl(account, model)
   if (id === "cloudflare-jev" && valid.test(gateway) && valid.test(slug))
     return `https://gateway.ai.cloudflare.com/v1/${account}/${gateway}/custom-${slug}/v1/systemone`
   return ""
@@ -101,11 +104,11 @@ function DesktopDraft({
   const [model, setModel] = useState(
     (same && initial.model) || spec?.defaultModel || "",
   )
-  const [override, setOverride] = useState(false)
   const managed = shared || readOnly
   const inventory = draftInventory(
     useInventory("personal", kind, provider, !managed && !!spec),
-    !managed && credentialsChanged(values, fieldsFor(provider), spec?.fields.map(f => f.key)),
+    !managed && credentialsChanged(values, fieldsFor(provider), spec?.fields.map(f => f.key).filter(key =>
+      key !== "endpoint" || !followsClef(provider, values.endpoint) || !followsClef(provider, initial.endpoint) || clefAccount(values.endpoint) !== clefAccount(initial.endpoint))),
   )
   const { busy, dirty, error, run } = useProviderDraft({
     provider,
@@ -118,23 +121,23 @@ function DesktopDraft({
     : Boolean(initial.hasKey || initial.keySource)
   const path = `/api/${kind}`
   function change(key: ProviderFieldKey, value: string) {
-    if (key !== "endpoint") setOverride(true)
     const next = { ...values, [key]: value }
     if (
       navigation &&
       key !== "endpoint" &&
-      (!values.endpoint || values.endpoint === composed(provider, values))
+      automaticEndpoint(provider, values.endpoint)
     )
-      next.endpoint = composed(provider, next)
+      next.endpoint = composed(provider, next, model)
     setValues(next)
   }
-  const { missing, vaultKey, supplied, stored } = providerRequirements(
+  const { missing, vaultKey, supplied, stored, fromVault } = providerRequirements(
     spec,
     values,
     model,
     inventory,
     same && !managed ? initial : undefined,
   )
+  const vault = useCredentialLock(provider, vaultKey)
   if (!model.trim() && !navigation && !missing.includes("Model"))
     missing.push("Model")
   async function save() {
@@ -169,7 +172,7 @@ function DesktopDraft({
             : { label: "Not set" }
       }
     >
-      <Stack spacing={1.5}>
+      <div className="ob-provider-form">
         {managed ? (
           <Alert severity="info">
             Managed by your admin. Team settings override personal {noun}{" "}
@@ -190,7 +193,6 @@ function DesktopDraft({
                 next?.defaultModel ||
                 "",
             )
-            setOverride(false)
             setValues(fieldsFor(id))
           }}
         >
@@ -210,8 +212,7 @@ function DesktopDraft({
               values={values}
               disabled={disabled}
               lockField={(key) =>
-                vaultKey &&
-                !override &&
+                fromVault && vault.locked &&
                 key !== "endpoint" &&
                 (supplied(key) ||
                   (same &&
@@ -220,19 +221,19 @@ function DesktopDraft({
                       key === "slug") &&
                     !!initial[key]))
               }
-              onOverride={() => setOverride(true)}
+              credentialLock={vaultKey ? vault : undefined}
               onChange={change}
               secretStored={(key) =>
                 key === "gatewayToken" ? same && Boolean(initial.hasGatewayToken) : stored
               }
             />
             {navigation &&
-              composed(provider, values) &&
-              values.endpoint !== composed(provider, values) &&
+              composed(provider, values, model) &&
+              values.endpoint !== composed(provider, values, model) &&
               !managed && (
                 <Button
                   disabled={busy}
-                  onClick={() => change("endpoint", composed(provider, values))}
+                  onClick={() => change("endpoint", composed(provider, values, model))}
                 >
                   Use generated endpoint
                 </Button>
@@ -245,8 +246,15 @@ function DesktopDraft({
               allowCustom={spec.allowCustomModel}
               disabled={disabled}
               value={model}
-              onChange={setModel}
+              onChange={next => {
+                setModel(next)
+                if (followsClef(provider, values.endpoint))
+                  change("endpoint", clefUrl(values.accountId || clefAccount(values.endpoint), next))
+              }}
             />
+            {(kind === "image" || kind === "model3d") && (
+              <MediaEndpoint provider={provider} model={model} accountId={values.accountId} vaulted={inventory.hasAccountId} />
+            )}
           </>
         )}
         {error && <Alert severity="error">{error}</Alert>}
@@ -283,7 +291,7 @@ function DesktopDraft({
             </Stack>
           </>
         )}
-      </Stack>
+      </div>
     </ConfigSection>
   )
 }

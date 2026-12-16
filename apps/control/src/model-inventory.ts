@@ -201,17 +201,17 @@ const dimensions = new Map<string, number>([
   ["@cf/baai/bge-small-en-v1.5", 384],
   ["@cf/baai/bge-base-en-v1.5", 768],
   ["@cf/baai/bge-large-en-v1.5", 1024],
-  ["@cf/openai/text-embedding-3-small", 1536],
+  ["@cf/google/embeddinggemma-2", 768],
 ]);
 
 function workersModel(kind: InventoryRequest["kind"], row: Row, model: Model) {
-  const clef = /^@cf\/cloudflare\/clef(?:-|$)/.test(model.id);
+  const clef = /^@cf\/cloudflare\/clef(?:-[a-z0-9._-]+)?$/.test(model.id);
   if (kind === "system1") {
     if (!clef) return false;
     model.id = model.id.slice("@cf/cloudflare/".length);
     return true;
   }
-  if (clef) return false;
+  if (clef || model.id.startsWith("@cf/cloudflare/clairic")) return false;
   const task = text(
     typeof row.task === "string" ? row.task : object(row.task).name,
   )
@@ -230,10 +230,12 @@ function workersModel(kind: InventoryRequest["kind"], row: Row, model: Model) {
     case "tts":
       return task === "texttospeech";
     case "embedding":
+      if (/rerank/i.test(model.id)) return false;
       return /^(?:text|multimodal)?embeddings?$/.test(task);
     case "watchdog":
       return task === "textgeneration";
     case "vlm":
+      if (model.id === "@cf/google/gemma-4-26b-a4b-it" && task === "textgeneration") return true;
       if (task === "imagetotext" || task === "visualquestionanswering")
         return true;
       if (task === "visionlanguage" || task === "visionlanguagemodel")
@@ -455,9 +457,11 @@ export async function fetchInventory(
   check(input.apiKey.trim());
   const url = new URL(api.base + api.path);
   const workers = url.hostname === "api.cloudflare.com";
+  const clefPrefix = `${api.base}/run/@cf/cloudflare/`;
   const savedClef =
     input.provider === "cloudflare-clef" &&
-    base === `${api.base}/run/@cf/cloudflare/clef`;
+    base?.startsWith(clefPrefix) &&
+    /^clef(?:-[a-z0-9._-]+)?$/.test(base.slice(clefPrefix.length));
   if (
     base &&
     base !== api.base &&

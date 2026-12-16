@@ -9,7 +9,7 @@ import {
   type PublicCatalogSpec,
 } from "./provider-catalog"
 import Stack from "./stack"
-import { VaultOverrideButton } from "./vault-lock"
+import { VaultOverrideCheckbox } from "./vault-lock"
 
 type Inventory = ReturnType<typeof useInventory>
 export function credentialSource(inventory: Inventory, fallback: Inventory["source"]) {
@@ -17,10 +17,10 @@ export function credentialSource(inventory: Inventory, fallback: Inventory["sour
     ? fallback : inventory.source
 }
 
-export function useCredentialLock(provider: string, vault: boolean, draft?: string) {
-  const [override, setOverride] = useState(false)
-  useLayoutEffect(() => setOverride(false), [provider, vault])
-  return { locked: vault && !override && !draft, override: () => setOverride(true) }
+export function useCredentialLock(provider: string, vault: boolean) {
+  const [checked, setChecked] = useState(false)
+  useLayoutEffect(() => setChecked(false), [provider])
+  return { locked: vault && !checked, checked, setChecked }
 }
 
 export function validEndpoint(value: string) {
@@ -32,6 +32,7 @@ export function validEndpoint(value: string) {
   }
 }
 
+import { automaticEndpoint } from "./clef"
 export function providerRequirements(
   spec: PublicCatalogSpec | undefined,
   values: CatalogFieldsProps["values"],
@@ -42,11 +43,13 @@ export function providerRequirements(
     | undefined,
 ) {
   const source = credentialSource(inventory, saved?.keySource === "vault" ? "vault" : saved?.hasKey ? "saved" : "none")
-  const vaultKey = source === "vault"
+  const vaultKey = source === "vault" || !!inventory.hasVaultKey
   const supplied = (key: ProviderFieldKey) => {
+    if (key === "endpoint" && spec && automaticEndpoint(spec.id, values.endpoint)) return true
+    if (key === "gatewayId") return !!inventory.hasGatewayId
     if (key === "apiKey")
       return vaultKey || source === "saved"
-    if (key === "accountId") return inventory.hasAccountId && vaultKey
+    if (key === "accountId") return inventory.hasAccountId && source === "vault"
     if (key === "gatewayToken") return !!saved?.hasGatewayToken
     return false
   }
@@ -66,7 +69,7 @@ export function providerRequirements(
       (!spec.allowCustomModel && !modelFor(spec, model.trim())))
   )
     missing.push("Model")
-  return { missing, vaultKey, supplied, stored: source === "saved" }
+  return { missing, vaultKey, supplied, stored: source === "saved", fromVault: source === "vault" }
 }
 
 export type CatalogFieldsProps = {
@@ -78,7 +81,7 @@ export type CatalogFieldsProps = {
   // until the explicit override.
   locked?: boolean
   lockField?: (key: ProviderFieldKey) => boolean
-  onOverride?: () => void
+  credentialLock?: ReturnType<typeof useCredentialLock>
   // User forms: a saved key exists for the currently selected provider.
   hasSavedSecret?: boolean
   // Admin forms: a secret value is stored server-side for this field.
@@ -95,16 +98,26 @@ export function CatalogFields({
   disabled = false,
   locked: lockAll = false,
   lockField,
-  onOverride,
+  credentialLock,
   hasSavedSecret = false,
   secretStored,
   width,
 }: CatalogFieldsProps) {
   const sx = width ? { width } : undefined
+  // Inventory can arrive after typing starts. Never submit a hidden draft.
+  useLayoutEffect(() => {
+    if (credentialLock?.locked && values.apiKey) onChange("apiKey", "")
+  }, [credentialLock?.locked, values.apiKey, onChange])
   return (
     <>
       {spec.fields.map((field) => {
-        const locked = lockField?.(field.key) ?? lockAll
+        if (field.key === "endpoint" && automaticEndpoint(spec.id, values.endpoint)) {
+          return <small key={field.key} className="ob-endpoint-preview">
+            Automatic endpoint{values.endpoint ? <code>{values.endpoint}</code> : <span>Generated from your Cloudflare settings on save.</span>}
+          </small>
+        }
+        const locked = field.key === "apiKey" && credentialLock
+          ? credentialLock.locked : lockField?.(field.key) ?? lockAll
         const stored = secretStored?.(field.key) ?? false
         const input = field.secret ? (
           <TextField
@@ -112,7 +125,7 @@ export function CatalogFields({
             label={
               locked
                 ? field.key === "apiKey"
-                  ? "Using the vault key"
+                  ? stored || hasSavedSecret ? "Using the saved local key" : "Using the vault key"
                   : `${field.label} (from vault)`
                 : hasSavedSecret
                   ? `${field.label} (blank keeps the saved key)`
@@ -144,25 +157,27 @@ export function CatalogFields({
             }
             value={values[field.key] ?? ""}
             placeholder={field.placeholder}
-            helpText={field.hint}
             disabled={disabled || (locked && field.key !== "endpoint")}
             sx={sx}
             onChange={(event) => onChange(field.key, event.currentTarget.value)}
           />
         )
-        return locked && field.key === "apiKey" && !disabled && onOverride ? (
+        return field.key === "apiKey" && credentialLock ? (
           <Stack
             key={field.key}
-            direction="row"
-            spacing={1}
-            alignItems="center"
+            spacing={0.5}
           >
             {input}
-            <VaultOverrideButton onClick={onOverride} />
+            <VaultOverrideCheckbox
+              checked={credentialLock.checked}
+              disabled={disabled}
+              onChange={credentialLock.setChecked}
+            />
           </Stack>
         ) : (
           <span key={field.key} style={{ display: "contents" }}>
             {input}
+            {!field.secret && field.hint && <small className="ob-field-hint">{field.hint}</small>}
           </span>
         )
       })}

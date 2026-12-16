@@ -1,8 +1,8 @@
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
-import { loginPrompt } from "./ProviderLogin"
+import { loginPrompt, ProviderLogin } from "./ProviderLogin"
 import { accounts, Providers } from "./Providers"
 
 const own = !GlobalRegistrator.isRegistered
@@ -47,6 +47,72 @@ test("distinguishes provider codes, pasted codes and keys from link values", () 
   expect(loginPrompt("Paste authorization code here:").code).toBe(true)
   expect(loginPrompt("Enter your API key").key).toBe(true)
 })
+test("vault override gates both API key inputs but leaves code and menu input live", async () => {
+  const { Terminal } = await import("@xterm/xterm")
+  await import("@xterm/addon-fit")
+  const input = (data: string) => tty.input(data)
+  let tty: InstanceType<typeof Terminal>
+  const open = spyOn(Terminal.prototype, "open").mockImplementation(function (this: InstanceType<typeof Terminal>) {
+    tty = this
+  })
+  const original = { WebSocket, fetch }
+  const sent: string[] = []
+  const requests: string[] = []
+  let socket: Socket
+  class Socket {
+    readyState = 1
+    onmessage!: (event: { data: Uint8Array }) => void
+    constructor() { socket = this }
+    send(data: Uint8Array) { sent.push(new TextDecoder().decode(data)) }
+    close() {}
+  }
+  const host = document.createElement("div")
+  const root = createRoot(host)
+  const screen = (text: string) => act(async () => {
+    socket.onmessage({ data: new TextEncoder().encode(`\x1bc${text}`) })
+    await new Promise<void>((resolve) => tty.write("", resolve))
+  })
+  Object.assign(globalThis, {
+    WebSocket: Socket,
+    fetch: async (url: string) => {
+      requests.push(url)
+      return Response.json({
+        catalog: [{ id: "openai", chatProvider: true }],
+        entries: [{ slug: "openai", hasKey: true }],
+      })
+    },
+  })
+  try {
+    await act(async () => root.render(
+      <ProviderLogin id={crypto.randomUUID()} provider="openai" fr={false} onExit={() => {}} />,
+    ))
+    const field = () => host.querySelector<HTMLInputElement>('input[type="password"]')
+    await screen("Choose sign-in method")
+    input("1")
+    await screen("Paste authorization code here:")
+    expect(field()?.disabled).toBe(false)
+    expect(requests).toEqual([])
+    await screen("Enter your API key")
+    expect(requests).toEqual(["/api/keys"])
+    expect(field()?.disabled).toBe(true)
+    input("blocked")
+    const box = host.querySelector<HTMLInputElement>('input[type="checkbox"]')
+    if (!box) throw new Error("Missing override")
+    await act(async () => box.click())
+    expect(field()?.disabled).toBe(false)
+    input("allowed")
+    await act(async () => box.click())
+    input("blocked again")
+    await screen("Enter code:")
+    input("code")
+    expect(sent).toEqual(["1", "allowed", "code"])
+  } finally {
+    await act(async () => root.unmount())
+    Object.assign(globalThis, original)
+    open.mockRestore()
+  }
+})
+
 async function render(
   lockedAuth: boolean,
   run: (

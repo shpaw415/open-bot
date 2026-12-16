@@ -6,8 +6,8 @@ if (!GlobalRegistrator.isRegistered)
 
 import { describe, expect, test } from "bun:test"
 import { act, StrictMode } from "react"
-import { createRoot } from "react-dom/client"
-import { VoiceProvider } from "./VoiceProvider"
+const { createRoot } = await import("react-dom/client")
+const { VoiceProvider } = await import("./VoiceProvider")
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -134,6 +134,11 @@ function installFetch(voice: unknown, mode: string) {
         }),
       )
     }
+    if (path.startsWith("/api/model-inventory?") && path.includes("provider=xai-tts")) {
+      return Promise.resolve(Response.json({
+        status: "builtin", source: "saved", hasVaultKey: true, models: [],
+      }))
+    }
     const body = path === "/api/voice" ? voice : { team: { mode } }
     return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }))
   }) as typeof fetch
@@ -169,6 +174,34 @@ async function renderVoice(voice: unknown, mode = "personal") {
 const count = (text: string, needle: string) => text.split(needle).length - 1
 
 describe("VoiceProvider — only the selected provider's fields render", () => {
+  test("vault locks are independent and discarding a replacement keeps the saved override", async () => {
+    const { container, cleanup } = await renderVoice({
+      providers: PROVIDERS,
+      stt: { provider: "cloudflare-stt" },
+      tts: { provider: "xai-tts", hasKey: true, keySource: "setup" },
+    })
+    try {
+      const [stt, tts] = container.querySelectorAll<HTMLInputElement>('input[type="password"]')
+      const [, toggle] = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
+      expect(container.textContent).toContain("saved override")
+      expect(tts.disabled).toBe(true)
+      act(() => toggle.click())
+      expect(stt.disabled).toBe(true)
+      expect(tts.disabled).toBe(false)
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(tts, "draft")
+        tts.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      expect(container.textContent).toContain("Unsaved")
+      act(() => toggle.click())
+      expect(tts.disabled).toBe(true)
+      expect(container.textContent).not.toContain("Unsaved")
+      act(() => toggle.click())
+      expect(tts.value).toBe("")
+    } finally {
+      await cleanup()
+    }
+  })
   test("unknown scope blocks edits until a retry verifies team mode", async () => {
     const { container, cleanup } = await renderVoice({}, "unknown")
     try {

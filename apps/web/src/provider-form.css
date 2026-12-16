@@ -1,0 +1,40 @@
+.ob-provider-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  width: 100%;
+  min-width: 0;
+  align-items: start;
+}
+.ob-provider-form > * { min-width: 0; max-width: 100%; }
+.ob-provider-form > button { justify-self: start; }
+.ob-provider-form:empty { display: none; }
+.ob-field-hint { display: block; margin-top: -8px; font-size: 12px; opacity: .78; }
+.ob-endpoint-preview {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px 12px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.ob-endpoint-preview code { font-size: inherit; }
+.ob-provider-form > .ob-key-override { margin-top: -12px; }
+.ob-key-override {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 36px;
+  width: fit-content;
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1.4;
+}
+.ob-key-override input { margin: 0; width: 17px; height: 17px; accent-color: var(--ob-primary); }
+.ob-key-override:has(:disabled) { cursor: default; opacity: .65; }
+@media (pointer: coarse) {
+  .ob-key-override { min-height: 44px; }
+}

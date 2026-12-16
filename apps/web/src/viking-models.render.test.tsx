@@ -26,12 +26,13 @@ async function flush(ms = 40) {
 
 function installFetch(
   viking: unknown,
-  options: { teamMode?: "personal" | "team"; onModels?: () => void } = {},
+  options: { teamMode?: "personal" | "team"; onModels?: () => void; inventory?: unknown } = {},
 ) {
   const realFetch = globalThis.fetch
   globalThis.fetch = ((input: RequestInfo | URL) => {
     const path = String(input).replace(/^https?:\/\/[^/]+/, "")
     if (path === "/api/models") options.onModels?.()
+    if (path.includes("kind=embedding") && options.inventory) return Promise.resolve(Response.json(options.inventory))
     const body =
       path === "/api/viking"
         ? viking
@@ -78,6 +79,7 @@ async function renderViking(
   options: {
     teamMode?: "personal" | "team"
     isAdmin?: boolean
+    inventory?: unknown
     onModels?: () => void
   } = {},
 ) {
@@ -119,6 +121,31 @@ const SAVED = {
 }
 
 describe("VikingModels — VLM source select", () => {
+  test("a saved override stays locked and unchecking discards only the replacement", async () => {
+    const { container, cleanup } = await renderViking({ ...SAVED, embedProvider: "openai" }, {
+      inventory: { models: [], status: "live", source: "saved", hasVaultKey: true },
+    })
+    try {
+      const key = container.querySelector<HTMLInputElement>('input[type="password"]')!
+      const toggle = container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      expect(key.disabled).toBe(true)
+      expect(container.textContent).toContain("saved override")
+      act(() => toggle.click())
+      expect(key.disabled).toBe(false)
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(key, "draft")
+        key.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      expect(key.value).toBe("draft")
+      act(() => toggle.click())
+      expect(key.disabled).toBe(true)
+      expect(key.value).toBe("")
+      expect(container.textContent).toContain("blank keeps the saved key")
+    } finally {
+      await cleanup()
+    }
+  })
+
   test("opencode source picks provider and model from the desktop setup", async () => {
     const { container, cleanup } = await renderViking({
       ...SAVED,
@@ -138,7 +165,7 @@ describe("VikingModels — VLM source select", () => {
     }
   })
 
-  test("custom source keeps the free VLM model field and no picker", async () => {
+  test("custom source keeps unlisted VLM IDs editable", async () => {
     const { container, cleanup } = await renderViking({
       ...SAVED,
       vlmModel: "qwen-vl",
@@ -150,8 +177,10 @@ describe("VikingModels — VLM source select", () => {
         container.querySelector<HTMLInputElement>(`input[name="${name}"]`)
       expect(byName("viking-vlm-source")?.value).toBe("custom")
       expect(byName("viking-vlm-provider")).toBeNull()
-      const inputs = [...container.querySelectorAll<HTMLInputElement>("input")]
-      expect(inputs.map((input) => input.value)).toContain("qwen-vl")
+      const picker = container.querySelectorAll(".ob-inventory")[1]!
+      expect(picker.querySelector("select")?.value).toBe("qwen-vl")
+      act(() => [...picker.querySelectorAll("button")].find(b => b.textContent === "Custom")!.click())
+      expect(picker.querySelector("input")?.value).toBe("qwen-vl")
     } finally {
       await cleanup()
     }
@@ -159,6 +188,39 @@ describe("VikingModels — VLM source select", () => {
 })
 
 describe("VikingModels — embedding provider select", () => {
+  test("Cloudflare fallback dimensions follow the model; unknown IDs require input", async () => {
+    const { container, cleanup } = await renderViking({ ...SAVED,
+      embedProvider: "cloudflare-workers-ai", embedAccountId: "acct",
+      embedModel: "@cf/baai/bge-m3", embedDimension: 1024, vlmModel: "saved",
+    })
+    try {
+      const [embed, vlm] = container.querySelectorAll("select")
+      expect(vlm!.value).toBe("saved")
+      expect(vlm!.textContent).toContain("@cf/google/gemma-4-26b-a4b-it")
+      expect(vlm!.textContent).toContain("@cf/mistralai/mistral-small-3.1-24b-instruct")
+      const dim = container.querySelector<HTMLInputElement>('input[type="number"]')!
+      for (const [id, size] of Object.entries({
+        "@cf/baai/bge-small-en-v1.5": 384, "@cf/baai/bge-base-en-v1.5": 768,
+        "@cf/baai/bge-large-en-v1.5": 1024, "@cf/qwen/qwen3-embedding-0.6b": 1024,
+      })) {
+        act(() => {
+          embed!.value = id
+          embed!.dispatchEvent(new Event("change", { bubbles: true }))
+        })
+        expect(dim.value).toBe(String(size))
+        expect(container.textContent).toContain("memory index rebuild")
+      }
+      act(() => [...container.querySelectorAll("button")].find(b => b.textContent === "Custom")!.click())
+      const input = container.querySelector<HTMLInputElement>(".ob-inventory input")!
+      act(() => {
+        input.value = "text-embedding-3-large"
+        input.dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      expect(dim.value).toBe("")
+      expect([...container.querySelectorAll("button")].find(b => b.textContent?.includes("Save OpenViking"))?.disabled).toBe(true)
+    } finally { await cleanup() }
+  })
+
   test("cloudflare shows the account id and hides the base URL", async () => {
     const { container, cleanup } = await renderViking({
       ...SAVED,

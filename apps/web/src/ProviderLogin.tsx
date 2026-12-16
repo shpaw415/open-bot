@@ -4,7 +4,8 @@ import TextField from "@shpaw415/mui-lite/TextField"
 import type { Terminal } from "@xterm/xterm"
 import { useEffect, useRef, useState } from "react"
 import { api } from "./api"
-import Stack from "./stack"
+import "./provider-form.css"
+import { VaultOverrideCheckbox } from "./vault-lock"
 import "@xterm/xterm/css/xterm.css"
 
 export function loginPrompt(screen: string) {
@@ -22,17 +23,18 @@ export function loginPrompt(screen: string) {
   }
 }
 
-export function ProviderLogin({
-  id,
-  provider,
-  fr,
-  onExit,
-}: {
+type LoginProps = {
   id: string
   provider: string
   fr: boolean
   onExit: (success: boolean) => void
-}) {
+}
+
+export function ProviderLogin(props: LoginProps) {
+  return <LoginSession key={`${props.id}:${props.provider}`} {...props} />
+}
+
+function LoginSession({ id, provider, fr, onExit }: LoginProps) {
   const host = useRef<HTMLDivElement>(null)
   const socket = useRef<WebSocket | null>(null)
   const exit = useRef(onExit)
@@ -50,6 +52,33 @@ export function ProviderLogin({
   const [sent, setSent] = useState(false)
   const [slow, setSlow] = useState(false)
   const [advanced, setAdvanced] = useState(false)
+  const [vault, setVault] = useState<"loading" | "error" | boolean>("loading")
+  const [override, setOverride] = useState(false)
+  const keyPrompt = useRef(false)
+  const allowKey = useRef(false)
+  const locked = prompt.key && vault !== false && !override
+  useEffect(() => {
+    if (!prompt.key || vault !== "loading") return
+    let active = true
+    void api<{
+      catalog: { id: string; chatProvider: boolean }[]
+      entries: { slug: string; hasKey: boolean }[]
+    }>("/api/keys")
+      .then(({ catalog, entries }) => {
+        if (!active) return
+        const found =
+          catalog.some((item) => item.id === provider && item.chatProvider) &&
+          entries.some((item) => item.slug === provider && item.hasKey)
+        allowKey.current = !found
+        setVault(found)
+      })
+      .catch(() => {
+        if (active) setVault("error")
+      })
+    return () => {
+      active = false
+    }
+  }, [provider, prompt.key, vault])
   useEffect(() => {
     const node = host.current
     if (!node) return
@@ -93,6 +122,7 @@ export function ProviderLogin({
           ws.send(JSON.stringify({ op: "resize", cols, rows }))
       })
       tty.onData((data) => {
+        if (keyPrompt.current && !allowKey.current) return
         if (ws.readyState === 1) ws.send(new TextEncoder().encode(data))
       })
       ws.onclose = ws.onerror = () => end(false)
@@ -129,7 +159,15 @@ export function ProviderLogin({
               screen +=
                 (line.isWrapped ? "" : "\n") + line.translateToString(true)
           }
-          setPrompt(loginPrompt(screen))
+          const next = loginPrompt(screen)
+          if (keyPrompt.current !== next.key) {
+            keyPrompt.current = next.key
+            allowKey.current = false
+            setVault("loading")
+            setOverride(false)
+            setValue("")
+          }
+          setPrompt(next)
         })
       }
     }
@@ -167,7 +205,7 @@ export function ProviderLogin({
     }
   }
   return (
-    <Stack spacing={2}>
+    <div className="ob-provider-form">
       <output>
         {sent
           ? t("Checking your sign-in…", "Vérification en cours…")
@@ -204,25 +242,38 @@ export function ProviderLogin({
             {t("Open", "Ouvrir")} {new URL(link).hostname}
           </Button>
         ))}
+      {prompt.key && vault === "error" && (
+        <Button onClick={() => setVault("loading")}>
+          {t("Retry vault check", "Revérifier le coffre")}
+        </Button>
+      )}
       {input && !sent && !advanced && (
-        <>
           <TextField
             type="password"
-            label={
-              prompt.key
-                ? t("API key", "Clé API")
-                : t(
-                    "Code from the sign-in page",
-                    "Code de la page de connexion",
-                  )
-            }
+            disabled={locked}
+            placeholder={locked && vault === true ? t("Using the vault key", "Clé du coffre utilisée") : undefined}
+            label={prompt.key ? t("API key", "Clé API") : t("Code from the sign-in page", "Code de la page de connexion")}
             value={value}
             onChange={(e) => setValue(e.currentTarget.value)}
           />
+      )}
+      {prompt.key && vault === true && !sent && (
+        <VaultOverrideCheckbox
+          label={t("Override API key", "Remplacer la clé API")}
+          checked={override}
+          onChange={(checked) => {
+            allowKey.current = checked
+            setOverride(checked)
+            setValue("")
+          }}
+        />
+      )}
+      {input && !sent && !advanced && (
           <Button
             variant="contained"
-            disabled={!value.trim() || /\p{Cc}/u.test(value)}
+            disabled={locked || !value.trim() || /\p{Cc}/u.test(value)}
             onClick={() => {
+              if (keyPrompt.current && !allowKey.current) return
               const ws = socket.current
               if (ws?.readyState !== 1) return
               ws.send(new TextEncoder().encode(`${value.trim()}\r`))
@@ -232,7 +283,6 @@ export function ProviderLogin({
           >
             {t("Verify", "Vérifier")}
           </Button>
-        </>
       )}
       {links.length > 0 && !sent && (
         <details>
@@ -286,6 +336,6 @@ export function ProviderLogin({
           style={{ height: 280, flex: "none" }}
         />
       </details>
-    </Stack>
+    </div>
   )
 }

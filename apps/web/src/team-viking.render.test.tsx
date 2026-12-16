@@ -92,6 +92,77 @@ async function renderVikingFields(
 }
 
 describe("TeamVikingFields — admin OpenViking overlay", () => {
+  test("a saved shared-key override requires fresh consent after switching providers", async () => {
+    const { container, changes, cleanup } = await renderVikingFields(
+      { embedProvider: "openai", apiKey: "" },
+      { secrets: { apiKey: true }, keys: [{ slug: "openai", hasKey: true }, { slug: "cloudflare", hasKey: true }] },
+    )
+    try {
+      const key = () => container.querySelector<HTMLInputElement>('input[type="password"]')!
+      const toggle = () => container.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+      expect(key().disabled).toBe(true)
+      expect(container.textContent).toContain("saved override")
+      act(() => toggle().click())
+      expect(key().disabled).toBe(false)
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(key(), "draft")
+        key().dispatchEvent(new Event("input", { bubbles: true }))
+      })
+      expect(changes.at(-1)).toEqual({ field: "apiKey", value: "draft" })
+      act(() => toggle().click())
+      expect(changes.at(-1)).toEqual({ field: "apiKey", value: "" })
+      expect(key().disabled).toBe(true)
+      act(() => toggle().click())
+      act(() => container.querySelector<HTMLInputElement>('input[aria-haspopup="listbox"]')!.click())
+      await flush()
+      act(() => document.querySelector<HTMLElement>('[role="option"][e-value="cloudflare-workers-ai"]')!.click())
+      await flush()
+      expect(toggle().checked).toBe(false)
+      expect(key().disabled).toBe(true)
+    } finally {
+      await cleanup()
+    }
+  })
+
+  test("OpenAI suggests vision models and restores a saved reduced dimension", async () => {
+    const { container, cleanup } = await renderVikingFields({
+      embedProvider: "openai", embedModel: "text-embedding-3-small", embedDimension: "512",
+      vlmSource: "custom", vlmModel: "other",
+    })
+    try {
+      const [embed, vlm] = container.querySelectorAll("select")
+      expect(vlm!.value).toBe("other")
+      expect(vlm!.textContent).toContain("gpt-4o-mini")
+      expect(vlm!.textContent).toContain("gpt-4.1-mini")
+      expect(vlm!.textContent).not.toContain("@cf/")
+      const dim = container.querySelector<HTMLInputElement>('input[type="number"]')!
+      const pick = (id: string) => act(() => {
+        embed!.value = id
+        embed!.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(dim.value).toBe("512")
+      pick("text-embedding-3-large")
+      expect(dim.value).toBe("3072")
+      expect(container.textContent).toContain("memory index rebuild")
+      pick("text-embedding-3-small")
+      expect(dim.value).toBe("512")
+      expect(container.textContent).not.toContain("memory index rebuild")
+    } finally { await cleanup() }
+  })
+
+  test("choosing an OpenCode provider requires an explicit model", async () => {
+    const { container, cleanup } = await renderVikingFields({
+      embedProvider: "local", vlmSource: "opencode", vlmProvider: "xai", vlmModel: "saved",
+    })
+    try {
+      const trigger = container.querySelectorAll<HTMLInputElement>('input[aria-haspopup="listbox"]')[2]!
+      await act(async () => trigger.click())
+      await flush()
+      await act(async () => document.querySelector<HTMLElement>('[role="option"][e-value="openai"]')!.click())
+      expect(container.querySelector<HTMLInputElement>('[name="team-viking-vlm-model"]')?.value).toBe("")
+    } finally { await cleanup() }
+  })
+
   test("Cloudflare shows shared-key placeholders and hides Base URL", async () => {
     const { container, cleanup } = await renderVikingFields(
       {

@@ -263,6 +263,7 @@ export function TeamTab(props: Props) {
                       ? `Used by ${entry.usedBy.join(", ")}.`
                       : ""}
                   </Typography>
+                  <div className="ob-provider-form">
                   {entry.fields.map((field) => (
                     <TextField
                       key={field.id}
@@ -285,6 +286,7 @@ export function TeamTab(props: Props) {
                       }}
                     />
                   ))}
+                  </div>
                   <Actions
                     label={`Save ${entry.label} key`}
                     busy={busy}

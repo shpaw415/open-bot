@@ -42,6 +42,7 @@ export function inventorySource(
   accountId?: string | null
   baseUrl?: string | null
   source: "vault" | "saved" | "none"
+  hasVaultKey?: boolean
 } | null {
   if (scope !== "team" && scope !== "personal") return null
   const team = scope === "team" ? getTeamConfig(db).providers : null
@@ -125,6 +126,7 @@ export function inventorySource(
       ? db.getTeamKey(slug)
       : db.getUserKey(userId, slug)
   const key = match?.apiKey?.trim()
+  const hasVaultKey = !!vault?.apiKey?.trim()
   const apiKey = key || vault?.apiKey?.trim() || ""
   const accountId =
     slug === "cloudflare"
@@ -138,12 +140,13 @@ export function inventorySource(
     vaultBase &&
     (!baseUrl || baseUrl.replace(/\/$/, "") !== vaultBase.replace(/\/$/, ""))
   ) {
-    if (baseUrl) return { source: "none", apiKey: "", accountId, baseUrl }
+    if (baseUrl) return { source: "none", apiKey: "", accountId, baseUrl, hasVaultKey }
     baseUrl = vaultBase
   }
   return {
     apiKey,
     source: key ? "saved" : apiKey ? "vault" : "none",
+    hasVaultKey,
     accountId,
     baseUrl,
   }

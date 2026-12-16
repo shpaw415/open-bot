@@ -9,9 +9,10 @@ import { api } from "./api"
 import { ConfigSection } from "./ConfigSection"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
 import { MicIcon } from "./icons"
+import { MediaEndpoint } from "./MediaEndpoint"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
-import { VaultOverrideButton } from "./vault-lock"
+import { VaultOverrideCheckbox } from "./vault-lock"
 import { useCredentialLock } from "./ProviderFields"
 import {
   defaultVoiceFor,
@@ -208,7 +209,10 @@ function useVoiceInventory(
               ? "vault"
               : null,
       }
-  const vault = useCredentialLock(draft.provider, enabled && state.keySource === "vault", draft.apiKey)
+  const vault = useCredentialLock(
+    draft.provider,
+    enabled && (!!inventory.hasVaultKey || state.keySource === "vault"),
+  )
   return { state, inventory, vault }
 }
 
@@ -287,13 +291,13 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
               stt: {
                 provider: stt.provider,
                 accountId: hasField(sttSpec, "accountId") ? stt.accountId : "",
-                apiKey: stt.apiKey,
+                apiKey: sttVault.locked ? "" : stt.apiKey,
                 model: sttSpec?.models.length ? stt.model : "",
               },
               tts: {
                 provider: tts.provider,
                 accountId: hasField(ttsSpec, "accountId") ? tts.accountId : "",
-                apiKey: tts.apiKey,
+                apiKey: ttsVault.locked ? "" : tts.apiKey,
                 model: ttsSpec?.models.length ? tts.model : "",
                 voice: tts.voice,
               },
@@ -333,8 +337,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
     state: SideState,
     set: (next: SideState) => void,
     spec: VoiceSpec | undefined,
-    locked: boolean,
-    onOverride: () => void,
+    vault: ReturnType<typeof useCredentialLock>,
   ) => ({
     kind,
     inventory: kind === "stt" ? sttInventory : ttsInventory,
@@ -345,8 +348,8 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
       set({ ...next, hasKey: draft.hasKey, keySource: draft.keySource })
     },
     spec,
-    locked,
-    onOverride,
+    vault,
+    savedAccount: state.provider === state.savedProvider ? initial[kind]?.accountId ?? "" : "",
     shared,
     busy,
     onPickProvider: (id: string) => pickProvider(kind, id, state, set),
@@ -361,7 +364,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
       description="Speech to text for the composer microphone and the voice that reads answers out loud in your browser. Pick a provider per side — only the fields, models and voices that provider takes are shown. Cloudflare and xAI reuse their vault key when no key is typed here."
       status={dirty ? { label: "Unsaved" } : status}
     >
-      <Stack spacing={1.5}>
+      <div className="ob-provider-form">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {shared ? (
           <Alert severity="info">
@@ -372,26 +375,12 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
         ) : null}
         <Typography variant="subtitle2">Speech to text (microphone)</Typography>
         <VoiceSide
-          {...sideProps(
-            "stt",
-            stt,
-            setStt,
-            sttSpec,
-            sttVault.locked && !stt.apiKey,
-            sttVault.override,
-          )}
+          {...sideProps("stt", stt, setStt, sttSpec, sttVault)}
         />
         <Divider />
         <Typography variant="subtitle2">Text to speech (read aloud)</Typography>
         <VoiceSide
-          {...sideProps(
-            "tts",
-            tts,
-            setTts,
-            ttsSpec,
-            ttsVault.locked && !tts.apiKey,
-            ttsVault.override,
-          )}
+          {...sideProps("tts", tts, setTts, ttsSpec, ttsVault)}
         />
         <Select
           name="voice-language"
@@ -406,7 +395,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
             </option>
           ))}
         </Select>
-        <Stack direction="row" spacing={1}>
+        <Stack direction="row" spacing={1} flexWrap="wrap">
           <Button
             variant="contained"
             disabled={
@@ -448,7 +437,7 @@ function VoiceDraft({ initial, shared, saved, cancel }: Editor<VoiceForm>) {
             />
           )
         )}
-      </Stack>
+      </div>
     </ConfigSection>
   )
 }
@@ -625,8 +614,8 @@ type VoiceSideProps = {
   state: SideState
   set: (next: SideState) => void
   spec: VoiceSpec | undefined
-  locked: boolean
-  onOverride: () => void
+  vault: ReturnType<typeof useCredentialLock>
+  savedAccount: string
   shared: boolean
   onPickProvider: (id: string) => void
   onPickModel: (id: string) => void
@@ -642,8 +631,8 @@ function VoiceSide({
   state,
   set,
   spec,
-  locked,
-  onOverride,
+  vault: { locked, checked, setChecked },
+  savedAccount,
   shared,
   onPickProvider,
   onPickModel,
@@ -652,7 +641,8 @@ function VoiceSide({
   const voices = kind === "tts" ? voicesFor(spec, state.model) : undefined
   const keyKept = state.hasKey && state.provider === state.savedProvider
   const missing = missingRequired(state, spec, inventory)
-  const accountLocked = locked && (inventory.hasAccountId || (state.provider === state.savedProvider && !!state.accountId))
+  const vaultAccount = state.keySource === "vault" && (inventory.hasAccountId || !!savedAccount)
+  const accountLocked = locked && vaultAccount
   return (
     <>
       <Select
@@ -698,29 +688,39 @@ function VoiceSide({
             ) : (
               <Stack
                 key={field.key}
-                direction="row"
-                spacing={1}
-                alignItems="center"
+                spacing={0.5}
               >
                 <TextField
                   label={
                     locked
-                      ? "Using the vault key"
+                      ? keyKept ? "Using a saved override" : "Using the vault key"
                       : keyKept
                         ? `${field.label} (blank keeps the saved key)`
                         : field.label
                   }
-                  type={locked ? undefined : "password"}
+                  type="password"
                   value={locked ? "" : state.apiKey}
                   placeholder={locked ? "••••••••" : field.placeholder}
-                  disabled={locked || shared || busy}
+                  disabled={locked || shared || busy || inventory.status === "loading"}
                   sx={{ flex: 1 }}
                   onChange={(event) => {
                     set({ ...state, apiKey: event.currentTarget.value })
                   }}
                 />
-                {locked && !shared && !busy ? (
-                  <VaultOverrideButton onClick={onOverride} />
+                {(locked || checked) && !shared ? (
+                  <VaultOverrideCheckbox
+                    label={`Override ${kind.toUpperCase()} key`}
+                    checked={checked}
+                    disabled={busy}
+                    onChange={(next) => {
+                      setChecked(next)
+                      if (!next) set({
+                        ...state,
+                        apiKey: "",
+                        accountId: vaultAccount ? savedAccount : state.accountId,
+                      })
+                    }}
+                  />
                 ) : null}
               </Stack>
             ),
@@ -742,6 +742,7 @@ function VoiceSide({
               onChange={onPickModel}
             />
           ) : null}
+          <MediaEndpoint provider={spec.id} model={state.model} accountId={state.accountId} vaulted={inventory.hasAccountId} />
           {voices ? (
             <>
               <Select

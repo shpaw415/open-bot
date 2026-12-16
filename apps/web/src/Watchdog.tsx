@@ -12,7 +12,7 @@ import { Chip } from "./chip"
 import { useEventStream } from "./hooks"
 import { SecurityIcon } from "./icons"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
-import { CatalogFields, providerRequirements } from "./ProviderFields"
+import { CatalogFields, providerRequirements, useCredentialLock } from "./ProviderFields"
 import {
   type ProviderFieldKey,
   type PublicCatalogSpec,
@@ -111,7 +111,6 @@ function WatchdogConfigSection({
   const [accountId, setAccountId] = useState(config.accountId)
   const [apiKey, setApiKey] = useState("")
   const [model, setModel] = useState(config.model)
-  const [override, setOverride] = useState(false)
   const [baseUrl, setBaseUrl] = useState(config.baseUrl)
   const [enabled, setEnabled] = useState(config.enabled)
   const [stopOnHigh, setStopOnHigh] = useState(config.stopOnHigh)
@@ -126,7 +125,7 @@ function WatchdogConfigSection({
     setProvider(config.provider)
     setAccountId(config.accountId)
     setModel(config.model)
-    setOverride(false)
+    vault.setChecked(false)
     setApiKey("")
     setBaseUrl(config.baseUrl)
   }, [
@@ -146,20 +145,20 @@ function WatchdogConfigSection({
   )
   const dirty = !shared && (!same || !!apiKey || model !== config.model || accountId !== config.accountId || baseUrl !== config.baseUrl)
   useDirtyFlag(dirty || busy)
-  const { missing, vaultKey, supplied, stored } = providerRequirements(
+  const { missing, vaultKey, supplied, stored, fromVault } = providerRequirements(
     spec,
     { accountId, apiKey, baseUrl },
     model,
     inventory,
     same && !shared ? config : undefined,
   )
+  const vault = useCredentialLock(provider, vaultKey)
   if (spec && !model.trim() && !missing.includes("Model")) missing.push("Model")
   useEffect(() => {
     if (!busy) setSaved("")
   }, [provider, accountId, model, baseUrl, apiKey])
 
   function setField(key: ProviderFieldKey, value: string) {
-    if (key !== "baseUrl") setOverride(true)
     if (key === "accountId") setAccountId(value)
     else if (key === "apiKey") setApiKey(value)
     else if (key === "baseUrl") setBaseUrl(value)
@@ -222,7 +221,7 @@ function WatchdogConfigSection({
       description="Monitors model exchanges inside your desktop for prompt injections, secret leaks, and dangerous commands. Rules run always; an LLM provider adds a second opinion. High-severity findings stop the running turn when the toggle below is on."
       status={statusLabel(config)}
     >
-      <Stack spacing={1.5}>
+      <div className="ob-provider-form">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         {shared ? (
@@ -276,7 +275,6 @@ function WatchdogConfigSection({
             setAccountId(restore ? config.accountId : "")
             setBaseUrl(restore ? config.baseUrl : "")
             setApiKey("")
-            setOverride(false)
           }}
         >
           {[
@@ -298,12 +296,11 @@ function WatchdogConfigSection({
               onChange={setField}
               disabled={busy || shared}
               lockField={(key) =>
-                vaultKey &&
-                !override &&
+                fromVault && vault.locked &&
                 (supplied(key) ||
                   (key === "accountId" && same && !!config.accountId))
               }
-              onOverride={() => setOverride(true)}
+              credentialLock={vaultKey ? vault : undefined}
               hasSavedSecret={stored}
             />
             <InventoryPicker
@@ -328,7 +325,7 @@ function WatchdogConfigSection({
           </>
         ) : null}
         {shared ? null : (
-          <Stack direction="row" spacing={1}>
+          <Stack direction="row" spacing={1} flexWrap="wrap">
             <Button
               variant="contained"
               disabled={
@@ -345,7 +342,7 @@ function WatchdogConfigSection({
               setBaseUrl(config.baseUrl)
               setModel(config.model)
               setApiKey("")
-              setOverride(false)
+              vault.setChecked(false)
               setError("")
             }}>Cancel</Button>}
             {config.provider ? (
@@ -362,7 +359,7 @@ function WatchdogConfigSection({
             ) : null}
           </Stack>
         )}
-      </Stack>
+      </div>
     </ConfigSection>
   )
 }

@@ -82,8 +82,10 @@ export const system1Providers: readonly System1Spec[] = [
       apiKeyField("API key", "Cloudflare API token"),
     ],
     models: [
-      { id: "clef", label: "clef" },
-      { id: "clef-flash", label: "clef-flash" },
+      { id: "clef-2", label: "Clef 2 · Highest accuracy" },
+      { id: "clef-omni", label: "Clef Omni · Multimodal" },
+      { id: "clef", label: "Clef" },
+      { id: "clef-flash", label: "Clef Flash · Fast" },
     ],
     defaultModel: "clef",
     allowCustomModel: true,
@@ -160,10 +162,11 @@ export function composeCloudflareEndpoint(
   return `https://gateway.ai.cloudflare.com/v1/${account}/${gateway}/custom-${name}/v1/systemone`
 }
 
-export function composeClefEndpoint(accountId: string) {
+export function composeClefEndpoint(accountId: string, model = "clef") {
   const account = accountId.trim()
   if (!/^[A-Za-z0-9_-]+$/.test(account)) return ""
-  return `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/cloudflare/clef`
+  if (!/^clef(?:-[a-z0-9._-]+)?$/.test(model)) return ""
+  return `https://api.cloudflare.com/client/v4/accounts/${account}/ai/run/@cf/cloudflare/${model}`
 }
 
 export function system1EndpointError(provider: string, endpoint: string) {

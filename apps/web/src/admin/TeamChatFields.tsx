@@ -54,12 +54,11 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
 
   return (
     <Stack spacing={0.5} sx={{ mt: 0.5 }}>
-      <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
+      <div className="ob-provider-form">
         <Select
           name="team-chat-provider"
           label="OpenCode provider"
           value={providerId}
-          sx={{ width: 240 }}
           disabled={!loaded}
           onSelect={pickProvider}
         >
@@ -85,7 +84,6 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
           name="team-chat-model"
           label="Model"
           value={model}
-          sx={{ width: 240 }}
           disabled={!loaded || !providerId}
           onSelect={(id: string) => {
             if (!id || providerModels.some((item) => item.modelID === id))
@@ -117,7 +115,7 @@ export function TeamChatFields({ values, onChange }: TeamChatFieldsProps) {
         >
           Reload list
         </Button>
-      </Stack>
+      </div>
       {modelsError ? (
         <Alert severity="error">
           Could not load the OpenCode model list ({modelsError}). The selected

@@ -124,6 +124,7 @@ test("rejects ambiguous requests and mismatched vault endpoints; rechecks rotati
       models: [],
       updatedAt: null,
       source: "vault",
+      hasVaultKey: true,
       hasAccountId: false,
     })
     reply(() => Response.json({ data: [{ id: "gpt-image-new" }] }))
@@ -180,6 +181,7 @@ for (const status of [401, 403])
       reply(() => new Response("old-secret", { status }))
       const failed = {
         source: "vault",
+        hasVaultKey: true,
         status: "failed",
         hasAccountId: false,
         models: [],
@@ -261,6 +263,7 @@ test("session inventory isolates probes, coalesces refreshes and retains last go
     await get("member", "personal", "&refresh=true", 400)
     expect(await get()).toEqual({
       source: "none",
+      hasVaultKey: false,
       status: "missing",
       hasAccountId: false,
       models: [],
@@ -272,6 +275,7 @@ test("session inventory isolates probes, coalesces refreshes and retains last go
     const live = await get()
     expect(live).toEqual({
       source: "vault",
+      hasVaultKey: true,
       status: "live",
       hasAccountId: false,
       models: [{ id: "gpt-image-2" }],

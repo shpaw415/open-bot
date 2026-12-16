@@ -25,7 +25,8 @@ import { MemoryIcon } from "./icons"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "./InventoryPicker"
 import { type Editor, ProviderEditor, useProviderDraft } from "./ProviderEditor"
 import Stack from "./stack"
-import { VaultOverrideButton } from "./vault-lock"
+import { customVlmOptions, savedDimension, VikingEmbeddingFields } from "./VikingEmbeddingFields"
+import { VaultOverrideCheckbox } from "./vault-lock"
 import { credentialSource, useCredentialLock, validEndpoint } from "./ProviderFields"
 import {
   embedSupportsCustomVlm,
@@ -132,7 +133,7 @@ function VikingDraft({
   )
   const [embedModel, setEmbedModel] = useState(initial.embedModel ?? "")
   const [embedDimension, setEmbedDimension] = useState(
-    String(initial.embedDimension || 1536),
+    savedDimension(savedProvider, initial),
   )
   const [vlmSource, setVlmSource] = useState<VlmSource>(
     initial.vlmSource ?? "custom",
@@ -232,7 +233,8 @@ function VikingDraft({
   )
   const source = credentialSource(embeddings, !sameProvider ? "none" : keySource === "vault" ? "vault" : hasKey ? "saved" : "none")
   const vaultReady = source === "vault"
-  const vault = useCredentialLock(embedProvider, !shared && vaultReady, apiKey)
+  const hasVaultKey = !shared && (embeddings.hasVaultKey || vaultReady)
+  const vault = useCredentialLock(embedProvider, hasVaultKey)
   const vaultAccount = vaultReady && embeddings.hasAccountId
   const vaultLocked = vault.locked
   const accountLocked = vaultLocked && (vaultAccount || (sameProvider && !!initial.embedAccountId))
@@ -251,12 +253,16 @@ function VikingDraft({
     setEmbedProvider(id)
     const next = vikingEmbedSpec(id)
     if (next) {
-      setEmbedDimension(String(id === savedProvider ? initial.embedDimension || next.defaultDimension : next.defaultDimension))
+      setEmbedDimension(id === savedProvider ? savedDimension(id, initial) : String(next.defaultDimension))
       if (next.baseMode === "hidden") setBaseURL("")
       if (next.accountMode === "hidden") setEmbedAccountId("")
       setEmbedModel(id === savedProvider ? initial.embedModel ?? "" : "")
     }
-    if (vlmSource === "custom") {
+    if (id === savedProvider && !vlmModel && !vlmProvider) {
+      setVlmSource(initial.vlmSource ?? "custom")
+      setVlmProvider(initial.vlmProvider ?? "")
+      setVlmModel(initial.vlmModel ?? "")
+    } else if (vlmSource === "custom") {
       setVlmModel(id === savedProvider && initial.vlmSource !== "opencode" ? initial.vlmModel ?? "" : "")
       setVlmProvider("")
       if (!embedSupportsCustomVlm(id)) setVlmSource("opencode")
@@ -344,17 +350,14 @@ function VikingDraft({
   const saveDisabled = busy || shared || missing.length > 0 || rebuildBusy || !!rebuild?.rebuilding
 
   return (
-    <Stack spacing={1.5}>
+    <div className="ob-provider-form">
       <Typography variant="h6">
         <MemoryIcon fontSize="small" style={{ verticalAlign: "middle" }} />{" "}
         OpenViking models
       </Typography>
       <Typography variant="body2" color="textSecondary">
-        Embedding and VLM models used by this user's OpenViking instance.
-        Restart a running desktop to apply. Pick an embedding provider — the
-        form shows only the fields that provider needs — and either the same
-        custom endpoint for the VLM or a model already connected in OpenCode
-        (including a Codex subscription, xAI, or Z.AI) with its existing login.
+        Choose an embedding model for search and a vision model for images.
+        Use the same endpoint or an OpenCode login for vision. Restart a running desktop to apply.
       </Typography>
       {shared ? (
         <Alert severity="info">
@@ -409,7 +412,7 @@ function VikingDraft({
                 ? " An admin can rebuild the shared memory index in Admin → Team → Shared OpenViking."
                 : " Documents, memories, and skills stay intact; rebuilding only re-embeds vectors for the configured model."}
             </Typography>
-            {!initial.sharedViking ? (
+            {!initial.sharedViking && !dirty ? (
               <Stack direction="row" spacing={1}>
                 <Button
                   variant="contained"
@@ -504,10 +507,10 @@ function VikingDraft({
           />
         ) : null}
         {keyMode !== "hidden" ? (
-          <Stack direction="row" spacing={1} alignItems="center">
+          <Stack spacing={0.5}>
             <TextField
               label={
-                vaultLocked
+                vaultLocked && vaultReady
                   ? "Using the vault key"
                   : keyMode === "required"
                     ? keyKept
@@ -523,32 +526,29 @@ function VikingDraft({
               onChange={(event) => setApiKey(event.currentTarget.value)}
               sx={{ flex: 1 }}
             />
-            {vaultLocked ? (
-              <VaultOverrideButton onClick={vault.override} />
+            {hasVaultKey ? (
+              <VaultOverrideCheckbox
+                checked={vault.checked}
+                disabled={busy}
+                label={keyKept ? "Replace the saved override for the vault key" : undefined}
+                onChange={(checked) => {
+                  vault.setChecked(checked)
+                  if (!checked) setApiKey("")
+                }}
+              />
             ) : null}
           </Stack>
         ) : null}
-        <InventoryPicker
+        <VikingEmbeddingFields
           key={`embedding:${embedProvider}`}
           inventory={embeddings}
-          options={(spec?.exampleModels ?? []).map((id) => ({ id, label: id }))}
-          allowCustom
-          label="Embed model"
-          value={embedModel}
+          spec={spec}
+          initial={{ ...initial, embedProvider: savedProvider }}
+          model={embedModel}
+          dimension={embedDimension}
           disabled={shared}
-          onChange={(id) => {
-            setEmbedModel(id)
-            const hint = embeddings.models.find((model) => model.id === id)?.dimensions
-            if (hint && Number.isSafeInteger(hint) && hint > 0) setEmbedDimension(String(hint))
-          }}
-          placeholder={spec?.exampleModels[0] ?? "text-embedding-3-small"}
-        />
-        <TextField
-          label="Embed dimension"
-          type="number"
-          value={embedDimension}
-          disabled={shared}
-          onChange={(event) => setEmbedDimension(event.currentTarget.value)}
+          onModel={setEmbedModel}
+          onDimension={setEmbedDimension}
         />
         <Typography variant="subtitle2">VLM</Typography>
         <Select
@@ -558,8 +558,9 @@ function VikingDraft({
           disabled={shared}
           onSelect={(value) => {
             if (value === vlmSource) return
-            setVlmModel("")
-            setVlmProvider("")
+            const restore = value === (initial.vlmSource ?? "custom") && (value === "opencode" || sameProvider)
+            setVlmModel(restore ? initial.vlmModel ?? "" : "")
+            setVlmProvider(restore ? initial.vlmProvider ?? "" : "")
             setVlmSource(value === "opencode" ? "opencode" : "custom")
           }}
         >
@@ -580,23 +581,11 @@ function VikingDraft({
             for the VLM.
           </Alert>
         ) : null}
-        {vlmSource === "custom" && !credentialsDirty && vlms.status === "failed" && !vlms.models.length ? (
-          <Stack spacing={0.5}>
-            <TextField
-              label="VLM model"
-              value={vlmModel}
-              disabled={shared}
-              onChange={(event) => setVlmModel(event.currentTarget.value)}
-            />
-            <Button disabled={shared || busy || vlms.loading} onClick={vlms.refresh}>
-              Retry VLM inventory
-            </Button>
-          </Stack>
-        ) : vlmSource === "custom" ? (
+        {vlmSource === "custom" ? (
           <InventoryPicker
             key={`vlm:${embedProvider}`}
             inventory={vlms}
-            options={[]}
+            options={customVlmOptions(embedProvider)}
             allowCustom
             label="VLM model"
             value={vlmModel}
@@ -623,14 +612,13 @@ function VikingDraft({
               value={vlmProvider}
               disabled={shared || models === null}
               onSelect={(value) => {
+                if (value === vlmProvider) return
                 setVlmProvider(value)
-                const first = supportedModels.find(
-                  (model) => model.providerID === value,
-                )
-                setVlmModel(first?.modelID ?? "")
+                setVlmModel(value && initial.vlmSource === "opencode" && value === initial.vlmProvider ? initial.vlmModel ?? "" : "")
               }}
             >
               {[
+                <option key="" value="">Choose a provider</option>,
                 ...(vlmProvider && !providerIds.includes(vlmProvider)
                   ? [
                       <option key={vlmProvider} value={vlmProvider}>
@@ -655,6 +643,7 @@ function VikingDraft({
               onSelect={setVlmModel}
             >
               {[
+                <option key="" value="">Choose a model</option>,
                 ...(vlmModel &&
                 !providerModels.some((model) => model.modelID === vlmModel)
                   ? [
@@ -685,7 +674,7 @@ function VikingDraft({
         )}
       </div>
       {shared ? (
-        !initial.sharedViking && indexEmbedding ? (
+        !initial.sharedViking && indexEmbedding && !embeddingMismatch ? (
           <Stack direction="row" spacing={1}>
             <Button
               variant="outlined"
@@ -714,7 +703,7 @@ function VikingDraft({
               Cancel
             </Button>
           )}
-          {!initial.sharedViking && indexEmbedding && !dirty ? (
+          {!initial.sharedViking && indexEmbedding && !embeddingMismatch && !dirty ? (
             <Button
               variant="outlined"
               disabled={busy || rebuildBusy || Boolean(rebuild?.rebuilding)}
@@ -749,6 +738,6 @@ function VikingDraft({
           </DialogActions>
         </AccessibleDialog>
       ) : null}
-    </Stack>
+    </div>
   )
 }

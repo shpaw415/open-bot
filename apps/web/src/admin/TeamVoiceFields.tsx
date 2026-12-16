@@ -4,8 +4,9 @@ import Typography from "@shpaw415/mui-lite/Typography"
 import { useState } from "react"
 import { credentialsChanged, draftInventory, InventoryPicker, useInventory } from "../InventoryPicker"
 import Stack from "../stack"
+import { MediaEndpoint } from "../MediaEndpoint"
 import { credentialSource, useCredentialLock } from "../ProviderFields"
-import { VaultOverrideButton } from "../vault-lock"
+import { VaultOverrideCheckbox } from "../vault-lock"
 import { Requirements, type TeamProviderFieldsProps } from "./TeamProviderFields"
 import {
   canonicalVoiceProviderId,
@@ -93,7 +94,8 @@ function TeamVoiceSide({
   )
   const source = credentialSource(inventory, providerId === savedProvider && secrets?.[apiKeyField] ? "saved" : "none")
   const keyStored = source === "saved"
-  const vault = useCredentialLock(providerId, source === "vault", values[apiKeyField])
+  const hasVaultKey = !!inventory.hasVaultKey || source === "vault"
+  const vault = useCredentialLock(providerId, hasVaultKey)
   const accountSupplied = source === "vault" && inventory.hasAccountId
   const missing = spec?.fields.filter(field => field.required && (field.key === "accountId"
     ? !values[accountField]?.trim() && !accountSupplied
@@ -115,12 +117,11 @@ function TeamVoiceSide({
       <Typography variant="caption" color="textSecondary">
         {SIDE_LABEL[side]}
       </Typography>
-      <Stack direction="row" spacing={1} flexWrap="wrap" sx={{ rowGap: 1 }}>
+      <div className="ob-provider-form">
         <Select
           name={`team-voice-${side}-provider`}
           label={`${side.toUpperCase()} provider`}
           value={providerId}
-          sx={{ width: 240 }}
           onSelect={pickProvider}
         >
           {[
@@ -153,7 +154,6 @@ function TeamVoiceSide({
                   disabled={vault.locked && accountSupplied && !values[accountField]}
                   placeholder={accountSupplied ? "From team vault" : field.placeholder}
                   helpText={field.hint}
-                  sx={{ width: 240 }}
                   onChange={(event) =>
                     onChange(accountField, event.currentTarget.value)
                   }
@@ -161,9 +161,9 @@ function TeamVoiceSide({
               ) : (
                 <TextField
                   key={field.key}
-                  label={field.label}
+                  label={hasVaultKey && keyStored ? `${field.label} (saved override)` : field.label}
                   type="password"
-                  disabled={vault.locked}
+                  disabled={vault.locked || inventory.status === "loading"}
                   value={values[apiKeyField] ?? ""}
                   placeholder={
                     source === "vault"
@@ -172,7 +172,6 @@ function TeamVoiceSide({
                         ? "(stored — leave blank to keep)"
                         : "(not set)"
                   }
-                  sx={{ width: 240 }}
                   onChange={(event) =>
                     onChange(apiKeyField, event.currentTarget.value)
                   }
@@ -180,7 +179,20 @@ function TeamVoiceSide({
               ),
             )
           : null}
-        {vault.locked && <VaultOverrideButton onClick={vault.override} />}
+        {hasVaultKey && (
+          <VaultOverrideCheckbox
+            label={`Override ${side.toUpperCase()} key`}
+            checked={vault.checked}
+            onChange={(checked) => {
+              vault.setChecked(checked)
+              if (!checked) {
+                onChange(apiKeyField, "")
+                if (accountSupplied && values[accountField])
+                  onChange(accountField, providerId === savedProvider ? initial[accountField] ?? "" : "")
+              }
+            }}
+          />
+        )}
         <Requirements missing={missing} part={side} onValidity={onValidity} />
         {spec && spec.models.length > 0 ? (
           <InventoryPicker
@@ -198,7 +210,8 @@ function TeamVoiceSide({
             onChange={(id) => onChange(modelField, id)}
           />
         ) : null}
-      </Stack>
+        {spec && <MediaEndpoint provider={providerId} model={model} accountId={values[accountField]} vaulted={inventory.hasAccountId} />}
+      </div>
     </Stack>
   )
 }

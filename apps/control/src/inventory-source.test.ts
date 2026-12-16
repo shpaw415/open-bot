@@ -77,6 +77,7 @@ test("scope overrides host mode and switching uses only the requested vault", ()
     apiKey: "shared",
   })
   expect(inventorySource(db, "u", "team", "image", "xai-gateway")).toEqual({
+    hasVaultKey: true,
     source: "vault",
     apiKey: key.apiKey,
     accountId: key.accountId,
@@ -90,6 +91,7 @@ test("scope overrides host mode and switching uses only the requested vault", ()
     "mine",
   )
   expect(inventorySource(db, "u", "personal", "image", "xai-gateway")).toEqual({
+    hasVaultKey: false,
     source: "none",
     apiKey: "",
     accountId: null,

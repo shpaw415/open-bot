@@ -17,6 +17,8 @@ type Inventory = {
   models: InventoryModel[]
   source: "vault" | "saved" | "none"
   hasAccountId: boolean
+  hasGatewayId?: boolean
+  hasVaultKey?: boolean
   status: "live" | "cached" | "builtin" | "missing" | "failed" | "loading"
   updatedAt: number | null
 }

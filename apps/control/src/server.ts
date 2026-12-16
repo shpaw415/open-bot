@@ -3868,8 +3868,6 @@ async function api(
     const spec = system1ProviderById(String(body.provider ?? "").trim())
     if (!spec) return json({ error: "unsupported provider" }, 400)
     const endpoint = String(body.endpoint ?? "").trim()
-    const endpointError = system1EndpointError(spec.id, endpoint)
-    if (endpointError) return json({ error: endpointError }, 400)
     const accountId = String(body.accountId ?? "").trim()
     const gatewayId = String(body.gatewayId ?? "").trim()
     const slug = String(body.slug ?? "").trim()
@@ -3898,6 +3896,9 @@ async function api(
     }
     const vault = effectiveUserKey(db, user.id, system1VaultSlug(spec.id))
     const resolvedNext = fillSystem1FromVault(next, vault)
+    next.endpoint = resolvedNext.endpoint
+    const endpointError = system1EndpointError(spec.id, next.endpoint)
+    if (endpointError) return json({ error: endpointError }, 400)
     if (spec.keyRequired && !resolvedNext.apiKey) {
       return json({ error: "API key is required" }, 400)
     }

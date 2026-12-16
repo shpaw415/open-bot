@@ -12,7 +12,7 @@ import {
 } from "@open-bot/db"
 import { imageProviderById } from "./image-providers"
 import { model3dProviderById } from "./model3d-providers"
-import { system1FieldError, system1ProviderById } from "./system1"
+import { composeClefEndpoint, composeCloudflareEndpoint, system1FieldError, system1ProviderById } from "./system1"
 import {
   effectiveUserKey,
   getTeamConfig,
@@ -354,13 +354,20 @@ export function fillSystem1FromVault(
   value: System1Provider,
   vault: VaultFill | null,
 ): System1Provider {
+  const accountId = value.accountId || vault?.accountId || ""
+  const gatewayId = value.gatewayId || vault?.gatewayId || ""
+  const slug = value.slug || vault?.gatewaySlug || ""
+  let endpoint = value.endpoint
+  if (!endpoint && value.provider === "cloudflare-clef")
+    endpoint = composeClefEndpoint(accountId, value.model || "clef")
+  if (!endpoint && value.provider === "cloudflare-jev")
+    endpoint = composeCloudflareEndpoint(accountId, gatewayId, slug)
   return {
     ...value,
+    endpoint,
     apiKey: value.apiKey || vault?.apiKey || "",
     gatewayToken: value.gatewayToken || vault?.gatewayToken || "",
-    accountId: value.accountId || vault?.accountId || "",
-    gatewayId: value.gatewayId || vault?.gatewayId || "",
-    slug: value.slug || vault?.gatewaySlug || "",
+    accountId, gatewayId, slug,
   }
 }
 

@@ -99,6 +99,7 @@ for (const kind of ["image", "watchdog"]) {
           models: [{ id: writes.some(w => (w as typeof config).provider) ? "replacement-model" : "live-model" }, { id: config.model, deprecated: true }],
           updatedAt: null,
           source: id === "first" ? "saved" : "vault",
+          hasVaultKey: id === "first" ? true : undefined,
           hasAccountId: id === "second",
         })
       }
@@ -118,6 +119,9 @@ for (const kind of ["image", "watchdog"]) {
         root.render(kind === "image" ? <ImageProvider /> : <Watchdog />),
       )
       expect(container.textContent).toContain("Provider list")
+      const override = () => [...container.querySelectorAll("label")]
+        .find(label => label.textContent === "Override API key")!.querySelector("input")!
+      expect(container.textContent).toContain("saved local key")
       const hint = "Save credentials to refresh models"
       for (const [field, value] of [
         ["accountId", config.accountId],
@@ -125,6 +129,7 @@ for (const kind of ["image", "watchdog"]) {
       ]) {
         const control = input(`[placeholder="${field}"]`)
         await edit(control, `${value}/other`)
+        expect(input('[placeholder="••••••••"]').disabled).toBe(true)
         expect(container.textContent).toContain(hint)
         expect(container.textContent).not.toContain("Deprecated")
         expect(container.querySelector("select")?.value).toBe(config.model)
@@ -134,6 +139,12 @@ for (const kind of ["image", "watchdog"]) {
         await edit(control, value)
         expect(container.textContent).toContain("Deprecated")
       }
+      await click(override())
+      await edit(input('[type="password"]'), "discard-me")
+      await click(override())
+      expect(container.textContent).not.toContain(hint)
+      await click(override())
+      expect(input('[type="password"]').value).toBe("")
       await edit(input('[type="password"]'), "draft-secret")
       expect(container.textContent).toContain(hint)
       if (kind === "watchdog") {
@@ -148,19 +159,26 @@ for (const kind of ["image", "watchdog"]) {
         expect(values()).toContain("draft-secret")
       }
       await pick("second")
+      expect(override().checked).toBe(false)
+      expect(container.textContent).toContain("Using the vault key")
+      expect(input('[placeholder="accountId"]').disabled).toBe(true)
+      await click(override())
+      expect(input('[placeholder="accountId"]').disabled).toBe(false)
       expect(container.textContent).not.toContain(hint)
       expect(values()).not.toContain("draft-secret")
       expect(values()).not.toContain(config.accountId)
       expect(values()).not.toContain(config.baseUrl)
-      expect(container.textContent).toContain("Using the vault key")
       expect(container.textContent).not.toContain("Required:")
       await pick("third")
       expect(container.textContent).toContain("Required: accountId")
       expect(input('[placeholder="accountId"]').disabled).toBe(false)
+      await edit(input('[placeholder="accountId"]'), "new-account")
+      expect(input('[placeholder="••••••••"]').disabled).toBe(true)
       await pick("first")
       expect(values()).toContain(config.accountId)
       if (kind === "watchdog") expect(values()).toContain(config.baseUrl)
       expect(container.querySelector("select")?.value).toBe(config.model)
+      await click(override())
       expect(input('[type="password"]').value).toBe("")
       await edit(input('[type="password"]'), "replacement")
       await click([...container.querySelectorAll("button")].find(b => b.textContent?.startsWith("Save"))!)

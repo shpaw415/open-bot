@@ -240,8 +240,11 @@ export async function handleModelInventory(
 
   const resolved = inventorySource(db, user.id, scope, kind, provider)
   if (!resolved) return error(400, "invalid inventory provider")
-  const { source, ...credentials } = resolved
+  const { source, hasVaultKey = false, ...credentials } = resolved
   const hasAccountId = !!credentials.accountId?.trim()
+  const routing = kind === "system1" && provider === "cloudflare-jev"
+    ? { hasGatewayId: !!(scope === "team" ? db.getTeamKey("cloudflare") : db.getUserKey(user.id, "cloudflare"))?.gatewayId }
+    : {}
   const input = { kind, provider, ...credentials }
   // The adapter returns null for built-in-only providers before requiring
   // credentials, and rejects an empty key before any network request.
@@ -251,7 +254,7 @@ export async function handleModelInventory(
       () => "missing" as const,
     )
     return Response.json(
-      { ...empty(status), source, hasAccountId },
+      { ...empty(status), source, hasVaultKey, hasAccountId, ...routing },
       { headers },
     )
   }
@@ -292,10 +295,11 @@ export async function handleModelInventory(
       {
         ...empty(latest?.apiKey ? "failed" : "missing"),
         source: latest?.source ?? "none",
+        hasVaultKey: !!latest?.hasVaultKey,
         hasAccountId: !!latest?.accountId,
       },
       { headers },
     )
   }
-  return Response.json({ ...result, source, hasAccountId }, { headers })
+  return Response.json({ ...result, source, hasVaultKey, hasAccountId, ...routing }, { headers })
 }
