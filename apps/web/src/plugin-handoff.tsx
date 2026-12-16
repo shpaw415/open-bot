@@ -57,6 +57,7 @@ export function createHandoff() {
   return {
     clear,
     stage(cmd: Command, thread: string, input: PluginInput) {
+      if ("run" in cmd.target) throw new Error("Expected an app destination")
       if (
         input.kind === "resource" &&
         (cmd.target.thread || thread || !cmd.installId)

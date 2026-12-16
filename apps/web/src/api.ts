@@ -1,3 +1,4 @@
+import type { PluginManifest } from "../../../packages/plugin-kit/src/manifest"
 import type {
   ImageProviderId,
   Model3dProviderId,
@@ -96,6 +97,10 @@ function singleFlight<T>(path: string, start: () => Promise<T>): Promise<T> {
   inflightGets.set(path, { turn: at, promise })
   return promise
 }
+
+export type PluginDashboardCommands = Pick<NonNullable<PluginManifest["dashboard"]>,
+  "commands" | "contributions" | "modals" | "floating"
+>
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase()

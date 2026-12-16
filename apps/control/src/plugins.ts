@@ -67,6 +67,7 @@ import {
   retryPluginSetup,
   setPluginEnabled,
 } from "./plugins-apply"
+import { dispatchPluginLifecycle } from "./plugin-hooks"
 
 const POLICY_KEY = "plugin_install_policy"
 const AUTO_UPDATE_KEY = "plugin_auto_update"
@@ -2247,6 +2248,7 @@ export function handlePlugins(
             return json({ error: `unknown config key: ${key}` }, 400)
           }
         }
+        const writes = new Map<string, string>()
         for (const [key, value] of Object.entries(values)) {
           const config = configs.get(key)
           if (!config) {
@@ -2257,8 +2259,13 @@ export function handlePlugins(
             return json({ error: `${config.key}: ${result.error}` }, 400)
           }
           if (configIsSecret(config) && result.value === "") continue
-          db.setPluginSetting(user.id, pluginId, key, result.value)
+          writes.set(key, result.value)
         }
+        const before = new Map(db.pluginSettings(user.id, pluginId).map(s => [s.key, s.value]))
+        for (const key of clears) writes.delete(key)
+        const changed = clears.some(key => before.has(key)) ||
+          [...writes].some(([key, value]) => before.get(key) !== value)
+        for (const [key, value] of writes) db.setPluginSetting(user.id, pluginId, key, value)
         for (const key of clears) {
           db.deletePluginSetting(user.id, pluginId, key)
         }
@@ -2276,6 +2283,7 @@ export function handlePlugins(
           syncNote =
             error instanceof Error ? error.message : "config sync failed"
         }
+        if (changed) void dispatchPluginLifecycle(db, user.id, "plugin.configChanged", pluginId)
         // A restart guarantees the page server observes the new settings —
         // but the save request itself rides on that server, so defer it past
         // the response instead of killing the caller mid-flight.

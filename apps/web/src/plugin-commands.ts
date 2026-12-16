@@ -2,13 +2,15 @@ import { useEffect, useMemo } from "react"
 import {
   type FileHandler,
   KEYBINDING_PATTERN,
+  pluginPathOk,
   type ShellContribution,
 } from "../../../packages/plugin-kit/src/shell"
+import { api } from "./api"
 import { overlayDepth } from "./dialog-a11y"
 import {
-  type PluginAction,
+  type CommandTarget,
   pluginActionsOf,
-  pluginActionUrl,
+  runTarget,
 } from "./plugin-actions"
 import type { PluginTab } from "./plugin-tabs"
 import type { InstalledPluginInfo } from "./plugin-ui"
@@ -21,8 +23,50 @@ export type Command = {
   title: string
   shortcut?: string
   keywords?: string[]
-  target: PluginAction
+  target: CommandTarget
   slots: ShellContribution["slot"][]
+}
+
+function openModal(pluginId: string, id: string, data?: unknown) {
+  window.dispatchEvent(new CustomEvent("ob-plugin-open-modal", {
+    detail: { pluginId, id, data },
+  }))
+}
+
+function toast(pluginId: string, message: string) {
+  window.dispatchEvent(new CustomEvent("ob-plugin-command-toast", {
+    detail: `${pluginId} · ${message.slice(0, 300)}`,
+  }))
+}
+
+function post<T>(path: string, body: unknown) {
+  return api<T>(path, {
+    method: "POST",
+    credentials: "same-origin",
+    mode: "same-origin",
+    redirect: "error",
+    referrerPolicy: "no-referrer",
+    body: JSON.stringify(body),
+  })
+}
+
+async function invoke(pluginId: string, id: string, endpoint: string, modals: Set<string>) {
+  try {
+    const result = await post<{
+      modal?: { id: string; data?: unknown }
+      button?: unknown
+      toast?: { message: string }
+    }>(`/api/pages/${pluginId}${endpoint}`, { command: id })
+    if (result?.modal && modals.has(result.modal.id))
+      openModal(pluginId, result.modal.id, result.modal.data)
+    if (typeof result?.toast?.message === "string" && result.toast.message.trim())
+      toast(pluginId, result.toast.message)
+    const patch = result?.button
+    if (patch && typeof patch === "object" && !Array.isArray(patch))
+      await post("/api/plugins/interactions", { op: "update", pluginId, id, patch })
+  } catch {
+    toast(pluginId, "Command failed")
+  }
 }
 
 // Resolve references inside the owning plugin. Commands reuse the action's
@@ -32,19 +76,34 @@ export function shellRegistry(
   tabs: PluginTab[],
 ) {
   const actions = pluginActionsOf(plugins, tabs)
-  const toolbar = new Map(actions.map((a) => [a.key, a]))
+  const toolbar = new Map<string, CommandTarget>(actions.map((a) => [a.key, a]))
   const commands: Command[] = []
   for (const plugin of plugins) {
     const dashboard = plugin.manifest.dashboard
     if (!plugin.enabled || !dashboard?.commands) continue
     const { pluginId } = plugin
+    const modals = new Set((dashboard.modals ?? []).filter(m => pluginPathOk(m.path)).map(m => m.id))
     for (const [index, cmd] of dashboard.commands.entries()) {
+      const { endpoint, modal } = cmd
+      if ([cmd.action, cmd.tab, endpoint, modal].filter(v => v !== undefined).length !== 1) continue
       const id = `${pluginId}:${cmd.id}`
-      let target = actions.find(
+      let target: CommandTarget | undefined = actions.find(
         (a) =>
           a.key === `${pluginId}:${cmd.action}` && cmd.action !== undefined,
       )
-      if (cmd.tab) {
+      if (endpoint !== undefined || modal !== undefined) {
+        if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(pluginId)) continue
+        if (endpoint !== undefined && (!pluginPathOk(endpoint) || endpoint.includes("#") ||
+          endpoint.split("?")[0].split("/").includes("."))) continue
+        if (modal !== undefined && !modals.has(modal)) continue
+        target = {
+          key: `${pluginId}:command:${cmd.id}`,
+          pluginId, pluginName: plugin.name, label: cmd.title,
+          thread: false, width: null,
+          run: endpoint !== undefined ? () => invoke(pluginId, cmd.id, endpoint, modals)
+            : () => openModal(pluginId, modal),
+        }
+      } else if (cmd.tab) {
         const tab = tabs.find(
           (t) => t.kind === "app" && t.key === `${pluginId}:${cmd.tab}`,
         )
@@ -72,7 +131,7 @@ export function shellRegistry(
       commands.push({
         id,
         installId: plugin.id,
-        handlers: dashboard.fileHandlers?.filter((h) => h.command === cmd.id),
+        handlers: "run" in target ? undefined : dashboard.fileHandlers?.filter((h) => h.command === cmd.id),
         title: cmd.title,
         keywords: cmd.keywords,
         shortcut,
@@ -86,6 +145,7 @@ export function shellRegistry(
   return {
     commands,
     toolbar: [...toolbar.values()],
+    floating: commands.filter((cmd) => cmd.slots.includes("floating.action")),
     menu: commands.filter((cmd) => cmd.slots.includes("thread.contextMenu")),
   }
 }
@@ -103,7 +163,7 @@ export function commandEntries(
       title: cmd.title,
       hint: [cmd.target.pluginName, cmd.shortcut].filter(Boolean).join(" · "),
       keywords: [cmd.target.pluginId, ...(cmd.keywords ?? [])],
-      run: () => open(pluginActionUrl(cmd.target, thread), cmd.target.width),
+      run: () => runTarget(cmd.target, thread, open),
       shortcut: cmd.shortcut,
     }))
 }

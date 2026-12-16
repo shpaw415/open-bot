@@ -15,6 +15,7 @@ import {
 } from "react"
 import { Admin } from "./Admin"
 import { AgentNotices, NoticeDialog } from "./AgentNotices"
+import Snackbar from "@shpaw415/mui-lite/Snackbar"
 import { QuestionsProvider } from "./AgentQuestions"
 import { AppHeader } from "./AppHeader"
 import {Tours} from './Tours'
@@ -68,9 +69,10 @@ import {
 } from "./notices"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
 import { shellRegistry, useShellCommands } from "./plugin-commands"
+import { PluginSurfaces } from "./PluginSurfaces"
 import { HandoffProvider } from "./plugin-handoff"
 import { ResourcePane, ResourceProvider } from "./plugin-resources"
-import { pluginActionsOf, pluginActionUrl } from "./plugin-actions"
+import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
 import { SavedLayoutsDialog } from "./saved-layouts-dialog"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import { dockPair, HomeWidgets, WorkspaceBar, useAppStatus } from "./plugin-workspace"
@@ -984,7 +986,7 @@ function Shell({
 
   function openSplit() {
     const favorite = registry.commands.find(cmd => cmd.id === pluginsState.dock?.name && cmd.slots.includes("workspace.dock"))
-    if (favorite && (!favorite.target.thread || commandThread) && pluginActionUrl(favorite.target,commandThread) !== currentFullUrl()) {
+    if (favorite && !("run" in favorite.target) && (!favorite.target.thread || commandThread) && pluginActionUrl(favorite.target,commandThread) !== currentFullUrl()) {
       openDock(favorite)
       return
     }
@@ -1055,8 +1057,27 @@ function Shell({
   const commands = useShellCommands(registry, commandThread, (url, width) => {
     openPluginPane(url, width, splitOpen ? focusPane : 1)
   })
+  const [commandToast, setCommandToast] = useState("")
+  useEffect(() => {
+    function execute(event: Event) {
+      const detail = (event as CustomEvent).detail
+      if (typeof detail?.pluginId !== "string" || typeof detail.command !== "string") return
+      commands.find(entry => entry.id === `command:${detail.pluginId}:${detail.command}`)?.run?.()
+    }
+    function notify(event: Event) {
+      const message = (event as CustomEvent).detail
+      if (typeof message === "string") setCommandToast(message)
+    }
+    window.addEventListener("ob-plugin-command", execute)
+    window.addEventListener("ob-plugin-command-toast", notify)
+    return () => {
+      window.removeEventListener("ob-plugin-command", execute)
+      window.removeEventListener("ob-plugin-command-toast", notify)
+    }
+  }, [commands])
   const {statuses,publish} = useAppStatus(registry.commands,pluginsState.plugins)
   function openDock(cmd: (typeof registry.commands)[number]) {
+    if ("run" in cmd.target) return cmd.target.run()
     if (cmd.target.thread && !commandThread) return
     const app = pluginActionUrl(cmd.target,commandThread)
     const primary = stripSplit(currentFullUrl())
@@ -1167,7 +1188,7 @@ function Shell({
       const destination = registry.commands.find(c=>c.id===notice.command && !c.target.thread && pluginsState.plugins.some(p=>p.id===notice.installId && p.enabled && p.pluginId===c.target.pluginId))
       if (destination) {
         setActiveNotice(null)
-        navGo(pluginActionUrl(destination.target,""))
+        runTarget(destination.target, "", navGo)
         return
       }
     }
@@ -1618,6 +1639,7 @@ function Shell({
           nav control, page context on the left; Profile · Theme ·
           Notifications · Search on the right (in that exact order). */}
       <Tours key={me.id} me={me} path={path} go={goExact} plugins={pluginsState.plugins} />
+      <PluginSurfaces account={me.id} plugins={pluginsState.plugins} fr={me.language === 'fr'} thread={commandThread || null} page={focusedParsed.route.view === 'workspace' ? focusedParsed.route.tab : focusedParsed.route.view}>
       <AppHeader
         me={me}
         mobile={mobile}
@@ -1639,6 +1661,7 @@ function Shell({
         splitOpen={splitOpen}
         onToggleSplit={toggleSplit}
       />
+      </PluginSurfaces>
       <Box className="ob-shell-body">
         {mobile ? null : (
           <aside
@@ -1801,6 +1824,8 @@ function Shell({
 
       <WorkspaceBar commands={registry.commands} statuses={statuses} go={navGo} thread={commandThread} openDock={openDock} fr={me.language==="fr"}/>
       <AgentNotices onOpenNotice={openNotice} />
+      <Snackbar key={commandToast} open={!!commandToast} position="bottom-right" autoHideDuration={4500}
+        message={commandToast} onClose={() => setCommandToast("")} />
       <NoticeDialog
         notice={activeNotice}
         onClose={() => setActiveNotice(null)}

@@ -1,5 +1,5 @@
 "use dynamic"
-import { messagePermissionSummary, type PluginManifest } from "@open-bot/plugin-kit"
+import { messagePermissionSummary, pluginHookSummary, type PluginManifest } from "@open-bot/plugin-kit"
 import { OrganizationCheckout } from "../../components/Organizations"
 import { useLoader } from "frame-master-plugin-cloudflare-pages-dynamic-ssr/client/hooks"
 import {
@@ -682,7 +682,7 @@ function SecurityPanel({
 
 // Human-readable summary of what the manifest really declares — capabilities,
 // vault slugs (names only, never values), runtime surfaces, setup commands.
-function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
+export function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
   const rows: { icon: string; label: string; detail: string }[] = []
   const skills = manifest.skills
   const personas = manifest.personas
@@ -744,10 +744,20 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     rows.push({
       icon: icons.refresh,
       label: `Event hooks (${manifest.hooks.length})`,
-      detail: "Reacts to desktop events (thread created, session idle).",
+      detail: manifest.hooks.map(pluginHookSummary).join("; "),
     })
 
   const permissions = manifest.permissions
+  if (permissions?.presence)
+    rows.push({ icon: icons.plug, label: "Dashboard presence", detail: "Can see when you are online or offline." })
+  if (permissions?.modals)
+    rows.push({
+      icon: icons.message,
+      label: "Dashboard modals",
+      detail: manifest.dashboard?.modals?.some(m => m.dismissible === false)
+        ? "Can open dialogs you cannot dismiss."
+        : "Can open dialogs over the dashboard.",
+    })
   if (permissions?.messages)
     rows.push({
       icon: icons.plug,
@@ -818,8 +828,13 @@ function CapabilitiesPanel({ manifest }: { manifest: PluginManifest }) {
     if (actions?.length) parts.push(`${actions.length} chat action button(s)`)
     if (actions?.some((a) => a.agentRequests))
       parts.push("assistant requests you review before sending")
-    const slots = (manifest.dashboard as { contributions?: { slot: string }[] })
-      .contributions
+    const slots = manifest.dashboard.contributions
+    if (manifest.dashboard.floating?.length || slots?.some(c => c.slot === "floating.action"))
+      parts.push("floating controls")
+    if (manifest.dashboard.commands?.some(c => c.endpoint))
+      parts.push("commands that call plugin server endpoints")
+    if (manifest.dashboard.commands?.some(c => c.modal))
+      parts.push("commands that open dialogs")
     if (slots?.some((c) => c.slot === "home.widget")) parts.push("Home widgets")
     if (slots?.some((c) => c.slot === "status.tray"))
       parts.push("workspace status updates")

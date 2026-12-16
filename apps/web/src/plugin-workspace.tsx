@@ -8,7 +8,7 @@ import AccessibleDialog, {
 import { api } from "./api"
 import { AppTileIcon, SplitScreenIcon } from "./icons"
 import { readNotices, subscribeNotices } from "./notices"
-import { pluginActionUrl } from "./plugin-actions"
+import { runTarget } from "./plugin-actions"
 import type { Command } from "./plugin-commands"
 import { type InstalledPluginInfo, usePlugins } from "./plugin-ui"
 import type { AppStatus } from "./plugin-window"
@@ -161,7 +161,7 @@ export function HomeWidgets({ commands, statuses, go, fr }: Surfaces) {
             type="button"
             key={cmd.id}
             className="ob-home-widget"
-            onClick={() => go(pluginActionUrl(cmd.target, ""))}
+            onClick={() => runTarget(cmd.target, "", go)}
           >
             <AppSummary cmd={cmd} status={statuses.get(cmd.id)} fr={fr} />
             <span className="ob-widget-open">
@@ -238,7 +238,7 @@ export function WorkspaceBar({
   }
   function launch(cmd: Command) {
     setOpen(false)
-    go(pluginActionUrl(cmd.target, ""))
+    runTarget(cmd.target, "", go)
   }
   function show(cmd: Command) {
     setOpen(false)

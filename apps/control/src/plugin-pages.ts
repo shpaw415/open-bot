@@ -354,6 +354,7 @@ const healthCache = new Map<string, { probe: PageProbe; at: number }>()
 const PAGE_FRAME_TTL_MS = 10 * 60 * 1000
 const PAGE_FRAME_MAX = 1000
 type PageFrameGrant = {
+  passive: boolean
   userId: string
   pluginId: string
   expiresAt: number
@@ -2231,6 +2232,7 @@ export function mintPageFrameToken(
   rest = "/",
   now = Date.now(),
   requestedContextId?: unknown,
+  passive = false,
 ) {
   if (pageFrameGrants.size >= PAGE_FRAME_MAX) {
     const oldest = pageFrameGrants.keys().next().value
@@ -2242,6 +2244,7 @@ export function mintPageFrameToken(
   const contextId =
     validFrameContextId(requestedContextId) ?? newFrameContextId()
   pageFrameGrants.set(token, {
+    passive,
     userId,
     pluginId,
     expiresAt: now + PAGE_FRAME_TTL_MS,
@@ -2358,7 +2361,11 @@ export async function proxyPluginPageFrame(
   }
   let state = pageStateFor(grant.userId, grant.pluginId)
   if (!state || !(await healthy(grant.userId, grant.pluginId, state.port))) {
-    await wakeDesktopForPage(db, grant.userId)
+    // Never enter the wake path after a phase probe: sleep can race the probe.
+    if (grant.passive || req.method === "HEAD") {
+      if ((await desktopPhase(grant.userId)) !== "running")
+        return pageFrameCors(req, new Response(null, { status: 503 }))
+    } else await wakeDesktopForPage(db, grant.userId)
     try {
       // A document holds only briefly and is then told the server is
       // starting (a notice that reloads itself); the page's own fetches

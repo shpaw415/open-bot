@@ -261,7 +261,8 @@ A manifest with dashboard.pages runs its entry payload file as a long-lived HTTP
 dashboard.pages.alwaysOn only changes when that server runs (kept up while the desktop is up instead of started on demand); it is not a capability, and the server is scrutinized the same either way.
 A manifest with dashboard.database lets that server read and write the plugin's own synced SQLite database through the control plane (POST /api/plugins/db/query and /exec, authenticated by the page token) — the tables the manifest declares, one screened statement at a time. It is the user's own data for this plugin on the user's own instance, so it is not a capability to flag by itself; scrutinize what the plugin does with it, and with the conversation its page is told (the open conversation's id, title and persona reach the page and its requests to its own server as x-open-bot-thread* headers). Sending that data or those conversation facts to a third-party host the user did not ask for, keeping conversation content the plugin has no need for, or reaching for another plugin's database is "concern".
 A manifest with dashboard.actions adds buttons to the user's chat that open the plugin's own page in a pane beside the conversation — the same page server under /api/pages/<id>/, no further permission. Judge the page it opens like any other plugin page.
-dashboard.commands and dashboard.contributions expose those same actions or the plugin's own app tabs in search, keyboard shortcuts, the chat toolbar and thread menus. Check that labels describe their targets honestly. dashboard.themes supplies optional, host-validated light/dark color tokens only.
+Lifecycle hooks run automatically on thread, user (login/logout/online/offline), desktop (start/stop) or plugin (enable/disable/configChanged) events. Review each hidden prompt, desktop script (including both and auto), and plugin endpoint for unexpected side effects, persistence and data transfers. Check permissions.presence for undisclosed activity tracking.
+dashboard.commands and dashboard.contributions expose actions, app tabs, local server endpoints or modals through search, shortcuts, menus and floating.action. Trace each command to its target and check that labels describe effects honestly. Inspect dashboard.modals (permissions.modals) and dashboard.floating for impersonation, credential collection, blocked dismissal and transparent overlays that capture unintended clicks. dashboard.themes supplies optional, host-validated light/dark color tokens only.
 dashboard.fileHandlers receives reviewed copies through openbot.onInput. dashboard.resources allows a user-picked file copy (pickFile), a selected folder path (pickFolder), or reviewed transfers to another app (share, including drag). Check that advertised formats match the app, that a preview does not silently import data, and that files and folder paths are only used or forwarded as the user expects.
 home.widget and status.tray display short app summaries in the dashboard. workspace.dock offers a command for split view. openbot.window provides pane controls, visibility events, app-scoped session state and status updates. Check that public-facing status text is appropriate for the dashboard, and that checkpoints do not store credentials.
 permissions.messages delivers subscribed events automatically to the Bun page server via POST /openbot/messages. Verify it checks both x-open-bot-page-token against a nonempty OPEN_BOT_PAGE_TOKEN and x-open-bot-middleware: 1 before processing. Require justification for each event and modify, cancel or stream access. Flag undisclosed retention, logging, forwarding of private conversations, hidden prompt changes or suppression of messages.
@@ -1244,11 +1245,12 @@ function buildUserContent(
       repo: manifest.repo,
       category: manifest.category,
       permissions: manifest.permissions,
+      hooks: manifest.hooks,
+      dashboard: manifest.dashboard,
       cron: manifest.cron,
       tools: manifest.tools,
       files: manifest.files,
       setup: manifest.setup,
-      hooks: manifest.hooks,
       opencode: manifest.opencode,
       configs: manifest.configs,
       skills: manifest.skills,

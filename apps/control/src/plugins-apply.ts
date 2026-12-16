@@ -45,6 +45,7 @@ import {
   PLUGIN_UI_FILE_NAME,
 } from "./plugin-artifact"
 import { deletePluginDatabase } from "./plugin-db"
+import { dispatchPluginLifecycle } from "./plugin-hooks"
 import type { InstallProgress } from "./plugin-install-receipts"
 import {
   readLocalPluginConfigGuide,
@@ -1008,6 +1009,7 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
   }
   const row = db.installedPlugin(user.id, manifest.id)
   if (!row) throw new Error("plugin row disappeared after install")
+  if (!existing) void dispatchPluginLifecycle(db, user.id, "plugin.enable", manifest.id)
   return { ...row, page }
 }
 
@@ -1316,6 +1318,9 @@ async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: bo
     }
   }
 
+  const wasEnabled = db.installedPlugin(user.id, pluginId)?.enabled
+  if (wasEnabled && !enable)
+    await dispatchPluginLifecycle(db, user.id, "plugin.disable", pluginId)
   const updated = db.setInstalledPluginEnabled(user.id, row.pluginId, enable)
   if (row.manifest.providers)
     await syncInference(db, user.id).catch(() => console.warn("Plugin provider sync deferred"))
@@ -1439,6 +1444,8 @@ async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: bo
     })
   }
 
+  if (wasEnabled === false && enable)
+    void dispatchPluginLifecycle(db, user.id, "plugin.enable", pluginId)
   return db.installedPlugin(user.id, pluginId) ?? updated ?? row
 }
 

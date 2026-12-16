@@ -1,0 +1,324 @@
+.pf-config {
+  border: 1px solid var(--ob-border);
+  border-radius: 14px;
+  padding: 12px 16px;
+  font-size: 14px;
+  color: var(--ob-text);
+  overflow-wrap: anywhere;
+}
+.pf-config summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.pf-config strong {
+  display: block;
+  margin-top: 16px;
+}
+.pf-config small,
+.pf-config p {
+  display: block;
+  color: var(--ob-muted);
+  margin: 3px 0;
+}
+.pf-config > div,
+.pf-config label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 40px;
+}
+.pf-config > div {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--ob-border);
+  padding: 8px 0;
+}
+.pf-config > div > :first-child {
+  flex: 1 1 150px;
+}
+.pf-config label {
+  cursor: pointer;
+}
+.pf-config input {
+  accent-color: var(--ob-accent);
+  width: 18px;
+  height: 18px;
+  flex: none;
+}
+.pf-config :is(button, select) {
+  min-width: 40px;
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+}
+.pf-config select {
+  text-transform: capitalize;
+}
+
+body:has(.pf-config[open]) .pf-layer,
+body:has(.tour-voice) .pf-layer {
+  display: none;
+}
+@media (max-width: 899px), (max-height: 660px) {
+  .pf-layer:has(.pf-item:not([hidden])[data-expanded="true"])
+    .pf-item[data-expanded="false"] {
+    display: none;
+  }
+}
+.pf-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  container-type: size;
+  pointer-events: none;
+  color: var(--ob-text);
+  font-size: 14px;
+}
+.pf-owner {
+  display: none;
+}
+.pf-layer[data-grouped="true"] .pf-owner {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 7px;
+  border-radius: 8px;
+  background: var(--ob-surface);
+  margin-bottom: 4px;
+}
+.pf-owner > * {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pf-owner > small {
+  font-weight: 400;
+}
+@media (max-width: 360px) {
+  .pf-layer .pf-launcher[aria-expanded="false"] {
+    bottom: calc(env(safe-area-inset-bottom) + 94px);
+  }
+}
+.pf-launcher {
+  pointer-events: auto;
+  cursor: pointer;
+  position: absolute;
+  right: max(6px, env(safe-area-inset-right));
+  bottom: calc(env(safe-area-inset-bottom) + 44px);
+  min-width: 44px;
+  height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 16px;
+  background: var(--ob-surface);
+  color: var(--ob-accent);
+  border: 1px solid var(--ob-border);
+  box-shadow: 0 3px 12px #0003;
+  font-weight: 700;
+}
+.pf-launcher[aria-expanded="true"] {
+  font-size: 23px;
+}
+.pf-stack {
+  --edge: max(8px, env(safe-area-inset-left), env(safe-area-inset-right));
+  --top: calc(env(safe-area-inset-top) + min(56px, 12cqh));
+  --bottom: calc(env(safe-area-inset-bottom) + min(90px, 20cqh));
+  --room: calc(100cqh - var(--top) - var(--bottom));
+  --width: calc(50cqw - var(--edge));
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px;
+  max-height: calc(var(--room) / 2);
+  box-sizing: border-box;
+  overflow: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+.pf-layer :is(.top-right, .bottom-right) {
+  right: var(--edge);
+  align-items: flex-end;
+}
+.pf-layer :is(.top-left, .bottom-left) {
+  left: var(--edge);
+}
+.pf-layer :is(.top-left, .top-right) {
+  top: var(--top);
+}
+.pf-layer :is(.bottom-left, .bottom-right) {
+  bottom: var(--bottom);
+  flex-direction: column-reverse;
+}
+.pf-stack:has([data-expanded="true"]) {
+  --width: calc(100cqw - 2 * var(--edge));
+  z-index: 2;
+  max-height: var(--room);
+}
+.pf-stack:has([data-expanded="true"]) [data-expanded="false"] {
+  display: none;
+}
+.pf-item {
+  --tint: var(--pf-color, var(--ob-accent));
+  max-width: calc(var(--width) - 18px);
+  pointer-events: auto;
+  flex: none;
+}
+.pf-row,
+.pf-menu,
+.pf-grip span {
+  display: flex;
+  align-items: center;
+  position: relative;
+  padding: 3px;
+  border-radius: 20px;
+  background: var(--ob-surface);
+  box-shadow:
+    0 3px 9px #0002,
+    inset 0 0 0 1px var(--ob-border);
+}
+.pf-row:has([data-clear="true"]) {
+  background: none;
+  box-shadow: none;
+}
+.pf-item[data-active="true"] .pf-row {
+  outline: 2px solid var(--tint);
+}
+.pf-item button,
+.pf-config button,
+.pf-config select {
+  font: inherit;
+  color: inherit;
+  border: none;
+  background: var(--ob-surface);
+  border-radius: 14px;
+  min-height: 40px;
+  cursor: pointer;
+  padding: 4px 8px;
+}
+.pf-row > button {
+  min-width: 30px;
+  padding: 2px;
+  font-size: 18px;
+}
+.pf-row .pf-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 6px;
+  gap: 6px;
+  background: color-mix(in srgb, var(--tint) 18%, var(--ob-surface));
+}
+.pf-action b,
+.pf-action span,
+.pf-row small,
+.pf-grip span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pf-action span {
+  max-width: 5ch;
+}
+.pf-action b {
+  font-size: 13px;
+}
+.pf-row .pf-grip {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  color: var(--ob-muted);
+}
+.pf-grip:active {
+  cursor: grabbing;
+}
+.pf-grip span {
+  position: fixed;
+  pointer-events: none;
+  padding: 8px;
+  font-size: 13px;
+  max-width: 120px;
+}
+.pf-frame {
+  position: relative;
+  min-width: 0;
+  border-radius: 15px;
+  overflow: hidden;
+  max-height: calc(var(--room) / 2 - 24px);
+}
+[data-expanded="true"] .pf-frame {
+  max-height: calc(var(--room) - 24px);
+}
+.pf-item:has(.pf-menu) .pf-frame {
+  max-height: calc(var(--room) - 90px);
+}
+.pf-frame[inert] {
+  opacity: 0.6;
+}
+.pf-menu {
+  margin-top: 6px;
+  flex-direction: column;
+  align-items: stretch;
+  max-height: 30cqh;
+  overflow: auto;
+}
+.pf-menu button {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.pf-row small,
+.pf-row progress {
+  position: absolute;
+  pointer-events: none;
+}
+.pf-row small {
+  top: -6px;
+  right: -4px;
+  max-width: 8ch;
+  background: var(--ob-accent-btn);
+  color: var(--ob-accent-btn-text);
+  padding: 2px 6px;
+  border-radius: 12px;
+  font-weight: 700;
+}
+.pf-row progress {
+  bottom: 0;
+  width: 70%;
+  left: 15%;
+  height: 5px;
+  accent-color: var(--tint);
+}
+:is(.pf-item, .pf-config) button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+:is(.pf-item, .pf-config) button:enabled:hover {
+  background: color-mix(in srgb, var(--ob-accent) 24%, var(--ob-surface));
+}
+:is(.pf-item, .pf-config) :focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 1px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pf-frame {
+    transition:
+      width 0.2s ease-out,
+      height 0.2s ease-out;
+  }
+  .pf-item[data-pulse="true"] .pf-row {
+    animation: pf-pulse 1.6s infinite;
+  }
+  @keyframes pf-pulse {
+    50% {
+      box-shadow: 0 0 0 5px color-mix(in srgb, var(--tint) 35%, transparent);
+    }
+  }
+}

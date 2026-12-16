@@ -1,0 +1,20 @@
+body{margin:0;color:var(--ob-text,#26344b);font:16px/1.55 system-ui}
+body:not(.floating){padding:20px;background:var(--ob-surface,white)}
+body.floating{overflow:hidden}
+button{font:inherit;border:0;border-radius:14px;padding:10px 16px;cursor:pointer;color:inherit;background:var(--ob-elevated,#eef1ff)}
+#orb{width:64px;height:64px;margin:8px;border-radius:50%;padding:0;background:radial-gradient(circle at 32% 22%,#78ebf7,#4b59c9 55%,#321865);box-shadow:inset 0 -5px 10px #21146066,0 3px 8px #49369355}
+#orb:focus-visible{outline:3px solid #778aff;outline-offset:2px}
+#orb:disabled{cursor:wait}
+#orb span{display:flex;align-items:center;justify-content:center;gap:3px}
+i{width:3px;border-radius:4px;background:white;animation:beat 1.4s ease-in-out infinite alternate}
+[data-phase] i{animation-duration:.4s}
+[data-phase=think] i{height:6px!important;width:6px}
+[data-phase=think] i:nth-child(n+4){display:none}
+[data-phase=reply]{animation:beat .6s ease infinite alternate}
+@keyframes beat{to{transform:scaleY(.45);opacity:.7}}
+@keyframes pulse{to{transform:scale(1.12)}}
+#orb[data-phase=reply]{animation-name:pulse}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+.floating output{position:absolute;clip-path:inset(50%)}
+article p{margin:4px 0 18px}footer{display:flex;justify-content:end;gap:12px;flex-wrap:wrap}
+#done{background:var(--ob-accent-btn,#464eb8);color:var(--ob-accent-btn-text,white)}

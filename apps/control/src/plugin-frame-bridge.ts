@@ -178,6 +178,10 @@ var localCapabilities = [
 ];
 if (boot.db) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
+  "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
+  "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange",
+  "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
+  "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
   "apps", "apps.request", "apps.handle",
   "images", "images.list", "images.read", "images.onChange",
   "pane", "pane.navigate", "pane.close", "pane.setWidth",
@@ -215,6 +219,18 @@ function call(type, args, timeout) {
     }
   });
 }
+var floatingState, floatingListeners = { expand: new Set(), collapse: new Set(), visibility: new Set() };
+function watchFloating(event, listener) {
+  if (typeof listener !== "function") throw failure("invalid_request", "Expected a listener");
+  var listeners = floatingListeners[event];
+  listeners.add(listener);
+  return function () { listeners.delete(listener); };
+}
+function surfaceCall(op, opts, timeout) {
+  return call("ob-surface", { op: op, opts: opts || {} }, timeout);
+}
+function presence() { return surfaceCall("presence"); }
+function updateFab(id, patch) { return surfaceCall("update", { id: id, patch: patch }); }
 function agentString(value, limit) {
   if (typeof value !== "string" || value.length > limit || !value.trim()) throw failure("invalid_request", "Expected nonempty text up to " + limit + " characters");
   return value;
@@ -284,6 +300,16 @@ window.addEventListener("message", function (event) {
     }
     clearTimeout(discoveryTimer);
     finishDiscovery();
+    return;
+  }
+  if (data.type === "ob-floating") {
+    if (typeof data.expanded !== "boolean" || typeof data.visible !== "boolean") return;
+    var previous = floatingState;
+    floatingState = data;
+    if (!previous || data.expanded !== previous.expanded)
+      floatingListeners[data.expanded ? "expand" : "collapse"].forEach(function (fn) { try { fn(); } catch (_) {} });
+    if (!previous || data.visible !== previous.visible)
+      floatingListeners.visibility.forEach(function (fn) { try { fn(data.visible); } catch (_) {} });
     return;
   }
   if (data.type === "ob-intent") {
@@ -528,6 +554,37 @@ var api = {
         say({ type:"resource-dragend", key:key, x:end.clientX, y:end.clientY });
       }, { once:true });
     },
+  },
+  floating: {
+    expand: function () { return surfaceCall("expand"); },
+    collapse: function () { return surfaceCall("collapse"); },
+    hide: function () { return surfaceCall("hide"); },
+    resize: function (width, height) {
+      return surfaceCall("resize", typeof width === "object" ? width : { width: width, height: height });
+    },
+    onExpand: function (fn) { return watchFloating("expand", fn); },
+    onCollapse: function (fn) { return watchFloating("collapse", fn); },
+    onVisibilityChange: function (fn) { return watchFloating("visibility", fn); },
+  },
+  modal: {
+    open: async function ({ id, data, deferred = false, timeout = deferred ? 86400000 : 300000 } = {}) {
+      if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id) || typeof deferred !== "boolean" ||
+          !Number.isInteger(timeout) || timeout < 1 || timeout > 86400000)
+        throw failure("invalid_request", "Invalid modal options");
+      // The host owns expiry. Allow time for its terminal response to arrive.
+      return surfaceCall("open", { id, data, timeout, deferred }, timeout + 10000);
+    },
+    getData: function () { return surfaceCall("getData"); },
+    submit: function (data) { return surfaceCall("submit", { data: data }); },
+    close: function () { return surfaceCall("close"); },
+  },
+  presence: presence,
+  user: { presence: presence },
+  fab: {
+    update: updateFab,
+    hide: function (id) { return updateFab(id, { visible: false }); },
+    show: function (id) { return updateFab(id, { visible: true }); },
+    reset: function (id) { return updateFab(id, { reset: true }); },
   },
   window: {
     get state() { return windowState; },

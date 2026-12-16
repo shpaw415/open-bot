@@ -59,6 +59,14 @@ Surface in-progress and completed tours across categories. Store progress in the
 - Chat offers **Show me** for an existing tour first, a personalized walkthrough when needed, or a temporary single annotation for a location question. Only explicitly requested continuations return an outcome to the originating conversation.
 - Admins can author organization tours with JSON or agent help initially. Visual editing and automatic navigation recording are deferred.
 
+## Future plugin showcase: the floating voice assistant
+
+Once floating widgets and custom modals are available, bring back the voice agent the user chose during onboarding. The first tap should feel like meeting the same guide again. Match the guide’s voice, language, personality and phrasing in the greeting, sample reply and transcript. Use a simulated exchange with sample data, no microphone required.
+
+1. Start with an unfinished chat draft. Point out the floating orb: even at button size, the plugin draws and animates it with its own HTML, CSS and JavaScript.
+2. Invite the user to tap the orb. It turns into a waveform, shows a thinking animation, then pulses as the plugin backend streams a sample reply.
+3. Open the transcript in the plugin’s custom modal. Close it and return to the same draft, ready to keep typing.
+
 ## Acceptance scenarios
 
 1. A new user declines the welcome offer, later starts from Help, pauses on desktop and resumes on mobile in French. Another account sees independent progress.

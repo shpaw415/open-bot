@@ -18,6 +18,7 @@ import {
 } from "react"
 import { NoticeDialog, noticeIcon } from "./AgentNotices"
 import { QuestionsDialog, useQuestions } from "./AgentQuestions"
+import { usePluginInbox } from "./plugin-inbox"
 import { api, type Me } from "./api"
 import { useBackLayer } from "./back-nav"
 import { useOverlayA11y } from "./dialog-a11y"
@@ -396,7 +397,8 @@ function NoticeBellButton({
   const items = useNoticesSnapshot()
   const unread = useUnreadNoticeCount()
   const questions = useQuestions()
-  const total = unread + questions.pending.length
+  const pluginInbox = usePluginInbox()
+  const total = unread + questions.pending.length + pluginInbox.length
   const [open, setOpen] = useState(false)
   const [requestsOpen, setRequestsOpen] = useState(false)
   const [requestsTab, setRequestsTab] = useState<"pending" | "history">(
@@ -435,7 +437,7 @@ function NoticeBellButton({
         ref={bellRef}
         size="medium"
         aria-label={
-          questions.pending.length
+          pluginInbox.length ? `Notifications, ${total}` : questions.pending.length
             ? `Notifications, ${questions.pending.length} en attente de réponse`
             : unread > 0
               ? `Notifications, ${unread} non lues`
@@ -517,6 +519,18 @@ function NoticeBellButton({
             </Stack>
             <Divider />
             <Box className="ob-notice-list">
+              {pluginInbox.map(item => (
+                <Button key={item.id} variant="text" onClick={() => {
+                  close()
+                  requestAnimationFrame(() => { bellRef.current?.focus(); item.open() })
+                }}>
+                  <span style={{textAlign:'left',flex:1,overflowWrap:'anywhere'}}>
+                    <small style={{display:'block',color:'var(--ob-text)'}}>{item.plugin}</small>
+                    <strong>{item.label}</strong>
+                  </span>
+                  <span>{item.fr ? 'Ouvrir' : 'Open'} ›</span>
+                </Button>
+              ))}
               {questions.pending.length > 0 && (
                 <Button onClick={() => openRequests("pending")}>
                   À traiter ({questions.pending.length})
@@ -525,7 +539,7 @@ function NoticeBellButton({
               <Button onClick={() => openRequests("history")}>
                 Demandes des agents
               </Button>
-              {items.length === 0 && !questions.pending.length ? (
+              {items.length === 0 && !questions.pending.length && !pluginInbox.length ? (
                 <Typography
                   variant="body2"
                   color="textSecondary"

@@ -84,6 +84,10 @@ Usage:
                                       Settings -> Vault keys
   ob-plugin issue ID TITLE [BODY]    file a GitHub issue on the plugin repo
   ob-plugin notify ID TITLE [BODY]   post a dashboard notification as an installed plugin (needs permissions.notifications)
+  ob-plugin modal open ID MODAL [--data JSON] [--timeout MS] [--deferred] [--wait]
+  ob-plugin modal status ID REQUEST [--wait]
+  ob-plugin presence ID
+  ob-plugin fab update ID BUTTON JSON | fab hide|show|reset ID BUTTON
     [--command ID] [--tag NAME] [--progress 0-100] before BODY; use -- before a literal flag
   ob-plugin comments ID              read marketplace discussion
   ob-plugin comment ID TEXT          post to marketplace discussion
@@ -879,7 +883,74 @@ review_check() {
   fi
 }
 
+interaction() {
+  reply=$(request POST /api/plugins/interactions "$1" 10) || exit 1
+  fail_on_error "$reply"
+}
+
 case "$cmd" in
+  presence)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    interaction "$(jq -cn --arg pluginId "$1" '{op:"presence",pluginId:$pluginId}')"
+    printf '%s\n' "$reply"
+    ;;
+  fab)
+    case "${1:-}:$#" in
+      update:4) patch=$4 ;;
+      hide:3) patch='{"visible":false}' ;;
+      show:3) patch='{"visible":true}' ;;
+      reset:3) patch='{"reset":true}' ;;
+      *) usage; exit 2 ;;
+    esac
+    payload=$(jq -cn --arg pluginId "$2" --arg id "$3" --argjson patch "$patch" \
+      '{op:"update",pluginId:$pluginId,id:$id,patch:$patch}') || exit 2
+    interaction "$payload"
+    printf '%s\n' "$reply"
+    ;;
+  modal)
+    [ $# -ge 3 ] || { usage; exit 2; }
+    verb=$1 plugin=$2 target=$3
+    shift 3
+    wait=false deferred=false data='' ms=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --wait) wait=true ;;
+        --deferred) deferred=true ;;
+        --data) [ -n "${2:-}" ] || exit 2; data=$2; shift ;;
+        --timeout) [ -n "${2:-}" ] || exit 2; ms=$2; shift ;;
+        *) usage; exit 2 ;;
+      esac
+      shift
+    done
+    case "$verb" in
+      open)
+        payload=$(jq -cn --arg pluginId "$plugin" --arg id "$target" --argjson deferred "$deferred" \
+          --arg data "$data" --arg ms "$ms" '{op:"open",pluginId:$pluginId,id:$id,deferred:$deferred}
+          + (if $ms=="" then {} else {timeout:($ms|tonumber)} end)
+          + (if $data=="" then {} else {data:($data|fromjson)} end)') || exit 2
+        interaction "$payload"
+        target=$(printf '%s' "$reply" | jq -er '.requestId | strings | select(length>0)') || exit 1
+        if [ "$wait" = false ]; then printf '%s\n' "$reply"; exit 0; fi
+        echo "ob-plugin: resume with ob-plugin modal status $plugin $target" >&2
+        ;;
+      status) [ -z "$data$ms" ] && [ "$deferred" = false ] || exit 2 ;;
+      *) usage; exit 2 ;;
+    esac
+    payload=$(jq -cn --arg pluginId "$plugin" --arg requestId "$target" '{op:"result",pluginId:$pluginId,requestId:$requestId}')
+    deadline=$(($(date +%s) + 86405))
+    while :; do
+      interaction "$payload"
+      status=$(printf '%s' "$reply" | jq -er '.status') || exit 1
+      case "$status" in
+        submitted|dismissed|expired) break ;;
+        pending) [ "$wait" = true ] || break ;;
+        *) exit 1 ;;
+      esac
+      [ "$(date +%s)" -lt "$deadline" ] || exit 1
+      sleep 1
+    done
+    printf '%s\n' "$reply"
+    ;;
   dev|test)
     [ -d "${1:-}" ] || { usage; exit 2; }
     dir=$1

@@ -17,7 +17,7 @@ import { type PaneNav, PaneNavContext } from "./back-nav"
 import { shellRegistry } from "./plugin-commands"
 import { createHandoff, Handoff } from "./plugin-handoff"
 import { offeredFile } from "./plugin-resources"
-import { PluginAppsView, type PluginTab } from "./plugin-tabs"
+import { AppTab, type AppTabSurface, PluginAppsView, type PluginTab } from "./plugin-tabs"
 import { FrameTheme } from "./plugin-theme"
 import type { InstalledPluginInfo } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
@@ -69,6 +69,7 @@ function mount(
   // `split: false` is the pane maximized out of the split.
   options: {
     split?: boolean
+    surface?: AppTabSurface
     noDatabase?: boolean
     handoff?: ReturnType<typeof createHandoff>
     windowHost?: WindowHost
@@ -122,9 +123,11 @@ function mount(
     if (url.pathname === "/api/pages/frame") {
       return Response.json({
         frameUrl: "/api/pages/_frame/tok/",
+        passive: JSON.parse(String(init?.body)).passive,
         isolated: false,
       })
     }
+    if (url.pathname === "/api/plugins/interactions") return Response.json({ ok: true })
     if (url.pathname === "/api/plugins/db/notes/state") {
       return Response.json({
         binding: "notes-binding",
@@ -219,7 +222,9 @@ function mount(
             <Handoff.Provider value={options.handoff ?? null}>
               <WindowContext.Provider value={options.windowHost ?? null}>
                 <PaneNavContext.Provider value={paneNav}>
-                  <PluginAppsView
+                  {options.surface ? (
+                    <AppTab tab={{ ...tab, hasDatabase: false }} surface={options.surface} passive />
+                  ) : <PluginAppsView
                     tabs={[
                       options.noDatabase
                         ? {
@@ -259,7 +264,7 @@ function mount(
                             width = share
                           }
                     }
-                  />
+                  />}
                 </PaneNavContext.Provider>
               </WindowContext.Provider>
             </Handoff.Provider>
@@ -314,6 +319,69 @@ const repliesTo = (posted: FrameMessage[], id: unknown) =>
     (message) => message.id === id && message.source === "open-bot-shell",
   )
 
+test("a passive widget can only act as its plugin and resize its own surface", async () => {
+  const sizes: unknown[] = []
+  const surface: AppTabSurface = {
+    kind: "floating", id: "voice", visible: true, expanded: false, onResize: size => sizes.push(size),
+  }
+  const view = mount("", { surface })
+  const request = { type: "ob-surface", pluginId: "other", id: "q" }
+  const opens: unknown[] = []
+  const open = (event: Event) => {
+    const detail = (event as CustomEvent).detail
+    opens.push(detail.pluginId)
+    detail.resolve({ status: "submitted" })
+  }
+  window.addEventListener("ob-plugin-open-modal", open)
+  try {
+    await view.open()
+    expect(JSON.parse(String(view.requests[0]?.body)).passive).toBe(true)
+    expect(view.dom.textContent).toBe("")
+    await view.send({ type: "ob-ready" })
+    expect(view.posted.find(m => m.type === "ob-floating")).toMatchObject({ expanded: false, visible: true })
+    await view.send({ ...request, op: "expand" }, {})
+    await view.send({ ...request, op: "resize", opts: { width: 4097, height: 1 } })
+    await view.send({ ...request, op: "resize", opts: { width: 56, height: 56 } })
+    expect(sizes).toEqual([{ width: 56, height: 56 }])
+    await view.send({ ...request, op: "getData" })
+    expect(view.posted.at(-1)?.ok).toBe(false)
+    await view.send({ ...request, op: "presence" }, {})
+    await view.send({ ...request, op: "presence" })
+    const opts = { id: "voice", pluginId: "other", op: "settle", patch: { visible: false } }
+    await view.send({ ...request, op: "update", opts })
+    expect(view.requests.filter(r => r.url === "/api/plugins/interactions").map(r => JSON.parse(String(r.body)))).toEqual([
+      { op: "presence", pluginId: tab.pluginId },
+      { op: "update", pluginId: tab.pluginId, id: "voice", patch: opts.patch },
+    ])
+    await view.send({ ...request, op: "open", opts: { ...opts, timeout: 0 } })
+    await view.send({ ...request, op: "open", opts: { ...opts, data: "x".repeat(16384) } })
+    await view.send({ ...request, op: "open", opts })
+    expect(opens).toEqual([tab.pluginId])
+    expect(view.posted.at(-1)?.value).toEqual({ status: "submitted" })
+  } finally {
+    window.removeEventListener("ob-plugin-open-modal", open)
+    view.close()
+  }
+})
+
+test("only the modal's own frame receives its input and settles its request", async () => {
+  const results: unknown[] = []
+  const view = mount("", { surface: {
+    kind: "modal", id: "review", data: { line: 3 }, settle: async (...args) => { results.push(args) },
+  } })
+  try {
+    await view.open()
+    const ask = { type: "ob-surface", id: "read", op: "getData" }
+    await view.send(ask, {})
+    expect(repliesTo(view.posted, "read")).toHaveLength(0)
+    await view.send(ask)
+    expect(view.posted.at(-1)?.value).toEqual({ line: 3 })
+    await view.send({ ...ask, op: "close" }, {})
+    await view.send({ ...ask, op: "submit", opts: { data: true, requestId: "other" } })
+    expect(results).toEqual([["submitted", true]])
+  } finally { view.close() }
+})
+
 test("only the mounted frame discovers host actions and accesses scoped JSON", async () => {
   const handoff = createHandoff()
   handoff.register("ses_a", async () => "sent" as const)
@@ -333,6 +401,7 @@ test("only the mounted frame discovers host actions and accesses scoped JSON", a
     expect(view.posted.some(m => m.type === "ob-capabilities")).toBe(false)
     await view.send({ type: "ob-ready" })
     expect(view.posted.find(m => m.type === "ob-capabilities")?.capabilities).toEqual([
+      "modal", "modal.open", "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
       "apps", "apps.request", "apps.handle",
       "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
       "window.open", "window.focus", "window.save", "window.restore", "window.status", "window.close",

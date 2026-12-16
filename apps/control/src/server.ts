@@ -170,6 +170,8 @@ import {
   isPluginDbPagePath,
   isPluginDbPath,
 } from "./plugin-db"
+import { dispatchPluginLifecycle } from "./plugin-hooks"
+import { updatePluginPresence } from "./plugin-presence"
 import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
   handlePluginActionBadge,
@@ -187,6 +189,7 @@ import {
 import { pluginSecretsFor } from "./plugin-secret-store"
 import { handlePluginWebhook } from "./plugin-webhooks"
 import { handlePlugins, instancePublicOrigin } from "./plugins"
+import { handlePluginInteractions } from "./plugin-interactions"
 import {
   pluginVaultKeys,
   resyncPluginsForLanguage,
@@ -1590,6 +1593,10 @@ export function createServer(
         }
         if (ws.data.kind === "events") {
           hub.attach(ws, ws.data.userId)
+          const { userId } = ws.data
+          updatePluginPresence(userId, ws, true, (event) => {
+            void dispatchPluginLifecycle(db, userId, event)
+          })
           return
         }
         if (ws.data.kind === "login") {
@@ -1644,6 +1651,10 @@ export function createServer(
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
         if (ws.data.kind === "events") {
           hub.detach(ws)
+          const { userId } = ws.data
+          updatePluginPresence(userId, ws, false, (event) => {
+            void dispatchPluginLifecycle(db, userId, event)
+          })
           return
         }
         if (ws.data.kind === "login") {
@@ -2001,6 +2012,10 @@ async function api(
   // (dashboard.database): authenticated by the page token the control plane
   // injects into what it proxies to that server — it names the user's
   // plugin. Neither a session nor the agent token reaches these routes.
+  if (url.pathname === "/api/plugins/interactions" &&
+      (req.headers.has("x-open-bot-page-token") || req.headers.has("authorization"))) {
+    return handlePluginInteractions(req, db, hub, "token", userFromLlmToken(req, db)?.id)
+  }
   if (isPluginDbPagePath(url.pathname))
     return handlePluginDbPage(req, url, db, hub)
   if (url.pathname === "/api/agent-config" && req.method === "PUT") {
@@ -2450,6 +2465,8 @@ async function api(
   // and pushes here), before the rest of the plugin routes.
   if (url.pathname === "/api/plugin-thread-images" && req.method === "GET")
     return pluginThreadImages(db, user.id, url.searchParams)
+  if (url.pathname === "/api/plugins/interactions")
+    return handlePluginInteractions(req, db, hub, "cookie", user.id)
   if (isPluginDbPath(url.pathname)) {
     const handled = await handlePluginDb(req, url, db, user, hub)
     if (handled) return handled
@@ -2592,7 +2609,11 @@ async function api(
   if (url.pathname === "/api/auth/logout" && req.method === "POST") {
     const token = readCookie(req)
     const session = db.sessionByHash(sha256(token))
-    if (session) db.deleteSession(session.id)
+    if (session) {
+      db.deleteSession(session.id)
+      if (session.expiresAt > Date.now())
+        void dispatchPluginLifecycle(db, session.userId, "user.logout")
+    }
     return json({ ok: true }, 200, { "set-cookie": cookie("", 0) })
   }
   if (url.pathname === "/api/me") {
@@ -2758,7 +2779,9 @@ async function api(
     if (!row || !row.enabled || !manifest?.dashboard?.pages) {
       return json({ error: "plugin page not found" }, 404)
     }
-    const minted = mintPageFrameToken(user.id, pluginId, rest)
+    if (body.passive !== undefined && typeof body.passive !== "boolean")
+      return json({ error: "bad passive flag" }, 400)
+    const minted = mintPageFrameToken(user.id, pluginId, rest, Date.now(), undefined, body.passive === true)
     // The frame URL carries the host-wide language (and, when the shell
     // sends one, the stable per-tab `obtab` context id — #27): the framed
     // document request forwards them to the plugin server (same query
@@ -2773,6 +2796,7 @@ async function api(
     return json({
       frameUrl,
       contextId: minted.contextId,
+      passive: body.passive === true,
       expiresAt: minted.expiresAt,
       isolated: minted.isolated,
     })
@@ -5984,6 +6008,7 @@ function sessionResponse(req: Request, url: URL, db: Db, user: User) {
     tokenHash: sha256(token),
     expiresAt: Date.now() + 30 * 24 * 60 * 60 * 1000,
   })
+  void dispatchPluginLifecycle(db, user.id, "user.login")
   return json(publicUser(user, db), 200, {
     "set-cookie": cookie(token, 30 * 24 * 60 * 60),
   })

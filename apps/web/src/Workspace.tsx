@@ -227,7 +227,7 @@ import {
   usePreviewPower,
 } from "./PreviewView"
 import { Providers } from "./Providers"
-import { PluginActionRow, pluginActionUrl } from "./plugin-actions"
+import { PluginActionRow, runTarget } from "./plugin-actions"
 import { type Command, shellRegistry } from "./plugin-commands"
 import {
   CardActions,
@@ -8190,11 +8190,10 @@ export function Workspace({
                         key={cmd.id}
                         onClick={() => {
                           setMenuThread(null)
-                          selectThread(menuThread.id)
-                          onOpenPluginPanel(
-                            pluginActionUrl(cmd.target, menuThread.id),
-                            cmd.target.width,
-                          )
+                          runTarget(cmd.target, menuThread.id, (url, width) => {
+                            selectThread(menuThread.id)
+                            onOpenPluginPanel(url, width)
+                          })
                         }}
                       >
                         <ListItemText

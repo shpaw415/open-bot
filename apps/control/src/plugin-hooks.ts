@@ -1,12 +1,32 @@
-import type { Db } from "@open-bot/db"
-import type { PluginHookEvent, PluginManifest } from "@open-bot/plugin-kit"
-import { createSession } from "./cron"
-import { endpoint } from "./docker"
+import type { Db, InstalledPlugin } from "@open-bot/db"
+import {
+  type PluginHook,
+  type PluginHookEvent,
+  type PluginManifest,
+  pluginPathOk,
+} from "@open-bot/plugin-kit"
+import {
+  autoRunDecision,
+  createSession,
+  interpretScriptRun,
+  scriptBlocksAgent,
+} from "./cron"
+import { wakeDesktop } from "./desktop-wake"
+import {
+  desktopPhase,
+  endpoint,
+  opencodeScript,
+  pluginSetupDone,
+} from "./docker"
 import { applyThinkingEffort } from "./effort"
+import {
+  ensurePluginPageServer,
+  pageStateFor,
+  strippedHeaders,
+  touchPluginPageActivity,
+} from "./plugin-pages"
+import { pluginPresence } from "./plugin-presence"
 
-// Plugin event hooks: manifest hooks[] entries run their message as a prompt
-// in a hidden worker session whenever the mapped upstream event fires.
-//
 // Loop guards (a hook that writes messages must not feed itself):
 // - sessions the dispatcher spawned (worker: titles) never re-trigger hooks
 // - cron-run: sessions are ignored too
@@ -17,10 +37,13 @@ const MAX_CONCURRENT_PER_EVENT = 2
 const DAY_MS = 24 * 60 * 60 * 1000
 const MAX_PROMPT_CHARS = 8000
 
-const UPSTREAM_EVENT: Record<PluginHookEvent, string> = {
-  "session.idle": "session.idle",
-  "thread.created": "session.created",
-}
+type Lifecycle = Exclude<PluginHookEvent, "session.idle" | "thread.created">
+const teardown = new Set<PluginHookEvent>([
+  "user.logout",
+  "user.offline",
+  "desktop.stop",
+  "plugin.disable",
+])
 
 const runsByPlugin = new Map<string, number[]>()
 const spawnedSessions = new Set<string>()
@@ -53,51 +76,197 @@ export function dispatchPluginHooks(
       : typeof props?.info?.id === "string" && props.info.id
         ? props.info.id
         : null
-  if (sessionId && spawnedSessions.has(sessionId)) return
+  if (!sessionId || spawnedSessions.has(`${userId}:${sessionId}`)) return
   const title = typeof props?.info?.title === "string" ? props.info.title : ""
-  if (title.startsWith("worker:") || title.startsWith("cron-run:")) return
+  if (title.startsWith("worker:") || title.startsWith("cron-run:")) {
+    rememberWorker(userId, sessionId)
+    return
+  }
+  void dispatch(
+    db,
+    userId,
+    type === "session.created" ? "thread.created" : "session.idle",
+    undefined,
+    sessionId,
+  )
+}
 
-  const payload = JSON.stringify(event.properties ?? {})
-  for (const row of db.installedPlugins(userId)) {
-    if (!row.enabled) continue
-    const manifest = row.manifest as PluginManifest
-    for (const hook of manifest.hooks ?? []) {
-      if (UPSTREAM_EVENT[hook.event] !== type) continue
-      const flightKey = `${userId}:${row.pluginId}:${hook.event}`
-      if ((inFlight.get(flightKey) ?? 0) >= MAX_CONCURRENT_PER_EVENT) continue
-      if (!dailyAllowed(`${userId}:${row.pluginId}`)) {
-        console.error(
-          `plugin ${row.pluginId} hook daily cap (${DAILY_CAP}) reached — skipping ${hook.event}`,
-        )
-        continue
+function rememberWorker(userId: string, sessionId: string) {
+  spawnedSessions.add(`${userId}:${sessionId}`)
+  if (spawnedSessions.size > 1000)
+    spawnedSessions.delete(spawnedSessions.values().next().value ?? "")
+}
+
+export async function dispatchPluginLifecycle(
+  db: Db,
+  userId: string,
+  event: Lifecycle,
+  pluginId?: string,
+) {
+  if (event.startsWith("plugin.") !== !!pluginId) return
+  const job = dispatch(db, userId, event, pluginId)
+  // Give an outgoing server a short chance to acknowledge before it is stopped.
+  if (event === "desktop.stop" || event === "plugin.disable") {
+    await Promise.race([job, Bun.sleep(2000)])
+  } else await job
+}
+
+async function dispatch(
+  db: Db,
+  userId: string,
+  event: PluginHookEvent,
+  target?: string,
+  sessionId?: string,
+) {
+  const at = Date.now()
+  const presence = pluginPresence(userId)
+  // Even a synchronous lookup failure must stay off the auth path.
+  await Promise.resolve()
+  try {
+    const jobs: Promise<void>[] = []
+    let ready: Promise<boolean> | undefined
+    const prepare = async () => {
+      if (event === "desktop.start") return true
+      if ((await desktopPhase(userId)) !== "running") {
+        if (event !== "user.login" && event !== "user.online") return false
+        if (!(await wakeDesktop(db, userId))) return false
       }
-      void runHook(
-        db,
-        userId,
-        row.pluginId,
-        hook.event,
-        flightKey,
-        `${hook.message}\n\nEvent: ${hook.event}\nPayload: ${payload}`.slice(
-          0,
-          MAX_PROMPT_CHARS,
-        ),
-      )
+      if (!teardown.has(event)) await pluginSetupDone(userId)
+      return true
     }
+    for (const row of db.installedPlugins(userId)) {
+      if (
+        row.userId !== userId ||
+        !row.enabled ||
+        (target && target !== row.pluginId)
+      )
+        continue
+      const manifest = row.manifest as PluginManifest
+      if (!Array.isArray(manifest.hooks)) continue
+      for (const hook of manifest.hooks) {
+        if (hook?.event !== event) continue
+        const user = db.userById(userId)
+        if (
+          !user ||
+          user.disabled ||
+          user.mustChangePassword ||
+          !db.desktop(userId)
+        )
+          return
+        const payload = JSON.stringify({
+          event,
+          at,
+          pluginId: row.pluginId,
+          presence,
+          sessionId,
+        })
+        const flightKey = `${userId}:${row.pluginId}:${hook.event}`
+        if ((inFlight.get(flightKey) ?? 0) >= MAX_CONCURRENT_PER_EVENT) continue
+        if (!dailyAllowed(`${userId}:${row.pluginId}`)) {
+          console.error(
+            `plugin ${row.pluginId} hook daily cap (${DAILY_CAP}) reached — skipping ${hook.event}`,
+          )
+          continue
+        }
+        ready ??= prepare()
+        jobs.push(runHook(db, row, hook, flightKey, payload, ready))
+      }
+    }
+    await Promise.all(jobs)
+  } catch {
+    console.warn(`Plugin hook dispatch failed: ${event}`)
   }
 }
 
 async function runHook(
   db: Db,
-  userId: string,
-  pluginId: string,
-  hookEvent: PluginHookEvent,
+  row: InstalledPlugin,
+  hook: PluginHook,
   flightKey: string,
-  prompt: string,
+  payload: string,
+  ready: Promise<boolean>,
 ) {
+  const { userId, pluginId } = row
+  const hookEvent = hook.event
+  const current = () => {
+    const user = db.userById(userId)
+    const live = db.installedPlugin(userId, pluginId)
+    return (
+      user &&
+      !user.disabled &&
+      !user.mustChangePassword &&
+      live?.enabled &&
+      live.id === row.id &&
+      live.version === row.version &&
+      JSON.stringify(live.manifest.hooks) === JSON.stringify(row.manifest.hooks)
+    )
+  }
   inFlight.set(flightKey, (inFlight.get(flightKey) ?? 0) + 1)
   try {
+    if (!(await ready) || !current()) return
     const desktop = db.desktop(userId)
     if (!desktop) return
+    const run = hook.run ?? (hook.endpoint ? "endpoint" : "prompt")
+    if (run === "endpoint") {
+      if (
+        !pluginPathOk(hook.endpoint) ||
+        !(row.manifest as PluginManifest).dashboard?.pages?.entry
+      )
+        return
+      if (!teardown.has(hookEvent)) {
+        await ensurePluginPageServer(userId, row, undefined, {
+          desktopUp: hookEvent === "desktop.start",
+        })
+      }
+      const state = pageStateFor(userId, pluginId)
+      if (!state) return
+      const base = await endpoint(userId, "opencode", state.port)
+      const url = new URL(hook.endpoint, base)
+      if (
+        url.origin !== new URL(base).origin ||
+        !current() ||
+        state !== pageStateFor(userId, pluginId)
+      )
+        return
+      touchPluginPageActivity(userId, pluginId)
+      const response = await fetch(url, {
+        method: "POST",
+        redirect: "manual",
+        body: payload,
+        headers: strippedHeaders(
+          new Headers({ "content-type": "application/json" }),
+          state.token,
+          undefined,
+          state.ownerToken,
+        ),
+        signal: AbortSignal.timeout(5000),
+      })
+      await response.body?.cancel()
+      if (!response.ok) throw new Error("hook endpoint failed")
+      return
+    }
+    let output = ""
+    if (run !== "prompt") {
+      if (!hook.script?.trim()) return
+      const ran = interpretScriptRun(
+        await opencodeScript(
+          userId,
+          hook.script,
+          teardown.has(hookEvent) ? 1800 : 120_000,
+          payload,
+        ),
+      )
+      if (run === "script" || scriptBlocksAgent(ran)) return
+      const decision = autoRunDecision(ran.output)
+      if (run === "auto" && (ran.code !== 0 || !decision.agent)) return
+      output = `\nScript exit ${ran.code}:\n${run === "auto" ? decision.output : ran.output}`
+    }
+    if (!hook.message?.trim() || !current()) return
+    const prompt =
+      `${hook.message}\n\nEvent: ${hookEvent}\nPayload: ${payload}${output}`.slice(
+        0,
+        MAX_PROMPT_CHARS,
+      )
     const headers = {
       authorization: `Basic ${Buffer.from(
         `opencode:${desktop.opencodePassword}`,
@@ -110,12 +279,12 @@ async function runHook(
       headers,
       `worker: plugin-${pluginId} ${hookEvent}`,
     )
-    spawnedSessions.add(sessionId)
-    if (spawnedSessions.size > 1000) spawnedSessions.clear()
+    rememberWorker(userId, sessionId)
     const hookBody: Record<string, unknown> = {
       parts: [{ type: "text", text: prompt }],
     }
     await applyThinkingEffort(db, userId, hookBody)
+    if (!current()) return
     const response = await fetch(`${base}/session/${sessionId}/prompt_async`, {
       method: "POST",
       headers,
@@ -127,13 +296,11 @@ async function runHook(
         `plugin ${pluginId} hook prompt failed (${response.status})`,
       )
     }
-  } catch (error) {
-    console.error(
-      `plugin ${pluginId} hook failed: ${
-        error instanceof Error ? error.message : error
-      }`,
-    )
+  } catch {
+    console.error(`plugin ${pluginId} hook failed: ${hookEvent}`)
   } finally {
-    inFlight.set(flightKey, Math.max(0, (inFlight.get(flightKey) ?? 1) - 1))
+    const remaining = (inFlight.get(flightKey) ?? 1) - 1
+    if (remaining) inFlight.set(flightKey, remaining)
+    else inFlight.delete(flightKey)
   }
 }

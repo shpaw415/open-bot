@@ -612,6 +612,12 @@ test("the security prompt knows chat actions, the conversation and the database"
     "/api/plugins/db/query",
     "x-open-bot-thread",
     "dashboard.actions",
+    "Lifecycle hooks",
+    "permissions.presence",
+    "permissions.modals",
+    "dashboard.modals",
+    "dashboard.floating",
+    "floating.action",
   ]) {
     expect(system).toContain(expected)
   }

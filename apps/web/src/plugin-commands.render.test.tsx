@@ -44,6 +44,68 @@ const plugin = {
 } as unknown as InstalledPluginInfo
 const registry = shellRegistry([plugin], pluginTabs([plugin]))
 
+test("commands reject unsafe routes, missing modals and ambiguous targets", () => {
+  const commands = [
+    ...["https://other.test", "//other.test", "/\\host", "/../admin", "/%2e%2e/api", "/a\nb", "/a#b"]
+      .map(endpoint => ({ id: "bad", title: "Bad", endpoint })),
+    { id: "missing", title: "Missing", modal: "unknown" },
+    { id: "both", title: "Both", modal: "unknown", endpoint: "/valid" },
+  ]
+  const invalid = { ...plugin, manifest: { dashboard: { commands } } } as unknown as InstalledPluginInfo
+  expect(shellRegistry([invalid], []).commands).toEqual([])
+})
+
+test("floating and palette commands use local ids and expose no conversation to the endpoint", async () => {
+  const { pluginId } = plugin
+  const shell = shellRegistry([{ ...plugin, manifest: { ...plugin.manifest, dashboard: {
+    ...plugin.manifest.dashboard,
+    actions: [],
+    modals: [{ id: "details", title: "Details", path: "/details" }],
+    commands: [
+      { id: "save", title: "Save", endpoint: "/save?quick=1" },
+      { id: "show", title: "Show", modal: "details" },
+    ],
+    contributions: [
+      { slot: "floating.action", command: "save" },
+      { slot: "chat.toolbar", command: "show" },
+    ],
+  } } }], [])
+  const prior = globalThis.fetch
+  const requests: { url: string; init: RequestInit }[] = []
+  const events: unknown[] = []
+  const record = (event: Event) => events.push((event as CustomEvent).detail)
+  const patch = { label: "Saved" }
+  globalThis.fetch = (async (url, init) => {
+    requests.push({ url: String(url), init: init! })
+    return Response.json({ modal: { id: "details", data: { n: 2 } }, button: patch, toast: { message: "Done" } })
+  }) as typeof fetch
+  window.addEventListener("ob-plugin-open-modal", record)
+  window.addEventListener("ob-plugin-command-toast", record)
+  try {
+    const entries = commandEntries(shell.commands, "ses_private", () => { throw Error("unexpected navigation") })
+    expect(shell.floating[0].id).toBe(`${pluginId}:save`)
+    const direct = shell.toolbar[0]
+    if (!("run" in direct)) throw Error("missing modal")
+    direct.run()
+    expect(requests).toHaveLength(0)
+    await entries[0].run?.()
+    expect(events).toEqual([
+      { pluginId, id: "details", data: undefined },
+      { pluginId, id: "details", data: { n: 2 } }, `${pluginId} · Done`,
+    ])
+    expect(requests.map(r => r.url)).toEqual([`/api/pages/${pluginId}/save?quick=1`, "/api/plugins/interactions"])
+    expect(requests[0].init).toMatchObject({ method: "POST", credentials: "same-origin", redirect: "error", referrerPolicy: "no-referrer" })
+    expect(requests[0].init.headers).toEqual({ "content-type": "application/json" })
+    expect(requests.map(r => JSON.parse(String(r.init.body)))).toEqual([
+      { command: "save" }, { op: "update", pluginId, id: "save", patch },
+    ])
+  } finally {
+    globalThis.fetch = prior
+    window.removeEventListener("ob-plugin-open-modal", record)
+    window.removeEventListener("ob-plugin-command-toast", record)
+  }
+})
+
 test("Workspace persists a pin, exposes it after refresh and launches it from the bar", async () => {
   const priorFetch = globalThis.fetch
   const priorSocket = globalThis.WebSocket

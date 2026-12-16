@@ -27,6 +27,7 @@ import { useDirtyFlag } from "./dirty-form"
 import { useMobile } from "./hooks"
 import { DeleteIcon, RefreshIcon } from "./icons"
 import { MiddlewareSettings } from "./middleware-settings"
+import { FloatingPreferences } from "./PluginFloating"
 import { usePluginInstall } from "./plugin-install"
 import {
   PluginSettingsDialog,
@@ -1873,6 +1874,9 @@ function PluginManager({
 
       {section === "Installed" || updates ? (
         <>
+          {!updates && (
+            <FloatingPreferences account={account} plugins={plugins} />
+          )}
           {!updates && theme && themes.length > 0 && (
             <Box
               sx={{

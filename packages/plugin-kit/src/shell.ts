@@ -8,15 +8,50 @@ export const SHELL_SLOTS = [
   "home.widget",
   "status.tray",
   "workspace.dock",
+  "floating.action",
 ] as const
+export function pluginPathOk(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 200 &&
+    /^\/(?!\/)(?![^?]*\.\.)[^%\\\s\x00-\x1f\x7f]*$/.test(value)
+}
+
+const corners = ["top-left", "top-right", "bottom-left", "bottom-right"] as const
+type Size = { width: number; height: number }
+type Surface = Partial<Size> & { id: string; title: string }
+export type PluginModal = Surface & { path: string; dismissible?: boolean }
+export type FloatingVisibility = "global" | {
+  include?: string[]
+  exclude?: string[]
+  requiresThread?: boolean
+}
+type FloatingOptions = {
+  icon?: string
+  color?: string
+  position?: (typeof corners)[number]
+  draggable?: boolean
+  visibility?: FloatingVisibility
+}
+export type PluginFloating = Surface & FloatingOptions & {
+  path?: string
+  command?: string
+  menu?: { icon?: string; command: string }[]
+  expanded?: Size
+  transparent?: boolean
+  loading?: "awake" | "lazy" | "on-demand"
+}
 export const KEYBINDING_PATTERN = /^Alt\+Shift\+[A-Z0-9]$/
 export type ShellCommand = {
   id: string
   title: string
   shortcut?: string
   keywords?: string[]
-} & ({ action: string; tab?: never } | { tab: string; action?: never })
-export type ShellContribution = {
+} & (
+  | { action: string; tab?: never; endpoint?: never; modal?: never }
+  | { tab: string; action?: never; endpoint?: never; modal?: never }
+  | { endpoint: string; action?: never; tab?: never; modal?: never }
+  | { modal: string; action?: never; tab?: never; endpoint?: never }
+)
+export type ShellContribution = FloatingOptions & {
   slot: (typeof SHELL_SLOTS)[number]
   command: string
 }
@@ -91,6 +126,7 @@ export function validateShell(
   dashboard: Record<string, unknown>,
   issues: ManifestIssue[],
   textbox?: unknown,
+  allowModals = false,
 ) {
   const error = (path: string, message: string) => {
     issues.push({ path: `dashboard.${path}`, message })
@@ -132,6 +168,35 @@ export function validateShell(
       error(`${path}.id`, "Expected a unique slug")
     else seen.add(id)
   }
+  const hasServer = record(dashboard.pages) && !!dashboard.pages.entry
+  function size(item: Record<string, unknown>, path: string, required = false) {
+    for (const key of ["width", "height"]) {
+      const n = item[key]
+      if (n === undefined && !required) continue
+      if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 4096)
+        error(`${path}.${key}`, "Expected 1–4096 pixels")
+    }
+  }
+  function surface(item: Record<string, unknown>, path: string, ids: Set<string>) {
+    unique(item.id, ids, path)
+    if (!text(item.title, 48)) error(path, "Expected a title (max 48)")
+    size(item, path)
+    if (item.path !== undefined && (!hasServer || !pluginPathOk(item.path)))
+      error(`${path}.path`, "Expected a local / path and dashboard.pages.entry")
+  }
+  const modals = new Set<string>()
+  for (const [i, item] of list("modals", 8).entries()) {
+    const path = `modals[${i}]`
+    if (!allowModals) error(path, "Requires permissions.modals")
+    if (!record(item)) {
+      error(path, "Expected a modal")
+      continue
+    }
+    surface(item, path, modals)
+    if (item.path === undefined) error(`${path}.path`, "Required")
+    if (item.dismissible !== undefined && typeof item.dismissible !== "boolean")
+      error(`${path}.dismissible`, "Expected a boolean")
+  }
   for (const [i, cmd] of list("commands", 16).entries()) {
     const path = `commands[${i}]`
     if (!record(cmd)) {
@@ -146,13 +211,13 @@ export function validateShell(
     )
       threadCommands.add(cmd.id)
     if (!text(cmd.title, 48)) error(path, "Expected a title (max 48)")
-    const validTarget =
-      cmd.action !== undefined
-        ? cmd.tab === undefined &&
-          typeof cmd.action === "string" &&
-          actions.has(cmd.action)
-        : typeof cmd.tab === "string" && tabs.has(cmd.tab)
-    if (!validTarget) error(path, "Reference exactly one own action or app tab")
+    const targets = [cmd.action, cmd.tab, cmd.modal, cmd.endpoint].filter(v => v !== undefined)
+    const validTarget = (typeof cmd.action === "string" && actions.has(cmd.action)) ||
+      (typeof cmd.tab === "string" && tabs.has(cmd.tab)) ||
+      (typeof cmd.modal === "string" && modals.has(cmd.modal)) ||
+      (hasServer && pluginPathOk(cmd.endpoint))
+    if (targets.length !== 1 || !validTarget)
+      error(path, "Reference exactly one own action, app tab, modal or local page-server endpoint")
     if (
       cmd.shortcut !== undefined &&
       (typeof cmd.shortcut !== "string" ||
@@ -169,6 +234,51 @@ export function validateShell(
         !cmd.keywords.every((k) => text(k, 32)))
     )
       error(`${path}.keywords`, "Expected up to 8 keywords (max 32 each)")
+  }
+  function floatingOptions(item: Record<string, unknown>, path: string) {
+    if (item.icon !== undefined && !text(item.icon, 48)) error(`${path}.icon`, "Invalid icon")
+    if (item.color !== undefined && (typeof item.color !== "string" || !/^#[0-9a-f]{6}$/i.test(item.color)))
+      error(`${path}.color`, "Expected #RRGGBB")
+    if (item.position !== undefined && !corners.some(c => c === item.position))
+      error(`${path}.position`, "Expected a corner")
+    if (item.draggable !== undefined && typeof item.draggable !== "boolean")
+      error(`${path}.draggable`, "Expected a boolean")
+    const v = item.visibility
+    if (v === undefined || v === "global") return
+    if (!record(v)) return error(`${path}.visibility`, "Expected global or a visibility filter")
+    if (v.requiresThread !== undefined && typeof v.requiresThread !== "boolean")
+      error(`${path}.visibility.requiresThread`, "Expected a boolean")
+    for (const key of ["include", "exclude"]) {
+      const names = v[key]
+      if (names !== undefined && (!Array.isArray(names) || !names.every(name => text(name, 200))))
+        error(`${path}.visibility.${key}`, "Expected a list of view names")
+    }
+  }
+  const floating = new Set<string>()
+  for (const [i, item] of list("floating", 8).entries()) {
+    const path = `floating[${i}]`
+    if (!record(item)) {
+      error(path, "Expected a floating control")
+      continue
+    }
+    surface(item, path, floating)
+    floatingOptions(item, path)
+    if (item.path === undefined && item.command === undefined && item.menu === undefined)
+      error(path, "Provide a path, command or menu")
+    if (item.command !== undefined && (typeof item.command !== "string" || !commands.has(item.command)))
+      error(`${path}.command`, "Expected a declared command")
+    if (item.menu !== undefined && (!Array.isArray(item.menu) || !item.menu.length || item.menu.length > 16 ||
+      !item.menu.every(m => record(m) && typeof m.command === "string" && commands.has(m.command) &&
+        (m.icon === undefined || text(m.icon, 48)))))
+      error(`${path}.menu`, "Expected 1–16 declared commands with optional icons")
+    if (item.expanded !== undefined) {
+      if (record(item.expanded)) size(item.expanded, `${path}.expanded`, true)
+      else error(`${path}.expanded`, "Expected width and height")
+    }
+    if (item.transparent !== undefined && typeof item.transparent !== "boolean")
+      error(`${path}.transparent`, "Expected a boolean")
+    if (item.loading !== undefined && !["awake", "lazy", "on-demand"].some(l => l === item.loading))
+      error(`${path}.loading`, "Expected awake, lazy or on-demand")
   }
   const handlers = new Set<string>()
   for (const [i, handler] of list("fileHandlers", 16).entries()) {
@@ -230,6 +340,9 @@ export function validateShell(
       continue
     }
     const key = `${item.slot}:${item.command}`
+    if (item.slot === "floating.action") floatingOptions(item, path)
+    else if (["icon", "color", "position", "draggable", "visibility"].some(k => item[k] !== undefined))
+      error(path, "Floating options require floating.action")
     if (
       item.slot === "home.widget" ||
       item.slot === "status.tray" ||

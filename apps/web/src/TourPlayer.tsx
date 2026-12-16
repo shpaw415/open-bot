@@ -6,25 +6,29 @@ import {cycleFocus,resumeIndex,watchTargets,type Box} from './tour-targets'
 import {api} from './api'
 import {buildSplitUrl} from './split'
 import Markdown from 'react-markdown'
+import {TourVoice} from './TourVoice'
+import type {GuideChoice} from '../../../packages/ai/src/guide-names'
 
 type Props={tour:Tour;steps:Step[];step?:string;mode:Progress['mode'];fr:boolean;highlight?:boolean;go:(s:string)=>void;end:(done:boolean)=>void;browse:()=>void;save:(t:Tour,p:Progress)=>void}
-export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,guide='Laya'}:Props & {guide?:string}){
+export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,guide='Laya',assistant}:Props & {guide?:string;assistant?:GuideChoice}){
+  const showcase=tour.id==='openbot.floating-voice'&&!highlight
+  const scene=useRef<HTMLDivElement>(null)
   const t=(en:string,f:string)=>fr?f:en
   const [index,jump]=useState(()=>resumeIndex(tour.steps,steps,step))
   const visited=useRef<number[]>([]),following=useRef(false)
   const [practiced,setPracticed]=useState(false)
   const [filled,confirmInput]=useState(false),[compact,collapse]=useState(false)
   const [boxes,draw]=useState<Box[]>([]),[paused,pause]=useState(false),[retry,reload]=useState(0),[missing,miss]=useState(false)
-  const [voice,enable]=useState(false),[talking,speak]=useState(false),[asking,ask]=useState(false),[size,resize]=useState([innerWidth,innerHeight])
+  const [voice,enable]=useState(showcase),[talking,speak]=useState(false),[asking,ask]=useState(false),[size,resize]=useState([innerWidth,innerHeight])
   const closed=useRef(false),card=useRef<HTMLElement>(null)
   const current=steps[index],demo=mode==='show'
   const example=demo&&tour.id.startsWith('openbot.')?current.example:undefined
   const reviewing=practiced&&current.id!=='result'
   const form=(example||reviewing)&&current.page==='/automations?job=new'
   const s=form?{...current,page:'/automations',target:`preview.${current.id}`}:current
-  const ready=boxes.length>0,wait=mode==='guide'&&!reviewing&&['click','input','event'].includes(s.advance??'')
-  const exploring=mode==='explore'&&!highlight
-  const preview=demo||reviewing
+  const ready=showcase||boxes.length>0,wait=mode==='guide'&&!reviewing&&['click','input','event'].includes(s.advance??'')
+  const exploring=mode==='explore'&&!highlight&&!showcase
+  const preview=demo||reviewing||showcase
   const title=preview&&current.target==='job.create'?t('A weekly task in action','La tâche en action'):local(s.title,fr)
   const description=preview&&current.target==='job.create'?t('The example is active on Mondays. Nothing has been scheduled in your account.','Dans la démo, la tâche est active le lundi. Rien n’est planifié dans votre compte.'):
     preview&&current.target==='job.when'?t('The last number, 1, sets Monday. The first two set the time to 09:00 UTC.','Le dernier chiffre, 1, indique le lundi. Les deux premiers règlent l’heure à 9 h UTC.'):
@@ -81,6 +85,12 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
     return ()=>{observer.disconnect();root.style.removeProperty('--tour-room')}
   },[wide,h,offset,away,compact,more,asking,exploring])
   useEffect(()=>{
+    if(showcase){
+      const field=scene.current?.querySelector('textarea')
+      if(s.id==='draft'&&field){field.focus();field.setSelectionRange(field.value.length,field.value.length)}
+      else (scene.current?.querySelector<HTMLButtonElement>('button:enabled')??card.current)?.focus()
+      return
+    }
     if(following.current)return
     const page=s.thread?`/chat?thread=${encodeURIComponent(s.thread)}`:s.page
     const destination=s.split?buildSplitUrl(page,s.split):page
@@ -98,7 +108,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
   },[s.id,retry])
   useEffect(()=>{
     record(paused?'paused':'running')
-    if(paused||away||compact&&!wait)return
+    if(showcase||paused||away||compact&&!wait)return
     let pending:ReturnType<typeof setTimeout>|undefined
     const advance=()=>{pending??=setTimeout(()=>{
       if(tour.id==='openbot.automation'&&mode==='guide'&&current.id==='create')setPracticed(true)
@@ -108,7 +118,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
     return ()=>{stop();clearTimeout(pending)}
   },[s.id,paused,retry,away,compact,reviewing])
   useEffect(()=>{
-    if(paused||away||compact||!ready||missing||more)return
+    if(showcase||paused||away||compact||!ready||missing||more)return
     const auto=highlight||mode==='show'&&s.advance!=='next'||mode==='guide'&&['timer','ready'].includes(s.advance??'')
     const delay=s.ms??(s.advance==='ready'?800:Math.max(7500,description.length*85))
     const advance=()=>highlight?finish(false):next()
@@ -131,8 +141,15 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
   useEffect(()=>{
     function key(e:KeyboardEvent){
       if(e.isComposing)return
-      if(e.key==='Tab'&&card.current&&(demo||asking||more)){cycleFocus(e,[card.current]);return}
-      if(e.key==='Escape'){e.stopImmediatePropagation();if(more)options(false);else if(asking){ask(false);pause(false)}else finish(false);return}
+      if(e.key==='Tab'&&card.current&&(showcase||demo||asking||more)){cycleFocus(e,scene.current?[scene.current,card.current]:[card.current]);return}
+      if(e.key==='Escape'){
+        e.stopImmediatePropagation()
+        if(more){options(false);card.current?.querySelector<HTMLButtonElement>('.tour-links button:last-child')?.focus()}
+        else if(asking){ask(false);pause(false);card.current?.focus({preventScroll:true})}
+        else if(showcase&&s.id==='transcript'&&!paused)next()
+        else finish(false)
+        return
+      }
       if(paused||more||away||compact||e.target instanceof Element&&e.target.closest('input,textarea,select,[contenteditable]'))return
       if(exploring&&e.target instanceof Node&&!card.current?.contains(e.target))return
       if(e.key==='ArrowRight'&&!wait&&!highlight&&!exploring&&ready&&!missing)next()
@@ -149,10 +166,13 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
   const expanded=asking||more
   const position=side&&!expanded?{top:Math.max(12,Math.min(h-400,b.y+b.height/2-145))}:
     above&&!expanded?{bottom:Math.min(h-232,Math.max(12,h-b.y+20))}:{bottom:Math.max(0,innerHeight-h-offset)+10}
-  const style={left:wide?left:8,...position,maxHeight:expanded?h*.82:side?Math.min(380,h-24):wide?Math.min(h-24,Math.max(220,room-24),480):Math.min(h-16,Math.max(226,h*.49))}
+  const style=showcase&&wide?{left:w/2+65,top:'50%',transform:'translateY(-50%)',maxHeight:h-24}:{left:wide?left:8,...position,maxHeight:expanded?h*.82:side?Math.min(380,h-24):wide?Math.min(h-24,Math.max(220,room-24),480):Math.min(h-16,Math.max(226,h*.49))}
   if(compact)return <button className="tour-pick tour-orb" onClick={()=>collapse(false)}><AgentOrb state="idle" size={32}/>{title}</button>
   return <>
-    {(demo||reviewing)&&<div className="tour-shield" aria-hidden="true"/>}
+    {preview&&<div className={`tour-shield${form||showcase?' tour-stage':''}`} aria-hidden="true"/>}
+    {showcase&&<div ref={scene} className="tour-voice" inert={paused||more} data-paused={paused||more}>
+      <TourVoice assistant={assistant} fr={fr} step={s.id} paused={paused||more} sound={voice} auto={demo} next={next} run={retry}/>
+    </div>}
     {form&&<div className="tour-simulation" data-paused={paused||more}>
       <strong>{reviewing?t('Already created · Example only','Déjà créée · Exemple seulement'):t('New automation · Preview','Nouvelle automatisation · Aperçu')}</strong>
       {steps.filter(a=>a.page===current.page&&a.example).map(a=>{
@@ -164,7 +184,7 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
         </div>
       })}
     </div>}
-    {!paused&&ready&&<svg className="tour-art" aria-hidden="true" key={s.id}>
+    {!showcase&&!paused&&ready&&<svg className="tour-art" aria-hidden="true" key={s.id}>
       <defs><mask id="tour-cut"><rect width="100%" height="100%" fill="white"/>{boxes.map((r,i)=><rect key={i} x={r.x-6} y={r.y-6} width={r.width+12} height={r.height+12} rx="14" fill="black"/>)}</mask></defs>
       {!exploring&&<rect width="100%" height="100%" mask="url(#tour-cut)" fill={s.highlight==='spotlight'||s.restrict?'#03071299':'#03071238'}/>}
       {boxes.map(({x,y,width:a,height:d},i)=>{
@@ -201,14 +221,14 @@ export function Player({tour,steps,step,mode,fr,highlight,go,end,browse,save,gui
       {more&&<nav className="tour-options" aria-label={local(tour.title,fr)}><h3>{local(tour.title,fr)}</h3><button onClick={()=>move(0,'restart')}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=><button key={a.id} autoFocus={index===i} aria-current={index===i?'step':undefined} onClick={()=>move(i)}>{i+1}. {local(a.title,fr)}</button>)}</nav>}
       </div>
       {!paused&&<footer className="tour-links">
-        <button onClick={()=>{options(false);pause(true);ask(true)}}>{t(`Ask ${guide}`,`Demander à ${guide}`)}</button>
-        {highlight?<button onClick={browse}>{t('All tours','Toutes les visites')}</button>:<button aria-expanded={more} onClick={()=>options(!more)}>{more?t('Close list','Fermer la liste'):exploring?t('Places','Lieux'):t('All steps','Les étapes')}</button>}
+        {!showcase&&<button onClick={()=>{options(false);pause(true);ask(true)}}>{t(`Ask ${guide}`,`Demander à ${guide}`)}</button>}
+        {highlight?<button onClick={browse}>{t('All tours','Toutes les visites')}</button>:<button aria-expanded={more} onClick={()=>options(!more)}>{more?t('Close list','Fermer la liste'):exploring?t('Explore topics','À explorer'):t('All steps','Les étapes')}</button>}
       </footer>}
       {!more&&<footer>
         {paused?<button className="primary" onClick={()=>{pause(false);ask(false)}}>{t('Resume','Reprendre')}</button>:highlight?<button onClick={()=>finish(false)}>{t('Got it','Compris')}</button>:<>
           {visited.current.length>0&&<button onClick={back}>{t('Back','Retour')}</button>}
           {exploring?<button onClick={()=>finish(true)}>{t('Done exploring','Terminer')}</button>:<>
-          {!missing&&<button onClick={()=>{options(false);pause(true)}}>Pause</button>}
+          {!missing&&<button className="tour-pause" onClick={()=>{options(false);pause(true)}}>Pause</button>}
           {(wait||missing||!ready)&&<button onClick={skip}>{last?t('Leave','Quitter'):t('Skip','Passer')}</button>}
           {wait&&s.advance==='input'&&ready&&!missing&&<button className="primary" disabled={!filled} onClick={next}>{last?t('Finish','Terminer'):t('Next','Suivant')} →</button>}
           {missing?<button className="primary" onClick={()=>move(index)}>{t('Retry','Réessayer')}</button>:!wait&&ready&&<button className="primary" onClick={next}>{s.action?local(s.action,fr):last?t('Finish','Terminer'):t('Next','Suivant')} →</button>}

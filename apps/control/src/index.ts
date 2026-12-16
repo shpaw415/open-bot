@@ -16,6 +16,7 @@ import {
   desktopPhase,
   isRunning,
   onDesktopReady,
+  onDesktopStopping,
   onDesktopUp,
   pluginSetupDone,
   reconnectDesktopNetworks,
@@ -43,7 +44,7 @@ import { startModelCatalogRefresh } from "./model-refresh"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
 import { dispatchPermissionAsks } from "./permission-asks"
-import { dispatchPluginHooks } from "./plugin-hooks"
+import { dispatchPluginHooks, dispatchPluginLifecycle } from "./plugin-hooks"
 import { messageEvents } from "./message-events"
 import { syncInference } from "./plugin-providers"
 import {
@@ -157,6 +158,7 @@ function scheduleBriefRecovery(userId: string) {
   setTimeout(() => void attempt(2), 600_000).unref()
 }
 setInterval(()=>refreshPacks(db,hub),60000).unref()
+onDesktopStopping((userId) => dispatchPluginLifecycle(db, userId, "desktop.stop"))
 onDesktopReady(async (userId) => {
   hub.ensurePump(userId)
   await refreshPacks(db,hub,userId)
@@ -165,6 +167,7 @@ onDesktopReady(async (userId) => {
   // The boot re-apply rewrites setup state and the applied init log; a finished
   // run refreshes any Plugins page watching this desktop.
   return reapplyPluginSetup(db, userId).then(() => {
+    void dispatchPluginLifecycle(db, userId, "desktop.start")
     hub.emit(userId, { type: "plugins.changed" })
   })
 })

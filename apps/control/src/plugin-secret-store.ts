@@ -12,6 +12,7 @@ import {
 } from "@open-bot/plugin-kit"
 import { keyVaultSpecById } from "./key-vault"
 import { type PageHub, schedulePluginPageRestart } from "./plugin-pages"
+import { dispatchPluginLifecycle } from "./plugin-hooks"
 import { reapplyPluginConfig } from "./plugins-apply"
 import type { PluginSecretTarget, Result } from "./secret-requests"
 
@@ -100,8 +101,10 @@ export function pluginSecretsFor(
         }
       const row = db.installedPlugin(user.id, target.pluginId)
       if (!row) return { result: "refused" }
+      let changed = false
       if (target.kind === "vault") {
         const saved = db.getUserKey(user.id, target.key)
+        changed = saved?.apiKey !== token || (meta.account !== undefined && saved?.accountId !== meta.account)
         db.setUserKey(user.id, target.key, {
           apiKey: token,
           accountId: meta.account ?? saved?.accountId ?? "",
@@ -122,6 +125,7 @@ export function pluginSecretsFor(
             result: "refused",
             note: "the value does not fit the setting",
           }
+        changed = db.pluginSettings(user.id, target.pluginId).find(s => s.key === target.key)?.value !== check.value
         db.setPluginSetting(user.id, target.pluginId, target.key, check.value)
       }
       let note: string | undefined
@@ -135,6 +139,7 @@ export function pluginSecretsFor(
             ? "Config sync deferred — the desktop is asleep; the file syncs when it starts."
             : "Config sync pending; the file syncs when the desktop next comes up."
       }
+      if (changed) void dispatchPluginLifecycle(db, user.id, "plugin.configChanged", target.pluginId)
       if ((row.manifest as PluginManifest).dashboard?.pages)
         schedulePluginPageRestart(db, user.id, row, hub)
       return { result: "accepted", note }

@@ -2047,6 +2047,7 @@ export async function stopDesktop(userId: string) {
 }
 
 async function stopDesktopInner(userId: string) {
+  await desktopStoppingHook?.(userId).catch(() => console.warn("Desktop stop hook failed"))
   markSlept(userId)
   stopFileWatch(userId)
   const n = names(userId)
@@ -3611,6 +3612,10 @@ export async function removeAllPluginTools(userId: string, pluginId: string) {
 // filesystem is wiped on recreate, so anything a plugin installed outside the
 // /usr/local and /home volumes has to be redone.
 let desktopReadyHook: ((userId: string) => Promise<void>) | null = null
+let desktopStoppingHook: ((userId: string) => Promise<void>) | undefined
+export function onDesktopStopping(hook: (userId: string) => Promise<void>) {
+  desktopStoppingHook = hook
+}
 
 // Fires on every successful desktop start (create or wake), unlike the
 // ready hook above which only fires on a recreate. Used for deferred
@@ -4372,6 +4377,7 @@ export async function opencodeScript(
   userId: string,
   script: string,
   timeoutMs: number,
+  eventJson?: string,
 ) {
   const n = names(userId)
   let proc: ReturnType<typeof Bun.spawn>
@@ -4385,6 +4391,7 @@ export async function opencodeScript(
         "agent",
         "-e",
         "HOME=/home/agent",
+        ...(eventJson ? ["-e", `OPEN_BOT_EVENT=${eventJson}`] : []),
         "-w",
         "/home/agent/workspace",
         n.opencode,

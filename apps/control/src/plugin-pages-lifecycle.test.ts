@@ -655,6 +655,23 @@ describe("page-server answers while starting", () => {
     ).toBe(false)
   })
 
+  test("passive documents, subrequests and all keepalives leave a sleeping desktop alone", async () => {
+    reset()
+    phase = "sleeping"
+    const db = fakeDb([row()])
+    for (const passive of [true, false]) {
+      const { token } = mintPageFrameToken("u1", "stock-pro", "/", Date.now(), undefined, passive)
+      const url = `http://x/api/pages/_frame/${token}/?passive=false`
+      const requests = [new Request(url, { method: "HEAD" })]
+      if (passive) requests.push(navigation(url), new Request(url, { method: "POST" }))
+      for (const req of requests) {
+        const res = await proxyPluginPageFrame(req, new URL(url), db, hub, server)
+        expect(res?.status).toBe(503)
+      }
+    }
+    expect(wakeDesktopCalls).toBe(0)
+  })
+
   test("a navigation waiting on a cold start gets a notice that reloads itself; fetches get JSON", async () => {
     reset()
     healthAnswer = () => Promise.reject(new Error("connection refused"))

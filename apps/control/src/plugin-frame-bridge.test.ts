@@ -159,6 +159,12 @@ test("live host colors update the app without reloading; subscriptions detach", 
 type ThreadContext = { id: string; title: string; persona: string | null }
 type Scope = "user" | "session" | "thread" | "window"
 type Api = {
+  floating: {
+    onExpand(fn: () => void): () => void
+    onVisibilityChange(fn: (visible: boolean) => void): () => void
+  }
+  modal: { open(opts: { id: string; timeout: number }): Promise<unknown> }
+  fab: { hide(id: string): Promise<unknown> }
   apiVersion: string
   supports(name: string): boolean
   system: {
@@ -496,6 +502,30 @@ describe("the plugin frame bridge (window.openbot)", () => {
       () => new Function(bodies(pluginFrameBridge({ db: true }))[1] ?? ""),
     ).not.toThrow()
     expect(pluginFrameBridge({ db: true })).not.toContain("${")
+  })
+
+  test("floating events deduplicate, unsubscribe, and modal RPC keeps its own id", async () => {
+    const { api, answer, posted } = run(SEARCH, false)
+    const seen: unknown[] = []
+    const stop = api.floating.onExpand(() => seen.push("expand"))
+    api.floating.onVisibilityChange(value => seen.push(value))
+    const state = { source: "open-bot-shell", type: "ob-floating", expanded: true, visible: true }
+    answer(state)
+    answer(state)
+    stop()
+    answer({ ...state, expanded: false })
+    answer({ ...state, visible: false })
+    expect(seen).toEqual(["expand", true, false])
+    await expect(api.modal.open({ id: "review", timeout: 86400001 })).rejects.toThrow()
+    const result = api.modal.open({ id: "review", timeout: 60000 })
+    const ask = posted.at(-1)
+    expect(ask).toMatchObject({ op: "open", opts: { id: "review", timeout: 60000 } })
+    const hide = api.fab.hide("voice")
+    expect(posted.at(-1)).toMatchObject({ op: "update", opts: { id: "voice", patch: { visible: false } } })
+    answer({ source: "open-bot-shell", id: posted.at(-1)?.id, ok: true })
+    await hide
+    answer({ source: "open-bot-shell", id: ask?.id, ok: true, value: "done" })
+    expect(await result).toBe("done")
   })
 
   test("tells the page what it was opened for, from the frame URL", () => {

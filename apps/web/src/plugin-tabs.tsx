@@ -531,15 +531,85 @@ function AppTabError({
   )
 }
 
-function AppTab({
-  tab,
-  launch = null,
-  identity = "",
-  onNavigate,
-  onClose,
-  onPaneWidth,
-}: {
+export type AppTabSurface =
+  | {
+      kind: "floating"
+      id: string
+      expanded: boolean
+      visible: boolean
+      onResize: (size: { width: number; height: number } | "expand" | "collapse" | "hide") => void
+    }
+  | {
+      kind: "modal"
+      id: string
+      data: unknown
+      settle: (status: "submitted" | "dismissed", data?: unknown) => Promise<void>
+    }
+
+function pixels(n: unknown): n is number {
+  return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= 4096
+}
+
+async function surfaceRequest(pluginId: string, surface: AppTabSurface | undefined, message: FrameInbound, signal: AbortSignal) {
+  const { op, opts = {} } = message
+  const invalid = new PluginDbError("invalid_request", "Invalid surface request")
+  if (!pluginId || !opts || typeof opts !== "object" || Array.isArray(opts)) throw invalid
+  const { id, width, height, patch, data, deferred = false, timeout = deferred ? 86400000 : 300000 } = opts
+  if (op === "expand" || op === "collapse" || op === "hide" || op === "resize") {
+    if (surface?.kind !== "floating") throw invalid
+    if (op === "resize") {
+      if (!pixels(width) || !pixels(height)) throw invalid
+      surface.onResize({ width, height })
+    } else surface.onResize(op)
+    return true
+  }
+  if (op === "getData" || op === "submit" || op === "close") {
+    if (surface?.kind !== "modal") throw invalid
+    if (op === "getData") return surface.data
+    if (op === "close") return surface.settle("dismissed")
+    if (new TextEncoder().encode(JSON.stringify({ data })).length > 16384) throw invalid
+    return surface.settle("submitted", data)
+  }
+  if (op === "presence") return api("/api/plugins/interactions", {
+    method: "POST", body: JSON.stringify({ op, pluginId }), signal,
+  })
+  if (typeof id !== "string" || !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id)) throw invalid
+  if (op === "update") {
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw invalid
+    const body = JSON.stringify({ op, pluginId, id, patch })
+    if (new TextEncoder().encode(body).length > 16384) throw invalid
+    return api("/api/plugins/interactions", { method: "POST", body, signal })
+  }
+  if (op !== "open" || typeof deferred !== "boolean" || typeof timeout !== "number" ||
+    !Number.isInteger(timeout) || timeout < 1 || timeout > 86400000) throw invalid
+  const request = { pluginId, id, data, timeout, deferred }
+  if (new TextEncoder().encode(JSON.stringify(request)).length > 16384) throw invalid
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let cancel: () => void = () => {}
+  return new Promise((resolve, reject) => {
+    cancel = () => reject(new Error("Frame closed"))
+    signal.addEventListener("abort", cancel)
+    timer = setTimeout(() => reject(new PluginDbError("timeout", "Modal host did not answer")), timeout + 5000)
+    window.dispatchEvent(new CustomEvent("ob-plugin-open-modal", {
+      detail: { ...request, resolve, reject },
+    }))
+  }).finally(() => {
+    clearTimeout(timer)
+    signal.removeEventListener("abort", cancel)
+  })
+}
+
+// A new owner must never inherit the old document while its grant is minting.
+export function AppTab(props: AppTabProps) {
+  const { identity, tab, passive, surface } = props
+  const key = JSON.stringify([identity, tab.pluginId, tab.installId, !!passive, surface?.kind, surface?.id])
+  return <AppTabFrame key={key} {...props} />
+}
+
+type AppTabProps = {
   tab: PluginTab
+  surface?: AppTabSurface
+  passive?: boolean
   /** How a chat action opened this page: which conversation it follows. */
   launch?: PluginPanelLaunch | null
   /** The signed-in account — its id names the browser's copy of a database. */
@@ -550,7 +620,9 @@ function AppTab({
   onClose?: () => void
   /** The page asked for a share of the window (0.25-0.75). */
   onPaneWidth?: (share: number) => void
-}) {
+}
+
+function AppTabFrame({ tab, surface, passive = false, launch = null, identity = "", onNavigate, onClose, onPaneWidth }: AppTabProps) {
   const [src, setSrc] = useState("")
   const [isolated, setIsolated] = useState(false)
   const [phase, setPhase] = useState<"minting" | "ready" | "error">("minting")
@@ -888,15 +960,18 @@ function AppTab({
         ),
       )
     const mint = () =>
-      api<{ frameUrl: string; isolated?: boolean }>("/api/pages/frame", {
+      api<{ frameUrl: string; isolated?: boolean; passive?: boolean }>("/api/pages/frame", {
         method: "POST",
         body: JSON.stringify({
           pluginId: tab.pluginId,
           path: tab.path ?? "/",
           tabContextId: tabContextIdRef.current,
+          passive,
         }),
       }).then((body) => {
         if (!alive) return
+        // Older controls silently ignore unknown flags and mint active grants.
+        if (passive && body.passive !== true) throw new Error("Passive frames unavailable")
         current = withLaunch(body.frameUrl)
         setSrc(current)
         setIsolated(Boolean(body.isolated))
@@ -935,13 +1010,14 @@ function AppTab({
       if (!current || document.visibilityState !== "visible") return
       fetch(current, {
         method: "HEAD",
+        redirect: "error",
         cache: "no-store",
         credentials: "include",
       })
         .then((res) => {
           if (!alive) return
           const build = res.headers.get("x-open-bot-build")
-          if (build) {
+          if (build && !passive) {
             const seen = sessionStorage.getItem(UI_BUILD_KEY)
             if (!seen) {
               sessionStorage.setItem(UI_BUILD_KEY, build)
@@ -975,7 +1051,7 @@ function AppTab({
       clearInterval(timer)
       document.removeEventListener("visibilitychange", onVisibility)
     }
-  }, [tab.pluginId, tab.path, nonce])
+  }, [tab.pluginId, tab.path, nonce, passive])
   // ---- window.openbot: what the page asks its host for ---------------------
   // The conversation the pane follows: its id is in the pane's URL; what
   // is known about it (title, persona) comes from the chat's own list and
@@ -1002,11 +1078,33 @@ function AppTab({
     postTheme()
   }, [theme, postTheme])
   const readyFrame = useRef<Window | null>(null)
+  const surfaceRef = useRef(surface)
+  surfaceRef.current = surface
+  const surfaceCalls = useRef(new AbortController())
+  useEffect(() => {
+    if (!src) return
+    const controller = new AbortController()
+    surfaceCalls.current = controller
+    return () => controller.abort()
+  }, [src])
+  const postFloating = useCallback(() => {
+    const current = surfaceRef.current
+    if (current?.kind === "floating") postToFrame({
+      source: "open-bot-shell", type: "ob-floating", expanded: current.expanded, visible: current.visible,
+    })
+  }, [postToFrame])
+  const floating = surface?.kind === "floating" ? surface : undefined
+  useEffect(() => {
+    if (readyFrame.current && floating?.expanded !== undefined && floating.visible !== undefined) postFloating()
+  }, [floating?.expanded, floating?.visible, postFloating])
   const postCapabilities = useCallback(() => {
     if (!readyFrame.current || readyFrame.current !== frameRef.current?.contentWindow) return
     const { tab, identity, host, handoffHost } = bridgeHost.current
     const thread = launchRef.current?.threadId
-    const capabilities: string[] = []
+    const capabilities = ["modal", "modal.open", "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset"]
+    if (surfaceRef.current?.kind === "modal") capabilities.push("modal.getData", "modal.submit", "modal.close")
+    if (surfaceRef.current?.kind === "floating") capabilities.push("floating", "floating.expand", "floating.collapse",
+      "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
       capabilities.push("apps", "apps.request", "apps.handle")
       capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
@@ -1065,6 +1163,7 @@ function AppTab({
   const imageScopeRef = useRef(imageScope)
   imageScopeRef.current = imageScope
   const { subscribe, reconnects } = useEventStream(hasDatabase || !!imageScope)
+  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh images after missed events on reconnect
   useEffect(() => {
     if (!imageScope) return
     let version = 0
@@ -1128,7 +1227,7 @@ function AppTab({
     if (!event.source || event.source !== frameRef.current?.contentWindow) return
     const { tab, identity, host } = bridgeHost.current
     const thread = launchRef.current?.threadId || null
-    const id = data.id ? String(data.id) : ""
+    const id = typeof data.id === "string" && data.id.length <= 128 ? data.id : ""
     const reply = (value: unknown) =>
       postToFrame({ source: "open-bot-shell", id, ok: true, value })
     const refuse = (error: unknown) =>
@@ -1144,10 +1243,24 @@ function AppTab({
       postTheme()
       postContext()
       readyFrame.current = frameRef.current?.contentWindow ?? null
+      postFloating()
       postCapabilities()
       return
     }
     if (!id) return
+    if (data.type === "ob-surface") {
+      const { signal } = surfaceCalls.current
+      const current = () => !signal.aborted && event.source === frameRef.current?.contentWindow
+      void surfaceRequest(tab.pluginId, surfaceRef.current, data, signal).then(
+        value => { if (current()) reply(value) },
+        error => {
+          if (current()) refuse(error instanceof PluginDbError ? error : new PluginDbError(
+            "interaction_failed", error instanceof Error ? error.message : "Interaction failed",
+          ))
+        },
+      )
+      return
+    }
     if (data.type?.startsWith("storage-")) {
       try {
         reply(pluginStorage({
@@ -1257,7 +1370,9 @@ function AppTab({
     const onMessage = (event: MessageEvent) => {
       const data = event.data as FrameInbound | null
       if (!data || data.source !== "open-bot-frame" || typeof data.type !== "string") return
+      if (!event.source || event.source !== frameRef.current?.contentWindow) return
       if (
+        data.type === "ob-surface" ||
         data.type === "ob-ready" ||
         data.type.startsWith("storage-") ||
         data.type?.startsWith("images-") ||
@@ -1385,6 +1500,9 @@ function AppTab({
       for (const id of [...midiBridges.current.keys()]) releaseMidi(id)
     }
   }, [])
+  if (surface && phase === "minting") return null
+  if (surface && (phase === "error" || !src))
+    return <button type="button" title={error} onClick={() => setNonce(n => n + 1)}>Retry</button>
   if (phase === "minting") return <AppTabSkeleton tab={tab} />
   if (phase === "error" || !src)
     return (
@@ -1533,7 +1651,7 @@ function AppTab({
           </IconButton>
         </Stack>
       ) : null}
-      {reloading ? (
+      {!surface && reloading ? (
         <Typography
           variant="caption"
           color="textSecondary"
@@ -1550,7 +1668,7 @@ function AppTab({
           Dashboard updated — reloading…
         </Typography>
       ) : null}
-      {reconnecting ? (
+      {!surface && reconnecting ? (
         <Typography
           variant="caption"
           color="textSecondary"
@@ -1579,7 +1697,7 @@ function AppTab({
         src={src}
         {...appTabFrameProps(isolated)}
         referrerPolicy="no-referrer"
-        style={{ width: "100%", height: "100%", border: "none" }}
+        style={{ display: "block", width: "100%", height: "100%", border: "none", background: "transparent" }}
         onLoad={() => {
           setFrameLoaded(true)
           appWindow.announce()
@@ -1589,7 +1707,7 @@ function AppTab({
           postContext()
         }}
       />
-      {!frameLoaded ? (
+      {!surface && !frameLoaded ? (
         <Box
           sx={{
             position: "absolute",

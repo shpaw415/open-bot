@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, test } from "bun:test"
 import type { Db } from "@open-bot/db"
 import { sha256 } from "./passwords"
+import { touchPageFrameToken } from "./plugin-pages"
 import { createServer } from "./server"
 
 const user = { id: "user-1", disabled: false, mustChangePassword: false }
@@ -27,6 +28,18 @@ const server = createServer(db, {} as never, "127.0.0.1", {
 afterAll(() => server.stop(true))
 
 describe("POST /api/pages/frame dispatch", () => {
+  test("passive mode is bound to the grant and malformed flags never mint", async () => {
+    const mint = (passive: unknown) => fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: "ob_session=tok" },
+      body: JSON.stringify({ pluginId: "stock-pro", passive }),
+    })
+    expect((await mint("true")).status).toBe(400)
+    const body = await (await mint(true)).json() as { frameUrl: string; passive: boolean }
+    expect(body.passive).toBe(true)
+    expect(touchPageFrameToken(body.frameUrl.split("/")[4] ?? "")?.passive).toBe(true)
+  })
+
   test("mints an app-tab frame token instead of falling into the page proxy", async () => {
     const res = await fetch(`http://127.0.0.1:${server.port}/api/pages/frame`, {
       method: "POST",

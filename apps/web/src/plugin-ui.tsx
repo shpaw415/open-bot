@@ -13,11 +13,9 @@ import {
 } from "react"
 import type {
   FileHandler,
-  ShellCommand,
-  ShellContribution,
   ShellTheme,
 } from "../../../packages/plugin-kit/src/shell"
-import { api } from "./api"
+import { api, type PluginDashboardCommands } from "./api"
 import { Chip } from "./chip"
 import { useEventStream } from "./hooks"
 import Stack from "./stack"
@@ -131,14 +129,14 @@ export type InstalledPluginInfo = {
       secret?: boolean
     }[]
     permissions?: {
+      modals?: boolean
+      presence?: boolean
       vaultRead?: string[]
       vaultCreate?: string[]
     }
-    dashboard?: {
-      commands?: ShellCommand[]
+    dashboard?: PluginDashboardCommands & {
       fileHandlers?: FileHandler[]
       resources?: ("pickFile" | "pickFolder" | "share")[]
-      contributions?: ShellContribution[]
       themes?: ShellTheme[]
       pages?: {
         entry: string

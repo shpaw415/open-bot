@@ -176,7 +176,7 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
   const inspectButton=<button onClick={()=>{open(false);pick(true)}}>{t('What is this?','À quoi ça sert ?')}</button>
   return createPortal(<div className="ob-tour" lang={fr?'fr':'en'}>
     {error&&<button className="tour-error" role="alert" onClick={()=>fail('')}>{error} ×</button>}
-    {run&&data?<Player {...run} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{play(undefined);open(true)}}/>:
+    {run&&data?<Player {...run} assistant={assistant} guide={guideName(assistant?.guide,assistant?.variant)} fr={fr} go={go} end={end} save={save} browse={()=>{play(undefined);open(true)}}/>:
     inspect?<button className="tour-pick" onClick={close}>{t('Pick an outlined control','Choisissez une commande encadrée')} ×</button>:
     (library||offer)&&<div className="tour-shade"><section ref={dialog} role="dialog" aria-modal="true" aria-label={title} className="tour-panel">
       <header><b>✧ {title}</b><button onClick={close} aria-label={t('Close','Fermer')}>×</button></header>
@@ -184,7 +184,9 @@ export function Tours({me,path,go,plugins}:{me:Me;path:string;go:(url:string)=>v
       {startAt&&<strong>{t('Start at step','Commencer à l’étape')} {offered.indexOf(startAt)+1} · {L(startAt.title)}</strong>}
       <details className="tour-itinerary"><summary>{overview(offered)}</summary><ol>{offered.map(s=><li key={s.id}>{L(s.title)}</li>)}</ol></details>
       {offer.thread&&<p>{t('Your chat will receive a message when you finish or leave.','Votre conversation recevra un message à la fin ou à l’arrêt de la visite.')}</p>}
-      <div className="tour-choices">{(Object.keys(modes) as Mode[]).map(mode=><button key={mode} autoFocus={mode==='show'} className={mode==='show'?'primary':''} onClick={()=>start(offer,mode)}><strong>{modes[mode][0]}</strong><span>{modes[mode][1]}</span></button>)}</div>
+      <div className="tour-choices">{(Object.keys(modes) as Mode[]).filter(mode=>offer.tour.id!=='openbot.floating-voice'||mode!=='explore').map(mode=><button key={mode} autoFocus={mode==='show'} className={mode==='show'?'primary':''} onClick={()=>start(offer,mode)}>
+        <strong>{modes[mode][0]}</strong><span>{offer.tour.id==='openbot.floating-voice'&&mode==='guide'?t('Try the orb with sample data.','Essayez la bulle avec des exemples.'):modes[mode][1]}</span>
+      </button>)}</div>
       <footer><button onClick={()=>{invite(undefined);open(true)}}>{t('All tours','Toutes les visites')}</button><button onClick={close}>{t('Maybe later','Plus tard')}</button></footer></>:<>
       {!q&&<p>{t('Choose a lesson. You can resume anytime.','Choisissez une visite. Reprenez-la à tout moment.')}</p>}
       <input aria-label={t('Search tours','Chercher une visite')} type="search" placeholder={t('What would you like to do?','Que voulez-vous faire ?')} value={query} onChange={e=>search(e.target.value)}/>

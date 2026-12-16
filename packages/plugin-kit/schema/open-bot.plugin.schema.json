@@ -235,6 +235,8 @@
           "if": { "properties": { "events": { "contains": { "const": "message.stream" } } } },
           "then": { "required": ["stream"], "properties": { "stream": { "const": true } } }
         },
+        "presence": { "type": "boolean", "description": "Read dashboard presence." },
+        "modals": { "type": "boolean", "description": "Allow dashboard dialogs." },
         "notifications": {
           "type": "boolean",
           "description": "Lets the plugin's tools and skills post dashboard notifications (toast + native notification). Rate-limited per plugin."
@@ -520,13 +522,22 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["event", "message"],
+        "required": ["event"],
+        "oneOf": [
+          { "required": ["message"], "properties": { "run": { "const": "prompt" } }, "not": { "anyOf": [{"required":["script"]},{"required":["endpoint"]}] } },
+          { "required": ["run", "script"], "properties": { "run": { "const": "script" } }, "not": { "required": ["endpoint"] } },
+          { "required": ["run", "script", "message"], "properties": { "run": { "enum": ["both", "auto"] } }, "not": { "required": ["endpoint"] } },
+          { "required": ["endpoint"], "properties": { "run": { "const": "endpoint" } }, "not": { "required": ["script"] } }
+        ],
         "properties": {
+          "run": { "enum": ["prompt", "script", "both", "auto", "endpoint"] },
+          "script": { "type": "string", "pattern": "\\S", "maxLength": 16000 },
+          "endpoint": { "$ref": "#/$defs/localPath" },
           "event": {
-            "enum": ["session.idle", "thread.created"],
-            "description": "Upstream event the hook fires on: session.idle after any thread turn goes idle, thread.created when a new thread appears."
+            "enum": ["session.idle", "thread.created", "user.login", "user.logout", "user.online", "user.offline", "desktop.start", "desktop.stop", "plugin.enable", "plugin.disable", "plugin.configChanged"]
           },
           "message": {
+            "pattern": "\\S",
             "type": "string",
             "minLength": 1,
             "maxLength": 2000,
@@ -603,13 +614,13 @@
               },
               "path": {
                 "type": "string",
-                "pattern": "^/(?:[^/].*)?$",
+                "pattern": "^/(?!/)(?![^?]*\\.\\.)[^%\\\\\\s\\x00-\\x1f\\x7f]*$",
                 "maxLength": 200,
                 "description": "app tabs: plugin-server-relative path to load (default /). The /api/pages prefix the dashboard adds is stripped before your server sees the request — never include it here."
               },
               "dataUrl": {
                 "type": "string",
-                "pattern": "^/(?:[^/].*)?$",
+                "pattern": "^/(?!/)(?![^?]*\\.\\.)[^%\\\\\\s\\x00-\\x1f\\x7f]*$",
                 "maxLength": 200,
                 "description": "page tabs: plugin-server-relative JSON path polled for live card data (needs dashboard.pages). The /api/pages prefix the dashboard adds is stripped before your server sees the request — never include it here."
               },
@@ -654,7 +665,7 @@
               },
               "path": {
                 "type": "string",
-                "pattern": "^/(?:[^/].*)?$",
+                "pattern": "^/(?!/)(?![^?]*\\.\\.)[^%\\\\\\s\\x00-\\x1f\\x7f]*$",
                 "maxLength": 200,
                 "description": "Plugin-server-relative JSON path serving the entry list (default /mentions)."
               }
@@ -686,7 +697,7 @@
               },
               "path": {
                 "type": "string",
-                "pattern": "^/(?:[^/].*)?$",
+                "pattern": "^/(?!/)(?![^?]*\\.\\.)[^%\\\\\\s\\x00-\\x1f\\x7f]*$",
                 "maxLength": 200,
                 "description": "Plugin-server-relative path to render instead of the tab's own path — several actions can open different pages of one tab. The /api/pages prefix the dashboard adds is stripped before your server sees the request — never include it here."
               },
@@ -716,16 +727,57 @@
             }
           }
         },
+        "modals": {
+          "description": "Requires permissions.modals and dashboard.pages.entry.",
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "title", "path"],
+            "properties": {
+              "id": { "$ref": "#/$defs/shellId" }, "title": { "$ref": "#/$defs/shellText" },
+              "path": { "$ref": "#/$defs/localPath" }, "dismissible": { "type": "boolean" },
+              "width": { "$ref": "#/$defs/pixels" }, "height": { "$ref": "#/$defs/pixels" }
+            }
+          }
+        },
+        "floating": {
+          "type": "array", "maxItems": 8,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["id", "title"],
+            "anyOf": [{"required":["path"]},{"required":["command"]},{"required":["menu"]}],
+            "properties": {
+              "id": { "$ref": "#/$defs/shellId" }, "title": { "$ref": "#/$defs/shellText" },
+              "path": { "$ref": "#/$defs/localPath" }, "command": { "$ref": "#/$defs/shellId" },
+              "menu": {
+                "type": "array", "minItems": 1, "maxItems": 16,
+                "items": {
+                  "type": "object", "additionalProperties": false, "required": ["command"],
+                  "properties": { "command": { "$ref": "#/$defs/shellId" }, "icon": { "$ref": "#/$defs/shellText" } }
+                }
+              },
+              "icon": { "$ref": "#/$defs/shellText" }, "color": { "$ref": "#/$defs/floatingColor" },
+              "width": { "$ref": "#/$defs/pixels" }, "height": { "$ref": "#/$defs/pixels" },
+              "expanded": {
+                "type": "object", "additionalProperties": false, "required": ["width", "height"],
+                "properties": { "width": { "$ref": "#/$defs/pixels" }, "height": { "$ref": "#/$defs/pixels" } }
+              },
+              "position": { "$ref": "#/$defs/corner" }, "transparent": { "type": "boolean" },
+              "draggable": { "type": "boolean" }, "loading": { "enum": ["awake", "lazy", "on-demand"] },
+              "visibility": { "$ref": "#/$defs/visibility" }
+            }
+          }
+        },
         "commands": {
           "type": "array",
           "maxItems": 16,
-          "description": "Searchable shell commands. Reference exactly one existing action or app tab in this plugin.",
+          "description": "Reference one own action, app tab, modal or page-server endpoint.",
           "items": {
             "type": "object",
             "additionalProperties": false,
             "required": ["id", "title"],
-            "oneOf": [{ "required": ["action"] }, { "required": ["tab"] }],
+            "oneOf": [{ "required": ["action"] }, { "required": ["tab"] }, { "required": ["modal"] }, { "required": ["endpoint"] }],
             "properties": {
+              "modal": { "$ref": "#/$defs/shellId" },
+              "endpoint": { "$ref": "#/$defs/localPath" },
               "id": {
                 "type": "string",
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -788,7 +840,12 @@
             "type": "object",
             "additionalProperties": false,
             "required": ["slot", "command"],
+            "if": { "anyOf": [{"required":["icon"]},{"required":["color"]},{"required":["position"]},{"required":["draggable"]},{"required":["visibility"]}] },
+            "then": { "properties": { "slot": { "const": "floating.action" } } },
             "properties": {
+              "icon": { "$ref": "#/$defs/shellText" }, "color": { "$ref": "#/$defs/floatingColor" },
+              "position": { "$ref": "#/$defs/corner" }, "draggable": { "type": "boolean" },
+              "visibility": { "$ref": "#/$defs/visibility" },
               "slot": {
                 "enum": [
                   "thread.contextMenu",
@@ -797,7 +854,7 @@
                   "selection.actions",
                   "home.widget",
                   "status.tray",
-                  "workspace.dock"
+                  "workspace.dock", "floating.action"
                 ]
               },
               "command": {
@@ -1066,6 +1123,21 @@
     }
   },
   "$defs": {
+    "localPath": { "type": "string", "maxLength": 200, "pattern": "^/(?!/)(?![^?]*\\.\\.)[^%\\\\\\s\\x00-\\x1f\\x7f]*$" },
+    "shellId": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$" },
+    "shellText": { "type": "string", "pattern": "\\S", "maxLength": 48 },
+    "pixels": { "type": "integer", "minimum": 1, "maximum": 4096 },
+    "corner": { "enum": ["top-left", "top-right", "bottom-left", "bottom-right"] },
+    "floatingColor": { "type": "string", "pattern": "^#[a-fA-F0-9]{6}$" },
+    "visibility": {
+      "anyOf": [{ "const": "global" }, { "type": "object" }],
+      "additionalProperties": false,
+      "properties": {
+        "include": { "type": "array", "items": { "type": "string", "pattern": "\\S", "maxLength": 200 } },
+        "exclude": { "type": "array", "items": { "type": "string", "pattern": "\\S", "maxLength": 200 } },
+        "requiresThread": { "type": "boolean" }
+      }
+    },
     "palette": {
       "type": "object",
       "additionalProperties": false,

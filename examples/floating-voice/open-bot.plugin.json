@@ -1,0 +1,23 @@
+{
+  "$schema": "../../packages/plugin-kit/schema/open-bot.plugin.schema.json",
+  "id": "floating-voice",
+  "name": "Floating Voice",
+  "version": "1.0.0",
+  "description": "A draggable voice simulation with a custom transcript. No microphone or model required.",
+  "author": "open-bot",
+  "repo": "shpaw415/open-bot",
+  "category": "utilities",
+  "permissions": {"modals":true},
+  "files": [
+    {"name":"server.ts","source":"server.ts","exec":true},
+    {"name":"index.html","source":"index.html","exec":false},
+    {"name":"app.js","source":"app.js","exec":false},
+    {"name":"styles.css","source":"styles.css","exec":false}
+  ],
+  "dashboard": {
+    "pages": {"entry":"server.ts","ui":"index.html"},
+    "tabs": [{"id":"voice","title":"Floating Voice","kind":"app"}],
+    "floating": [{"id":"orb","title":"Floating Voice","path":"/floating","width":80,"height":80,"transparent":true,"draggable":true}],
+    "modals": [{"id":"transcript","title":"Transcript","path":"/transcript"}]
+  }
+}

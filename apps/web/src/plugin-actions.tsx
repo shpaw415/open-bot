@@ -89,12 +89,25 @@ export function pluginActionUrl(
   })
 }
 
+export type CommandTarget = PluginAction | (Pick<PluginAction,
+  "key" | "pluginId" | "pluginName" | "label" | "icon"
+> & { thread: false; width: null; badge?: never; run: () => void })
+
+export function runTarget(
+  target: CommandTarget,
+  thread: string,
+  open: (url: string, width: number | null) => void,
+) {
+  if ("run" in target) return target.run()
+  if (!target.thread || thread) open(pluginActionUrl(target, thread), target.width)
+}
+
 const LIMIT = 4
 
 type Subscribe = ReturnType<typeof useEventStream>["subscribe"]
 
 function useBadges(
-  actions: PluginAction[],
+  actions: CommandTarget[],
   userId: string,
   threadId: string,
   subscribe?: Subscribe,
@@ -110,7 +123,7 @@ function useBadges(
     const controller = new AbortController()
     const busy = new Set<string>()
     const pending = new Set<string>()
-    async function load(a: PluginAction) {
+    async function load(a: CommandTarget) {
       if (document.hidden || controller.signal.aborted) return
       if (busy.has(a.key)) {
         pending.add(a.key)
@@ -177,7 +190,7 @@ export function PluginActionRow({
 }: {
   active?: boolean
   userId: string
-  actions: PluginAction[]
+  actions: CommandTarget[]
   subscribe?: Subscribe
   /** The conversation open in this chat ("" for the blank composer). */
   threadId: string
@@ -195,7 +208,7 @@ export function PluginActionRow({
   const byKey = new Map(actions.map((a) => [a.key, a]))
   const favorites = saved.filter((key) => byKey.has(key)).slice(0, LIMIT)
   const ordered = [
-    ...favorites.map((key) => byKey.get(key) as PluginAction),
+    ...favorites.map((key) => byKey.get(key) as CommandTarget),
     ...actions.filter((a) => !favorites.includes(a.key)),
   ]
   const [position, setPosition] = useState<{left: number; bottom: number} | null>(null)
@@ -249,7 +262,7 @@ export function PluginActionRow({
     }
   }
 
-  function shortcut(action: PluginAction) {
+  function shortcut(action: CommandTarget) {
     const waiting = action.thread && !threadId
     const count = action.badge && !waiting ? counts[action.key] : 0
     return (
@@ -266,7 +279,7 @@ export function PluginActionRow({
         }
         onClick={() => {
           close()
-          onOpen(pluginActionUrl(action, threadId), action.width)
+          runTarget(action, threadId, onOpen)
         }}
       >
         <span className="ob-plugin-action-icon" aria-hidden="true">
@@ -303,7 +316,7 @@ export function PluginActionRow({
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => {
-          if (direct) return onOpen(pluginActionUrl(direct, threadId), direct.width)
+          if (direct) return runTarget(direct, threadId, onOpen)
           showMenu()
         }}>
         <svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round">

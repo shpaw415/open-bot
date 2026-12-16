@@ -7,6 +7,9 @@ import {
 } from "./database"
 import {
   type FileHandler,
+  type PluginFloating,
+  type PluginModal,
+  pluginPathOk,
   type ShellCommand,
   type ShellContribution,
   type ShellTheme,
@@ -164,9 +167,11 @@ export type PluginSetup = {
   uninstall?: string[]
 }
 
-// Hook events: the upstream opencode event each manifest hook fires on.
 // "thread.created" maps to opencode's session.created.
-export const PLUGIN_HOOK_EVENTS = ["session.idle", "thread.created"] as const
+export const PLUGIN_HOOK_EVENTS = [
+  "session.idle", "thread.created", "user.login", "user.logout", "user.online", "user.offline",
+  "desktop.start", "desktop.stop", "plugin.enable", "plugin.disable", "plugin.configChanged",
+] as const
 
 // dashboard.tabs[].icon: a single emoji or a material icon name for the
 // dashboard home-screen app tile. No URLs — never fetched remotely.
@@ -240,12 +245,25 @@ const hasControlChar = (value: string) => {
 }
 export type PluginHookEvent = (typeof PLUGIN_HOOK_EVENTS)[number]
 
-// A hook runs the message as a prompt in a hidden worker session whenever the
-// event fires. Loop-guarded by the control plane (worker: sessions and a
-// per-plugin daily cap never re-trigger hooks).
+// Legacy message-only hooks default to a hidden worker prompt.
 export type PluginHook = {
   event: PluginHookEvent
-  message: string
+  run?: PluginCron["run"] | "endpoint"
+  message?: string
+  script?: string
+  endpoint?: string
+}
+
+export function pluginHookSummary(hook: PluginHook) {
+  const mode = hook.endpoint ? "endpoint" : hook.run ?? "prompt"
+  const description = {
+    prompt: "hidden agent prompt",
+    script: "desktop script",
+    both: "desktop script and hidden agent prompt",
+    auto: "desktop script and conditional agent prompt",
+    endpoint: "plugin server endpoint",
+  }[mode]
+  return `${hook.event}: ${description}`
 }
 
 // Settings types: absent type means "string" (legacy manifests keep working).
@@ -581,6 +599,8 @@ export type PluginPermissions = {
   // Lets the plugin's tools/skills post dashboard notifications
   // (POST /api/plugins/notice → toast + native notification).
   notifications?: boolean
+  presence?: boolean
+  modals?: boolean
 }
 
 export type PluginProviderModel = {
@@ -680,6 +700,8 @@ export type PluginManifest = {
     tours?: TourRef[]
     actions?: PluginAction[]
     commands?: ShellCommand[]
+    modals?: PluginModal[]
+    floating?: PluginFloating[]
     fileHandlers?: FileHandler[]
     resources?: ("pickFile" | "pickFolder" | "share")[]
     contributions?: ShellContribution[]
@@ -828,10 +850,20 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
     )
   if ((manifest.setup?.uninstall?.length ?? 0) > 0)
     summary.push("Runs shell commands on uninstall")
-  if (manifest.hooks?.length)
-    summary.push(
-      `Runs agent sessions on thread events (${manifest.hooks.map((hook) => hook.event).join(", ")}) in hidden worker threads`,
-    )
+  if (manifest.hooks?.length) {
+    const legacy = manifest.hooks.every(h => !h.endpoint && !h.run && (h.event === "thread.created" || h.event === "session.idle"))
+    summary.push(legacy
+      ? `Runs agent sessions on thread events (${manifest.hooks.map(h => h.event).join(", ")}) in hidden worker threads`
+      : `Runs automatically (${manifest.hooks.map(pluginHookSummary).join("; ")})`)
+  }
+  if (perms.presence) summary.push("Reads your dashboard presence (online or offline)")
+  if (perms.modals) summary.push(manifest.dashboard?.modals?.some(m => m.dismissible === false)
+    ? "Opens dashboard modals, including dialogs you cannot dismiss"
+    : "Opens dashboard modals")
+  if (manifest.dashboard?.floating?.length || manifest.dashboard?.contributions?.some(c => c.slot === "floating.action"))
+    summary.push("Displays floating controls over the dashboard")
+  if (manifest.dashboard?.commands?.some(c => c.endpoint))
+    summary.push("Calls plugin server endpoints when you run commands")
   if (manifest.dashboard?.tabs?.length) summary.push("Adds dashboard tabs")
   if (manifest.dashboard?.fileHandlers?.length) summary.push("Can receive files you open or send to this app")
   if (manifest.dashboard?.resources?.includes("pickFile")) summary.push("Reads files you choose in the workspace picker")
@@ -1284,6 +1316,11 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   const permissions = input.permissions ?? {}
+  for (const key of ["presence", "modals"]) {
+    if (isRecord(permissions) && permissions[key] !== undefined && typeof permissions[key] !== "boolean")
+      issues.push({ path: `permissions.${key}`, message: "Expected a boolean" })
+  }
+  const modals = isRecord(permissions) && permissions.modals === true
   let messages: MessagePermissions | undefined
   if (isRecord(permissions) && permissions.messages !== undefined) {
     const path = "permissions.messages"
@@ -1594,20 +1631,27 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   } else {
     for (const [index, hook] of hooks.entries()) {
       const path = `hooks[${index}]`
-      const hookEvent = str(hook?.event)
+      const hookEvent = hook?.event
       if (!hookEvent || !PLUGIN_HOOK_EVENTS.includes(hookEvent as never)) {
         issues.push({
           path,
           message: `hook.event must be one of ${PLUGIN_HOOK_EVENTS.join(", ")}`,
         })
       }
-      const hookMessage = str(hook?.message)
-      if (!hookMessage || hookMessage.length > 2000) {
-        issues.push({
-          path,
-          message: "hook.message is required (max 2000)",
-        })
+      const run = hook?.run === undefined ? (hook?.endpoint === undefined ? "prompt" : "endpoint") : hook.run
+      if (!["prompt", "script", "both", "auto", "endpoint"].includes(run))
+        issues.push({ path, message: "Expected prompt, script, both, auto or endpoint" })
+      if (run === "endpoint" || hook?.endpoint !== undefined) {
+        if (run !== "endpoint" || !pluginPathOk(hook?.endpoint) || !isRecord(input.dashboard) ||
+          !isRecord(input.dashboard.pages) || !input.dashboard.pages.entry)
+          issues.push({ path, message: "Use a local / endpoint with dashboard.pages.entry instead of a cron run mode" })
       }
+      if ((hook?.message !== undefined || (run !== "script" && run !== "endpoint")) &&
+        (!str(hook?.message)?.trim() || hook.message.length > 2000))
+        issues.push({ path, message: "Expected a non-empty hook.message (max 2000)" })
+      const needsScript = run === "script" || run === "both" || run === "auto"
+      if (needsScript ? !str(hook?.script)?.trim() || hook.script.length > 16000 : hook?.script !== undefined)
+        issues.push({ path, message: "Provide hook.script only for script/both/auto (required, max 16000)" })
     }
   }
 
@@ -1870,14 +1914,6 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
 
       // A helper for plugin-server-relative paths (app tab path, page tab
       // dataUrl): root-relative, no traversal, capped length.
-      const pluginPathOk = (value: string) =>
-        value.startsWith("/") &&
-        !value.startsWith("//") &&
-        value.length <= 200 &&
-        !value.includes("\0") &&
-        !value.includes("\\") &&
-        !(value.split("?")[0]?.includes("..") ?? false)
-
       const tabs = dashboard.tabs ?? []
       if (!Array.isArray(tabs) || tabs.length > 8) {
         issues.push({
@@ -2258,7 +2294,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   if (input.textbox !== undefined) validateTextbox(input.textbox, issues)
-  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox)
+  validateShell(isRecord(input.dashboard) ? input.dashboard : {}, issues, input.textbox, modals)
 
   if (input.opencode !== undefined) {
     const opencode = input.opencode
@@ -2433,6 +2469,8 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
       opencode: isRecord(permissions) && permissions.opencode === true,
       notifications:
         isRecord(permissions) && permissions.notifications === true,
+      presence: isRecord(permissions) && permissions.presence === true,
+      modals,
     },
     skills: skills as PluginSkill[],
     personas: normalizedPersonas,
@@ -2457,6 +2495,8 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
           mentions: (input.dashboard.mentions ?? []) as PluginMentionSection[],
           actions: (input.dashboard.actions ?? []) as PluginAction[],
           commands: input.dashboard.commands as ShellCommand[] | undefined,
+          modals: input.dashboard.modals as PluginModal[] | undefined,
+          floating: input.dashboard.floating as PluginFloating[] | undefined,
           fileHandlers: input.dashboard.fileHandlers as FileHandler[] | undefined,
           resources: input.dashboard.resources as ("pickFile" | "pickFolder" | "share")[] | undefined,
           contributions: input.dashboard.contributions as ShellContribution[] | undefined,
