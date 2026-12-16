@@ -42,7 +42,13 @@ async function walk(
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input)
     calls.push(`${url} ${init?.body ?? ""}`)
-    if (url === "/api/models") return Response.json({ models: [model] })
+    if (url === "/api/desktop") return Response.json({phase:"running"})
+    if (url === "/api/managed-ai") {
+      const origin = "https://ai.m2-tech.cloud"
+      if (init?.method === "POST") return Response.json({code:"ABC123ABC123",url:`${origin}/#pair=ABC123ABC123.${"a".repeat(43)}`})
+      return Response.json({origin,editable:true,team:false,connected:init?.method==="PUT",chat:[{id:"inkling"}],credits:400,plan:"payg"})
+    }
+    if (url === "/api/models") return Response.json({ models: [model,{providerID:"open-bot-ai",modelID:"obai-auto"}] })
     if (url === "/api/setup/laya") {
       if (failed) {
         failed = false
@@ -95,7 +101,7 @@ test("intro stays until playback ends or is skipped; a failed model check cannot
   await walk(async (click, host, calls) => {
     const scene = host.querySelector("canvas")
     await click("Commencer")
-    expect(host.textContent).toContain("Bonjour maître")
+    expect(host.textContent).toContain("Moi, c’est Laya")
     await click("Passer l’introduction")
     await click("Continuer")
     expect(host.querySelector("canvas")).toBe(scene)
@@ -109,6 +115,51 @@ test("intro stays until playback ends or is skipped; a failed model check cannot
     await click("Choisir une voix")
     expect(host.textContent).toContain("Voix du navigateur")
   })
+})
+
+test("Laya links both billing modes and only saves Auto after a successful explicit test", async () => {
+  localStorage.removeItem("setup-guide:wizard")
+  await walk(async (click, host, calls) => {
+    await click("Reprendre")
+    await click("Tout-en-un")
+    for (const route of ["subscription", "payg"]) {
+      expect(host.querySelector(`a[href="https://ai.m2-tech.cloud/#setup-${route}"]`)).toBeTruthy()
+    }
+    await click("Connexion avec OpenAuthster")
+    expect(host.textContent).toContain("ABC123ABC123")
+    await click("Terminer la connexion")
+    await click("Utiliser Open-bot AI")
+    expect(calls.some(c=>c.startsWith("/api/setup/laya"))).toBe(false)
+    await click("Tester et utiliser")
+    expect(calls.some(c=>c.startsWith("/api/model "))).toBe(false)
+    await click("Tester et utiliser")
+    expect(calls).toContain('/api/model {"providerID":"open-bot-ai","modelID":"obai-auto"}')
+  }, "chat")
+})
+
+test("guide and voice are independent and the selected guide reaches setup chat", async () => {
+  try {
+    await walk(async (click, host, calls) => {
+      await click("Elena")
+      await click("Voix masculine")
+      await click("Commencer")
+      expect(host.textContent).toContain("Je suis Ero")
+      expect(host.textContent).not.toContain("[pause]")
+      await click("Passer l’introduction")
+      await click("Continuer")
+      await click("Tester mon modèle actuel")
+      await click("Tester et utiliser")
+      expect(calls.find(c => c.startsWith("/api/setup/laya "))).toContain('"guide":"Ero"')
+      expect(calls.find(c => c.startsWith("/api/setup/laya "))).toContain('"variant":"male"')
+    })
+    await walk(async (click, host) => {
+      expect(host.querySelector('[aria-pressed=true].ly-choice')?.textContent).toContain("Ero")
+      await click("Yuri")
+      expect(host.textContent).toContain("Voix masculine")
+      await click("Commencer")
+      expect(host.textContent).toContain("Salut, moi c’est Yuri")
+    })
+  } finally { localStorage.removeItem("setup-guide:wizard") }
 })
 
 test("resume, persist voice and skips, then finish without a configured chat model", async () => {

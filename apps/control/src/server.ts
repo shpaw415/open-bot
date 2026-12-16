@@ -135,6 +135,7 @@ import {
   SUPPORTED_LANGUAGES,
 } from "./language"
 import { handleLlm } from "./llm"
+import { managedModels, managedSettings } from "./managed-ai"
 import {
   createLoginUrlScanner,
   isLocalUrl,
@@ -4107,8 +4108,8 @@ async function api(
     )
     return json({
       providers: {
-        catalog,
-        connected: providers?.connected ?? [],
+        catalog: catalog.filter((p: { id: string }) => p.id !== "open-bot-ai"),
+        connected: (providers?.connected ?? []).filter((id: string) => id !== "open-bot-ai"),
         disabled,
       },
       cliProviders: {
@@ -4350,6 +4351,7 @@ async function api(
       note,
     })
   }
+  if (url.pathname === "/api/managed-ai") return managedSettings(req, db, user)
   if (url.pathname === "/api/agent-cap" && req.method === "GET") {
     const desktop = db.desktop(user.id)
     return json({
@@ -5113,7 +5115,12 @@ async function connectedModels(user: User, db: Db, passive = false) {
         await probeCliProvidersCached(user.id).catch(() => null),
       )
     : models
-  return { models: gated, connected }
+  if (!connectedSet.has("open-bot-ai")) return { models: gated, connected }
+  const managed = await managedModels(db, user.id).catch((): string[] => [])
+  return {
+    models: gated.filter(m => m.providerID !== "open-bot-ai" || managed.includes(m.modelID)),
+    connected: connected.filter(id => id !== "open-bot-ai" || managed.length > 0),
+  }
 }
 
 async function handleCron(

@@ -145,6 +145,7 @@ export class AmbientBed {
     end: () => void,
     fail: () => void,
     tick?: (time: number) => void,
+    onStop?: () => void,
   ) {
     this.stopVoice()
     if (this.disposed) return
@@ -176,6 +177,7 @@ export class AmbientBed {
         audio.onerror =
           null
       audio.pause()
+      onStop?.()
       node?.disconnect()
       this.analyser?.disconnect()
       this.analyser = undefined

@@ -7,6 +7,7 @@ import {
 } from "./openai-oauth-broker"
 import { sandboxBrokerCall } from "./sandbox-broker"
 import { resolveQuota } from "./team"
+import { managedChat } from "./managed-ai"
 import { readUsage, type TokenUsage, teeUsage } from "./usage"
 
 /** Sandbox broker token → the live sandbox row, or null. A sandbox token
@@ -105,6 +106,21 @@ export async function handleLlm(
     )
   }
   const body = (await req.json()) as Record<string, unknown>
+  if (!sandbox && url.pathname === "/llm/v1/chat/completions" && typeof body.model === "string" && body.model.startsWith("obai-")) {
+    const response = await managedChat(db, account, body).catch(() => null)
+    if (!response) return Response.json({ error: "Open-bot AI unavailable" }, { status: 502 })
+    if (!response.ok) return response
+    const headers = new Headers(response.headers)
+    if (quotaWarn) headers.set("x-open-bot-quota", "warn")
+    if (body.stream && response.body) {
+      const teed = teeUsage(response.body)
+      void teed.usage.then(usage => record("chat", usage))
+      return new Response(teed.stream, { headers })
+    }
+    const data = await response.json()
+    record("chat", readUsage(data))
+    return Response.json(data, { headers: quotaWarn ? { "x-open-bot-quota": "warn" } : {} })
+  }
   const which = resolvePublicModel(
     typeof body.model === "string" ? body.model : undefined,
     ai,

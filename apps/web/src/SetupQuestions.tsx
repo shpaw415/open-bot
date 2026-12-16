@@ -2,6 +2,7 @@ import { DefaultTheme, ThemeProvider } from "@shpaw415/mui-lite/theme"
 import {
   type ReactNode,
   type RefObject,
+  useContext,
   useEffect,
   useRef,
   useState,
@@ -11,6 +12,9 @@ import { dirtyForms } from "./dirty-form"
 import { ImageProvider } from "./ImageProvider"
 import { MicIcon, SendIcon, StopIcon } from "./icons"
 import { KeyVault } from "./KeyVault"
+import { ManagedAI } from "./ManagedAI"
+import { guideName } from "../../../packages/ai/src/guide-names"
+import { CueLine, Narration, type Guide } from "./narration"
 import { Model3dProvider } from "./Model3dProvider"
 import { Providers } from "./Providers"
 import type { AmbientBed } from "./setup-ambient"
@@ -56,10 +60,12 @@ async function ask(
   step: SetupStage,
   model: Model | null,
   lang: SetupLang,
+  guide: Guide,
+  variant: "female" | "male",
 ) {
   const reply = await api<{ text: string }>("/api/setup/laya", {
     method: "POST",
-    body: JSON.stringify({ text, step, model: model ?? undefined, lang }),
+    body: JSON.stringify({ text, step, model: model ?? undefined, lang, guide, variant }),
     signal: AbortSignal.timeout(85000),
   })
   if (!reply.text?.trim()) throw new Error("No answer")
@@ -78,9 +84,11 @@ function Connect({
 }: Props) {
   const t = (f: string, e: string) => (lang === "fr" ? f : e)
   const [view, setView] = useState<
-    "start" | "guide" | "accounts" | "check" | "done"
+    "start" | "guide" | "managed" | "accounts" | "check" | "done"
   >("start")
   const [choice, choose] = useState(model)
+  const {guide, variant} = useContext(Narration)
+  const [saveFailed, setSaveFailed] = useState(false)
   const [error, setError] = useState("")
   const [ready, setReady] = useState(false)
   const [answer, setAnswer] = useState("")
@@ -114,6 +122,10 @@ function Connect({
     setError("")
     let answered = false
     try {
+      if (choice.providerID === "open-bot-ai") {
+        await api("/api/desktop/start", { method: "POST" })
+        await waitForDesktop()
+      }
       const { models } = await api<{ models: Model[] }>("/api/models", {
         signal: AbortSignal.timeout(45000),
       })
@@ -125,10 +137,12 @@ function Connect({
       )
         throw new Error("Unavailable")
       const reply = await ask(
-        `Introduce yourself as Laya in one sentence, welcome me${name ? ` by my nickname ${JSON.stringify(name)}` : ""} and invite me to choose a voice.`,
+        `Introduce yourself as ${guideName(guide, variant)} in one sentence, welcome me${name ? ` by my nickname ${JSON.stringify(name)}` : ""} and invite me to choose a voice.`,
         "chat",
         choice,
         lang,
+        guide,
+        variant,
       )
       answered = true
       await api("/api/model", { method: "PUT", body: JSON.stringify(choice) })
@@ -136,6 +150,7 @@ function Connect({
       setAnswer(reply)
       setView("done")
     } catch {
+      setSaveFailed(answered)
       setError(
         answered
           ? t(
@@ -157,28 +172,30 @@ function Connect({
   }
   return (
     <div key={view} className="ly-reveal">
+      {view === "guide" && <CueLine cue="guide" />}
+      {view === "accounts" && !error && <CueLine cue={ready ? "manual" : "preparing"} delay={ready ? 0 : 2500} />}
+      {view === "check" && !thinking && <CueLine cue={error ? saveFailed ? "save-retry" : "test-retry" : "test"} />}
+      {view === "done" && <CueLine cue="connected" />}
       {view === "start" && (
         <>
           <h1>
             {name ? `${name}, ` : ""}
             {name
-              ? t("tu as déjà choisi ", "have you chosen ")
-              : t("Tu as déjà choisi ", "Have you chosen ")}
-            <em>{t("ton IA ?", "your AI yet?")}</em>
+              ? t("comment veux-tu ", "how would you like to ")
+              : t("Comment veux-tu ", "How would you like to ")}
+            <em>{t("configurer ton IA ?", "set up your AI?")}</em>
           </h1>
-          <p className="ly-sub">
-            {t(
-              "C’est elle qui me permettra de te répondre.",
-              "It’s what lets me answer you.",
-            )}
-          </p>
+          <CueLine cue="choice" />
           <div className="ly-row">
-            <button type="button" className="ly-primary" onClick={accounts}>
-              {t("Oui, je sais laquelle", "Yes, I know which one")}
+            <button type="button" className="ly-choice" onClick={accounts}>
+              {t("Configurer chaque fournisseur moi-même", "Set up each provider myself")}
+            </button>
+            <button type="button" className="ly-choice" onClick={() => setView("managed")}>
+              Open-bot AI · {t("Tout-en-un", "All-in-one")}
             </button>
             <button
               type="button"
-              className="ly-choice"
+              className="ly-link"
               onClick={() => setView("guide")}
             >
               {t("Aide-moi à choisir", "Help me choose")}
@@ -202,6 +219,17 @@ function Connect({
           </p>
         </>
       )}
+      {view === "managed" && <>
+        <h1>{t("Un compte pour ", "One account for ")}<em>{t("plusieurs modèles.", "multiple models.")}</em></h1>
+        <Sheet>
+          <ManagedAI fr={lang === "fr"} onAuto={() => {
+            choose({providerID:"open-bot-ai",modelID:"obai-auto"})
+            setError("")
+            setView("check")
+          }} />
+        </Sheet>
+        <button type="button" className="ly-link" onClick={() => setView("start")}>{t("Retour", "Back")}</button>
+      </>}
       {view === "guide" && (
         <>
           <h1>
@@ -453,6 +481,10 @@ export function SetupQuestions(props: Props) {
   if (stage === "chat") return <Connect {...props} />
   return (
     <>
+      {stage === "voice" && !canChat ? <CueLine cue="skip-chat" next="voice" /> : stage !== "welcome" && stage !== "finale" && <CueLine cue={
+        team === "team" && (stage === "media" || stage === "viking") ? "shared" :
+        stage === "viking" ? "memory" : stage === "keys" ? "vault" : stage
+      } />}
       {stage === "voice" && (
         <>
           <h1>
@@ -468,7 +500,7 @@ export function SetupQuestions(props: Props) {
           <div className="ly-row">
             {(
               [
-                ["laya", t("Voix Laya", "Laya’s voice")],
+                ["laya", t("Service vocal", "Voice service")],
                 ["browser", t("Voix du navigateur", "Browser voice")],
                 ["off", t("Texte seulement", "Text only")],
               ] as const
@@ -765,6 +797,7 @@ export function SetupHelp({
       cleanup.current()
     }
   }, [])
+  const {guide, variant} = useContext(Narration)
   const browser = window as SpeechWindow
   const Recognizer =
     browser.SpeechRecognition ?? browser.webkitSpeechRecognition
@@ -873,7 +906,7 @@ export function SetupHelp({
     setFailure("")
     setReply("")
     try {
-      const answer = await ask(input.trim(), stage, model, lang)
+      const answer = await ask(input.trim(), stage, model, lang, guide, variant)
       if (active.current) {
         setInput("")
         setReply(answer)
@@ -901,7 +934,7 @@ export function SetupHelp({
       >
         {open
           ? t("Masquer l’aide", "Hide help")
-          : t("Une question pour Laya ?", "Ask Laya a question")}
+          : t(`Une question pour ${guideName(guide, variant)} ?`, `Ask ${guideName(guide, variant)} a question`)}
       </button>
       {open && (
         <div className="ly-reveal">

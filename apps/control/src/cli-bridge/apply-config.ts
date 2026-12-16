@@ -37,6 +37,18 @@ const discovered = {
   ...(await discoverHarnessModels({ home, env: process.env, preferCached: boot }).catch(() => ({}))),
 }
 const merged = mergeCliProviderConfig(config, discovered)
+if (process.env.OPEN_BOT_LLM_URL && process.env.OPEN_BOT_LLM_TOKEN) {
+  Object.assign(merged.provider, {
+    "open-bot-ai": {
+      name: "Open-bot AI",
+      npm: "@ai-sdk/openai-compatible",
+      options: { baseURL: "{env:OPEN_BOT_LLM_URL}", apiKey: "{env:OPEN_BOT_LLM_TOKEN}" },
+      models: Object.fromEntries(["auto", "inkling", "mistral", "gpt-4.1-mini", "glm-4.6"].map(id => [
+        `obai-${id}`, { name: id === "auto" ? "Auto" : id, tool_call: true, limit: { context: 128000, output: 16384 } },
+      ])),
+    },
+  })
+}
 writeFileSync(path, `${JSON.stringify(merged)}\n`)
 // Seed every CLI skill root so interactive claude/muse/agy use inside
 // the desktop sees the same skills before the first bridged turn.

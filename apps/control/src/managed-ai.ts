@@ -1,0 +1,86 @@
+import type { Db } from "@open-bot/db"
+import { createHash, randomBytes } from "node:crypto"
+import { getTeamConfig, teamMode } from "./team"
+
+const origin = "https://ai.m2-tech.cloud"
+const pairs = new Map<string,{proof:string;expires:number}>()
+const setting = (db: Db, id: string) => teamMode(db) === "team" ? "managed_ai_team" : `managed_ai:${id}`
+
+export function managedKey(db: Db, id: string) {
+  return db.getSetting(setting(db, id)) || null
+}
+
+async function capabilities(key: string) {
+  const response = await fetch(`${origin}/v1/capabilities`, {
+    headers: { authorization: `Bearer ${key}` },
+    redirect: "error",
+    signal: AbortSignal.timeout(5000),
+  })
+  if (!response.ok) throw new Error("connection failed")
+  const data = await response.json() as {plan:string;credits:number;chat:{id:string;model:string}[]}
+  if (!Array.isArray(data.chat) || !Number.isFinite(data.credits)) throw new Error("invalid catalog")
+  return {plan:data.plan, credits:data.credits, chat:data.chat.map(m=>({id:m.id,model:m.model}))}
+}
+
+export async function managedSettings(req:Request,db:Db,user:{id:string;role:string}) {
+  const slot = setting(db,user.id)
+  const team = slot === "managed_ai_team"
+  const editable = !team || user.role === "admin"
+  const key = db.getSetting(slot)
+  const state = {team,editable,origin,connected:!!key}
+  if(req.method === "GET") {
+    if(!key || !editable) return Response.json(state)
+    return Response.json({...state,...await capabilities(key).catch(()=>({unavailable:true}))})
+  }
+  if(!editable)return Response.json({error:"team_locked"},{status:403})
+  const body=await req.json().catch(()=>null) as {key?:unknown;team?:unknown;action?:unknown}|null
+  if(body?.team!==team)return Response.json({error:"mode_changed"},{status:409})
+  const pairId=`${slot}:${user.id}`
+  if(req.method==="POST" && body.action==="pair" && !key){
+    const proof=randomBytes(32).toString("base64url")
+    const challenge=createHash("sha256").update(proof).digest("base64url")
+    const code=randomBytes(6).toString("hex").toUpperCase()
+    pairs.set(pairId,{proof,expires:Date.now()+600000})
+    return Response.json({url:`${origin}/#pair=${code}.${challenge}`,code})
+  }
+  if(req.method==="PUT" && body.action==="claim" && !key){
+    const pending=pairs.get(pairId)
+    if(!pending||pending.expires<Date.now())return Response.json({error:"expired"},{status:409})
+    const r=await fetch(`${origin}/pair/claim`,{method:"POST",headers:{"content-type":"application/json"},redirect:"error",body:JSON.stringify({proof:pending.proof}),signal:AbortSignal.timeout(5000)})
+    if(!r.ok)return Response.json({error:"not_approved"},{status:409})
+    body.key=(await r.json() as {key:string}).key
+    if(pairs.get(pairId)!==pending)return Response.json({error:"expired"},{status:409})
+  }
+  if(req.method==="DELETE") {
+    pairs.delete(pairId)
+    db.setSetting(slot,"")
+    return Response.json({...state,connected:false})
+  }
+  if(req.method!=="PUT" || typeof body.key!=="string" || !/^obai_[\w-]{43}$/.test(body.key))return Response.json({error:"invalid_key"},{status:400})
+  // A successful claim is single-use. Keep the issued key through a temporary catalog outage.
+  const data=await capabilities(body.key).catch(()=>body.action==="claim"?{unavailable:true}:null)
+  if(!data)return Response.json({error:"connection_failed"},{status:502})
+  if(setting(db,user.id)!==slot || db.getSetting(slot)!==key)return Response.json({error:"settings_changed"},{status:409})
+  db.setSetting(slot,body.key)
+  pairs.delete(pairId)
+  return Response.json({...state,...data,connected:true})
+}
+
+export async function managedModels(db:Db,id:string) {
+  const key=managedKey(db,id)
+  if(!key)return []
+  const data=await capabilities(key)
+  return data.chat.length ? ["obai-auto", ...data.chat.map(m=>`obai-${m.id}`)] : []
+}
+
+export async function managedChat(db:Db,user:{id:string;role:string},body:Record<string,unknown>) {
+  const key=managedKey(db,user.id)
+  const team=getTeamConfig(db)
+  const locked=team.mode==="team"&&team.lockModelPicker&&user.role!=="admin"
+  if(!key || (locked && (team.providers.chat?.provider!=="open-bot-ai" || team.providers.chat.model!==body.model)))return Response.json({error:"Open-bot AI unavailable"},{status:403})
+  return fetch(`${origin}/v1/chat/completions`,{
+    method:"POST",redirect:"error",signal:AbortSignal.timeout(300000),
+    headers:{authorization:`Bearer ${key}`,"content-type":"application/json","x-open-bot-member":user.id,"idempotency-key":crypto.randomUUID()},
+    body:JSON.stringify({...body,model:String(body.model).slice(5)}),
+  })
+}

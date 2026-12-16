@@ -9,6 +9,7 @@ import {
   VolumeUpIcon,
 } from "./icons"
 import { LayaScene } from "./LayaScene"
+import { guideName } from "../../../packages/ai/src/guide-names"
 import {
   type Model,
   SetupHelp,
@@ -16,8 +17,8 @@ import {
   type VoiceMode,
 } from "./SetupQuestions"
 import { AmbientBed } from "./setup-ambient"
+import { CueLine, guides, line, Narration, type Narrator, playLine } from "./narration"
 import {
-  FINALE_LINES,
   SETUP_STAGES,
   type SetupLang,
   type SetupStage,
@@ -49,6 +50,21 @@ export function SetupWizard({
     me.language === "en" ? "en" : "fr",
   )
   const fr = lang === "fr"
+  const storageKey = `setup-guide:${me.id}`
+  const [narrator, select] = useState<Narrator>(() => {
+    try {
+      const value = JSON.parse(localStorage.getItem(storageKey) || "null")
+      if (guides.includes(value?.guide) && ["female", "male"].includes(value.variant)) return value
+    } catch { /* Storage is optional. */ }
+    return {guide:"Laya",variant:"female"}
+  })
+  function pick(value: Narrator) {
+    select(value)
+    try { localStorage.setItem(storageKey, JSON.stringify(value)) } catch { /* session only */ }
+  }
+  const {guide, variant} = narrator
+  const greeting = line(narrator, lang, "welcome")
+  const [legacy, setLegacy] = useState(false)
   const takeTour = useRef(false)
   const t = (f: string, e: string) => (fr ? f : e)
   const [skipped, setSkipped] = useState(me.setup?.skipped ?? [])
@@ -87,12 +103,6 @@ export function SetupWizard({
   const [visited, setVisited] = useState(resume ? stageIndex(resume) : 0)
   const [resumable, setResumable] = useState(Boolean(resume))
   const canChat = !!model && !skipped.includes("chat")
-  const goodbye = canChat
-    ? FINALE_LINES[lang]
-    : t(
-        "On se retrouve quand tu veux pour connecter ton IA.",
-        "We can come back and connect your AI whenever you’re ready.",
-      )
   const say = useCallback(
     (text: string, mode: VoiceMode) => {
       if (speechEnabled.current)
@@ -115,10 +125,6 @@ export function SetupWizard({
     }
   }, [])
 
-  useEffect(() => {
-    if (finale) say(goodbye, voice)
-  }, [finale, goodbye, say, voice])
-
   function start() {
     if (intro === "playing") return
     if (!spoken) {
@@ -126,12 +132,18 @@ export function SetupWizard({
       return
     }
     setIntro("playing")
-    setCaption(welcomeCaption(lang, 0))
-    sound.current?.play(
-      new Audio(welcomeAudioPath(lang)),
+    setLegacy(false)
+    setCaption(greeting.caption)
+    if (!sound.current) return setIntro("blocked")
+    playLine(sound.current, greeting, setCaption,
       () => setIntro("name"),
-      () => setIntro("blocked"),
-      (time) => setCaption(welcomeCaption(lang, time)),
+      () => {
+        if (guide !== "Laya" || variant !== "female") return setIntro("blocked")
+        setLegacy(true)
+        setCaption(welcomeCaption(lang, 0))
+        sound.current?.play(new Audio(welcomeAudioPath(lang)), () => setIntro("name"),
+          () => setIntro("blocked"), time => setCaption(welcomeCaption(lang,time)))
+      },
     )
   }
 
@@ -249,7 +261,7 @@ export function SetupWizard({
           ? "success"
           : "idle"
   const inactive = busy || thinking || listening
-  const introLine = intro === "playing" ? caption : WELCOME_LINES[lang]
+  const introLine = intro === "playing" ? caption : legacy ? WELCOME_LINES[lang] : greeting.caption
   return (
     <div
       className={`laya-stage${leaving ? " leaving" : ""}`}
@@ -309,6 +321,7 @@ export function SetupWizard({
             leaving={leaving}
             awake={!welcome || intro !== "ready"}
           />
+          <Narration.Provider value={{...narrator, lang, enabled:spoken, sound}}>
           <div key={`${stage}:${intro}`} className="laya-copy" ref={copy}>
             {!welcome && !finale && (
               <div className="ly-eyebrow">
@@ -317,16 +330,19 @@ export function SetupWizard({
             )}
             {welcome && intro === "ready" && (
               <>
-                <h1>
-                  {t("Je m’appelle ", "My name is ")}
-                  <em>Laya.</em>
-                </h1>
-                <p className="ly-sub">
-                  {t(
-                    "Je t’accompagne de bout en bout.",
-                    "I’ll be with you every step of the way.",
-                  )}
-                </p>
+                <h1>{t("Choisis ton guide", "Choose your guide")}</h1>
+                <div className="ly-row" role="group" aria-label={t("Expérience", "Experience")}>
+                  {guides.map(g =>
+                    <button key={g} type="button" className="ly-choice" aria-pressed={guide===g} onClick={()=>pick({...narrator,guide:g})}>
+                      {guideName(g, variant)} · {{Laya: t("Intime","Intimate"), Ero: t("Pro","Professional"), Yuri: t("Créativité","Creative"), Donny: t("Humour","Funny")}[g]}
+                    </button>)}
+                </div>
+                <div className="ly-row" role="group" aria-label={t("Voix du guide", "Guide voice")}>
+                  {(["female","male"] as const).map(v => <button key={v} type="button" className="ly-choice" aria-pressed={variant===v} onClick={()=>pick({...narrator,variant:v})}>
+                    {v==="female" ? t("Voix féminine","Female voice") : t("Voix masculine","Male voice")}
+                  </button>)}
+                </div>
+                {resumable && <CueLine cue="resume" />}
                 <div className="ly-row">
                   {resumable && resume && (
                     <button
@@ -362,7 +378,7 @@ export function SetupWizard({
                 </div>
                 {intro === "blocked" && spoken && (
                   <button type="button" className="ly-choice" onClick={start}>
-                    {t("Réécouter Laya", "Play welcome again")}
+                    {t(`Réécouter ${guideName(guide, variant)}`, "Play welcome again")}
                   </button>
                 )}
                 <button type="button" className="ly-link" onClick={skipIntro}>
@@ -372,6 +388,7 @@ export function SetupWizard({
             )}
             {welcome && intro === "name" && (
               <>
+                <CueLine cue="name" />
                 <h1>
                   {t("Et toi, comment puis-je ", "And what should I ")}
                   <em>{t("t’appeler ?", "call you?")}</em>
@@ -462,14 +479,7 @@ export function SetupWizard({
                     {name ? `, ${name}` : ""}.
                   </em>
                 </h1>
-                <p className="ly-sub">
-                  {canChat
-                    ? t(
-                        "Alors… qu’est-ce qu’on fait ensemble ?",
-                        "So… what shall we do together?",
-                      )
-                    : goodbye}
-                </p>
+                <CueLine cue={canChat ? "finale" : "finale-offline"} next={canChat ? "tour" : undefined} />
                 {skipped.length > 0 && (
                   <p className="ly-note">
                     {t("Pour plus tard : ", "For later: ")}
@@ -479,7 +489,7 @@ export function SetupWizard({
                   </p>
                 )}
                 <button type="button" className="ly-primary" disabled={busy} onClick={()=>{takeTour.current=true;void move('finale','exit')}}>
-                  {t('Faire la visite avec Laya','Take a tour with Laya')} →
+                  {t('Faire la visite guidée','Take a guided tour')} →
                 </button>
                 <button
                   type="button"
@@ -508,6 +518,7 @@ export function SetupWizard({
               </output>
             )}
           </div>
+          </Narration.Provider>
         </div>
       </div>
       <footer className="laya-foot">
