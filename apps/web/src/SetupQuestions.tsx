@@ -117,8 +117,9 @@ function Connect({
       live = false
     }
   }, [lang, view, attempt])
-  async function test() {
-    if (!choice || disabled) return
+  async function test(selected = choice) {
+    if (!selected || disabled) return
+    const choice = selected
     setThinking(true)
     setError("")
     let answered = false
@@ -137,7 +138,9 @@ function Connect({
         )
       )
         throw new Error("Unavailable")
-      const reply = await ask(
+      const reply = choice.providerID === "open-bot-ai"
+        ? t("Open-bot AI est prêt pour le clavardage.", "Open-bot AI is ready for chat.")
+        : await ask(
         `Introduce yourself as ${guideName(guide, variant)} in one sentence, welcome me${name ? ` by my nickname ${JSON.stringify(name)}` : ""} and invite me to choose a voice.`,
         "chat",
         choice,
@@ -145,7 +148,7 @@ function Connect({
         guide,
         variant,
       )
-      answered = true
+      answered = choice.providerID !== "open-bot-ai"
       await api("/api/model", { method: "PUT", body: JSON.stringify(choice) })
       connected(choice, reply)
       setAnswer(reply)
@@ -153,7 +156,9 @@ function Connect({
     } catch {
       setSaveFailed(answered)
       setError(
-        answered
+        choice.providerID === "open-bot-ai"
+          ? t("Compte associé. Impossible de terminer la configuration. Réessayez ici.", "Account paired. Setup couldn’t finish. Try again here.")
+          : answered
           ? t(
               "Réponse reçue, mais le choix du modèle n’a pas été confirmé.",
               "The model answered, but saving your selection wasn’t confirmed.",
@@ -175,7 +180,7 @@ function Connect({
     <div key={view} className="ly-reveal">
       {view === "guide" && <CueLine cue="guide" />}
       {view === "accounts" && !error && <CueLine cue={ready ? "manual" : "preparing"} delay={ready ? 0 : 2500} />}
-      {view === "check" && !thinking && <CueLine cue={error ? saveFailed ? "save-retry" : "test-retry" : "test"} />}
+      {view === "check" && choice?.providerID !== "open-bot-ai" && !thinking && <CueLine cue={error ? saveFailed ? "save-retry" : "test-retry" : "test"} />}
       {view === "done" && <CueLine cue="connected" />}
       {view === "start" && (
         <>
@@ -221,12 +226,14 @@ function Connect({
         </>
       )}
       {view === "managed" && <>
-        <h1>{t("Un compte pour ", "One account for ")}<em>{t("plusieurs modèles.", "multiple models.")}</em></h1>
+        <h1>{t("Connecter ", "Connect ")}<em>Open-bot AI</em></h1>
         <Sheet>
           <ManagedAI fr={lang === "fr"} onAuto={() => {
-            choose({providerID:"open-bot-ai",modelID:"obai-auto"})
+            const auto = {providerID:"open-bot-ai",modelID:"obai-auto"}
+            choose(auto)
             setError("")
             setView("check")
+            void test(auto)
           }} />
         </Sheet>
         <button type="button" className="ly-link" onClick={() => setView("start")}>{t("Retour", "Back")}</button>
@@ -290,7 +297,14 @@ function Connect({
           </button>
         </>
       )}
-      {view === "check" && choice && (
+      {view === "check" && choice?.providerID === "open-bot-ai" && <>
+        <h1>Open-bot AI</h1>
+        {thinking ? <p role="status">{t("Configuration en cours…", "Finishing setup…")}</p> : <>
+          <button type="button" className="ly-primary" disabled={disabled} onClick={() => void test()}>{t("Continuer", "Continue")}</button>
+          <button type="button" className="ly-link" onClick={() => setView("managed")}>{t("Retour", "Back")}</button>
+        </>}
+      </>}
+      {view === "check" && choice && choice.providerID !== "open-bot-ai" && (
         <>
           <h1>
             {t("Un premier ", "A first ")}

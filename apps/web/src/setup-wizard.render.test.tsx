@@ -28,6 +28,8 @@ async function walk(
   }
   const original = globalThis.fetch
   const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  const open = window.open
+  window.open = () => null
   const calls: string[] = []
   const model = { providerID: "openai", modelID: "mini" }
   const me: Me = {
@@ -47,6 +49,8 @@ async function walk(
     if (url === "/api/managed-ai") {
       const origin = "https://ai.m2-tech.cloud"
       if (init?.method === "POST") return Response.json({code:"ABC123ABC123",url:`${origin}/#pair=ABC123ABC123.${"a".repeat(43)}`})
+      if (init?.method === "PUT" && calls.filter(c => c.includes('"claim"')).length === 1)
+        return Response.json({error:"not_approved"}, {status:409})
       return Response.json({origin,editable:true,team:false,connected:init?.method==="PUT",chat:[{id:"inkling"}],credits:400,plan:"payg"})
     }
     if (url === "/api/models") return Response.json({ models: [model,{providerID:"open-bot-ai",modelID:"obai-auto"}] })
@@ -95,6 +99,7 @@ async function walk(
     await act(async () => root.unmount())
     host.remove()
     globalThis.fetch = original
+    window.open = open
     globals.IS_REACT_ACT_ENVIRONMENT = previous
   }
 }
@@ -123,22 +128,23 @@ test("intro stays until playback ends or is skipped; a failed model check cannot
   })
 })
 
-test("Laya links both billing modes and only saves Auto after a successful explicit test", async () => {
+test("both plans carry pairing through a blocked popup; only approval saves Auto without a paid prompt", async () => {
   localStorage.removeItem("setup-guide:wizard")
   await walk(async (click, host, calls) => {
     await click("Reprendre")
     await click("Tout-en-un")
-    for (const route of ["subscription", "payg"]) {
-      expect(host.querySelector(`a[href="https://ai.m2-tech.cloud/#setup-${route}"]`)).toBeTruthy()
-    }
-    await click("Connexion avec OpenAuthster")
+    await click("Abonnement")
+    expect(host.querySelector('a[href$="&setup=setup-subscription"]')).toBeTruthy()
+    await click("Annuler")
+    await click("À la carte")
+    expect(host.querySelector('a[href$="&setup=setup-payg"]')).toBeTruthy()
     expect(host.textContent).toContain("ABC123ABC123")
-    await click("Terminer la connexion")
-    await click("Utiliser Open-bot AI")
-    expect(calls.some(c=>c.startsWith("/api/setup/laya"))).toBe(false)
-    await click("Tester et utiliser")
+    const { act } = await import("react")
+    const resume = () => act(async () => { window.dispatchEvent(new Event("focus")); await Bun.sleep(30) })
+    await resume()
     expect(calls.some(c=>c.startsWith("/api/model "))).toBe(false)
-    await click("Tester et utiliser")
+    await resume()
+    expect(calls.some(c=>c.startsWith("/api/setup/laya"))).toBe(false)
     expect(calls).toContain('/api/model {"providerID":"open-bot-ai","modelID":"obai-auto"}')
   }, "chat")
 })

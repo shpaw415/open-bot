@@ -14,6 +14,10 @@ test("claim uses JSON and keeps the issued credential private through a catalog 
     method, body: JSON.stringify({ team: false, action }),
   }), db, user)
   const { url, code } = await (await send("POST", "pair")).json()
+  const stale = await managedSettings(new Request("https://test/api/managed-ai", {
+    method: "PUT", body: JSON.stringify({team:false,action:"claim",code:"stale"}),
+  }),db,user)
+  expect(await stale.json()).toEqual({error:"expired"})
   const key = `obai_${"x".repeat(43)}`
   const original = globalThis.fetch
   try {

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { getTeamConfig, teamMode } from "./team"
 
 const origin = "https://ai.m2-tech.cloud"
-const pairs = new Map<string,{proof:string;expires:number}>()
+const pairs = new Map<string,{proof:string;code:string;expires:number}>()
 const setting = (db: Db, id: string) => teamMode(db) === "team" ? "managed_ai_team" : `managed_ai:${id}`
 
 export function managedKey(db: Db, id: string) {
@@ -33,32 +33,43 @@ export async function managedSettings(req:Request,db:Db,user:{id:string;role:str
     return Response.json({...state,...await capabilities(key).catch(()=>({unavailable:true}))})
   }
   if(!editable)return Response.json({error:"team_locked"},{status:403})
-  const body=await req.json().catch(()=>null) as {key?:unknown;team?:unknown;action?:unknown}|null
+  const body=await req.json().catch(()=>null) as {key?:unknown;team?:unknown;action?:unknown;code?:unknown}|null
   if(body?.team!==team)return Response.json({error:"mode_changed"},{status:409})
   const pairId=`${slot}:${user.id}`
   if(req.method==="POST" && body.action==="pair" && !key){
     const proof=randomBytes(32).toString("base64url")
     const challenge=createHash("sha256").update(proof).digest("base64url")
     const code=randomBytes(6).toString("hex").toUpperCase()
-    pairs.set(pairId,{proof,expires:Date.now()+600000})
+    pairs.set(pairId,{proof,code,expires:Date.now()+600000})
     return Response.json({url:`${origin}/#pair=${code}.${challenge}`,code})
   }
   if(req.method==="PUT" && body.action==="claim" && !key){
     const pending=pairs.get(pairId)
-    if(!pending||pending.expires<Date.now())return Response.json({error:"expired"},{status:409})
+    if(!pending || pending.expires <= Date.now() || (body.code !== undefined && body.code !== pending.code))
+      return Response.json({error:"expired"},{status:409})
     const r=await fetch(`${origin}/pair/claim`,{method:"POST",headers:{"content-type":"application/json"},redirect:"error",body:JSON.stringify({proof:pending.proof}),signal:AbortSignal.timeout(5000)})
-    if(!r.ok)return Response.json({error:"not_approved"},{status:409})
+    if(r.status===409)return Response.json({error:"not_approved"},{status:409})
+    if(!r.ok)return Response.json({error:"portal_unavailable"},{status:503})
     body.key=(await r.json() as {key:string}).key
     if(pairs.get(pairId)!==pending)return Response.json({error:"expired"},{status:409})
+    const issued = body.key
+    if(typeof issued !== "string" || !/^obai_[\w-]{43}$/.test(issued))return Response.json({error:"invalid_key"},{status:502})
+    if(setting(db,user.id)!==slot || db.getSetting(slot)!==key)return Response.json({error:"settings_changed"},{status:409})
+    // Commit the single-use claim before waiting for the catalog.
+    db.setSetting(slot,issued)
+    pairs.delete(pairId)
+    const data=await capabilities(issued).catch(()=>({unavailable:true}))
+    if(setting(db,user.id)!==slot || db.getSetting(slot)!==issued)return Response.json({error:"settings_changed"},{status:409})
+    return Response.json({...state,...data,connected:true})
   }
+  if(body.action==="claim")return Response.json({error:"settings_changed"},{status:409})
   if(req.method==="DELETE") {
     pairs.delete(pairId)
     db.setSetting(slot,"")
     return Response.json({...state,connected:false})
   }
   if(req.method!=="PUT" || typeof body.key!=="string" || !/^obai_[\w-]{43}$/.test(body.key))return Response.json({error:"invalid_key"},{status:400})
-  // A successful claim is single-use. Keep the issued key through a temporary catalog outage.
-  const data=await capabilities(body.key).catch(()=>body.action==="claim"?{unavailable:true}:null)
+  const data=await capabilities(body.key).catch(()=>null)
   if(!data)return Response.json({error:"connection_failed"},{status:502})
   if(setting(db,user.id)!==slot || db.getSetting(slot)!==key)return Response.json({error:"settings_changed"},{status:409})
   db.setSetting(slot,body.key)
