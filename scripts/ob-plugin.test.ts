@@ -3318,3 +3318,222 @@ test("ob-plugin council start forwards OPEN_BOT_SESSION_ID and surfaces warnings
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, frozen and live modes, and WebSockets (#395)", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-cors-"))
+  const pageToken = "tok-page-test"
+  const ownerToken = "tok-owner-test"
+
+  async function bootScaffold(
+    dir: string,
+    extraEnv: Record<string, string | undefined>,
+  ) {
+    // Pick an ephemeral port outside 4740-4759, retrying once if another test
+    // grabbed it between probe.stop() and child bind.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const probe = Bun.serve({ port: 0, fetch: () => new Response() })
+      const port = probe.port
+      probe.stop(true)
+      const env: Record<string, string | undefined> = {
+        ...process.env,
+        OPEN_BOT_PAGE_PORT: String(port),
+        OPEN_BOT_PAGE_TOKEN: pageToken,
+        OPEN_BOT_PAGE_OWNER_TOKEN: ownerToken,
+        ...extraEnv,
+      }
+      if (extraEnv.OPEN_BOT_PAGE_UI === undefined) delete env.OPEN_BOT_PAGE_UI
+      const proc = Bun.spawn(["bun", "run", join(dir, "server/server.ts")], {
+        cwd: dir,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      const base = `http://127.0.0.1:${port}`
+      let ready = false
+      for (let i = 0; i < 60; i++) {
+        if (proc.exitCode !== null) break
+        const health = await fetch(`${base}/healthz`).catch(() => null)
+        if (health?.ok) {
+          expect(health.headers.get("access-control-allow-origin")).toBe("*")
+          expect(
+            health.headers.get("access-control-allow-credentials"),
+          ).toBeNull()
+          ready = true
+          break
+        }
+        await Bun.sleep(50)
+      }
+      if (ready) return { proc, port, base }
+      const errText = await new Response(proc.stderr).text().catch(() => "")
+      proc.kill()
+      await proc.exited
+      if (attempt === 2) {
+        throw new Error(`scaffold server failed to boot on ${port}: ${errText}`)
+      }
+    }
+    throw new Error("unreachable")
+  }
+
+  let proc: ReturnType<typeof Bun.spawn> | null = null
+  try {
+    const bin = fakeCurl(
+      home,
+      '{"project":{"id":"p1","name":"demo-page","path":"/x","category":"plugins"}}',
+    )
+    const created = await run(home, ["new", "demo-page"], bin)
+    expect(created.code).toBe(0)
+    const dir = join(home, "plugins-create/demo-page")
+
+    // 1. Frozen mode (OPEN_BOT_PAGE_UI set)
+    const frozen = await bootScaffold(dir, {
+      OPEN_BOT_PAGE_UI: join(dir, "server/index.html"),
+    })
+    proc = frozen.proc
+    const { base, port } = frozen
+
+    // OPTIONS / must hit fetch() -> 204 (not frozen routes["/"] -> 200 HTML)
+    // and always include Vary: Access-Control-Request-Headers.
+    const rootPreflight = await fetch(`${base}/`, {
+      method: "OPTIONS",
+      headers: { origin: "null" },
+    })
+    expect(rootPreflight.status).toBe(204)
+    expect(rootPreflight.headers.get("access-control-allow-origin")).toBe("*")
+    expect(rootPreflight.headers.get("access-control-allow-headers")).toBe(
+      "content-type",
+    )
+    expect(rootPreflight.headers.get("vary")).toBe(
+      "Access-Control-Request-Headers",
+    )
+
+    // POST / must fall through to fetch() and fail closed with 401 + CORS.
+    const rootPost = await fetch(`${base}/`, {
+      method: "POST",
+      headers: { origin: "null" },
+    })
+    expect(rootPost.status).toBe(401)
+    expect(rootPost.headers.get("access-control-allow-origin")).toBe("*")
+
+    // OPTIONS /api/ping filters sensitive headers while keeping safe ones.
+    const preflight = await fetch(`${base}/api/ping`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "null",
+        "access-control-request-method": "POST",
+        "access-control-request-headers":
+          "content-type, authorization, x-open-bot-page-token, x-open-bot-thread",
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*")
+    expect(preflight.headers.get("access-control-allow-methods")).toContain(
+      "OPTIONS",
+    )
+    expect(preflight.headers.get("access-control-allow-headers")).toBe(
+      "content-type, x-open-bot-thread",
+    )
+    expect(preflight.headers.get("vary")).toBe("Access-Control-Request-Headers")
+
+    const unauth = await fetch(`${base}/api/ping`, {
+      headers: { origin: "null" },
+    })
+    expect(unauth.status).toBe(401)
+    expect(unauth.headers.get("access-control-allow-origin")).toBe("*")
+
+    const ping = await fetch(`${base}/api/ping`, {
+      headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(ping.status).toBe(200)
+    expect(ping.headers.get("access-control-allow-origin")).toBe("*")
+    expect(ping.headers.get("access-control-allow-headers")).toBeNull()
+    expect(typeof ((await ping.json()) as { pong?: unknown }).pong).toBe(
+      "number",
+    )
+
+    const postPing = await fetch(`${base}/api/ping`, {
+      method: "POST",
+      headers: {
+        origin: "null",
+        "content-type": "application/json",
+        "x-open-bot-page-token": pageToken,
+      },
+      body: "{}",
+    })
+    expect(postPing.status).toBe(200)
+    expect(postPing.headers.get("access-control-allow-origin")).toBe("*")
+
+    const missing = await fetch(`${base}/api/missing`, {
+      headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get("access-control-allow-origin")).toBe("*")
+
+    const rootDoc = await fetch(`${base}/`, { headers: { origin: "null" } })
+    expect(rootDoc.status).toBe(200)
+    expect(rootDoc.headers.get("access-control-allow-origin")).toBe("*")
+
+    const rootHead = await fetch(`${base}/`, {
+      method: "HEAD",
+      headers: { origin: "null" },
+    })
+    expect(rootHead.status).toBe(200)
+    expect(rootHead.headers.get("access-control-allow-origin")).toBe("*")
+
+    const wsForbidden = await fetch(`${base}/api/ws`, {
+      headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(wsForbidden.status).toBe(403)
+    expect(wsForbidden.headers.get("access-control-allow-origin")).toBe("*")
+
+    const hello = await new Promise<string>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}/api/ws`, {
+        headers: {
+          "x-open-bot-page-token": pageToken,
+          "x-open-bot-owner-token": ownerToken,
+        },
+      })
+      const timer = setTimeout(() => {
+        ws.close()
+        reject(new Error("ws hello timed out"))
+      }, 5000)
+      ws.addEventListener("message", (event) => {
+        clearTimeout(timer)
+        ws.close()
+        resolve(String(event.data))
+      })
+      ws.addEventListener("error", (err) => {
+        clearTimeout(timer)
+        reject(err)
+      })
+    })
+    expect(JSON.parse(hello)).toMatchObject({ type: "hello" })
+
+    proc.kill()
+    await proc.exited
+    proc = null
+
+    // 2. Live HTMLBundle mode (OPEN_BOT_PAGE_UI unset)
+    const live = await bootScaffold(dir, { OPEN_BOT_PAGE_UI: undefined })
+    proc = live.proc
+    const liveDoc = await fetch(`${live.base}/`)
+    expect(liveDoc.status).toBe(200)
+    expect(await liveDoc.text()).toContain("demo-page")
+    const livePreflight = await fetch(`${live.base}/api/ping`, {
+      method: "OPTIONS",
+      headers: { origin: "null" },
+    })
+    expect(livePreflight.status).toBe(204)
+    expect(livePreflight.headers.get("access-control-allow-origin")).toBe("*")
+    const livePing = await fetch(`${live.base}/api/ping`, {
+      headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(livePing.status).toBe(200)
+    expect(livePing.headers.get("access-control-allow-origin")).toBe("*")
+  } finally {
+    if (proc) {
+      proc.kill()
+      await proc.exited
+    }
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 25_000)

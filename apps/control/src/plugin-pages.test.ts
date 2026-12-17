@@ -2,6 +2,7 @@ import { describe, expect, mock, setSystemTime, test } from "bun:test"
 import vm from "node:vm"
 import type { InstalledPlugin, User } from "@open-bot/db"
 import * as dockerModule from "./docker"
+import { HttpError } from "./http-error"
 import {
   basePluginPagePort,
   clearPluginPageState,
@@ -288,6 +289,7 @@ describe("plugin pages", () => {
       expect(port).toBeGreaterThanOrEqual(PAGE_PORT_MIN)
       const spawn = shCalls.find((args) => args.includes("-d"))
       expect(spawn).toBeDefined()
+      expect(spawn).toContain("NODE_ENV=production")
       const script = spawn?.at(-1) ?? ""
       expect(script).toContain(".log' 2>&1")
       expect(script).toContain("echo $$ >")
@@ -578,6 +580,186 @@ describe("plugin pages", () => {
       )
       expect(direct?.status).toBe(200)
       expect(await direct?.text()).not.toContain("Object.defineProperty")
+
+      // Direct session-cookie /api/pages/<id>/* strips upstream wildcard CORS
+      // and Set-Cookie so it never leaks CORS headers onto cookie-auth routes.
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/healthz")) return new Response("ok")
+        return Response.json(
+          { pong: 1 },
+          {
+            headers: {
+              "access-control-allow-origin": "*",
+              "access-control-allow-methods": "GET, OPTIONS",
+              "set-cookie": "evil=1; Path=/",
+            },
+          },
+        )
+      }) as unknown as typeof fetch
+      const directApi = await proxyPluginPage(
+        new Request("http://x/api/pages/stock-pro/api/ping"),
+        new URL("http://x/api/pages/stock-pro/api/ping"),
+        db,
+        { id: "u1" } as unknown as User,
+        hub,
+        server,
+      )
+      expect(directApi?.status).toBe(200)
+      expect(directApi?.headers.get("access-control-allow-origin")).toBeNull()
+      expect(directApi?.headers.get("access-control-allow-methods")).toBeNull()
+      expect(directApi?.headers.get("set-cookie")).toBeNull()
+
+      // OPTIONS preflight answers 204 with frame CORS and sanitized headers.
+      const preflight = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/api/ping`, {
+          method: "OPTIONS",
+          headers: {
+            origin: "null",
+            "access-control-request-headers":
+              "content-type, x-open-bot-page-token, x-open-bot-thread",
+          },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/api/ping`),
+        db,
+        hub,
+        server,
+      )
+      expect(preflight?.status).toBe(204)
+      expect(preflight?.headers.get("access-control-allow-origin")).toBe("null")
+      expect(preflight?.headers.get("access-control-allow-headers")).toBe(
+        "content-type, x-open-bot-thread",
+      )
+
+      // HEAD redirect rewrites Location into the frame prefix and cancels body.
+      let headCanceled = false
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/healthz")) return new Response("ok")
+        const body = new ReadableStream({
+          cancel() {
+            headCanceled = true
+          },
+        })
+        return new Response(body, {
+          status: 302,
+          headers: { location: "/login" },
+        })
+      }) as unknown as typeof fetch
+      const headRedirect = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/`, {
+          method: "HEAD",
+          headers: { origin: "null" },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/`),
+        db,
+        hub,
+        server,
+      )
+      expect(headRedirect?.status).toBe(302)
+      expect(headRedirect?.headers.get("location")).toBe(
+        `/api/pages/_frame/${token}/login`,
+      )
+      expect(headRedirect?.headers.get("access-control-allow-origin")).toBe(
+        "null",
+      )
+      expect(headCanceled).toBe(true)
+
+      // Upstream connection failure still answers with frame CORS headers so
+      // the opaque iframe receives a readable 502 instead of a CORS failure.
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/healthz")) return new Response("ok")
+        throw new Error("ECONNRESET")
+      }) as unknown as typeof fetch
+      const dropped = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/api/ping`, {
+          headers: { origin: "null" },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/api/ping`),
+        db,
+        hub,
+        server,
+      )
+      expect(dropped?.status).toBe(502)
+      expect(dropped?.headers.get("access-control-allow-origin")).toBe("null")
+      expect(dropped?.headers.get("access-control-allow-credentials")).toBe(
+        "true",
+      )
+
+      // Upstream header timeout aborts cleanly and returns a CORS-wrapped 504.
+      globalThis.fetch = (async (
+        input: RequestInfo | URL,
+        init?: RequestInit,
+      ) => {
+        if (String(input).endsWith("/healthz")) return new Response("ok")
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          )
+        })
+      }) as unknown as typeof fetch
+      const timedOut = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/api/ping`, {
+          headers: { origin: "null" },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/api/ping`),
+        db,
+        hub,
+        server,
+        { upstreamHeaderTimeoutMs: 25 },
+      )
+      expect(timedOut?.status).toBe(504)
+      expect(timedOut?.headers.get("access-control-allow-origin")).toBe("null")
+
+      // Mid-body HTML stream failure returns CORS 502 instead of throwing.
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        if (String(input).endsWith("/healthz")) return new Response("ok")
+        const broken = new ReadableStream({
+          pull(controller) {
+            controller.error(new Error("stream reset"))
+          },
+        })
+        return new Response(broken, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        })
+      }) as unknown as typeof fetch
+      const midStreamFail = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/`, {
+          headers: { origin: "null" },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/`),
+        db,
+        hub,
+        server,
+      )
+      expect(midStreamFail?.status).toBe(502)
+      expect(midStreamFail?.headers.get("access-control-allow-origin")).toBe(
+        "null",
+      )
+
+      // Pre-fetch throws (e.g. DB / endpoint failure) still return frame CORS.
+      const throwingDb = {
+        installedPlugin: () => {
+          throw new HttpError(502, "page port exhausted", "plugin_page_port")
+        },
+        getSetting: () => null,
+      } as never
+      const preFetchFail = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/api/ping`, {
+          headers: { origin: "null" },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/api/ping`),
+        throwingDb,
+        hub,
+        server,
+      )
+      expect(preFetchFail?.status).toBe(502)
+      expect(preFetchFail?.headers.get("access-control-allow-origin")).toBe(
+        "null",
+      )
+      expect(await preFetchFail?.json()).toEqual({
+        error: "page port exhausted",
+        code: "plugin_page_port",
+      })
     } finally {
       globalThis.fetch = originalFetch
       clearPluginPageState()
@@ -1199,10 +1381,6 @@ describe("FRAME_STORAGE_SHIM — executable script", () => {
 })
 
 import {
-  clearWebhookState,
-  handlePluginWebhook,
-} from "./plugin-webhooks"
-import {
   activePluginPageSocketCount,
   canAcceptPluginPageSocket,
   closePluginPageSockets,
@@ -1211,10 +1389,12 @@ import {
   registerPageTokenForTests,
   registerPluginPageSocket,
   revokeUserPluginPageAccess,
+  rewritePageRedirectLocation,
   sameOriginWebSocketAllowed,
   sanitizeTabContextId,
   withFrameQuery,
 } from "./plugin-pages"
+import { clearWebhookState, handlePluginWebhook } from "./plugin-webhooks"
 
 describe("plugin page WebSocket security and lifecycle", () => {
   test("sameOriginWebSocketAllowed blocks cross-origin, scheme-downgrade, and opaque CSWSH attempts", () => {
@@ -1237,7 +1417,10 @@ describe("plugin page WebSocket security and lifecycle", () => {
     )
     // Normalizes uppercase host and default port.
     expect(
-      sameOriginWebSocketAllowed(req("https://app.example", "App.Example:443"), url),
+      sameOriginWebSocketAllowed(
+        req("https://app.example", "App.Example:443"),
+        url,
+      ),
     ).toBe(true)
     expect(sameOriginWebSocketAllowed(req("null"), url)).toBe(false)
     expect(sameOriginWebSocketAllowed(req("https://evil.example"), url)).toBe(
@@ -1285,7 +1468,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
     const originalFetch = globalThis.fetch
     registerPageTokenForTests("u1", "stock-pro", "tok-page-1")
     const state = pageStateFor("u1", "stock-pro")!
-    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch
+    globalThis.fetch = (async () =>
+      new Response("ok")) as unknown as typeof fetch
     const row = {
       pluginId: "stock-pro",
       enabled: true,
@@ -1305,6 +1489,7 @@ describe("plugin page WebSocket security and lifecycle", () => {
       },
     } as never
     try {
+      // CSWSH from another origin or opaque origin is rejected before upgrade.
       const evil = await proxyPluginPage(
         new Request("https://app.example/api/pages/stock-pro/api/ws", {
           headers: {
@@ -1339,6 +1524,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
       expect(opaque?.status).toBe(403)
       expect(captured).toBeUndefined()
 
+      // Same-origin WS upgrade injects page + owner + language headers only,
+      // never copying cookie/authorization or forged x-open-bot-* headers.
       const ok = await proxyPluginPage(
         new Request("https://app.example/api/pages/stock-pro/api/ws", {
           headers: {
@@ -1371,6 +1558,7 @@ describe("plugin page WebSocket security and lifecycle", () => {
         "x-open-bot-language": "fr",
       })
 
+      // Lifecycle hooks register, keep active, reject after rotation, and close.
       const closed: number[] = []
       expect(wsData.onOpen((code) => closed.push(code ?? 0))).toBe(true)
       expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(1)
@@ -1379,6 +1567,7 @@ describe("plugin page WebSocket security and lifecycle", () => {
       expect(closed).toEqual([1001])
       expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(0)
       wsData.onClose()
+      // Token rotation invalidates onActivity for an older socket.
       registerPageTokenForTests("u1", "stock-pro", "tok-page-2")
       expect(wsData.onActivity()).toBe(false)
     } finally {
@@ -1392,7 +1581,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
     const originalFetch = globalThis.fetch
     registerPageTokenForTests("u1", "stock-pro", "tok-frame-1")
     const state = pageStateFor("u1", "stock-pro")!
-    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch
+    globalThis.fetch = (async () =>
+      new Response("ok")) as unknown as typeof fetch
     const row = {
       pluginId: "stock-pro",
       enabled: true,
@@ -1445,6 +1635,7 @@ describe("plugin page WebSocket security and lifecycle", () => {
       })
       expect(frameData.onActivity()).toBe(true)
 
+      // Fill up to MAX_PLUGIN_PAGE_SOCKETS and verify the next WS gets 429.
       const unregisters: (() => void)[] = []
       for (let i = 0; i < MAX_PLUGIN_PAGE_SOCKETS; i++) {
         const reg = registerPluginPageSocket("u1", "stock-pro", () => {})
@@ -1463,17 +1654,24 @@ describe("plugin page WebSocket security and lifecycle", () => {
       expect(capped?.status).toBe(429)
       expect(capped?.headers.get("access-control-allow-origin")).toBe("null")
 
+      // Active sockets prevent idle sweeper from stopping the page server.
       await sweepIdlePluginPageServers()
       expect(pageStateFor("u1", "stock-pro")).not.toBeNull()
 
       for (const unreg of unregisters) unreg()
       expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(0)
 
+      // Disabled user is rejected with 403 on frame requests, and revoking user
+      // access closes open sockets (1008) and invalidates frame grants.
       const disabledDb = {
         installedPlugin: (_userId: string, pluginId: string) =>
           pluginId === "stock-pro" ? row : null,
         getSetting: () => null,
-        userById: () => ({ id: "u1", disabled: true, mustChangePassword: false }),
+        userById: () => ({
+          id: "u1",
+          disabled: true,
+          mustChangePassword: false,
+        }),
       } as never
       const deniedDisabled = await proxyPluginPageFrame(
         new Request(`http://x/api/pages/_frame/${minted.token}/api/ws`, {
@@ -1506,7 +1704,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
     const userId = "1f0e3dad-9931-4d9a-b1a0-1a2b3c4d5e6f"
     registerPageTokenForTests(userId, "stock-pro", "tok-hook-page")
     const originalFetch = globalThis.fetch
-    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch
+    globalThis.fetch = (async () =>
+      new Response("ok")) as unknown as typeof fetch
     const row = {
       id: `${userId}-stock-pro`,
       userId,
@@ -1527,7 +1726,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
     const db = {
       installedPlugin: (uid: string, pluginId: string) =>
         uid === userId && pluginId === "stock-pro" ? row : null,
-      userById: (id: string) => (id === userId ? { id, disabled: false } : null),
+      userById: (id: string) =>
+        id === userId ? { id, disabled: false } : null,
       desktop: () => ({ userId, status: "running" }),
     } as never
     let captured: Record<string, unknown> | null = null
@@ -1581,6 +1781,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
       expect(hookData.target).toContain("/share/live?room=1")
       expect(hookData.target).not.toContain("top-secret-hook")
 
+      // Public /hooks has its own 16-socket cap that does NOT starve owner
+      // dashboard sockets.
       const closedPublic: number[] = []
       for (let i = 0; i < MAX_PUBLIC_PLUGIN_PAGE_SOCKETS; i++) {
         const reg = registerPluginPageSocket(
@@ -1610,6 +1812,8 @@ describe("plugin page WebSocket security and lifecycle", () => {
       )
       expect(capped?.status).toBe(429)
 
+      // Silent public /hooks sockets are evicted after the 5-min idle window
+      // and do not pin a lazy server alive forever.
       const now = Date.now()
       setSystemTime(new Date(now + 6 * 60 * 1000))
       try {
@@ -1625,6 +1829,30 @@ describe("plugin page WebSocket security and lifecycle", () => {
       clearPluginPageState()
       clearWebhookState()
     }
+  })
+})
+
+describe("page redirect rewriting", () => {
+  test("keeps root-absolute redirects inside the proxy prefix without touching external or already-prefixed targets", () => {
+    const prefix = "/api/pages/_frame/tok123"
+    expect(rewritePageRedirectLocation("/app", prefix)).toBe(
+      "/api/pages/_frame/tok123/app",
+    )
+    expect(rewritePageRedirectLocation("/app?tab=1#top", prefix)).toBe(
+      "/api/pages/_frame/tok123/app?tab=1#top",
+    )
+    expect(rewritePageRedirectLocation("/", prefix)).toBe(
+      "/api/pages/_frame/tok123/",
+    )
+    expect(
+      rewritePageRedirectLocation("/api/pages/_frame/tok123/app", prefix),
+    ).toBeNull()
+    expect(
+      rewritePageRedirectLocation("https://example.com/x", prefix),
+    ).toBeNull()
+    expect(rewritePageRedirectLocation("//evil.example/x", prefix)).toBeNull()
+    expect(rewritePageRedirectLocation("relative/path", prefix)).toBeNull()
+    expect(rewritePageRedirectLocation(null, prefix)).toBeNull()
   })
 })
 

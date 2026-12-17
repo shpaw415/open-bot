@@ -1,0 +1,18 @@
+{
+  "name": "@open-bot/nav-dom",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./privacy": "./src/privacy.ts",
+    "./receipts": "./src/receipts.ts",
+    "./probe": "./src/probe.ts",
+    "./action": "./src/action.ts",
+    "./frame-bundle": "./src/frame-agent.generated.ts"
+  },
+  "scripts": {
+    "build:frame": "bun scripts/build-frame-agent.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

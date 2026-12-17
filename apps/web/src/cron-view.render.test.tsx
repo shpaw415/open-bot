@@ -717,4 +717,90 @@ describe("CronView — one-shot edit (R04, rendered)", () => {
       ;(globalThis as any).WebSocket = RealSocket
     }
   })
+
+  test("toolbar aligns action buttons together, places desktop help below, and simplifies technical job errors", async () => {
+    const RealSocket = (globalThis as any).WebSocket
+    ;(globalThis as any).WebSocket = class {
+      close() {}
+    }
+    const rawError =
+      "ECONNRESET: The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"
+    const restoreFetch = installFetch({
+      jobs: [
+        {
+          ...oneShotJob,
+          id: "j-net",
+          name: "veille-ia",
+          lastError: rawError,
+        },
+        {
+          ...oneShotJob,
+          id: "j-plain",
+          name: "sync-docs",
+          lastError: "Erreur de synchronisation",
+        },
+      ],
+    })
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    act(() => {
+      root.render(
+        <StrictMode>
+          <CronView me={{ ...me, language: "fr" }} />
+        </StrictMode>,
+      )
+    })
+    try {
+      await flush(80)
+      const tools = must(container.querySelector(".automation-tools"))
+      const actions = must(tools.querySelector(".automation-actions"))
+      const actionLabels = Array.from(actions.querySelectorAll("button")).map(
+        (b) => b.getAttribute("aria-label") || b.textContent?.trim(),
+      )
+      expect(actionLabels).toEqual([
+        "Nouvelle automatisation",
+        "Enseigner par écrit",
+        "Recharger les automatisations",
+      ])
+      // The collapsible desktop help lives outside the horizontal toolbar row.
+      expect(tools.querySelector("details.ob-teach-help")).toBeNull()
+      const help = must(
+        container.querySelector(".ob-teach-panel details.ob-teach-help"),
+      )
+      expect(help.hasAttribute("open")).toBe(false)
+      expect(help.querySelector("summary")?.textContent).toContain(
+        "Comment faire une démonstration sur le bureau",
+      )
+
+      // Technical errors show a plain-language message first and tuck raw details in a collapsed disclosure.
+      const cards = Array.from(container.querySelectorAll(".automation-card"))
+      const netCard = must(
+        cards.find((c) => c.textContent?.includes("veille-ia")),
+      )
+      const primaryError = must(
+        netCard.querySelector(".automation-error > span, .automation-error > p"),
+      )
+      expect(primaryError.textContent).toBe(
+        "La connexion avec l’assistant a été interrompue. Réessayez maintenant ou attendez la prochaine exécution.",
+      )
+      const techDetails = must(
+        netCard.querySelector("details.automation-error-details"),
+      )
+      expect(techDetails.hasAttribute("open")).toBe(false)
+      expect(techDetails.querySelector("code")?.textContent).toBe(rawError)
+
+      // Already-plain errors render directly without a technical details toggle.
+      const plainCard = must(
+        cards.find((c) => c.textContent?.includes("sync-docs")),
+      )
+      expect(plainCard.textContent).toContain("Erreur de synchronisation")
+      expect(plainCard.querySelector("details.automation-error-details")).toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+      restoreFetch()
+      ;(globalThis as any).WebSocket = RealSocket
+    }
+  })
 })

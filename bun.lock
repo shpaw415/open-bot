@@ -16,6 +16,7 @@
       "dependencies": {
         "@open-bot/ai": "workspace:*",
         "@open-bot/db": "workspace:*",
+        "@open-bot/nav-dom": "workspace:*",
         "@open-bot/plugin-kit": "workspace:*",
       },
     },
@@ -85,6 +86,7 @@
       "dependencies": {
         "@material-design-icons/svg": "0.14.13",
         "@monaco-editor/react": "4.7.0",
+        "@open-bot/nav-dom": "workspace:*",
         "@shpaw415/mui-lite": "0.1.12",
         "@xterm/addon-fit": "0.11.0",
         "@xterm/xterm": "6.0.0",
@@ -134,6 +136,10 @@
       "devDependencies": {
         "drizzle-kit": "^0.31.11",
       },
+    },
+    "packages/nav-dom": {
+      "name": "@open-bot/nav-dom",
+      "version": "0.0.0",
     },
     "packages/plugin-kit": {
       "name": "@open-bot/plugin-kit",
@@ -370,6 +376,8 @@
     "@open-bot/doc": ["@open-bot/doc@workspace:apps/doc"],
 
     "@open-bot/marketplace": ["@open-bot/marketplace@workspace:apps/marketplace"],
+
+    "@open-bot/nav-dom": ["@open-bot/nav-dom@workspace:packages/nav-dom"],
 
     "@open-bot/plugin-kit": ["@open-bot/plugin-kit@workspace:packages/plugin-kit"],
 

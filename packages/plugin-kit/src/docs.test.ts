@@ -415,8 +415,12 @@ describe("docs drift", () => {
       for (const limit of limits) {
         expect(doc.includes(limit), `${name}: ${limit}`).toBe(true)
       }
-      expect(doc, `${name}: private backups`).toContain("desktop backup includes")
-      expect(doc, `${name}: shared backups`).toContain("with the control database")
+      expect(doc, `${name}: private backups`).toContain(
+        "desktop backup includes",
+      )
+      expect(doc, `${name}: shared backups`).toContain(
+        "with the control database",
+      )
     }
     // The files live where the docs say, and uninstall removes them.
     const control = (file: string) =>
@@ -601,7 +605,10 @@ describe("docs drift", () => {
       cliSource,
       "install needs confirmation but stdin is not a terminal — re-run with --yes",
     )
-    cites(control("plugins.ts"), '!confirm && (currentPolicy === "manual" || needsMessageConsent(')
+    cites(
+      control("plugins.ts"),
+      '!confirm && (currentPolicy === "manual" || needsMessageConsent(',
+    )
     cites(pluginSkill, "re-run with `--yes` once they agree")
     // The two sentences that were wrong: a dialog the agent never shows,
     // and a flag said to work only under another policy.
@@ -940,5 +947,27 @@ describe("docs drift", () => {
     expect(mdx).toContain("capped at 32 per plugin")
     expect(cli).toContain('if (url.pathname === "/api/ws")')
     expect(cli).toContain('new URL("api/ws", document.baseURI)')
+  })
+
+  test("scaffold, reference server, and page docs stay in sync on opaque-frame CORS (#395)", () => {
+    const pagesTheme = readFileSync(
+      seedSkill("plugin-creator/pages-theme.md"),
+      "utf8",
+    )
+    const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+    const stockServer = readFileSync(
+      join(repoRoot, "examples/stock-dashboard/server/server.ts"),
+      "utf8",
+    )
+
+    for (const src of [cli, stockServer, pluginPages]) {
+      expect(src).toContain("const withCors =")
+      expect(src).toContain('if (req.method === "OPTIONS")')
+      expect(src).toContain("development: false")
+    }
+    expect(pagesTheme).toContain("withCors()")
+    expect(pagesTheme).toContain("Origin: null")
+    expect(pagesTheme).toContain("Access-Control-Allow-Credentials: true")
   })
 })

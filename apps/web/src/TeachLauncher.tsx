@@ -1,6 +1,7 @@
 import Button from "@shpaw415/mui-lite/Button"
-import { useEffect, useState } from "react"
+import { type ReactNode, useEffect, useState } from "react"
 import { api, type Me } from "./api"
+import { ChevronRightIcon } from "./icons"
 import { useTeamMode } from "./team"
 import { TeachDialog } from "./TeachDialog"
 import {
@@ -10,7 +11,11 @@ import {
   type TeachDraft,
 } from "./teach-drafts"
 
-type Props = { me: Me; onScheduled: () => void }
+type Props = {
+  me: Me
+  onScheduled: () => void
+  children?: (parts: { trigger: ReactNode; panel: ReactNode }) => ReactNode
+}
 
 const cli = new Set(["claude-code", "muse-code", "antigravity", "codex"])
 type Model = { providerID: string; modelID: string }
@@ -53,11 +58,15 @@ function useTeachModels(enabled: boolean, role: Me["role"]) {
   }
 }
 
-export function TeachLauncher({ me, onScheduled }: Props) {
-  return <AccountLauncher key={me.id} me={me} onScheduled={onScheduled} />
+export function TeachLauncher({ me, onScheduled, children }: Props) {
+  return (
+    <AccountLauncher key={me.id} me={me} onScheduled={onScheduled}>
+      {children}
+    </AccountLauncher>
+  )
 }
 
-function AccountLauncher({ me, onScheduled }: Props) {
+function AccountLauncher({ me, onScheduled, children }: Props) {
   const fr = me.language === "fr"
   const t = (en: string, french: string) => (fr ? french : en)
   const [editor, setEditor] = useState<"new" | TeachDraft | null>(null)
@@ -106,34 +115,33 @@ function AccountLauncher({ me, onScheduled }: Props) {
     setFailed(false)
     setSaved(null)
   }
-  return (
-    <section
-      aria-label={t("Teach Mode", "Mode apprentissage")}
-      style={{ minWidth: 0, overflowWrap: "anywhere" }}
-    >
-      <div className="ob-teach-row">
-        <Button variant="outlined" onClick={() => setEditor("new")}>
-          {t("Teach with text", "Enseigner par écrit")}
-        </Button>
-        {saved && (
-          <>
-            <Button onClick={resume}>
+  const trigger = (
+    <Button size="small" variant="outlined" onClick={() => setEditor("new")}>
+      {t("Teach with text", "Enseigner par écrit")}
+    </Button>
+  )
+  const panelContent = (
+    <>
+      {saved && (
+        <div className="ob-teach-draft">
+          <div className="ob-teach-row">
+            <Button size="small" variant="outlined" onClick={resume}>
               {t("Resume draft", "Reprendre le brouillon")}
             </Button>
-            <Button onClick={remove}>
+            <Button size="small" onClick={remove}>
               {t("Delete draft", "Supprimer le brouillon")}
             </Button>
-            <small>
-              {t("Expires", "Expire le")}{" "}
-              {new Date(saved.savedAt + draftLifetime).toLocaleString(
-                fr ? "fr" : "en",
-              )}
-            </small>
-          </>
-        )}
-      </div>
+          </div>
+          <small>
+            {t("Expires", "Expire le")}{" "}
+            {new Date(saved.savedAt + draftLifetime).toLocaleString(
+              fr ? "fr" : "en",
+            )}
+          </small>
+        </div>
+      )}
       {saved === undefined && (
-        <small role="alert">
+        <small className="ob-teach-alert" role="alert">
           {t(
             "Browser storage unavailable. You can still teach.",
             "Stockage du navigateur indisponible. Vous pouvez toujours enseigner.",
@@ -141,19 +149,27 @@ function AccountLauncher({ me, onScheduled }: Props) {
         </small>
       )}
       {failed && (
-        <small role="alert">
+        <small className="ob-teach-alert" role="alert">
           {t(
             "Could not delete the draft. Check storage and try again.",
             "Suppression impossible. Vérifiez le stockage et réessayez.",
           )}
         </small>
       )}
-      <details>
-        <summary style={{ cursor: "pointer" }}>
-          {t(
-            "How to demonstrate on the desktop",
-            "Comment faire une démonstration sur le bureau",
-          )}
+      <details className="ob-teach-help">
+        <summary>
+          <ChevronRightIcon
+            className="ob-teach-help-chevron"
+            width={16}
+            height={16}
+            aria-hidden="true"
+          />
+          <span>
+            {t(
+              "How to demonstrate on the desktop",
+              "Comment faire une démonstration sur le bureau",
+            )}
+          </span>
         </summary>
         <p>
           {t(
@@ -162,17 +178,47 @@ function AccountLauncher({ me, onScheduled }: Props) {
           )}
         </p>
       </details>
-      {editor && (
-        <TeachDialog
-          picker={picker}
-          account={me.id}
-          fr={fr}
-          demo={{ source: editor === "new" ? "" : editor.source, frames: [] }}
-          resume={editor === "new" ? undefined : editor}
-          onClose={() => setEditor(null)}
-          onScheduled={onScheduled}
-        />
-      )}
+    </>
+  )
+  const dialog = editor ? (
+    <TeachDialog
+      picker={picker}
+      account={me.id}
+      fr={fr}
+      demo={{ source: editor === "new" ? "" : editor.source, frames: [] }}
+      resume={editor === "new" ? undefined : editor}
+      onClose={() => setEditor(null)}
+      onScheduled={onScheduled}
+    />
+  ) : null
+
+  if (children) {
+    return (
+      <>
+        {children({
+          trigger,
+          panel: (
+            <section
+              aria-label={t("Teach Mode", "Mode apprentissage")}
+              className="ob-teach-panel"
+            >
+              {panelContent}
+            </section>
+          ),
+        })}
+        {dialog}
+      </>
+    )
+  }
+
+  return (
+    <section
+      aria-label={t("Teach Mode", "Mode apprentissage")}
+      className="ob-teach-launcher"
+    >
+      <div className="ob-teach-row">{trigger}</div>
+      {panelContent}
+      {dialog}
     </section>
   )
 }

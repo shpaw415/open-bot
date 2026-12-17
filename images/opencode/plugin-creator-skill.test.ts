@@ -5,6 +5,7 @@ import { join } from "node:path"
 const skillDir = join(import.meta.dir, "seed/skills/plugin-creator")
 const index = readFileSync(join(skillDir, "SKILL.md"), "utf8")
 const CARDS = [
+  "directive.md",
   "shape.md",
   "manifest.md",
   "tools-cron.md",
@@ -69,6 +70,20 @@ describe("plugin-creator seed skill", () => {
       "![council: <review-name>](open-bot://council/<review-name>)",
     )
     expect(read("testing.md")).toContain("review.md")
+    expect(read("publish.md")).toContain("review.md")
+    // audience adaptation, clarification, and DIRECTIVE.md blueprint
+    const directive = read("directive.md")
+    expect(directive).toContain("non-technical")
+    expect(directive).toContain("viking://~/memories/preferences/open-bot-setup.md")
+    expect(directive).toContain("openviking_find")
+    expect(directive).toContain("DIRECTIVE.md")
+    expect(directive).toContain("Do NOT add `DIRECTIVE.md` to `files[]`")
+    expect(directive).toContain("ob-ask")
+    // live landing, request-loop, navigation, and responsiveness verification + Bun production mode
+    expect(read("pages-theme.md")).toContain("development: false")
+    expect(read("pages-theme.md")).toContain("Avoid request and reload loops")
+    expect(read("pages-theme.md")).toContain("In-dashboard navigation")
+    expect(read("pages-theme.md")).toContain("scrollWidth")
     expect(read("testing.md")).toContain("ob-plugin dev")
     expect(read("testing.md")).toContain("stageUrl")
     expect(read("testing.md")).toContain("diagnosticsUrl")
@@ -79,7 +94,23 @@ describe("plugin-creator seed skill", () => {
     expect(read("testing.md")).toContain(
       "ob-chrome --session SESSION console --frame --level error",
     )
-    expect(read("publish.md")).toContain("review.md")
+    expect(read("testing.md")).toContain("request-loop")
+    expect(read("testing.md")).toContain("/_bun/hmr")
+    expect(read("testing.md")).toContain("In-dashboard navigation")
+    expect(read("testing.md")).toContain("scrollWidth")
+    expect(read("testing.md")).toContain("viewport mobile")
+    // Guided tour enforcement for kind:app tabs
+    expect(directive).toContain("Guided Tour Plan (REQUIRED")
+    expect(read("pages-theme.md")).toContain("Guided tour (enforced")
+    expect(read("pages-theme.md")).toContain("dashboard.tours")
+    expect(read("pages-theme.md")).toContain("openbot?.tours?.offer")
+    expect(read("testing.md")).toContain("ob-tour validate")
+    expect(read("testing.md")).toContain("Gate D — Guided tour")
+    expect(review).toContain("Guided tour (enforced")
+    // Directive reviewer role in review.md
+    expect(review).toContain('--role "Directive"')
+    expect(review).toContain("DIRECTIVE.md")
+    expect(review).toContain("In-dashboard navigation")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")
   })

@@ -1,6 +1,7 @@
 FROM oven/bun:1.4 AS plugin-dev-build
 WORKDIR /build
 COPY packages/plugin-kit/ packages/plugin-kit/
+COPY packages/nav-dom/ packages/nav-dom/
 COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
@@ -8,6 +9,7 @@ COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts 
 # Resolve the dependency-free workspace package without installing the monorepo.
 RUN mkdir -p node_modules/@open-bot \
     && ln -s /build/packages/plugin-kit node_modules/@open-bot/plugin-kit \
+    && ln -s /build/packages/nav-dom node_modules/@open-bot/nav-dom \
     && bun build --target=bun scripts/plugin-dev.ts --outfile /build/plugin-dev.js \
     && bun build --target=bun scripts/preview-frame.ts --outfile /build/preview-frame.js
 
@@ -52,7 +54,9 @@ RUN curl -fsSL https://opencode.ai/install | bash \
     && cp -a /root/.opencode /opt/opencode \
     && chmod -R a+rX /opt/opencode \
     && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
-    && useradd --create-home --shell /bin/bash agent
+    && useradd --create-home --shell /bin/bash agent \
+    && mkdir -p /home/agent/.bun/install/cache \
+    && chown -R agent:agent /home/agent/.bun
 
 # Local plugins make OpenCode install its matching SDK on first use. Keep
 # the lock and complete dependency tree outside both persistent volumes.
@@ -162,6 +166,8 @@ COPY images/opencode/apply-agent-cap.sh /opt/open-bot/apply-agent-cap.sh
 COPY images/opencode/watchdog-daemon.ts /opt/open-bot/watchdog-daemon.ts
 COPY apps/control/src/watchdog-rules.ts /opt/open-bot/watchdog-rules.ts
 COPY apps/control/src/nav /opt/open-bot/nav
+COPY packages/nav-dom /opt/open-bot/node_modules/@open-bot/nav-dom
+RUN bun -e 'await import("/opt/open-bot/nav/page.ts"); await import("/opt/open-bot/nav/chrome.ts")'
 COPY apps/control/src/cli-bridge /opt/open-bot/cli-bridge
 COPY images/opencode/cli-status.sh /opt/open-bot/cli-status.sh
 COPY images/opencode/seed-muse.sh /opt/open-bot/seed-muse.sh
@@ -209,7 +215,7 @@ RUN ln -s /usr/bin/ob-sandbox /usr/local/bin/ob-sandbox \
 RUN LC_ALL=C apt-mark showmanual | LC_ALL=C sort > /opt/open-bot/apt-baseline \
      && chmod 755 /usr/local/bin/ob-vnc /usr/local/bin/ob-app /usr/local/bin/ob-process /usr/local/bin/ob-nav /usr/local/bin/ob-system1 /usr/local/bin/ob-cron /usr/local/bin/ob-persona /usr/local/bin/ob-project /usr/local/bin/ob-report /usr/local/bin/ob-thread /usr/local/bin/ob-media /usr/local/bin/ob-api-key /usr/local/bin/ob-config /usr/local/bin/ob-page /usr/local/bin/ob-plugin /usr/local/bin/ob-backup /usr/local/bin/ob-reset /usr/local/bin/ob-preview /usr/local/bin/ob-memory /usr/local/bin/ob-tab-sweep /usr/local/bin/ob-pages-logs /opt/open-bot/ob-pages-logs.ts /opt/open-bot/preview-server.ts /opt/open-bot/preview-spawn.ts /usr/local/bin/agy \
     && cp -a /usr/local /opt/image-usr-local \
-    && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/open-bot-agent \
+    && printf 'Defaults:agent always_set_home\nagent ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/open-bot-agent \
     && chmod 440 /etc/sudoers.d/open-bot-agent \
     && visudo -cf /etc/sudoers.d/open-bot-agent \
       && chmod 755 /opt/open-bot/cli-status.sh /opt/open-bot/seed-muse.sh /opt/open-bot/cli-bridge/server.ts /opt/open-bot/cli-bridge/providers.ts /opt/open-bot/cli-bridge/harness.ts /opt/open-bot/cli-bridge/session.ts /opt/open-bot/cli-bridge/apply-config.ts /opt/open-bot/cli-bridge/antigravity.ts /usr/local/bin/agy \

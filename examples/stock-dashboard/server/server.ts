@@ -51,7 +51,8 @@ const ownerAuthorized = (req: Request) =>
   expectedOwner !== "" &&
   expectedOwner !== "dev-preview" &&
   req.headers.get("x-open-bot-owner-token") === expectedOwner
-const notesAuthorized = (req: Request) => authorized(req) || ownerAuthorized(req)
+const notesAuthorized = (req: Request) =>
+  authorized(req) || ownerAuthorized(req)
 
 // The plugin's synced database (dashboard.database), from the page server:
 // through the control plane, with the page token — it says which user's
@@ -114,169 +115,230 @@ function summary() {
   }
 }
 
-// The "/" route. Frozen installs serve the control plane's standalone bundle
-// file (a plain Response); local checkouts import index.html live — Bun
-// bundles app.ts and styles.css into it and hot-reloads on edits. The HTML
-// import only works as a static routes value, so the table branches on the
-// mode before the server starts.
 // The "/" route (and "/notes", the page a chat action opens — the same
 // bundle: app.ts reads the path). Frozen installs serve the control plane's
-// standalone bundle file (a plain Response); local checkouts import
-// index.html live — Bun bundles app.ts and styles.css into it and
-// hot-reloads on edits. The HTML import only works as a static routes
-// value, so the table branches on the mode before the server starts.
+// standalone bundle file (scoped to GET/HEAD so OPTIONS falls through to
+// fetch); local checkouts import index.html live — Bun bundles app.ts and
+// styles.css into it and hot-reloads on edits. The HTML import only works as
+// a static routes value, so the table branches on the mode before start.
+// Sandboxed plugin frames run on an opaque origin (Origin: null). Wrap HTTP
+// responses with wildcard non-credentialed CORS headers and answer OPTIONS
+// preflights before the token gate (the dashboard frame proxy replaces ACAO
+// with credentialed origin reflection).
+const blockedCorsHeaders = new Set([
+  "authorization",
+  "cookie",
+  "x-open-bot-page-token",
+  "x-open-bot-owner-token",
+  "x-open-bot-webhook-secret",
+])
+const corsHeaderToken = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const allowHeadersFor = (raw: string | null): string => {
+  if (!raw || raw.length > 512) return "content-type"
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (const part of raw.split(",")) {
+    const name = part.trim()
+    if (!name || !corsHeaderToken.test(name)) return "content-type"
+    const lower = name.toLowerCase()
+    if (blockedCorsHeaders.has(lower) || seen.has(lower)) continue
+    seen.add(lower)
+    kept.push(name)
+  }
+  return kept.length > 0 ? kept.join(", ") : "content-type"
+}
+const withCors = (res: Response, req?: Request): Response => {
+  const headers = new Headers(res.headers)
+  headers.set("access-control-allow-origin", "*")
+  if (req?.method === "OPTIONS") {
+    headers.set(
+      "access-control-allow-methods",
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    )
+    const asked = req.headers.get("access-control-request-headers")
+    headers.set("access-control-allow-headers", allowHeadersFor(asked))
+    headers.set("vary", "Access-Control-Request-Headers")
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  })
+}
+
 const routes = process.env.OPEN_BOT_PAGE_UI
   ? {
-      "/": () =>
-        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
-      "/notes": () =>
-        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
+      "/": {
+        GET: (req: Request) =>
+          withCors(
+            new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+            req,
+          ),
+      },
+      "/notes": {
+        GET: (req: Request) =>
+          withCors(
+            new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+            req,
+          ),
+      },
     }
   : await import("./index.html").then((m) => ({
       "/": m.default,
       "/notes": m.default,
     }))
 
+async function handleRequest(req: Request): Promise<Response | undefined> {
+  const url = new URL(req.url)
+
+  if (url.pathname === "/healthz") return new Response("ok")
+  const badge =
+    url.pathname === "/api/action-badge" &&
+    url.searchParams.get("action") === "open-notes" &&
+    req.method === "GET"
+  if (url.pathname !== "/api/notes" && !authorized(req))
+    return new Response("unauthorized", { status: 401 })
+
+  if (url.pathname === "/mentions") {
+    // The control plane injects the dashboard's language (Config page →
+    // Langue) on every proxied request — localize with it, never ask the
+    // user to pick inside the plugin.
+    const fr = req.headers.get("x-open-bot-language") === "fr"
+    return Response.json({
+      items: items.map((item) => ({
+        name: item.name,
+        description: fr ? `${item.qty} en stock` : `${item.qty} in stock`,
+        aliases: [String(item.id)],
+        hint: fr
+          ? `id d’article ${item.id} ; ajoutez ou retirez-le sur la page Stock`
+          : `stock item id ${item.id}; add or remove it on the Stock dashboard page`,
+      })),
+    })
+  }
+
+  if (url.pathname === "/api/summary") return Response.json(summary())
+
+  // The conversation's notes, read by the page server. Which conversation
+  // is the page's own statement: the dashboard's frame bridge puts the
+  // conversation the page was opened for on its requests
+  // (x-open-bot-thread; the title and persona ride along, percent-encoded).
+  if (badge || url.pathname === "/api/notes") {
+    if (!notesAuthorized(req))
+      return new Response("unauthorized", { status: 401 })
+    const thread = req.headers.get("x-open-bot-thread") ?? ""
+    if (!thread) {
+      return Response.json({ error: "thread is required" }, { status: 400 })
+    }
+    try {
+      if (badge) {
+        const result = (await db("query", {
+          sql: "SELECT COUNT(*) FROM notes WHERE thread_id = ?",
+          params: [thread],
+        })) as { rows?: [number][] }
+        return Response.json({ count: result.rows?.[0]?.[0] })
+      }
+      const reply = (await db("query", {
+        sql: "SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC, id",
+        params: [thread],
+      })) as { columns?: string[]; rows?: [string, string][]; error?: string }
+      if (!reply.rows) {
+        return Response.json(
+          { error: reply.error ?? "no answer" },
+          { status: 502 },
+        )
+      }
+      return Response.json({
+        notes: reply.rows.map(([id, body]) => ({ id, body })),
+      })
+    } catch {
+      return Response.json(
+        { error: "the plugin database is not reachable from here" },
+        { status: 502 },
+      )
+    }
+  }
+
+  if (url.pathname === "/api/items" && req.method === "GET") {
+    return Response.json({ items })
+  }
+
+  if (url.pathname === "/api/items" && req.method === "POST") {
+    const body = (await req.json().catch(() => ({}))) ?? {}
+    const name = String(body.name ?? "").trim()
+    const qty = Number(body.qty ?? 0)
+    if (!name)
+      return Response.json({ error: "name is required" }, { status: 400 })
+    if (!Number.isFinite(qty) || qty < 0) {
+      return Response.json({ error: "qty must be a number" }, { status: 400 })
+    }
+    const item = { id: nextId++, name, qty: Math.round(qty) }
+    items.push(item)
+    broadcast()
+    return Response.json({ item }, { status: 201 })
+  }
+
+  const remove = url.pathname.match(/^\/api\/items\/(\d+)$/)
+  if (remove && req.method === "DELETE") {
+    const id = Number(remove[1])
+    const index = items.findIndex((item) => item.id === id)
+    if (index === -1)
+      return Response.json({ error: "not found" }, { status: 404 })
+    items.splice(index, 1)
+    broadcast()
+    return Response.json({ ok: true })
+  }
+
+  if (url.pathname === "/api/live") {
+    if (!ownerAuthorized(req)) return new Response("forbidden", { status: 403 })
+    if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const upgraded = server.upgrade(req)
+      if (upgraded) return undefined
+      return new Response("upgrade failed", { status: 400 })
+    }
+    // Server-sent events fallback for HTTP stream clients.
+    const encoder = new TextEncoder()
+    let client: SseClient
+    const stream = new ReadableStream({
+      start(controller) {
+        client = {
+          send: (line) => controller.enqueue(encoder.encode(line)),
+        }
+        sseClients.add(client)
+        client.send(`data: ${JSON.stringify({ items })}\n\n`)
+      },
+      cancel() {
+        sseClients.delete(client)
+      },
+    })
+    return new Response(stream, {
+      headers: {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+      },
+    })
+  }
+
+  return new Response("not found", { status: 404 })
+}
+
 const server = Bun.serve({
   port,
   development: false,
   routes,
   async fetch(req) {
-    const url = new URL(req.url)
-
-    if (url.pathname === "/healthz") return new Response("ok")
-    const badge =
-      url.pathname === "/api/action-badge" &&
-      url.searchParams.get("action") === "open-notes" &&
-      req.method === "GET"
-    if (url.pathname !== "/api/notes" && !authorized(req))
-      return new Response("unauthorized", { status: 401 })
-
-    if (url.pathname === "/mentions") {
-      // The control plane injects the dashboard's language (Config page →
-      // Langue) on every proxied request — localize with it, never ask the
-      // user to pick inside the plugin.
-      const fr = req.headers.get("x-open-bot-language") === "fr"
-      return Response.json({
-        items: items.map((item) => ({
-          name: item.name,
-          description: fr ? `${item.qty} en stock` : `${item.qty} in stock`,
-          aliases: [String(item.id)],
-          hint: fr
-            ? `id d’article ${item.id} ; ajoutez ou retirez-le sur la page Stock`
-            : `stock item id ${item.id}; add or remove it on the Stock dashboard page`,
-        })),
-      })
+    if (req.method === "OPTIONS") {
+      return withCors(new Response(null, { status: 204 }), req)
     }
-
-    if (url.pathname === "/api/summary") return Response.json(summary())
-
-    // The conversation's notes, read by the page server. Which conversation
-    // is the page's own statement: the dashboard's frame bridge puts the
-    // conversation the page was opened for on its requests
-    // (x-open-bot-thread; the title and persona ride along, percent-encoded).
-    if (badge || url.pathname === "/api/notes") {
-      if (!notesAuthorized(req))
-        return new Response("unauthorized", { status: 401 })
-      const thread = req.headers.get("x-open-bot-thread") ?? ""
-      if (!thread) {
-        return Response.json({ error: "thread is required" }, { status: 400 })
-      }
-      try {
-        if (badge) {
-          const result = (await db("query", {
-            sql: "SELECT COUNT(*) FROM notes WHERE thread_id = ?",
-            params: [thread],
-          })) as { rows?: [number][] }
-          return Response.json({ count: result.rows?.[0]?.[0] })
-        }
-        const reply = (await db("query", {
-          sql: "SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC, id",
-          params: [thread],
-        })) as { columns?: string[]; rows?: [string, string][]; error?: string }
-        if (!reply.rows) {
-          return Response.json(
-            { error: reply.error ?? "no answer" },
-            { status: 502 },
-          )
-        }
-        return Response.json({
-          notes: reply.rows.map(([id, body]) => ({ id, body })),
-        })
-      } catch {
-        return Response.json(
-          { error: "the plugin database is not reachable from here" },
-          { status: 502 },
-        )
-      }
+    try {
+      const res = await handleRequest(req)
+      return res ? withCors(res, req) : undefined
+    } catch {
+      return withCors(new Response("internal error", { status: 500 }), req)
     }
-
-    if (url.pathname === "/api/items" && req.method === "GET") {
-      return Response.json({ items })
-    }
-
-    if (url.pathname === "/api/items" && req.method === "POST") {
-      const body = (await req.json().catch(() => ({}))) ?? {}
-      const name = String(body.name ?? "").trim()
-      const qty = Number(body.qty ?? 0)
-      if (!name)
-        return Response.json({ error: "name is required" }, { status: 400 })
-      if (!Number.isFinite(qty) || qty < 0) {
-        return Response.json({ error: "qty must be a number" }, { status: 400 })
-      }
-      const item = { id: nextId++, name, qty: Math.round(qty) }
-      items.push(item)
-      broadcast()
-      return Response.json({ item }, { status: 201 })
-    }
-
-    const remove = url.pathname.match(/^\/api\/items\/(\d+)$/)
-    if (remove && req.method === "DELETE") {
-      const id = Number(remove[1])
-      const index = items.findIndex((item) => item.id === id)
-      if (index === -1)
-        return Response.json({ error: "not found" }, { status: 404 })
-      items.splice(index, 1)
-      broadcast()
-      return Response.json({ ok: true })
-    }
-
-    if (url.pathname === "/api/live") {
-      if (!ownerAuthorized(req))
-        return new Response("forbidden", { status: 403 })
-      if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
-        const upgraded = server.upgrade(req)
-        if (upgraded) return undefined
-        return new Response("upgrade failed", { status: 400 })
-      }
-      // Server-sent events fallback for HTTP stream clients.
-      const encoder = new TextEncoder()
-      let client: SseClient
-      const stream = new ReadableStream({
-        start(controller) {
-          client = {
-            send: (line) => controller.enqueue(encoder.encode(line)),
-          }
-          sseClients.add(client)
-          client.send(`data: ${JSON.stringify({ items })}\n\n`)
-        },
-        cancel() {
-          sseClients.delete(client)
-        },
-      })
-      return new Response(stream, {
-        headers: {
-          "content-type": "text/event-stream",
-          "cache-control": "no-cache",
-        },
-      })
-    }
-
-    return new Response("not found", { status: 404 })
   },
   websocket: {
     maxPayloadLength: 16_384,

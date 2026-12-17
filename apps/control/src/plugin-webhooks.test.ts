@@ -3,6 +3,7 @@ import type { Db, InstalledPlugin } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
 import {
   clearWebhookState,
+  forwardToPlugin,
   handlePluginWebhook,
   parseWebhookPath,
   publicPagesEnabled,
@@ -444,5 +445,59 @@ describe("plugin webhooks", () => {
     )
     expect(blocked?.status).toBe(404)
     expect(upgraded).toBe(false)
+  })
+
+  test("forwardToPlugin strips upstream wildcard CORS, Set-Cookie, and stale gzip headers (#395)", async () => {
+    const payload = JSON.stringify({ ok: true, data: "hook-body".repeat(20) })
+    const gzipped = Bun.gzipSync(Buffer.from(payload))
+    const upstream = Bun.serve({
+      port: 0,
+      fetch() {
+        return new Response(gzipped, {
+          headers: {
+            "content-type": "application/json",
+            "content-encoding": "gzip",
+            "content-length": String(gzipped.byteLength),
+            "access-control-allow-origin": "*",
+            "access-control-allow-methods": "GET, POST, OPTIONS",
+            "access-control-allow-headers": "content-type",
+            "access-control-allow-private-network": "true",
+            "set-cookie": "ob_session=forged; Path=/",
+          },
+        })
+      },
+    })
+    try {
+      const row = install({ userId: USER_ID, pluginId: "stock-pro" })
+      const url = new URL(
+        `http://control.test/hooks/${USER_ID}/stock-pro/api/ping`,
+      )
+      const res = await forwardToPlugin(
+        new Request(url.toString(), {
+          headers: { origin: "https://evil.example" },
+        }),
+        url,
+        row,
+        {
+          kind: "user",
+          userId: USER_ID,
+          pluginId: "stock-pro",
+          rest: "/api/ping",
+        },
+        { port: upstream.port ?? 0, token: "page-tok" },
+        undefined,
+        async () => `http://127.0.0.1:${upstream.port}`,
+      )
+      expect(res.status).toBe(200)
+      expect(res.headers.get("access-control-allow-origin")).toBeNull()
+      expect(res.headers.get("access-control-allow-methods")).toBeNull()
+      expect(res.headers.get("access-control-allow-headers")).toBeNull()
+      expect(res.headers.get("access-control-allow-private-network")).toBeNull()
+      expect(res.headers.get("set-cookie")).toBeNull()
+      expect(res.headers.get("content-encoding")).toBeNull()
+      expect(await res.json()).toEqual(JSON.parse(payload))
+    } finally {
+      upstream.stop(true)
+    }
   })
 })

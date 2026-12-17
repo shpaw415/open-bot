@@ -28,6 +28,7 @@ import { patchSearch, usePaneNav } from "./back-nav"
 import { PluginBadge } from "./ConfigList"
 import { type CronResult, CronResultsDialog } from "./CronResults"
 import { Chip } from "./chip"
+import { describeCronError } from "./cron-errors"
 import { cronError } from "./cron-validation"
 import {
   atMsToLocalInput,
@@ -502,7 +503,9 @@ export function CronView({
       // A failed load keeps the last good list and says so — never a fake
       // "no automations".
       setLoadError(
-        caught instanceof Error ? caught.message : "chargement impossible",
+        caught instanceof Error
+          ? describeCronError(caught.message).message
+          : "chargement impossible",
       )
     }).finally(() => {
       if (request !== jobsRequest.current) return
@@ -820,7 +823,7 @@ export function CronView({
       if (editId) endJob(editId)
       setFormError(
         caught instanceof Error
-          ? caught.message
+          ? describeCronError(caught.message).message
           : editId
             ? "échec de la modification"
             : "échec de la création",
@@ -844,7 +847,9 @@ export function CronView({
       )
       await loadJobs()
     } catch (caught) {
-      setError(`« ${cronDisplayName(job)} » : ${caught instanceof Error ? caught.message : "échec"}`)
+      setError(
+        `« ${cronDisplayName(job)} » : ${caught instanceof Error ? describeCronError(caught.message).message : "échec"}`,
+      )
     } finally {
       endJob(job.id)
     }
@@ -861,9 +866,11 @@ export function CronView({
       if (!response?.ok) throw new Error("Réponse inattendue du serveur.")
       setFeedback(`« ${cronDisplayName(job)} » : demande d’exécution acceptée.`)
     } catch (caught) {
-      setError(
-        `« ${cronDisplayName(job)} » : ${caught instanceof Error ? caught.message : "exécution non confirmée"}. Vérifiez les résultats avant de relancer.`,
-      )
+      const detail =
+        caught instanceof Error
+          ? describeCronError(caught.message).message
+          : "Exécution non confirmée. Vérifiez les résultats avant de relancer."
+      setError(`« ${cronDisplayName(job)} » : ${detail}`)
     } finally {
       await Promise.all([loadJobs(), loadNotices()])
       endJob(job.id)
@@ -881,7 +888,11 @@ export function CronView({
       setFeedback(`« ${cronDisplayName(target)} » supprimée.`)
       await Promise.all([loadJobs(), loadNotices()])
     } catch (caught) {
-      setDeleteError(caught instanceof Error ? caught.message : "échec")
+      setDeleteError(
+        caught instanceof Error
+          ? describeCronError(caught.message).message
+          : "échec",
+      )
     } finally {
       endJob(target.id)
     }
@@ -1056,15 +1067,34 @@ export function CronView({
             <DeleteIcon width={18} height={18} />
           </IconButton>
         </Stack>
-        {job.lastError ? (
-          <Typography
-            variant="caption"
-            color="error"
-            sx={{ display: "block", mt: 0.5 }}
-          >
-            {job.lastError}
-          </Typography>
-        ) : null}
+        {job.lastError ? (() => {
+          const summary = describeCronError(job.lastError)
+          return (
+            <div className="automation-error">
+              <Typography
+                variant="caption"
+                color="error"
+                sx={{ display: "block" }}
+              >
+                {summary.message}
+              </Typography>
+              {summary.technical ? (
+                <details className="automation-error-details">
+                  <summary>
+                    <ChevronRightIcon
+                      className="ob-teach-help-chevron"
+                      width={14}
+                      height={14}
+                      aria-hidden="true"
+                    />
+                    <span>Détails techniques</span>
+                  </summary>
+                  <code>{summary.technical}</code>
+                </details>
+              ) : null}
+            </div>
+          )
+        })() : null}
       </Paper>
     )
   }
@@ -1088,42 +1118,51 @@ export function CronView({
             </Button>
           </Alert>
         ) : null}
-        <div className="automation-tools" {...tourTarget('job.list')}>
-          <span>Heure locale : {localZone} · Expressions cron en UTC</span>
-          <Button
-            size="small"
-            variant="contained"
-            startIcon={<AddIcon />}
-            {...tourTarget('job.new')}
-            onClick={() => openForm()}
-          >
-            Nouvelle automatisation
-          </Button>
-          <TeachLauncher
-            me={me}
-            onScheduled={() => {
-              setJobQuery("")
-              setStatus("all")
-              setCategory("taught")
-              setHideMatches(false)
-              setFeedback("Automatisation apprise et planifiée.")
-              void loadJobs()
-            }}
-          />
-          <Tip title="Recharger les automatisations">
-            <IconButton
-              size="small"
-              aria-label="Recharger les automatisations"
-              disabled={loading}
-              onClick={() => {
-                void loadJobs()
-                void loadNotices()
-              }}
-            >
-              <RefreshIcon />
-            </IconButton>
-          </Tip>
-        </div>
+        <TeachLauncher
+          me={me}
+          onScheduled={() => {
+            setJobQuery("")
+            setStatus("all")
+            setCategory("taught")
+            setHideMatches(false)
+            setFeedback("Automatisation apprise et planifiée.")
+            void loadJobs()
+          }}
+        >
+          {({ trigger, panel }) => (
+            <div className="automation-header">
+              <div className="automation-tools" {...tourTarget('job.list')}>
+                <span>Heure locale : {localZone} · Expressions cron en UTC</span>
+                <div className="automation-actions">
+                  <Button
+                    size="small"
+                    variant="contained"
+                    startIcon={<AddIcon />}
+                    {...tourTarget('job.new')}
+                    onClick={() => openForm()}
+                  >
+                    Nouvelle automatisation
+                  </Button>
+                  {trigger}
+                  <Tip title="Recharger les automatisations">
+                    <IconButton
+                      size="small"
+                      aria-label="Recharger les automatisations"
+                      disabled={loading}
+                      onClick={() => {
+                        void loadJobs()
+                        void loadNotices()
+                      }}
+                    >
+                      <RefreshIcon />
+                    </IconButton>
+                  </Tip>
+                </div>
+              </div>
+              {panel}
+            </div>
+          )}
+        </TeachLauncher>
         {jobs.length > 0 ? (
           <>
             <fieldset className="automation-overview" aria-label="Filtrer par état">

@@ -1687,7 +1687,9 @@ async function startDesktopInner(
   const [agentReady, computerReady, memoryReady] = await Promise.all([
     imageReady(opencodeImage),
     imageReady(computerImage),
-    !sharedViking || sharedViking.mode === "managed" ? imageReady(vikingImage) : true,
+    !sharedViking || sharedViking.mode === "managed"
+      ? imageReady(vikingImage)
+      : true,
   ])
   if (!agentReady || !computerReady) {
     throw new HttpError(
@@ -2051,7 +2053,9 @@ export async function stopDesktop(userId: string) {
 }
 
 async function stopDesktopInner(userId: string) {
-  await desktopStoppingHook?.(userId).catch(() => console.warn("Desktop stop hook failed"))
+  await desktopStoppingHook?.(userId).catch(() =>
+    console.warn("Desktop stop hook failed"),
+  )
   markSlept(userId)
   stopFileWatch(userId)
   const n = names(userId)
@@ -2394,7 +2398,8 @@ async function killOpencode(userId: string, strict = false) {
     undefined,
     30_000,
   )
-  if (strict && result.code !== 0) throw new Error("opencode restart unconfirmed")
+  if (strict && result.code !== 0)
+    throw new Error("opencode restart unconfirmed")
 }
 
 // True when the desktop's opencode server answers /session/status. A server
@@ -3037,9 +3042,11 @@ export async function syncOpenAiBrokerConfig(
   if (!applyOpenAiBrokerToOpencodeConfig(config, active)) {
     return false
   }
-  if (!await writeOpencodeConfig(userId, config)) throw new Error("broker config write failed")
+  if (!(await writeOpencodeConfig(userId, config)))
+    throw new Error("broker config write failed")
   const readback = await readOpencodeConfig(userId)
-  if (!readback || applyOpenAiBrokerToOpencodeConfig(readback, active)) throw new Error("broker config unverified")
+  if (!readback || applyOpenAiBrokerToOpencodeConfig(readback, active))
+    throw new Error("broker config unverified")
   return true
 }
 
@@ -3064,10 +3071,11 @@ async function writeOpencodeAuthFile(
       "-c",
       'script=/opt/open-bot/apply-opencode-auth.sh; grep -q brokerVerified "$script" || exit 78; exec sh "$script"',
     ],
-    JSON.stringify({entries: {}, brokerEdit: {expected, next: auth}}),
+    JSON.stringify({ entries: {}, brokerEdit: { expected, next: auth } }),
     15_000,
   )
-  if (result.code !== 0 || result.stdout.trim() !== '{"brokerVerified":true}') throw new Error("broker auth write failed")
+  if (result.code !== 0 || result.stdout.trim() !== '{"brokerVerified":true}')
+    throw new Error("broker auth write failed")
   return true
 }
 
@@ -3111,8 +3119,11 @@ export async function restoreOpenAiOauthAuth(
     !Array.isArray(entry) &&
     (entry as { type?: unknown }).type === "api" &&
     (entry as { key?: unknown }).key === brokerToken
-  if (entry !== undefined && !isBroker) return (entry as {type?:string})?.type === "oauth" &&
-    (entry as {refresh?:string}).refresh === oauth.refresh
+  if (entry !== undefined && !isBroker)
+    return (
+      (entry as { type?: string })?.type === "oauth" &&
+      (entry as { refresh?: string }).refresh === oauth.refresh
+    )
   const next = {
     ...auth,
     openai: {
@@ -3357,7 +3368,9 @@ export async function captureOpencodeAuth(
   const n = names(userId)
   // Boot merges team credentials into this file before we could capture it.
   if (!(await isRunning(n.opencode)))
-    return options?.allowSleeping ? readOpencodeAuthFromVolume(userId, true) : null
+    return options?.allowSleeping
+      ? readOpencodeAuthFromVolume(userId, true)
+      : null
   const result = await sh(
     [
       "docker",
@@ -3367,8 +3380,12 @@ export async function captureOpencodeAuth(
       "-e",
       "HOME=/home/agent",
       n.opencode,
-      ...(options?.missingAsEmpty ? ["sh", "-c",
-        'file="$HOME/.local/share/opencode/auth.json"; if [ -e "$file" ] || [ -L "$file" ]; then cat "$file"; else printf "{}"; fi']
+      ...(options?.missingAsEmpty
+        ? [
+            "sh",
+            "-c",
+            'file="$HOME/.local/share/opencode/auth.json"; if [ -e "$file" ] || [ -L "$file" ]; then cat "$file"; else printf "{}"; fi',
+          ]
         : ["cat", "/home/agent/.local/share/opencode/auth.json"]),
     ],
     undefined,
@@ -3409,8 +3426,9 @@ export async function syncOpencodeAuth(
       "-e",
       "HOME=/home/agent",
       n.opencode,
-      "sh", "-c",
-       'script=/opt/open-bot/apply-opencode-auth.sh; grep -q "openaiBlocked=" "$script" || exit 78; exec sh "$script"',
+      "sh",
+      "-c",
+      'script=/opt/open-bot/apply-opencode-auth.sh; grep -q "openaiBlocked=" "$script" || exit 78; exec sh "$script"',
     ],
     JSON.stringify({ entries, verify: true, adminGrant, legacy }),
     120_000,
@@ -3424,18 +3442,36 @@ export async function syncOpencodeAuth(
     }
     throw new Error("could not reconcile opencode auth")
   }
-  let parsed: { changed?: string[]; verified?: boolean; blocked?: number; legacyChecked?: boolean; openaiBlocked?: boolean }
+  let parsed: {
+    changed?: string[]
+    verified?: boolean
+    blocked?: number
+    legacyChecked?: boolean
+    openaiBlocked?: boolean
+  }
   try {
     parsed = JSON.parse(result.stdout)
   } catch {
     throw new Error("invalid auth receipt")
   }
-  if (parsed?.verified !== true || parsed.legacyChecked !== true || !Array.isArray(parsed.changed) ||
-    !parsed.changed.every(id => typeof id === "string") ||
-    typeof parsed.openaiBlocked !== "boolean" || (parsed.openaiBlocked && !parsed.blocked) ||
-    !Number.isSafeInteger(parsed.blocked) || Number(parsed.blocked) < 0 || Number(parsed.blocked) > Object.keys(entries).length)
+  if (
+    parsed?.verified !== true ||
+    parsed.legacyChecked !== true ||
+    !Array.isArray(parsed.changed) ||
+    !parsed.changed.every((id) => typeof id === "string") ||
+    typeof parsed.openaiBlocked !== "boolean" ||
+    (parsed.openaiBlocked && !parsed.blocked) ||
+    !Number.isSafeInteger(parsed.blocked) ||
+    Number(parsed.blocked) < 0 ||
+    Number(parsed.blocked) > Object.keys(entries).length
+  )
     throw new Error("unverified auth receipt")
-  return { changed: parsed.changed, ...(parsed.blocked ? { blocked: true, openaiBlocked: parsed.openaiBlocked } : {}) }
+  return {
+    changed: parsed.changed,
+    ...(parsed.blocked
+      ? { blocked: true, openaiBlocked: parsed.openaiBlocked }
+      : {}),
+  }
 }
 
 export type PluginToolFile = {
@@ -3685,11 +3721,57 @@ export async function runPluginInitCommands(
       output: "desktop is not running",
     }
   }
+  const runFindChown = (roots: string[], timeoutMs: number) =>
+    // Plugin commands run as root; make sure anything they dropped into the
+    // agent's own directories stays writable by the agent — even if a setup
+    // command failed or timed out midway (#394). Only entries that are not
+    // already agent:agent are touched: a chown rewrites the ctime of every file
+    // it visits, and desktop file guards compare ctime (#337). `-h` changes
+    // symlinks themselves, never targets (preventing dangling-link failures).
+    sh(
+      [
+        "docker",
+        "exec",
+        n.opencode,
+        "find",
+        ...roots,
+        "(",
+        "!",
+        "-user",
+        "agent",
+        "-o",
+        "!",
+        "-group",
+        "agent",
+        ")",
+        "-exec",
+        "chown",
+        "-h",
+        "agent:agent",
+        "{}",
+        "+",
+      ],
+      undefined,
+      timeoutMs,
+    ).catch(() => {})
+  const repairOwnership = async () => {
+    // Repair small critical paths first so a large workspace tree can never
+    // starve ~/.bun or the init log under a timeout (#394).
+    await runFindChown(
+      ["/home/agent/.bun", "/home/agent/.open-bot/plugin-init"],
+      15_000,
+    )
+    await runFindChown(
+      ["/home/agent/workspace", "/home/agent/plugins-create"],
+      60_000,
+    )
+  }
   const echoed = commands.map((command) => command.replaceAll("\n", " "))
   const script = [
     "set -e -o pipefail",
-    "mkdir -p /home/agent/.open-bot/plugin-init",
+    "install -d -o agent -g agent /home/agent/.open-bot/plugin-init",
     `log=/home/agent/.open-bot/plugin-init/${pluginId}.log`,
+    'touch "$log" && chown agent:agent "$log"',
     'exec > >(tee -a "$log") 2>&1',
     `echo "=== plugin ${pluginId} ${label} at $(date -Is) ==="`,
     ...commands.flatMap((command, index) => [
@@ -3708,6 +3790,17 @@ export async function runPluginInitCommands(
         "-i",
         "-e",
         "HOME=/home/agent",
+        // Keep root-invoked package manager caches out of /home/agent so a
+        // plugin setup command cannot leave root-owned cache files for the
+        // agent user (#394). disk-cleanup.sh prunes these /root caches.
+        "-e",
+        "BUN_INSTALL_CACHE_DIR=/root/.bun/install/cache",
+        "-e",
+        "npm_config_cache=/root/.npm",
+        "-e",
+        "PIP_CACHE_DIR=/root/.cache/pip",
+        "-e",
+        "XDG_CACHE_HOME=/root/.cache",
         n.opencode,
         "bash",
         "-s",
@@ -3766,45 +3859,6 @@ export async function runPluginInitCommands(
     const [stdout, stderr, code] = raced.value
     const output = `${stdout}\n${stderr}`.trim()
     const ok = code === 0 && !timedOut
-    if (ok) {
-      // Plugin commands run as root; make sure anything they dropped into the
-      // agent's own directories stays writable by the agent. Only entries
-      // that are not already agent:agent are touched: a chown rewrites the
-      // ctime of every file it visits, and the file guards on the desktop
-      // compare ctime, so a blanket `chown -R` made every file in both trees
-      // look changed to the sessions editing them (#337). `-h` keeps what
-      // `chown -R` did with a symlink: it changes the link, never its
-      // target. Without it a link left by a root setup script would be
-      // followed — to a system file, or nowhere: a dangling one fails the
-      // command.
-      sh(
-        [
-          "docker",
-          "exec",
-          n.opencode,
-          "find",
-          "/home/agent/workspace",
-          "/home/agent/plugins-create",
-          "(",
-          "!",
-          "-user",
-          "agent",
-          "-o",
-          "!",
-          "-group",
-          "agent",
-          ")",
-          "-exec",
-          "chown",
-          "-h",
-          "agent:agent",
-          "{}",
-          "+",
-        ],
-        undefined,
-        120_000,
-      ).catch(() => {})
-    }
     return {
       ran: true,
       ok,
@@ -3822,6 +3876,7 @@ export async function runPluginInitCommands(
     }
   } finally {
     clearTimeout(timer)
+    await repairOwnership()
   }
 }
 
@@ -4269,8 +4324,23 @@ export const inferenceMergeScript = `
 export async function mergeInferenceProviders(userId: string, config: object) {
   const container = names(userId).opencode
   if (!(await isRunning(container))) return false
-  const result = await sh(["docker", "exec", "-i", "-u", "agent", "-e", "HOME=/home/agent",
-    container, "bun", "-e", inferenceMergeScript], JSON.stringify(config), 15000)
+  const result = await sh(
+    [
+      "docker",
+      "exec",
+      "-i",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      container,
+      "bun",
+      "-e",
+      inferenceMergeScript,
+    ],
+    JSON.stringify(config),
+    15000,
+  )
   if (result.code) throw Error("Provider config sync failed")
   return result.stdout.trim() === "changed"
 }

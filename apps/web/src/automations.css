@@ -3,16 +3,28 @@
   overflow-wrap: anywhere;
   min-width: 0;
 }
+.automation-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
 .automation-tools {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 8px 12px;
 }
 .automation-tools > span {
   flex: 1 1 230px;
   color: var(--ob-text-2);
   font-size: 0.875rem;
+}
+.automation-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .automation-filter,
 .automation-tools select {
@@ -101,6 +113,50 @@
   min-width: 0;
   border-radius: 14px;
 }
+.automation-error {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.automation-error-details {
+  font-size: 0.75rem;
+  color: var(--ob-muted);
+}
+.automation-error-details > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  border-radius: 6px;
+  padding: 2px 4px;
+  margin-left: -4px;
+}
+.automation-error-details > summary::-webkit-details-marker {
+  display: none;
+}
+.automation-error-details > summary:hover {
+  color: var(--ob-text-2);
+}
+.automation-error-details[open] .ob-teach-help-chevron {
+  transform: rotate(90deg);
+}
+.automation-error-details > code {
+  display: block;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--ob-app-bg);
+  border: 1px solid var(--ob-border);
+  color: var(--ob-text-2);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .automation-state {
   color: var(--ob-text-2);
   font-size: 0.8rem;
@@ -140,6 +196,19 @@
   }
   .automation-tools > span {
     flex-basis: 100%;
+  }
+  .automation-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .automation-actions > :first-child {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+  .automation-actions > :nth-child(2) {
+    width: 100%;
   }
   .automation-tools button {
     min-width: 44px;

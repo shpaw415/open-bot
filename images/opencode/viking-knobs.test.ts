@@ -277,11 +277,11 @@ test("the image ships the check and the entrypoint runs it after writing the con
   const conf = entrypoint.indexOf(
     "cat > /home/agent/.openviking/ovcli.conf <<EOF",
   )
-  const check = entrypoint.indexOf("( bun /opt/open-bot/viking-knobs.ts")
+  const check = entrypoint.indexOf('( run "bun /opt/open-bot/viking-knobs.ts')
   expect(conf).toBeGreaterThan(0)
-  // After the config it reads, in the background, and never fatal.
+  // After the config it reads, as agent, in the background, and never fatal.
   expect(check).toBeGreaterThan(conf)
-  expect(entrypoint).toContain("viking-knobs.log 2>&1 || true ) &")
+  expect(entrypoint).toContain('viking-knobs.log 2>&1" || true ) &')
   expect(entrypoint).toContain(`"plugin":\${ovcli_plugin}`)
   // The older file stays for a desktop whose cached plugin still reads it.
   expect(entrypoint).toContain("cp /opt/open-bot/seed/openviking-config.json")

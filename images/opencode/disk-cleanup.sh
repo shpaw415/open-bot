@@ -112,6 +112,8 @@ wipe "$home/.npm/_cacache"
 wipe "$home/.npm/_logs"
 wipe "$home/.cache/pip"
 wipe "$root_home/.bun/install/cache"
+wipe "$root_home/.npm"
+wipe "$root_home/.cache"
 
 # Truncate runaway logs instead of deleting them so open writers keep working.
 find "$tmp_dir" -maxdepth 1 -name 'open-bot-*.log' -type f -size +5M \

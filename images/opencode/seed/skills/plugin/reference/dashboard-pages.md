@@ -12,13 +12,14 @@ A plugin can ship a dashboard: an app in the dashboard's Apps view (`/apps`, the
 
   ```ts
   // The HTML import only works as a static routes value — branch on the mode
-  // before Bun.serve. Frozen installs get OPEN_BOT_PAGE_UI; local checkouts
-  // and previews import the file live (bun --hot reloads edits).
+  // before Bun.serve. Frozen installs get OPEN_BOT_PAGE_UI (scoped to GET/HEAD
+  // so OPTIONS / falls through to fetch); local checkouts import live.
   const routes = process.env.OPEN_BOT_PAGE_UI
-    ? { "/": () => new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string),
-        { headers: { "content-type": "text/html; charset=utf-8" } }) }
+    ? { "/": { GET: (req: Request) => withCors(
+        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string),
+          { headers: { "content-type": "text/html; charset=utf-8" } }), req) } }
     : { "/": await import("./index.html").then((m) => m.default) }
-  Bun.serve({ port: Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740), routes, fetch })
+  Bun.serve({ port: Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740), development: false, routes, fetch })
   ```
 
   Page rules: fetch with relative paths only (`fetch("api/items")` — a leading `/` escapes the dashboard proxy and 404s); never touch `localStorage`/`sessionStorage` without a try/catch (the sandboxed frame throws); never use `window.confirm`/`prompt`/`alert` (the sandboxed iframe silently blocks them — they return `false`/`null` with no error and no dialog, so the action just does nothing; build in-page dialogs instead); device access (microphone/camera/screen via `navigator.mediaDevices`, location via `navigator.geolocation`, MIDI via `navigator.requestMIDIAccess`, clipboard writes via `navigator.clipboard.writeText`) goes through the dashboard's consent bridge — call the standard APIs and feature-check `navigator.mediaDevices` first (`enumerateDevices` returns an empty list, and clipboard reads are unavailable in same-host frames); style pages to follow the dashboard theme — light default plus `@media (prefers-color-scheme: dark)` overrides (or CSS variables), never your own theme toggle, never a persisted theme choice, never one hardcoded palette; keep referenced assets small — every declared file must fit the review windows (1,000,000 chars per file, 2,000,000 chars total) and the bundle has an 8 MB cap (8,388,608 bytes).
@@ -65,13 +66,33 @@ const expected = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
 const authorized = (req: Request) =>
   expected !== "" && expected !== "dev-preview" &&
   req.headers.get("x-open-bot-page-token") === expected
-Bun.serve({ port, routes, async fetch(req) {
+// Minimal CORS wrapper (ob-plugin new's scaffold adds full
+// Access-Control-Request-Headers sanitization for custom headers like x-open-bot-thread).
+const withCors = (res: Response, req?: Request) => {
+  const headers = new Headers(res.headers)
+  headers.set("access-control-allow-origin", "*")
+  if (req?.method === "OPTIONS") {
+    headers.set("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+    headers.set("access-control-allow-headers", "content-type")
+    headers.set("vary", "Access-Control-Request-Headers")
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
+function handleRequest(req: Request): Response {
   const url = new URL(req.url)
   if (url.pathname === "/healthz") return new Response("ok")
   if (!authorized(req)) return new Response("unauthorized", { status: 401 })
   if (url.pathname === "/api/summary")
     return Response.json({ rows: items.map((i) => [i.name, String(i.qty)]) })
   return new Response("not found", { status: 404 })
+}
+Bun.serve({ port, development: false, routes, fetch(req) {
+  if (req.method === "OPTIONS") return withCors(new Response(null, { status: 204 }), req)
+  try {
+    return withCors(handleRequest(req), req)
+  } catch {
+    return withCors(new Response("internal error", { status: 500 }), req)
+  }
 } })
 ```
 

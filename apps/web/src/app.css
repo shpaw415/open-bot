@@ -2022,6 +2022,74 @@ body.ob-preview-dragging iframe {
   resize: vertical;
 }
 .ob-teach-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.ob-teach-launcher,
+.ob-teach-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.ob-teach-draft {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+}
+.ob-teach-draft small {
+  color: var(--ob-text-2);
+  font-size: 0.8rem;
+}
+.ob-teach-alert {
+  color: var(--ob-danger);
+  font-size: 0.8rem;
+}
+.ob-teach-help {
+  min-width: 0;
+}
+.ob-teach-help > summary {
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px 4px 4px;
+  border-radius: 8px;
+  font-size: 0.8125rem;
+  color: var(--ob-text-2);
+  cursor: pointer;
+  user-select: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+.ob-teach-help > summary::-webkit-details-marker {
+  display: none;
+}
+.ob-teach-help > summary:hover {
+  color: var(--ob-text);
+  background: var(--ob-elevated);
+}
+.ob-teach-help-chevron {
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+.ob-teach-help[open] .ob-teach-help-chevron {
+  transform: rotate(90deg);
+}
+.ob-teach-help > p {
+  margin: 6px 0 0;
+  padding: 10px 14px;
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 10px;
+  color: var(--ob-text-2);
+  font-size: 0.85rem;
+  line-height: 1.5;
+  max-width: 72ch;
+}
 .ob-teach-control {
   position: absolute;
   right: 10px;

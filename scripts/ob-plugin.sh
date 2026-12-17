@@ -1131,7 +1131,7 @@ case "$cmd" in
         }
       }' > "$stage/$MANIFEST_FILE"
     mkdir -p "$stage/server"
-    cat > "$stage/server/server.ts" <<EOF
+    cat > "$stage/server/server.ts" <<'EOF'
 // Page server entry (Bun runs .ts natively, no build step).
 // Env: OPEN_BOT_PAGE_PORT, OPEN_BOT_PAGE_TOKEN, OPEN_BOT_PLUGIN_ID, and
 // OPEN_BOT_PAGE_UI on frozen installs (the control plane bundles index.html
@@ -1158,35 +1158,108 @@ const ownerAuthorized = (req: Request) =>
   expectedOwner !== "" && expectedOwner !== "dev-preview" &&
   req.headers.get("x-open-bot-owner-token") === expectedOwner
 
+// Sandboxed plugin frames run on an opaque origin (Origin: null). Wrap every
+// HTTP response with wildcard non-credentialed CORS headers and answer OPTIONS
+// preflights before the token gate so browser fetches to api/* work standalone
+// as well as behind the dashboard frame proxy (which replaces ACAO with
+// credentialed origin reflection). Never switch this to reflect Origin with
+// Access-Control-Allow-Credentials: true.
+const blockedCorsHeaders = new Set([
+  "authorization",
+  "cookie",
+  "x-open-bot-page-token",
+  "x-open-bot-owner-token",
+  "x-open-bot-webhook-secret",
+])
+const corsHeaderToken = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
+const allowHeadersFor = (raw: string | null): string => {
+  if (!raw || raw.length > 512) return "content-type"
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (const part of raw.split(",")) {
+    const name = part.trim()
+    if (!name || !corsHeaderToken.test(name)) return "content-type"
+    const lower = name.toLowerCase()
+    if (blockedCorsHeaders.has(lower) || seen.has(lower)) continue
+    seen.add(lower)
+    kept.push(name)
+  }
+  return kept.length > 0 ? kept.join(", ") : "content-type"
+}
+const withCors = (res: Response, req?: Request): Response => {
+  const headers = new Headers(res.headers)
+  headers.set("access-control-allow-origin", "*")
+  if (req?.method === "OPTIONS") {
+    headers.set(
+      "access-control-allow-methods",
+      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    )
+    const asked = req.headers.get("access-control-request-headers")
+    headers.set("access-control-allow-headers", allowHeadersFor(asked))
+    headers.set("vary", "Access-Control-Request-Headers")
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers,
+  })
+}
+
 // The "/" route branches on the mode: the HTML import is only valid as a
-// static routes value, so pick the table before the server starts.
+// static routes value, so pick the table before the server starts. Scope
+// frozen "/" to GET/HEAD so OPTIONS / and POST / still pass through fetch().
+// Live HTMLBundle assets bypass withCors; test live opaque frames through
+// ob-plugin dev, ob-preview, or the dashboard tab.
 const routes = process.env.OPEN_BOT_PAGE_UI
   ? {
-      "/": () =>
-        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
+      "/": {
+        GET: (req: Request) =>
+          withCors(
+            new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+            req,
+          ),
+      },
     }
   : { "/": await import("./index.html").then((m) => m.default) }
 
+async function handleRequest(
+  req: Request,
+  srv: Bun.Server<undefined>,
+): Promise<Response | undefined> {
+  const url = new URL(req.url)
+  // /healthz is the control plane's readiness probe. Answer 503 from it
+  // while the server is still loading: the control plane then keeps
+  // waiting (up to dashboard.pages.startTimeoutSeconds) and answers
+  // requests "starting" instead of forwarding them to a half-ready server.
+  if (url.pathname === "/healthz") return new Response("ok")
+  if (!authorized(req)) return new Response("unauthorized", { status: 401 })
+  if (url.pathname === "/api/ws") {
+    if (!ownerAuthorized(req)) return new Response("forbidden", { status: 403 })
+    if (srv.upgrade(req)) return undefined
+    return new Response("upgrade failed", { status: 400 })
+  }
+  if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
+  return new Response("not found", { status: 404 })
+}
+
 const server = Bun.serve({
   port,
+  // Keep Bun out of dev/HMR mode: behind the dashboard frame proxy, Bun's
+  // /_bun/hmr WebSocket escapes the frame prefix and loops reconnects.
+  development: false,
   routes,
-  fetch(req, srv) {
-    const url = new URL(req.url)
-    // /healthz is the control plane's readiness probe. Answer 503 from it
-    // while the server is still loading: the control plane then keeps
-    // waiting (up to dashboard.pages.startTimeoutSeconds) and answers
-    // requests "starting" instead of forwarding them to a half-ready server.
-    if (url.pathname === "/healthz") return new Response("ok")
-    if (!authorized(req)) return new Response("unauthorized", { status: 401 })
-    if (url.pathname === "/api/ws") {
-      if (!ownerAuthorized(req)) return new Response("forbidden", { status: 403 })
-      if (srv.upgrade(req)) return undefined
-      return new Response("upgrade failed", { status: 400 })
+  async fetch(req, srv) {
+    if (req.method === "OPTIONS") {
+      return withCors(new Response(null, { status: 204 }), req)
     }
-    if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
-    return new Response("not found", { status: 404 })
+    try {
+      const res = await handleRequest(req, srv)
+      return res ? withCors(res, req) : undefined
+    } catch {
+      return withCors(new Response("internal error", { status: 500 }), req)
+    }
   },
   websocket: {
     maxPayloadLength: 16_384,
@@ -2159,6 +2232,27 @@ EOF
         echo "warning: CONFIG.md is still the untouched scaffold template — fill in the real configuration walkthrough before publishing"
       else
         echo "config guide: CONFIG.md ok"
+      fi
+    fi
+    # Guided tour check: graphical app tabs should ship a bilingual guided tour
+    # (dashboard.tours + valid non-executable tour JSON in files[]).
+    if jq -e 'any((.dashboard.tabs // [])[]; .kind == "app")' "$file" >/dev/null 2>&1; then
+      tour_count=$(jq -r '(.dashboard.tours // []) | length' "$file" 2>/dev/null || echo 0)
+      if [ "$tour_count" -eq 0 ]; then
+        echo "warning: plugin declares a kind:app dashboard tab without dashboard.tours — add a bilingual (en/fr) guided tour (tour.json in files[] with exec:false and dashboard.tours trigger first-open; read the tour skill)"
+      else
+        tour_bad=0
+        for tsrc in $(jq -r '(.dashboard.tours // [])[] | .source // empty' "$file" 2>/dev/null); do
+          if [ ! -f "$dir/$tsrc" ] || ! jq -e 'type == "object" and (.steps | type == "array" and length > 0)' "$dir/$tsrc" >/dev/null 2>&1; then
+            echo "guided tour: FAILED — $tsrc is missing or invalid tour JSON (needs object with non-empty steps[]; validate with ob-tour validate)"
+            tour_bad=1
+          fi
+        done
+        if [ "$tour_bad" -eq 1 ]; then
+          problems=$((problems + 1))
+        else
+          echo "guided tours: $tour_count tour(s) ok"
+        fi
       fi
     fi
     # Soft advisory: Bun on the desktop runs .ts natively, so plugin code

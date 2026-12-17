@@ -822,3 +822,298 @@ test("#385/#383 partial persistence, receipt finalization after close, role rebi
     rmSync(home, { recursive: true, force: true })
   }
 }, 20000)
+
+test("Directive reviewer spawns automatically when DIRECTIVE.md exists and must read it", async () => {
+  const plain = { ...manifest, dashboard: undefined }
+  expect(reviewRoles(plain, true)).toEqual([
+    "Security",
+    "Good practices",
+    "Directive",
+  ])
+  expect(reviewRoles(manifest, true)).toEqual([
+    "Security",
+    "Good practices",
+    "UI/UX",
+    "Directive",
+  ])
+  // Without reading DIRECTIVE.md, a Directive reviewer's report is rejected.
+  const onlyManifest = transcript("review")
+  expect(inspectReviewReport(onlyManifest, path, 512, "Directive")).toMatchObject(
+    {
+      ok: false,
+      reason: "directive_not_read",
+    },
+  )
+  const withDirective = [
+    onlyManifest[0],
+    {
+      info: { role: "assistant", finish: "tool-calls" },
+      parts: [
+        {
+          type: "tool",
+          tool: "read",
+          state: {
+            status: "completed",
+            input: { filePath: `${path}/open-bot.plugin.json` },
+          },
+        },
+        {
+          type: "tool",
+          tool: "read",
+          state: {
+            status: "completed",
+            input: { filePath: `${path}/DIRECTIVE.md` },
+          },
+        },
+      ],
+    },
+    onlyManifest[2],
+  ]
+  expect(approves(withDirective, path, 512, "Directive")).toBe(true)
+
+  // End-to-end council start + finish with DIRECTIVE.md present.
+  const home = mkdtempSync(join(tmpdir(), "ob-review-directive-"))
+  const dir = join(home, "example")
+  const parsedPlain = parsePluginManifest(JSON.stringify(plain))
+  if (!parsedPlain.ok) throw new Error(JSON.stringify(parsedPlain.issues))
+  mkdirSync(dir)
+  writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(plain))
+  writeFileSync(
+    join(dir, "DIRECTIVE.md"),
+    "# Directive\n\nBuild a clean example plugin.\n",
+  )
+  const db = openDatabase(join(home, "control.sqlite"))
+  db.createUser(user)
+  db.setThreadModel({
+    userId: user.id,
+    sessionId: "ses_parent",
+    providerId: "native",
+    modelId: "test",
+    effort: null,
+  })
+  const prompts = new Map<string, string>()
+  const rolesBySession = new Map<string, string>()
+  let created = 0
+  let directiveReadFile = false
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname
+      if (route === "/session/ses_parent")
+        return Response.json({ id: "ses_parent", title: "Creator" })
+      if (route === "/session/status") return Response.json({})
+      if (route === "/session") {
+        const body = (await req.json()) as { title?: string }
+        const id = `ses_${++created}`
+        if (body.title?.endsWith(" Directive")) rolesBySession.set(id, "Directive")
+        return Response.json({ id })
+      }
+      const id = route.split("/")[2] ?? ""
+      if (req.method === "PATCH") return Response.json({})
+      if (route.endsWith("/prompt_async")) {
+        const body = await req.json()
+        prompts.set(id, body.parts[0].text)
+        return new Response(null, { status: 204 })
+      }
+      if (route.endsWith("/message")) {
+        const isDirective = rolesBySession.get(id) === "Directive"
+        const reads = [
+          {
+            type: "tool",
+            tool: "read",
+            state: {
+              status: "completed",
+              input: { filePath: `${path}/open-bot.plugin.json` },
+            },
+          },
+          ...(isDirective && directiveReadFile
+            ? [
+                {
+                  type: "tool",
+                  tool: "read",
+                  state: {
+                    status: "completed",
+                    input: { filePath: `${path}/DIRECTIVE.md` },
+                  },
+                },
+              ]
+            : []),
+        ]
+        return Response.json([
+          {
+            info: { role: "user" },
+            parts: [{ type: "text", text: prompts.get(id) ?? "" }],
+          },
+          { info: { role: "assistant", finish: "tool-calls" }, parts: reads },
+          {
+            info: { role: "assistant", finish: "stop", time: { completed: 123 } },
+            parts: [{ type: "text", text: JSON.stringify(report) }],
+          },
+        ])
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  const spies = [
+    spyOn(daemon, "resolveDesktopDaemon").mockResolvedValue({
+      ready: true,
+      phase: "running",
+      base: `http://127.0.0.1:${upstream.port}`,
+      headers: {
+        authorization: "Basic test",
+        "content-type": "application/json",
+      },
+    }),
+    spyOn(local, "readLocalPluginManifest").mockResolvedValue({
+      path,
+      manifest: parsedPlain.manifest,
+      readme: null,
+    }),
+    spyOn(docker, "opencodeExec").mockImplementation(async (_u, args) => {
+      const mapped = args.map((a) => (a === path ? dir : a))
+      const out = Bun.spawnSync(mapped)
+      return {
+        code: out.exitCode ?? 1,
+        stdout: out.stdout.toString(),
+        stderr: out.stderr.toString(),
+      }
+    }),
+  ]
+  try {
+    const started = (await pluginCouncil(db, user, {
+      action: "start",
+      path,
+      from: "ses_parent",
+    })) as { members: { role: string; sessionId: string }[] }
+    expect(started.members.map((m) => m.role)).toEqual([
+      "Security",
+      "Good practices",
+      "Directive",
+    ])
+    const directiveMember = started.members.find((m) => m.role === "Directive")!
+    expect(prompts.get(directiveMember.sessionId)).toContain(
+      `${path}/DIRECTIVE.md`,
+    )
+    // First finish attempt: Directive didn't read DIRECTIVE.md -> rejected with directive_not_read
+    let err: unknown = null
+    try {
+      await pluginCouncil(db, user, { action: "finish", path })
+    } catch (e) {
+      err = e
+    }
+    expect(err).toBeInstanceOf(Error)
+    const shown = (await pluginCouncil(db, user, {
+      action: "show",
+      path,
+    })) as {
+      lastAttempt: { diagnostics: { role: string; reason?: string }[] }
+    }
+    expect(
+      shown.lastAttempt.diagnostics.find((d) => d.role === "Directive")?.reason,
+    ).toBe("directive_not_read")
+
+    // Once Directive actually reads DIRECTIVE.md, finish approves unanimously.
+    directiveReadFile = true
+    const finished = (await pluginCouncil(db, user, {
+      action: "finish",
+      path,
+    })) as { approvedAt?: number }
+    expect(finished.approvedAt).toBeNumber()
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 20000)
+
+test("UI/UX and Directive review briefs enforce guided tour creation for kind:app tabs", async () => {
+  const appManifest: PluginManifest = {
+    ...manifest,
+    files: [{ name: "server.ts", source: "server/server.ts", exec: true }],
+    dashboard: {
+      pages: { entry: "server.ts" },
+      tabs: [{ id: "app", title: "App", kind: "app" }],
+    },
+  }
+  const home = mkdtempSync(join(tmpdir(), "ob-review-tour-"))
+  const dir = join(home, "example")
+  const parsed = parsePluginManifest(JSON.stringify(appManifest))
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  mkdirSync(join(dir, "server"), { recursive: true })
+  writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(appManifest))
+  writeFileSync(join(dir, "server/server.ts"), "// server")
+  writeFileSync(join(dir, "DIRECTIVE.md"), "# Directive\n")
+  const db = openDatabase(join(home, "control.sqlite"))
+  db.createUser(user)
+  db.setThreadModel({
+    userId: user.id,
+    sessionId: "ses_parent",
+    providerId: "native",
+    modelId: "test",
+    effort: null,
+  })
+  const prompts = new Map<string, string>()
+  let created = 0
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname
+      if (route === "/session/ses_parent")
+        return Response.json({ id: "ses_parent", title: "Creator" })
+      if (route === "/session") return Response.json({ id: `ses_${++created}` })
+      const id = route.split("/")[2] ?? ""
+      if (req.method === "PATCH") return Response.json({})
+      if (route.endsWith("/prompt_async")) {
+        const body = await req.json()
+        prompts.set(id, body.parts[0].text)
+        return new Response(null, { status: 204 })
+      }
+      return new Response(null, { status: 404 })
+    },
+  })
+  const spies = [
+    spyOn(daemon, "resolveDesktopDaemon").mockResolvedValue({
+      ready: true,
+      phase: "running",
+      base: `http://127.0.0.1:${upstream.port}`,
+      headers: {
+        authorization: "Basic test",
+        "content-type": "application/json",
+      },
+    }),
+    spyOn(local, "readLocalPluginManifest").mockResolvedValue({
+      path,
+      manifest: parsed.manifest,
+      readme: null,
+    }),
+    spyOn(docker, "opencodeExec").mockImplementation(async (_u, args) => {
+      const mapped = args.map((a) => (a === path ? dir : a))
+      const out = Bun.spawnSync(mapped)
+      return {
+        code: out.exitCode ?? 1,
+        stdout: out.stdout.toString(),
+        stderr: out.stderr.toString(),
+      }
+    }),
+  ]
+  try {
+    const started = (await pluginCouncil(db, user, {
+      action: "start",
+      path,
+      from: "ses_parent",
+    })) as { members: { role: string; sessionId: string }[] }
+    const uiMember = started.members.find((m) => m.role === "UI/UX")!
+    const directiveMember = started.members.find((m) => m.role === "Directive")!
+    expect(prompts.get(uiMember.sessionId)).toContain("Guided tour requirement")
+    expect(prompts.get(uiMember.sessionId)).toContain("dashboard.tours")
+    expect(prompts.get(directiveMember.sessionId)).toContain(
+      "Guided tour requirement",
+    )
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 20000)

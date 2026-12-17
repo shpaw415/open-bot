@@ -223,6 +223,59 @@ test("live WebSocket requires both page and owner tokens and pushes updates", as
   expect(closedCode).toBe(1009)
 })
 
+test("frozen routes and CORS preflights work directly on stock-dashboard (#395)", async () => {
+  const frozen = start({
+    OPEN_BOT_PAGE_OWNER_TOKEN: owner,
+    OPEN_BOT_PAGE_UI: join(import.meta.dir, "index.html"),
+  })
+  try {
+    await waitForServer(frozen)
+    const base = `http://127.0.0.1:${frozen.port}`
+
+    for (const path of ["/", "/notes"]) {
+      const opt = await fetch(`${base}${path}`, {
+        method: "OPTIONS",
+        headers: { origin: "null" },
+      })
+      expect(opt.status).toBe(204)
+      expect(opt.headers.get("access-control-allow-origin")).toBe("*")
+      expect(opt.headers.get("access-control-allow-headers")).toBe(
+        "content-type",
+      )
+      expect(opt.headers.get("vary")).toBe("Access-Control-Request-Headers")
+
+      const post = await fetch(`${base}${path}`, {
+        method: "POST",
+        headers: { origin: "null" },
+      })
+      expect(post.status).toBe(401)
+      expect(post.headers.get("access-control-allow-origin")).toBe("*")
+
+      const get = await fetch(`${base}${path}`, { headers: { origin: "null" } })
+      expect(get.status).toBe(200)
+      expect(get.headers.get("access-control-allow-origin")).toBe("*")
+    }
+
+    const preflight = await fetch(`${base}/api/items`, {
+      method: "OPTIONS",
+      headers: {
+        origin: "null",
+        "access-control-request-headers":
+          "content-type, authorization, x-open-bot-page-token, x-open-bot-thread",
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("*")
+    expect(preflight.headers.get("access-control-allow-headers")).toBe(
+      "content-type, x-open-bot-thread",
+    )
+    expect(preflight.headers.get("vary")).toBe("Access-Control-Request-Headers")
+  } finally {
+    frozen.child.kill()
+    await frozen.child.exited
+  }
+})
+
 afterAll(async () => {
   for (const { child } of [installed, noOwner]) {
     child.kill()

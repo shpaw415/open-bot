@@ -5,13 +5,14 @@ import { wakeDesktop } from "./desktop-wake"
 import { endpoint } from "./docker"
 import { HttpError } from "./http-error"
 import { THREAD_HEADERS } from "./plugin-frame-bridge"
+import { stripDirectPageHeaders } from "./plugin-frame-proxy"
 import {
   canAcceptPluginPageSocket,
   ensurePluginPageServer,
   pageStateFor,
   pluginUpstreamUrl,
-  registerPluginPageSocket,
   type RegisteredPluginPageSocket,
+  registerPluginPageSocket,
   sanitizePluginRest,
   touchPluginPageActivity,
 } from "./plugin-pages"
@@ -225,15 +226,16 @@ async function readWebhookBody(req: Request) {
 
 type PageServerState = NonNullable<ReturnType<typeof pageStateFor>>
 
-async function forwardToPlugin(
+export async function forwardToPlugin(
   req: Request,
   url: URL,
   row: InstalledPlugin,
   parsed: ParsedWebhookPath,
-  state: PageServerState,
+  state: Pick<PageServerState, "port" | "token">,
   body: BodyInit | undefined,
+  resolveBase: typeof endpoint = endpoint,
 ): Promise<Response> {
-  const base = await endpoint(row.userId, "opencode", state.port)
+  const base = await resolveBase(row.userId, "opencode", state.port)
   const query = new URLSearchParams(url.searchParams)
   query.delete(ASYNC_PARAM)
   // On secured installs the platform consumed ?secret= as the webhook
@@ -274,7 +276,11 @@ async function forwardToPlugin(
   } finally {
     clearTimeout(timer)
   }
-  return upstream
+  // Public /hooks/ sits on the dashboard origin: strip upstream Set-Cookie
+  // and wildcard CORS headers (plus stale content-encoding/length from Bun
+  // fetch decompression) so a public plugin cannot plant dashboard cookies or
+  // accidentally open cross-origin LAN/VPN browser access (#395).
+  return stripDirectPageHeaders(upstream)
 }
 
 // Entry point wired in server.ts ahead of /api/ dispatch. No cookie auth —
