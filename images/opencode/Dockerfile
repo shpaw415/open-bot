@@ -50,8 +50,24 @@ RUN arch=$(dpkg --print-architecture) \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
-RUN curl -fsSL https://opencode.ai/install | bash \
-    && cp -a /root/.opencode /opt/opencode \
+# OpenCode is pinned to 1.19.6 (the version the desktop stack is verified
+# against). On 2026-12-17 the installer's default channel flipped to the 2.x
+# line, whose `--version` output is "opencode vX.Y.Z" and whose matching SDK
+# package (@opencode/plugin) replaced @opencode-ai/plugin, and its --version
+# flag can no longer fetch 1.x (the scoped packages never carried 1.x).
+# The pinned npm platform tarball is the same artifact the installer used;
+# bumping is separate, verified work.
+RUN arch=$(dpkg --print-architecture) \
+    && case "$arch" in \
+         amd64) oc_pkg=opencode-linux-x64; oc_sha=378f7ba827c63e61390e35b9b26336c56b202bfe71a531cd10b488da771321ff ;; \
+         arm64) oc_pkg=opencode-linux-arm64; oc_sha=a5931cbf47a2ddd72b966e2e46b7752902026f54d088736337a524ee198232e3 ;; \
+         *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL -o /tmp/opencode.tgz "https://registry.npmjs.org/${oc_pkg}/-/${oc_pkg}-1.19.6.tgz" \
+    && echo "${oc_sha}  /tmp/opencode.tgz" | sha256sum -c - \
+    && mkdir -p /opt/opencode \
+    && tar -xzf /tmp/opencode.tgz -C /opt/opencode --strip-components=1 \
+    && rm /tmp/opencode.tgz \
     && chmod -R a+rX /opt/opencode \
     && ln -sf /opt/opencode/bin/opencode /usr/local/bin/opencode \
     && useradd --create-home --shell /bin/bash agent \
