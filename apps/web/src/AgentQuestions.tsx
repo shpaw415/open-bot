@@ -583,7 +583,10 @@ export function QuestionCard({
                 color={color}
                 disabled={busy}
                 aria-busy={isPending}
-                onClick={() => void send("choice", i)}
+                onClick={(e) => {
+                  if (!e.isTrusted) return
+                  void send("choice", i)
+                }}
               >
                 {guardButtonLabel(option, guardSpec.verdict, en, isPending)}
               </Button>
@@ -661,7 +664,10 @@ export function QuestionCard({
               type="button"
               disabled={busy}
               aria-busy={busy && pendingAction === i}
-              onClick={() => void send("choice", i)}
+              onClick={(e) => {
+                if (!e.isTrusted) return
+                void send("choice", i)
+              }}
             >
               <strong>{option}</strong>
               <span>
@@ -797,7 +803,10 @@ export function QuestionCard({
             <Button
               variant="contained"
               disabled={busy || !gaveBack}
-              onClick={() => void send("reply")}
+              onClick={(e) => {
+                if (!e.isTrusted) return
+                void send("reply")
+              }}
             >
               {busy ? "Envoi…" : THREADS_UI.screenDoneYours}
             </Button>
@@ -820,9 +829,10 @@ export function QuestionCard({
               disabled={
                 busy || (!approval && (free ? !text.trim() : choice === null))
               }
-              onClick={() =>
+              onClick={(e) => {
+                if (!e.isTrusted) return
                 void send(approval ? "approve" : free ? "reply" : "choice")
-              }
+              }}
             >
               {busy
                 ? "Envoi…"
@@ -874,6 +884,7 @@ export function QuestionsDialog({
       open={open}
       onClose={close}
       aria-labelledby={title}
+      uiProtected
       slotProps={{
         paper: {
           style: {

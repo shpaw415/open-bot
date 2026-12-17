@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./privacy": "./src/privacy.ts",
+    "./routes": "./src/routes.ts",
     "./receipts": "./src/receipts.ts",
     "./probe": "./src/probe.ts",
     "./action": "./src/action.ts",

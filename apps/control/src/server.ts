@@ -310,6 +310,17 @@ import {
   visibleRecentThreads,
 } from "./threads"
 import { handleTours } from "./tours"
+import {
+  createOpencodeSessionLookup,
+  handleUiControl,
+  isUiControlPath,
+} from "./ui-control"
+import {
+  registerUiControlHub,
+  revokeUiControlSession,
+  revokeUiControlUser,
+  UiControlHub,
+} from "./ui-control-hub"
 import { parseTtyControl, ttyExitFrame, ttySizeOr } from "./tty"
 import {
   handleTwoFactor,
@@ -1547,10 +1558,24 @@ export function createServer(
   ai: AiConfig,
   hostname: string,
   hub: EventHub,
-  options: { port?: number; idleTimeout?: number } = {},
+  options: {
+    port?: number
+    idleTimeout?: number
+    uiControl?: UiControlHub
+    uiControlSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"]
+  } = {},
 ) {
   bindInferenceHub(db, hub)
-  return Bun.serve<SocketData>({
+  const uiControl = options.uiControl ?? new UiControlHub()
+  const unregisterUiControl = registerUiControlHub(uiControl)
+  const uiSessionLookup =
+    options.uiControlSessionLookup ??
+    createOpencodeSessionLookup(async (userId) => {
+      const target = await eventTarget(db, userId)
+      if (!target) return null
+      return { base: target.base, headers: { authorization: target.auth } }
+    })
+  const server = Bun.serve<SocketData>({
     port: options.port ?? Number(process.env.PORT ?? 8787),
     idleTimeout: options.idleTimeout,
     hostname,
@@ -1575,7 +1600,7 @@ export function createServer(
           req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname === "/api/events"
         ) {
-          return await eventsUpgrade(req, db, server)
+          return await eventsUpgrade(req, url, db, server, uiControl)
         }
         if (
           req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
@@ -1665,6 +1690,8 @@ export function createServer(
             hub,
             () => server.timeout(req, 0),
             server,
+            uiControl,
+            uiSessionLookup,
           )
         if (url.pathname.startsWith("/desktop/"))
           return await desktopProxy(req, url, server, db)
@@ -1702,6 +1729,20 @@ export function createServer(
           return
         }
         if (ws.data.kind === "events") {
+          if (ws.data.tabId) {
+            const attached = uiControl.attachSocket(ws, {
+              tabId: ws.data.tabId,
+              userId: ws.data.userId,
+              sessionTokenHash: ws.data.sessionTokenHash ?? "",
+              sessionExpiresAt: ws.data.sessionExpiresAt ?? Date.now() + 86_400_000,
+            })
+            if (!attached) {
+              try {
+                ws.close(1013, "too_many_tabs")
+              } catch {}
+              return
+            }
+          }
           hub.attach(ws, ws.data.userId)
           const { userId } = ws.data
           updatePluginPresence(userId, ws, true, (event) => {
@@ -1825,7 +1866,10 @@ export function createServer(
           return ws.data.stream?.message(message)
         if (ws.data.kind === "companion")
           return ws.data.stream?.message(message)
-        if (ws.data.kind === "events") return
+        if (ws.data.kind === "events") {
+          uiControl.handleClientFrame(ws, message)
+          return
+        }
         if (ws.data.kind === "login") {
           writeLogin(ws, message)
           return
@@ -1883,6 +1927,7 @@ export function createServer(
         if (ws.data.kind === "companion") return ws.data.stream?.close()
         if (ws.data.kind === "events") {
           hub.detach(ws)
+          uiControl.detachSocket(ws)
           const { userId } = ws.data
           updatePluginPresence(userId, ws, false, (event) => {
             void dispatchPluginLifecycle(db, userId, event)
@@ -1912,6 +1957,12 @@ export function createServer(
       },
     },
   })
+  const origStop = server.stop.bind(server)
+  server.stop = ((closeActiveConnections?: boolean) => {
+    unregisterUiControl()
+    return origStop(closeActiveConnections)
+  }) as typeof server.stop
+  return server
 }
 
 async function existingProjectDir(userId: string, customPath: string) {
@@ -2154,6 +2205,8 @@ async function api(
   hub: EventHub,
   holdOpen?: () => void,
   server?: Bun.Server<SocketData>,
+  uiControl?: UiControlHub,
+  uiSessionLookup?: Parameters<typeof handleUiControl>[5]["sessionLookup"],
 ) {
   if (url.pathname === "/api/health") return json({ ok: true })
   if (url.pathname === "/api/auth/config" && req.method === "GET") {
@@ -2423,7 +2476,8 @@ async function api(
     isKeysPath ||
     isOpencodeRead ||
     isSandboxAgentPath ||
-    isVikingUserPath
+    isVikingUserPath ||
+    isUiControlPath(url.pathname)
   ) {
     const agent = userFromLlmToken(req, db)
     if (agent) {
@@ -2481,6 +2535,13 @@ async function api(
         return handleTours(req, url, db, agent, true, (nonce: string) =>
           hub.emit(agent.id, { type: "tours.context", properties: { nonce } }),
         )
+      if (isUiControlPath(url.pathname) && uiControl) {
+        return handleUiControl(req, url, db, agent, uiControl, {
+          agent: true,
+          holdOpen,
+          sessionLookup: uiSessionLookup,
+        })
+      }
       if (packsPath) {
         holdOpen?.()
         return handlePacks(req, db, agent, true, hub)
@@ -2682,6 +2743,13 @@ async function api(
   if (toursPath) {
     holdOpen?.()
     return handleTours(req, url, db, user)
+  }
+  if (isUiControlPath(url.pathname) && uiControl) {
+    return handleUiControl(req, url, db, user, uiControl, {
+      agent: false,
+      expectedOrigin: rpInfoFor(req, url, db).origin,
+      holdOpen,
+    })
   }
   if (url.pathname === "/api/companion" && req.method === "GET") {
     return handleCompanionOffer(url, db, user)
@@ -2949,6 +3017,7 @@ async function api(
       return json({ error: "email already registered" }, 409)
     }
     db.setCredentials(user.id, email, hashPassword(password))
+    revokeUiControlUser(user.id)
     const next = db.userById(user.id)
     if (!next) return json({ error: "user missing" }, 500)
     return json(publicUser(next, db))
@@ -2958,7 +3027,9 @@ async function api(
     const session = db.sessionByHash(sha256(token))
     if (session) {
       db.deleteSession(session.id)
-      closeBrowserSignIns(sha256(token))
+      const tokenHash = sha256(token)
+      closeBrowserSignIns(tokenHash)
+      revokeUiControlSession(tokenHash)
       revokeUserPluginPageAccess(session.userId)
       if (session.expiresAt > Date.now())
         void dispatchPluginLifecycle(db, session.userId, "user.logout")
@@ -6065,14 +6136,35 @@ function shellQuote(value: string) {
 
 async function eventsUpgrade(
   req: Request,
+  url: URL,
   db: Db,
   server: Bun.Server<SocketData>,
+  uiControl: UiControlHub,
 ): Promise<Response | undefined> {
+  if (req.headers.get("origin") !== rpInfoFor(req, url, db).origin) {
+    return json({ error: "invalid_origin" }, 403)
+  }
+  const token = readCookie(req)
+  const tokenHash = token ? sha256(token) : ""
+  const session = tokenHash ? db.sessionByHash(tokenHash) : null
   const user = userFrom(req, db)
-  if (!user) return json({ error: "unauthorized" }, 401)
+  if (!user || !session) return json({ error: "unauthorized" }, 401)
   if (user.disabled) return json({ error: "account disabled" }, 403)
+  if (user.mustChangePassword) {
+    return json({ error: "password change required" }, 403)
+  }
+  if (!uiControl.canAttach(user.id)) {
+    return json({ error: "too many event connections" }, 429)
+  }
+  const tabId = `tab_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`
   const ok = server.upgrade(req, {
-    data: { kind: "events", userId: user.id },
+    data: {
+      kind: "events",
+      userId: user.id,
+      tabId,
+      sessionTokenHash: tokenHash,
+      sessionExpiresAt: session.expiresAt,
+    },
   })
   return ok ? undefined : new Response("upgrade failed", { status: 400 })
 }

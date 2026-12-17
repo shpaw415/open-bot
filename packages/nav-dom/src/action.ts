@@ -1,12 +1,12 @@
 import { isSensitiveField } from "./privacy"
 import {
   findObnavElement,
-  findTopOverlay,
   hasOpenProtectedModal,
   isElementVisible,
   isOccludedForProbe,
   isProtectedElement,
   OVERLAY_SELECTOR,
+  resolveEffectiveScope,
   resolveScrollContainer,
 } from "./probe"
 import {
@@ -21,6 +21,8 @@ import {
 export type RunActionOptions = {
   scopeRoot?: Element | Document
   scopeKey?: string
+  pane?: "primary" | "secondary" | "auto"
+  allowTopOverlay?: boolean
   localDeadline?: number
   beforeDispatch?: (el: Element) => Promise<void> | void
   isAborted?: () => boolean
@@ -113,8 +115,12 @@ function controlSignature(root: Element | Document): string {
 }
 
 function textSignature(root: Element | Document): string {
-  const target = root instanceof Document ? root.body : root
-  return norm(target?.textContent || "").slice(0, 2048)
+  const target = (root instanceof Document ? root.body : root) as HTMLElement | null
+  if (!target) return ""
+  const visible = typeof target.innerText === "string" && target.innerText.length > 0
+    ? target.innerText
+    : target.textContent || ""
+  return norm(visible).slice(0, 2048)
 }
 
 type Sample = {
@@ -170,7 +176,14 @@ export async function runDomAction(
   options: RunActionOptions = {},
 ): Promise<DashboardActionObservation> {
   const win = doc.defaultView
-  const scopeRoot = options.scopeRoot ?? doc
+  const baseScopeRoot = options.scopeRoot ?? doc
+  const effective = resolveEffectiveScope(
+    doc,
+    options.scopeRoot,
+    options.pane,
+    options.allowTopOverlay !== false,
+  )
+  const scopeRoot = effective.scopeRoot
   const scopeKey = options.scopeKey ?? "default"
   const deadline = options.localDeadline ?? nowMs() + 6000
   const targetId = "targetId" in action ? action.targetId : undefined
@@ -231,6 +244,15 @@ export async function runDomAction(
     if (isProtectedElement(active)) return refuse("protected_surface")
     if (
       active &&
+      active !== doc.body &&
+      active !== doc.documentElement &&
+      scopeRoot instanceof Element &&
+      !scopeRoot.contains(active)
+    ) {
+      return refuse("missing_target")
+    }
+    if (
+      active &&
       isSensitiveField(active) &&
       action.key !== "Escape" &&
       action.key !== "Tab"
@@ -238,7 +260,9 @@ export async function runDomAction(
       return refuse("sensitive_field")
     }
     const target: EventTarget =
-      active && active !== doc.body ? active : (scopeRoot instanceof Element ? scopeRoot : doc.body || win || doc)
+      active && active !== doc.body && active !== doc.documentElement
+        ? active
+        : (scopeRoot instanceof Element ? scopeRoot : doc.body || win || doc)
     const before = takeSample(doc, scopeRoot, active)
     const keyVal = action.key === "Space" ? " " : action.key
     const init: KeyboardEventInit = {
@@ -269,11 +293,11 @@ export async function runDomAction(
   }
 
   // Target-bearing actions: click, type, select
-  const topOverlay = findTopOverlay(doc)
-  const searchScope =
-    topOverlay && scopeRoot === doc ? topOverlay.element : scopeRoot
-  const el = findObnavElement(doc, action.targetId, searchScope, scopeKey) ??
-    (searchScope !== scopeRoot ? findObnavElement(doc, action.targetId, scopeRoot, scopeKey) : null)
+  const el =
+    findObnavElement(doc, action.targetId, scopeRoot, scopeKey) ??
+    (scopeRoot !== baseScopeRoot
+      ? findObnavElement(doc, action.targetId, baseScopeRoot, scopeKey)
+      : null)
 
   if (!el || !el.isConnected) return refuse("missing_target")
   if (isProtectedElement(el)) return refuse("protected_surface")
@@ -284,9 +308,12 @@ export async function runDomAction(
     el.getAttribute("aria-haspopup") === "listbox" ||
     Boolean(el.closest(".MUI_Select_Root") && el.tagName === "INPUT")
 
+  if (action.kind === "type" && isMuiSelect) {
+    return refuse("unsupported_control")
+  }
   if (
     inputEl.disabled ||
-    (action.kind === "type" && inputEl.readOnly && !isMuiSelect) ||
+    (action.kind === "type" && inputEl.readOnly) ||
     el.getAttribute("aria-disabled") === "true" ||
     Boolean(el.closest("fieldset[disabled]"))
   ) {
@@ -366,6 +393,7 @@ export async function runDomAction(
       htmlEl.focus?.()
     } catch {}
     if (el.getAttribute("contenteditable") === "true") {
+      let usedExecCommand = false
       try {
         const sel = win?.getSelection?.()
         if (sel) {
@@ -375,16 +403,22 @@ export async function runDomAction(
           sel.addRange(range)
         }
         if (typeof doc.execCommand === "function") {
-          doc.execCommand("insertText", false, action.text)
-        } else {
-          el.textContent = action.text
+          usedExecCommand =
+            action.text === ""
+              ? doc.execCommand("delete", false)
+              : doc.execCommand("insertText", false, action.text)
         }
       } catch {
-        el.textContent = action.text
+        usedExecCommand = false
       }
-      el.dispatchEvent(
-        new Event("input", { bubbles: true, cancelable: true }),
-      )
+      if (!usedExecCommand) {
+        el.textContent = action.text
+        const ev =
+          typeof InputEvent === "function"
+            ? new InputEvent("input", { bubbles: true, cancelable: true })
+            : new Event("input", { bubbles: true, cancelable: true })
+        el.dispatchEvent(ev)
+      }
       await waitFrame(win, 25)
       const actual = norm(htmlEl.innerText || el.textContent || "")
       const matched = actual === norm(action.text)
@@ -406,7 +440,11 @@ export async function runDomAction(
     try {
       field.setSelectionRange?.(action.text.length, action.text.length)
     } catch {}
-    field.dispatchEvent(new Event("input", { bubbles: true, cancelable: true }))
+    const inputEv =
+      typeof InputEvent === "function"
+        ? new InputEvent("input", { bubbles: true, cancelable: true })
+        : new Event("input", { bubbles: true, cancelable: true })
+    field.dispatchEvent(inputEv)
     field.dispatchEvent(new Event("change", { bubbles: true, cancelable: true }))
     await waitFrame(win, 25)
     await waitFrame(win, 25)
@@ -466,10 +504,19 @@ export async function runDomAction(
   const openLimit = Math.min(deadline, nowMs() + 450)
   while (nowMs() < openLimit) {
     await waitFrame(win, 20)
-    const popup =
-      (ctrlId ? doc.getElementById(ctrlId) : null) ??
-      doc.querySelector('.MUI_Menu_Root, [role="listbox"]')
-    if (!popup || !isElementVisible(popup, win)) continue
+    let popup: Element | null = ctrlId ? doc.getElementById(ctrlId) : null
+    if (!popup || !isElementVisible(popup, win)) {
+      const popups = Array.from(doc.querySelectorAll('.MUI_Menu_Root, [role="listbox"]'))
+      popup = null
+      for (let i = popups.length - 1; i >= 0; i -= 1) {
+        const cand = popups[i]
+        if (cand && isElementVisible(cand, win)) {
+          popup = cand
+          break
+        }
+      }
+    }
+    if (!popup) continue
     const options = Array.from(popup.querySelectorAll<HTMLElement>('[role="option"]'))
     optionEl =
       options.find(

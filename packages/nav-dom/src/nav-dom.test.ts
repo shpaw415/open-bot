@@ -8,6 +8,11 @@ import {
   dashboardActionExitCode,
   normalizeDashboardActionObservation,
 } from "./receipts"
+import {
+  isBlockedDashboardRoute,
+  normalizeDashboardPathname,
+  sanitizeDashboardRoute,
+} from "./routes"
 
 describe("@open-bot/nav-dom privacy & receipts", () => {
   test("redacts tokens, bearer headers, JWTs, data URIs, and webhook paths", () => {
@@ -63,5 +68,32 @@ describe("@open-bot/nav-dom privacy & receipts", () => {
     )
     expect(refused.reason).toBe("protected_surface")
     expect(dashboardActionExitCode(refused)).toBe(1)
+  })
+
+  test("canonicalizes dashboard routes and blocks dot-segments, backslashes, setup, encoded split, and multi-tab", () => {
+    for (const bad of [
+      "/chat/../admin",
+      "/chat/%2e%2e/admin",
+      "/config/chat/../account",
+      "/\\admin",
+      "/config\\account",
+      "//evil.example/admin",
+      "/?setup=1",
+      "/config?tab=chat&tab=account",
+      "/config/unknown",
+      "/admin",
+    ]) {
+      expect(isBlockedDashboardRoute(bad)).toBe(true)
+    }
+
+    expect(normalizeDashboardPathname("/chat/../admin")).toBe("")
+    expect(normalizeDashboardPathname("/chat/%2e%2e/admin")).toBe("")
+    expect(normalizeDashboardPathname("/\\admin")).toBe("")
+    expect(sanitizeDashboardRoute("/?%73plit=/admin", { rejectSplit: true })).toBeNull()
+    expect(sanitizeDashboardRoute("/apps?split=/config/keys", { rejectSplit: true })).toBeNull()
+    expect(sanitizeDashboardRoute("/?setup=1", { preserveSetup: true })).toBe("/?setup=1")
+    expect(isBlockedDashboardRoute("/?setup=1")).toBe(true)
+    expect(isBlockedDashboardRoute("/config/chat")).toBe(false)
+    expect(isBlockedDashboardRoute("/automations")).toBe(false)
   })
 })

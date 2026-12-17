@@ -38,6 +38,7 @@ import {
 import { randomToken } from "./passwords"
 import { deleteUserPluginDatabases } from "./plugin-db"
 import { revokeUserPluginPageAccess } from "./plugin-pages"
+import { revokeUiControlUser } from "./ui-control-hub"
 import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
@@ -860,6 +861,7 @@ export async function handleAdmin(
     db.setDisabled(target.id, true)
     db.deleteUserSessions(target.id)
     revokeUserPluginPageAccess(target.id)
+    revokeUiControlUser(target.id)
     await stopDesktop(target.id)
     return json({ ok: true })
   }
@@ -871,6 +873,7 @@ export async function handleAdmin(
     db.forcePasswordReset(target.id)
     db.deleteUserSessions(target.id)
     revokeUserPluginPageAccess(target.id)
+    revokeUiControlUser(target.id)
     return json({ ok: true })
   }
   if (req.method === "PATCH" && !action) {
@@ -906,6 +909,7 @@ export async function handleAdmin(
     deleteUserVault(db, target.id)
     deleteUserPluginDatabases(target.id)
     revokeUserPluginPageAccess(target.id)
+    revokeUiControlUser(target.id)
     secretRequests.clear(target.id)
     protectedVault.clear(target.id)
     db.deleteUser(target.id)

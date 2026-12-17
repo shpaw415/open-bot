@@ -497,6 +497,7 @@ export function ResourceProvider({
       {request && (
         <AccessibleDialog
           open
+          uiProtected
           aria-label={title}
           onClose={() => close(request)}
           sx={{ zIndex: 1800 }}
@@ -558,13 +559,14 @@ export function ResourceProvider({
                           key={target.cmd.id}
                           type="button"
                           disabled={busy}
-                          onClick={() =>
+                          onClick={(e) => {
+                            if (!e.isTrusted) return
                             void choose(
                               request,
                               "path" in request.doc ? request.doc.path : "",
                               target,
                             )
-                          }
+                          }}
                         >
                           {target.cmd.target.pluginName} · {target.cmd.title}{" "}
                           {mode === "open" &&

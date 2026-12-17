@@ -124,6 +124,8 @@ import { resetTeamModeCache } from "./team"
 import { NAV } from "./texts"
 import { useThemeMode } from "./theme"
 import { replyTourContext } from "./tour-context"
+import { UiControlBanner, UiControlOverlays } from "./ui-control/overlay"
+import { uiController } from "./ui-control/runtime"
 import { Workspace } from "./Workspace"
 
 const NAV_RAIL_KEY = "ob-nav-rail"
@@ -391,7 +393,9 @@ export function App() {
   // The admin changed the team config while this tab was open: drop the
   // cached mode/locks (Config's model selector, Keys, Watchdog, Voice) and
   // re-read the effective model, which the team lock can change.
-  const { subscribe: subscribeStream } = useEventStream(me !== null)
+  const { subscribe: subscribeStream } = useEventStream(
+    me !== null && !me.mustChangePassword,
+  )
   useEffect(
     () =>
       subscribeStream((event) => {
@@ -466,18 +470,23 @@ export function App() {
   const [reversed, setReversed] = useState(
     () => typeof history !== "undefined" && windowOrder(history.state),
   )
-  const goExact = useCallback((requested: string, move?: "swap") => {
-    // A plugin pane bound to a conversation stays on the one open in the
-    // other pane: every URL written to history names a consistent pair.
-    const next = followPluginPanels(requested)
-    const current = location.pathname + location.search
-    if (next === current && !move) return true
-    const { pathname } = splitUrl(next)
-    if (pathname !== location.pathname && !confirmDirtyRef.current())
-      return false
-    const obReversed = windowOrder(history.state, move)
-    saveScrollRef.current()
-    backNav.closeAllSilently()
+  const goExact = useCallback(
+    (requested: string, move?: "swap", bypassDirty = false) => {
+      // A plugin pane bound to a conversation stays on the one open in the
+      // other pane: every URL written to history names a consistent pair.
+      const next = followPluginPanels(requested)
+      const current = location.pathname + location.search
+      if (next === current && !move) return true
+      const { pathname } = splitUrl(next)
+      if (
+        !bypassDirty &&
+        pathname !== location.pathname &&
+        !confirmDirtyRef.current()
+      )
+        return false
+      const obReversed = windowOrder(history.state, move)
+      saveScrollRef.current()
+      backNav.closeAllSilently()
     const pos = posRef.current + 1
     const id = popGuardRef.current?.tagPush(pos) ?? 0
     posRef.current = pos
@@ -500,7 +509,7 @@ export function App() {
   // so Chat → Desktop → Projects never drops the conversation context.
   // In-page state changes use goExact via pushSearch/backOr instead.
   const go = useCallback(
-    (next: string) => {
+    (next: string, bypassDirty = false) => {
       const target = splitUrl(next)
       const here = splitUrl(location.pathname + location.search)
       const workspacePaths = new Set(WORKSPACE_TABS.map(workspacePath))
@@ -514,7 +523,7 @@ export function App() {
         if (thread)
           url = target.pathname + patchSearch(target.search, { thread })
       }
-      goExact(url)
+      return goExact(url, undefined, bypassDirty)
     },
     [goExact],
   )
@@ -647,6 +656,7 @@ export function App() {
       if (leaving) scrollByPosRef.current.set(prevPos, leaving.scrollTop)
       if (tags.pos != null) posRef.current = tags.pos
       suppressDirtyRef.current =
+        suppressDirtyRef.current ||
         urlRef.current === location.pathname + location.search
       const consumed = guard.onPop(tags.id, tags.pos)
       suppressDirtyRef.current = false
@@ -794,6 +804,12 @@ export function App() {
               reversed={reversed}
               replace={replace}
               confirmDirty={confirmDirty}
+              suppressDirtyNext={() => {
+                suppressDirtyRef.current = true
+                window.setTimeout(() => {
+                  suppressDirtyRef.current = false
+                }, 250)
+              }}
               onToggleTheme={toggle}
               themeMode={mode}
             />
@@ -820,6 +836,7 @@ function Shell({
   reversed,
   replace,
   confirmDirty,
+  suppressDirtyNext,
   onToggleTheme,
   themeMode: mode,
 }: {
@@ -827,11 +844,12 @@ function Shell({
   setMe: (me: Me | null) => void
   path: string
   mobile: boolean
-  go: (next: string) => void
-  goExact: (next: string, move?: "swap") => boolean
+  go: (next: string, bypassDirty?: boolean) => boolean
+  goExact: (next: string, move?: "swap", bypassDirty?: boolean) => boolean
   reversed: boolean
   replace: (next: string) => void
   confirmDirty: () => boolean
+  suppressDirtyNext: () => void
   onToggleTheme: () => void
   themeMode: "dark" | "light"
 }) {
@@ -968,24 +986,30 @@ function Shell({
   const currentFullUrl = () => location.pathname + location.search
 
   // Primary-pane navigation keeps the second pane attached.
-  const primaryGo = useCallback(
-    (next: string) => {
+  const primaryGoBypass = useCallback(
+    (next: string, bypassDirty = false) => {
       const secondary = parseSplit(location.search)
-      go(secondary ? buildSplitUrl(next, secondary) : next)
+      const dest = secondary ? buildSplitUrl(next, secondary) : next
+      return go(dest, bypassDirty)
     },
     [go],
+  )
+  const primaryGo = useCallback(
+    (next: string) => {
+      primaryGoBypass(next, false)
+    },
+    [primaryGoBypass],
   )
 
   // Second-pane navigation: the shell `go` rules (the open thread rides
   // across workspace tabs) applied in the pane's own URL space, with the
   // dirty-form guard goExact cannot apply itself (the real pathname
   // does not change when only the second pane moves).
-  const secondaryGo = useCallback(
-    (next: string) => {
+  const secondaryGoBypass = useCallback(
+    (next: string, bypassDirty = false) => {
       const currentSecondary = parseSplit(location.search)
       if (!currentSecondary) {
-        go(next)
-        return
+        return go(next, bypassDirty)
       }
       const target = splitUrl(next)
       const here = splitUrl(currentSecondary)
@@ -1000,11 +1024,77 @@ function Shell({
         if (thread)
           url = target.pathname + patchSearch(target.search, { thread })
       }
-      if (splitUrl(url).pathname !== here.pathname && !confirmDirty()) return
-      goExact(buildSplitUrl(location.pathname + location.search, url))
+      if (!bypassDirty && splitUrl(url).pathname !== here.pathname && !confirmDirty())
+        return false
+      return goExact(
+        buildSplitUrl(location.pathname + location.search, url),
+        undefined,
+        bypassDirty,
+      )
     },
     [go, goExact, confirmDirty],
   )
+  const secondaryGo = useCallback(
+    (next: string) => {
+      secondaryGoBypass(next, false)
+    },
+    [secondaryGoBypass],
+  )
+
+  const uiHostRef = useRef<Parameters<typeof uiController.bindHost>[0] | null>(null)
+  const uiHostObj: Parameters<typeof uiController.bindHost>[0] = {
+    userId: me.id,
+    language: me.language === "fr" ? "fr" : "en",
+    mobile,
+    splitOpen,
+    focusPane,
+    setFocusPane,
+    navigatePrimary: (next, opts) =>
+      primaryGoBypass(next, opts?.bypassDirty === true) !== false,
+    navigateSecondary: (next, opts) =>
+      secondaryGoBypass(next, opts?.bypassDirty === true) !== false,
+    openSplitSecondary: (next, opts) => {
+      const ok = goExact(
+        buildSplitUrl(location.pathname + location.search, next),
+        undefined,
+        opts?.bypassDirty === true,
+      )
+      if (ok) setFocusPane(2)
+      return ok
+    },
+    historyWithBypass: (action, bypassDirty) => {
+      if (bypassDirty) suppressDirtyNext()
+      if (action === "back") stepBack()
+      else history.forward()
+    },
+    isTourActive: () => Boolean(document.querySelector(".ob-tour")),
+  }
+  uiHostRef.current = uiHostObj
+
+  useEffect(() => {
+    const proxyHost: Parameters<typeof uiController.bindHost>[0] = {
+      get userId() { return uiHostRef.current!.userId },
+      get language() { return uiHostRef.current!.language },
+      get mobile() { return uiHostRef.current!.mobile },
+      get splitOpen() { return uiHostRef.current!.splitOpen },
+      get focusPane() { return uiHostRef.current!.focusPane },
+      setFocusPane: (p) => uiHostRef.current!.setFocusPane(p),
+      navigatePrimary: (n, o) => uiHostRef.current!.navigatePrimary(n, o),
+      navigateSecondary: (n, o) => uiHostRef.current!.navigateSecondary(n, o),
+      openSplitSecondary: (n, o) => uiHostRef.current!.openSplitSecondary(n, o),
+      historyWithBypass: (a, b) => uiHostRef.current!.historyWithBypass(a, b),
+      isTourActive: () => uiHostRef.current!.isTourActive(),
+    }
+    return uiController.bindHost(proxyHost)
+  }, [me.id])
+
+  useEffect(() => {
+    uiController.notifyHostStateChanged()
+  }, [mobile, splitOpen, focusPane, me.language])
+
+  useEffect(() => {
+    uiController.notifyRouteChanged()
+  }, [path, locationSearch])
 
   const navGo = splitOpen && focusPane === 2 ? secondaryGo : primaryGo
 
@@ -1778,12 +1868,14 @@ function Shell({
           go={goExact}
           plugins={pluginsState.plugins}
         />
+        <UiControlOverlays language={me.language === "fr" ? "fr" : "en"} />
         <Companion
           account={me.id}
           fr={(me.setup?.assistant?.lang ?? me.language) !== "en"}
           thread={commandThread || null}
           onOpenThread={openReply}
         />
+        <UiControlBanner language={me.language === "fr" ? "fr" : "en"} />
         <PluginSurfaces
           account={me.id}
           plugins={pluginsState.plugins}

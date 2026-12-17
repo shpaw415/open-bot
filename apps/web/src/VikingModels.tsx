@@ -479,19 +479,22 @@ function VikingDraft({
           </Typography>
         ) : null}
         {accountMode !== "hidden" ? (
-          <TextField
-            label={
-              accountLocked
-                ? "Cloudflare account id (from vault)"
-                : "Cloudflare account id"
-            }
-            value={embedAccountId}
-            disabled={shared || accountLocked}
-            onChange={(event) => setEmbedAccountId(event.currentTarget.value)}
-            placeholder="1234…abcdef"
-          />
+          <div data-ob-ui-protected="true">
+            <TextField
+              label={
+                accountLocked
+                  ? "Cloudflare account id (from vault)"
+                  : "Cloudflare account id"
+              }
+              value={embedAccountId}
+              disabled={shared || accountLocked}
+              onChange={(event) => setEmbedAccountId(event.currentTarget.value)}
+              placeholder="1234…abcdef"
+            />
+          </div>
         ) : null}
         {baseMode !== "hidden" ? (
+          <div data-ob-ui-protected="true">
           <TextField
             label={
               baseMode === "required"
@@ -505,9 +508,10 @@ function VikingDraft({
               spec?.defaultBase || "http://host.docker.internal:11434/v1"
             }
           />
+          </div>
         ) : null}
         {keyMode !== "hidden" ? (
-          <Stack spacing={0.5}>
+          <Stack spacing={0.5} data-ob-ui-protected="true">
             <TextField
               label={
                 vaultLocked && vaultReady

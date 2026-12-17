@@ -246,6 +246,7 @@ function InstallDialog({
   return (
     <AccessibleDialog
       open
+      uiProtected
       onClose={() => !busy && onClose()}
       aria-labelledby={installTitleId}
       fullWidth
@@ -1297,7 +1298,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
           </Typography>
         </Stack>
         {userError ? <Alert severity="error">{userError}</Alert> : null}
-        <Stack direction="row" spacing={1} alignItems="center">
+        <Stack direction="row" spacing={1} alignItems="center" data-ob-ui-protected="true">
           <TextField
             label="Your marketplace key (obm_…)"
             type="password"
@@ -1334,7 +1335,7 @@ function MarketplaceAccount({ isAdmin }: { isAdmin: boolean }) {
               a user has no personal key. It never licenses a paid install: paid
               installs check each user's own key below.
             </Typography>
-            <Stack direction="row" spacing={1} alignItems="center">
+            <Stack direction="row" spacing={1} alignItems="center" data-ob-ui-protected="true">
               <TextField
                 label="Instance fallback key (obm_…, not your personal key)"
                 type="password"

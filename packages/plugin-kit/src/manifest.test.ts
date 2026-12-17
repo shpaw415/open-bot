@@ -4,6 +4,7 @@ import {
   isPaidManifest,
   isPublicRoutePattern,
   manifestIssuesText,
+  needsMessageConsent,
   PAGE_START_TIMEOUT_DEFAULT_SECONDS,
   PAGE_START_TIMEOUT_MAX_SECONDS,
   PAGE_START_TIMEOUT_MIN_SECONDS,
@@ -1929,5 +1930,61 @@ describe("a polled page tab needs the page server", () => {
         ],
       }),
     ).toEqual([])
+  })
+
+  test("permissions.uiControl validates schema, requires dashboard.pages, rejects boolean true, and gates upgrade consent", () => {
+    const baseWithPages = {
+      ...valid,
+      files: [{ name: "server.js", source: "server/server.js", exec: true }],
+      dashboard: {
+        ...valid.dashboard,
+        pages: { entry: "server.js" },
+      },
+    }
+    const readRes = validatePluginManifest({
+      ...baseWithPages,
+      permissions: { uiControl: "read" },
+    })
+    expect(readRes.ok).toBe(true)
+
+    const actRes = validatePluginManifest({
+      ...baseWithPages,
+      permissions: { uiControl: "act" },
+    })
+    expect(actRes.ok).toBe(true)
+
+    const falseRes = validatePluginManifest({
+      ...baseWithPages,
+      permissions: { uiControl: false },
+    })
+    expect(falseRes.ok).toBe(true)
+
+    // Reject boolean true and invalid strings
+    const badTrue = validatePluginManifest({
+      ...baseWithPages,
+      permissions: { uiControl: true },
+    })
+    expect(badTrue.ok).toBe(false)
+
+    // Requires dashboard.pages.entry
+    const noPages = validatePluginManifest({
+      ...valid,
+      permissions: { uiControl: "read" },
+    })
+    expect(noPages.ok).toBe(false)
+
+    // Upgrade consent escalation: false -> read -> act requires consent; downgrade does not
+    const mNone = validatePluginManifest(baseWithPages)
+    const mRead = validatePluginManifest({ ...baseWithPages, permissions: { uiControl: "read" } })
+    const mAct = validatePluginManifest({ ...baseWithPages, permissions: { uiControl: "act" } })
+    expect(mNone.ok && mRead.ok && mAct.ok).toBe(true)
+    if (!mNone.ok || !mRead.ok || !mAct.ok) return
+    expect(needsMessageConsent(mNone.manifest, mRead.manifest)).toBe(true)
+    expect(needsMessageConsent(mRead.manifest, mAct.manifest)).toBe(true)
+    expect(needsMessageConsent(mAct.manifest, mRead.manifest)).toBe(false)
+    expect(needsMessageConsent(mRead.manifest, mRead.manifest)).toBe(false)
+    expect(pluginPermissionSummary(mAct.manifest).join(" ")).toContain(
+      "navigate your Open-bot dashboard",
+    )
   })
 })

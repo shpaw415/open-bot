@@ -6,7 +6,8 @@
     "required": ["permissions"],
     "properties": { "permissions": { "anyOf": [
       { "required": ["messages"] },
-      { "required": ["voice"], "properties": { "voice": { "const": true } } }
+      { "required": ["voice"], "properties": { "voice": { "const": true } } },
+      { "required": ["uiControl"], "properties": { "uiControl": { "enum": ["read", "act"] } } }
     ] } }
   },
   "then": {
@@ -243,6 +244,10 @@
         "voice": {
           "type": "boolean",
           "description": "Allows dashboard pages to request host-managed live voice and receive session transcripts. Requires user approval per session; credits may apply."
+        },
+        "uiControl": {
+          "enum": [false, "read", "act"],
+          "description": "Allows dashboard pages to inspect ('read') or drive ('act') non-sensitive dashboard UI surfaces via window.openbot.ui. Requires dashboard.pages.entry; every mutation outside the plugin's own frame asks the user to confirm."
         },
         "notifications": {
           "type": "boolean",

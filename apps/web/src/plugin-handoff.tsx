@@ -325,6 +325,7 @@ export function usePluginHandoff(
   return (
     <AccessibleDialog
       open
+      uiProtected
       aria-label={title}
       suspendEscape={busy}
       onClose={() => {
@@ -379,7 +380,10 @@ export function usePluginHandoff(
         <Button
           variant="contained"
           disabled={busy || !request.text.trim()}
-          onClick={() => void send(request)}
+          onClick={(e) => {
+            if (!e.isTrusted) return
+            void send(request)
+          }}
         >
           {fr ? "Envoyer" : "Send"}
         </Button>
@@ -465,7 +469,7 @@ export function ChatSharing({
     <Sharing.Provider value={value}>
       {children}
       {current && input && (
-        <AccessibleDialog open aria-label={title} onClose={() => review(null)}>
+        <AccessibleDialog open uiProtected aria-label={title} onClose={() => review(null)}>
           <DialogTitle>{title}</DialogTitle>
           <DialogContent>
             {!current.commands.length && (
@@ -508,7 +512,8 @@ export function ChatSharing({
                     key={cmd.id}
                     variant="outlined"
                     sx={{ display: "block", my: 1 }}
-                    onClick={() => {
+                    onClick={(e) => {
+                      if (!e.isTrusted) return
                       if (!host || !open) return
                       review(null)
                       open(host.stage(cmd, thread, input), cmd.target.width)

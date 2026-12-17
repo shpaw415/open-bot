@@ -187,6 +187,48 @@ function streamSetLive(live: boolean) {
   }
 }
 
+type SocketLifecycle = {
+  onOpen?: () => void
+  onClose?: () => void
+  onUiEvent?: (event: { type: string; properties: Record<string, unknown> }) => void
+}
+
+const socketSubscribers = new Set<SocketLifecycle>()
+
+export function subscribeEventSocket(handlers: SocketLifecycle): () => void {
+  socketSubscribers.add(handlers)
+  if (stream.connected && stream.socket?.readyState === WebSocket.OPEN) {
+    try {
+      handlers.onOpen?.()
+    } catch {}
+  }
+  return () => {
+    socketSubscribers.delete(handlers)
+  }
+}
+
+export function sendEventSocket(frame: {
+  type: string
+  properties: Record<string, unknown>
+}): boolean {
+  const socket = stream.socket
+  if (!socket || socket.readyState !== WebSocket.OPEN) return false
+  try {
+    socket.send(JSON.stringify(frame))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function getEventSocketBufferedAmount(): number {
+  return stream.socket?.bufferedAmount ?? 0
+}
+
+export function isEventSocketOpen(): boolean {
+  return Boolean(stream.connected && stream.socket?.readyState === WebSocket.OPEN)
+}
+
 function streamDispatch(raw: string) {
   let parsed: unknown
   try {
@@ -199,6 +241,20 @@ function streamDispatch(raw: string) {
   if (typeof event.type !== "string") return
   const type = event.type
   if (type === "ping") return
+  if (type.startsWith("ui.")) {
+    const props =
+      event.properties &&
+      typeof event.properties === "object" &&
+      !Array.isArray(event.properties)
+        ? (event.properties as Record<string, unknown>)
+        : {}
+    for (const sub of [...socketSubscribers]) {
+      try {
+        sub.onUiEvent?.({ type, properties: props })
+      } catch {}
+    }
+    return
+  }
   if (type === "opencode.up" && !stream.upstream) {
     stream.upstream = true
     streamSetLive(stream.connected && stream.upstream)
@@ -238,6 +294,11 @@ function streamConnect() {
     stream.attempt = 0
     stream.connected = true
     streamSetLive(stream.connected && stream.upstream)
+    for (const sub of [...socketSubscribers]) {
+      try {
+        sub.onOpen?.()
+      } catch {}
+    }
   }
   socket.onmessage = (message) => {
     if (stream.socket !== socket) return
@@ -253,6 +314,11 @@ function streamConnect() {
     stream.connected = false
     stream.upstream = false
     streamSetLive(false)
+    for (const sub of [...socketSubscribers]) {
+      try {
+        sub.onClose?.()
+      } catch {}
+    }
     if (stream.consumers === 0) return
     stream.timer = setTimeout(
       streamConnect,
@@ -316,6 +382,7 @@ export function useEventStream(enabled: boolean): EventStream {
     streamAttach()
     self.notify(stream.live)
     return () => {
+      self.liveBefore = false
       streamInstances.delete(self)
       streamDetach()
     }

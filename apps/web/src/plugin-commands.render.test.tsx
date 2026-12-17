@@ -18,6 +18,7 @@ import {
 } from "./plugin-handoff"
 import { pluginTabs } from "./plugin-tabs"
 import { applyShellColors, pluginThemes } from "./plugin-theme"
+import { trustedClick } from "./test-trusted"
 import { type InstalledPluginInfo, PluginsProvider } from "./plugin-ui"
 import {
   dockPair,
@@ -265,7 +266,7 @@ test("review shares just the selected text or the chosen card's data, never an u
   const click = async (button: HTMLButtonElement | null | undefined) => {
     if (!button) throw new Error("Missing action")
     await act(async () => {
-      button.click()
+      trustedClick(button)
     })
   }
   const approve = () =>

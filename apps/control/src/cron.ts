@@ -15,6 +15,7 @@ import {
   questionRecord,
 } from "./agent-questions"
 import { wakeDesktop } from "./desktop-wake"
+import { noteCronRunSession } from "./ui-control"
 import {
   buildGuardQuestionSpec,
   buildInconclusiveGuardSpec,
@@ -1608,6 +1609,7 @@ export async function fireCronJob(
             undefined,
             reviewPermissions(source.path, viewDir),
           )
+          noteCronRunSession(runSessionId)
           if (
             db.cronJobById(job.id, job.userId)?.name !== job.name ||
             db.hasActiveCronRun(job.id, job.userId)
@@ -1774,6 +1776,7 @@ export async function fireCronJob(
         rootSessionId,
         personaRuleset,
       )
+      noteCronRunSession(runSessionId)
       const noticeId = crypto.randomUUID()
       if (approval) {
         if (db.hasActiveCronRun(job.id, job.userId)) {

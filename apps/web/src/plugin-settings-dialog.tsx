@@ -404,6 +404,7 @@ export function PluginSettingsDialog({
   return (
     <AccessibleDialog
       open
+      uiProtected
       onClose={close}
       aria-labelledby={settingsTitleId}
       fullWidth

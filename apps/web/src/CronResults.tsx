@@ -44,6 +44,7 @@ export function CronResultsDialog({
   return (
     <AccessibleDialog
       open
+      uiProtected={questions.length > 0}
       onClose={handleClose}
       aria-labelledby={titleId}
       slotProps={{ paper: { style: { width: "min(720px, 94vw)" } } }}

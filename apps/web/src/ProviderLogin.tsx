@@ -644,6 +644,7 @@ function LoginSession({
   return (
     <div
       className="ob-provider-form ob-login-stage"
+      data-ob-ui-protected="true"
       style={{ "--ob-brand-accent": visual.accent } as React.CSSProperties}
     >
       {/* Verifying / busy state after submitting a key, code, or callback */}

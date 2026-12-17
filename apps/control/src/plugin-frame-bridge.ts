@@ -28,6 +28,7 @@
 
 // Values a header can carry whatever the thread's title holds: UTF-8,
 // percent-encoded, bounded.
+import { NAV_DOM_FRAME_IIFE } from "@open-bot/nav-dom/frame-bundle"
 import { PLUGIN_API_VERSION } from "@open-bot/plugin-kit"
 import type { ResolvedThreadContext } from "./viking-projects"
 
@@ -286,6 +287,7 @@ var hostCapabilities = new Set([
   "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
   "apps", "apps.request", "apps.handle",
   "voice", "voice.availability", "voice.start",
+  "ui", "ui.state", "ui.read", "ui.wait", "ui.navigate", "ui.click", "ui.type", "ui.select", "ui.scroll", "ui.key", "ui.release",
   "images", "images.list", "images.read", "images.onChange",
   "pane", "pane.navigate", "pane.close", "pane.setWidth",
   "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
@@ -413,6 +415,52 @@ async function voiceCall(op, opts) {
   });
 }
 function presence() { return surfaceCall("presence"); }
+function uiApiCall(op, params) {
+  return new Promise(function (resolve, reject) {
+    if (!voiceFrame || typeof MessageChannel === "undefined") {
+      reject(failure("unavailable"));
+      return;
+    }
+    var channel = new MessageChannel();
+    var port = channel.port1;
+    var done = false;
+    var timer = setTimeout(function () {
+      if (done) return;
+      done = true;
+      try { port.close(); } catch (_) {}
+      reject(failure("timeout"));
+    }, 80000);
+    port.onmessage = function (ev) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { port.close(); } catch (_) {}
+      var d = ev.data || {};
+      if (d.type === "error") reject(failure(d.code || "unavailable"));
+      else resolve(d.value);
+    };
+    function send() {
+      if (done) return;
+      try {
+        parent.postMessage({
+          source: "open-bot-frame",
+          type: "ob-ui-api",
+          op: op,
+          params: params || {},
+          frame: voiceFrame,
+          id: crypto.getRandomValues(new Uint32Array(4)).join("-"),
+        }, "*", [channel.port2]);
+      } catch (_) {
+        done = true;
+        clearTimeout(timer);
+        try { port.close(); } catch (_) {}
+        reject(failure("invalid_request"));
+      }
+    }
+    if (document.readyState === "complete") send();
+    else window.addEventListener("load", send, { once: true });
+  });
+}
 function updateFab(id, patch) { return surfaceCall("update", { id: id, patch: patch }); }
 function agentString(value, limit) {
   if (typeof value !== "string" || value.length > limit || !value.trim()) throw failure("invalid_request", "Expected nonempty text up to " + limit + " characters");
@@ -742,6 +790,18 @@ var api = {
     availability: function () { return voiceCall("availability"); },
     start: function (opts = {}) { return voiceCall("start", opts); },
   },
+  ui: {
+    state: function () { return uiApiCall("state", {}); },
+    read: function (opts) { return uiApiCall("read", opts && typeof opts === "object" ? Object.assign({}, opts) : {}); },
+    navigate: function (path, opts) { return uiApiCall("navigate", Object.assign({}, opts && typeof opts === "object" ? opts : {}, { path: path })); },
+    click: function (targetId, opts) { return uiApiCall("act", Object.assign({}, opts && typeof opts === "object" ? opts : {}, { action: { kind: "click", targetId: targetId } })); },
+    type: function (targetId, text, opts) { return uiApiCall("act", Object.assign({}, opts && typeof opts === "object" ? opts : {}, { action: { kind: "type", targetId: targetId, text: text } })); },
+    select: function (targetId, option, opts) { return uiApiCall("act", Object.assign({}, opts && typeof opts === "object" ? opts : {}, { action: { kind: "select", targetId: targetId, option: option } })); },
+    scroll: function (direction, pages, opts) { return uiApiCall("act", Object.assign({}, opts && typeof opts === "object" ? opts : {}, { action: { kind: "scroll", direction: direction, pages: pages, selector: opts && opts.selector } })); },
+    key: function (key, opts) { return uiApiCall("act", Object.assign({}, opts && typeof opts === "object" ? opts : {}, { action: { kind: "key", key: key } })); },
+    wait: function (opts) { return uiApiCall("wait", opts && typeof opts === "object" ? Object.assign({}, opts) : {}); },
+    release: function () { return uiApiCall("release", {}); },
+  },
   tours:{
     offer:function(id){say({type:'ob-tour-offer',id:id});},
     feature:function(id){say({type:'ob-tour-offer',id:id,automatic:true});},
@@ -965,5 +1025,5 @@ export function pluginFrameBridge(options: { db: boolean }): string {
   const boot = `<script data-cfasync="false">window.__openBotBoot=${JSON.stringify(
     { db: options.db === true },
   )};</script>`
-  return `${boot}<script data-cfasync="false">${SCRIPT}</script>`
+  return `${boot}<script data-cfasync="false">${SCRIPT};\n${NAV_DOM_FRAME_IIFE}</script>`
 }

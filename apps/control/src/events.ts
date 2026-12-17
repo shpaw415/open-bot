@@ -1,8 +1,18 @@
 import { trimDashboardEvent } from "./messages-trim"
+import { revokeUiControlUser } from "./ui-control-hub"
 
-export type EventsSocketData = { kind: "events"; userId: string }
+export type EventsSocketData = {
+  kind: "events"
+  userId: string
+  tabId?: string
+  sessionTokenHash?: string
+  sessionExpiresAt?: number
+}
 
-export type HubSocket = { send(data: string): unknown }
+export type HubSocket = {
+  send(data: string): unknown
+  close?(code?: number, reason?: string): void
+}
 
 export type HubEvent = { type: string; properties?: unknown }
 
@@ -194,11 +204,18 @@ export class EventHub {
 
   /** Full teardown (user deleted / desktop removed): stops the pump. */
   forget(userId: string) {
+    revokeUiControlUser(userId)
     const pump = this.users.get(userId)
     if (!pump) return
     clearInterval(pump.ping)
     if (pump.retry) clearTimeout(pump.retry)
     pump.abort.abort()
+    for (const ws of [...pump.sockets]) {
+      try {
+        ws.close?.(1008, "session_revoked")
+      } catch {}
+    }
+    pump.sockets.clear()
     this.users.delete(userId)
   }
 

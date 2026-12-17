@@ -575,10 +575,13 @@ export type MessagePermissions = {
 
 const messageFlags = ["modify", "cancel", "stream"] as const
 
+const uiControlRank = (v: unknown) => (v === "act" ? 2 : v === "read" ? 1 : 0)
+
 export function needsMessageConsent(previous: PluginManifest | undefined, next: PluginManifest) {
-  // Shared install/auto-update gate: a new live transcript grant also
-  // requires explicit review, independently of per-session consent.
+  // Shared install/auto-update gate: a new live transcript or dashboard UI
+  // control grant also requires explicit review, independently of per-session consent.
   if (next.permissions?.voice === true && previous?.permissions?.voice !== true) return true
+  if (uiControlRank(next.permissions?.uiControl) > uiControlRank(previous?.permissions?.uiControl)) return true
   const before = previous?.permissions?.messages
   const after = next.permissions?.messages
   if (!after) return false
@@ -595,8 +598,11 @@ export function messagePermissionSummary(messages: MessagePermissions) {
   return `${access.join("; ")}. Events: ${messages.events.join(", ")}`
 }
 
+export type PluginUiControlPermission = false | "read" | "act"
+
 export type PluginPermissions = {
   voice?: boolean
+  uiControl?: PluginUiControlPermission
   messages?: MessagePermissions
   vaultRead?: string[]
   vaultCreate?: string[]
@@ -866,6 +872,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   }
   if (perms.presence) summary.push("Reads your dashboard presence (online or offline)")
   if (perms.voice === true) summary.push("Can request live microphone sessions and receive their transcripts. Each session needs your approval and may use credits.")
+  if (perms.uiControl === "read") summary.push("Can inspect visible pages and controls on your Open-bot dashboard.")
+  if (perms.uiControl === "act") summary.push("Can navigate your Open-bot dashboard and request clicks or form actions (every external action requires your confirmation).")
   if (perms.modals) summary.push(manifest.dashboard?.modals?.some(m => m.dismissible === false)
     ? "Opens dashboard modals, including dialogs you cannot dismiss"
     : "Opens dashboard modals")
@@ -1333,6 +1341,22 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   const voice = isRecord(permissions) && permissions.voice === true
   if (voice && (!isRecord(input.dashboard) || !isRecord(input.dashboard.pages) || !input.dashboard.pages.entry))
     issues.push({ path: "permissions.voice", message: "permissions.voice needs dashboard.pages.entry declared" })
+  let uiControl: PluginUiControlPermission = false
+  if (isRecord(permissions) && permissions.uiControl !== undefined) {
+    const rawUi = permissions.uiControl
+    if (rawUi === false) {
+      uiControl = false
+    } else if (rawUi === "act") {
+      uiControl = "act"
+    } else if (rawUi === "read") {
+      uiControl = "read"
+    } else {
+      issues.push({ path: "permissions.uiControl", message: 'Expected false, "read", or "act"' })
+    }
+    if (uiControl && (!isRecord(input.dashboard) || !isRecord(input.dashboard.pages) || !input.dashboard.pages.entry)) {
+      issues.push({ path: "permissions.uiControl", message: "permissions.uiControl needs dashboard.pages.entry declared" })
+    }
+  }
   let messages: MessagePermissions | undefined
   if (isRecord(permissions) && permissions.messages !== undefined) {
     const path = "permissions.messages"
@@ -2483,6 +2507,7 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
         isRecord(permissions) && permissions.notifications === true,
       presence: isRecord(permissions) && permissions.presence === true,
       voice,
+      ...(uiControl ? { uiControl } : {}),
       modals,
     },
     skills: skills as PluginSkill[],

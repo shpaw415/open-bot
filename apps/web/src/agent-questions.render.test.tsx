@@ -20,6 +20,7 @@ import {
 } from "./AgentQuestions"
 import { CouncilRail } from "./CouncilView"
 import { noticeFromQuestionEvent } from "./notices"
+import { trustedClick } from "./test-trusted"
 
 /**
  * A conversation's agent files a request (`ob-ask`): it is answered in
@@ -150,7 +151,7 @@ test("a conversation's request is answered in place, marks the thread, and its c
     expect(net.calls).toEqual([
       { path: "/api/questions/shown", body: { ids: ["q1"] } },
     ])
-    await act(async () => button(container, "Approuver une fois").click())
+    await act(async () => trustedClick(button(container, "Approuver une fois")))
     await flush()
     // Approved, exactly so.
     expect(net.calls.at(-1)).toEqual({
@@ -204,7 +205,7 @@ for (const [lang, label, answer] of [
       expect(card.lang).toBe(lang)
       expect(card.querySelector("input,textarea")).toBeNull()
       expect(buttons(card)).toHaveLength(3)
-      await act(async () => button(card, label).click())
+      await act(async () => trustedClick(button(card, label)))
       await flush()
       expect(net.calls.filter((c) => c.path.endsWith("/answer"))).toEqual([
         { path: "/api/questions/q1/answer", body: answer },
@@ -258,7 +259,7 @@ test("help mode buttons show in-flight sending and cancelling states", async () 
   try {
     const card = must(view.container.querySelector("article"))
     await act(async () => {
-      button(card, "Show me how").click()
+      trustedClick(button(card, "Show me how"))
     })
     const clicked = button(card, "Show me how")
     expect(clicked.disabled).toBe(true)
@@ -391,7 +392,7 @@ test("a choice is sent as chosen, and an automation's request keeps its wording"
         container.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1],
       ).click(),
     )
-    await act(async () => button(container, "Envoyer la réponse").click())
+    await act(async () => trustedClick(button(container, "Envoyer la réponse")))
     await flush()
     expect(net.calls.at(-1)).toEqual({
       path: "/api/questions/qc/answer",
@@ -507,7 +508,7 @@ test("the request center gathers every request, answers from there, and keeps th
       (b) => b.textContent === "Approuver une fois",
     )
     expect(approve).toHaveLength(2)
-    await act(async () => must(approve[1]).click())
+    await act(async () => trustedClick(must(approve[1])))
     await flush()
     expect(net.calls.at(-1)).toEqual({
       path: "/api/questions/q2/answer",
@@ -598,7 +599,7 @@ test("a council member's request is the coordinator conversation's too: its log,
       ).click(),
     )
     expect(opened).toEqual(["ses_a"])
-    await act(async () => button(dialog(), "Approuver une fois").click())
+    await act(async () => trustedClick(button(dialog(), "Approuver une fois")))
     await flush()
     expect(net.calls.at(-1)).toEqual({
       path: "/api/questions/qm/answer",
@@ -713,7 +714,7 @@ test("an attention request hands over the agent's screen, then takes what the us
     await flush(120)
     expect(stage()).toBeNull()
     expect(button(container, "C’est fait, à toi").disabled).toBe(false)
-    await act(async () => button(container, "C’est fait, à toi").click())
+    await act(async () => trustedClick(button(container, "C’est fait, à toi")))
     await flush()
     expect(net.calls.at(-1)).toEqual({
       path: "/api/questions/qs/answer",
@@ -863,6 +864,7 @@ test("structured Plugin Guard card renders proposed solution, literal untrusted 
         </QuestionsProvider>,
       )
     })
+    // No radio buttons, no "Arrêter cette exécution", no Markdown links from untrusted issueDetail!
     expect(host.querySelectorAll('input[type="radio"]')).toHaveLength(0)
     expect(host.querySelectorAll('a[href="https://evil.invalid"]')).toHaveLength(0)
     expect(host.textContent).toContain("Validate payload before JSON.parse")
@@ -880,19 +882,29 @@ test("structured Plugin Guard card renders proposed solution, literal untrusted 
       "Discuss anyway",
     ])
 
+    // Untrusted synthetic .click() must be ignored
     const reviewBtn = [...host.querySelectorAll("button")].find(
       (b) => b.textContent?.trim() === "Review the plan",
     )!
     await act(async () => {
       reviewBtn.click()
     })
+    expect(
+      calls.filter((c) => c.path === "/api/questions/q-guard-fix/answer"),
+    ).toHaveLength(0)
+
+    // First trusted click hits transient 502 -> card stays open with inline alert for retry
+    await act(async () => {
+      trustedClick(reviewBtn)
+    })
     expect(host.querySelector('[role="alert"]')?.textContent).toContain(
       "Marketplace indisponible",
     )
     expect(opened).toEqual([])
 
+    // Second trusted click succeeds -> removes card and calls onOpenThread("ses_plan_42")
     await act(async () => {
-      reviewBtn.click()
+      trustedClick(reviewBtn)
     })
     expect(
       calls.filter((c) => c.path === "/api/questions/q-guard-fix/answer"),
@@ -978,7 +990,7 @@ test("QuestionsDialog shows in-flight progress text, blocks close while submitti
     const dlg = must(document.querySelector('[role="dialog"]'))
     const acceptBtn = button(dlg, "Accept & fix")
     await act(async () => {
-      acceptBtn.click()
+      trustedClick(acceptBtn)
     })
     expect(dlg.textContent).toContain("Starting & opening…")
     const closeBtn = dlg.querySelector('button[aria-label="Fermer"]') as HTMLButtonElement

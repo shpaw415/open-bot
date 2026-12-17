@@ -11,6 +11,11 @@ export type DecisionImage = {
   base64: string
 }
 
+export type DecisionAudio = {
+  content_type: "audio/wav" | "audio/webm" | "audio/ogg" | "audio/mpeg" | "audio/mp4"
+  base64: string
+}
+
 export const DECISION_TIMEOUT_MS = 8000
 export const VISION_TIMEOUT_MS = 20000
 
@@ -36,6 +41,7 @@ export function decisionBody(
   state: string,
   questions: Record<string, unknown>,
   images?: DecisionImage[],
+  audio?: DecisionAudio,
 ) {
   const body: Record<string, unknown> = { state, questions }
   if (auth.model.trim()) body.model = auth.model.trim()
@@ -47,6 +53,12 @@ export function decisionBody(
       auth.provider === "cloudflare-clef"
         ? shots
         : shots.map((item) => `data:${item.content_type};base64,${item.base64}`)
+  }
+  if (audio?.base64) {
+    body.audio =
+      auth.provider === "cloudflare-clef"
+        ? audio
+        : `data:${audio.content_type};base64,${audio.base64}`
   }
   return body
 }

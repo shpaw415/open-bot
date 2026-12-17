@@ -93,7 +93,7 @@ function SignInLayout({ children, action }: {
   action?: React.ReactNode
 }) {
   return (
-    <div className="ob-login-entry">
+    <div className="ob-login-entry" data-ob-ui-protected="true">
       <div className="ob-login-dust" aria-hidden="true">
         {Array.from({ length: 48 }, (_, i) => {
           const left = `${(i * 37 + 9) % 101}%`
@@ -156,6 +156,7 @@ export function SetCredentials({
   return (
     <SignInLayout>
       <form
+        data-ob-ui-protected="true"
         onSubmit={(event) => {
           event.preventDefault()
           void submit()
@@ -283,6 +284,7 @@ function SecondFactorStep({
   return (
     <SignInLayout>
       <form
+        data-ob-ui-protected="true"
         onSubmit={(event) => {
           event.preventDefault()
           void attempt(() =>

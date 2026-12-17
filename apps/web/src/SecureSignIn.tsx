@@ -141,7 +141,11 @@ export function SecureSignIn({
     minute: "2-digit",
   })
   return (
-    <article className="ob-question ob-private" aria-labelledby={title}>
+    <article
+      className="ob-question ob-private"
+      aria-labelledby={title}
+      data-ob-ui-protected="true"
+    >
       <div className="ob-private-top">
         <span>
           <LockIcon width={17} height={17} />

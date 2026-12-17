@@ -147,7 +147,7 @@ export function ThreadRelayDialog({
   const titleId = `thread-relay-title-${target.id}`
 
   return (
-    <AccessibleDialog open onClose={onClose} aria-labelledby={titleId}>
+    <AccessibleDialog open onClose={onClose} aria-labelledby={titleId} uiProtected>
       <DialogTitle id={titleId}>
         {THREADS_UI.voiceRelayTitle(target.title)}
       </DialogTitle>

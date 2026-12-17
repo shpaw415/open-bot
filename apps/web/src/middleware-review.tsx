@@ -44,7 +44,7 @@ export function useMessageReview(sessionId: string, validate: (text: string) => 
   const title = fr ? "Vérifier le message" : "Review message"
   const issue = pending && validate(pending.text)
   const dialog = pending && (
-    <AccessibleDialog open aria-label={title} onClose={() => pending.decide(false)}>
+    <AccessibleDialog open uiProtected aria-label={title} onClose={() => pending.decide(false)}>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <div style={{ overflowWrap: "anywhere", whiteSpace: "pre-wrap" }}>
@@ -58,7 +58,13 @@ export function useMessageReview(sessionId: string, validate: (text: string) => 
       </DialogContent>
       <DialogActions>
         <Button onClick={() => pending.decide(false)}>{fr ? "Annuler" : "Cancel"}</Button>
-        <Button disabled={issue !== null} onClick={() => pending.decide(true)}>
+        <Button
+          disabled={issue !== null}
+          onClick={(e) => {
+            if (!e.isTrusted) return
+            pending.decide(true)
+          }}
+        >
           {fr ? "Approuver la proposition" : "Approve proposed message"}
         </Button>
       </DialogActions>

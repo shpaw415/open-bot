@@ -293,7 +293,7 @@ export function TwoFactor() {
   }
 
   return (
-    <Stack spacing={2}>
+    <Stack spacing={2} data-ob-ui-protected="true">
       {error ? (
         <Alert severity="error" role="alert">
           {error}

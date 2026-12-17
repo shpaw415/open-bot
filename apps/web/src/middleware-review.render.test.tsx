@@ -4,6 +4,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { reviewedMessage } from "./thread-queue"
 import { useMessageReview } from "./middleware-review"
+import { trustedClick } from "./test-trusted"
 
 const ownDom = !GlobalRegistrator.isRegistered
 if (ownDom) GlobalRegistrator.register({ url: "http://localhost/" })
@@ -91,7 +92,7 @@ for (const action of ["cancel", "switch", "approve"]) {
       expect(calls).toHaveLength(1)
       await act(async () => {
         if (action === "switch") root.render(<Host id="b" />)
-        else dialog.querySelectorAll("button")[action === "approve" ? 1 : 0]!.click()
+        else trustedClick(dialog.querySelectorAll("button")[action === "approve" ? 1 : 0]!)
       })
       expect(Boolean(await result)).toBe(action === "approve")
       expect(calls).toHaveLength(action === "approve" ? 2 : 1)

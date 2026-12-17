@@ -2,6 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
+import { trustedClick } from "./test-trusted"
 import stock from "../../../examples/stock-dashboard/open-bot.plugin.json"
 import { shellRegistry } from "./plugin-commands"
 import { createHandoff, Handoff } from "./plugin-handoff"
@@ -137,7 +138,7 @@ function mount() {
       )
       if (!btn)
         throw new Error(`Missing ${label}: ${document.body.textContent}`)
-      await act(async () => btn.click())
+      await act(async () => trustedClick(btn))
     },
     close() {
       act(() => root.unmount())

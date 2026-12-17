@@ -207,6 +207,7 @@ function DesktopDraft({
         {!spec && <Alert severity="warning">{catalog.length ? "Choose a supported provider." : "Provider catalog unavailable."}</Alert>}
         {spec && (
           <>
+            <div data-ob-ui-protected="true">
             <CatalogFields
               spec={spec}
               values={values}
@@ -227,12 +228,14 @@ function DesktopDraft({
                 key === "gatewayToken" ? same && Boolean(initial.hasGatewayToken) : stored
               }
             />
+            </div>
             {navigation &&
               composed(provider, values, model) &&
               values.endpoint !== composed(provider, values, model) &&
               !managed && (
                 <Button
                   disabled={busy}
+                  data-ob-ui-protected="true"
                   onClick={() => change("endpoint", composed(provider, values, model))}
                 >
                   Use generated endpoint

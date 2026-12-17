@@ -171,7 +171,7 @@ function AdminConfig({
       title="Backup destination and schedule"
       description="Scheduled backups include all desktops and the control database. An optional S3-compatible bucket receives every backup. Protect access: archives can contain credentials. Only local copies appear here."
     >
-      <Stack spacing={1.5}>
+      <Stack spacing={1.5} data-ob-ui-protected="true">
         {error ? <Alert severity="error">{error}</Alert> : null}
         {saved ? <Alert severity="success">{saved}</Alert> : null}
         {testResult ? (
@@ -380,7 +380,7 @@ function RestoreDialog({
   }
 
   return (
-    <AccessibleDialog open onClose={onClose} aria-labelledby={titleId}>
+    <AccessibleDialog open uiProtected onClose={onClose} aria-labelledby={titleId}>
       <DialogTitle id={titleId}>Restore backup</DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 0.5 }}>
@@ -521,7 +521,7 @@ function ResetDesktopDialog({
   }
 
   return (
-    <AccessibleDialog open onClose={onClose} aria-labelledby={titleId}>
+    <AccessibleDialog open uiProtected onClose={onClose} aria-labelledby={titleId}>
       <DialogTitle id={titleId}>Reset your desktop?</DialogTitle>
       <DialogContent>
         <Stack spacing={1} sx={{ mt: 0.5 }}>

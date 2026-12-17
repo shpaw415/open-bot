@@ -123,7 +123,8 @@ test("voice agent delegates tour_create, batch-polls via agent_list, notifies on
   try {
     expect(h.realtimeOpts.url).toBe("wss://dashboard.test/api/companion/ws?maxDurationSeconds=180&tools=1&thread=1")
     const navTool = (h.realtimeOpts.tools as { name: string; description: string }[]).find(t => t.name === "dashboard_navigate")!
-    expect(navTool.description).toContain("/config/providers")
+    expect(navTool.description).toContain("/config/chat")
+    expect(navTool.description).not.toContain("/config/account")
     expect(navTool.description).not.toMatch(/\/config\)/)
 
     h.realtimeOpts.emit("ready")

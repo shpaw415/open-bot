@@ -1,6 +1,7 @@
 import { api } from "./api"
 import { startRealtime } from "./companion-realtime"
 import { tourTool } from "./companion-tours"
+import { uiController } from "./ui-control/runtime"
 
 export type CompanionAvailability = {
   available: boolean
@@ -18,6 +19,7 @@ export type CompanionControls = {
   stop(): void
   mute(value: boolean): void
   interrupt(): void
+  notify?(text: string): void
 }
 
 export type CompanionSessionOptions = {
@@ -95,6 +97,18 @@ const CONTEXT_TOOLS = new Set([
   "memory_remember",
 ])
 
+const UI_TOOLS = new Set([
+  "ui_state",
+  "ui_read",
+  "ui_navigate",
+  "ui_click",
+  "ui_type",
+  "ui_select",
+  "ui_scroll",
+  "ui_key",
+  "ui_wait",
+])
+
 export function companionTools(allowTools: boolean, allowThread: boolean) {
   const list: Record<string, unknown>[] = []
   if (allowTools) {
@@ -108,7 +122,7 @@ export function companionTools(allowTools: boolean, allowThread: boolean) {
       {
         type: "function",
         name: "dashboard_navigate",
-        description: "Navigate the dashboard to an allowed page path (/, /chat, /apps, /automations, /projects, /media, /help, /config/providers, /config/voice, /config/plugins, /config/memory, /config/account, /config/chat, /config/personas, /config/skills, /config/mcp, /config/sandbox, /config/media, /config/language).",
+        description: "Navigate the dashboard to an allowed page path (/, /chat, /apps, /automations, /projects, /media, /help, /config/voice, /config/memory, /config/chat, /config/personas, /config/skills, /config/media, /config/language).",
         parameters: {
           type: "object",
           properties: { path: { type: "string", description: "Target dashboard path starting with /." } },
@@ -301,6 +315,127 @@ export function companionTools(allowTools: boolean, allowThread: boolean) {
             data: { type: "object", description: "Optional JSON payload for the modal." },
           },
           required: ["pluginId", "id"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_state",
+        description: "Read the current dashboard tab state (routes, split screen, focus, hold, mounted plugin frames).",
+        parameters: { type: "object", properties: {} },
+      },
+      {
+        type: "function",
+        name: "ui_read",
+        description: "Inspect visible controls, text, and stable element IDs (n1, n2, ...) on the current dashboard page or inside a plugin iframe.",
+        parameters: {
+          type: "object",
+          properties: {
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            frame: { type: ["boolean", "string"], description: "Target a mounted plugin iframe (true for first, or plugin slug/title)." },
+            selector: { type: "string", description: "Optional CSS selector filter." },
+            name: { type: "string", description: "Optional accessible-name substring filter." },
+          },
+        },
+      },
+      {
+        type: "function",
+        name: "ui_navigate",
+        description: "Navigate a dashboard pane to a safe route path (never blocked security/admin/key routes).",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "Dashboard route path starting with /." },
+            pane: { type: "string", enum: ["primary", "secondary"] },
+          },
+          required: ["path"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_click",
+        description: "Click a visible dashboard or plugin-iframe control by its stable targetId from ui_read (prompts user on screen).",
+        parameters: {
+          type: "object",
+          properties: {
+            targetId: { type: "string" },
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            frame: { type: ["boolean", "string"] },
+          },
+          required: ["targetId"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_type",
+        description: "Type text into a non-sensitive editable field by targetId from ui_read (prompts user on screen).",
+        parameters: {
+          type: "object",
+          properties: {
+            targetId: { type: "string" },
+            text: { type: "string" },
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            frame: { type: ["boolean", "string"] },
+          },
+          required: ["targetId", "text"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_select",
+        description: "Select an option in a native select or dropdown combobox by targetId (prompts user on screen).",
+        parameters: {
+          type: "object",
+          properties: {
+            targetId: { type: "string" },
+            option: { type: "string" },
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            frame: { type: ["boolean", "string"] },
+          },
+          required: ["targetId", "option"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_scroll",
+        description: "Scroll the active dashboard pane or modal container up or down.",
+        parameters: {
+          type: "object",
+          properties: {
+            direction: { type: "string", enum: ["up", "down"] },
+            pages: { type: "number" },
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            frame: { type: ["boolean", "string"] },
+          },
+          required: ["direction"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_key",
+        description: "Send an allowlisted navigation/control key (Enter, Escape, Tab, ArrowUp/Down/Left/Right, Space, Backspace, Home, End, PageUp, PageDown).",
+        parameters: {
+          type: "object",
+          properties: {
+            key: { type: "string" },
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            frame: { type: ["boolean", "string"] },
+          },
+          required: ["key"],
+        },
+      },
+      {
+        type: "function",
+        name: "ui_wait",
+        description: "Wait briefly for a route or visible control to appear.",
+        parameters: {
+          type: "object",
+          properties: {
+            pane: { type: "string", enum: ["primary", "secondary", "auto"] },
+            selector: { type: "string" },
+            name: { type: "string" },
+            route: { type: "string" },
+            timeoutMs: { type: "number" },
+          },
         },
       },
     )
@@ -600,6 +735,78 @@ export function startCompanion(
       return runTour(name, args, signal)
     }
 
+    if (UI_TOOLS.has(name)) {
+      const actor = {
+        kind: "companion" as const,
+        id: "companion",
+        label: options.availability.personality || "Voice Companion",
+        allowThread,
+        companionThreadId: options.threadId,
+      }
+      if (name === "ui_state") return uiController.runLocal(actor, "state", {}, 15_000, signal)
+      if (name === "ui_read") {
+        return uiController.runLocal(
+          actor,
+          "read",
+          {
+            pane: args.pane,
+            frame: args.frame,
+            selector: args.selector,
+            name: args.name,
+          },
+          15_000,
+          signal,
+        )
+      }
+      if (name === "ui_navigate") {
+        return uiController.runLocal(
+          actor,
+          "navigate",
+          {
+            path: args.path,
+            pane: args.pane,
+          },
+          15_000,
+          signal,
+        )
+      }
+      if (name === "ui_wait") {
+        return uiController.runLocal(
+          actor,
+          "wait",
+          {
+            pane: args.pane,
+            selector: args.selector,
+            name: args.name,
+            route: args.route,
+            timeoutMs: args.timeoutMs,
+          },
+          60_000,
+          signal,
+        )
+      }
+      const kind = name.slice(3)
+      return uiController.runLocal(
+        actor,
+        "act",
+        {
+          pane: args.pane,
+          frame: args.frame,
+          action: {
+            kind,
+            ...(args.targetId !== undefined ? { targetId: args.targetId } : {}),
+            ...(args.text !== undefined ? { text: args.text } : {}),
+            ...(args.option !== undefined ? { option: args.option } : {}),
+            ...(args.direction !== undefined ? { direction: args.direction } : {}),
+            ...(args.pages !== undefined ? { pages: args.pages } : {}),
+            ...(args.key !== undefined ? { key: args.key } : {}),
+          },
+        },
+        15_000,
+        signal,
+      )
+    }
+
     if (TASK_TOOLS.has(name)) {
       if (name.startsWith("thread_") && !allowThread) {
         return { ok: false, error: "thread_not_shared" }
@@ -666,6 +873,7 @@ export function startCompanion(
     clearPolling()
     controller.abort()
     window.removeEventListener("ob-companion-tour", onTourEvent)
+    uiController.releaseActor("companion")
     setLive(false)
   }
 
@@ -694,6 +902,9 @@ export function startCompanion(
     },
     interrupt() {
       if (!stopped) realtime.interrupt()
+    },
+    notify(text: string) {
+      if (!stopped) realtime.notify(text)
     },
   }
 }

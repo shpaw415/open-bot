@@ -210,7 +210,7 @@ export function usePluginIntents(
   if (!review) return null
   const heading = review.returning ? "Partager la réponse ?" : "Envoyer ces données ?"
   return (
-    <AccessibleDialog open aria-label={heading} onClose={review.cancel}>
+    <AccessibleDialog open uiProtected aria-label={heading} onClose={review.cancel}>
       <DialogTitle>{heading}</DialogTitle>
       <DialogContent>
         De <bdi>{review.from}</bdi> · <code>{review.intent}</code>
@@ -221,7 +221,14 @@ export function usePluginIntents(
       <DialogActions>
         <Button onClick={review.cancel}>Annuler</Button>
         {review.actions.map(action => (
-          <Button key={action.label} variant="contained" onClick={action.approve}>
+          <Button
+            key={action.label}
+            variant="contained"
+            onClick={(e) => {
+              if (!e.isTrusted) return
+              action.approve()
+            }}
+          >
             {review.returning ? "Répondre à" : "Envoyer à"} <bdi>{action.label}</bdi>
           </Button>
         ))}

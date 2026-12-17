@@ -19,7 +19,11 @@ function startFrameUiAgent() {
   if (typeof window === "undefined" || window.parent === window) return
   const boot = (window as unknown as { __openBotBoot?: { grant?: string; voiceFrame?: string } })
     .__openBotBoot
-  const grant = boot?.grant || boot?.voiceFrame || ""
+  const pathGrant =
+    typeof location !== "undefined" && typeof location.pathname === "string"
+      ? (location.pathname.split("/")[4] || "").slice(0, 20)
+      : ""
+  const grant = boot?.grant || boot?.voiceFrame || pathGrant
   if (!grant) return
 
   const channel = new MessageChannel()
@@ -147,14 +151,23 @@ function startFrameUiAgent() {
     }
   }
 
-  // Frame-initiated MessageChannel handshake (zero outbound postMessage('*') from shell!)
-  try {
-    window.parent.postMessage(
-      { source: "open-bot-frame", type: "ob-ui-frame-ready", frame: grant },
-      "*",
-      [channel.port2],
-    )
-  } catch {}
+  // Frame-initiated MessageChannel handshake (zero outbound postMessage('*') from shell!).
+  // Post on window load (matching plugin-frame-bridge voiceCall) so the parent listener is bound.
+  const sendReady = () => {
+    try {
+      window.parent.postMessage(
+        { source: "open-bot-frame", type: "ob-ui-frame-ready", frame: grant },
+        "*",
+        [channel.port2],
+      )
+    } catch {}
+  }
+  // Defer via setTimeout(0) after load so parent iframe `load` listeners settle first.
+  const scheduleReady = () => {
+    setTimeout(sendReady, 0)
+  }
+  if (document.readyState === "complete") scheduleReady()
+  else window.addEventListener("load", scheduleReady, { once: true })
 }
 
 startFrameUiAgent()

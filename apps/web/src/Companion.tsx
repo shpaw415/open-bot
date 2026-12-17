@@ -3,6 +3,7 @@ import { createPortal } from "react-dom"
 import AgentOrb from "./AgentOrb"
 import { api } from "./api"
 import { startCompanion } from "./companion-session"
+import { uiController } from "./ui-control/runtime"
 import { useOverlayA11y } from "./dialog-a11y"
 import { ChevronDownIcon, CloseIcon, DescriptionIcon, MicIcon, PauseIcon, ScheduleIcon } from "./icons"
 import { threadInfo } from "./thread-info"
@@ -15,7 +16,12 @@ type Props = {
   onOpenThread?: (threadId: string) => void
 }
 type Availability = Parameters<typeof startCompanion>[0]["availability"]
-type Controls = { stop(): void; mute(value: boolean): void; interrupt(): void }
+type Controls = {
+  stop(): void
+  mute(value: boolean): void
+  interrupt(): void
+  notify?(text: string): void
+}
 type RequestDetail = {
   pluginId?: string
   instructions?: string
@@ -191,6 +197,7 @@ function useCompanion(thread: string | null, t: Translate) {
         : { seconds: choices.seconds, tools: choices.tools, threadId: choices.threadId, share: false }
       started = true
       let hostMuted = false
+      let speechStartedAt = 0
       const controls: Controls = {
         stop: close,
         mute(value) {
@@ -200,6 +207,7 @@ function useCompanion(thread: string | null, t: Translate) {
           update({ muted: value })
         },
         interrupt() { if (active()) live?.interrupt() },
+        notify(text: string) { if (active()) live?.notify?.(text) },
       }
       const call: Call = { ...safeChoices, phase: "connecting", started: 0, muted: false, lines: [], tasks: [], controls }
       setView({ request, availability, call })
@@ -259,6 +267,9 @@ function useCompanion(thread: string | null, t: Translate) {
             const { role, text } = line
             setView(v => v?.request === request && v.call
               ? { ...v, call: { ...v.call, lines: [...v.call.lines, { role, text }] } } : v)
+            if (role === "user" && !pluginId && safeChoices.tools) {
+              void uiController.handleCompanionUserTranscript(text, speechStartedAt)
+            }
             if (safeChoices.share && pluginId) notify(() => emit?.("transcript", { role, text }))
             return
           }
@@ -273,7 +284,10 @@ function useCompanion(thread: string | null, t: Translate) {
             if (live) deliver()
             notify(() => emit?.("ready"))
             return
-          case "listening": case "thinking": case "speaking": case "interrupted": break
+          case "listening":
+            speechStartedAt = Date.now()
+            break
+          case "thinking": case "speaking": case "interrupted": break
           default: return
         }
         if (!active()) return
@@ -331,7 +345,7 @@ function Modal({ title, close, children, t }: { title: string; close: () => void
     dialog.showModal()
     return () => dialog.close()
   }, [])
-  return <dialog ref={root} className="cp-modal" aria-label={title} aria-modal="true"
+  return <dialog ref={root} className="cp-modal" data-ob-ui-protected="true" aria-label={title} aria-modal="true"
     onCancel={e => { e.preventDefault(); dismiss() }}>
     <header><AgentOrb state="idle" size={48}/><h2>{title}</h2>
       <button type="button" className="cp-icon" aria-label={t("Close", "Fermer")} onClick={dismiss}><CloseIcon/></button>
@@ -388,7 +402,7 @@ function Consent({ view, t, close, retry, launcher, save }: {
               <span>{t("Read only this conversation:", "Lire uniquement cette conversation :")} <bdi>{name}</bdi></span></label>}
             {showHostOptions && <label><input type="checkbox" checked={tools} onChange={e => setTools(e.target.checked)}/>
               <span>{t("Allow the assistant to use tools", "Autoriser l’assistant à utiliser des outils")}
-                <small>{t("Tools can read dashboard context, navigate, guide tours and request tasks.", "Les outils peuvent lire le contexte du tableau de bord, naviguer, guider des visites et demander des tâches.")}</small></span></label>}
+                <small>{t("Tools can read visible dashboard pages, navigate, guide tours, request tasks, and ask to click or fill controls (with on-screen confirmation).", "Les outils peuvent lire les pages visibles du tableau de bord, naviguer, guider des visites, demander des tâches et proposer des actions sur l’interface (avec confirmation à l’écran).")}</small></span></label>}
             {showPluginShare && <label><input type="checkbox" checked={share} onChange={e => setShare(e.target.checked)}/>
               <span>{t("Share the transcript with", "Partager la transcription avec")} <bdi>{pluginId}</bdi>
                 <small>{t("The plugin could save both sides of the call, including private details.", "Le module pourrait conserver vos propos et les réponses, y compris des renseignements privés.")}</small></span></label>}
@@ -446,6 +460,29 @@ function Dock({ call, personality, plugin, t, orb, onOpenThread }: {
   const speaker = personality || "Assistant"
   const [compact, minimize] = useState(() => !!document.querySelector(".tour-card, .tour-pick"))
   const [transcript, show] = useState(false)
+  const lastSpokeEndedRef = useRef(0)
+  const wasSpeakingRef = useRef(false)
+  const voiceStateRef = useRef({ muted, phase, controls })
+  voiceStateRef.current = { muted, phase, controls }
+  useEffect(() => {
+    const speakingNow = phase === "speaking"
+    if (wasSpeakingRef.current && !speakingNow) {
+      lastSpokeEndedRef.current = Date.now()
+    }
+    wasSpeakingRef.current = speakingNow
+  }, [phase])
+  useEffect(() => {
+    // Only host Companion calls with dashboard tools may arm voice confirmation!
+    if (plugin || !call.tools) return
+    return uiController.bindVoiceBridge({
+      isListening: () =>
+        !voiceStateRef.current.muted &&
+        voiceStateRef.current.phase !== "connecting",
+      isSpeaking: () => voiceStateRef.current.phase === "speaking",
+      lastSpokeEndedAt: () => lastSpokeEndedRef.current,
+      notifyStatus: (text) => voiceStateRef.current.controls.notify?.(text),
+    })
+  }, [plugin, call.tools])
   const toggle = useRef<HTMLButtonElement>(null)
   const log = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
@@ -491,7 +528,7 @@ function Dock({ call, personality, plugin, t, orb, onOpenThread }: {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight
   }, [transcript, compact, call.lines])
   return <>
-    <section className="cp-dock" aria-label={t("Live call", "Appel en direct")} data-compact={compact} data-phase={phase}>
+    <section className="cp-dock" data-ob-ui-protected="true" aria-label={t("Live call", "Appel en direct")} data-compact={compact} data-phase={phase}>
       <div className="cp-head">
         <button type="button" className="cp-toggle" aria-label={expand} aria-expanded={!compact} title={expand}
           ref={toggle} onClick={() => minimize(!compact)}>

@@ -5,6 +5,7 @@ import {api} from './api'
 import {normalizeSearchText} from './search'
 import {matchesTourPage,visitPath} from './tour-targets'
 import {tourText} from './tour-text'
+import {isBlockedRoute} from './ui-control/guardrails'
 
 type Command='tour_next'|'tour_previous'|'tour_pause'|'tour_resume'|'tour_stop'
 export type TourControls={
@@ -74,7 +75,7 @@ export async function tourTool(name:string,args:Record<string,unknown>,signal:Ab
   if(name==='dashboard_context')return context(owner.current)
   if(name==='dashboard_navigate'){
     const path=args.path
-    if(typeof path!=='string'||!allowed(path,admin))return failure('invalid_route')
+    if(typeof path!=='string'||!allowed(path,admin)||isBlockedRoute(path))return failure('invalid_route')
     serial.current++
     if(active&&!active.paused)return failure('pause_or_stop_tour_first')
     const result:unknown=go(path)

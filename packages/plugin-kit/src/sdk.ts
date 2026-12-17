@@ -179,6 +179,51 @@ export interface OpenBotDatabase {
 export type AgentRequestOptions = { resultType?: string }
 export type AgentReceipt = { status: "sent" | "queued" }
 
+export type OpenBotUiControl = {
+  state(): Promise<Record<string, unknown>>
+  read(opts?: {
+    pane?: "primary" | "secondary" | "auto"
+    selector?: string
+    name?: string
+    includeText?: boolean
+  }): Promise<Record<string, unknown>>
+  navigate(
+    path: string,
+    opts?: { pane?: "primary" | "secondary"; replaceSelf?: boolean },
+  ): Promise<Record<string, unknown>>
+  click(
+    targetId: string,
+    opts?: { pane?: "primary" | "secondary" },
+  ): Promise<Record<string, unknown>>
+  type(
+    targetId: string,
+    text: string,
+    opts?: { pane?: "primary" | "secondary" },
+  ): Promise<Record<string, unknown>>
+  select(
+    targetId: string,
+    option: string,
+    opts?: { pane?: "primary" | "secondary" },
+  ): Promise<Record<string, unknown>>
+  scroll(
+    direction: "up" | "down",
+    pages?: number,
+    opts?: { pane?: "primary" | "secondary"; selector?: string },
+  ): Promise<Record<string, unknown>>
+  key(
+    key: string,
+    opts?: { pane?: "primary" | "secondary" },
+  ): Promise<Record<string, unknown>>
+  wait(opts?: {
+    pane?: "primary" | "secondary"
+    selector?: string
+    name?: string
+    route?: string
+    timeoutMs?: number
+  }): Promise<Record<string, unknown>>
+  release(): Promise<Record<string, unknown>>
+}
+
 export interface OpenBot {
   readonly apiVersion: "1.0.0"
   /** Await system.info() first for capabilities advertised by the host. */
@@ -257,6 +302,8 @@ export interface OpenBot {
   vault?: {
     request(spec: VaultRequestSpec): Promise<VaultRequestReceipt>
   }
+  /** Dashboard UI control API (requires manifest permissions.uiControl). */
+  ui?: OpenBotUiControl
   /** Only injected for plugins declaring dashboard.database. */
   db?: OpenBotDatabase
 }

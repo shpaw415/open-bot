@@ -396,10 +396,17 @@ export function usePluginVaultDialog(
   return (
     <AccessibleDialog
       open
+      uiProtected
       aria-label={spec.title}
       onClose={() => dismiss("cancelled", "Owner declined vault save")}
     >
-      <form onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!e.isTrusted) return
+          void handleSubmit(e)
+        }}
+      >
         <DialogTitle>{spec.title}</DialogTitle>
         <DialogContent>
           <p style={{ marginTop: 0 }}>

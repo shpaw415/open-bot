@@ -700,6 +700,7 @@ export function McpView() {
         {draft ? (
           <AccessibleDialog
             open
+            uiProtected
             fullWidth
             scroll="paper"
             aria-labelledby={titleId}

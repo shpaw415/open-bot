@@ -130,6 +130,8 @@ export type InstalledPluginInfo = {
     }[]
     permissions?: {
       voice?: boolean
+      uiControl?: false | "read" | "act"
+      messages?: { read?: boolean }
       modals?: boolean
       presence?: boolean
       vaultRead?: string[]
@@ -504,6 +506,29 @@ export function usePluginVoicePermission(identity: string, pluginId: string, ins
     store.status === "ready" && !store.error && store.plugins.some(plugin =>
       plugin.id === installId && plugin.pluginId === pluginId && plugin.enabled === true &&
       plugin.manifest.permissions?.voice === true))
+}
+
+export function usePluginUiControlPermission(
+  identity: string,
+  pluginId: string,
+  installId?: string,
+): { level: false | "read" | "act"; hasMessagesRead: boolean } {
+  const store = useContext(PluginsContext)
+  if (!identity || !pluginId || !installId || store?.identityKey !== identity || store.status !== "ready" || store.error) {
+    return { level: false, hasMessagesRead: false }
+  }
+  const found = store.plugins.find(
+    (plugin) =>
+      plugin.id === installId &&
+      plugin.pluginId === pluginId &&
+      plugin.enabled === true,
+  )
+  const raw = found?.manifest.permissions?.uiControl
+  const level = raw === "act" ? "act" : raw === "read" ? "read" : false
+  return {
+    level,
+    hasMessagesRead: found?.manifest.permissions?.messages?.read === true,
+  }
 }
 
 const EMPTY_VAULT_SLUGS: readonly string[] = []

@@ -7,6 +7,8 @@ export type AccessibleDialogProps = DialogProps & {
   suspendEscape?: boolean
   /** Opt out of Back-to-close when the dialog's open state rides the URL. */
   disableBackClose?: boolean
+  /** Mark the dialog paper as protected from remote/plugin UI control. */
+  uiProtected?: boolean
 }
 
 /**
@@ -25,6 +27,7 @@ export function AccessibleDialog({
   onClose,
   suspendEscape,
   disableBackClose,
+  uiProtected,
   "aria-label": ariaLabel,
   "aria-labelledby": ariaLabelledBy,
   slotProps,
@@ -51,6 +54,7 @@ export function AccessibleDialog({
         ...slotProps,
         paper: {
           ...slotProps?.paper,
+          ...(uiProtected ? { "data-ob-ui-protected": "true" } : {}),
           "aria-label": ariaLabel ?? slotProps?.paper?.["aria-label"],
           "aria-labelledby":
             ariaLabelledBy ?? slotProps?.paper?.["aria-labelledby"],

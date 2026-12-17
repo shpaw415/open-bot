@@ -10,6 +10,7 @@ import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { SecretCard } from "./SecretDock"
+import { trustedSubmit } from "./test-trusted"
 
 // The dock refuses its input outside a secure top-level context; localhost in
 // happy-dom is not reported secure, so the test pins the secure path. The
@@ -123,11 +124,7 @@ test("application automation validates scope and resets consent and token betwee
       view.querySelector<HTMLInputElement>("input[type=password]")!
     const submit = () =>
       act(async () => {
-        view
-          .querySelector("form")!
-          .dispatchEvent(
-            new Event("submit", { bubbles: true, cancelable: true }),
-          )
+        trustedSubmit(view.querySelector("form")!)
       })
     expect(input("automatic").checked).toBe(false)
     await act(async () => input("automatic").click())
@@ -214,9 +211,7 @@ describe("SecretDock plugin card", () => {
       const form = view.querySelector("form")
       expect(form).not.toBeNull()
       await act(async () => {
-        form?.dispatchEvent(
-          new Event("submit", { bubbles: true, cancelable: true }),
-        )
+        if (form) trustedSubmit(form)
         await new Promise((r) => setTimeout(r, 20))
       })
       expect(bodies).toEqual([

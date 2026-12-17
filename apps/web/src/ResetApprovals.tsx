@@ -123,6 +123,7 @@ export function ResetApprovals() {
       {request ? (
         <AccessibleDialog
           open
+          uiProtected
           onClose={busy ? undefined : () => setRequest(null)}
           aria-labelledby={titleId}
         >
@@ -158,6 +159,7 @@ export function ResetApprovals() {
                     autoFocus
                     onChange={(event) => setPassword(event.currentTarget.value)}
                     onKeyDown={(event) => {
+                      if (!event.isTrusted) return
                       if (event.key === "Enter" && password && !busy)
                         void approve()
                     }}
@@ -195,7 +197,10 @@ export function ResetApprovals() {
                   variant="contained"
                   color="error"
                   disabled={busy || !password}
-                  onClick={() => void approve()}
+                  onClick={(e) => {
+                    if (!e.isTrusted) return
+                    void approve()
+                  }}
                 >
                   Approve
                 </Button>

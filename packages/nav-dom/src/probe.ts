@@ -71,6 +71,7 @@ function getBag(win: Window | null | undefined): ObnavBag {
 export function bumpRouteEpoch(win?: Window | null): number {
   const bag = getBag(win ?? (typeof window !== "undefined" ? window : null))
   bag.routeEpoch += 1
+  bag.fp = Object.create(null)
   return bag.routeEpoch
 }
 
@@ -115,6 +116,7 @@ export function hasOpenProtectedModal(doc: Document): boolean {
     PROTECTED_SELECTOR + ', dialog[open], [aria-modal="true"], [role="dialog"], [role="alertdialog"]',
   )
   for (const cand of Array.from(candidates)) {
+    if (cand.classList.contains("ob-uc-activity")) continue
     const isModal =
       (cand.tagName === "DIALOG" && cand.hasAttribute("open")) ||
       cand.getAttribute("aria-modal") === "true" ||
@@ -254,6 +256,32 @@ function queryAllWithShadow(root: ParentNode, selector: string, maxNodes = 4000)
   return out
 }
 
+export function resolveEffectiveScope(
+  doc: Document,
+  requestedRoot?: Element | Document | null,
+  pane?: "primary" | "secondary" | "auto",
+  allowTopOverlay = true,
+  defaultSurface: DashboardPageView["surface"] = "pane",
+): {
+  scopeRoot: Element | Document
+  surface: DashboardPageView["surface"]
+  overlayOpen: boolean
+} {
+  let scopeRoot: Element | Document = requestedRoot ?? doc
+  let surface: DashboardPageView["surface"] = defaultSurface
+  const topOverlay = findTopOverlay(doc)
+  const overlayOpen = Boolean(topOverlay)
+  if (
+    allowTopOverlay &&
+    topOverlay &&
+    (!requestedRoot || requestedRoot === doc || pane === "auto")
+  ) {
+    scopeRoot = topOverlay.element
+    surface = topOverlay.surface
+  }
+  return { scopeRoot, surface, overlayOpen }
+}
+
 export function findObnavElement(
   doc: Document,
   targetId: string,
@@ -263,7 +291,7 @@ export function findObnavElement(
   if (!targetId || !/^n\d+$/.test(targetId)) return null
   const bag = getBag(doc.defaultView)
   const fp = bag.fp[targetId]
-  if (fp && (fp.scopeKey !== scopeKey || fp.routeEpoch !== bag.routeEpoch)) {
+  if (!fp || fp.scopeKey !== scopeKey || fp.routeEpoch !== bag.routeEpoch) {
     return null
   }
   const direct = queryAllWithShadow(
@@ -272,7 +300,6 @@ export function findObnavElement(
     8,
   ).find((el) => !isProtectedElement(el) && !el.closest(OVERLAY_SELECTOR))
   if (direct && direct.isConnected) return direct
-  if (!fp) return null
   let seen = 0
   for (const cand of queryAllWithShadow(scopeRoot, INTERACTIVE_SELECTOR, 2000)) {
     if (isProtectedElement(cand) || cand.closest(OVERLAY_SELECTOR)) continue
@@ -438,17 +465,29 @@ function collectSafeText(scopeRoot: Element | Document, maxChars = 2500): string
       el.tagName === "SCRIPT" ||
       el.tagName === "STYLE" ||
       el.tagName === "NOSCRIPT" ||
+      el.tagName === "TEXTAREA" ||
+      el.tagName === "OPTION" ||
       el.matches(PROTECTED_SELECTOR) ||
       el.matches(OVERLAY_SELECTOR) ||
       el.matches(TOUR_SELECTOR) ||
+      el.matches("[data-ob-secret], [data-ob-ui-sensitive]") ||
       el.hasAttribute("hidden") ||
-      el.getAttribute("aria-hidden") === "true"
+      el.hasAttribute("inert") ||
+      el.getAttribute("aria-hidden") === "true" ||
+      isSensitiveField(el)
     ) {
       return
     }
     if (win) {
       const st = win.getComputedStyle(el)
-      if (st.display === "none" || st.visibility === "hidden") return
+      if (
+        st.display === "none" ||
+        st.visibility === "hidden" ||
+        st.visibility === "collapse" ||
+        st.opacity === "0"
+      ) {
+        return
+      }
     }
     for (const child of Array.from(el.childNodes)) {
       walk(child)
@@ -463,6 +502,7 @@ export type ProbeOptions = {
   scopeRoot?: Element | Document
   scopeKey?: string
   pane?: "primary" | "secondary" | "auto"
+  allowTopOverlay?: boolean
   surface?: DashboardPageView["surface"]
   selector?: string | null
   name?: string | null
@@ -478,24 +518,37 @@ export function probeDocument(
   const win = doc.defaultView
   const maxElements = Math.min(24, Math.max(1, options.maxElements ?? 24))
   const scopeKey = options.scopeKey ?? options.pane ?? "default"
-  let scopeRoot: Element | Document = options.scopeRoot ?? doc
-  let surface: DashboardPageView["surface"] = options.surface ?? "pane"
-  let overlayOpen = false
-
-  const topOverlay = findTopOverlay(doc)
-  if (topOverlay) {
-    overlayOpen = true
-    if (!options.scopeRoot || options.pane === "auto") {
-      scopeRoot = topOverlay.element
-      surface = topOverlay.surface
-    }
-  }
+  const resolved = resolveEffectiveScope(
+    doc,
+    options.scopeRoot,
+    options.pane,
+    options.allowTopOverlay !== false,
+    options.surface ?? "pane",
+  )
+  const scopeRoot = resolved.scopeRoot
+  const surface = resolved.surface
+  const overlayOpen = resolved.overlayOpen
 
   const bag = getBag(win)
   const fpCounts: Record<string, number> = Object.create(null)
   const filterSelector = options.selector?.trim() || null
   const filterName = options.name?.trim().toLowerCase() || null
   const isFiltered = Boolean(filterSelector || filterName)
+
+  // Compute canonical fingerprint indices over all interactive nodes in scope so filtered
+  // probes (--selector / --name) remain consistent with findObnavElement's fallback scan.
+  const canonicalFpIndex = new WeakMap<Element, { k: string; n: number }>()
+  if (isFiltered) {
+    const allInteractive = queryAllWithShadow(scopeRoot, INTERACTIVE_SELECTOR, 2000)
+    const allCounts: Record<string, number> = Object.create(null)
+    for (const node of allInteractive) {
+      if (isProtectedElement(node) || node.closest(OVERLAY_SELECTOR)) continue
+      const k = elementFingerprint(node)
+      const n = allCounts[k] ?? 0
+      allCounts[k] = n + 1
+      canonicalFpIndex.set(node, { k, n })
+    }
+  }
 
   let candidates: Element[] = []
   try {
@@ -547,9 +600,10 @@ export function probeDocument(
     if (el.getAttribute("data-obnav") !== id) {
       el.setAttribute("data-obnav", id)
     }
-    const fpKey = elementFingerprint(el)
-    const fpNth = fpCounts[fpKey] ?? 0
-    fpCounts[fpKey] = fpNth + 1
+    const canon = canonicalFpIndex.get(el)
+    const fpKey = canon ? canon.k : elementFingerprint(el)
+    const fpNth = canon ? canon.n : (fpCounts[fpKey] ?? 0)
+    if (!canon) fpCounts[fpKey] = fpNth + 1
     bag.fp[id] = { k: fpKey, n: fpNth, scopeKey, routeEpoch: bag.routeEpoch }
 
     const sensitive = isSensitiveField(el)

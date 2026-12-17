@@ -92,6 +92,15 @@ type ProtectedSlot = {
   revision: string | null
   linked: boolean
 }
+type GitLease = {
+  id: string
+  repo: string
+  mode: "read" | "push"
+  kind: "oneshot" | "lease"
+  createdAt: number
+  expiresAt: number
+  uses: number
+}
 function expired({ binding }: ProtectedSlot) {
   return (
     !!binding &&
@@ -101,6 +110,7 @@ function expired({ binding }: ProtectedSlot) {
 }
 function ProtectedKeys() {
   const [rows, setRows] = useState<ProtectedSlot[]>([])
+  const [gitLeases, setGitLeases] = useState<GitLease[]>([])
   const [error, setError] = useState(false)
   const [version, reload] = useState(0)
   const path = "/api/secrets/vault"
@@ -110,8 +120,14 @@ function ProtectedKeys() {
     fetch(path, { cache: "no-store" })
       .then(async (res) => {
         if (!res.ok) throw Error()
-        const data = (await res.json()) as { slots: ProtectedSlot[] }
-        if (active) setRows(data.slots)
+        const data = (await res.json()) as {
+          slots: ProtectedSlot[]
+          gitLeases?: GitLease[]
+        }
+        if (active) {
+          setRows(data.slots)
+          setGitLeases(data.gitLeases ?? [])
+        }
       })
       .catch(() => {
         if (active) setError(true)
@@ -120,6 +136,20 @@ function ProtectedKeys() {
       active = false
     }
   }, [version])
+  async function revokeGitLease(lease: GitLease) {
+    setError(false)
+    try {
+      const res = await fetch(`/api/secrets/git/leases/${lease.id}/revoke`, {
+        method: "POST",
+        redirect: "error",
+      })
+      setError(!res.ok)
+    } catch {
+      setError(true)
+    } finally {
+      reload((v) => v + 1)
+    }
+  }
   async function change(row: ProtectedSlot, mode: string) {
     if (
       mode === "delete" &&
@@ -233,6 +263,38 @@ function ProtectedKeys() {
               <Button onClick={() => void change(row, "delete")}>Delete</Button>
             </>
           )}
+          {row.target === "api/github/GITHUB_TOKEN" && gitLeases.length > 0 && (
+            <div style={{ flexBasis: "100%", paddingLeft: 12 }}>
+              <Typography variant="caption" sx={{ display: "block", mb: 0.5 }}>
+                Active Git repository grants
+              </Typography>
+              <Stack spacing={0.5}>
+                {gitLeases.map((lease) => (
+                  <Stack
+                    key={lease.id}
+                    direction="row"
+                    spacing={1}
+                    alignItems="center"
+                    flexWrap="wrap"
+                  >
+                    <code>{lease.repo}</code>
+                    <span>
+                      git {lease.mode} ·{" "}
+                      {lease.kind === "lease" ? "Lease" : "One-shot"} ·{" "}
+                      {lease.uses} {lease.uses === 1 ? "use" : "uses"} · Expires{" "}
+                      {new Date(lease.expiresAt).toLocaleTimeString()}
+                    </span>
+                    <Button
+                      size="small"
+                      onClick={() => void revokeGitLease(lease)}
+                    >
+                      Revoke
+                    </Button>
+                  </Stack>
+                ))}
+              </Stack>
+            </div>
+          )}
         </Stack>
       ))}
       {error && (
@@ -257,6 +319,7 @@ export function VaultShortcut({
       <Button
         type="button"
         startIcon={<VpnKeyIcon />}
+        data-ob-ui-protected="true"
         onClick={() => setOpen(true)}
       >
         {language === "fr" ? "Gérer les clés API" : "Manage API keys"}
@@ -790,7 +853,7 @@ export function KeyVault({
   }
 
   const content = (
-    <Stack spacing={3}>
+    <Stack spacing={3} data-ob-ui-protected="true">
       <ProtectedKeys />
       <ConfigSection
         icon={<VpnKeyIcon />}
@@ -884,6 +947,7 @@ export function KeyVault({
   return (
     <AccessibleDialog
       open
+      uiProtected
       onClose={close}
       suspendEscape={!!busy}
       aria-label="API keys"

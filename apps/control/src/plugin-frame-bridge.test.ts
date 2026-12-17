@@ -917,4 +917,96 @@ describe("thread context headers", () => {
     expect(pluginDeclaresDatabase(null)).toBe(false)
     expect(pluginDeclaresDatabase({})).toBe(false)
   })
+
+  test("window.openbot.ui forwards ob-ui-api over MessageChannel without allowing opts to overwrite action/path", async () => {
+    const html = pluginFrameBridge({ db: false })
+    const scripts = [...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]!)
+    expect(scripts).toHaveLength(2)
+
+    const posted: { msg: Record<string, unknown>; ports?: MessagePort[] }[] = []
+    const listeners: Record<string, ((ev: unknown) => void)[]> = {}
+    const fakeWindow: Record<string, unknown> = {
+      __openBotBoot: { db: false, voiceFrame: "grant12345" },
+      location: { search: "", href: "https://frame.test/", pathname: "/api/pages/_frame/grant12345/" },
+      addEventListener: (type: string, fn: (ev: unknown) => void) => {
+        ;(listeners[type] ??= []).push(fn)
+      },
+      removeEventListener: () => {},
+      dispatchEvent: () => true,
+      parent: {
+        postMessage: (msg: Record<string, unknown>, _origin: string, transfer?: MessagePort[]) => {
+          posted.push({ msg, ports: transfer })
+        },
+      },
+      crypto,
+      MessageChannel,
+      setTimeout,
+      clearTimeout,
+      Promise,
+    }
+    fakeWindow.self = fakeWindow
+    fakeWindow.window = fakeWindow
+    const fakeDocument = {
+      readyState: "complete",
+      visibilityState: "visible",
+      hidden: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      querySelectorAll: () => [],
+    }
+    const fn = new Function(
+      "window",
+      "self",
+      "parent",
+      "document",
+      "location",
+      "crypto",
+      "MessageChannel",
+      "XMLHttpRequest",
+      "setTimeout",
+      "clearTimeout",
+      scripts[1]!,
+    )
+    fn(
+      fakeWindow,
+      fakeWindow,
+      fakeWindow.parent,
+      fakeDocument,
+      fakeWindow.location,
+      crypto,
+      MessageChannel,
+      class {
+        open() {}
+        send() {}
+        setRequestHeader() {}
+      },
+      setTimeout,
+      clearTimeout,
+    )
+    const api = fakeWindow.openbot as {
+      ui: {
+        click: (id: string, opts?: Record<string, unknown>) => Promise<unknown>
+        navigate: (path: string, opts?: Record<string, unknown>) => Promise<unknown>
+      }
+    }
+    expect(typeof api.ui.click).toBe("function")
+
+    const pClick = api.ui.click("n3", { action: { kind: "key", key: "Enter" }, pane: "secondary" })
+    const sentClick = posted.find((p) => p.msg.type === "ob-ui-api")
+    expect(sentClick).toBeDefined()
+    expect(sentClick!.msg.op).toBe("act")
+    expect((sentClick!.msg.params as { action: { kind: string; targetId: string }; pane: string }).action).toEqual({
+      kind: "click",
+      targetId: "n3",
+    })
+    expect((sentClick!.msg.params as { pane: string }).pane).toBe("secondary")
+    sentClick!.ports![0]!.postMessage({ type: "result", value: { ok: true } })
+    expect(await pClick).toEqual({ ok: true })
+
+    const pNav = api.ui.navigate("/automations", { path: "/admin" })
+    const sentNav = posted.filter((p) => p.msg.type === "ob-ui-api").at(-1)!
+    expect((sentNav.msg.params as { path: string }).path).toBe("/automations")
+    sentNav.ports![0]!.postMessage({ type: "result", value: { route: "/automations" } })
+    expect(await pNav).toEqual({ route: "/automations" })
+  })
 })

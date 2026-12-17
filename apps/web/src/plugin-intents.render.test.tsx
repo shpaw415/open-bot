@@ -46,10 +46,12 @@ function app(pluginId: string, account = "me", split = true) {
   return { send, messages, install }
 }
 
+import { trustedClick } from "./test-trusted"
+
 function click(text: string) {
   const button = [...document.querySelectorAll("button")].find(b => b.textContent?.includes(text))
   expect(button).toBeDefined()
-  act(() => button?.click())
+  act(() => { if (button) trustedClick(button) })
 }
 
 test("only the chosen frame receives approved JSON; only its first matching result can be reviewed", () => {

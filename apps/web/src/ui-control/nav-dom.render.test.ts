@@ -10,12 +10,17 @@ import {
   runDomAction,
 } from "@open-bot/nav-dom"
 
+let registeredHere = false
+
 beforeAll(() => {
-  GlobalRegistrator.register({ url: "https://bot.example/automations" })
+  if (!GlobalRegistrator.isRegistered) {
+    GlobalRegistrator.register({ url: "https://bot.example/automations" })
+    registeredHere = true
+  }
 })
 
 afterAll(() => {
-  GlobalRegistrator.unregister()
+  if (registeredHere) GlobalRegistrator.unregister()
 })
 
 beforeEach(() => {
@@ -134,5 +139,72 @@ describe("@open-bot/nav-dom DOM probe & actions", () => {
     )
     expect(clickRes.verification).toBe("observed_change")
     expect(dashboardActionExitCode(clickRes)).toBe(0)
+
+    // Typing into a readonly MUI-Lite Select must be refused with unsupported_control
+    const badTypeOnSelect = await runDomAction(
+      document,
+      { kind: "type", targetId: selEl.id, text: "corrupt" },
+      { scopeRoot: main, scopeKey: "primary" },
+    )
+    expect(badTypeOnSelect.dispatch).toBe("not_sent")
+    expect(badTypeOnSelect.reason).toBe("unsupported_control")
+  })
+
+  test("collectSafeText excludes textarea/secret values, rejects unprobed data-obnav, and resolves portaled overlays", async () => {
+    document.body.innerHTML = `
+      <main id="ob-main">
+        <p>Visible heading</p>
+        <textarea name="env">{"DB_PASS":"super-secret-value"}</textarea>
+        <span data-ob-secret="true">hidden-secret</span>
+        <button data-obnav="n999">Spoofed</button>
+      </main>
+    `
+    const main = document.getElementById("ob-main")!
+    const view = probeDocument(document, { scopeRoot: main, scopeKey: "primary" })
+    expect(view.text).toContain("Visible heading")
+    expect(view.text).not.toContain("super-secret-value")
+    expect(view.text).not.toContain("hidden-secret")
+
+    // Unprobed pre-existing data-obnav="n999" must NEVER be returned by findObnavElement
+    expect(findObnavElement(document, "n999", main, "primary")).toBeNull()
+
+    // Portaled non-protected dialog: read + click both resolve topOverlay when pane="auto"
+    const dlg = document.createElement("div")
+    dlg.setAttribute("role", "dialog")
+    dlg.setAttribute("aria-modal", "true")
+    dlg.innerHTML = `<button id="portal-ok">Apply filter</button>`
+    let portalClicks = 0
+    dlg.querySelector("#portal-ok")!.addEventListener("click", () => {
+      portalClicks += 1
+      dlg.querySelector("#portal-ok")!.textContent = "Applied"
+    })
+    document.body.appendChild(dlg)
+
+    const overlayView = probeDocument(document, {
+      scopeRoot: main,
+      scopeKey: "primary",
+      pane: "auto",
+    })
+    expect(overlayView.surface).toBe("modal")
+    const portalBtn = overlayView.elements.find((e) => e.label === "Apply filter")!
+    expect(portalBtn).toBeDefined()
+
+    const portalClick = await runDomAction(
+      document,
+      { kind: "click", targetId: portalBtn.id },
+      { scopeRoot: main, scopeKey: "primary", pane: "auto" },
+    )
+    expect(portalClick.verification).toBe("observed_change")
+    expect(portalClicks).toBe(1)
+
+    // With allowTopOverlay=false (plugins), portaled shell overlays are NOT scraped!
+    const pluginView = probeDocument(document, {
+      scopeRoot: main,
+      scopeKey: "primary",
+      pane: "auto",
+      allowTopOverlay: false,
+    })
+    expect(pluginView.surface).toBe("pane")
+    expect(pluginView.elements.some((e) => e.label === "Applied")).toBe(false)
   })
 })

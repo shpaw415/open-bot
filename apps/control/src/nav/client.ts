@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
   DECISION_TIMEOUT_MS,
+  type DecisionAudio,
   type DecisionImage,
   decisionBody,
   decisionHeaders,
@@ -9,7 +10,7 @@ import {
   unwrapAnswers,
 } from "./wire"
 
-export type { DecisionImage, System1Auth }
+export type { DecisionAudio, DecisionImage, System1Auth }
 
 export class System1Error extends Error {
   http: number
@@ -82,7 +83,9 @@ export type AskInput = {
   state: string
   questions: Record<string, unknown>
   images?: DecisionImage[]
+  audio?: DecisionAudio
   timeout?: number
+  retries?: number
   onAttempt?: (attempt: {
     attempt: number
     ms: number
@@ -109,14 +112,15 @@ export async function askSystem1(
   const started = Date.now()
   const timeout = input.timeout ?? DECISION_TIMEOUT_MS
   const payload = JSON.stringify(
-    decisionBody(auth, input.state, input.questions, input.images),
+    decisionBody(auth, input.state, input.questions, input.images, input.audio),
   )
   const describe = (message: string) =>
     message.replaceAll(auth.endpoint, "endpoint").slice(0, 200)
   let lastError = ""
   let lastDetail: string | undefined
   let lastHttp = 0
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  const maxAttempts = Math.max(1, Math.min(2, (input.retries ?? 1) + 1))
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
     if (attempt > 0) {
       await new Promise((resolve) => setTimeout(resolve, 1000))
     }

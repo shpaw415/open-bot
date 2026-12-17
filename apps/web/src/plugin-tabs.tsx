@@ -75,9 +75,12 @@ import {
   type PluginCardSpec,
   PluginCards,
   type PluginsStatus,
+  usePluginUiControlPermission,
   usePluginVaultCreateSlugs,
   usePluginVoicePermission,
 } from "./plugin-ui"
+import { registerUiFrame, unregisterUiFrame } from "./ui-control/frames"
+import { isUiControlBusy, uiController } from "./ui-control/runtime"
 import { usePluginVaultDialog } from "./plugin-vault-dialog"
 import { usePluginWindow, WindowContext } from "./plugin-window"
 import { PARAM_PLUGIN_PATH } from "./routes"
@@ -744,6 +747,298 @@ function useFrameVoice(
   return busy
 }
 
+function sanitizePluginUiParams(
+  op: string,
+  raw: Record<string, unknown>,
+  paneKind: "primary" | "secondary" | "modal" | "widget",
+): Record<string, unknown> | null {
+  const pane =
+    raw.pane === "primary" || raw.pane === "secondary" ? raw.pane : undefined
+  if (op === "state" || op === "release") return {}
+  if (op === "read") {
+    const out: Record<string, unknown> = {
+      includeText: raw.includeText !== false,
+    }
+    if (pane) out.pane = pane
+    if (typeof raw.selector === "string") out.selector = raw.selector.slice(0, 200)
+    if (typeof raw.name === "string") out.name = raw.name.slice(0, 120)
+    return out
+  }
+  if (op === "wait") {
+    const out: Record<string, unknown> = {}
+    if (pane) out.pane = pane
+    if (typeof raw.selector === "string") out.selector = raw.selector.slice(0, 200)
+    if (typeof raw.name === "string") out.name = raw.name.slice(0, 120)
+    if (typeof raw.route === "string") out.route = raw.route.slice(0, 512)
+    if (typeof raw.timeoutMs === "number" && Number.isFinite(raw.timeoutMs)) {
+      out.timeoutMs = Math.min(30_000, Math.max(500, raw.timeoutMs))
+    }
+    return out
+  }
+  if (op === "navigate") {
+    if (typeof raw.path !== "string" || !raw.path.trim() || raw.path.length > 512) {
+      return null
+    }
+    const replaceSelf = raw.replaceSelf === true
+    let targetPane = pane
+    // Prevent self-unmount when an App tab navigates without explicit replaceSelf: true
+    if (!replaceSelf) {
+      if (paneKind === "primary" && (!targetPane || targetPane === "primary")) {
+        targetPane = "secondary"
+      } else if (paneKind === "secondary" && (!targetPane || targetPane === "secondary")) {
+        targetPane = "primary"
+      }
+    }
+    return {
+      path: raw.path.trim(),
+      ...(targetPane ? { pane: targetPane } : {}),
+    }
+  }
+  if (op === "act") {
+    const rawAct =
+      raw.action && typeof raw.action === "object" && !Array.isArray(raw.action)
+        ? (raw.action as Record<string, unknown>)
+        : null
+    if (!rawAct || typeof rawAct.kind !== "string") return null
+    let action: Record<string, unknown> | null = null
+    if (rawAct.kind === "click" && typeof rawAct.targetId === "string") {
+      action = { kind: "click", targetId: rawAct.targetId.slice(0, 32) }
+    } else if (
+      rawAct.kind === "type" &&
+      typeof rawAct.targetId === "string" &&
+      typeof rawAct.text === "string"
+    ) {
+      if (rawAct.text.length > 8192) return null
+      action = {
+        kind: "type",
+        targetId: rawAct.targetId.slice(0, 32),
+        text: rawAct.text,
+      }
+    } else if (
+      rawAct.kind === "select" &&
+      typeof rawAct.targetId === "string" &&
+      typeof rawAct.option === "string"
+    ) {
+      action = {
+        kind: "select",
+        targetId: rawAct.targetId.slice(0, 32),
+        option: rawAct.option.slice(0, 200),
+      }
+    } else if (
+      rawAct.kind === "scroll" &&
+      (rawAct.direction === "up" || rawAct.direction === "down")
+    ) {
+      action = {
+        kind: "scroll",
+        direction: rawAct.direction,
+        ...(typeof rawAct.pages === "number" && Number.isFinite(rawAct.pages)
+          ? { pages: Math.min(5, Math.max(0.25, rawAct.pages)) }
+          : {}),
+        ...(typeof rawAct.selector === "string"
+          ? { selector: rawAct.selector.slice(0, 200) }
+          : {}),
+      }
+    } else if (rawAct.kind === "key" && typeof rawAct.key === "string") {
+      action = { kind: "key", key: rawAct.key.slice(0, 32) }
+    }
+    if (!action) return null
+    return {
+      ...(pane ? { pane } : {}),
+      action,
+    }
+  }
+  return null
+}
+
+function useFrameUiBridge(
+  frame: { current: HTMLIFrameElement | null },
+  src: string,
+  isolated: boolean,
+  pluginId: string,
+  pluginName: string,
+  uiPerm: { level: false | "read" | "act"; hasMessagesRead: boolean },
+  passive: boolean,
+  visible: boolean,
+  expanded: boolean,
+  paneKind: "primary" | "secondary" | "modal" | "widget",
+) {
+  const seen = useRef(new Set<string>())
+  const liveMeta = useRef({
+    pluginName,
+    uiPerm,
+    passive,
+    visible,
+    expanded,
+    paneKind,
+  })
+  liveMeta.current = { pluginName, uiPerm, passive, visible, expanded, paneKind }
+
+  useEffect(() => {
+    const element = frame.current
+    if (!element || !src) return
+    let url: URL
+    try {
+      url = new URL(src, location.href)
+    } catch {
+      return
+    }
+    const grant = url.pathname.split("/")[4]?.slice(0, 20) || ""
+    if (!grant) return
+    const frameId = `${pluginId}:${grant}`
+    let cleanupFrame: (() => void) | null = null
+    let inFlight = 0
+    let callAbort = new AbortController()
+    const expectedOrigin = isolated ? url.origin : "null"
+
+    const abortCalls = () => {
+      callAbort.abort()
+      callAbort = new AbortController()
+    }
+
+    const reset = () => {
+      abortCalls()
+      cleanupFrame?.()
+      cleanupFrame = null
+      unregisterUiFrame(frameId)
+    }
+
+    const resolveCurrentPaneKind = (): "primary" | "secondary" | "modal" | "widget" => {
+      const metaKind = liveMeta.current.paneKind
+      if (metaKind === "modal" || metaKind === "widget") return metaKind
+      return element.closest("#ob-main-2") ? "secondary" : "primary"
+    }
+
+    const onVisibility = () => {
+      if (document.hidden) abortCalls()
+    }
+
+    const receive = (event: MessageEvent) => {
+      const msg = event.data
+      if (
+        !event.source ||
+        event.source !== element.contentWindow ||
+        frame.current !== element ||
+        !msg ||
+        typeof msg !== "object" ||
+        msg.source !== "open-bot-frame"
+      ) {
+        return
+      }
+      if (msg.type === "ob-ui-frame-ready") {
+        const port = event.ports?.[0]
+        if (!port || msg.frame !== grant || event.origin !== expectedOrigin) {
+          port?.close()
+          return
+        }
+        cleanupFrame?.()
+        cleanupFrame = registerUiFrame({
+          id: frameId,
+          pluginId,
+          title: liveMeta.current.pluginName || pluginId,
+          pane: resolveCurrentPaneKind(),
+          element,
+          port,
+          grant,
+        })
+        return
+      }
+
+      if (msg.type !== "ob-ui-api") return
+      const port = event.ports?.[0]
+      if (!port) return
+      const fail = (code: string) => {
+        try {
+          port.postMessage({ type: "error", code })
+          port.close()
+        } catch {}
+      }
+      const meta = liveMeta.current
+      if (
+        meta.passive ||
+        !meta.uiPerm.level ||
+        !meta.visible ||
+        !meta.expanded ||
+        document.hidden ||
+        msg.frame !== grant ||
+        event.origin !== expectedOrigin
+      ) {
+        return fail("unavailable")
+      }
+      if (inFlight >= 2) {
+        return fail("tab_busy")
+      }
+      const id = msg.id
+      if (
+        typeof id !== "string" ||
+        !id ||
+        id.length > 128 ||
+        seen.current.has(id) ||
+        seen.current.size >= 4096
+      ) {
+        return fail("invalid_request")
+      }
+      seen.current.add(id)
+      const op = typeof msg.op === "string" ? msg.op : ""
+      const readOps = new Set(["state", "read", "wait"])
+      const actOps = new Set(["navigate", "act", "release"])
+      if (!readOps.has(op) && !(meta.uiPerm.level === "act" && actOps.has(op))) {
+        return fail("unavailable")
+      }
+      const rawObj =
+        msg.params && typeof msg.params === "object" && !Array.isArray(msg.params)
+          ? (msg.params as Record<string, unknown>)
+          : {}
+      const cleanParams = sanitizePluginUiParams(
+        op,
+        rawObj,
+        resolveCurrentPaneKind(),
+      )
+      if (!cleanParams) {
+        return fail("invalid_request")
+      }
+
+      inFlight += 1
+      const signal = callAbort.signal
+      void uiController
+        .runLocal(
+          {
+            kind: "plugin",
+            id: pluginId,
+            pluginId,
+            label: `Plugin · ${meta.pluginName || pluginId}`,
+            pluginHasMessagesRead: meta.uiPerm.hasMessagesRead,
+          },
+          op,
+          cleanParams,
+          15_000,
+          signal,
+        )
+        .then((value) => {
+          try {
+            port.postMessage({ type: "result", value })
+            port.close()
+          } catch {}
+        })
+        .catch(() => fail("unavailable"))
+        .finally(() => {
+          inFlight = Math.max(0, inFlight - 1)
+        })
+    }
+
+    window.addEventListener("message", receive)
+    window.addEventListener("pagehide", reset)
+    document.addEventListener("visibilitychange", onVisibility)
+    element.addEventListener("load", reset)
+    return () => {
+      window.removeEventListener("message", receive)
+      window.removeEventListener("pagehide", reset)
+      document.removeEventListener("visibilitychange", onVisibility)
+      element.removeEventListener("load", reset)
+      reset()
+    }
+  }, [frame, src, isolated, pluginId])
+}
+
 // A new owner must never inherit the old document while its grant is minting.
 export function AppTab(props: AppTabProps) {
   const { identity, tab, passive, surface } = props
@@ -793,10 +1088,33 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   } | null>(null)
   const frameRef = useRef<HTMLIFrameElement | null>(null)
   const voice = usePluginVoicePermission(identity, tab.pluginId, tab.installId)
+  const uiPerm = usePluginUiControlPermission(identity, tab.pluginId, tab.installId)
   const { active } = usePaneNav()
   const mobile = useMobile()
+  const frameVisible = (active || !mobile) && (surface?.kind !== "floating" || surface.visible)
   const voiceBusy = useFrameVoice(frameRef, phase === "ready" ? src : "", isolated, tab.pluginId,
-    voice, (active || !mobile) && (surface?.kind !== "floating" || surface.visible))
+    voice, frameVisible)
+  const frameExpanded = surface?.kind !== "floating" || surface.expanded
+  const paneKind: "primary" | "secondary" | "modal" | "widget" =
+    surface?.kind === "modal"
+      ? "modal"
+      : surface?.kind === "floating"
+        ? "widget"
+        : frameRef.current?.closest("#ob-main-2")
+          ? "secondary"
+          : "primary"
+  useFrameUiBridge(
+    frameRef,
+    phase === "ready" ? src : "",
+    isolated,
+    tab.pluginId,
+    tab.pluginName || tab.title || tab.pluginId,
+    uiPerm,
+    passive,
+    frameVisible,
+    frameExpanded,
+    paneKind,
+  )
   const tabContextIdRef = useRef<string>("")
   const [mediaAsk, setMediaAsk] = useState<MediaAsk | null>(null)
   const askRef = useRef<MediaAsk | null>(null)
@@ -1174,6 +1492,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             } else if (seen !== build) {
               const busy =
                 voiceBusy.current ||
+                isUiControlBusy() ||
                 askRef.current !== null ||
                 askQueue.current.length > 0 ||
                 bridges.current.size > 0 ||
@@ -1217,8 +1536,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     tab.installId,
   )
   const hasVaultRequest = !passive && vaultCreateSlugs.length > 0
-  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest })
-  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest }
+  const uiControlLevel =
+    !passive && frameVisible && frameExpanded ? uiPerm.level : false
+  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel })
+  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest, uiControlLevel }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -1264,6 +1585,12 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
       if (bridgeHost.current.voice) capabilities.push("voice", "voice.availability", "voice.start")
+      if (bridgeHost.current.uiControlLevel) {
+        capabilities.push("ui", "ui.state", "ui.read", "ui.wait")
+        if (bridgeHost.current.uiControlLevel === "act") {
+          capabilities.push("ui.navigate", "ui.click", "ui.type", "ui.select", "ui.scroll", "ui.key", "ui.release")
+        }
+      }
       if (bridgeHost.current.hasVaultRequest) capabilities.push("vault", "vault.request")
       capabilities.push("apps", "apps.request", "apps.handle")
       capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
@@ -1286,7 +1613,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (resources.length) capabilities.push("resources", ...resources.map(name => `resources.${name}`))
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame])
-  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest])
+  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest, uiControlLevel])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,
@@ -1682,6 +2009,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
           direction="row"
           spacing={1}
           alignItems="center"
+          data-ob-ui-protected="true"
           sx={{
             position: "absolute",
             top: 4,
@@ -1715,7 +2043,10 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
             size="small"
             variant="contained"
             aria-label="Allow device"
-            onClick={() => resolveAsk(true)}
+            onClick={(e) => {
+              if (!e.isTrusted) return
+              resolveAsk(true)
+            }}
           >
             Allow
           </Button>

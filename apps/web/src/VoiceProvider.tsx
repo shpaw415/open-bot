@@ -689,23 +689,25 @@ function VoiceSide({
         <>
           {spec.fields.map((field) =>
             field.key === "accountId" ? (
-              <TextField
-                key={field.key}
-                label={
-                  accountLocked ? `${field.label} (from vault)` : field.label
-                }
-                value={state.accountId}
-                placeholder={field.placeholder}
-                helpText={field.hint}
-                disabled={accountLocked || shared || busy}
-                onChange={(event) => {
-                  set({ ...state, accountId: event.currentTarget.value })
-                }}
-              />
+              <div key={field.key} data-ob-ui-protected="true">
+                <TextField
+                  label={
+                    accountLocked ? `${field.label} (from vault)` : field.label
+                  }
+                  value={state.accountId}
+                  placeholder={field.placeholder}
+                  helpText={field.hint}
+                  disabled={accountLocked || shared || busy}
+                  onChange={(event) => {
+                    set({ ...state, accountId: event.currentTarget.value })
+                  }}
+                />
+              </div>
             ) : (
               <Stack
                 key={field.key}
                 spacing={0.5}
+                data-ob-ui-protected="true"
               >
                 <TextField
                   label={

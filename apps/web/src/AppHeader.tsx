@@ -684,7 +684,7 @@ function ProfileButton({
           buttonRef.current?.focus()
         }}
       >
-        <Box sx={{ px: 1.5, pt: 1, maxWidth: 260 }}>
+        <Box sx={{ px: 1.5, pt: 1, maxWidth: 260 }} data-ob-ui-protected="true">
           <Typography
             variant="caption"
             color="textSecondary"
@@ -724,6 +724,7 @@ function ProfileButton({
         {me.role === "admin" ? (
           <Button
             variant="text"
+            data-ob-ui-protected="true"
             startIcon={<AdminPanelSettingsIcon width={16} height={16} />}
             onClick={() => {
               setOpen(false)
@@ -737,6 +738,7 @@ function ProfileButton({
         <Button
           variant="text"
           color="error"
+          data-ob-ui-protected="true"
           startIcon={<LogoutIcon width={16} height={16} />}
           onClick={() => {
             setOpen(false)

@@ -19,6 +19,7 @@ import { Chip } from "./chip"
 import { useDirtyFlag } from "./dirty-form"
 import { Endpoints } from "./Endpoints"
 import { Hardware } from "./Hardware"
+import { BLOCKED_CONFIG_TABS } from "@open-bot/nav-dom/routes"
 import type { AnyConfigTab } from "./routes"
 import { normalizeSearchText } from "./search"
 import TextField from "./TextField"
@@ -839,7 +840,10 @@ export function Config({
                       : "Connectez un service si nécessaire, puis choisissez un modèle pour les nouvelles conversations."}
                   </p>
                   {!readOnly && (
-                    <Button onClick={() => onTab("providers")}>
+                    <Button
+                      data-ob-ui-protected="true"
+                      onClick={() => onTab("providers")}
+                    >
                       Connecter un service
                     </Button>
                   )}
@@ -859,6 +863,9 @@ export function Config({
                     <button
                       key={entry}
                       type="button"
+                      data-ob-ui-protected={
+                        BLOCKED_CONFIG_TABS.has(entry) ? "true" : undefined
+                      }
                       onClick={() => onTab(entry)}
                     >
                       <span aria-hidden="true">{TAB_ICONS[entry]}</span>

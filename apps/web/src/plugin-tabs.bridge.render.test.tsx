@@ -22,7 +22,10 @@ import { FrameTheme } from "./plugin-theme"
 import { type InstalledPluginInfo, PluginsProvider } from "./plugin-ui"
 import { WindowContext, type WindowHost } from "./plugin-window"
 import { APPS_UI } from "./texts"
+import { trustedClick } from "./test-trusted"
 import { publishThreadInfos } from "./thread-info"
+import { listUiFrames } from "./ui-control/frames"
+import { uiController } from "./ui-control/runtime"
 
 // The host side of `window.openbot` (control's plugin-frame-bridge.ts): a
 // plugin page opened beside a chat by an action button is told its
@@ -546,7 +549,7 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       manifest: {
         dashboard: { commands: [{ id: "view", title: "View", tab: "board" }] },
       },
-    } as InstalledPluginInfo
+    } as unknown as InstalledPluginInfo
     const command = shellRegistry([plugin], [tab]).commands[0]
     const view = mount("", { noDatabase: true, handoff: host })
     try {
@@ -673,7 +676,7 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
           commands: [{ id: "add", action: "open-board", title: "Add" }],
         },
       },
-    } as InstalledPluginInfo
+    } as unknown as InstalledPluginInfo
     const command = shellRegistry([plugin], [tab]).commands[0]
     const input = { kind: "selection" as const, text: "order twelve" }
     const url = host.stage(command, "ses_a", input)
@@ -747,8 +750,10 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       ].find((b) => b.textContent === "Send")
       expect(send).toBeDefined()
       await act(async () => {
-        send?.click()
-        send?.click()
+        if (send) {
+          trustedClick(send)
+          trustedClick(send)
+        }
       })
       expect(prompts).toHaveLength(1)
       expect(prompts[0]).toContain('"type":"stock-note"')
@@ -1087,6 +1092,153 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       expect(view.pulls.length).toBe(before + 1)
     } finally {
       view.close()
+    }
+  })
+
+  test("useFrameUiBridge registers ob-ui-frame-ready, survives visibility toggles, enforces uiControl & floating expanded", async () => {
+    const pluginWithUi = {
+      id: "inst-ui",
+      pluginId: "stock",
+      version: "1.0.0",
+      name: "Stock",
+      description: "Stock",
+      author: "test",
+      category: "utilities",
+      repo: "a/b",
+      installedAt: 0,
+      updatedAt: 0,
+      enabled: true,
+      manifest: {
+        permissions: { uiControl: "act" as const },
+      },
+    } as unknown as InstalledPluginInfo
+    const grant = "grant123456789012345"
+    const realFetch = globalThis.fetch
+    const realWs = globalThis.WebSocket
+    globalThis.WebSocket = class FakeWs {
+      readyState = 1
+      addEventListener() {}
+      removeEventListener() {}
+      send() {}
+      close() {}
+    } as unknown as typeof WebSocket
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.includes("/api/pages/frame")) {
+        return Response.json({ frameUrl: `/api/pages/_frame/${grant}/`, isolated: false })
+      }
+      if (url.includes("/api/plugins")) {
+        return Response.json({ plugins: [pluginWithUi] })
+      }
+      return Response.json({})
+    }) as unknown as typeof fetch
+
+    const hostDiv = document.createElement("div")
+    const root = createRoot(hostDiv)
+    const tab: PluginTab = {
+      key: "stock:app",
+      pluginId: "stock",
+      pluginName: "Stock",
+      installId: "inst-ui",
+      tabId: "app",
+      title: "Stock",
+      kind: "app",
+    }
+    const unbindHost = uiController.bindHost({
+      userId: "u-bridge",
+      language: "en",
+      mobile: false,
+      splitOpen: false,
+      focusPane: 1,
+      setFocusPane: () => {},
+      navigatePrimary: () => true,
+      navigateSecondary: () => true,
+      openSplitSecondary: () => true,
+      historyWithBypass: () => {},
+      isTourActive: () => false,
+    })
+
+    const renderSurface = (expanded: boolean, visible = true) => (
+      <PluginsProvider active identity="u-bridge">
+        <AppTab
+          identity="u-bridge"
+          tab={tab}
+          surface={{ kind: "floating", id: "fab1", expanded, visible, onResize: () => {} }}
+        />
+      </PluginsProvider>
+    )
+
+    try {
+      await act(async () => {
+        root.render(renderSurface(true, true))
+        await new Promise((r) => setTimeout(r, 30))
+      })
+      const iframe = hostDiv.querySelector("iframe")!
+      expect(iframe).not.toBeNull()
+      Object.defineProperty(iframe, "isConnected", { value: true, configurable: true })
+      const fakeWin = { postMessage: () => {} } as unknown as Window
+      Object.defineProperty(iframe, "contentWindow", { value: fakeWin, configurable: true })
+
+      // Register frame-initiated MessageChannel
+      const regCh = new MessageChannel()
+      await act(async () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            origin: "null",
+            source: fakeWin,
+            data: { source: "open-bot-frame", type: "ob-ui-frame-ready", frame: grant },
+            ports: [regCh.port2],
+          }),
+        )
+        await Promise.resolve()
+      })
+      expect(listUiFrames().some((f) => f.pluginId === "stock")).toBe(true)
+
+      // Toggle expanded=false -> frame port survives, but ob-ui-api is refused while collapsed!
+      await act(async () => {
+        root.render(renderSurface(false, true))
+        await Promise.resolve()
+      })
+      expect(listUiFrames().some((f) => f.pluginId === "stock")).toBe(true)
+      const collapsedCh = new MessageChannel()
+      const collapsedReply = new Promise<Record<string, unknown>>((resolve) => {
+        collapsedCh.port1.onmessage = (ev) => resolve(ev.data as Record<string, unknown>)
+      })
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: fakeWin,
+          data: { source: "open-bot-frame", type: "ob-ui-api", op: "state", params: {}, frame: grant, id: "req-1" },
+          ports: [collapsedCh.port2],
+        }),
+      )
+      expect(await collapsedReply).toEqual({ type: "error", code: "unavailable" })
+
+      // Expand again -> ob-ui-api state succeeds!
+      await act(async () => {
+        root.render(renderSurface(true, true))
+        await Promise.resolve()
+      })
+      const expandedCh = new MessageChannel()
+      const expandedReply = new Promise<Record<string, unknown>>((resolve) => {
+        expandedCh.port1.onmessage = (ev) => resolve(ev.data as Record<string, unknown>)
+      })
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          origin: "null",
+          source: fakeWin,
+          data: { source: "open-bot-frame", type: "ob-ui-api", op: "state", params: {}, frame: grant, id: "req-2" },
+          ports: [expandedCh.port2],
+        }),
+      )
+      const okRes = await expandedReply
+      expect(okRes.type).toBe("result")
+      regCh.port1.close()
+    } finally {
+      await act(async () => root.unmount())
+      unbindHost()
+      globalThis.fetch = realFetch
+      globalThis.WebSocket = realWs
     }
   })
 })
