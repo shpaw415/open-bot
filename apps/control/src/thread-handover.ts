@@ -264,9 +264,15 @@ export async function releaseBranchDelegations(
     },
   ).catch(() => null)
   if (!source?.ok) return
+  // Re-read inherited watches after the async fetch so watches handed over to
+  // a child fork meanwhile are never stolen back.
+  const currentInherited = db
+    .delegationWatchesByCreator(userId, sessionId)
+    .filter((watch) => watch.createdAt <= fork.createdAt)
+  if (currentInherited.length === 0) return
   db.rehomeDelegationWatches(
     userId,
-    inherited.map((watch) => watch.id),
+    currentInherited.map((watch) => watch.id),
     fork.sourceSessionId,
   )
   moveQueuedWakes(
@@ -274,7 +280,7 @@ export async function releaseBranchDelegations(
     userId,
     new Set([sessionId]),
     fork.sourceSessionId,
-    inherited,
+    currentInherited,
   )
 }
 

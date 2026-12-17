@@ -56,18 +56,25 @@ export function enqueueDelegationMessage(
   meta?: QueueMeta,
 ): ThreadQueueItem {
   // A completion for a subject retires that subject's unflushed interim
-  // updates (#255): the stale progress they carry is superseded by the
-  // result, and replaying them after it only re-asks settled questions.
+  // updates (#255) — and a final delegation wake also supersedes any stale
+  // unflushed holder/waiting note for the same subject or council.
   if (meta?.kind === "delegation" || meta?.kind === "holder") {
     const subjects = subjectsOf(db, userId, meta)
-    if (subjects.size > 0) {
+    if (subjects.size > 0 || (meta.kind === "delegation" && meta.councilId)) {
       for (const row of db.threadQueue(userId, sessionId)) {
         const parsed = parseQueueMeta(row.meta)
-        if (
-          parsed?.kind === "interim" &&
+        if (!parsed) continue
+        const matchesInterim =
+          parsed.kind === "interim" &&
           parsed.subject &&
           subjects.has(parsed.subject)
-        )
+        const matchesWaitingHolder =
+          meta.kind === "delegation" &&
+          parsed.kind === "holder" &&
+          row.text.includes("is waiting for the user's answer") &&
+          ((parsed.subject && subjects.has(parsed.subject)) ||
+            (meta.councilId && parsed.councilId === meta.councilId))
+        if (matchesInterim || matchesWaitingHolder)
           db.deleteThreadQueueItem(userId, row.id)
       }
     }

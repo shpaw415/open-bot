@@ -823,14 +823,23 @@ async function runSession(
         if (!settled) void closeConversation(conversation)
       }, CANCEL_SETTLE_MS).unref?.()
     }
+    if (handlers.signal.aborted) throw new BridgeError(499, "request aborted")
     handlers.signal.addEventListener("abort", onCancel, { once: true })
     settle = () => {
       settled = true
       handlers.signal.removeEventListener("abort", onCancel)
     }
     const result = await session.prompt(prompt).finally(() => settle?.())
-    if (handlers.signal.aborted || result.stopReason === "cancelled")
+    if (handlers.signal.aborted || result.stopReason === "cancelled") {
+      // A continued turn already delivered its user prompt to the live
+      // harness; record its fingerprint so a retry matches `resentOf`
+      // instead of double-sending as a brand-new continuation.
+      if (continued) {
+        const sent = thread.at(-1)?.turn.fp
+        if (sent) conversation.turns.push(sent)
+      }
       throw new BridgeError(499, "request aborted")
+    }
     // An agent refused a skill often gives up without a word: the
     // refusal is the answer, not a failed turn.
     const refusal = sawDelta
@@ -842,15 +851,23 @@ async function runSession(
       handlers.onDelta(refusal)
     }
     if (sawDelta) {
-      // A continued session was told one new turn; a new one the whole
-      // thread, that turn included.
-      const sent = fresh ? undefined : thread.at(-1)?.turn.fp
+      // Only a continued session received a new user turn beyond what
+      // conversation.turns already holds; both fresh and resent already
+      // recorded that user turn fingerprint.
+      const sent = continued ? thread.at(-1)?.turn.fp : undefined
       if (sent) conversation.turns.push(sent)
       conversation.turns.push(
         replyFingerprint(streamed) ?? `${conversation.turns.length}`,
       )
       return { text: streamed, usage: result.usage }
     }
+    // Once tool activity already ran and streamed reasoning frames, never fall
+    // back to headless re-execution (which would duplicate side-effecting tools).
+    if (activity > 0)
+      throw new BridgeError(
+        502,
+        `${route.provider.label} ended the turn without a reply`,
+      )
     // No reply and no error is not an answer only this path could give:
     // let the headless run try.
     throw new AcpUnavailable(
@@ -876,8 +893,8 @@ async function runSession(
       throw new BridgeError(502, describe(error))
     if (handlers.signal.aborted && !(error instanceof BridgeError))
       throw new BridgeError(499, "request aborted")
-    // A reply already streaming cannot be taken back: the turn fails.
-    if (sawDelta && !(error instanceof AcpUnavailable))
+    // A reply or tool activity already streaming cannot be taken back: the turn fails.
+    if ((sawDelta || activity > 0) && !(error instanceof AcpUnavailable))
       throw error instanceof BridgeError
         ? error
         : new BridgeError(502, describe(error))
@@ -908,8 +925,10 @@ async function runSession(
     // A conversation that never opened, or lost its harness, is worth
     // nothing to the next turn and leaves the pool (left behind, it
     // would count towards the few a desktop keeps).
-    if (!conversation.session?.live)
-      conversations.splice(conversations.indexOf(conversation), 1)
+    if (!conversation.session?.live) {
+      const idx = conversations.indexOf(conversation)
+      if (idx >= 0) conversations.splice(idx, 1)
+    }
   }
 }
 

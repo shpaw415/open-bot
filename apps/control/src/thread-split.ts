@@ -1,5 +1,7 @@
 import type { Db } from "@open-bot/db"
 import { storedThreadAgent } from "./effort"
+import { withSessionSendLock } from "./session-send-lock"
+import { parseSessionStatusMap } from "./session-state"
 import {
   type Handover,
   handOverDelegations,
@@ -126,134 +128,137 @@ export async function splitThread(opts: {
       400,
     )
 
-  // A running turn keeps appending raw messages, so the boundary (and a
-  // fork of the live tail) could shift under the copy. Refuse while busy;
-  // an unreadable status fails closed for the same reason.
-  const statusRes = await opencodeFetch(base, headers, "/session/status")
-  if (!statusRes?.ok)
-    return json({ error: "thread status failed", code: "upstream" }, 502)
-  const statuses = (await statusRes.json().catch(() => null)) as Record<
-    string,
-    { type?: unknown }
-  > | null
-  const state = statuses?.[sessionId]?.type
-  if (typeof state === "string" && state !== "idle")
-    return json(
+  // Serialize against concurrent prompt_async / flushThreadQueue on the
+  // source thread so a council wake or user turn cannot start between the
+  // busy check, /fork, and delegation handover.
+  return withSessionSendLock(userId, sessionId, async () => {
+    const statusRes = await opencodeFetch(base, headers, "/session/status")
+    if (!statusRes?.ok)
+      return json({ error: "thread status failed", code: "upstream" }, 502)
+    const statuses = parseSessionStatusMap(
+      await statusRes.json().catch(() => null),
+    )
+    if (!statuses)
+      return json({ error: "thread status failed", code: "upstream" }, 502)
+    const state = statuses[sessionId]?.type
+    if (typeof state === "string" && state !== "idle")
+      return json(
+        {
+          error:
+            "the thread is still working — wait for it to finish or stop it, then split",
+          code: "thread_busy",
+        },
+        409,
+      )
+
+    const listRes = await opencodeFetch(
+      base,
+      headers,
+      `/session/${encodeURIComponent(sessionId)}/message`,
+    )
+    if (!listRes?.ok)
+      return json({ error: "message list failed", code: "upstream" }, 502)
+    const messages: unknown = await listRes.json().catch(() => null)
+    if (!Array.isArray(messages))
+      return json({ error: "message list failed", code: "upstream" }, 502)
+    const boundary = splitForkBoundary(messages, messageId)
+    if (boundary === "missing")
+      return json(
+        { error: "message not found in this thread", code: "message_not_found" },
+        400,
+      )
+    if (boundary === "unreadable")
+      return json({ error: "message list failed", code: "upstream" }, 502)
+
+    const forkRes = await opencodeFetch(
+      base,
+      headers,
+      `/session/${encodeURIComponent(sessionId)}/fork`,
       {
-        error:
-          "the thread is still working — wait for it to finish or stop it, then split",
-        code: "thread_busy",
+        method: "POST",
+        body: JSON.stringify(
+          boundary.forkMessageId ? { messageID: boundary.forkMessageId } : {},
+        ),
       },
-      409,
     )
+    if (!forkRes?.ok)
+      return json(
+        {
+          error: `thread fork failed (${forkRes?.status ?? "network"})`,
+          code: "fork_failed",
+        },
+        502,
+      )
+    const forked = (await forkRes.json().catch(() => null)) as {
+      id?: unknown
+      title?: unknown
+    } | null
+    if (!forked || typeof forked.id !== "string" || !forked.id)
+      return json({ error: "thread fork failed", code: "fork_failed" }, 502)
+    const newId = forked.id
 
-  const listRes = await opencodeFetch(
-    base,
-    headers,
-    `/session/${encodeURIComponent(sessionId)}/message`,
-  )
-  if (!listRes?.ok)
-    return json({ error: "message list failed", code: "upstream" }, 502)
-  const messages: unknown = await listRes.json().catch(() => null)
-  if (!Array.isArray(messages))
-    return json({ error: "message list failed", code: "upstream" }, 502)
-  const boundary = splitForkBoundary(messages, messageId)
-  if (boundary === "missing")
-    return json(
-      { error: "message not found in this thread", code: "message_not_found" },
-      400,
-    )
-  if (boundary === "unreadable")
-    return json({ error: "message list failed", code: "upstream" }, 502)
-
-  const forkRes = await opencodeFetch(
-    base,
-    headers,
-    `/session/${encodeURIComponent(sessionId)}/fork`,
-    {
-      method: "POST",
-      body: JSON.stringify(
-        boundary.forkMessageId ? { messageID: boundary.forkMessageId } : {},
-      ),
-    },
-  )
-  if (!forkRes?.ok)
-    return json(
-      {
-        error: `thread fork failed (${forkRes?.status ?? "network"})`,
-        code: "fork_failed",
-      },
-      502,
-    )
-  const forked = (await forkRes.json().catch(() => null)) as {
-    id?: unknown
-    title?: unknown
-  } | null
-  if (!forked || typeof forked.id !== "string" || !forked.id)
-    return json({ error: "thread fork failed", code: "fork_failed" }, 502)
-  const newId = forked.id
-
-  // The branch's copied history names the source's councils and teammates,
-  // so it takes over their delegation watches — first, before the other
-  // bindings: a member can go idle any moment, and its wake must already
-  // be bound to the branch when it does.
-  let handover: Handover = { watches: 0, queued: 0 }
-  try {
-    handover = handOverDelegations(db, {
-      userId,
-      source: sessionId,
-      branch: newId,
-      messageId,
-      boundaryAt: splitBoundaryTime(messages, boundary.copied),
-      createdAt: Date.now(),
-    })
-  } catch {
-    // never fail the split for it; the next split re-walks the lineage
-  }
-
-  // The branch continues the same conversation, so it inherits the
-  // source thread's control-plane bindings: persona (its scope re-applies
-  // on the next dashboard prompt), model/effort pick, step-cap binding, and folder. Best
-  // effort — the fork already exists, so a binding failure must not turn
-  // the split into an error that strands it.
-  try {
-    const persona = db.threadPersona(userId, sessionId)
-    if (persona) db.setThreadPersona(userId, newId, persona.personaId)
-    const model = db.threadModel(userId, sessionId)
-    if (model) {
-      // The fork continues the conversation on the same step cap (#168).
-      const agent = storedThreadAgent(model)
-      db.setThreadModel({
+    // The branch's copied history names the source's councils and teammates,
+    // so it takes over their delegation watches — first, before the other
+    // bindings: a member can go idle any moment, and its wake must already
+    // be bound to the branch when it does.
+    let handover: Handover = { watches: 0, queued: 0 }
+    try {
+      handover = handOverDelegations(db, {
         userId,
-        sessionId: newId,
-        providerId: model.providerId,
-        modelId: model.modelId,
-        effort: model.effort,
-        ...(agent ? { agent } : {}),
+        source: sessionId,
+        branch: newId,
+        messageId,
+        boundaryAt: splitBoundaryTime(messages, boundary.copied),
+        createdAt: Date.now(),
       })
+    } catch {
+      // never fail the split for it; the next split re-walks the lineage
     }
-    const assignment = db
-      .threadDirAssignments(userId)
-      .find((row) => row.sessionId === sessionId)
-    if (assignment) db.setThreadDir(userId, newId, assignment.dirId)
-    const vikingProject = db.threadVikingProject?.(userId, sessionId)
-    if (vikingProject)
-      db.setThreadVikingProject?.(userId, newId, vikingProject.projectId)
-  } catch {
-    // bindings re-derive on later prompts; never fail the split for them
-  }
 
-  return json(
-    {
-      id: newId,
-      title: typeof forked.title === "string" ? forked.title : title,
-      sourceId: sessionId,
-      messageId,
-      copiedMessages: boundary.copied,
-      // Delegations the branch took over: watch rows, and the wake rows
-      // queued for them that followed.
-      delegations: handover,
-    },
-    201,
-  )
+    // The branch continues the same conversation, so it inherits the
+    // source thread's control-plane bindings: persona (its scope re-applies
+    // on the next dashboard prompt), model/effort pick, step-cap binding, and folder. Best
+    // effort — the fork already exists, so a binding failure must not turn
+    // the split into an error that strands it.
+    try {
+      const persona = db.threadPersona(userId, sessionId)
+      if (persona) db.setThreadPersona(userId, newId, persona.personaId)
+      const model = db.threadModel(userId, sessionId)
+      if (model) {
+        // The fork continues the conversation on the same step cap (#168).
+        const agent = storedThreadAgent(model)
+        db.setThreadModel({
+          userId,
+          sessionId: newId,
+          providerId: model.providerId,
+          modelId: model.modelId,
+          effort: model.effort,
+          ...(agent ? { agent } : {}),
+        })
+      }
+      const assignment = db
+        .threadDirAssignments(userId)
+        .find((row) => row.sessionId === sessionId)
+      if (assignment) db.setThreadDir(userId, newId, assignment.dirId)
+      const vikingProject = db.threadVikingProject?.(userId, sessionId)
+      if (vikingProject)
+        db.setThreadVikingProject?.(userId, newId, vikingProject.projectId)
+    } catch {
+      // bindings re-derive on later prompts; never fail the split for them
+    }
+
+    return json(
+      {
+        id: newId,
+        title: typeof forked.title === "string" ? forked.title : title,
+        sourceId: sessionId,
+        messageId,
+        copiedMessages: boundary.copied,
+        // Delegations the branch took over: watch rows, and the wake rows
+        // queued for them that followed.
+        delegations: handover,
+      },
+      201,
+    )
+  })
 }

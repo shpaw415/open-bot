@@ -316,18 +316,18 @@ async function invoke(
         reject(new Error("timeout"))
       }, budget)
     })
-    const reply = await Promise.race([
-      postMiddleware(
-        db,
-        userId,
-        plugin.pluginId,
-        plugin.installId,
-        payload,
-        controller.signal,
-        () => active(db, userId, [payload.event], payload.threadId).some(g => g.revision === plugin.revision),
-      ),
-      timeout,
-    ])
+    const reqPromise = postMiddleware(
+      db,
+      userId,
+      plugin.pluginId,
+      plugin.installId,
+      payload,
+      controller.signal,
+      () => active(db, userId, [payload.event], payload.threadId).some(g => g.revision === plugin.revision),
+    )
+    // Prevent UnhandledPromiseRejection if timeout wins Promise.race first.
+    reqPromise.catch(() => {})
+    const reply = await Promise.race([reqPromise, timeout])
     result = validate(reply, plugin.permissions, observing)
     action = result?.action ?? "invalid"
     return result
@@ -374,8 +374,9 @@ export async function interceptMessage(
   text: string,
   events: string[],
   approval?: string,
+  opts?: { trustedInternal?: boolean },
 ): Promise<Result> {
-  return run(db, userId, threadId, text, events, false, approval)
+  return run(db, userId, threadId, text, events, false, approval, undefined, opts?.trustedInternal ?? true)
 }
 
 export async function observeMessage(
@@ -421,12 +422,13 @@ async function run(
   observing: boolean,
   approval?: string,
   messageId?: string,
+  trustedInternal = true,
 ): Promise<Result> {
   const pending = approval !== undefined ? reviews.get(approval) : undefined
   if (approval !== undefined) reviews.delete(approval)
   if (
     !threadId ||
-    isInternalPrompt(original) ||
+    (trustedInternal && isInternalPrompt(original)) ||
     db.sandboxBySession(threadId)
   ) {
     return approval !== undefined ? conflict(original) : { text: original }

@@ -954,22 +954,24 @@ function receiptBubbleIndex(
   // absolute counts, so the walk starts from the skipped count and
   // prepending older pages never shifts a receipt onto the wrong bubble.
   userOffset = 0,
+  consumed?: Set<number>,
 ): number | null {
   let seen = userOffset
-  let target: ChatMessage | null = null
-  for (const message of messages) {
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!
     if (message.info?.role !== "user") continue
-    if (seen === receipt.baseline) {
-      target = message
-      break
-    }
-    seen++
+    const userIndex = seen++
+    if (userIndex < receipt.baseline) continue
+    if (consumed?.has(i)) continue
+    if (!receiptMatches(message, receipt)) continue
+    const index = shown.findIndex(
+      (bubble) => bubble.info === message.info && bubble.parts === message.parts,
+    )
+    if (index === -1) continue
+    consumed?.add(i)
+    return index
   }
-  if (!target || !receiptMatches(target, receipt)) return null
-  const index = shown.findIndex(
-    (bubble) => bubble.info === target.info && bubble.parts === target.parts,
-  )
-  return index === -1 ? null : index
+  return null
 }
 
 export function transcriptBubbles(
@@ -1036,16 +1038,23 @@ function withReceipts(
 ): TranscriptEntry[] {
   const marks = new Map<number, SendStatus>()
   const pending: SendReceipt[] = []
+  const consumed = new Set<number>()
   for (const receipt of receipts) {
-    const index = receiptBubbleIndex(messages, shown, receipt, userOffset)
+    const index = receiptBubbleIndex(
+      messages,
+      shown,
+      receipt,
+      userOffset,
+      consumed,
+    )
     if (index != null) {
       marks.set(index, receipt.status === "failed" ? "sent" : receipt.status)
       continue
     }
     if (
       receipt.status === "sent" &&
-      messages.length === 0 &&
-      receipt.baseline > 0
+      ((messages.length === 0 && receipt.baseline > 0) ||
+        (messages.length > 0 && userOffset > receipt.baseline))
     ) {
       continue
     }
@@ -1263,11 +1272,14 @@ export function applyMessageDelta(
   if (event.type === "message.part.removed") {
     const { messageID, partID } = props as { messageID?: string; partID?: string }
     if (!messageID || !partID) return null
-    return messages.map((message) =>
-      message.info?.id === messageID
-        ? { ...message, parts: message.parts?.filter((part) => part.id !== partID) }
-        : message,
-    )
+    const index = messages.findIndex((message) => message.info?.id === messageID)
+    if (index === -1) return messages
+    const target = messages[index]!
+    const parts = target.parts
+    if (!parts || !parts.some((part) => part.id === partID)) return messages
+    const next = messages.slice()
+    next[index] = { ...target, parts: parts.filter((part) => part.id !== partID) }
+    return next
   }
   if (record.info && typeof record.info === "object")
     return upsertMessageInfo(

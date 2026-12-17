@@ -10,16 +10,21 @@ import {
   WORKER_TITLE,
   waitingForAnswer,
 } from "./agent-questions"
-import { delegationCreatorOf, lastTurnEnd } from "./delegations"
+import {
+  delegationCreatorOf,
+  handleDelegationIdle,
+  lastTurnEnd,
+} from "./delegations"
 import { wakeDesktop } from "./desktop-wake"
 import type { EventHub } from "./events"
 import { sendDashboardPrompt } from "./prompt-send"
 import { canDeliverReport, registerSignIn } from "./secure-sign-in"
+import { withSessionSendLock } from "./session-send-lock"
 import { fetchSessionStatusMap } from "./session-state"
 import { signInSpec, sites } from "./sign-in-site"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { postThreadPrompt } from "./thread-post"
-import { fetchJson, opencodeContext } from "./thread-queue"
+import { fetchJson, flushThreadQueue, opencodeContext } from "./thread-queue"
 import { redactSecrets } from "./watchdog-rules"
 
 /**
@@ -292,6 +297,22 @@ async function sendAnswer(
  * from the newest messages alone. `unknown` means the tail cannot reach
  * back to the request, so nothing can be proven either way.
  */
+function isNonConversationalUserMessage(message: Message): boolean {
+  if (!message || message.info?.role !== "user") return false
+  if ((message.info as { summary?: unknown }).summary === true) return true
+  const parts = Array.isArray(message.parts) ? message.parts : []
+  const textParts = parts.filter(
+    (p) => p?.type === "text" && typeof p.text === "string" && !(p as { ignored?: unknown }).ignored,
+  )
+  if (textParts.length === 0) return false
+  // Ignore pure compaction/synthetic user messages and passive cron-result drops.
+  if (textParts.every((p) => (p as { synthetic?: unknown }).synthetic === true))
+    return true
+  const joined = textParts.map((p) => p.text ?? "").join("\n").trim()
+  if (joined.startsWith("[cron-result:")) return true
+  return false
+}
+
 export function resumeVerdict(
   messages: unknown,
   askedAt: number,
@@ -309,6 +330,7 @@ export function resumeVerdict(
   for (const raw of messages) {
     const message = raw as Message
     if (message?.info?.role !== "user") continue
+    if (isNonConversationalUserMessage(message)) continue
     const created = createdOf(message)
     if (created === null || created >= askedAt) return "thread-moved-on"
   }
@@ -340,77 +362,84 @@ export async function resumeThread(
   let reserved = q.state === "sending"
   const settle = (ok: boolean) => {
     const from = reserved ? "sending" : "answered"
-    if (db.transitionQuestion(q.id, from, ok ? "resumed" : "failed"))
+    if (db.transitionQuestion(q.id, from, ok ? "resumed" : "failed")) {
       hub.emit(userId, { type: "questions.changed" })
+      if (!ok) {
+        void flushThreadQueue(db, hub, userId, threadId).catch(() => {})
+        void handleDelegationIdle(db, userId, threadId, hub).catch(() => {})
+      }
+    }
   }
   try {
-    const user = db.userById(userId)
-    if (
-      !user ||
-      user.disabled ||
-      (q.spec.signIn && !reserved && !canDeliverReport(db, q)) ||
-      Date.now() - (q.answeredAt ?? 0) > ANSWER_TTL_MS
-    )
-      return settle(false)
-    // The user answered: waking the desktop is what they expect to happen.
-    let ctx = await opencodeContext(db, userId)
-    if (!ctx && (await wakeDesktop(db, userId)))
-      ctx = await opencodeContext(db, userId)
-    if (!ctx) return
-    const status = await fetchSessionStatusMap(ctx.base, ctx.headers)
-    // An unreadable status is not idle, and the agent's own turn may still
-    // be running: the next drain reads again.
-    const running = status?.[threadId]
-    if (!status || (running && running.type !== "idle")) return
-    const tail = await fetchJson(
-      ctx.base,
-      ctx.headers,
-      `/session/${encodeURIComponent(threadId)}/message?limit=${TAIL_MESSAGES}`,
-    )
-    if (q.state === "sending") {
-      const marker = answerMarker(q)
-      const delivered =
-        Array.isArray(tail) &&
-        tail.some((raw) => {
-          const message = raw as Message
-          return (
-            message?.info?.role === "user" &&
-            Array.isArray(message.parts) &&
-            message.parts.some(
-              (part) =>
-                part.type === "text" &&
-                typeof part.text === "string" &&
-                part.text.startsWith(marker),
+    await withSessionSendLock(userId, threadId, async () => {
+      const user = db.userById(userId)
+      if (
+        !user ||
+        user.disabled ||
+        (q.spec.signIn && !reserved && !canDeliverReport(db, q)) ||
+        Date.now() - (q.answeredAt ?? 0) > ANSWER_TTL_MS
+      )
+        return settle(false)
+      // The user answered: waking the desktop is what they expect to happen.
+      let ctx = await opencodeContext(db, userId)
+      if (!ctx && (await wakeDesktop(db, userId)))
+        ctx = await opencodeContext(db, userId)
+      if (!ctx) return
+      const status = await fetchSessionStatusMap(ctx.base, ctx.headers)
+      // An unreadable status is not idle, and the agent's own turn may still
+      // be running: the next drain reads again.
+      const running = status?.[threadId]
+      if (!status || (running && running.type !== "idle")) return
+      const tail = await fetchJson(
+        ctx.base,
+        ctx.headers,
+        `/session/${encodeURIComponent(threadId)}/message?limit=${TAIL_MESSAGES}`,
+      )
+      if (q.state === "sending") {
+        const marker = answerMarker(q)
+        const delivered =
+          Array.isArray(tail) &&
+          tail.some((raw) => {
+            const message = raw as Message
+            return (
+              message?.info?.role === "user" &&
+              Array.isArray(message.parts) &&
+              message.parts.some(
+                (part) =>
+                  part.type === "text" &&
+                  typeof part.text === "string" &&
+                  part.text.startsWith(marker),
+              )
             )
-          )
-        })
-      if (delivered) settle(true)
-      else if (Date.now() - (q.sentAt ?? 0) > SEND_GRACE_MS) settle(false)
-      return
-    }
-    if (resumeVerdict(tail, q.createdAt) !== "ok") return settle(false)
-    const permit = q.spec.signIn ? () => canDeliverReport(db, q) : undefined
-    if (permit && !permit()) return settle(false)
-    if (
-      q.spec.signIn &&
-      (Date.now() >= q.expiresAt ||
-        !Array.isArray(tail) ||
-        !tail.some(
-          (m) => m?.info?.role === "assistant" && m.info.id === q.messageId,
-        ))
-    )
-      return settle(false)
-    if (!db.transitionQuestion(q.id, "answered", "sending")) return
-    reserved = true
-    const sent = await sendAnswer(
-      db,
-      user,
-      ctx,
-      threadId,
-      threadContinuation(q),
-      permit,
-    )
-    if (sent) settle(true)
+          })
+        if (delivered) settle(true)
+        else if (Date.now() - (q.sentAt ?? 0) > SEND_GRACE_MS) settle(false)
+        return
+      }
+      if (resumeVerdict(tail, q.createdAt) !== "ok") return settle(false)
+      const permit = q.spec.signIn ? () => canDeliverReport(db, q) : undefined
+      if (permit && !permit()) return settle(false)
+      if (
+        q.spec.signIn &&
+        (Date.now() >= q.expiresAt ||
+          !Array.isArray(tail) ||
+          !tail.some(
+            (m) => m?.info?.role === "assistant" && m.info.id === q.messageId,
+          ))
+      )
+        return settle(false)
+      if (!db.transitionQuestion(q.id, "answered", "sending")) return
+      reserved = true
+      const sent = await sendAnswer(
+        db,
+        user,
+        ctx,
+        threadId,
+        threadContinuation(q),
+        permit,
+      )
+      if (sent) settle(true)
+    })
   } finally {
     resuming.delete(q.id)
   }

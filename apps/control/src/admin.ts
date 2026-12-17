@@ -862,6 +862,7 @@ export async function handleAdmin(
     db.deleteUserSessions(target.id)
     revokeUserPluginPageAccess(target.id)
     revokeUiControlUser(target.id)
+    hub?.forget(target.id)
     await stopDesktop(target.id)
     return json({ ok: true })
   }
@@ -910,6 +911,7 @@ export async function handleAdmin(
     deleteUserPluginDatabases(target.id)
     revokeUserPluginPageAccess(target.id)
     revokeUiControlUser(target.id)
+    hub?.forget(target.id)
     secretRequests.clear(target.id)
     protectedVault.clear(target.id)
     db.deleteUser(target.id)

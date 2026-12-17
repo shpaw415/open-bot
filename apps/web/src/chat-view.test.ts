@@ -312,6 +312,69 @@ test("transcriptBubbles matches receipts against a windowed transcript", () => {
   expect(noOffset[3]?.pendingId).toBe("r1")
 })
 
+test("transcriptBubbles does not duplicate a user message when a council wake lands at the same baseline", () => {
+  // Parent had 1 user message (baseline = 1). A council completion wake landed
+  // at user index 1 right as the user sent "hello", pushing "hello" to index 2.
+  const messages = [
+    { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "run council" }] },
+    {
+      info: { id: "a1", role: "assistant", time: { created: 1, completed: 2 } },
+      parts: [{ type: "text", text: "Started council." }],
+    },
+    {
+      info: { id: "w1", role: "user" },
+      parts: [
+        {
+          type: "text",
+          text: "[council: review] All 2 members finished their work.",
+        },
+      ],
+    },
+    { info: { id: "u2", role: "user" }, parts: [{ type: "text", text: "hello" }] },
+  ]
+  const receipt = {
+    id: "r-hello",
+    text: "hello",
+    status: "sent" as const,
+    sentAt: 10,
+    baseline: 1,
+  }
+  const entries = transcriptBubbles(messages, [receipt])
+  const helloEntries = entries.filter(
+    (entry) => entry.message.text.trim() === "hello",
+  )
+  expect(helloEntries).toHaveLength(1)
+  expect(helloEntries[0]?.pendingId).toBeNull()
+  expect(helloEntries[0]?.mark).toBe("sent")
+})
+
+test("transcriptBubbles matches two identical shifted receipts 1-to-1 and ignores scrolled-off receipts", () => {
+  const messages = [
+    {
+      info: { id: "w1", role: "user" },
+      parts: [{ type: "text", text: "[council: c1] All 1 member finished their work." }],
+    },
+    { info: { id: "u1", role: "user" }, parts: [{ type: "text", text: "ok" }] },
+    { info: { id: "u2", role: "user" }, parts: [{ type: "text", text: "ok" }] },
+  ]
+  const entries = transcriptBubbles(
+    messages,
+    [
+      { id: "r0", text: "ancient", status: "sent", sentAt: 1, baseline: 0 },
+      { id: "r1", text: "ok", status: "sent", sentAt: 5, baseline: 2 },
+      { id: "r2", text: "ok", status: "sent", sentAt: 6, baseline: 3 },
+    ],
+    undefined,
+    2,
+  )
+  // r0 (baseline 0 < userOffset 2) scrolled out of window and must not resurrect;
+  // r1 and r2 match u1 and u2 1-to-1 with zero pending duplicates.
+  expect(entries.filter((e) => e.pendingId !== null)).toHaveLength(0)
+  const oks = entries.filter((e) => e.message.text.trim() === "ok")
+  expect(oks).toHaveLength(2)
+  expect(oks.every((e) => e.mark === "sent")).toBe(true)
+})
+
 test("embeds a bare glb path line like a workspace image", () => {
   expect(embedWorkspaceImages("/home/agent/workspace/owl.glb")).toBe(
     "![owl.glb](/home/agent/workspace/owl.glb)",

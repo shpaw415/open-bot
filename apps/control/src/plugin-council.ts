@@ -540,8 +540,20 @@ async function start(
         if (!result.ok) throw new Error("review dispatch refused")
       }),
     )
-    if (sent.some((result) => result.status === "rejected"))
+    if (sent.some((result) => result.status === "rejected")) {
+      // If at least one reviewer started, save the review record and keep
+      // viewDir intact so live reviewers can read it and council close /
+      // finish --resume can reconcile cleanly.
+      if (sent.some((result) => result.status === "fulfilled")) {
+        save(db, user.id, row)
+        throw new HttpError(
+          502,
+          `Review start incomplete. Inspect ob-thread council status ${name}, close it and start a fresh review`,
+          "review_start",
+        )
+      }
       throw new Error("incomplete review")
+    }
     save(db, user.id, row)
     return {
       name,
@@ -554,7 +566,8 @@ async function start(
       changed: focus === "Full review required" ? null : changed,
       ...(resolved.warning ? { warning: resolved.warning } : {}),
     }
-  } catch {
+  } catch (caught) {
+    if (caught instanceof HttpError) throw caught
     await discardReviewView(user.id, viewDir)
     throw new HttpError(
       502,

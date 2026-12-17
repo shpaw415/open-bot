@@ -52,8 +52,7 @@ export async function syncMessages(
   // canonical JSON at once on large conversations.
   for (const message of messages) {
     const info = (message as { info?: { id?: unknown; role?: string } })?.info
-    if (typeof info?.id !== "string" || !info.id)
-      throw new Error("message without id")
+    if (typeof info?.id !== "string" || !info.id) continue
     rows.push({
       id: info.id,
       user: info.role === "user",
@@ -65,9 +64,9 @@ export async function syncMessages(
   const digest = await contentVersion(rows.map((row) => [row.id, row.version]))
   if (request.digest === digest) return { digest, unchanged: true }
   // Warm, unchanged syncs use one digest in each direction, not N hashes.
-  if (!request.known && !request.want) return { digest, needsManifest: true }
+  if (!request.known && !request.want?.length) return { digest, needsManifest: true }
   const known = new Map(request.known)
-  const wanted = request.want ? new Set(request.want) : null
+  const wanted = request.want?.length ? new Set(request.want) : null
   const changed = rows.filter((row) =>
     wanted ? wanted.has(row.id) : known.get(row.id) !== row.version,
   )
@@ -90,7 +89,10 @@ export async function syncMessages(
   return {
     digest,
     orderDigest,
-    ...(request.orderDigest !== orderDigest ? { order } : {}),
+    // Never rewrite order during want-only backfill batches: a new tip message
+    // added concurrently is outside `wanted`, so emitting a newer order here
+    // would insert NULL-payload rows at the top of SQLite and stall page().
+    ...(!wanted && request.orderDigest !== orderDigest ? { order } : {}),
     ...(updates.length < changed.length ? {
       remaining: changed.filter((row) => !delivered.has(row.id))
         .reverse().map((row) => row.id),
@@ -122,7 +124,7 @@ export async function serveMessageSync(
         if (chunk.done) break
         size += chunk.value.byteLength
         if (size > MAX_BODY) {
-          await reader.cancel()
+          await reader.cancel().catch(() => {})
           return json({ error: "sync manifest too large" }, 413)
         }
         chunks.push(chunk.value)
@@ -137,7 +139,12 @@ export async function serveMessageSync(
   try {
     const upstream = await fetch(
       new URL(`/session/${encodeURIComponent(sessionId)}/message`, base),
-      { headers, signal: AbortSignal.timeout(30_000) },
+      {
+        headers,
+        signal: req.signal
+          ? AbortSignal.any([req.signal, AbortSignal.timeout(30_000)])
+          : AbortSignal.timeout(30_000),
+      },
     )
     if (!upstream.ok)
       return json({ error: "message sync failed" }, upstream.status === 404 ? 404 : 502)

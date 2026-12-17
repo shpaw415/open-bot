@@ -148,6 +148,26 @@ describe("timelineRows", () => {
     const rows = timelineRows(transcriptBubbles(messages, []), messages)
     expect(rows.every((row) => row.kind === "message")).toBe(true)
   })
+
+  test("cron-result user messages and pending receipts keep work rows aligned to their real turns", () => {
+    const messages = [
+      user("u1", "check", 0),
+      assistant("a1", 1, 2, [tool("read"), { type: "text", text: "checked" }]),
+      user("c1", "[cron-result: daily] Everything is green.", 3),
+      user("u2", "follow up", 4),
+      assistant("a2", 5, 6, [tool("bash"), { type: "text", text: "done" }]),
+    ]
+    const entries = transcriptBubbles(messages, [
+      { id: "pending-1", text: "still sending", status: "sent", sentAt: 7, baseline: 3 },
+    ])
+    const rows = timelineRows(entries, messages)
+    const work = rows.filter((row) => row.kind === "work")
+    expect(work).toHaveLength(2)
+    expect(work.map((row) => row.kind === "work" && row.work.steps[0]?.tool)).toEqual([
+      "read",
+      "bash",
+    ])
+  })
 })
 
 describe("formatWorkDuration", () => {

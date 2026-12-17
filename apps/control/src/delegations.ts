@@ -3,11 +3,13 @@ import { waitingQuestion } from "./agent-questions"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import type { EventHub } from "./events"
 import { emittedAtSentence, instantOf } from "./internal-prompt"
+import { isSessionSendLocked } from "./session-send-lock"
 import {
   fetchSessionStatusMap,
   type SessionStatusMap,
   sessionObservation,
 } from "./session-state"
+import { TAIL_MESSAGES } from "./stale-wake"
 import { forkFamily } from "./thread-handover"
 import {
   enqueueDelegationMessage,
@@ -32,11 +34,28 @@ import {
 const REPLY_TAIL = 400
 
 const inFlight = new Set<string>()
+const holderInFlight = new Set<string>()
 // Subjects already holder-woken since their last activity. A busy event
 // for the subject re-arms it (dispatchDelegationWakes), so a resumed member
 // that stalls again wakes the coordinator once more — but a quiet stalled
 // holder never re-wakes on every idle event it emits.
 const holderWoken = new Set<string>()
+// Monotonic per-subject busy/rearm counter: lets queueCreator and holderWake
+// detect when a member was re-prompted while transcript summaries were being
+// fetched, preventing a stale completion wake from stamping wokenAt on a
+// running turn.
+const subjectBusyGen = new Map<string, number>()
+
+export function rearmSubject(
+  db: Db,
+  userId: string,
+  sessionId: string,
+): void {
+  const key = `${userId}\0${sessionId}`
+  subjectBusyGen.set(key, (subjectBusyGen.get(key) ?? 0) + 1)
+  holderWoken.delete(key)
+  db.rearmDelegation?.(userId, sessionId)
+}
 
 // Emission-time membership fingerprint of a council: the sorted member
 // session ids hashed. A wake carries it; the flush compares it to the
@@ -377,8 +396,7 @@ export function dispatchDelegationWakes(
   // Idle status, metadata and late message updates can repeat after delivery.
   const props = event.properties as { status?: { type?: unknown } } | undefined
   if (type !== "session.status" || props?.status?.type !== "busy") return
-  holderWoken.delete(`${userId}\0${sessionId}`)
-  db.rearmDelegation(userId, sessionId)
+  rearmSubject(db, userId, sessionId)
 }
 
 type StatusMap = SessionStatusMap
@@ -470,9 +488,13 @@ export async function recoverCouncilCompletions(
   hub?: EventHub,
 ) {
   const councils = new Set(db.allCouncilMembers(userId).map((m) => m.councilId))
-  const groups = [...councils]
+  const councilGroups = [...councils]
     .map((id) => db.delegationWatchesByCouncil(userId, id))
     .filter((rows) => rows.some((r) => r.wokenAt === null && !r.pending))
+  const standaloneGroups = (db.delegationWatchesAll?.(userId) ?? [])
+    .filter((r) => r.kind === "persona" && !r.councilId && r.wokenAt === null && !r.pending)
+    .map((r) => [r])
+  const groups = [...councilGroups, ...standaloneGroups]
   if (!groups.length) return
   const ctx = await opencodeContext(db, userId)
   if (!ctx) return
@@ -485,14 +507,15 @@ export async function recoverCouncilCompletions(
       (status[id] && status[id].type !== "idle") ||
       awaitingReview(db, userId, id) ||
       waitingQuestion(db, userId, id) !== null ||
-      db.postJobsForTarget(userId, id).length
+      db.postJobsForTarget(userId, id).length ||
+      db.threadQueue(userId, id).length > 0
     if (rows.some((r) => blocked(r.subjectSessionId))) continue
     let complete = true
     for (const row of rows) {
       const tail = await fetchJson<unknown>(
         ctx.base,
         ctx.headers,
-        `/session/${encodeURIComponent(row.subjectSessionId)}/message?limit=1`,
+        `/session/${encodeURIComponent(row.subjectSessionId)}/message?limit=${TAIL_MESSAGES}`,
       )
       const at = lastAssistantCompletedAt(tail)
       if (
@@ -506,15 +529,20 @@ export async function recoverCouncilCompletions(
       }
     }
     if (!complete) continue
-    const live = db.delegationWatchesByCouncil(userId, rows[0].councilId!)
-    if (
-      live.length !== rows.length ||
-      live.some((r) => !rows.some((old) => old.id === r.id))
-    )
-      continue
-    const subject = live.find((r) => r.wokenAt === null && !r.pending)
-    if (subject)
-      await handleDelegationIdle(db, userId, subject.subjectSessionId, hub)
+    const councilId = rows[0]?.councilId
+    if (councilId) {
+      const live = db.delegationWatchesByCouncil(userId, councilId)
+      if (
+        live.length !== rows.length ||
+        live.some((r) => !rows.some((old) => old.id === r.id))
+      )
+        continue
+      const subject = live.find((r) => r.wokenAt === null && !r.pending)
+      if (subject)
+        await handleDelegationIdle(db, userId, subject.subjectSessionId, hub)
+    } else if (rows[0]) {
+      await handleDelegationIdle(db, userId, rows[0].subjectSessionId, hub)
+    }
   }
 }
 
@@ -835,7 +863,11 @@ async function deliver(
 ): Promise<void> {
   const idleProofs = new Map<string, Promise<boolean>>()
   const knownIdle = (sessionId: string) => {
-    if (awaitingReview(db, userId, sessionId)) return false
+    if (
+      awaitingReview(db, userId, sessionId) ||
+      isSessionSendLocked(userId, sessionId)
+    )
+      return false
     let proof = idleProofs.get(sessionId)
     if (!proof) {
       proof = (async () => {
@@ -843,7 +875,7 @@ async function deliver(
         const messages = await fetchJson<unknown>(
           ctx.base,
           ctx.headers,
-          `/session/${encodeURIComponent(sessionId)}/message`,
+          `/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
         )
         return sessionObservation(status, sessionId, messages).running === false
       })()
@@ -980,19 +1012,21 @@ async function subjectSummaries(
     }
   }
   const summaries = new Map<string, SubjectSummary>()
-  for (const id of subjects) {
-    const messages = await fetchJson(
-      ctx.base,
-      ctx.headers,
-      `/session/${encodeURIComponent(id)}/message`,
-    )
-    summaries.set(id, {
-      title: titles.get(id) ?? "",
-      reply: lastAssistantText(messages),
-      end: lastTurnEnd(messages),
-      completedAt: lastAssistantCompletedAt(messages),
-    })
-  }
+  await Promise.all(
+    subjects.map(async (id) => {
+      const messages = await fetchJson(
+        ctx.base,
+        ctx.headers,
+        `/session/${encodeURIComponent(id)}/message?limit=${TAIL_MESSAGES}`,
+      )
+      summaries.set(id, {
+        title: titles.get(id) ?? "",
+        reply: lastAssistantText(messages),
+        end: lastTurnEnd(messages),
+        completedAt: lastAssistantCompletedAt(messages),
+      })
+    }),
+  )
   return summaries
 }
 
@@ -1017,10 +1051,32 @@ async function queueCreator(
       ).map((row) => row.subjectSessionId),
     ),
   ]
+  const genSnapshot = new Map(
+    subjects.map((id) => [id, subjectBusyGen.get(`${userId}\0${id}`) ?? 0]),
+  )
   const summaries = await subjectSummaries(ctx, subjects)
-  // Another idle handler may have delivered while we were reading, or a
-  // sibling may have opened a review. Recheck before the synchronous writes.
-  if (subjects.some((id) => awaitingReview(db, userId, id))) return
+  // Another idle handler may have delivered while we were reading, a sibling
+  // may have opened a review or been re-prompted. Recheck before writing.
+  if (
+    subjects.some(
+      (id) => (subjectBusyGen.get(`${userId}\0${id}`) ?? 0) !== genSnapshot.get(id),
+    )
+  )
+    return
+  if (
+    subjects.some(
+      (id) =>
+        awaitingReview(db, userId, id) ||
+        isSessionSendLocked(userId, id),
+    )
+  )
+    return
+  const liveStatus = await fetchSessionStatusMap(ctx.base, ctx.headers)
+  if (
+    !liveStatus ||
+    subjects.some((id) => liveStatus[id] && liveStatus[id].type !== "idle")
+  )
+    return
   // Nor is a council whose member waits for the user's answer: its rows
   // stay unwoken, so the finish the answer leads to still wakes.
   if (subjects.some((id) => waitingQuestion(db, userId, id) !== null)) return
@@ -1138,57 +1194,74 @@ async function holderWake(
   if (!council) return
   for (const row of idleRows) {
     const key = `${userId}\0${row.subjectSessionId}`
-    if (holderWoken.has(key)) continue
+    if (holderWoken.has(key) || holderInFlight.has(key)) continue
     // A member waiting for the user has its own note, and is no stall.
     if (waitingQuestion(db, userId, row.subjectSessionId)) continue
-    const messages = await fetchJson(
-      ctx.base,
-      ctx.headers,
-      `/session/${encodeURIComponent(row.subjectSessionId)}/message`,
-    )
-    const end = lastTurnEnd(messages)
-    // A clean stop is a finished member waiting for its siblings, not a
-    // stalled holder; the all-idle wake reports it.
-    if (!turnEndStalled(end)) continue
-    // A resume re-arms the row (wokenAt reset); a row already woken this
-    // cycle is a member the coordinator has heard about.
-    if (row.wokenAt !== null) continue
-    const emittedAt = Date.now()
-    const meta: QueueMeta = {
-      kind: "holder",
-      councilId,
-      subject: row.subjectSessionId,
-      emittedAt,
-    }
-    if (
-      queuedMetaExists(
-        db,
-        userId,
-        creator,
-        (queued) =>
-          queued.kind === "holder" && queued.subject === row.subjectSessionId,
+    const genBefore = subjectBusyGen.get(key) ?? 0
+    holderInFlight.add(key)
+    let messages: unknown
+    try {
+      messages = await fetchJson(
+        ctx.base,
+        ctx.headers,
+        `/session/${encodeURIComponent(row.subjectSessionId)}/message?limit=${TAIL_MESSAGES}`,
       )
-    ) {
+      if (holderWoken.has(key)) continue
+      if ((subjectBusyGen.get(key) ?? 0) !== genBefore) continue
+      if (!db.councilById(councilId, userId)) return
+      const liveWatch = db
+        .delegationWatchesBySubject(userId, row.subjectSessionId)
+        .find(
+          (live) =>
+            live.id === row.id &&
+            live.creatorSessionId === creator &&
+            live.wokenAt === null,
+        )
+      if (!liveWatch) continue
+      if (waitingQuestion(db, userId, row.subjectSessionId)) continue
+      const end = lastTurnEnd(messages)
+      // A clean stop is a finished member waiting for its siblings, not a
+      // stalled holder; the all-idle wake reports it.
+      if (!turnEndStalled(end)) continue
+      const emittedAt = Date.now()
+      const meta: QueueMeta = {
+        kind: "holder",
+        councilId,
+        subject: row.subjectSessionId,
+        emittedAt,
+      }
+      if (
+        queuedMetaExists(
+          db,
+          userId,
+          creator,
+          (queued) =>
+            queued.kind === "holder" && queued.subject === row.subjectSessionId,
+        )
+      ) {
+        holderWoken.add(key)
+        continue
+      }
+      const reply = lastAssistantText(messages)
+      // A usage limit with a known reset is the one stall a plain post
+      // cannot fix: the same limit answers it. Name the deferred relaunch.
+      const resetAt = providerResetAt(end.detail)
+      const text =
+        `[council: ${council.name}] Member ${row.subjectSessionId} went idle without a completion receipt ` +
+        `— its last turn ${end.detail || `ended (${end.state})`}. ${emittedAtSentence(emittedAt)} ` +
+        `The council is still working, so this is not the completion wake. ` +
+        `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${council.name}\`, \`ob-thread read ${row.subjectSessionId}\`) ` +
+        `before resuming it` +
+        (resetAt
+          ? `. ${deferredRelaunchLine(row.subjectSessionId, resetAt)} A post before the reset fails with the same limit.`
+          : ` with \`ob-thread post ${row.subjectSessionId} "continue: ..."\`.`) +
+        ` Do not start a replacement writer.` +
+        (reply ? `\n\nLast reply:\n${reply}` : "")
       holderWoken.add(key)
-      continue
+      enqueueDelegationMessage(db, userId, creator, text, hub, meta)
+    } finally {
+      holderInFlight.delete(key)
     }
-    const reply = lastAssistantText(messages)
-    // A usage limit with a known reset is the one stall a plain post
-    // cannot fix: the same limit answers it. Name the deferred relaunch.
-    const resetAt = providerResetAt(end.detail)
-    const text =
-      `[council: ${council.name}] Member ${row.subjectSessionId} went idle without a completion receipt ` +
-      `— its last turn ${end.detail || `ended (${end.state})`}. ${emittedAtSentence(emittedAt)} ` +
-      `The council is still working, so this is not the completion wake. ` +
-      `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${council.name}\`, \`ob-thread read ${row.subjectSessionId}\`) ` +
-      `before resuming it` +
-      (resetAt
-        ? `. ${deferredRelaunchLine(row.subjectSessionId, resetAt)} A post before the reset fails with the same limit.`
-        : ` with \`ob-thread post ${row.subjectSessionId} "continue: ..."\`.`) +
-      ` Do not start a replacement writer.` +
-      (reply ? `\n\nLast reply:\n${reply}` : "")
-    holderWoken.add(key)
-    enqueueDelegationMessage(db, userId, creator, text, hub, meta)
   }
 }
 

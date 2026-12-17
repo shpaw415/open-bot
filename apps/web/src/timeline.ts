@@ -1,4 +1,9 @@
-import type { ChatMessage, TranscriptEntry } from "./chat-view"
+import {
+  type ChatMessage,
+  cronResultBody,
+  type TranscriptEntry,
+  visibleMessages,
+} from "./chat-view"
 
 // The thread rendered as derived timeline rows (the T3 Code model):
 // message bubbles stay bubbles, but the tool work an assistant turn
@@ -89,6 +94,13 @@ export function turnWorkByTurn(messages: ChatMessage[]): Map<number, TurnWork> {
   return collectWork(messages, false)
 }
 
+function isVisibleUserBoundary(message: ChatMessage): boolean {
+  if (message.info?.role !== "user") return false
+  const visible = visibleMessages([message])[0]
+  if (!visible) return false
+  return cronResultBody(visible.text) === null
+}
+
 function collectWork(messages: ChatMessage[], live: boolean) {
   const work = new Map<number, TurnWork>()
   const sources: ChatMessage[] = []
@@ -96,9 +108,11 @@ function collectWork(messages: ChatMessage[], live: boolean) {
   for (const message of messages) {
     const role = message.info?.role
     if (role === "user") {
-      if (sources.length) work.set(turn, summarize(sources, false))
-      sources.length = 0
-      turn++
+      if (isVisibleUserBoundary(message)) {
+        if (sources.length) work.set(turn, summarize(sources, false))
+        sources.length = 0
+        turn++
+      }
     } else if (role === "assistant" && messageSteps(message).length) {
       sources.push(message)
     }
@@ -134,7 +148,7 @@ export function timelineRows(
     })
   }
   entries.forEach((entry, index) => {
-    if (entry.message.info?.role === "user") {
+    if (entry.message.info?.role === "user" && entry.pendingId === null) {
       flushWorkFor(turn)
       turn++
     }

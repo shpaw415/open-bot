@@ -5,7 +5,11 @@ import {
   useEffect,
   useMemo,
 } from "react"
-import { activateConversations, ConversationStore } from "./conversation-store"
+import {
+  activateConversations,
+  ConversationStore,
+  deactivateConversations,
+} from "./conversation-store"
 
 const Context = createContext<ConversationStore | null>(null)
 
@@ -20,7 +24,7 @@ export function ConversationsProvider({
   useEffect(() => {
     activateConversations(store)
     return () => {
-      activateConversations(null)
+      deactivateConversations(store)
       store.dispose()
     }
   }, [store])

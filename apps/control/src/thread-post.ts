@@ -3,6 +3,7 @@ import { askLine, waitingQuestion } from "./agent-questions"
 import {
   councilClosed,
   delegationCreatorOf,
+  rearmSubject,
   zoneOffsetMinutes,
 } from "./delegations"
 import {
@@ -219,7 +220,7 @@ export async function postThreadPrompt(
     },
   ).catch(() => null)
   if (!posted?.ok) return false
-  db.rearmDelegation(userId, sessionId)
+  rearmSubject(db, userId, sessionId)
   return true
 }
 
@@ -560,7 +561,10 @@ async function runDeferredPost(
     throw new Error(`message list failed (${messageRes.status})`)
   const messages: unknown = await messageRes.json().catch(() => null)
   if (!Array.isArray(messages)) throw new Error("message list unreadable")
-  if (newestTurnIsPost(messages, job.message)) return { kind: "delivered" }
+  if (newestTurnIsPost(messages, job.message)) {
+    rearmSubject(db, job.userId, target)
+    return { kind: "delivered" }
+  }
   // A member that asked the user and stopped is not stalled: the answer
   // resumes it, and a relaunch here would talk over that answer.
   if (waitingQuestion(db, job.userId, target))
@@ -597,7 +601,7 @@ async function runDeferredPost(
   )
   if (!posted.ok) throw new Error(`prompt failed (${posted.status})`)
   // The relaunched turn must wake the coordinator again when it goes idle.
-  db.rearmDelegation(job.userId, target)
+  rearmSubject(db, job.userId, target)
   return { kind: "delivered" }
 }
 

@@ -16,6 +16,7 @@ import { ChatMarkdown } from "./chat-markdown"
 import { formatFrWhen } from "./dashboard-data"
 import { useEventStream } from "./hooks"
 import { ChatIcon, CloseIcon, HelpIcon, LockIcon, ScheduleIcon } from "./icons"
+import { getNoticeFocus } from "./notify"
 import { ScreenTakeover } from "./ScreenView"
 import { SecureSignIn } from "./SecureSignIn"
 import { THREADS_UI } from "./texts"
@@ -194,9 +195,29 @@ export function QuestionsProvider({
     if (seq === version.current) {
       setPending(response.questions)
       setRevision((count) => count + 1)
+      if (claim && response.claimed?.length) {
+        const focus = getNoticeFocus()
+        const inlineIds =
+          focus.tab === "chat" && focus.sessionId
+            ? new Set(
+                response.questions
+                  .filter(
+                    (q) =>
+                      q.source === "thread" && q.threadId === focus.sessionId,
+                  )
+                  .map((q) => q.id),
+              )
+            : null
+        const toAdd = response.claimed.filter((id) => !inlineIds?.has(id))
+        if (toAdd.length) {
+          setShown((ids) => {
+            const seen = new Set(ids)
+            const fresh = toAdd.filter((id) => !seen.has(id))
+            return fresh.length ? [...ids, ...fresh] : ids
+          })
+        }
+      }
     }
-    if (claim && response.claimed?.length)
-      setShown((ids) => [...ids, ...response.claimed])
   }, [])
   const claim = useCallback(() => sync(true), [sync])
   // biome-ignore lint/correctness/useExhaustiveDependencies: reconnects re-runs the load after a reconnect

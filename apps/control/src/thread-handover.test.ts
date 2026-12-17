@@ -424,7 +424,7 @@ describe("handOverDelegations", () => {
       const url = String(input)
       asked.push(url)
       if (url.endsWith("/session/status")) return Response.json({})
-      if (url.endsWith("/message"))
+      if (/\/message(?:\?limit=\d+)?$/.test(url))
         return Response.json([
           { info: { role: "assistant", finish: "stop" }, parts: [] },
         ])

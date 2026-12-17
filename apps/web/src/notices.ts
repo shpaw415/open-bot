@@ -225,6 +225,7 @@ export type PluginNoticeProps = {
   name?: unknown
   title?: unknown
   body?: unknown
+  sessionId?: unknown
 }
 
 /** Only command ids cross this boundary. The shell resolves them at click time. */
@@ -265,6 +266,8 @@ export function noticeFromPluginEvent(
       Number.isInteger(props.progress) &&
       props.progress >= 0 &&
       props.progress <= 100 && { progress: props.progress }),
+    ...(typeof props?.sessionId === "string" &&
+      props.sessionId.trim() && { sessionId: props.sessionId.trim() }),
   }
 }
 

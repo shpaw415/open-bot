@@ -73,7 +73,11 @@ export function ResetApprovals() {
         if (!result?.state) return
         setOutcome(resultText(result))
         setRequest((current) =>
-          current && current.result == null ? { ...current, result } : current,
+          current &&
+          current.status === "approved" &&
+          current.result == null
+            ? { ...current, result }
+            : current,
         )
       }
     })
@@ -124,7 +128,14 @@ export function ResetApprovals() {
         <AccessibleDialog
           open
           uiProtected
-          onClose={busy ? undefined : () => setRequest(null)}
+          onClose={
+            busy
+              ? undefined
+              : () => {
+                  if (approved) setRequest(null)
+                  else void deny()
+                }
+          }
           aria-labelledby={titleId}
         >
           <DialogTitle id={titleId}>Confirm desktop {request.kind}</DialogTitle>

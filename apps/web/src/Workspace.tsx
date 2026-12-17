@@ -208,6 +208,7 @@ import {
   MESSAGE_PAGE_SIZE,
   type MessagePageMeta,
   mergeOlderPage,
+  mergeTailPage,
   pageMeta,
 } from "./message-page"
 import { MessageSkeletons } from "./message-skeletons"
@@ -1771,6 +1772,7 @@ function Composer({
   modelsError,
   connectAccount,
   onReloadModels,
+  deadThreadsRef,
 }: {
   sessionId: string
   running: boolean
@@ -1823,6 +1825,7 @@ function Composer({
   modelsError: string
   connectAccount: ReactNode
   onReloadModels: () => void
+  deadThreadsRef?: { current: Set<string> }
 }) {
   // An example chosen while a draft exists must never silently replace it:
   // the seed stays staged until the user picks "replace" or "keep" — the
@@ -2086,8 +2089,10 @@ function Composer({
       if (writeTimer.current) {
         clearTimeout(writeTimer.current)
         writeTimer.current = null
-        if (sessionId) writeDraft(localStorage, sessionId, draftRef.current)
-        else writeBlankDraft(localStorage, userId, draftRef.current)
+        if (sessionId) {
+          if (!deadThreadsRef?.current.has(sessionId))
+            writeDraft(localStorage, sessionId, draftRef.current)
+        } else writeBlankDraft(localStorage, userId, draftRef.current)
       }
     }
     window.addEventListener("pagehide", flush)
@@ -3160,6 +3165,22 @@ export function Workspace({
   const joinedRef = useRef<JoinedFile[]>([])
   const [joined, setJoined] = useState<JoinedFile[]>([])
   const [sending, setSending] = useState(false)
+  const sendingRef = useRef(false)
+  const migratingFromBlankRef = useRef("")
+  const threadsGuard = useRef(createLatestGuard())
+  const statusEventAtRef = useRef(new Map<string, number>())
+  const promptRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  )
+  useEffect(
+    () => () => {
+      if (promptRefreshTimerRef.current) {
+        clearTimeout(promptRefreshTimerRef.current)
+        promptRefreshTimerRef.current = null
+      }
+    },
+    [],
+  )
   const [stopBusy, setStopBusy] = useState(false)
   const [receipts, setReceipts] = useState<LocalReceipt[]>([])
   // The persisted waiting list of the open thread (server-owned,
@@ -3197,7 +3218,7 @@ export function Workspace({
   // "Reprendre le brouillon" affordance only shows while a draft exists.
   useEffect(() => {
     setHasBlankDraft(Boolean(readBlankDraft(localStorage, me.id)))
-  }, [me.id])
+  }, [me.id, sessionId])
   const [newPersonaId, setNewPersonaId] = useState("assistant")
   const [optionsOpen, setOptionsOpen] = useState(false)
   const starterRef = useRef<((text: string) => void) | null>(null)
@@ -3255,6 +3276,8 @@ export function Workspace({
   const [sandboxBySession, setSandboxBySession] = useState<
     Map<string, SandboxThreadInfo>
   >(() => new Map())
+  const sandboxBySessionRef = useRef(sandboxBySession)
+  sandboxBySessionRef.current = sandboxBySession
   const [sandboxProfiles, setSandboxProfiles] = useState<SandboxProfileEntry[]>(
     [],
   )
@@ -3459,6 +3482,7 @@ export function Workspace({
   )
   const [councilData, setCouncilData] = useState<CouncilData | null>(null)
   const [councilError, setCouncilError] = useState("")
+  const [councilActionError, setCouncilActionError] = useState("")
   const [councilMemberId, setCouncilMemberId] = useState(() =>
     searchParam(locationSearch, PARAM_MEMBER),
   )
@@ -4319,7 +4343,11 @@ export function Workspace({
       void loadQueue(queueSessionRef.current)
     }
     document.addEventListener("visibilitychange", resync)
-    return () => document.removeEventListener("visibilitychange", resync)
+    window.addEventListener("online", resync)
+    return () => {
+      document.removeEventListener("visibilitychange", resync)
+      window.removeEventListener("online", resync)
+    }
   }, [loadQueue])
   // Derived timeline rows: bubbles interleaved with one work-summary
   // row per assistant turn (see timeline.ts).
@@ -4345,13 +4373,15 @@ export function Workspace({
     if (!sessionId || !running || sending || stopping) return
     if (threadBusy(sessionId)) return
     if (resumeTriedRef.current === turnIssue.messageId) return
-    resumeTriedRef.current = turnIssue.messageId
     if (Date.now() < resumeBlockRef.current) return
-    resumeBlockRef.current = Date.now() + RESUME_BLOCK_MS
-    const timer = setTimeout(
-      () => void resumePromptRef.current?.(RESUME_PROMPT),
-      RESUME_DELAY_MS,
-    )
+    const messageId = turnIssue.messageId
+    const timer = setTimeout(() => {
+      if (resumeTriedRef.current === messageId) return
+      if (Date.now() < resumeBlockRef.current) return
+      resumeTriedRef.current = messageId
+      resumeBlockRef.current = Date.now() + RESUME_BLOCK_MS
+      void resumePromptRef.current?.(RESUME_PROMPT)
+    }, RESUME_DELAY_MS)
     return () => clearTimeout(timer)
   }, [
     turnIssue?.messageId,
@@ -4438,8 +4468,13 @@ export function Workspace({
     />
   ) : undefined
   // a draft typed before any thread existed, handed to the composer on mount
+  // only when the blank composer actually created this thread on first send
   const migrateDraft =
-    sessionId && !draftSessionRef.current ? draftRef.current : ""
+    sessionId &&
+    migratingFromBlankRef.current === sessionId &&
+    !draftSessionRef.current
+      ? draftRef.current
+      : ""
 
   // stable identities so memoized bubbles skip re-renders while the
   // underlying handlers stay fresh
@@ -4600,7 +4635,45 @@ export function Workspace({
     },
   }
 
+  const mergeStatusSnapshot = useCallback(
+    (
+      current: Record<string, SessionStatus>,
+      snapshot: Record<string, SessionStatus> | null,
+      startedAt: number,
+      sandboxThreads?: SandboxThreadInfo[] | null,
+    ): Record<string, SessionStatus> => {
+      const next: Record<string, SessionStatus> = snapshot ? { ...snapshot } : { ...current }
+      // Preserve live SSE session.status updates that arrived after this HTTP
+      // poll started, so a slower HTTP response never flips a freshly-busy
+      // parent thread back to idle mid-council-wake.
+      for (const [id, at] of statusEventAtRef.current) {
+        if (at >= startedAt) {
+          if (id in current) next[id] = current[id]!
+          else delete next[id]
+        }
+      }
+      if (sandboxThreads) {
+        for (const row of sandboxThreads) {
+          const at = statusEventAtRef.current.get(row.sessionId) ?? 0
+          if (at < startedAt) {
+            next[row.sessionId] = { type: row.running ? "busy" : "idle" }
+          }
+        }
+      } else {
+        for (const [id, value] of Object.entries(current)) {
+          if (sandboxBySessionRef.current.has(id) && !(id in next)) {
+            next[id] = value
+          }
+        }
+      }
+      return next
+    },
+    [],
+  )
+
   const loadThreads = useCallback(async () => {
+    const seq = threadsGuard.current.begin()
+    const startedAt = Date.now()
     setThreadsError("")
     try {
       const [
@@ -4642,6 +4715,7 @@ export function Workspace({
         ).catch(() => null),
         fetchUserThreadVikingProjects().catch(() => null),
       ])
+      if (!threadsGuard.current.isCurrent(seq)) return
       if (sandboxBody?.threads)
         setSandboxBySession(
           new Map(
@@ -4666,17 +4740,16 @@ export function Workspace({
       setSessions(
         merged.sessions.sort((a, b) => threadCreated(b) - threadCreated(a)),
       )
-      setSessionStatus((current) => ({
-        ...(status && typeof status === "object"
-          ? (status as Record<string, SessionStatus>)
-          : current),
-        ...Object.fromEntries(
-          (sandboxBody?.threads ?? []).map((row) => [
-            row.sessionId,
-            { type: row.running ? "busy" : "idle" } as SessionStatus,
-          ]),
+      setSessionStatus((current) =>
+        mergeStatusSnapshot(
+          current,
+          status && typeof status === "object"
+            ? (status as Record<string, SessionStatus>)
+            : null,
+          startedAt,
+          sandboxBody?.threads ?? null,
         ),
-      }))
+      )
       if (personaBody) setPersonas(personaBody.personas ?? [])
       if (assignmentBody) {
         const assigned: Record<string, string> = {}
@@ -4904,7 +4977,7 @@ export function Workspace({
     mediaAskedRef.current = ""
     brokenMediaRef.current = new Set()
     setMessagesError(false)
-    if (sessionId && running && cached) setMessagesLoading(true)
+    setMessagesLoading(Boolean(sessionId && running))
     const guard = tickGuard.current
     return () => {
       guard.begin()
@@ -5025,13 +5098,20 @@ export function Workspace({
     const id = sessionId
     if (!id || !running) return
     const seq = tickGuard.current.begin()
+    const startedAt = Date.now()
     const isCurrent = () =>
       tickGuard.current.isCurrent(seq) && sessionIdRef.current === id
     // Status must not wait behind a large first-time history backfill.
     void getJson("/api/opencode/session/status")
       .then((status) => {
         if (isCurrent() && status && typeof status === "object")
-          setSessionStatus(status as Record<string, SessionStatus>)
+          setSessionStatus((current) =>
+            mergeStatusSnapshot(
+              current,
+              status as Record<string, SessionStatus>,
+              startedAt,
+            ),
+          )
       })
       .catch(() => {})
     try {
@@ -5040,29 +5120,30 @@ export function Workspace({
         () => Math.max(MESSAGE_PAGE_SIZE, messagesRef.current.length),
         (page) => {
           if (!isCurrent()) return
-          const nextMeta = pageMeta(page)
-          const payload = JSON.stringify(page.messages)
+          const merged = mergeTailPage(messagesRef.current, page)
+          const nextMeta = merged.keptPrefix ? pageMetaRef.current : pageMeta(page)
+          const payload = JSON.stringify(merged.messages)
           if (payload !== messagesJsonRef.current) {
             messagesJsonRef.current = payload
-            messagesRef.current = page.messages
-            setMessages(page.messages)
+            messagesRef.current = merged.messages
+            setMessages(merged.messages)
           }
           applyPageMeta(nextMeta)
-          conversations.paint(id, page.messages, nextMeta, payload)
+          conversations.paint(id, merged.messages, nextMeta, payload)
           setMessagesError(false)
           setMessagesLoading(false)
         },
       )
     } catch {
       if (isCurrent()) {
-        if (conversations.peek(id)) setMessages(messagesRef.current)
+        if (messagesRef.current.length > 0) setMessages(messagesRef.current)
         setMessagesError(true)
       }
       return
     } finally {
       if (isCurrent()) setMessagesLoading(false)
     }
-  }, [sessionId, running, applyPageMeta, conversations])
+  }, [sessionId, running, applyPageMeta, conversations, mergeStatusSnapshot])
 
   // initial load plus catch-up whenever the stream comes back
   // biome-ignore lint/correctness/useExhaustiveDependencies: live re-runs the load after a reconnect
@@ -5140,8 +5221,10 @@ export function Workspace({
     } catch {
       if (isCurrent()) setOlderError(true)
     } finally {
-      olderLoadingRef.current = false
-      if (isCurrent()) setOlderLoading(false)
+      if (isCurrent()) {
+        olderLoadingRef.current = false
+        setOlderLoading(false)
+      }
     }
   }, [sessionId, running, applyPageMeta, conversations])
 
@@ -5194,6 +5277,7 @@ export function Workspace({
           typeof props.status === "object" &&
           !Array.isArray(props.status)
         ) {
+          statusEventAtRef.current.set(id, Date.now())
           setSessionStatus((prev) => ({
             ...prev,
             [id]: props.status as SessionStatus,
@@ -5206,6 +5290,7 @@ export function Workspace({
         writeDraft(localStorage, sessionId, "")
         void conversations.remove(sessionId)
         forgetManifest(sessionId)
+        setReceipts((prev) => prev.filter((item) => item.sessionId !== sessionId))
         setQueueItems([])
         setSessionId("")
         setMessages([])
@@ -5289,6 +5374,19 @@ export function Workspace({
   }, [running, loadThreads, reconnects])
 
   const scheduleThreads = useDebounced(() => void loadThreads(), 300)
+
+  useEffect(() => {
+    if (!running) return
+    const resync = () => {
+      if (!document.hidden) scheduleThreads()
+    }
+    document.addEventListener("visibilitychange", resync)
+    window.addEventListener("online", resync)
+    return () => {
+      document.removeEventListener("visibilitychange", resync)
+      window.removeEventListener("online", resync)
+    }
+  }, [running, scheduleThreads])
 
   useEffect(() => {
     if (!running) return
@@ -5442,6 +5540,14 @@ export function Workspace({
         // Same last-open memory as an explicit list pick: a reload restores
         // the thread the user actually opened last, whatever the path.
         localStorage.setItem(THREAD_KEY, id)
+        pushSearch({
+          [PARAM_THREAD]: id,
+          [PARAM_PREVIEW]: null,
+          [PARAM_SCREEN]: null,
+          [PARAM_COUNCIL]: null,
+          [PARAM_MEMBER]: null,
+          [PARAM_FILEVIEW]: null,
+        })
       }
       setNotifyFocus((current) => ({ sessionId: id, seq: current.seq + 1 }))
       onTab("chat")
@@ -5457,6 +5563,7 @@ export function Workspace({
     scheduleTick,
     applyPageMeta,
     conversations,
+    pushSearch,
   ])
 
   // the composer owns the draft text; track which thread it belongs to so a
@@ -5473,12 +5580,17 @@ export function Workspace({
     if (
       !previous &&
       sessionId &&
+      migratingFromBlankRef.current === sessionId &&
       joinedRef.current.length > 0 &&
       !joinedStore.current.has(sessionId)
     ) {
+      migratingFromBlankRef.current = ""
       joinedStore.current.set(sessionId, joinedRef.current)
       joinedStore.current.delete("")
       return
+    }
+    if (migratingFromBlankRef.current === sessionId) {
+      migratingFromBlankRef.current = ""
     }
     const next = joinedStore.current.get(sessionId) ?? []
     joinedRef.current = next
@@ -5860,8 +5972,12 @@ export function Workspace({
     me.language === "fr",
   )
 
-  async function prompt(text: string, files: JoinedFile[] = []) {
-    if ((!text && files.length === 0) || sending) return false
+  async function prompt(
+    text: string,
+    files: JoinedFile[] = [],
+  ): Promise<"sent" | "queued" | false> {
+    if ((!text && files.length === 0) || sending || sendingRef.current)
+      return false
     let guard = messageReview.guard()
     if (!guard.current()) return false
     if (!running || stopping) {
@@ -5878,11 +5994,15 @@ export function Workspace({
       return false
     }
     let id = sessionId
-    const baseline = id ? pageMetaRef.current.startUserCount + userMessageCount(messages) : 0
+    const baseline = id
+      ? pageMetaRef.current.startUserCount +
+        userMessageCount(messagesRef.current)
+      : 0
     setError("")
     stickRef.current = true
     setAtBottom(true)
     setReadingMode(false)
+    sendingRef.current = true
     setSending(true)
     // Only a pick that belongs to this thread may ride the prompt; while
     // a thread switch is still loading its pick the model is omitted and
@@ -5965,6 +6085,7 @@ export function Workspace({
         // The created thread replaces the blank entry: Back leaves to the
         // previous page, not to an empty composer that no longer exists.
         // Commit the blank → thread transition before binding the review.
+        migratingFromBlankRef.current = id
         flushSync(() => {
           setSessionId(id)
           pushSearch({ [PARAM_THREAD]: id }, { replace: true })
@@ -5976,21 +6097,77 @@ export function Workspace({
       const split = promptModelKey.indexOf("/")
       const providerID = split > 0 ? promptModelKey.slice(0, split) : ""
       const modelID = split > 0 ? promptModelKey.slice(split + 1) : ""
-      const accepted = await reviewedMessage(`/api/opencode/session/${id}/prompt_async`, {
-        method: "POST",
-        body: JSON.stringify({
-          model: providerID && modelID ? { providerID, modelID } : undefined,
-          parts: promptParts(text, files),
-        }),
-      }, text, guard)
-      if (!accepted || !guard.current()) return false
+      const isSandbox = sandboxBySessionRef.current.has(id)
+      let accepted: { data: unknown; text: string } | null = null
+      try {
+        accepted = await reviewedMessage(
+          `/api/opencode/session/${id}/prompt_async`,
+          {
+            method: "POST",
+            headers: isSandbox
+              ? undefined
+              : { "x-open-bot-queue-if-busy": "1" },
+            body: JSON.stringify({
+              model: providerID && modelID ? { providerID, modelID } : undefined,
+              parts: promptParts(text, files),
+            }),
+          },
+          text,
+          guard,
+        )
+      } catch (caught) {
+        if (
+          !isSandbox &&
+          caught instanceof ApiHttpError &&
+          caught.status === 409 &&
+          caught.body.code === "thread_busy"
+        ) {
+          // A council wake or turn started concurrently on the server:
+          // queue cleanly behind it instead of racing into prompt_async.
+          const queued = await reviewedMessage(
+            `/api/thread-queue/${encodeURIComponent(id)}`,
+            {
+              method: "POST",
+              body: JSON.stringify({ text, files }),
+            },
+            text,
+            guard,
+          )
+          if (!queued) return false
+          if (!guard.current()) {
+            writeDraft(localStorage, id, "")
+            joinedStore.current.delete(id)
+            return false
+          }
+          void loadQueue(id)
+          return "queued"
+        }
+        throw caught
+      }
+      if (!accepted) return false
+      if (!guard.current()) {
+        writeDraft(localStorage, id, "")
+        joinedStore.current.delete(id)
+        return false
+      }
       if (turnIssue) setDismissedTurnId(turnIssue.messageId || turnIssue.detail)
       const receipt: LocalReceipt = {
-        id: clientId(), sessionId: id, text: accepted.text,
-        files: files.map((file) => file.name), status: "sent",
-        sentAt: Date.now(), baseline,
+        id: clientId(),
+        sessionId: id,
+        text: accepted.text,
+        files: files.map((file) => file.name),
+        status: "sent",
+        sentAt: Date.now(),
+        baseline,
       }
-      setReceipts((prev) => [...prev, receipt])
+      setReceipts((prev) => {
+        const forSession = prev.filter((item) => item.sessionId === id)
+        const trimmed =
+          forSession.length >= 50
+            ? prev.filter((item) => item.id !== forSession[0]!.id)
+            : prev
+        return [...trimmed, receipt]
+      })
       const title = accepted.text
         .split("\n")
         .map((item) => item.trim())
@@ -6005,50 +6182,81 @@ export function Workspace({
           ),
         )
       }
-      setTimeout(() => void loadThreads(), 800)
-      return true
+      if (promptRefreshTimerRef.current)
+        clearTimeout(promptRefreshTimerRef.current)
+      promptRefreshTimerRef.current = setTimeout(() => {
+        promptRefreshTimerRef.current = null
+        void loadThreads()
+      }, 800)
+      return "sent"
     } catch (caught) {
-      if (guard.current()) setError(caught instanceof Error ? caught.message : "send failed")
+      if (guard.current())
+        setError(caught instanceof Error ? caught.message : "send failed")
       return false
     } finally {
+      sendingRef.current = false
       setSending(false)
     }
   }
-  resumePromptRef.current = prompt
 
   // Keep the draft and attachments until the server accepts this request.
+  async function submitDetailed(
+    text: string,
+    files: JoinedFile[],
+    fromApp = false,
+  ): Promise<"sent" | "queued" | false> {
+    if (sending || sendingRef.current) return false
+    // A running turn or any non-empty persisted queue routes through
+    // /api/thread-queue so user messages never jump ahead of a pending
+    // council wake or race with flushThreadQueue.
+    if (sessionId && (canStop || queueItems.length > 0)) {
+      const targetId = sessionId
+      const guard = messageReview.guard()
+      setError("")
+      sendingRef.current = true
+      setSending(true)
+      try {
+        const accepted = await reviewedMessage(
+          `/api/thread-queue/${encodeURIComponent(targetId)}`,
+          {
+            method: "POST",
+            body: JSON.stringify({ text, files }),
+          },
+          text,
+          guard,
+        )
+        if (!accepted) return false
+        if (!guard.current()) {
+          writeDraft(localStorage, targetId, "")
+          joinedStore.current.delete(targetId)
+          return false
+        }
+      } catch (caught) {
+        if (guard.current())
+          setError(caught instanceof Error ? caught.message : "queue failed")
+        return false
+      } finally {
+        sendingRef.current = false
+        setSending(false)
+      }
+      void loadQueue(targetId)
+      if (!fromApp && files === joinedRef.current) rememberJoined([])
+      return "queued"
+    }
+    const outcome = await prompt(text, files)
+    if (!outcome) return false
+    if (!fromApp && files === joinedRef.current) rememberJoined([])
+    return outcome
+  }
+
   async function submit(
     text: string,
     files: JoinedFile[],
     fromApp = false,
   ): Promise<boolean> {
-    if (sending) return false
-    // A running turn no longer blocks the composer: the message joins
-    // the server-persisted waiting list and the control plane sends it
-    // when the turn ends. Queued messages render in the dock from the
-    // server mirror — never as receipts or bubbles — so nothing can
-    // orphan a ghost "En attente" bubble.
-    if (sessionId && (canStop || (fromApp && queueItems.length > 0))) {
-      const guard = messageReview.guard()
-      setError("")
-      setSending(true)
-      try {
-        const accepted = await reviewedMessage(`/api/thread-queue/${encodeURIComponent(sessionId)}`, {
-          method: "POST",
-          body: JSON.stringify({ text, files }),
-        }, text, guard)
-        if (!accepted || !guard.current()) return false
-      } catch (caught) {
-        if (guard.current()) setError(caught instanceof Error ? caught.message : "queue failed")
-        return false
-      } finally {
-        setSending(false)
-      }
-      void loadQueue(sessionId)
-    } else if (!(await prompt(text, files))) return false
-    if (!fromApp && files === joinedRef.current) rememberJoined([])
-    return true
+    return Boolean(await submitDetailed(text, files, fromApp))
   }
+  resumePromptRef.current = (text: string) => submit(text, [], true)
 
   // Both panes stay mounted on mobile. Only an actual paired chat can
   // accept a reviewed request, with the same model, queue and validators.
@@ -6076,8 +6284,9 @@ export function Workspace({
         setError(issue)
         throw new Error("validation")
       }
-      if (!(await submit(text, [], true))) throw new Error("unconfirmed")
-      return canStop || queueItems.length > 0 ? "queued" : "sent"
+      const outcome = await submitDetailed(text, [], true)
+      if (!outcome) throw new Error("unconfirmed")
+      return outcome
     })
   })
 
@@ -6475,7 +6684,6 @@ export function Workspace({
     setError("")
     setBatchBusy(true)
     setBatchProgress({ done: 0, total: ids.length })
-    const activeId = sessionId
     const failed: string[] = []
     for (const [index, id] of ids.entries()) {
       try {
@@ -6484,8 +6692,9 @@ export function Workspace({
         writeDraft(localStorage, id, "")
         void conversations.remove(id)
         joinedStore.current.delete(id)
+        setReceipts((prev) => prev.filter((item) => item.sessionId !== id))
         seenThread(id)
-        if (id === activeId) {
+        if (id === sessionIdRef.current) {
           setSessionId("")
           setMessages([])
           setMessagesLoading(false)
@@ -6540,11 +6749,12 @@ export function Workspace({
   // council through the same per-session abort as the main thread's Stop.
   // Turns cancel in place — sessions, transcripts, and the council
   // itself stay (closing/deleting is ob-thread council close).
+  const councilLang = me.language === "en" ? "en" : "fr"
   async function stopCouncil() {
     if (!councilData) return
     const ids = councilRunningIds(councilData, councilStatusOf)
     if (ids.length === 0) return
-    setError("")
+    setCouncilActionError("")
     const results = await Promise.allSettled(
       ids.map((id) =>
         api(`/api/opencode/session/${encodeURIComponent(id)}/abort`, {
@@ -6559,8 +6769,28 @@ export function Workspace({
         first?.status === "rejected" && first.reason instanceof Error
           ? first.reason.message
           : ""
-      setError(
-        `Could not stop ${failed.length} of ${ids.length} council members${detail ? `: ${detail}` : ""}`,
+      setCouncilActionError(
+        councilLang === "fr"
+          ? `Impossible d’arrêter ${failed.length} sur ${ids.length} membres du conseil${detail ? ` : ${detail}` : ""}`
+          : `Could not stop ${failed.length} of ${ids.length} council members${detail ? `: ${detail}` : ""}`,
+      )
+    }
+  }
+
+  async function stopCouncilMember(memberSessionId: string) {
+    if (!memberSessionId) return
+    setCouncilActionError("")
+    try {
+      await api(
+        `/api/opencode/session/${encodeURIComponent(memberSessionId)}/abort`,
+        { method: "POST" },
+      )
+    } catch (caught) {
+      const detail = caught instanceof Error ? caught.message : ""
+      setCouncilActionError(
+        councilLang === "fr"
+          ? `Impossible d’arrêter ce membre${detail ? ` : ${detail}` : ""}`
+          : `Could not stop this member${detail ? `: ${detail}` : ""}`,
       )
     }
   }
@@ -6596,26 +6826,30 @@ export function Workspace({
   }
 
   async function removeQueuedMessage(itemId: string) {
-    if (!sessionId || queueBusyId) return
+    const targetId = sessionId
+    if (!targetId || queueBusyId) return
     setQueueBusyId(itemId)
     try {
       await api(
-        `/api/thread-queue/${encodeURIComponent(sessionId)}/${encodeURIComponent(itemId)}`,
+        `/api/thread-queue/${encodeURIComponent(targetId)}/${encodeURIComponent(itemId)}`,
         { method: "DELETE" },
       )
-      setQueueItems((prev) => dropQueueItem(prev, itemId))
+      if (queueSessionRef.current === targetId)
+        setQueueItems((prev) => dropQueueItem(prev, itemId))
     } catch (caught) {
       // Already gone (flushed/sent while this client was away, older
       // server still 404ing the DELETE): removing it is the goal —
       // drop the ghost row instead of erroring and keeping it.
-      if (isQueueItemGone(caught)) {
-        setQueueItems((prev) => dropQueueItem(prev, itemId))
-      } else {
-        setError(caught instanceof Error ? caught.message : "remove failed")
+      if (queueSessionRef.current === targetId) {
+        if (isQueueItemGone(caught)) {
+          setQueueItems((prev) => dropQueueItem(prev, itemId))
+        } else {
+          setError(caught instanceof Error ? caught.message : "remove failed")
+        }
       }
     } finally {
       setQueueBusyId("")
-      void loadQueue(sessionId)
+      if (queueSessionRef.current === targetId) void loadQueue(targetId)
     }
   }
 
@@ -6624,7 +6858,7 @@ export function Workspace({
     text: string,
     files: ThreadQueueFileView[],
   ): Promise<boolean> {
-    if (!sessionId) return false
+    if (!sessionId || queueBusyId) return false
     const guard = messageReview.guard()
     setError("")
     setQueueBusyId(item.id)
@@ -6879,6 +7113,7 @@ export function Workspace({
   function closeCouncilPane() {
     if (document.fullscreenElement) void document.exitFullscreen()
     closingPaneRef.current = "council"
+    setCouncilActionError("")
     setCouncilMode("closed")
     if (previewParam || fileParam || screenParam)
       pushSearch(
@@ -6903,6 +7138,7 @@ export function Workspace({
     councilLoadGuard.current.begin()
     setCouncilData(null)
     setCouncilError("")
+    setCouncilActionError("")
     setCouncilMemberId("")
     setCouncilName(name)
     // The open council syncs from ?council= (see the effect above), so
@@ -7061,24 +7297,49 @@ export function Workspace({
   )
   const sidePaneOpen = panes.open.length > 0
   const councilPlaceholder = !running ? (
-    <Typography variant="body2">
-      Start the desktop to view this council.
-    </Typography>
-  ) : councilError ? (
-    <div role="alert">
-      {councilError}
+    <div className="ob-council-empty">
+      <p className="ob-council-empty-title">
+        {councilLang === "fr"
+          ? "L’environnement est en veille"
+          : "Desktop is asleep"}
+      </p>
+      <p className="ob-council-empty-body">
+        {councilLang === "fr"
+          ? "Démarrez l’environnement pour consulter ce conseil."
+          : "Start the desktop to view this council."}
+      </p>
       <Button
         size="small"
+        variant="contained"
+        startIcon={<PlayArrowIcon width={16} height={16} />}
+        onClick={() => void start()}
+      >
+        {councilLang === "fr" ? THREADS_UI.startDesktop : "Start desktop"}
+      </Button>
+    </div>
+  ) : councilError ? (
+    <div className="ob-council-empty" role="alert">
+      <p className="ob-council-empty-body">{councilError}</p>
+      <Button
+        size="small"
+        variant="outlined"
         onClick={() => {
           setCouncilError("")
           void loadCouncil()
         }}
       >
-        Retry
+        {councilLang === "fr" ? THREADS_UI.retry : "Retry"}
       </Button>
     </div>
   ) : (
-    <MessageSkeletons rows={4} label="Opening council…" />
+    <Stack sx={{ flex: 1, minHeight: 120, p: 1.5 }}>
+      <MessageSkeletons
+        rows={4}
+        label={
+          councilLang === "fr" ? "Ouverture du conseil…" : "Opening council…"
+        }
+      />
+    </Stack>
   )
 
   return (
@@ -7267,19 +7528,35 @@ export function Workspace({
                 spacing={1}
                 sx={{ flexShrink: 0, overflowX: "auto" }}
               >
-                {panes.open.map((key) => (
-                  <Button
-                    key={key}
-                    size="small"
-                    aria-pressed={key === panes.active}
-                    variant={key === panes.active ? "contained" : "text"}
-                    onClick={() => {
-                      choosePane(key)
-                    }}
-                  >
-                    {key}
-                  </Button>
-                ))}
+                {panes.open.map((key) => {
+                  const labels: Record<SidePane, string> =
+                    councilLang === "fr"
+                      ? {
+                          preview: "Aperçu",
+                          council: "Conseil",
+                          file: "Fichier",
+                          screen: "Écran",
+                        }
+                      : {
+                          preview: "Preview",
+                          council: "Council",
+                          file: "File",
+                          screen: "Screen",
+                        }
+                  return (
+                    <Button
+                      key={key}
+                      size="small"
+                      aria-pressed={key === panes.active}
+                      variant={key === panes.active ? "contained" : "text"}
+                      onClick={() => {
+                        choosePane(key)
+                      }}
+                    >
+                      {labels[key]}
+                    </Button>
+                  )
+                })}
               </Stack>
             ) : null}
             <Box
@@ -7921,6 +8198,7 @@ export function Workspace({
                             </output>
                           )}
                           <QueueDock
+                            key={sessionId}
                             interrupting={canStop}
                             items={queueItems}
                             busyId={queueBusyId}
@@ -7982,7 +8260,8 @@ export function Workspace({
                             onClick={() => setCouncilMenuOpen((open) => !open)}
                           >
                             <GroupsIcon width={16} height={16} />
-                            Councils ({threadCouncilRows.length})
+                            {councilLang === "fr" ? "Conseils" : "Councils"} (
+                            {threadCouncilRows.length})
                             {councilsRunning > 0 ? (
                               <span className="ob-councils-fab-dot" />
                             ) : null}
@@ -8006,7 +8285,9 @@ export function Workspace({
                                   primary={row.name}
                                   secondary={
                                     row.members > 0
-                                      ? `${row.members} member${row.members === 1 ? "" : "s"}${row.running > 0 ? ` · ${row.running} running` : ""}`
+                                      ? councilLang === "fr"
+                                        ? `${row.members} membre${row.members === 1 ? "" : "s"}${row.running > 0 ? ` · ${row.running} actif${row.running === 1 ? "" : "s"}` : ""}`
+                                        : `${row.members} member${row.members === 1 ? "" : "s"}${row.running > 0 ? ` · ${row.running} running` : ""}`
                                       : undefined
                                   }
                                 />
@@ -8180,6 +8461,7 @@ export function Workspace({
                       ) : null
                     }
                     onReloadModels={() => void loadModels()}
+                    deadThreadsRef={deadThreadsRef}
                   />
                 </Paper>
               </Dock>
@@ -8236,6 +8518,10 @@ export function Workspace({
                     selectedCouncilName={councilName}
                     onSelectCouncil={switchCouncil}
                     onStop={stopCouncil}
+                    onStopMember={stopCouncilMember}
+                    actionError={councilActionError}
+                    onDismissActionError={() => setCouncilActionError("")}
+                    lang={councilLang}
                   />
                 ) : null}
                 {panes.widths.file && fileSrc ? (
@@ -8311,28 +8597,46 @@ export function Workspace({
               selectedCouncilName={councilName}
               onSelectCouncil={switchCouncil}
               onStop={stopCouncil}
+              onStopMember={stopCouncilMember}
+              actionError={councilActionError}
+              onDismissActionError={() => setCouncilActionError("")}
+              lang={councilLang}
             />
           ) : null}
           {councilMode === "overlay" && !councilData ? (
-            <div className="ob-preview-overlay">
-              <Stack direction="row" spacing={1} alignItems="center">
-                <Typography variant="caption" sx={{ flex: 1, color: "#fff" }}>
-                  Council{councilName ? ` ${councilName}` : ""}
-                </Typography>
-                <Button
-                  size="small"
-                  variant="contained"
-                  onClick={closeCouncilPane}
-                >
-                  Close
-                </Button>
-              </Stack>
-              <CouncilGroupSwitcher
-                councils={councilSwitcherRows}
-                selectedName={councilName}
-                onSelect={switchCouncil}
-              />
-              {councilPlaceholder}
+            <div className="ob-preview-overlay ob-council-overlay">
+              <div className="ob-council-header">
+                <div className="ob-council-title-group">
+                  <GroupsIcon
+                    width={16}
+                    height={16}
+                    className="ob-council-title-icon"
+                  />
+                  <span className="ob-council-title">
+                    {councilLang === "fr" ? "Conseil" : "Council"}
+                    {councilName ? ` ${councilName}` : ""}
+                  </span>
+                </div>
+                <div className="ob-council-actions">
+                  <IconButton
+                    size="small"
+                    title={councilLang === "fr" ? "Fermer" : "Close"}
+                    aria-label={councilLang === "fr" ? "Fermer" : "Close"}
+                    onClick={closeCouncilPane}
+                  >
+                    <CloseIcon width={18} height={18} />
+                  </IconButton>
+                </div>
+              </div>
+              <div className="ob-council-content">
+                <CouncilGroupSwitcher
+                  councils={councilSwitcherRows}
+                  selectedName={councilName}
+                  onSelect={switchCouncil}
+                  lang={councilLang}
+                />
+                {councilPlaceholder}
+              </div>
             </div>
           ) : null}
           {fileMode === "overlay" && fileSrc ? (
@@ -8755,7 +9059,11 @@ export function Workspace({
               onRelease={
                 held && !controlBusy ? () => releaseControl(false) : undefined
               }
-              onRun={canTeach && !held ? prompt : undefined}
+              onRun={
+                canTeach && !held
+                  ? (text) => submit(text, [], true)
+                  : undefined
+              }
             />
           )}
           {messageReview.dialog}

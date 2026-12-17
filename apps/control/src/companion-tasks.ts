@@ -23,6 +23,7 @@ import {
 import { redactBrowserText } from "./nav/privacy"
 import { sha256 } from "./passwords"
 import { prepareDashboardPrompt } from "./prompt-send"
+import { withSessionSendLock } from "./session-send-lock"
 import { fetchSessionStatusMap, STARTING_GRACE_MS } from "./session-state"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { fetchJson } from "./thread-queue"
@@ -373,6 +374,7 @@ function notify({ db, user, hub }: Owner, t: Task) {
     properties: {
       name: fr ? "Compagnon" : "Companion",
       tag: t.taskId,
+      sessionId: t.threadId,
       title:
         t.status === "done"
           ? fr
@@ -482,72 +484,74 @@ async function dispatch(
       return error("message_review_required", review.response.status)
     message = review.text
   }
-  const desktop = db.desktop(user.id)!
-  const body = await prepareDashboardPrompt(
-    db,
-    user,
-    desktop.opencodePassword,
-    d.base,
-    d.headers,
-    threadId,
-    {
-      parts: [{ type: "text", text: message }],
-      ...(tour && { system: tourInstructions }),
-    },
-  )
-  const map = await fetchSessionStatusMap(d.base, d.headers)
-  if (!map) return error("status_unavailable", 503)
-  if (held()) return error("question_pending", 409)
-  if (
-    (map[threadId] && map[threadId].type !== "idle") ||
-    db.threadQueue(user.id, threadId).length
-  )
-    return error("thread_busy", 409)
-  // Match OpenCode's ascending message IDs (low six bytes of ms << 12).
-  const started = Date.now()
-  const stamp = BigInt.asUintN(48, BigInt(started) << 12n)
-    .toString(16)
-    .padStart(12, "0")
-  const prompt = `msg_${stamp}${crypto.randomUUID().replaceAll("-", "").slice(0, 14)}`
-  const task: Task = {
-    taskId: crypto.randomUUID(),
-    threadId,
-    status: "unknown",
-    prompt,
-    selected,
-    digest,
-    started,
-    ...(tour && { tour: true, beforeTours: personalIds(owner) }),
-  }
-  // Persist before the only write. A lost acknowledgement is never replayed.
-  state.tasks.unshift(task)
-  save(owner, state)
-  db.touchDesktop(user.id)
-  const res = await fetch(`${d.base}/session/${threadId}/prompt_async`, {
-    method: "POST",
-    headers: d.headers,
-    signal: AbortSignal.timeout(30_000),
-    body: JSON.stringify({ ...body, messageID: prompt }),
-  }).catch(() => null)
-  if (middleware)
-    void observeMessage(
-      db,
-      user.id,
-      threadId,
-      res?.ok ? "message.afterSend" : "message.error",
-      message,
+  return withSessionSendLock(user.id, threadId, async () => {
+    const map = await fetchSessionStatusMap(d.base, d.headers)
+    if (!map) return error("status_unavailable", 503)
+    if (held()) return error("question_pending", 409)
+    if (
+      (map[threadId] && map[threadId].type !== "idle") ||
+      db.threadQueue(user.id, threadId).length
     )
-  task.status = res?.ok
-    ? "running"
-    : res && res.status < 500
-      ? "failed"
-      : "unknown"
-  if (db.getSetting(key(user.id))) {
+      return error("thread_busy", 409)
+    const desktop = db.desktop(user.id)!
+    const body = await prepareDashboardPrompt(
+      db,
+      user,
+      desktop.opencodePassword,
+      d.base,
+      d.headers,
+      threadId,
+      {
+        parts: [{ type: "text", text: message }],
+        ...(tour && { system: tourInstructions }),
+      },
+    )
+    // Match OpenCode's ascending message IDs (low six bytes of ms << 12).
+    const started = Date.now()
+    const stamp = BigInt.asUintN(48, BigInt(started) << 12n)
+      .toString(16)
+      .padStart(12, "0")
+    const prompt = `msg_${stamp}${crypto.randomUUID().replaceAll("-", "").slice(0, 14)}`
+    const task: Task = {
+      taskId: crypto.randomUUID(),
+      threadId,
+      status: "unknown",
+      prompt,
+      selected,
+      digest,
+      started,
+      ...(tour && { tour: true, beforeTours: personalIds(owner) }),
+    }
+    // Persist before the only write. A lost acknowledgement is never replayed.
+    state.tasks.unshift(task)
     save(owner, state)
-    if (!active(task)) notify(owner, task)
-    watch(owner, state)
-  }
-  return json(receipt(task))
+    db.touchDesktop(user.id)
+    const res = await fetch(`${d.base}/session/${threadId}/prompt_async`, {
+      method: "POST",
+      headers: d.headers,
+      signal: AbortSignal.timeout(30_000),
+      body: JSON.stringify({ ...body, messageID: prompt }),
+    }).catch(() => null)
+    if (middleware)
+      void observeMessage(
+        db,
+        user.id,
+        threadId,
+        res?.ok ? "message.afterSend" : "message.error",
+        message,
+      )
+    task.status = res?.ok
+      ? "running"
+      : res && res.status < 500
+        ? "failed"
+        : "unknown"
+    if (db.getSetting(key(user.id))) {
+      save(owner, state)
+      if (!active(task)) notify(owner, task)
+      watch(owner, state)
+    }
+    return json(receipt(task))
+  })
 }
 
 const fields = {

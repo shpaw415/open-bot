@@ -1,7 +1,9 @@
 import type { Db } from "@open-bot/db"
+import { waitingQuestion } from "./agent-questions"
 import { desktopPhase, endpoint } from "./docker"
 import { applyThinkingEffort, threadNudgeAgent } from "./effort"
 import type { EventHub } from "./events"
+import { withSessionSendLock } from "./session-send-lock"
 
 export const STUCK_TOOL_MS = 1_200_000
 export const STUCK_MESSAGE = "stopped a stuck command; the agent will wrap up."
@@ -135,6 +137,7 @@ async function sweepUser(
   if (!desktop) return
   const headers = {
     authorization: `Basic ${Buffer.from(`opencode:${desktop.opencodePassword}`).toString("base64")}`,
+    "content-type": "application/json",
   }
   const base = await endpoint(userId, "opencode", 4096)
   const statusRes = await fetch(`${base}/session/status`, {
@@ -154,34 +157,45 @@ async function sweepUser(
     if (!toolStuck(messages, now, toolLimit(messages))) continue
     if (toolStale(messages)) continue
     cooled.set(key, now)
-    const aborted = await fetch(`${base}/session/${sessionId}/abort`, {
-      method: "POST",
-      headers,
-      signal: AbortSignal.timeout(15_000),
-    })
-    if (!aborted.ok) continue
-    hub?.emit(userId, {
-      type: "session.stuck",
-      properties: { sessionID: sessionId, message: STUCK_MESSAGE },
-    })
-    // a dead-silent turn is worse than a late one: ask the agent to wrap up.
-    // The nudge runs on the thread's own agent: a hard-coded `build` would
-    // put an unlimited member's wrap-up on the capped one (#168).
-    const nudgeKey = key
-    if (now - (nudged.get(nudgeKey) ?? 0) >= NUDGE_MS) {
-      nudged.set(nudgeKey, now)
-      const nudgeBody: Record<string, unknown> = {
-        agent: threadNudgeAgent(db, userId, sessionId),
-        parts: [{ type: "text", text: WRAP_UP_PROMPT }],
-      }
-      await applyThinkingEffort(db, userId, nudgeBody)
-      await fetch(`${base}/session/${sessionId}/prompt_async`, {
+    await withSessionSendLock(userId, sessionId, async () => {
+      const aborted = await fetch(`${base}/session/${sessionId}/abort`, {
         method: "POST",
         headers,
-        body: JSON.stringify(nudgeBody),
         signal: AbortSignal.timeout(15_000),
-      }).catch(() => undefined)
-    }
+      })
+      if (!aborted.ok) return
+      hub?.emit(userId, {
+        type: "session.stuck",
+        properties: { sessionID: sessionId, message: STUCK_MESSAGE },
+      })
+      // Skip wrap-up nudge on sessions waiting for a user question or
+      // read-only plugin-review council members (whose transcripts require
+      // a single user prompt).
+      const member = db.councilMemberBySession?.(userId, sessionId)
+      if (
+        waitingQuestion(db, userId, sessionId) ||
+        member?.councilId?.startsWith("plugin-review:")
+      )
+        return
+      // a dead-silent turn is worse than a late one: ask the agent to wrap up.
+      // The nudge runs on the thread's own agent: a hard-coded `build` would
+      // put an unlimited member's wrap-up on the capped one (#168).
+      const nudgeKey = key
+      if (now - (nudged.get(nudgeKey) ?? 0) >= NUDGE_MS) {
+        nudged.set(nudgeKey, now)
+        const nudgeBody: Record<string, unknown> = {
+          agent: threadNudgeAgent(db, userId, sessionId),
+          parts: [{ type: "text", text: WRAP_UP_PROMPT }],
+        }
+        await applyThinkingEffort(db, userId, nudgeBody)
+        await fetch(`${base}/session/${sessionId}/prompt_async`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(nudgeBody),
+          signal: AbortSignal.timeout(15_000),
+        }).catch(() => undefined)
+      }
+    })
   }
 }
 

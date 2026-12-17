@@ -168,7 +168,7 @@ function installFetch(list?: unknown[]) {
     calls.push({ url, init })
     if (url.endsWith("/session") && (!init?.method || init.method === "GET"))
       return Response.json(sessionList)
-    if (url.endsWith("/message"))
+    if (/\/message(?:\?limit=\d+)?$/.test(url))
       return Response.json([
         { info: { role: "assistant", finish: "stop" }, parts: [] },
       ])
@@ -893,7 +893,7 @@ describe("GET /api/councils/:name/status", () => {
         return Response.json(options?.status ?? {})
       if (url.endsWith("/session") && (!init?.method || init.method === "GET"))
         return Response.json(sessionList)
-      const message = url.match(/\/session\/([^/]+)\/message$/)
+      const message = url.match(/\/session\/([^/]+)\/message(?:\?limit=\d+)?$/)
       if (message) {
         const rows = options?.messages?.[message[1] ?? ""]
         return rows

@@ -161,3 +161,33 @@ test("disposing during worker startup does not poison the next mount", async () 
     expect((await store.read("s"))?.messages).toEqual(h.messages)
   } finally { store.dispose(); h.sql.close() }
 })
+
+test("refresh still paints when streaming deltas arrive continuously during reads", async () => {
+  const h = harness(2)
+  const store = h.makeStore()
+  try {
+    let painted = 0
+    const origRead = store.read.bind(store)
+    store.read = async (...args) => {
+      const result = await origRead(...args)
+      // Simulate a streaming token arriving on every worker read round-trip.
+      store.event({
+        type: "message.part.updated",
+        properties: {
+          part: {
+            id: "p1",
+            messageID: "m1",
+            sessionID: "s",
+            type: "text",
+            text: `stream-${painted + 1}`,
+          },
+        },
+      })
+      return result
+    }
+    await store.refresh("s", 100, () => {
+      painted += 1
+    })
+    expect(painted).toBeGreaterThan(0)
+  } finally { store.dispose(); h.sql.close() }
+})

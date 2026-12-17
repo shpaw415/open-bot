@@ -991,7 +991,8 @@ async function resumeCronRun(
   const { providerId, modelId, personaId } = notice.runContext ?? {}
   const persona = personaId ? resolvePersona(db, userId, personaId) : null
   if (personaId && !persona) {
-    db.transitionQuestion(q.id, "answered", "failed")
+    if (db.transitionQuestion(q.id, "answered", "failed"))
+      hub?.emit(userId, { type: "questions.changed" })
     return
   }
   if (persona)
@@ -1039,7 +1040,8 @@ async function resumeCronRun(
       if (!prompt) throw new Error("Missing approval")
       body.parts = [{ type: "text", text: prompt }]
     } catch {
-      db.transitionQuestion(q.id, "answered", "failed")
+      if (db.transitionQuestion(q.id, "answered", "failed"))
+        hub?.emit(userId, { type: "questions.changed" })
       return
     }
   }
@@ -1053,7 +1055,8 @@ async function resumeCronRun(
           JSON.stringify(q.spec)) ||
     Date.now() >= q.expiresAt
   ) {
-    db.transitionQuestion(q.id, "answered", "failed")
+    if (db.transitionQuestion(q.id, "answered", "failed"))
+      hub?.emit(userId, { type: "questions.changed" })
     return
   }
   if (!db.transitionQuestion(q.id, "answered", "sending")) return
@@ -1416,6 +1419,7 @@ async function settleCronNotice(
       text = "Demande de décision invalide. Aucune autorisation accordée."
     }
     await postCronResult(base, headers, delivery, current.jobName, text)
+    db.settleCronNotice(current.id, text, delivery)
     // Keep a no-summary run session (#129): deleting it destroys the only
     // evidence of the finished work and any chance to recover the result.
     if (
@@ -1430,7 +1434,6 @@ async function settleCronNotice(
         current.runSessionId,
       )
     }
-    db.settleCronNotice(current.id, text, delivery)
     if (current.jobId)
       deliverPackResult(
         db,
@@ -1496,6 +1499,10 @@ export async function processCronAnswer(
   const notice = db.cronNoticeById(q.runId)
   if (q.source !== "cron" || !notice || notice.userId !== q.userId) return
   await settleCronNotice(db, notice, {}, hub)
+  const refreshed = db.cronNoticeById(notice.id)
+  if (refreshed && !refreshed.summary) {
+    void watchCronPublish(db, notice.id, hub)
+  }
 }
 
 export async function settleCronNotices(db: Db, hub?: EventHub) {
@@ -1508,6 +1515,8 @@ export async function settleCronNotices(db: Db, hub?: EventHub) {
   }
 }
 
+const firingJobs = new Set<string>()
+
 /** Run a due job and publish into its thread. Returns an error message or null. */
 export async function fireCronJob(
   db: Db,
@@ -1515,11 +1524,15 @@ export async function fireCronJob(
   manual = false,
   hub?: EventHub,
 ): Promise<string | null> {
+  const fireKey = `${job.userId}:${job.id}`
+  if (firingJobs.has(fireKey))
+    return "Automation already running or awaiting a decision"
   if (!manual) {
     db.setCronNextRun(job.id, job.kind === "at" ? null : nextRunMs(job))
   }
   if (db.hasActiveCronRun(job.id, job.userId))
     return "Automation already running or awaiting a decision"
+  firingJobs.add(fireKey)
   let error: string | null = null
   try {
     const account = db.userById(job.userId)
@@ -1860,6 +1873,8 @@ export async function fireCronJob(
     // bounded retry the delivery gets, then retire it with a notice.
     if (error && job.runKind === "post" && job.kind === "at")
       error = deferredPostPreludeFailure(db, job, error, hub)
+  } finally {
+    firingJobs.delete(fireKey)
   }
   db.recordCronRun(job.id, error)
   if (!error && job.deleteAfterRun)

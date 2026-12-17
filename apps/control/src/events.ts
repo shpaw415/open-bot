@@ -95,6 +95,7 @@ type Pump = {
    * observers (plugin hooks, media capture) still see desktop events. */
   background: boolean
   retry: ReturnType<typeof setTimeout> | null
+  wakeRetry: (() => void) | null
   ping: ReturnType<typeof setInterval>
 }
 
@@ -111,6 +112,16 @@ export class EventHub {
     private readonly observeDelta?: (userId: string, event: HubEvent) => void,
   ) {}
 
+  private nudge(pump: Pump) {
+    if (pump.retry) {
+      clearTimeout(pump.retry)
+      pump.retry = null
+    }
+    const wake = pump.wakeRetry
+    pump.wakeRetry = null
+    wake?.()
+  }
+
   attach(ws: HubSocket, userId: string) {
     let pump = this.users.get(userId)
     if (!pump) {
@@ -122,12 +133,17 @@ export class EventHub {
         started: false,
         background: false,
         retry: null,
+        wakeRetry: null,
         ping: setInterval(() => {
           if (created.sockets.size > 0) this.deliver(userId, { type: "ping" })
         }, PING_MS),
       }
       pump = created
       this.users.set(userId, pump)
+    } else {
+      pump.background = false
+      pump.attempts = 0
+      this.nudge(pump)
     }
     pump.sockets.add(ws)
     try {
@@ -184,7 +200,12 @@ export class EventHub {
    * observers (plugin hooks, media capture) work even when nobody is
    * watching the dashboard. */
   ensurePump(userId: string) {
-    if (this.users.has(userId)) return
+    const existing = this.users.get(userId)
+    if (existing) {
+      existing.attempts = 0
+      this.nudge(existing)
+      return
+    }
     const created: Pump = {
       sockets: new Set(),
       abort: new AbortController(),
@@ -193,6 +214,7 @@ export class EventHub {
       started: false,
       background: true,
       retry: null,
+      wakeRetry: null,
       ping: setInterval(() => {
         if (created.sockets.size > 0) this.deliver(userId, { type: "ping" })
       }, PING_MS),
@@ -208,8 +230,8 @@ export class EventHub {
     const pump = this.users.get(userId)
     if (!pump) return
     clearInterval(pump.ping)
-    if (pump.retry) clearTimeout(pump.retry)
     pump.abort.abort()
+    this.nudge(pump)
     for (const ws of [...pump.sockets]) {
       try {
         ws.close?.(1008, "session_revoked")
@@ -220,7 +242,6 @@ export class EventHub {
   }
 
   private async stream(userId: string, pump: Pump) {
-    const decoder = new TextDecoder()
     while (!pump.abort.signal.aborted) {
       let upstream: Upstream | null = null
       try {
@@ -235,6 +256,7 @@ export class EventHub {
         continue
       }
       let connected = false
+      const decoder = new TextDecoder()
       try {
         const response = await fetch(`${upstream.base}/event`, {
           headers: { authorization: upstream.auth },
@@ -244,17 +266,28 @@ export class EventHub {
           connected = true
           pump.attempts = 0
           this.markUp(pump)
-          const parser = createSseParser((event) => {
-            try {
-              this.observe?.(userId, event)
-            } catch {
-              // observers are best-effort; forwarding never depends on them
-            }
-            this.deliver(userId, event)
-          }, event => this.observeDelta?.(userId, event))
+          const parser = createSseParser(
+            (event) => {
+              try {
+                this.observe?.(userId, event)
+              } catch {
+                // observers are best-effort; forwarding never depends on them
+              }
+              this.deliver(userId, event)
+            },
+            (event) => {
+              try {
+                this.observeDelta?.(userId, event)
+              } catch {
+                // delta observers are best-effort; never drop the stream
+              }
+            },
+          )
           for await (const chunk of response.body) {
             parser.push(decoder.decode(chunk, { stream: true }))
           }
+          const trailing = decoder.decode()
+          if (trailing) parser.push(trailing)
         }
       } catch {
         if (pump.abort.signal.aborted) return
@@ -278,14 +311,17 @@ export class EventHub {
   }
 
   private async wait(pump: Pump) {
+    if (pump.abort.signal.aborted) return
     const delay =
       pump.background && pump.sockets.size === 0
         ? BACKGROUND_POLL_MS
         : Math.min(1000 * 2 ** pump.attempts, RETRY_MAX_MS)
     pump.attempts += 1
     await new Promise<void>((resolve) => {
+      pump.wakeRetry = resolve
       pump.retry = setTimeout(() => {
         pump.retry = null
+        pump.wakeRetry = null
         resolve()
       }, delay)
     })

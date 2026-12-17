@@ -152,7 +152,12 @@ export async function sendDashboardPrompt(
   sessionId: string,
   body: Record<string, unknown>,
   permit?: () => boolean,
+  opts?: {
+    privateReport?: boolean
+    onStatus?: (status: number | null) => void
+  },
 ): Promise<boolean> {
+  const privateReport = opts?.privateReport ?? Boolean(permit)
   const auth = basicOpencodeAuth(opencodePassword)
   const prepared = await prepareDashboardPrompt(
     db,
@@ -161,11 +166,14 @@ export async function sendDashboardPrompt(
     base,
     auth,
     sessionId,
-    permit ? { parts: [] } : body,
-  ).catch(() => null)
+    privateReport ? { parts: [] } : body,
+  ).catch((err) => {
+    console.warn(`[prompt-send] prepareDashboardPrompt failed for ${sessionId}:`, err)
+    return null
+  })
   if (!prepared || (permit && !permit())) return false
   // A private report must not reach title generation or reference resolution.
-  if (permit) prepared.parts = body.parts
+  if (privateReport) prepared.parts = body.parts
   const res = await fetch(
     `${base}/session/${encodeURIComponent(sessionId)}/prompt_async`,
     {
@@ -175,5 +183,6 @@ export async function sendDashboardPrompt(
       signal: AbortSignal.timeout(30_000),
     },
   ).catch(() => null)
+  opts?.onStatus?.(res ? res.status : null)
   return Boolean(res?.ok)
 }

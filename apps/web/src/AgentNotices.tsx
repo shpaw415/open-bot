@@ -250,12 +250,26 @@ async function deliverReply(
   onOpenNotice: (notice: NoticeItem) => void,
 ): Promise<Toast | null> {
   if (watching(sessionId)) return null
-  const [messageBody, sessionBody] = await Promise.all([
-    api<unknown>(`/api/opencode/session/${sessionId}/message`).catch(
-      () => null,
-    ),
-    api<unknown>(`/api/opencode/session/${sessionId}`).catch(() => null),
-  ])
+  const sessionBody = await api<unknown>(
+    `/api/opencode/session/${sessionId}`,
+  ).catch(() => null)
+  // Never notify for hidden worker/council/cron-run or subagent sessions.
+  if (sessionBody && typeof sessionBody === "object") {
+    const row = sessionBody as { parentID?: unknown; title?: unknown }
+    const title = typeof row.title === "string" ? row.title : ""
+    if (row.parentID || title.startsWith("worker:") || title.startsWith("cron-run:"))
+      return null
+  }
+  const messagePage = await api<unknown>(
+    `/api/opencode/session/${sessionId}/message?limit=5`,
+  ).catch(() => null)
+  const messageBody = Array.isArray(messagePage)
+    ? messagePage
+    : messagePage &&
+        typeof messagePage === "object" &&
+        Array.isArray((messagePage as { messages?: unknown }).messages)
+      ? (messagePage as { messages: unknown[] }).messages
+      : null
   if (!Array.isArray(messageBody)) return null
   const reply = freshReply(messageBody as ChatMessage[], armedAt)
   if (!reply || watching(sessionId)) return null

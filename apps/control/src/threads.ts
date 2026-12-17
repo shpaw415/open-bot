@@ -12,6 +12,7 @@ import {
   lastTurnEnd,
   PROVIDER_LIMIT,
   providerResetAt,
+  rearmSubject,
   recordDelegation,
   resolveDelegationCreator,
   stopSourceFor,
@@ -75,6 +76,7 @@ import {
   stopThreadScreen,
 } from "./screens"
 import { secretRequests } from "./secret-requests"
+import { withSessionSendLock } from "./session-send-lock"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import { parseActivityLimit, threadActivity } from "./thread-activity"
 import {
@@ -115,6 +117,7 @@ const PROMPT_TIMEOUT_MS = 30_000
 // enough — the ambiguity window is minutes, and a control restart clears it.
 const DELIVERY_DEDUPE_TTL_MS = 10 * 60_000
 const recentDeliveries = new Map<string, number>()
+const inFlightDeliveries = new Map<string, Promise<boolean>>()
 
 function parseDedupeId(body: Record<string, unknown>): string | null {
   const raw = body.dedupeId
@@ -139,6 +142,13 @@ function deliveryMark(key: string) {
       .slice(0, recentDeliveries.size - 1000)
     for (const [k] of oldest) recentDeliveries.delete(k)
   }
+}
+
+async function waitInFlightDelivery(key: string | null): Promise<boolean> {
+  if (!key) return false
+  const pending = inFlightDeliveries.get(key)
+  if (!pending) return false
+  return pending.catch(() => false)
 }
 const DELETE_LIMIT = 100
 
@@ -953,7 +963,7 @@ export async function handleThreadRelay(
   const dedupeKey = dedupeId
     ? `${agent.id}:relay:${grant.id}:${dedupeId}`
     : null
-  if (dedupeKey && deliverySeen(dedupeKey)) {
+  if (dedupeKey && (deliverySeen(dedupeKey) || (await waitInFlightDelivery(dedupeKey)))) {
     const current = db.threadRelayGrantById(agent.id, grant.id) ?? grant
     return json({
       targetSessionId: grant.targetSessionId,
@@ -964,48 +974,89 @@ export async function handleThreadRelay(
   }
   const checked = await relayTargetError(db, agent, grant.targetSessionId)
   if (checked instanceof Response) return checked
+  const target = grant.targetSessionId
+  if (waitingQuestion(db, agent.id, target)) {
+    return json(
+      {
+        error:
+          "This thread waits for the user's answer to an active question. Relay is refused until then.",
+        code: "question_pending",
+      },
+      409,
+    )
+  }
   const claimed = db.claimThreadRelayGrant(agent.id, grant.id, Date.now())
   if (!claimed) return invalid()
-  const target = grant.targetSessionId
-  const promptBody: Record<string, unknown> = {
-    parts: [{ type: "text", text: `[voice relay] ${message}` }],
+  let resolveFlight!: (ok: boolean) => void
+  if (dedupeKey) {
+    inFlightDeliveries.set(
+      dedupeKey,
+      new Promise<boolean>((resolve) => {
+        resolveFlight = resolve
+      }),
+    )
   }
-  const binding = db.threadPersona(agent.id, target)
-  let targetPersona: PersonaView | null = null
+  let ok = false
   try {
-    targetPersona = binding
-      ? resolvePersona(db, agent.id, binding.personaId)
-      : null
-  } catch {
-    targetPersona = null
+    return await withSessionSendLock(agent.id, target, async () => {
+      if (waitingQuestion(db, agent.id, target)) {
+        db.releaseThreadRelayGrant(agent.id, grant.id)
+        return json(
+          {
+            error:
+              "This thread waits for the user's answer to an active question. Relay is refused until then.",
+            code: "question_pending",
+          },
+          409,
+        )
+      }
+      const promptBody: Record<string, unknown> = {
+        parts: [{ type: "text", text: `[voice relay] ${message}` }],
+      }
+      const binding = db.threadPersona(agent.id, target)
+      let targetPersona: PersonaView | null = null
+      try {
+        targetPersona = binding
+          ? resolvePersona(db, agent.id, binding.personaId)
+          : null
+      } catch {
+        targetPersona = null
+      }
+      const line = await threadPromptSystem(db, agent.id, target, targetPersona)
+      if (line) promptBody.system = line
+      await applyModelChoice(
+        db,
+        agent.id,
+        promptBody,
+        threadModelChoice(db.threadModel(agent.id, target)),
+      )
+      const posted = await fetch(
+        `${checked.base}/session/${encodeURIComponent(target)}/prompt_async`,
+        {
+          method: "POST",
+          headers: checked.headers,
+          body: JSON.stringify(promptBody),
+          signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS),
+        },
+      ).catch(() => null)
+      if (!posted || !posted.ok) {
+        if (posted) db.releaseThreadRelayGrant(agent.id, grant.id)
+        return json({ error: "relay delivery failed" }, 502)
+      }
+      ok = true
+      if (dedupeKey) deliveryMark(dedupeKey)
+      return json({
+        targetSessionId: target,
+        delivered: true,
+        remainingUses: claimed.remainingUses,
+      })
+    })
+  } finally {
+    if (dedupeKey) {
+      inFlightDeliveries.delete(dedupeKey)
+      resolveFlight(ok)
+    }
   }
-  const line = await threadPromptSystem(db, agent.id, target, targetPersona)
-  if (line) promptBody.system = line
-  await applyModelChoice(
-    db,
-    agent.id,
-    promptBody,
-    threadModelChoice(db.threadModel(agent.id, target)),
-  )
-  const posted = await fetch(
-    `${checked.base}/session/${encodeURIComponent(target)}/prompt_async`,
-    {
-      method: "POST",
-      headers: checked.headers,
-      body: JSON.stringify(promptBody),
-      signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS),
-    },
-  ).catch(() => null)
-  if (!posted || !posted.ok) {
-    db.releaseThreadRelayGrant(agent.id, grant.id)
-    return json({ error: "relay delivery failed" }, 502)
-  }
-  if (dedupeKey) deliveryMark(dedupeKey)
-  return json({
-    targetSessionId: target,
-    delivered: true,
-    remainingUses: claimed.remainingUses,
-  })
 }
 
 /** The one opencode passthrough the agent's LLM token may use: reading a
@@ -1494,6 +1545,18 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
   const overlapWarning = effectiveVisible
     ? null
     : await hiddenStartWarning(base, headers, effectiveTitle)
+  if (councilName) {
+    const existingCouncil = db.councilByName(agent.id, councilName)
+    if (existingCouncil?.id.startsWith("plugin-review:"))
+      return json(
+        {
+          error:
+            "plugin review council membership is control-managed; use ob-plugin council finish DIR --resume instead",
+          code: "review_council_managed",
+        },
+        409,
+      )
+  }
   const ruleset = await personaScope(db, agent.id, persona?.persona ?? null)
   let sessionId: string
   try {
@@ -1516,18 +1579,6 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
   let warning: string | null = null
   let dir: ThreadDirView | null = null
   let council: CouncilView | null = null
-  if (councilName) {
-    const existingCouncil = db.councilByName(agent.id, councilName)
-    if (existingCouncil?.id.startsWith("plugin-review:"))
-      return json(
-        {
-          error:
-            "plugin review council membership is control-managed; use ob-plugin council finish DIR --resume instead",
-          code: "review_council_managed",
-        },
-        409,
-      )
-  }
   if (dirName) {
     dir = findOrCreateThreadDir(db, agent.id, dirName)
     db.setThreadDir(agent.id, sessionId, dir.id)
@@ -2014,14 +2065,13 @@ async function threadStatus(id: string, db: Db, agent: User) {
         : "session/status unavailable and no completed newest turn could be verified",
       ...stepCap,
     })
-  if (!statusMap?.[id]) {
+  if (!statusMap?.[id] || observed.state === "idle") {
     // Absence from the status map is ambiguous: a just-created session has
     // not registered a turn yet, but opencode also drops the entry once a
     // turn ends (and loses the whole map on restart) — reading every absent
-    // entry as "starting" stranded finished teammates there forever. One
-    // session read keeps the 404 contract for a just-deleted row; the
-    // message list then separates finished (idle) and never-started
-    // (stalled) threads from a genuinely starting one.
+    // entry as "starting" stranded finished teammates there forever. A map
+    // that keeps explicit `{ type: "idle" }` entries gets the exact same
+    // stalled/error/step-cap/owned-process enrichment.
     if (list?.status === 404) return json({ error: "session not found" }, 404)
     const derived = observed.state
     if (derived === "starting")
@@ -2240,7 +2290,7 @@ async function postThread(
   }
   const dedupeId = parseDedupeId(body)
   const dedupeKey = dedupeId ? `${agent.id}:${id}:${dedupeId}` : null
-  if (dedupeKey && deliverySeen(dedupeKey))
+  if (dedupeKey && (deliverySeen(dedupeKey) || (await waitInFlightDelivery(dedupeKey))))
     return json({ id, posted: true, deduplicated: true })
   // A provably wrong switch refuses the whole post before anything is sent,
   // like start refuses before creating — the caller fixes the flag and
@@ -2265,29 +2315,62 @@ async function postThread(
       },
       409,
     )
-  // Posts carry the same persona + screen system line as the first prompt:
-  // a member created without --message is briefed through here, and every
-  // member needs its screen/session id on each turn to drive the browser.
-  // `choice` carries the stored agent, so every post re-applies the binding
-  // (#168) — opencode would otherwise run the turn on its default agent.
-  const promptBody = await threadPostBody(
-    db,
-    agent.id,
-    id,
-    body.message,
-    choice,
-  )
-  const posted = await fetch(
-    `${base}/session/${encodeURIComponent(id)}/prompt_async`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify(promptBody),
-      signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS),
-    },
-  ).catch(() => null)
-  if (!posted || !posted.ok) return json({ error: "post failed" }, 502)
-  if (dedupeKey) deliveryMark(dedupeKey)
+  let resolveFlight!: (ok: boolean) => void
+  if (dedupeKey) {
+    inFlightDeliveries.set(
+      dedupeKey,
+      new Promise<boolean>((resolve) => {
+        resolveFlight = resolve
+      }),
+    )
+  }
+  let ok = false
+  try {
+    // Posts carry the same persona + screen system line as the first prompt:
+    // a member created without --message is briefed through here, and every
+    // member needs its screen/session id on each turn to drive the browser.
+    // `choice` carries the stored agent, so every post re-applies the binding
+    // (#168) — opencode would otherwise run the turn on its default agent.
+    const promptBody = await threadPostBody(
+      db,
+      agent.id,
+      id,
+      body.message,
+      choice,
+    )
+    const waitingNow = waitingQuestion(db, agent.id, id)
+    if (waitingNow)
+      return json(
+        {
+          error: `This thread waits for the user's answer to "${waitingNow.spec.title}". The user answers in the dashboard and that answer resumes it; a post is refused until then.`,
+          code: "question_pending",
+        },
+        409,
+      )
+    const posted = await fetch(
+      `${base}/session/${encodeURIComponent(id)}/prompt_async`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(promptBody),
+        signal: AbortSignal.timeout(PROMPT_TIMEOUT_MS),
+      },
+    ).catch(() => null)
+    if (!posted || !posted.ok) return json({ error: "post failed" }, 502)
+    ok = true
+    if (dedupeKey) deliveryMark(dedupeKey)
+    // Re-arm delegation watches + clear holderWoken and any superseded
+    // deferred relaunch so the new turn wakes the coordinator and won't
+    // block council close.
+    rearmSubject(db, agent.id, id)
+    if (clearDeferredPosts(db, agent.id, id) > 0)
+      hub?.emit(agent.id, { type: "cron.changed" })
+  } finally {
+    if (dedupeKey) {
+      inFlightDeliveries.delete(dedupeKey)
+      resolveFlight(ok)
+    }
+  }
   const result: Record<string, unknown> = { id, posted: true }
   if (hasUpdate && choice) {
     // Persist only once the turn carrying the switch actually landed, so a

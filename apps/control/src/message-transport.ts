@@ -33,9 +33,13 @@ export async function postMiddleware(
   // Startup is shared with other callers. Stop waiting on abort without
   // cancelling their start or allowing a late completion to send a message.
   const cancelled = Promise.withResolvers<never>()
+  cancelled.promise.catch(() => {})
   const abort = () => cancelled.reject(signal.reason)
   signal.addEventListener("abort", abort, { once: true })
-  const wait = <T>(work: Promise<T>) => Promise.race([work, cancelled.promise])
+  const wait = <T>(work: Promise<T>) => {
+    work.catch(() => {})
+    return Promise.race([work, cancelled.promise])
+  }
   try {
     if ((await wait(desktopPhase(userId))) !== "running")
       throw new Error("Desktop is not running")

@@ -226,4 +226,41 @@ describe("event hub", () => {
       upstream.stop(true)
     }
   })
+
+  test("attach wakes a sleeping background pump immediately without waiting 60s", async () => {
+    let up = false
+    const upstream = Bun.serve({
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'data: {"type":"session.idle","properties":{"sessionID":"s1"}}\n\n',
+                ),
+              )
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    })
+    try {
+      const hub = new EventHub(async () =>
+        up ? { base: upstream.url.origin, auth: "Basic dGVzdDp0ZXN0" } : null,
+      )
+      hub.ensurePump("user-bg")
+      await Bun.sleep(40)
+      up = true
+      const client = captureSocket()
+      hub.attach(client.socket, "user-bg")
+      await Bun.sleep(150)
+      const events = parsed(client.frames)
+      expect(events.some((e) => e.type === "opencode.up")).toBe(true)
+      expect(events.some((e) => e.type === "session.idle")).toBe(true)
+      hub.forget("user-bg")
+    } finally {
+      upstream.stop(true)
+    }
+  })
 })

@@ -256,8 +256,10 @@ async function openClaudeSession(
     // Claude Code sends the reply as partial deltas under
     // --include-partial-messages; the whole-message event is a fallback.
     if (event?.delta) {
-      if (state.turn) state.turn.deltas += event.delta
-      if (!state.synthetic) session.onDelta?.(event.delta)
+      if (!state.synthetic) {
+        if (state.turn) state.turn.deltas += event.delta
+        session.onDelta?.(event.delta)
+      }
       return
     }
     if (event?.assistantText) {
@@ -268,7 +270,7 @@ async function openClaudeSession(
     state.turn = null
     const text = turn.deltas || turn.texts.join("") || event.result.text
     // A reply that never streamed still reaches the runner as one delta.
-    if (!turn.deltas && text) session.onDelta?.(text)
+    if (!state.synthetic && !turn.deltas && text) session.onDelta?.(text)
     const signIn = `${event.result.error ?? ""}\n${text}\n${stderrTail}`
     if (event.result.isError) {
       turn.reject(
@@ -306,6 +308,9 @@ async function openClaudeSession(
       if (done) break
       eat(decoder.decode(value, { stream: true }))
     }
+    const tail = decoder.decode()
+    if (tail) eat(tail)
+    if (buffer.trim()) handle(buffer)
   })().catch(() => {})
   void proc.exited.then((code) => {
     state.live = false
@@ -340,6 +345,7 @@ async function openClaudeSession(
               }
             : { type: "text", text: block.text },
         )
+        state.synthetic = false
         state.turn = { deltas: "", texts: [], resolve, reject }
         try {
           proc.stdin.write(
@@ -563,14 +569,15 @@ async function openMuseSession(
               reject(new Error("the Muse session is not taking a turn"))
               return
             }
-            state.slot = {
+            const mySlot = {
               deltas: "",
-              messages: new Set(),
-              turnId: null,
-              error: null,
+              messages: new Set<string>(),
+              turnId: null as string | null,
+              error: null as string | null,
               resolve,
               reject,
             }
+            state.slot = mySlot
             client
               .request<{ turnId?: unknown }>(
                 "turn/start",
@@ -601,12 +608,14 @@ async function openMuseSession(
                 { timeoutMs: 120_000 },
               )
               .then((result) => {
-                if (state.slot) state.slot.turnId = String(result?.turnId ?? "")
+                if (state.slot === mySlot)
+                  mySlot.turnId = String(result?.turnId ?? "")
               })
               .catch((error: unknown) => {
-                const slot = state.slot
-                state.slot = null
-                slot?.reject(error)
+                if (state.slot === mySlot) {
+                  state.slot = null
+                  mySlot.reject(error)
+                }
               })
           }),
         cancel: () => {
@@ -1021,13 +1030,14 @@ async function openCodexSession(
             reject(new Error("the Codex thread is not taking a turn"))
             return
           }
-          state.slot = {
+          const mySlot = {
             deltas: "",
-            turnId: null,
-            error: null,
+            turnId: null as string | null,
+            error: null as string | null,
             resolve,
             reject,
           }
+          state.slot = mySlot
           client
             .request<{ turn?: { id?: unknown } }>(
               "turn/start",
@@ -1051,12 +1061,14 @@ async function openCodexSession(
               { timeoutMs: 120_000 },
             )
             .then((result) => {
-              if (state.slot) state.slot.turnId = String(result?.turn?.id ?? "")
+              if (state.slot === mySlot)
+                mySlot.turnId = String(result?.turn?.id ?? "")
             })
             .catch((error: unknown) => {
-              const slot = state.slot
-              state.slot = null
-              slot?.reject(error)
+              if (state.slot === mySlot) {
+                state.slot = null
+                mySlot.reject(error)
+              }
             })
         }),
       cancel: () => {

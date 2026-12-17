@@ -1569,31 +1569,348 @@ body,
   box-sizing: border-box;
 }
 
+.ob-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.ob-council-pane {
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  color: var(--ob-text);
+  overflow: hidden;
+  gap: 0;
+}
+
+.ob-council-pane:fullscreen,
+.ob-council-pane.ob-preview-overlay,
+.ob-preview-overlay.ob-council-overlay {
+  background: var(--ob-surface);
+  color: var(--ob-text);
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  gap: 0;
+}
+
+.ob-council-header {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 6px 8px 6px 12px;
+  border-bottom: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+}
+
+.ob-council-title-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ob-council-title-icon {
+  color: var(--ob-accent);
+  flex-shrink: 0;
+}
+
+.ob-council-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ob-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.ob-council-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: var(--ob-elevated);
+  color: var(--ob-text-2);
+  border: 1px solid var(--ob-border);
+}
+
+.ob-council-badge-live {
+  color: var(--ob-success);
+  border-color: color-mix(in srgb, var(--ob-success) 40%, var(--ob-border));
+}
+
+.ob-council-badge-waiting {
+  color: var(--ob-warning);
+  border-color: color-mix(in srgb, var(--ob-warning) 45%, var(--ob-border));
+}
+
+.ob-council-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.ob-council-alert {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--ob-danger) 40%, var(--ob-border));
+  background: color-mix(in srgb, var(--ob-danger) 12%, var(--ob-surface));
+  color: var(--ob-text);
+  font-size: 12.5px;
+  flex-shrink: 0;
+}
+
+.ob-council-alert-text {
+  flex: 1;
+  min-width: 0;
+}
+
 .ob-council-content {
   display: flex;
   flex-direction: column;
   flex: 1;
   min-height: 0;
-  gap: 8px;
   overflow: hidden;
 }
 
-.ob-council-pane .ob-preview-bar {
+.ob-council-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ob-council-main {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  align-items: stretch;
+}
+
+.ob-council-main-row {
+  flex-direction: row;
+}
+
+.ob-council-main-col {
+  flex-direction: column;
+}
+
+.ob-council-transcript-col {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.ob-council-member-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--ob-border);
+  background: var(--ob-elevated);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.ob-council-member-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ob-council-member-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ob-council-member-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ob-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.ob-council-parent-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border: 1px solid var(--ob-border);
+  border-radius: 999px;
+  background: var(--ob-surface);
+  color: var(--ob-text-2);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-council-parent-link:hover {
+  border-color: var(--ob-accent);
+  color: var(--ob-text);
+}
+
+.ob-council-parent-link:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+
+.ob-council-member-meta {
+  font-size: 11.5px;
+  color: var(--ob-text-2);
   overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.ob-council-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 10px;
+  flex: 1;
+  min-height: 140px;
+  padding: 24px 20px;
+  color: var(--ob-text-2);
+}
+
+.ob-council-empty-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ob-text);
+}
+
+.ob-council-empty-body {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--ob-text-2);
+  max-width: 340px;
+  line-height: 1.45;
+}
+
+.ob-council-empty-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ob-muted);
+}
+
+.ob-council-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ob-council-dot-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ob-council-dot-live {
+  background: var(--ob-success);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ob-success) 25%, transparent);
+}
+
+.ob-council-dot-waiting {
+  background: var(--ob-warning);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ob-warning) 28%, transparent);
+}
+
+.ob-council-dot-idle {
+  background: var(--ob-muted);
+  opacity: 0.65;
+}
+
+/* On a primary-blue selected chip or rail row, guarantee high contrast in
+   both light and dark themes (plain #2e7d32 on #3565d4 is ~1.04:1). */
+.ob-council-dot-selected.ob-council-dot-live {
+  background: #a7f3c0;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.ob-council-dot-selected.ob-council-dot-waiting {
+  background: #fde08d;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.ob-council-dot-selected.ob-council-dot-idle {
+  background: rgba(255, 255, 255, 0.72);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ob-council-dot-live {
+    animation: ob-council-pulse 1.8s ease-in-out infinite;
+  }
+  .ob-council-pane {
+    animation: ob-council-enter 200ms ease-out;
+  }
+}
+
+@keyframes ob-council-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.65;
+    transform: scale(0.85);
+  }
+}
+
+.ob-council-pane .ob-preview-bar {
+  flex-wrap: nowrap;
 }
 
 .ob-council-split:hover::after,
 .ob-council-split:focus-visible::after {
-  background: currentColor;
+  background: var(--ob-accent);
   width: 4px;
   left: 1px;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .ob-council-pane {
-    animation: ob-council-enter 200ms ease-out;
-  }
 }
 
 @keyframes ob-council-enter {
@@ -1629,6 +1946,9 @@ body,
 /* Scroll the roster instead of flex-shrinking every member into the pane's
    height. Keep subagent rows and their section label readable as well. */
 .ob-council-rail {
+  padding: 8px;
+  border-right: 1px solid var(--ob-border);
+  background: var(--ob-nav-bg);
   scrollbar-width: thin;
   overscroll-behavior-y: contain;
 }
@@ -1637,16 +1957,27 @@ body,
   flex-shrink: 0;
 }
 
-/* Council member chip strip (mobile viewer): one scrollable row above the
-   transcript — the desktop rail's sidebar would eat the phone's width. */
+.ob-council-section-label {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ob-muted);
+  padding: 6px 8px 2px;
+}
+
+/* Council member chip strip (compact / mobile viewer): one scrollable row
+   above the transcript — the desktop rail's sidebar would eat narrow width. */
 .ob-council-strip {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--ob-border);
+  background: var(--ob-surface);
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 2px;
   scrollbar-width: thin;
   -webkit-overflow-scrolling: touch;
   overflow-anchor: none;
@@ -1657,11 +1988,20 @@ body,
 }
 
 /* Council group switcher: same scrollable chip row as the member strip,
-   set apart above it with a hairline so the hierarchy reads at a glance —
+   set apart above it on the nav surface so the hierarchy reads at a glance —
    councils first, then the open council's members. */
 .ob-council-groups {
-  padding: 2px 0 6px;
-  border-bottom: 1px solid var(--ob-border, rgba(127, 127, 127, 0.25));
+  padding: 6px 10px;
+  background: var(--ob-nav-bg);
+  border-bottom: 1px solid var(--ob-border);
+}
+
+.ob-council-brief-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ob-muted);
+  margin-bottom: 2px;
+  padding-right: 4px;
 }
 
 /* Narrow council pane: the split dragged small while the window stays
@@ -1685,6 +2025,14 @@ body,
       calc(8px + env(safe-area-inset-right, 0px))
       calc(8px + env(safe-area-inset-bottom, 0px))
       calc(8px + env(safe-area-inset-left, 0px));
+  }
+
+  .ob-preview-overlay.ob-council-overlay,
+  .ob-council-pane.ob-preview-overlay {
+    padding: env(safe-area-inset-top, 0px)
+      env(safe-area-inset-right, 0px)
+      env(safe-area-inset-bottom, 0px)
+      env(safe-area-inset-left, 0px);
   }
 
   .ob-preview-overlay .MUI_Button {
@@ -4729,7 +5077,7 @@ html:not([data-theme="light"]) .ob-chat-log img[src="/logo-mark.png"] {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #2e7d32;
+  background: var(--ob-success);
   flex-shrink: 0;
 }
 

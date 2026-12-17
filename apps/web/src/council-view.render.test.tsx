@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { GlobalRegistrator } from "@happy-dom/global-registrator"
 
 if (!GlobalRegistrator.isRegistered)
@@ -8,12 +10,15 @@ import { describe, expect, test } from "bun:test"
 import { act, type ReactNode } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { renderToStaticMarkup as renderMarkup } from "react-dom/server"
+import { QuestionsProvider } from "./AgentQuestions"
 import { patchSearch, searchParam } from "./back-nav"
 import {
   type CouncilData,
   CouncilGroupSwitcher,
   CouncilOverlay,
   CouncilPane,
+  CouncilRail,
+  CouncilStrip,
   CouncilTimeline,
   councilRunningIds,
   councilSwitchPatch,
@@ -556,5 +561,299 @@ describe("CouncilPane — resizing the split", () => {
       container.remove()
       restore()
     }
+  })
+})
+
+describe("CouncilPane — UI/UX enhancements", () => {
+  const richData: CouncilData = {
+    id: "c2",
+    name: "security-audit",
+    createdAt: 1,
+    members: [
+      {
+        sessionId: "s1",
+        role: "Security reviewer",
+        title: "worker: reviewer-alice",
+        createdAt: 1,
+        persona: "AppSec",
+        model: "anthropic/claude-opus",
+        effort: "high",
+      },
+      {
+        sessionId: "s2",
+        role: "Builder",
+        title: "worker: builder-bob",
+        createdAt: 2,
+      },
+    ],
+    subagents: [
+      {
+        sessionId: "s3",
+        parentId: "s1",
+        title: "worker: token-scout",
+        createdAt: 3,
+      },
+    ],
+  }
+
+  test("compact 420px pane keeps member metadata, status badge, aria-pressed, and high-contrast selected dot", () => {
+    const html = renderToStaticMarkup(
+      <CouncilPane
+        {...paneProps}
+        data={richData}
+        selectedId="s1"
+        mobile={false}
+        width={420}
+        onStopMember={async () => {}}
+      />,
+    )
+    expect(html).toContain("ob-council-member-bar")
+    expect(html).toContain(
+      "Security reviewer · AppSec · anthropic/claude-opus · effort: high",
+    )
+    expect(html).toContain("Working")
+    expect(html).toContain('aria-pressed="true"')
+    expect(html).toContain('aria-pressed="false"')
+    expect(html).toContain("ob-council-dot-selected")
+    expect(html).toContain('aria-label="Stop reviewer-alice"')
+  })
+
+  test("subagent lineage links back to its parent member in the member bar and rail", async () => {
+    const picked: string[] = []
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <CouncilPane
+              {...paneProps}
+              data={richData}
+              selectedId="s3"
+              mobile={false}
+              width={1100}
+              onSelect={(id) => picked.push(id)}
+            />
+          </ConversationsProvider>,
+        )
+      })
+      expect(container.querySelector(".ob-council-rail")?.textContent).toContain(
+        "↳ reviewer-alice",
+      )
+      const parentBtn = container.querySelector<HTMLButtonElement>(
+        ".ob-council-parent-link",
+      )
+      expect(parentBtn?.textContent).toContain("Subagent of reviewer-alice")
+      await act(async () => {
+        parentBtn?.click()
+      })
+      expect(picked).toEqual(["s1"])
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test("Stop council requires a second confirmation click and Escape disarms it", async () => {
+    let calls = 0
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <CouncilPane
+              {...paneProps}
+              data={richData}
+              selectedId="s1"
+              mobile={false}
+              width={420}
+              onStop={async () => {
+                calls += 1
+              }}
+            />
+          </ConversationsProvider>,
+        )
+      })
+      const stopBtn = () =>
+        Array.from(container.querySelectorAll("button")).find(
+          (b) =>
+            b.textContent?.includes("Stop council") ||
+            b.textContent?.includes("Confirm stop?"),
+        )
+      await act(async () => {
+        stopBtn()?.click()
+      })
+      expect(calls).toBe(0)
+      expect(stopBtn()?.textContent).toContain("Confirm stop?")
+
+      // Escape disarms without calling onStop.
+      await act(async () => {
+        stopBtn()?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+        )
+      })
+      expect(stopBtn()?.textContent).toContain("Stop council")
+      expect(calls).toBe(0)
+
+      // Arm + confirm calls onStop once.
+      await act(async () => {
+        stopBtn()?.click()
+      })
+      await act(async () => {
+        stopBtn()?.click()
+      })
+      expect(calls).toBe(1)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test("per-member stop button aborts only the selected member", async () => {
+    const stopped: string[] = []
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <CouncilPane
+              {...paneProps}
+              data={richData}
+              selectedId="s1"
+              mobile={false}
+              width={420}
+              onStopMember={async (id) => {
+                stopped.push(id)
+              }}
+            />
+          </ConversationsProvider>,
+        )
+      })
+      const btn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stop reviewer-alice"]',
+      )
+      await act(async () => {
+        btn?.click()
+      })
+      expect(stopped).toEqual(["s1"])
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test("inline actionError renders inside pane and overlay, and dismisses", async () => {
+    let dismissed = 0
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <CouncilOverlay
+              {...baseProps}
+              mobile
+              actionError="Could not stop 1 of 2 council members"
+              onDismissActionError={() => {
+                dismissed += 1
+              }}
+            />
+          </ConversationsProvider>,
+        )
+      })
+      const alert = container.querySelector(".ob-council-alert")
+      expect(alert?.getAttribute("role")).toBe("alert")
+      expect(alert?.textContent).toContain("Could not stop 1 of 2")
+      const closeBtn = alert?.querySelector("button")
+      await act(async () => {
+        closeBtn?.click()
+      })
+      expect(dismissed).toBe(1)
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test("French mode localizes all council chrome consistently without English bleed", () => {
+    const html = renderToStaticMarkup(
+      <QuestionsProvider lang="fr">
+        <CouncilPane
+          {...paneProps}
+          data={richData}
+          selectedId="s1"
+          mobile={false}
+          width={420}
+          councils={[
+            { name: "security-audit", members: 2, running: 1 },
+            { name: "perf", members: 1, running: 0 },
+          ]}
+          selectedCouncilName="security-audit"
+          onSelectCouncil={() => {}}
+          onStop={async () => {}}
+          onStopMember={async () => {}}
+          lang="fr"
+        />
+      </QuestionsProvider>,
+    )
+    expect(html).toContain("Conseil security-audit")
+    expect(html).toContain("1 actif")
+    expect(html).toContain("Arrêter le conseil")
+    expect(html).toContain("Sous-agents")
+    expect(html).toContain("Plein écran")
+    expect(html).toContain("Fermer")
+    expect(html).not.toContain("Stop council")
+    expect(html).not.toContain("Full screen")
+  })
+
+  test("CouncilTimeline drops misleading You/Agent bubble tooltips and labels briefs", () => {
+    const html = renderToStaticMarkup(
+      <CouncilTimeline
+        messages={[
+          userMsg("u1", "Check auth tokens", 1_000),
+          assistantMsg("a1", 2_000, 3_000, [{ type: "text", text: "Done" }]),
+        ]}
+        startUserCount={0}
+      />,
+    )
+    expect(html).not.toContain('title="You"')
+    expect(html).not.toContain('title="Agent"')
+    expect(html).toContain("ob-council-brief-label")
+    expect(html).toContain("Brief")
+  })
+
+  test("CouncilOverlay uses theme-safe ob-council-overlay surface instead of hardcoded dark background", () => {
+    const html = renderToStaticMarkup(
+      <CouncilOverlay {...baseProps} mobile />,
+    )
+    expect(html).toContain("ob-council-overlay")
+    expect(html).not.toContain("color:#fff")
+    const css = readFileSync(resolve(import.meta.dir, "app.css"), "utf8")
+    expect(css).toMatch(
+      /\.ob-preview-overlay\.ob-council-overlay\s*\{[^}]*background:\s*var\(--ob-surface\)/,
+    )
+  })
+
+  test("subagent dot receives sessionId in both CouncilRail and CouncilStrip", () => {
+    // Subagents rendered alongside members must carry their own status dots and aria-pressed.
+    const railHtml = renderToStaticMarkup(
+      <CouncilRail
+        data={richData}
+        selectedId="s3"
+        statusOf={(id) => (id === "s3" ? { type: "running" } : { type: "idle" })}
+        onSelect={() => {}}
+      />,
+    )
+    expect(railHtml).toContain("ob-council-dot-live ob-council-dot-selected")
+    expect(railHtml).toContain("↳ reviewer-alice")
+
+    const stripHtml = renderToStaticMarkup(
+      <CouncilStrip
+        data={richData}
+        selectedId="s3"
+        statusOf={(id) => (id === "s3" ? { type: "running" } : { type: "idle" })}
+        onSelect={() => {}}
+      />,
+    )
+    expect(stripHtml).toContain("ob-council-dot-live ob-council-dot-selected")
+    expect(stripHtml).toContain("↳ token-scout")
   })
 })

@@ -269,6 +269,7 @@ export function PluginSurfaces({
         ...s,
         requests: s.requests.filter((r) => r.requestId !== requestId),
       }))
+      select((id) => (id === requestId ? "" : id))
       setError("")
     } catch (err) {
       setError(requestId)

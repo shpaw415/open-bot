@@ -15,6 +15,7 @@ import type { EventHub } from "./events"
 import { instantOf } from "./internal-prompt"
 import { interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import { sendDashboardPrompt } from "./prompt-send"
+import { withSessionSendLock } from "./session-send-lock"
 import { parseSessionStatusMap } from "./session-state"
 import { TAIL_MESSAGES } from "./stale-wake"
 import { parseQueueMeta } from "./thread-queue-enqueue"
@@ -189,7 +190,54 @@ export function queueFlushAllowed(input: {
   return true
 }
 
-const flushing = new Set<string>()
+const flushing = new Map<string, Promise<boolean>>()
+const pendingReflush = new Map<string, { force?: boolean; sendNowId?: string }>()
+const pendingForceIds = new Map<string, string>()
+const uncertainSends = new Map<
+  string,
+  { sentAt: number; text: string; filesCount: number }
+>()
+
+function extractMessageText(message: unknown): string {
+  if (!message || typeof message !== "object") return ""
+  const parts = (message as { parts?: unknown }).parts
+  if (!Array.isArray(parts)) return ""
+  return parts
+    .filter(
+      (p): p is { type: string; text: string; synthetic?: boolean; ignored?: boolean } =>
+        Boolean(p && typeof p === "object") &&
+        (p as { type?: unknown }).type === "text" &&
+        typeof (p as { text?: unknown }).text === "string" &&
+        !(p as { synthetic?: unknown }).synthetic &&
+        !(p as { ignored?: unknown }).ignored,
+    )
+    .map((p) => p.text)
+    .join("\n")
+    .trim()
+}
+
+function tailContainsDelivered(
+  tail: unknown,
+  entry: { sentAt: number; text: string; filesCount: number },
+): boolean {
+  if (!Array.isArray(tail)) return false
+  const want = entry.text.trim()
+  for (let i = tail.length - 1; i >= 0; i--) {
+    const item = tail[i] as {
+      info?: { role?: unknown; time?: { created?: unknown } }
+    } | null
+    if (item?.info?.role !== "user") continue
+    const created = item.info?.time?.created
+    if (typeof created === "number" && created < entry.sentAt - 5_000) break
+    const got = extractMessageText(item)
+    if (entry.filesCount === 0) {
+      if (got === want) return true
+    } else if (!want ? got.includes("Joined file:") : got.startsWith(want)) {
+      return true
+    }
+  }
+  return false
+}
 
 export async function fetchJson(
   base: string,
@@ -255,6 +303,7 @@ async function reviewSubmission(
     db, userId, sessionId, parsed.text,
     ["message.beforeSend", "message.beforeQueue", "message.beforeDispatch"],
     req.headers.get("x-open-bot-message-approval") ?? undefined,
+    { trustedInternal: false },
   )
   if (result.response) return result.response
   const submission = parseQueueSubmission({ ...parsed, text: result.text })
@@ -262,7 +311,7 @@ async function reviewSubmission(
 }
 
 /** True = busy, false = idle, null = unreadable (treated as busy). */
-async function sessionBusy(
+export async function sessionBusy(
   ctx: { base: string; headers: Record<string, string> },
   sessionId: string,
 ): Promise<boolean | null> {
@@ -291,9 +340,24 @@ export async function flushThreadQueue(
   opts: { force?: boolean; sendNowId?: string } = {},
 ): Promise<boolean> {
   const key = `${userId}:${sessionId}`
-  if (flushing.has(key)) return false
-  const head = db.threadQueue(userId, sessionId)[0]
-  if (!head || (opts.sendNowId && head.id !== opts.sendNowId)) return false
+  const active = flushing.get(key)
+  if (active) {
+    if (opts.sendNowId) {
+      await active.catch(() => false)
+      return flushThreadQueue(db, hub, userId, sessionId, opts)
+    }
+    if (opts.force) {
+      const prev = pendingReflush.get(key)
+      pendingReflush.set(key, {
+        force: true,
+        sendNowId: prev?.sendNowId,
+      })
+    }
+    return false
+  }
+  const initialHead = db.threadQueue(userId, sessionId)[0]
+  if (!initialHead || (opts.sendNowId && initialHead.id !== opts.sendNowId))
+    return false
   // A thread waiting on its user's answer takes no other prompt, not even
   // a send-now: the answer is its next turn, and the queue goes behind it.
   const held = () =>
@@ -302,82 +366,189 @@ export async function flushThreadQueue(
   if (held()) return false
   const user = db.userById(userId)
   if (!user || user.disabled) return false
-  flushing.add(key)
-  try {
-    // Reserve the session across startup: the ready hook drains this same
-    // queue. A turn first observed after waking isn't ours to interrupt.
-    let ctx = await opencodeContext(db, userId)
-    const alreadyRunning = Boolean(ctx)
-    if (!ctx && opts.sendNowId && !held()) {
-      if (!(await wakeDesktop(db, userId).catch(() => false))) return false
-      ctx = await opencodeContext(db, userId)
-    }
-    if (!ctx) return false
-    const busy = await sessionBusy(ctx, sessionId)
-    // Only the newest assistant message says how the last turn ended, so
-    // only a tail is read: the whole transcript was 74 MB for one real
-    // thread, on every drain tick while the gate held (#341).
-    const end =
-      busy === false
-        ? lastTurnEnd(
-            await fetchJson(
-              ctx.base,
-              ctx.headers,
-              `/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
-            ),
-          )
-        : null
-    const interrupt = busy === true && opts.sendNowId && alreadyRunning
-    if (!interrupt && !queueFlushAllowed({ busy, end, force: opts.force }))
-      return false
-    const ordinary = head.meta == null && middlewareEnabled(db, userId) &&
-      await ordinaryMessageThread(db, userId, sessionId, ctx)
-    // An edit, removal, promotion or question can land during any read.
-    const current = db.threadQueue(userId, sessionId)[0]
-    if (current?.id !== head.id || held()) return false
-    const reconciled = reconcileQueuedMeta(db, userId, current)
-    if (reconciled === "drop") {
-      db.deleteThreadQueueItem(userId, current.id)
-      hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
-      // The queue head moved: the next drain sends the following row.
-      return false
-    }
-    if (interrupt) {
-      // Release the lock on dispatch so even an idle event arriving before
-      // the abort response can flush the promoted row.
-      return fetch(
-        `${ctx.base}/session/${encodeURIComponent(sessionId)}/abort`,
-        {
-          method: "POST",
-          headers: ctx.headers,
-          signal: AbortSignal.timeout(10_000),
-        },
-      ).then(
-        () => false,
-        () => false,
-      )
-    }
-    const text = reconciled === "keep" ? current.text : reconciled
-    let sent = false
+  let abortTarget: { base: string; headers: Record<string, string> } | null = null
+  let run!: Promise<boolean>
+  run = (async (): Promise<boolean> => {
     try {
-      sent = await sendDashboardPrompt(db, user, ctx.password, ctx.base, sessionId, {
-        parts: queuedPromptParts(text, queueFilesOf(current)),
+      return await withSessionSendLock(userId, sessionId, async () => {
+        // Reserve the session across startup: the ready hook drains this same
+        // queue. A turn first observed after waking isn't ours to interrupt.
+        let ctx = await opencodeContext(db, userId)
+        const alreadyRunning = Boolean(ctx)
+        if (!ctx && opts.sendNowId && !held()) {
+          if (!(await wakeDesktop(db, userId).catch(() => false))) return false
+          ctx = await opencodeContext(db, userId)
+        }
+        if (!ctx) return false
+        const busy = await sessionBusy(ctx, sessionId)
+        // Only the newest assistant message says how the last turn ended, so
+        // only a tail is read: the whole transcript was 74 MB for one real
+        // thread, on every drain tick while the gate held (#341).
+        const tail =
+          busy === false
+            ? await fetchJson(
+                ctx.base,
+                ctx.headers,
+                `/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
+              )
+            : null
+        const end = busy === false ? lastTurnEnd(tail) : null
+        const interrupt = busy === true && opts.sendNowId && alreadyRunning
+        const maxSteps = Math.max(1, db.threadQueue(userId, sessionId).length)
+        for (let step = 0; step < maxSteps; step++) {
+          const current = db.threadQueue(userId, sessionId)[0]
+          if (!current || held()) return false
+          if (opts.sendNowId && current.id !== opts.sendNowId) return false
+          const forcedByInterrupt = pendingForceIds.get(key) === current.id
+          const effectiveForce = Boolean(opts.force || forcedByInterrupt)
+          if (
+            !interrupt &&
+            !queueFlushAllowed({ busy, end, force: effectiveForce })
+          )
+            return false
+          const reconciled = reconcileQueuedMeta(db, userId, current)
+          if (reconciled === "drop") {
+            db.deleteThreadQueueItem(userId, current.id)
+            uncertainSends.delete(current.id)
+            if (pendingForceIds.get(key) === current.id)
+              pendingForceIds.delete(key)
+            hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
+            if (opts.sendNowId) return false
+            continue
+          }
+          const uncertain = uncertainSends.get(current.id)
+          if (
+            uncertain &&
+            busy === false &&
+            tailContainsDelivered(tail, uncertain)
+          ) {
+            uncertainSends.delete(current.id)
+            if (pendingForceIds.get(key) === current.id)
+              pendingForceIds.delete(key)
+            db.deleteThreadQueueItem(userId, current.id)
+            hub.emit(userId, { type: "queue.changed", properties: { sessionId } })
+            return true
+          }
+          if (interrupt) {
+            pendingForceIds.set(key, current.id)
+            abortTarget = { base: ctx.base, headers: ctx.headers }
+            return false
+          }
+          const ordinary =
+            current.meta == null &&
+            middlewareEnabled(db, userId) &&
+            (await ordinaryMessageThread(db, userId, sessionId, ctx))
+          // An edit, removal, promotion or question can land during any read.
+          const fresh = db.threadQueue(userId, sessionId)[0]
+          if (
+            !fresh ||
+            fresh.id !== current.id ||
+            fresh.text !== current.text ||
+            fresh.files !== current.files ||
+            held()
+          )
+            return false
+          const text = reconciled === "keep" ? fresh.text : reconciled
+          const files = queueFilesOf(fresh)
+          const sentAt = Date.now()
+          let httpStatus: number | null | undefined = undefined
+          let sent = false
+          try {
+            sent = await sendDashboardPrompt(
+              db,
+              user,
+              ctx.password,
+              ctx.base,
+              sessionId,
+              { parts: queuedPromptParts(text, files) },
+              () => {
+                const latest = db.threadQueue(userId, sessionId)[0]
+                return Boolean(
+                  latest &&
+                    latest.id === fresh.id &&
+                    latest.text === fresh.text &&
+                    latest.files === fresh.files &&
+                    !held(),
+                )
+              },
+              {
+                privateReport: false,
+                onStatus: (status) => {
+                  httpStatus = status
+                },
+              },
+            )
+          } finally {
+            if (ordinary && fresh.meta == null && text.trim())
+              void observeMessage(
+                db,
+                userId,
+                sessionId,
+                sent ? "message.afterSend" : "message.error",
+                text.trim(),
+              )
+          }
+          if (!sent) {
+            if (httpStatus === 404) {
+              db.deleteThreadQueueItem(userId, fresh.id)
+              uncertainSends.delete(fresh.id)
+              if (pendingForceIds.get(key) === fresh.id)
+                pendingForceIds.delete(key)
+              hub.emit(userId, {
+                type: "queue.changed",
+                properties: { sessionId },
+              })
+              return false
+            }
+            if (httpStatus === null) {
+              if (uncertainSends.size >= 512) {
+                const oldest = uncertainSends.keys().next().value
+                if (oldest) uncertainSends.delete(oldest)
+              }
+              uncertainSends.set(fresh.id, {
+                sentAt,
+                text,
+                filesCount: files.length,
+              })
+            }
+            return false
+          }
+          uncertainSends.delete(fresh.id)
+          if (pendingForceIds.get(key) === fresh.id) pendingForceIds.delete(key)
+          db.deleteThreadQueueItem(userId, fresh.id)
+          hub.emit(userId, {
+            type: "queue.changed",
+            properties: { sessionId },
+          })
+          return true
+        }
+        return false
       })
     } finally {
-      if (ordinary && current.meta == null && text.trim())
-        void observeMessage(db, userId, sessionId,
-          sent ? "message.afterSend" : "message.error", text.trim())
+      if (flushing.get(key) === run) flushing.delete(key)
     }
-    if (!sent) return false
-    db.deleteThreadQueueItem(userId, current.id)
-    hub.emit(userId, {
-      type: "queue.changed",
-      properties: { sessionId },
-    })
-    return true
-  } finally {
-    flushing.delete(key)
+  })()
+  flushing.set(key, run)
+  const result = await run
+  // Fire /abort strictly after releasing flushing + session send lock so an
+  // idle event arriving before the abort response completes can flush at once.
+  if (abortTarget) {
+    const { base, headers } = abortTarget
+    await fetch(`${base}/session/${encodeURIComponent(sessionId)}/abort`, {
+      method: "POST",
+      headers,
+      signal: AbortSignal.timeout(10_000),
+    }).catch(() => null)
+    return false
   }
+  const queued = pendingReflush.get(key)
+  if (queued) {
+    pendingReflush.delete(key)
+    if (!result) {
+      void flushThreadQueue(db, hub, userId, sessionId, queued).catch(() => {})
+    }
+  }
+  return result
 }
 
 /**
@@ -557,9 +728,28 @@ export async function handleThreadQueue(
     const sessionId = decodeURIComponent(sessionMatch[1] ?? "")
     const parsed = parseQueueSubmission(await req.json().catch(() => null))
     if ("error" in parsed) return json({ error: parsed.error }, 400)
+    const before = db.threadQueue(user.id, sessionId).filter((row) => row.meta == null)
+    const beforeTail = before[before.length - 1]
+    if (
+      beforeTail &&
+      isTailDuplicate(
+        before.map((row) => ({ text: row.text, files: queueFilesOf(row) })),
+        parsed,
+      )
+    ) {
+      return json({ item: queueView(beforeTail), duplicate: true })
+    }
+    if (before.length >= MAX_QUEUED_MESSAGES)
+      return json(
+        {
+          error: `the queue is full (${MAX_QUEUED_MESSAGES} messages)`,
+          code: "queue_full",
+        },
+        409,
+      )
     const submission = await reviewSubmission(req, db, user.id, sessionId, parsed)
     if (submission instanceof Response) return submission
-    const existing = db.threadQueue(user.id, sessionId)
+    const existing = db.threadQueue(user.id, sessionId).filter((row) => row.meta == null)
     const tail = existing[existing.length - 1]
     if (
       tail &&
@@ -599,11 +789,17 @@ export async function handleThreadQueue(
     const itemId = decodeURIComponent(itemMatch[2] ?? "")
     const item = db.threadQueueItem(user.id, itemId)
     if (!item || item.sessionId !== sessionId) return queueItemGone()
+    if (item.meta != null)
+      return json(
+        {
+          error: "internal queued updates cannot be edited",
+          code: "queue_item_internal",
+        },
+        409,
+      )
     const parsed = parseQueueSubmission(await req.json().catch(() => null))
     if ("error" in parsed) return json({ error: parsed.error }, 400)
-    const submission = item.meta == null
-      ? await reviewSubmission(req, db, user.id, sessionId, parsed)
-      : parsed
+    const submission = await reviewSubmission(req, db, user.id, sessionId, parsed)
     if (submission instanceof Response) return submission
     if (db.threadQueueItem(user.id, itemId)?.sessionId !== sessionId) return queueItemGone()
     const updated = db.updateThreadQueueItem(user.id, itemId, {
@@ -629,6 +825,9 @@ export async function handleThreadQueue(
     }
     if (item.sessionId !== sessionId) return queueItemGone()
     db.deleteThreadQueueItem(user.id, itemId)
+    uncertainSends.delete(itemId)
+    const key = `${user.id}:${sessionId}`
+    if (pendingForceIds.get(key) === itemId) pendingForceIds.delete(key)
     emitQueueChanged(hub, user.id, sessionId)
     return json({ ok: true })
   }

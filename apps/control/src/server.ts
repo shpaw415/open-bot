@@ -50,7 +50,11 @@ import {
   supervised,
   UNLIMITED_STEPS_AGENT,
 } from "./cron"
-import { handleDelegations, isDelegationsPath } from "./delegations"
+import {
+  handleDelegationIdle,
+  handleDelegations,
+  isDelegationsPath,
+} from "./delegations"
 import { DesktopProxyTargets } from "./desktop-proxy-target"
 import {
   type ChatKeyEntry,
@@ -231,6 +235,7 @@ import {
   slugifyName,
 } from "./projects"
 import { prepareDashboardPrompt } from "./prompt-send"
+import { withSessionSendLock } from "./session-send-lock"
 import {
   desktopReports,
   isReportStatus,
@@ -288,9 +293,11 @@ import { handlePacks } from "./team-packs"
 import { handleThreadDirs } from "./thread-dirs"
 import { askThread, resumeThread, withCoordinators } from "./thread-questions"
 import {
+  flushThreadQueue,
   handleThreadQueue,
   isThreadQueuePath,
   ordinaryMessageThread,
+  sessionBusy,
 } from "./thread-queue"
 import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 import { splitThread } from "./thread-split"
@@ -846,21 +853,33 @@ async function proxy(
   headers.delete("host")
   headers.delete("accept-encoding")
   headers.delete("x-open-bot-message-approval")
+  headers.delete("x-open-bot-queue-if-busy")
   if (body !== undefined) headers.delete("content-length")
   if (extra) {
     for (const [key, value] of new Headers(extra)) headers.set(key, value)
   }
-  // A consumed request body stream cannot be reused, so only retry when the
-  // body is an in-memory string we can send again or there is no body at all.
+  // Never automatically retry non-idempotent methods (POST/PUT/PATCH/DELETE):
+  // a mid-flight "fetch failed" after upstream accepted a prompt_async would
+  // duplicate the user message.
   const retryable =
-    body !== undefined || req.method === "GET" || req.method === "HEAD"
+    req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS"
+  // Synchronous POST /session/:id/message and SSE /event can legitimately hold
+  // response headers open longer than 10s; rely on req.signal for those.
+  const useHeadersTimeout =
+    !(req.method === "POST" && /\/session\/[^/]+\/message$/.test(path)) &&
+    path !== "/event"
   const send = () => {
     const abort = new AbortController()
-    const timer = setTimeout(() => abort.abort(), PROXY_HEADERS_TIMEOUT)
+    const timer = useHeadersTimeout
+      ? setTimeout(() => abort.abort(), PROXY_HEADERS_TIMEOUT)
+      : null
+    const signal = req.signal
+      ? AbortSignal.any([req.signal, abort.signal])
+      : abort.signal
     return fetch(dest, {
       method: req.method,
       headers,
-      signal: abort.signal,
+      signal,
       body:
         body !== undefined
           ? body
@@ -868,7 +887,9 @@ async function proxy(
             ? undefined
             : req.body,
       duplex: body !== undefined ? undefined : "half",
-    } as RequestInit).finally(() => clearTimeout(timer))
+    } as RequestInit).finally(() => {
+      if (timer) clearTimeout(timer)
+    })
   }
   let upstream: Response
   try {
@@ -2961,8 +2982,14 @@ async function api(
     hub.emit(user.id, { type: "questions.changed" })
     if (resolved.source === "cron")
       void processCronAnswer(db, resolved, hub).catch(() => {})
-    // A conversation's request: the answer becomes the thread's next turn.
-    else void resumeThread(db, hub, resolved).catch(() => {})
+    // A conversation's request: an answer becomes the thread's next turn, while
+    // a rejection unblocks queued messages and any waiting coordinator.
+    else if (resolved.state === "rejected") {
+      if (resolved.threadId) {
+        void flushThreadQueue(db, hub, user.id, resolved.threadId).catch(() => {})
+        void handleDelegationIdle(db, user.id, resolved.threadId, hub).catch(() => {})
+      }
+    } else void resumeThread(db, hub, resolved).catch(() => {})
     return json({ ok: true }, 202)
   }
   // Only a signed-in dashboard visit consumes results, never a desktop token.
@@ -5544,17 +5571,42 @@ async function api(
     )
     if (prompted && req.method === "POST") {
       const promptedId = decodeURIComponent(prompted[1] ?? "")
+      const isPromptAsync = url.pathname.endsWith("/prompt_async")
+      const queueIfBusy =
+        isPromptAsync && req.headers.get("x-open-bot-queue-if-busy") === "1"
+      const questionPending = () =>
+        waitingForAnswer(db.threadQuestion(user.id, promptedId)?.state)
+          ? json(
+              {
+                error:
+                  "Cette conversation attend votre réponse à la demande de l’agent. Répondez à la demande pour la reprendre.",
+                code: "question_pending",
+              },
+              409,
+            )
+          : null
+      const threadBusy = async () => {
+        if (!queueIfBusy) return null
+        if (
+          db.threadQueue(user.id, promptedId).length > 0 ||
+          (await sessionBusy({ base, headers: auth }, promptedId)) === true
+        ) {
+          return json(
+            {
+              error: "La conversation est occupée ou a des messages en attente.",
+              code: "thread_busy",
+            },
+            409,
+          )
+        }
+        return null
+      }
       // A conversation waiting on its user's answer takes no other prompt:
       // the answer is its next turn (thread-questions.ts).
-      if (waitingForAnswer(db.threadQuestion(user.id, promptedId)?.state))
-        return json(
-          {
-            error:
-              "Cette conversation attend votre réponse à la demande de l’agent. Répondez à la demande pour la reprendre.",
-            code: "question_pending",
-          },
-          409,
-        )
+      const pendingBefore = questionPending()
+      if (pendingBefore) return pendingBefore
+      const busyBefore = await threadBusy()
+      if (busyBefore) return busyBefore
       const parsed = (await req.json().catch(() => ({}))) as Record<
         string,
         unknown
@@ -5589,6 +5641,7 @@ async function api(
           text,
           ["message.beforeSend", "message.beforeDispatch"],
           req.headers.get("x-open-bot-message-approval") ?? undefined,
+          { trustedInternal: false },
         )
         if (result.response) return result.response
         deliveredText = result.text
@@ -5601,35 +5654,44 @@ async function api(
       }
       if (approval && deliveredText === undefined)
         return json({ error: "Review expired. Submit again." }, 409)
-      const outbound = await prepareDashboardPrompt(
-        db,
-        user,
-        desktop.opencodePassword,
-        base,
-        auth,
-        promptedId,
-        body,
-      )
-      let response: Response | undefined
-      try {
-        response = await proxy(
-          req,
+      const dispatch = async () => {
+        const pendingNow = questionPending()
+        if (pendingNow) return pendingNow
+        const busyNow = await threadBusy()
+        if (busyNow) return busyNow
+        const outbound = await prepareDashboardPrompt(
+          db,
+          user,
+          desktop.opencodePassword,
           base,
-          "/api/opencode",
           auth,
-          JSON.stringify(outbound),
+          promptedId,
+          body,
         )
-        return response
-      } finally {
-        if (deliveredText !== undefined)
-          void observeMessage(
-            db,
-            user.id,
-            promptedId,
-            response?.ok ? "message.afterSend" : "message.error",
-            deliveredText,
+        let response: Response | undefined
+        try {
+          response = await proxy(
+            req,
+            base,
+            "/api/opencode",
+            auth,
+            JSON.stringify(outbound),
           )
+          return response
+        } finally {
+          if (deliveredText !== undefined)
+            void observeMessage(
+              db,
+              user.id,
+              promptedId,
+              response?.ok ? "message.afterSend" : "message.error",
+              deliveredText,
+            )
+        }
       }
+      return isPromptAsync
+        ? withSessionSendLock(user.id, promptedId, dispatch)
+        : dispatch()
     }
     const messageList = url.pathname.match(
       /^\/api\/opencode\/session\/([^/]+)\/message$/,
@@ -5647,7 +5709,12 @@ async function api(
           `${url.pathname.replace("/api/opencode", "")}${pageQuery ? "" : url.search}`,
           base,
         ),
-        { headers: auth, signal: AbortSignal.timeout(30_000) },
+        {
+          headers: auth,
+          signal: req.signal
+            ? AbortSignal.any([req.signal, AbortSignal.timeout(30_000)])
+            : AbortSignal.timeout(30_000),
+        },
       ).catch(() => null)
       if (upstream?.ok) {
         const parsed: unknown = await upstream.json().catch(() => null)

@@ -395,3 +395,53 @@ test("a late wake whose membership moved carries the late banner first, then the
     /^\[late wake\] [^\n]+\n\n\[stale snapshot\] [^\n]+\n\n\[council: c1\] All 1 member finished their work\.$/,
   )
 })
+
+test("dropping a closed-council wake immediately flushes the user message behind it", async () => {
+  const { hub } = setup()
+  recordDelegation(db, "u1", "council", "parent", "member", "c1")
+  enqueueDelegationMessage(db, "u1", "parent", WAKE, hub, {
+    kind: "delegation",
+    councilId: "c1",
+    membersHash: "x",
+    emittedAt: Date.now(),
+  })
+  db.enqueueThreadMessage({
+    id: "user-msg-1",
+    userId: "u1",
+    sessionId: "parent",
+    text: "user follow-up behind closed wake",
+    files: "[]",
+    createdAt: Date.now() + 1,
+  })
+  db.deleteDelegationWatches("u1", "member")
+  busy = false
+  expect(await flushThreadQueue(db, hub, "u1", "parent")).toBe(true)
+  expect(sent).toEqual(["user follow-up behind closed wake"])
+  expect(db.threadQueue("u1", "parent")).toHaveLength(0)
+})
+
+test("withSessionSendLock serializes concurrent council wake flush and direct prompt dispatch", async () => {
+  const { withSessionSendLock } = await import("./session-send-lock")
+  const order: string[] = []
+  let releaseFirst!: () => void
+  const firstStarted = new Promise<void>((resolve) => {
+    void withSessionSendLock("u1", "parent", async () => {
+      order.push("wake:start")
+      resolve()
+      await new Promise<void>((done) => {
+        releaseFirst = done
+      })
+      order.push("wake:end")
+    })
+  })
+  await firstStarted
+  const second = withSessionSendLock("u1", "parent", async () => {
+    order.push("user:start")
+    order.push("user:end")
+  })
+  await Bun.sleep(10)
+  expect(order).toEqual(["wake:start"])
+  releaseFirst()
+  await second
+  expect(order).toEqual(["wake:start", "wake:end", "user:start", "user:end"])
+})

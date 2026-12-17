@@ -16,13 +16,23 @@ type Reply = {
 // Only live assistant text is eligible. Never replay transcript history on reconnect.
 export function messageEvents(db: Db, emit: (user: string, event: HubEvent) => void,
   ordinary = ordinaryMessageThread) {
-  const replies = new Map<string, Reply>()
-  function forget(key: string) {
-    const reply = replies.get(key)
-    if (!reply) return
+  const repliesByUser = new Map<string, Map<string, Reply>>()
+  function userReplies(user: string): Map<string, Reply> {
+    let map = repliesByUser.get(user)
+    if (!map) {
+      map = new Map()
+      repliesByUser.set(user, map)
+    }
+    return map
+  }
+  function forget(user: string, key: string) {
+    const map = repliesByUser.get(user)
+    const reply = map?.get(key)
+    if (!map || !reply) return
     clearTimeout(reply.timer)
     clearTimeout(reply.expires)
-    replies.delete(key)
+    map.delete(key)
+    if (map.size === 0) repliesByUser.delete(user)
   }
   return async (user: string, event: HubEvent) => {
     const p = event.properties as {
@@ -38,37 +48,61 @@ export function messageEvents(db: Db, emit: (user: string, event: HubEvent) => v
     if (session) {
       const name = event.type === "session.created" ? "thread.created" : event.type === "session.deleted" ? "thread.deleted" : event.type === "session.idle" ? "thread.idle" : null
       if (!name || !hasMessageEvent(db, user, name)) return
+      if (db.sandboxBySession?.(thread)) return
       if (info ? info.id !== thread || !wakeableSessionRow(info) : !await ordinary(db, user, thread)) return
       if (!db.councilMemberBySession(user, thread)) await observeMessage(db, user, thread, name, "")
       return
     }
     const id = p.messageID ?? part?.messageID ?? info?.id
     if (typeof id !== "string" || !id) return
-    const key = JSON.stringify([user, thread, id])
-    const reply = replies.get(key)
+    const key = JSON.stringify([thread, id])
+    const map = repliesByUser.get(user)
+    const reply = map?.get(key)
     if (event.type === "message.updated" && info) {
       if (info.role !== "assistant" || info.summary) return
       if (!info.time?.completed && !info.error) {
         if (reply || !["message.received", "message.beforeRender", "message.stream", "message.error"].some(e => hasMessageEvent(db, user, e))) return
-        if (replies.size >= 64) forget(replies.keys().next().value!)
-        replies.set(key, { visible: ordinary(db, user, thread).catch(() => false), parts: new Map(), buffer: "", expires: setTimeout(() => forget(key), 15 * 60_000).unref() })
+        const bucket = userReplies(user)
+        if (bucket.size >= 64) forget(user, bucket.keys().next().value!)
+        bucket.set(key, { visible: ordinary(db, user, thread).catch(() => false), parts: new Map(), buffer: "", expires: setTimeout(() => forget(user, key), 15 * 60_000).unref() })
+        return
+      }
+      if (!reply && info.error && hasMessageEvent(db, user, "message.error")) {
+        if (await ordinary(db, user, thread).catch(() => false)) {
+          await observeMessage(db, user, thread, "message.error", "", id)
+        }
         return
       }
     }
     if (!reply) return
     const state = reply
-    async function flush() {
-      if (state.sending) await state.sending
-      if (!await state.visible || !state.buffer) return
-      const chunk = state.buffer
-      state.buffer = ""
-      state.sending = observeMessage(db, user, thread!, "message.stream", chunk, id!)
-      await state.sending
+    function flush(): Promise<void> {
+      const prev = state.sending ?? Promise.resolve()
+      const next = prev.catch(() => {}).then(async () => {
+        if (!await state.visible || !state.buffer) return
+        const chunk = state.buffer
+        state.buffer = ""
+        await observeMessage(db, user, thread!, "message.stream", chunk, id!)
+      })
+      state.sending = next
+      return next
+    }
+    function scheduleFlush() {
+      if (state.timer || !state.buffer) return
+      state.timer = setTimeout(() => {
+        if (repliesByUser.get(user)?.get(key) !== state) return
+        void flush().finally(() => {
+          state.timer = undefined
+          if (repliesByUser.get(user)?.get(key) === state && state.buffer) {
+            scheduleFlush()
+          }
+        })
+      }, 250).unref()
     }
     if (event.type === "message.part.removed" && p.partID) state.parts.delete(p.partID)
-    if (event.type === "message.removed") forget(key)
+    if (event.type === "message.removed") forget(user, key)
     if (event.type === "message.updated") {
-      forget(key)
+      forget(user, key)
       if (!await state.visible) return
       await flush()
       if (info?.error) return observeMessage(db, user, thread, "message.error", "", id)
@@ -89,14 +123,11 @@ export function messageEvents(db: Db, emit: (user: string, event: HubEvent) => v
       state.parts.set(p.partID, state.parts.get(p.partID)! + delta)
     } else return
     if (state.parts.size > 128 || state.buffer.length + delta.length > 256000 || [...state.parts.values()].reduce((n,t) => n + t.length, 0) > 256000) {
-      forget(key)
+      forget(user, key)
       return
     }
     if (!delta) return
     state.buffer += delta
-    if (!state.timer) state.timer = setTimeout(() => {
-      if (replies.get(key) !== state) return
-      void flush().finally(() => { state.timer = undefined })
-    }, 250).unref()
+    scheduleFlush()
   }
 }

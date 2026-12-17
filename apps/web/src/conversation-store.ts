@@ -101,6 +101,7 @@ export class ConversationStore {
           if (data.error) {
             this.failed = true
             item.reject(new Error(data.error))
+            this.stopWorker()
           } else item.resolve(data.value)
         }
         this.worker.onerror = () => {
@@ -179,19 +180,21 @@ export class ConversationStore {
     const epoch = this.epoch
     const size = () => (typeof limit === "number" ? limit : limit())
     let delivered = false
-    const publish = async () => {
-      delivered = false
+    const publish = async (force = false) => {
       const revision = this.revisions.get(session)
-      const page = await this.read(session, size())
-      if (
-        page &&
-        revision === this.revisions.get(session) &&
-        epoch === this.epoch &&
-        !this.deleted.has(session)
-      ) {
-        paint(page)
-        delivered = true
+      let page = await this.read(session, size())
+      if (!page || epoch !== this.epoch || this.deleted.has(session)) return
+      if (revision !== this.revisions.get(session)) {
+        if (!force) return
+        // While tokens stream every ~20-50ms, revision advances on every chunk.
+        // Do one fresh read and paint anyway so a newly opened thread or
+        // council member never stays blank for the entire streaming turn.
+        const latest = await this.read(session, size())
+        if (epoch !== this.epoch || this.deleted.has(session)) return
+        if (latest) page = latest
       }
+      paint(page)
+      delivered = true
     }
     // A local page can be an obsolete tail. Publish after the first server
     // batch (not after all backfill), or recover the cache on failure.
@@ -199,7 +202,7 @@ export class ConversationStore {
     if (epoch !== this.epoch || this.deleted.has(session)) return
     if (this.failed) {
       const page = await this.fallback(session, size())
-      if (epoch === this.epoch) paint(page)
+      if (epoch === this.epoch && !this.deleted.has(session)) paint(page)
       return
     }
     let state = this.syncing.get(session)
@@ -217,17 +220,18 @@ export class ConversationStore {
         if (this.syncing.get(session) === created) this.syncing.delete(session)
       })
     }
-    state.listeners.add(publish)
+    const onBatch = () => publish(false)
+    state.listeners.add(onBatch)
     try {
       await state.promise
     } catch (error) {
-      if (!delivered) await publish()
+      if (!delivered) await publish(true)
       throw error
     } finally {
-      state.listeners.delete(publish)
+      state.listeners.delete(onBatch)
     }
-    // Late subscribers may have missed the final batch notification.
-    if (!delivered) await publish()
+    // Late subscribers or continuously streaming threads may not have painted yet.
+    if (!delivered) await publish(true)
   }
 
   private async sync(session: string, state: SyncState, epoch: number) {
@@ -315,10 +319,17 @@ export class ConversationStore {
       void check()
       void state.promise.then(async () => {
         await check()
-        if (!settled) fail(new Error("history has not synced yet"))
+        if (!settled) {
+          this.fallback(session, MESSAGE_PAGE_SIZE, before).then((fallbackPage) => {
+            if (!settled) {
+              settled = true
+              state.listeners.delete(check)
+              resolve(fallbackPage)
+            }
+          }, fail)
+        }
       }, fail)
     })
-    if (!this.failed) throw new Error("history has not synced yet")
     return this.fallback(session, MESSAGE_PAGE_SIZE, before)
   }
 
@@ -381,6 +392,9 @@ export class ConversationStore {
 let active: ConversationStore | null = null
 export function activateConversations(store: ConversationStore | null) {
   active = store
+}
+export function deactivateConversations(store: ConversationStore) {
+  if (active === store) active = null
 }
 export function persistConversationEvent(event: StreamEvent) {
   active?.event(event)

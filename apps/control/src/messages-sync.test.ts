@@ -39,4 +39,17 @@ describe("message sync HTTP contract", () => {
       expect(response.headers.get("cache-control")).toBe("no-store")
     } finally { daemon.stop(true) }
   })
+
+  test("want-only backfill omits newer order so concurrent tip messages never create NULL-payload holes, and skips id-less entries", async () => {
+    const m1 = { info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "old" }] }
+    const m2 = { info: { id: "m2", role: "user" }, parts: [{ type: "text", text: "new tip" }] }
+    const malformed = { info: { role: "assistant" }, parts: [] }
+    const oldOrderDigest = await contentVersion([["m1", true]])
+    const reply = await syncMessages([malformed, m1, m2], {
+      want: ["m1"],
+      orderDigest: oldOrderDigest,
+    })
+    expect(reply.updates?.map((row) => row.id)).toEqual(["m1"])
+    expect(reply.order).toBeUndefined()
+  })
 })

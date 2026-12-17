@@ -21,6 +21,7 @@ import { builtins } from "./personas"
 import { reviewForCouncil, VIEW_DIR_PATTERN } from "./plugin-review-state"
 import { type DesktopProcess, desktopProcesses } from "./processes"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
+import { TAIL_MESSAGES } from "./stale-wake"
 import {
   cleanupDeletedThread,
   lastActivityAt,
@@ -626,7 +627,7 @@ async function closeCouncil(
       await Promise.all(
         rows.map(async (row) => {
           const url = `${base}/session/${encodeURIComponent(row.sessionId)}`
-          const response = await fetch(`${url}/message`, {
+          const response = await fetch(`${url}/message?limit=${TAIL_MESSAGES}`, {
             headers,
             signal: AbortSignal.timeout(6_000),
           }).catch(() => null)
@@ -640,6 +641,12 @@ async function closeCouncil(
             }).catch(() => null)
             if (exists?.status === 404) return null
           }
+          if (waitingQuestion(db, user.id, row.sessionId))
+            return {
+              sessionId: row.sessionId,
+              state: "waiting_for_user",
+              source: "question",
+            }
           if (db.postJobsForTarget?.(user.id, row.sessionId).length)
             return {
               sessionId: row.sessionId,

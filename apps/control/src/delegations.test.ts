@@ -197,7 +197,7 @@ function installFetch() {
     if (url.endsWith("/session/status")) return Response.json(statusMap)
     if (url.endsWith("/session") && !url.includes("/session/"))
       return Response.json(sessions)
-    const message = url.match(/\/session\/([^/]+)\/message(?:\?limit=1)?$/)
+    const message = url.match(/\/session\/([^/]+)\/message(?:\?limit=\d+)?$/)
     if (message) return Response.json(messages[message[1]] ?? [])
     if (url.endsWith("/prompt_async") && init?.method === "POST") {
       prompts.push({
