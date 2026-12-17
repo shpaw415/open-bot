@@ -19,17 +19,29 @@ import {
   applyResolvedThreadProjectHeaders,
   applyThreadContext,
   pluginFrameBridge,
-  THREAD_HEADERS,
   threadContextOf,
   validThreadIdHeader,
 } from "./plugin-frame-bridge"
-import { resolveThreadFolderAndProject } from "./viking-projects"
 import {
-  frameNoticeHtml,
-  rewritePreviewCss,
-  rewritePreviewHtml,
-  type UpgradeServer,
-} from "./preview"
+  pageFrameCors as applyPageFrameCors,
+  parsePageFramePath,
+  REDIRECT_STATUSES,
+  rewritePageBody,
+  rewritePageRedirectLocation,
+  sanitizePluginRest,
+  stripDirectPageHeaders,
+  stripFrameRequestHeaders as strippedHeaders,
+} from "./plugin-frame-proxy"
+import { frameNoticeHtml, type UpgradeServer } from "./preview"
+import { resolveThreadFolderAndProject } from "./viking-projects"
+
+export {
+  parsePageFramePath,
+  rewritePageRedirectLocation,
+  sanitizePluginRest,
+  strippedHeaders,
+}
+
 import { sh } from "./shell"
 
 // Minimal hub shape so routes holding a plain {emit} can defer restarts too
@@ -227,29 +239,7 @@ export function withFrameQuery(
   }
 }
 
-export function sanitizePluginRest(raw: string | undefined): string | null {
-  let rest = raw && raw !== "/" ? raw : "/"
-  for (let pass = 0; pass < 4; pass++) {
-    if (!rest.includes("%")) break
-    try {
-      const next = decodeURIComponent(rest)
-      if (next === rest) break
-      rest = next
-    } catch {
-      return null
-    }
-  }
-  if (
-    rest.includes("\0") ||
-    rest.includes("\\") ||
-    rest.includes("..") ||
-    !rest.startsWith("/") ||
-    rest.startsWith("//")
-  ) {
-    return null
-  }
-  return rest
-}
+// sanitizePluginRest is imported from ./plugin-frame-proxy and re-exported above.
 
 export function pluginUpstreamUrl(base: string, rest: string, search: string) {
   if (!rest.startsWith("/") || rest.startsWith("//")) {
@@ -418,8 +408,10 @@ export function canAcceptPluginPageSocket(
   surface: PluginPageSocketSurface = "dashboard",
 ) {
   return (
-    surfaceSocketCount(activePageSockets.get(stateKey(userId, pluginId)), surface) <
-    surfaceSocketLimit(surface)
+    surfaceSocketCount(
+      activePageSockets.get(stateKey(userId, pluginId)),
+      surface,
+    ) < surfaceSocketLimit(surface)
   )
 }
 
@@ -1232,6 +1224,11 @@ async function launchPageServerLocked(
         "agent",
         "-e",
         "HOME=/home/agent",
+        // Keep Bun.serve out of dev/HMR mode: installed page servers sit behind
+        // the dashboard frame proxy where Bun's /_bun/hmr WebSocket escapes the
+        // frame prefix and loops reconnects forever.
+        "-e",
+        "NODE_ENV=production",
         "-e",
         `OPEN_BOT_PAGE_PORT=${port}`,
         "-e",
@@ -2128,74 +2125,8 @@ export function pluginDeclaresDatabase(manifest: unknown): boolean {
   )
 }
 
-// Shared request-shaping for both plugin page proxies (/api/pages and the
-// _frame path): the client's headers are stripped of anything that could
-// confuse the upstream or leak identity, the page token rides in, and the
-// host-wide UI language is injected so plugin servers can localize every
-// response without a restart (the config file copy covers boot-time reads).
-export function strippedHeaders(
-  headers: Headers,
-  token: string,
-  language?: string,
-  ownerToken?: string,
-  contextId?: string,
-) {
-  const out = new Headers(headers)
-  out.delete("host")
-  out.delete("accept-encoding")
-  out.delete("cookie")
-  out.delete("authorization")
-  out.delete("x-open-bot-middleware")
-  out.set("x-open-bot-page-token", token)
-  // Owner proof rides ONLY dashboard surfaces: set when the caller passes
-  // it, deleted otherwise so a client can never smuggle its own copy in.
-  if (ownerToken) out.set("x-open-bot-owner-token", ownerToken)
-  else out.delete("x-open-bot-owner-token")
-  // Per-tab context identity (#27): non-secret, but still proxy-owned —
-  // a client copy is replaced or dropped, never forwarded as-is.
-  if (contextId) out.set("x-open-bot-context", contextId)
-  else out.delete("x-open-bot-context")
-  // Which conversation a frame is for is the frame's own statement: only
-  // the frame proxy forwards it (put back, shaped, by applyThreadContext).
-  for (const name of THREAD_HEADERS) out.delete(name)
-  if (language) out.set("x-open-bot-language", language)
-  out.set("cache-control", "no-cache")
-  out.set("referrer-policy", "no-referrer")
-  return out
-}
-
-async function rewritePageBody(
-  upstream: Response,
-  prefix: string,
-  storageShim = false,
-  extraHead = "",
-  documentRelative = false,
-): Promise<Response> {
-  const type = upstream.headers.get("content-type") ?? ""
-  const html = type.includes("text/html")
-  const css = type.includes("text/css")
-  if (!html && !css) return upstream
-  const bytes = await upstream.arrayBuffer()
-  // 8 MB: standalone UI bundles (bun build --compile --target=browser) inline
-  // every asset as base64, so text/html can legitimately be large; skipping
-  // the rewrite would drop the base prefix and storage shim silently.
-  if (bytes.byteLength > 8_000_000) return upstream
-  const text = new TextDecoder().decode(bytes)
-  const body = html
-    ? rewritePreviewHtml(text, prefix, storageShim, extraHead, documentRelative)
-    : rewritePreviewCss(text, prefix)
-  const headers = new Headers(upstream.headers)
-  headers.delete("content-length")
-  headers.delete("x-frame-options")
-  if (html && !headers.get("content-type")?.includes("charset")) {
-    headers.set("content-type", "text/html; charset=utf-8")
-  }
-  return new Response(body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers,
-  })
-}
+// strippedHeaders, REDIRECT_STATUSES, rewritePageRedirectLocation, and
+// rewritePageBody are imported from ./plugin-frame-proxy.
 
 // Wakes a sleeping desktop so a dashboard app-tab visit can boot the instance
 // (the webhook path does the same before forwarding). Also used by the
@@ -2398,7 +2329,13 @@ export async function proxyPluginPage(
     redirect: "manual",
     duplex: "half",
   } as RequestInit)
-  return rewritePageBody(upstream, `/api/pages/${parsed.pluginId}`)
+  const rewritten = await rewritePageBody(
+    upstream,
+    `/api/pages/${parsed.pluginId}`,
+  )
+  // Session-cookie /api/pages/<id>/* must never expose upstream CORS headers
+  // or let a plugin plant cookies on the dashboard origin (#395).
+  return stripDirectPageHeaders(rewritten)
 }
 
 // Control-side JSON GET against a plugin's page server — the same ingress the
@@ -2508,17 +2445,7 @@ export async function handlePluginActionBadge(
   return new Response(null, { status: 204, headers })
 }
 
-export function parsePageFramePath(
-  pathname: string,
-): { token: string; rest: string } | null {
-  const match = pathname.match(
-    /^\/api\/pages\/_frame\/([A-Za-z0-9_-]{43,})(\/.*)?$/,
-  )
-  if (!match?.[1]) return null
-  const rest = sanitizePluginRest(match[2])
-  if (rest === null) return null
-  return { token: match[1], rest }
-}
+// parsePageFramePath is imported from ./plugin-frame-proxy and re-exported above.
 
 export function pageFrameUrl(token: string, rest = "/") {
   const path = rest.startsWith("/") ? rest : `/${rest}`
@@ -2605,29 +2532,10 @@ export function resetUiBuildId() {
 // token, and no other /api/* response carries CORS headers, so a page that
 // knows the token gains nothing by also sending cookies.
 function pageFrameCors(req: Request, response: Response) {
-  const headers = new Headers(response.headers)
-  headers.set("x-open-bot-build", uiBuildId())
-  headers.set(
-    "access-control-allow-origin",
-    req.headers.get("origin") ?? "null",
-  )
-  headers.set("access-control-allow-credentials", "true")
-  headers.set(
-    "access-control-allow-methods",
-    "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  )
-  const asked = req.headers.get("access-control-request-headers")
-  if (asked) headers.set("access-control-allow-headers", asked)
-  else headers.delete("access-control-allow-headers")
-  headers.append("vary", "Origin")
-  headers.append("vary", "Access-Control-Request-Headers")
-  headers.delete("x-frame-options")
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
+  return applyPageFrameCors(req, response, uiBuildId())
 }
+
+const PAGE_FRAME_UPSTREAM_HEADER_TIMEOUT_MS = 30_000
 
 // Capability-token frame for plugin app tabs. No session cookie: the token
 // only authorizes this plugin's page server, so a framed page cannot call
@@ -2638,7 +2546,39 @@ export async function proxyPluginPageFrame(
   db: Db,
   hub: PageHub,
   server: UpgradeServer,
-  options: { navHoldMs?: number; requestWaitMs?: number } = {},
+  options: {
+    navHoldMs?: number
+    requestWaitMs?: number
+    upstreamHeaderTimeoutMs?: number
+  } = {},
+): Promise<Response | undefined> {
+  try {
+    return await proxyPluginPageFrameInner(req, url, db, hub, server, options)
+  } catch (error) {
+    if (error instanceof HttpError) {
+      return pageFrameCors(req, httpErrorResponse(error))
+    }
+    return pageFrameCors(
+      req,
+      Response.json(
+        { error: "page server error", code: "plugin_page" },
+        { status: 502 },
+      ),
+    )
+  }
+}
+
+async function proxyPluginPageFrameInner(
+  req: Request,
+  url: URL,
+  db: Db,
+  hub: PageHub,
+  server: UpgradeServer,
+  options: {
+    navHoldMs?: number
+    requestWaitMs?: number
+    upstreamHeaderTimeoutMs?: number
+  } = {},
 ): Promise<Response | undefined> {
   const parsed = parsePageFramePath(url.pathname)
   if (!parsed)
@@ -2805,8 +2745,7 @@ export async function proxyPluginPageFrame(
   const frameThread = threadContextOf(req.headers)
   applyThreadContext(upstreamHeaders, frameThread)
   const effectiveThread =
-    frameThread?.thread ||
-    validThreadIdHeader(url.searchParams.get("obthread"))
+    frameThread?.thread || validThreadIdHeader(url.searchParams.get("obthread"))
   if (effectiveThread && typeof db.userById === "function") {
     const owner = db.userById(grant.userId)
     if (owner) {
@@ -2816,15 +2755,48 @@ export async function proxyPluginPageFrame(
       )
     }
   }
-  const upstream = await fetch(dest, {
-    method: head ? "GET" : req.method,
-    headers: upstreamHeaders,
-    body: head || req.method === "GET" ? undefined : req.body,
-    redirect: "manual",
-    duplex: "half",
-  } as RequestInit)
+  const headerTimeoutMs =
+    options.upstreamHeaderTimeoutMs ?? PAGE_FRAME_UPSTREAM_HEADER_TIMEOUT_MS
+  const headerAbort = new AbortController()
+  let timedOut = false
+  const headerTimer = setTimeout(() => {
+    timedOut = true
+    headerAbort.abort()
+  }, headerTimeoutMs)
+  const signal = req.signal
+    ? AbortSignal.any([headerAbort.signal, req.signal])
+    : headerAbort.signal
+  let upstream: Response
+  try {
+    upstream = await fetch(dest, {
+      method: head ? "GET" : req.method,
+      headers: upstreamHeaders,
+      body: head || req.method === "GET" ? undefined : req.body,
+      redirect: "manual",
+      duplex: "half",
+      signal,
+    } as RequestInit)
+  } catch {
+    return pageFrameCors(
+      req,
+      new Response(
+        timedOut ? "page server timed out" : "page server unavailable",
+        { status: timedOut ? 504 : 502 },
+      ),
+    )
+  } finally {
+    clearTimeout(headerTimer)
+  }
   if (head) {
+    void upstream.body?.cancel().catch(() => {})
     const headers = new Headers(upstream.headers)
+    if (REDIRECT_STATUSES.has(upstream.status)) {
+      const rewrittenLocation = rewritePageRedirectLocation(
+        headers.get("location"),
+        `/api/pages/_frame/${parsed.token}`,
+      )
+      if (rewrittenLocation) headers.set("location", rewrittenLocation)
+    }
     headers.delete("x-frame-options")
     return pageFrameCors(
       req,
@@ -2835,18 +2807,27 @@ export async function proxyPluginPageFrame(
       }),
     )
   }
-  const rewritten = await rewritePageBody(
-    upstream,
-    `/api/pages/_frame/${parsed.token}`,
-    // Sandboxed opaque origin: keep storage-using pages alive and let edge
-    // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). The
-    // direct /api/pages proxy is session-credentialed and needs no shim.
-    // Then `window.openbot`: context, the synced database and the pane.
-    true,
-    pluginFrameBridge({ db: pluginDeclaresDatabase(row.manifest) }),
-    url.pathname
-      .slice(`/api/pages/_frame/${parsed.token}/`.length)
-      .includes("/"),
-  )
+  let rewritten: Response
+  try {
+    rewritten = await rewritePageBody(
+      upstream,
+      `/api/pages/_frame/${parsed.token}`,
+      // Sandboxed opaque origin: keep storage-using pages alive and let edge
+      // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). The
+      // direct /api/pages proxy is session-credentialed and needs no shim.
+      // Then `window.openbot`: context, the synced database and the pane.
+      true,
+      pluginFrameBridge({ db: pluginDeclaresDatabase(row.manifest) }),
+      url.pathname
+        .slice(`/api/pages/_frame/${parsed.token}/`.length)
+        .includes("/"),
+    )
+  } catch {
+    void upstream.body?.cancel().catch(() => {})
+    return pageFrameCors(
+      req,
+      new Response("page server error", { status: 502 }),
+    )
+  }
   return pageFrameCors(req, rewritten)
 }

@@ -61,7 +61,7 @@ ob-chrome --session SESSION eval "location.href"
 ob-chrome --session SESSION cache clear --reload
 ```
 
-`console` prints page console messages, uncaught errors and failed resource loads of the CURRENT DOCUMENT — the active tab since its last main-frame navigation, so errors from an earlier page or a killed loopback server on another port no longer lead the list (#293). One JSON line: `scope` (`document` by default), `window:{since, shown, total}`, then `console` rows oldest first (`n`, `ts`, `level`, `text`, `url`); `n` is the row's position in the printed window, not a repeat count, and it restarts at 1 per scope. Widen with `--all` (whole journal), `--since ISO` or `--since +10m` (relative or absolute; UTC), and narrow with `--origin URL` (only entries from that origin), on top of `--level` and `--limit`. `scope:"journal"` with a `note` means the recorder had not attached to the tab, so the document start is unknown — use `--since`/`--origin` to narrow instead. `network` prints recent requests (`n`, `method`, `url`, `status`, `type`, `bytes`, `ms`, `fail`); `network N` gives that one request in full with request/response headers, and `--body` adds the response body. `metrics` is the live JS heap, DOM node, listener and layout counts — a growing heap or climbing layout count names the leak without touching the page.
+`console` prints page console messages, uncaught errors and failed resource loads of the CURRENT DOCUMENT — the active tab since its last main-frame navigation, so errors from an earlier page or a killed loopback server on another port no longer lead the list (#293). Pass `--frame` on `console` or `network` to filter to child iframe traffic only (including opaque sandboxed OOPIFs); `url --frame[=MATCH]`, `reload --frame[=MATCH]`, and `eval --frame[=MATCH] "JS"` target a child iframe directly (`--frame` is strictly boolean and selects the first child iframe; use `--frame=SUBSTR` with `=` to match by URL/title substring). One JSON line: `scope` (`document` by default), `window:{since, shown, total}`, then `console` rows oldest first (`n`, `ts`, `level`, `text`, `url`); `n` is the row's position in the printed window, not a repeat count, and it restarts at 1 per scope. Widen with `--all` (whole journal), `--since ISO` or `--since +10m` (relative or absolute; UTC), and narrow with `--origin URL` (only entries from that origin), on top of `--level` and `--limit`. `scope:"journal"` with a `note` means the recorder had not attached to the tab, so the document start is unknown — use `--since`/`--origin` to narrow instead. `network` prints recent requests (`n`, `method`, `url`, `status`, `type`, `bytes`, `ms`, `fail`); `network N` gives that one request in full with request/response headers, and `--body` adds the response body. `metrics` is the live JS heap, DOM node, listener and layout counts — a growing heap or climbing layout count names the leak without touching the page.
 
 `dom` reads the live DOM: the whole page HTML by default, `--text` for full body text, or `--selector "css"` / a bare selector for the matched elements' HTML (`--limit N`, default 20). `eval "JS"` runs JavaScript in the page and prints one JSON line `{url, value}` — the expression result is under `.value`, not at the root. When a script or poll parses the line, either read `.value` or pass `--raw` (`eval 'JS' --raw`) to get the JSON value alone. It is also the way to change the DOM: set attributes, classes, values, inject or remove nodes, call the page's own APIs. `eval` throws with the real page error on exceptions. Large outputs are truncated — narrow the expression instead of dumping.
 
@@ -89,16 +89,19 @@ Read and act on the page with `ob-page --session SESSION`: it controls the brows
 
 ```sh
 ob-page --session SESSION read
+ob-page --session SESSION read --frame
 ob-page --session SESSION read --selector "input[type=checkbox]"
 ob-page --session SESSION read --name "Export"
 ob-page --session SESSION scroll down 3
 ob-page --session SESSION click 7
+ob-page --session SESSION click --frame 7
 ob-page --session SESSION type 3 "some text"
+ob-page --session SESSION type --frame 3 "some text"
 ob-page --session SESSION type 3 ""
 producer-of-code | ob-page --session SESSION type-secret 4 --origin https://accounts.example
 ```
 
-`read` prints one JSON line: url, title, viewport, scroll position, and visible controls with stable ids. Text-entry targets (composers, search boxes, form fields) are always included even when content controls flood the window. Use those ids for `click` and `type`. `read` again after the page moves; ids die with a navigation. Clicks are occlusion-checked; a covered target returns `action.reason: "covered"` with `dispatch: "not_sent"`.
+`read`, `scroll`, `click`, `type`, and `upload` accept `--frame` (or `--frame=SUBSTR`) immediately after the verb (or anywhere on `read`) to target a child iframe, including opaque sandboxed plugin iframes (`type-secret` refuses `--frame` because secrets belong in native vault dialogs, not plugin iframes). `read` prints one JSON line: url, title, viewport, scroll position, and visible controls with stable ids. Text-entry targets (composers, search boxes, form fields) are always included even when content controls flood the window. Use those ids for `click` and `type`. `read` again after the page moves; ids die with a navigation. Clicks are occlusion-checked; a covered target returns `action.reason: "covered"` with `dispatch: "not_sent"`.
 
 When the window budget truncated the control you need (`elementsTruncated: true`, #268), re-read focused: `read --selector CSS` (e.g. `input[type=checkbox]`) or `read --name TEXT` (accessible-name substring) lists only matches — up to 24, with `totalMatches` and `elementsTruncated` so nothing disappears silently. Rows carry the same stable ids for `click`/`type`, an `actionable` occlusion flag, and `offscreen: true` for below-fold matches (scroll down, then act; the id still resolves).
 

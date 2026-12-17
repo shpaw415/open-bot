@@ -166,22 +166,37 @@ async function handle(request: Request) {
   }
 }
 
-const decoder = new TextDecoder()
-let buffer = ""
-for await (const chunk of Bun.stdin.stream()) {
-  buffer += decoder.decode(chunk)
-  let newline = buffer.indexOf("\n")
-  while (newline !== -1) {
-    const line = buffer.slice(0, newline)
-    buffer = buffer.slice(newline + 1)
-    newline = buffer.indexOf("\n")
-    if (line.trim().length === 0) continue
-    try {
+export async function runPluginDbWorker(): Promise<void> {
+  const decoder = new TextDecoder()
+  let buffer = ""
+  const drain = async () => {
+    let newline = buffer.indexOf("\n")
+    while (newline !== -1) {
+      const line = buffer.slice(0, newline)
+      buffer = buffer.slice(newline + 1)
+      newline = buffer.indexOf("\n")
+      if (line.trim().length === 0) continue
       await handle(JSON.parse(line) as Request)
-    } catch {
-      // stdout is gone: nothing left to answer
-      process.exit(0)
     }
   }
+  for await (const chunk of Bun.stdin.stream()) {
+    buffer += decoder.decode(chunk, { stream: true })
+    try {
+      await drain()
+    } catch {
+      // stdout is gone: nothing left to answer
+      return
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim().length > 0) {
+    try {
+      await handle(JSON.parse(buffer) as Request)
+    } catch {}
+  }
 }
-process.exit(0)
+
+if (import.meta.main) {
+  await runPluginDbWorker()
+  process.exit(0)
+}

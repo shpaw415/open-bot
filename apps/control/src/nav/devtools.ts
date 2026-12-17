@@ -13,7 +13,11 @@
 // exits on its own after 2 minutes of an unreachable CDP endpoint (stopped
 // screen), so lazy spawns cannot leak.
 
-import { syncMedia } from "./media"
+import {
+  applyEmulatedMediaToSession,
+  readActiveMediaScheme,
+  syncMedia,
+} from "./media"
 import {
   appendFileSync,
   mkdirSync,
@@ -70,6 +74,8 @@ export type RequestEvent = {
   ts: number
   kind: "request"
   id: string
+  sessionId?: string
+  frame?: "main" | "child"
   method: string
   url: string
   type: string
@@ -85,11 +91,19 @@ export type RequestEvent = {
 }
 
 export type DevEvent =
-  | { ts: number; kind: "console"; level: string; text: string; url: string }
-  | { ts: number; kind: "error"; text: string; url: string }
+  | {
+      ts: number
+      kind: "console"
+      frame?: "main" | "child"
+      level: string
+      text: string
+      url: string
+    }
+  | { ts: number; kind: "error"; frame?: "main" | "child"; text: string; url: string }
   | {
       ts: number
       kind: "log"
+      frame?: "main" | "child"
       level: string
       source: string
       text: string
@@ -116,7 +130,11 @@ export function eventsFile(session: string) {
 // one-shot request file and the recorder (which holds the live session)
 // answers it. The nonce lets a late CLI ignore stale results.
 
-export type BodyRequest = { nonce: string; requestId: string }
+export type BodyRequest = { nonce: string; requestId: string; sessionId?: string }
+
+function netKey(requestId: string, sessionId?: string): string {
+  return sessionId ? `${sessionId}:${requestId}` : requestId
+}
 
 export type BodyResult = {
   nonce: string
@@ -176,7 +194,7 @@ export function readBodyResult(dir: string, nonce: string): BodyResult | null {
   return result
 }
 
-async function serveBodyRequest(
+export async function serveBodyRequest(
   socket: CdpSocket,
   dir: string,
   snapshots: Map<string, BodySnapshot>,
@@ -202,9 +220,11 @@ async function serveBodyRequest(
   if (!request.requestId || !request.nonce) return
   let result: BodyResult
   try {
-    const response = (await socket.call("Network.getResponseBody", {
-      requestId: request.requestId,
-    })) as { body?: string; base64Encoded?: boolean }
+    const response = (await socket.call(
+      "Network.getResponseBody",
+      { requestId: request.requestId },
+      request.sessionId ? { sessionId: request.sessionId } : undefined,
+    )) as { body?: string; base64Encoded?: boolean }
     const body = response.body ?? ""
     result = {
       nonce: request.nonce,
@@ -213,7 +233,11 @@ async function serveBodyRequest(
       base64: response.base64Encoded,
     }
   } catch {
-    const snapshot = snapshots.get(request.requestId)
+    // Only fall back to bare requestId when request.sessionId is absent, so an
+    // evicted OOPIF body never collides with a main-frame snapshot of the same id.
+    const snapshot = request.sessionId
+      ? snapshots.get(netKey(request.requestId, request.sessionId))
+      : snapshots.get(request.requestId)
     result = snapshot
       ? {
           nonce: request.nonce,
@@ -236,14 +260,17 @@ async function snapshotBody(
   socket: CdpSocket,
   requestId: string,
   snapshots: Map<string, BodySnapshot>,
+  sessionId?: string,
 ) {
   try {
-    const response = (await socket.call("Network.getResponseBody", {
-      requestId,
-    })) as { body?: string; base64Encoded?: boolean }
+    const response = (await socket.call(
+      "Network.getResponseBody",
+      { requestId },
+      sessionId ? { sessionId } : undefined,
+    )) as { body?: string; base64Encoded?: boolean }
     const body = response.body ?? ""
     if (body.length === 0 || body.length > SNAPSHOT_RAW_MAX) return
-    snapshots.set(requestId, {
+    snapshots.set(netKey(requestId, sessionId), {
       body,
       base64: Boolean(response.base64Encoded),
     })
@@ -473,11 +500,14 @@ export function mergeNetworkEvent(
   map: NetMap,
   method: string,
   params: Record<string, unknown>,
+  sessionId?: string,
+  frame?: "main" | "child",
 ): DevEvent | null {
   if (method === "Network.requestWillBeSent") {
     const id = String(params.requestId ?? "")
     if (!id) return null
-    const existing = map.get(id)
+    const key = netKey(id, sessionId)
+    const existing = map.get(key)
     if (existing) {
       // A redirect reuses the request id: fold the interim response in and
       // count the hop.
@@ -490,10 +520,12 @@ export function mergeNetworkEvent(
       return null
     }
     const request = (params.request ?? {}) as Record<string, unknown>
-    map.set(id, {
+    map.set(key, {
       ts: Date.now(),
       kind: "request",
       id,
+      ...(sessionId ? { sessionId } : {}),
+      ...(frame ? { frame } : {}),
       method: String(request.method ?? ""),
       url: redactBrowserUrl(String(request.url ?? "")),
       type: String(params.type ?? ""),
@@ -502,7 +534,8 @@ export function mergeNetworkEvent(
     return null
   }
   const id = String(params.requestId ?? "")
-  const record = map.get(id)
+  const key = netKey(id, sessionId)
+  const record = map.get(key)
   if (!record) return null
   if (method === "Network.responseReceived") {
     const response = (params.response ?? {}) as Record<string, unknown>
@@ -514,13 +547,13 @@ export function mergeNetworkEvent(
   if (method === "Network.loadingFinished") {
     record.bytes = Number(params.encodedDataLength ?? 0) || undefined
     record.ms = Date.now() - record.ts
-    map.delete(id)
+    map.delete(key)
     return record
   }
   if (method === "Network.loadingFailed") {
     record.fail = redactBrowserText(String(params.errorText ?? "failed"))
     record.ms = Date.now() - record.ts
-    map.delete(id)
+    map.delete(key)
     return record
   }
   return null
@@ -600,6 +633,8 @@ export type ConsoleWindowOptions = {
   since?: number
   // Exact origin an entry's url must come from.
   origin?: string
+  // Optional frame filter ("main" | "child").
+  frame?: "main" | "child"
 }
 
 export function readConsoleWindow(
@@ -611,6 +646,7 @@ export function readConsoleWindow(
   const out: Omit<ConsoleRow, "n">[] = []
   const since = options.since
   const origin = options.origin ?? ""
+  const frameFilter = options.frame
   for (const line of journalLines(file)) {
     let event: DevEvent
     try {
@@ -629,6 +665,10 @@ export function readConsoleWindow(
       if (level && event.level !== level) continue
       rowLevel = event.level
     } else continue
+    if (frameFilter) {
+      const eventFrame = event.frame ?? "main"
+      if (eventFrame !== frameFilter) continue
+    }
     if (
       since !== undefined &&
       !(Number.isFinite(event.ts) && event.ts >= since)
@@ -996,6 +1036,7 @@ export function readNetwork(
   file: string,
   filter: string,
   limit: number,
+  frameFilter?: "main" | "child",
 ): RequestRow[] {
   const byId = new Map<string, RequestEvent>()
   const order: string[] = []
@@ -1007,11 +1048,16 @@ export function readNetwork(
       continue
     }
     if (event.kind !== "request") continue
+    if (frameFilter) {
+      const eventFrame = event.frame ?? "main"
+      if (eventFrame !== frameFilter) continue
+    }
     if (filter && !event.url.toLowerCase().includes(filter.toLowerCase()))
       continue
-    if (!byId.has(event.id)) order.push(event.id)
+    const key = netKey(event.id, event.sessionId)
+    if (!byId.has(key)) order.push(key)
     const { kind: _kind, flushed: _flushed, ...rest } = event
-    byId.set(event.id, {
+    byId.set(key, {
       ...rest,
       url: redactBrowserUrl(event.url),
       fail: event.fail ? redactBrowserText(event.fail) : undefined,
@@ -1020,7 +1066,7 @@ export function readNetwork(
     } as RequestEvent)
   }
   return order
-    .map((id) => byId.get(id))
+    .map((key) => byId.get(key))
     .filter((row): row is RequestEvent => row !== undefined)
     .slice(-limit)
 }
@@ -1049,24 +1095,105 @@ function writeEvent(file: string, event: DevEvent) {
 
 // ---- recorder loop ----
 
-function handleEvent(
+export type FrameTracking = {
+  mainFrameId: string
+  childSessions: Set<string>
+  // Maps root-session executionContextId -> frameId so contexts emitted BEFORE
+  // mainFrameId is learned are still classified accurately on lookup.
+  contextFrames: Map<number, string>
+  autoAttachSocket?: CdpSocket
+  autoAttachUnsub?: () => void
+}
+
+export function classifyConsoleFrame(
+  sessionId: string | undefined,
+  method: string,
+  params: Record<string, unknown>,
+  tracking?: FrameTracking,
+): "main" | "child" {
+  if (sessionId) return "child"
+  if (!tracking?.mainFrameId) return "main"
+  const ctxId =
+    method === "Runtime.exceptionThrown"
+      ? (params.exceptionDetails as { executionContextId?: number } | undefined)
+          ?.executionContextId ??
+        (typeof params.executionContextId === "number"
+          ? params.executionContextId
+          : undefined)
+      : typeof params.executionContextId === "number"
+        ? params.executionContextId
+        : undefined
+  if (typeof ctxId !== "number") return "main"
+  const frameId = tracking.contextFrames.get(ctxId)
+  return frameId && frameId !== tracking.mainFrameId ? "child" : "main"
+}
+
+export function handleEvent(
   open: NetMap,
   file: string,
   raw: unknown,
   snapshots: Map<string, BodySnapshot>,
   socket: () => CdpSocket | null,
+  tracking?: FrameTracking,
 ) {
   const message = (raw ?? {}) as {
     method?: string
+    sessionId?: string
     params?: Record<string, unknown>
   }
   const method = message.method ?? ""
+  const sessionId =
+    typeof message.sessionId === "string" && message.sessionId
+      ? message.sessionId
+      : undefined
   const params = message.params ?? {}
+  if (tracking && !sessionId) {
+    if (method === "Runtime.executionContextCreated") {
+      const ctx = params.context as
+        | { id?: number; auxData?: { frameId?: string } }
+        | undefined
+      if (
+        typeof ctx?.id === "number" &&
+        typeof ctx.auxData?.frameId === "string"
+      ) {
+        tracking.contextFrames.set(ctx.id, ctx.auxData.frameId)
+      }
+    } else if (method === "Runtime.executionContextDestroyed") {
+      if (typeof params.executionContextId === "number") {
+        tracking.contextFrames.delete(params.executionContextId)
+      }
+    } else if (method === "Runtime.executionContextsCleared") {
+      tracking.contextFrames.clear()
+    }
+  }
+  const isChildNetwork =
+    Boolean(sessionId) ||
+    Boolean(
+      tracking?.mainFrameId &&
+        typeof params.frameId === "string" &&
+        params.frameId !== tracking.mainFrameId,
+    )
   let event: DevEvent | null = null
-  if (method === "Runtime.consoleAPICalled") event = shapeConsole(params)
-  else if (method === "Runtime.exceptionThrown") event = shapeException(params)
-  else if (method === "Log.entryAdded") event = shapeLogEntry(params)
-  else event = mergeNetworkEvent(open, method, params)
+  if (method === "Runtime.consoleAPICalled") {
+    event = shapeConsole(params)
+    if (event)
+      event.frame = classifyConsoleFrame(sessionId, method, params, tracking)
+  } else if (method === "Runtime.exceptionThrown") {
+    event = shapeException(params)
+    if (event)
+      event.frame = classifyConsoleFrame(sessionId, method, params, tracking)
+  } else if (method === "Log.entryAdded") {
+    event = shapeLogEntry(params)
+    if (event) event.frame = sessionId ? "child" : "main"
+  } else {
+    event = mergeNetworkEvent(
+      open,
+      method,
+      params,
+      sessionId,
+      isChildNetwork ? "child" : "main",
+    )
+  }
   if (!event) return
   writeEvent(file, event)
   // Snapshot candidates right away: consumed fetch bodies are unretained
@@ -1078,21 +1205,115 @@ function handleEvent(
     (event.bytes ?? 0) <= SNAPSHOT_RAW_MAX
   ) {
     const live = socket()
-    if (live) void snapshotBody(live, event.id, snapshots)
+    if (live) void snapshotBody(live, event.id, snapshots, event.sessionId)
   }
 }
 
-async function enableRecorderDomains(
+export async function enableRecorderDomains(
   socket: CdpSocket,
   binding: PageBinding,
   dialog: () => DialogRecord | null,
+  tracking?: FrameTracking,
+  dir?: string,
 ): Promise<boolean> {
   const page = new PageSession(socket, binding, dialog)
   const deadline = Date.now() + 8000
   try {
+    if (tracking && !tracking.mainFrameId) {
+      await page.call("Page.enable", undefined, deadline)
+      const tree = (await page.call(
+        "Page.getFrameTree",
+        undefined,
+        deadline,
+      )) as { frameTree?: { frame?: { id?: string } } }
+      if (tree.frameTree?.frame?.id) {
+        tracking.mainFrameId = tree.frameTree.frame.id
+      }
+    }
     await page.initialize(deadline)
+    if (tracking && page.frame?.id) tracking.mainFrameId = page.frame.id
     await page.call("Log.enable", undefined, deadline)
     await page.call("Network.enable", undefined, deadline)
+    if (tracking) {
+      // Bind directly to this live socket ONCE (guarded against retries) BEFORE
+      // setAutoAttach so existing OOPIFs/workers that pause on attach always
+      // get resumed without deadlock or duplicate listeners.
+      if (tracking.autoAttachSocket !== socket) {
+        tracking.autoAttachUnsub?.()
+        tracking.autoAttachSocket = socket
+        tracking.autoAttachUnsub = socket.onEvent?.((raw) => {
+          const msg = raw as {
+            method?: string
+            params?: Record<string, unknown>
+          } | null
+          if (!msg?.method) return
+          if (msg.method === "Target.attachedToTarget") {
+            const params = msg.params ?? {}
+            const sid =
+              typeof params.sessionId === "string" ? params.sessionId : ""
+            const info = params.targetInfo as { type?: string } | undefined
+            const waiting = params.waitingForDebugger === true
+            if (!sid) return
+            void (async () => {
+              try {
+                if (info?.type === "iframe") {
+                  tracking.childSessions.add(sid)
+                  await socket
+                    .call("Runtime.enable", undefined, { sessionId: sid })
+                    .catch(() => undefined)
+                  await socket
+                    .call("Log.enable", undefined, { sessionId: sid })
+                    .catch(() => undefined)
+                  await socket
+                    .call("Network.enable", undefined, { sessionId: sid })
+                    .catch(() => undefined)
+                  if (dir && binding.browserEpoch) {
+                    const scheme = readActiveMediaScheme(
+                      dir,
+                      binding.targetId,
+                      binding.browserEpoch,
+                    )
+                    if (scheme) {
+                      await applyEmulatedMediaToSession(socket, scheme, sid)
+                    }
+                  }
+                }
+              } finally {
+                if (waiting) {
+                  await socket
+                    .call("Runtime.runIfWaitingForDebugger", undefined, {
+                      sessionId: sid,
+                    })
+                    .catch(() => undefined)
+                }
+              }
+            })()
+          } else if (msg.method === "Target.detachedFromTarget") {
+            const sid =
+              typeof msg.params?.sessionId === "string"
+                ? msg.params.sessionId
+                : ""
+            if (sid) tracking.childSessions.delete(sid)
+          }
+        })
+      }
+      try {
+        await page.call(
+          "Target.setAutoAttach",
+          { autoAttach: true, waitForDebuggerOnStart: true, flatten: true },
+          deadline,
+        )
+      } catch (error) {
+        // Never swallow blocked_dialog: let the outer catch return domainsReady=false
+        // so the recorder retries once the native dialog closes.
+        if (
+          error instanceof BrowserOperationError &&
+          error.receipt.navigation?.outcome === "blocked_dialog"
+        ) {
+          throw error
+        }
+      }
+    }
     return true
   } catch (error) {
     // Keep Page observation attached while the native modal is open. Its
@@ -1113,12 +1334,14 @@ async function attach(
   onMessage: (raw: unknown) => void,
   binding: PageBinding,
   dialog: () => DialogRecord | null,
+  tracking?: FrameTracking,
+  dir?: string,
 ): Promise<{ socket: CdpSocket; ready: boolean }> {
   const socket = await openSocket(target.webSocketDebuggerUrl, onMessage)
   try {
     return {
       socket,
-      ready: await enableRecorderDomains(socket, binding, dialog),
+      ready: await enableRecorderDomains(socket, binding, dialog, tracking, dir),
     }
   } catch (error) {
     socket.close()
@@ -1149,27 +1372,36 @@ export async function record(session: string): Promise<void> {
       publishDialog()
     }
   }
+  const tracking: FrameTracking = {
+    mainFrameId: "",
+    childSessions: new Set<string>(),
+    contextFrames: new Map<number, string>(),
+  }
   let markerTarget = ""
   const onMessage = (raw: unknown) => {
-    if (dialog) {
-      const changed = observeDialog(dialog, raw)
-      if (changed) {
-        dialog = changed
-        publishDialog()
+    const msg = raw as { method?: string; sessionId?: string } | null
+    const isMainSession = !msg?.sessionId
+    if (isMainSession) {
+      if (dialog) {
+        const changed = observeDialog(dialog, raw)
+        if (changed) {
+          dialog = changed
+          publishDialog()
+        }
+      }
+      const method = msg?.method
+      if (method === "Inspector.targetCrashed" || method === "Inspector.detached")
+        invalidateDialog()
+      if (markerTarget) {
+        const marker = documentMarkerFromEvent(markerTarget, raw, Date.now())
+        if (marker) {
+          try {
+            writeDocumentMarker(dir, nextDocumentMarker(dir, marker))
+          } catch {}
+        }
       }
     }
-    const method = (raw as { method?: string } | null)?.method
-    if (method === "Inspector.targetCrashed" || method === "Inspector.detached")
-      invalidateDialog()
-    if (markerTarget) {
-      const marker = documentMarkerFromEvent(markerTarget, raw, Date.now())
-      if (marker) {
-        try {
-          writeDocumentMarker(dir, nextDocumentMarker(dir, marker))
-        } catch {}
-      }
-    }
-    handleEvent(open, file, raw, snapshots, () => socket)
+    handleEvent(open, file, raw, snapshots, () => socket, tracking)
   }
   let socket: CdpSocket | null = null
   let bound = ""
@@ -1196,6 +1428,12 @@ export async function record(session: string): Promise<void> {
         domainsReady = false
         appliedViewport = "off"
         mediaRequest = ""
+        tracking.mainFrameId = ""
+        tracking.childSessions.clear()
+        tracking.contextFrames.clear()
+        tracking.autoAttachUnsub?.()
+        tracking.autoAttachUnsub = undefined
+        tracking.autoAttachSocket = undefined
         try {
           const binding = {
             targetId: target.id,
@@ -1209,6 +1447,8 @@ export async function record(session: string): Promise<void> {
             onMessage,
             binding,
             () => dialog,
+            tracking,
+            dir,
           )
           socket = attached.socket
           domainsReady = attached.ready
@@ -1260,6 +1500,8 @@ export async function record(session: string): Promise<void> {
             socket,
             dialog,
             () => dialog,
+            tracking,
+            dir,
           )
         } catch {
           invalidateDialog()
@@ -1307,6 +1549,7 @@ export async function record(session: string): Promise<void> {
           bound,
           dialog.browserEpoch,
           mediaRequest,
+          tracking.childSessions,
         ).catch(() => mediaRequest)
       }
       await serveBodyRequest(socket, dir, snapshots)

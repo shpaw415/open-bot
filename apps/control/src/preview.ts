@@ -2,12 +2,36 @@ import type { Db, User } from "@open-bot/db"
 import { resolveDesktopDaemon } from "./desktop-daemon"
 import { endpoint, opencodeExec } from "./docker"
 import { HttpError } from "./http-error"
+import {
+  FRAME_ANSWER_HEADER,
+  FRAME_STORAGE_SHIM,
+  framePathLeavesOrigin,
+  PREVIEW_HTML_LIMIT,
+  parsePreviewFramePath,
+  previewFrameCors,
+  previewFrameUrl,
+  rewritePreviewBody,
+  rewritePreviewCss,
+  rewritePreviewHtml,
+  stripPreviewRequestHeaders,
+} from "./plugin-frame-proxy"
 import { resolveRootSession, screenSessionId } from "./screens"
+
+export {
+  FRAME_ANSWER_HEADER,
+  FRAME_STORAGE_SHIM,
+  framePathLeavesOrigin,
+  PREVIEW_HTML_LIMIT,
+  parsePreviewFramePath,
+  previewFrameCors,
+  previewFrameUrl,
+  rewritePreviewCss,
+  rewritePreviewHtml,
+}
 
 export const PREVIEW_PORT_MIN = 4700
 export const PREVIEW_PORT_MAX = 4719
 export const PREVIEW_TTL_MS = 10 * 60 * 1000
-export const PREVIEW_HTML_LIMIT = 2_000_000
 // Connect plus response headers, per proxied request. Cleared once the
 // headers arrive, so a streamed body (SSE, a slow download) is never cut.
 export const PREVIEW_UPSTREAM_TIMEOUT_MS = 30_000
@@ -192,60 +216,9 @@ export function parsePreviewRegistryFull(text: string): PreviewRegistry | null {
   }
 }
 
-export function parsePreviewFramePath(
-  pathname: string,
-): { token: string; rest: string; raw: string } | null {
-  const match = pathname.match(
-    /^\/api\/preview\/frame\/([A-Za-z0-9_-]{43,})(\/.*)?$/,
-  )
-  if (!match?.[1]) return null
-  // `raw` is the path as it was spelled — exactly what the preview is
-  // asked for. `rest` is the same decoded once: what every wall below
-  // judges, since a URL parser strips TAB/CR/LF and resolves `\` and `..`
-  // behind whatever the spelling hid.
-  const raw = match[2] && match[2] !== "/" ? match[2] : "/"
-  let rest = raw
-  if (rest.includes("\0") || rest.includes("\\") || rest.includes(".."))
-    return null
-  try {
-    rest = decodeURIComponent(rest)
-  } catch {
-    return null
-  }
-  // Judged again once decoded: `%5C` is a backslash, `%2F%2Fhost` a
-  // protocol-relative URL, and a TAB, CR or LF is dropped by every URL
-  // parser — `/%09/host` resolves exactly like `//host` — which, resolved against the desktop's address,
-  // would have left the registered desktop for any host the control plane
-  // reaches.
-  if (
-    !rest.startsWith("/") ||
-    rest.startsWith("//") ||
-    rest.includes("\\") ||
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: rejecting them is the point
-    /[\u0000-\u001f\u007f]/.test(rest) ||
-    rest.includes("..")
-  )
-    return null
-  return { token: match[1], rest, raw }
-}
-
-// Where the path is used it is judged once more, for the request as for the
-// socket: whatever the parse let through, the resolved path has to stay on
-// the frame's own origin.
-export function framePathLeavesOrigin(rest: string, search: string): boolean {
-  try {
-    return (
-      new URL(`${rest}${search}`, "http://frame.invalid").origin !==
-      "http://frame.invalid"
-    )
-  } catch {
-    return true
-  }
-}
-
-export function previewFrameUrl(token: string) {
-  return `/api/preview/frame/${token}/`
-}
+// parsePreviewFramePath, framePathLeavesOrigin, and previewFrameUrl live in
+// `./plugin-frame-proxy.ts` so the standalone desktop preview simulator shares
+// the exact path validation and URL prefix rules with zero drift.
 
 // Sandboxed plugin frames (capability-token iframes without allow-same-origin)
 // run on an opaque origin, which breaks agent-authored pages in two ways:
@@ -292,68 +265,8 @@ export function previewFrameUrl(token: string) {
 // the page's own scripts — the page then called getUserMedia on a missing
 // navigator.mediaDevices and showed its generic mic-denied banner before the
 // bridge ever existed.
-export const FRAME_STORAGE_SHIM = `<script data-cfasync="false">(function(){function make(){var d={};return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}function fix(n){try{window[n].getItem("ob")}catch(e){try{Object.defineProperty(window,n,{value:make(),configurable:true})}catch(e2){}}}fix("localStorage");fix("sessionStorage");try{document.cookie}catch(e){try{Object.defineProperty(document,"cookie",{get:function(){return""},set:function(){},configurable:true})}catch(e2){}}var of=window.fetch;if(of){window.fetch=function(i,n){n=n||{};if(!n.credentials)n.credentials="include";return of.call(this,i,n)}}var os=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(){this.withCredentials=true;return os.apply(this,arguments)};var oe=window.EventSource;if(oe){var WE=function(u,c){c=c||{};if(c.withCredentials===undefined)c.withCredentials=true;return new oe(u,c)};WE.prototype=oe.prototype;window.EventSource=WE};try{var obO=null;try{obO=window.origin}catch(e9){}if(obO==="null"||(window.location&&window.location.origin==="null")||!window.isSecureContext||!navigator.mediaDevices){var mid=0,mpe={},gw={},mpend={},macc={},mtr={};var say=function(m){m.source="open-bot-frame";try{parent.postMessage(m,"*")}catch(e){}};var die=function(m){say({type:"media-blocked"});return Promise.reject(new DOMException(m||"device access is unavailable in this frame","NotAllowedError"))};var ask=function(c,display){if(!window.RTCPeerConnection||!window.parent||window.parent===window)return die();return new Promise(function(res,rej){var id="m"+(++mid);mpe[id]={res:res,rej:rej};say({type:"media-request",id:id,display:!!display,audio:!!(c&&c.audio),video:display?true:!!(c&&c.video)});setTimeout(function(){if(mpe[id]){delete mpe[id];say({type:"media-blocked",error:"media bridge unavailable — the dashboard tab may be stale; refresh the dashboard page"});rej(new DOMException("media bridge unavailable","NotAllowedError"))}},12000)})};var gUM=function(c){c=c||{};if(!c.audio&&!c.video)return die();return ask(c,false)};var gDM=function(c){return ask(c,true)};try{Object.defineProperty(navigator,"mediaDevices",{value:{getUserMedia:gUM,getDisplayMedia:gDM,enumerateDevices:function(){return Promise.resolve([])},addEventListener:function(){},removeEventListener:function(){},ondevicechange:null},configurable:true})}catch(e){}try{Object.defineProperty(navigator,"geolocation",{value:{getCurrentPosition:function(ok,err,o){var id="g"+(++mid);gw[id]={ok:ok,err:err,kind:"current"};say({type:"geo-request",id:id,kind:"current",opts:o||{}});setTimeout(function(){if(gw[id]){delete gw[id];err&&err({code:3,message:"location bridge unavailable"})}},12000)},watchPosition:function(ok,err,o){var id="g"+(++mid);gw[id]={ok:ok,err:err,kind:"watch"};say({type:"geo-request",id:id,kind:"watch",opts:o||{}});return id},clearWatch:function(id){if(gw[id]){delete gw[id];say({type:"geo-clear",id:id})}}},configurable:true})}catch(e){}try{Object.defineProperty(navigator,"clipboard",{value:{writeText:function(t){return new Promise(function(res,rej){var id="c"+(++mid);gw[id]={res:res,rej:rej,kind:"clip"};say({type:"clip-write",id:id,text:String(t)})})}},configurable:true})}catch(e){}try{var pq0=null;try{pq0=navigator.permissions&&navigator.permissions.query?navigator.permissions.query.bind(navigator.permissions):null}catch(e0){}var pqr=function(d){var n=d&&d.name;if(n==="microphone"||n==="camera"||n==="geolocation"||n==="display-capture"||n==="midi")return Promise.resolve({state:"prompt",status:"prompt",name:n,onchange:null});if(pq0)return pq0(d);return Promise.reject(new DOMException("permission "+n+" is unknown","NotSupportedError"))};try{Object.defineProperty(navigator,"permissions",{value:{query:pqr},configurable:true})}catch(e2){if(navigator.permissions){navigator.permissions.query=pqr}}}catch(e){}var rMA=function(c){c=c||{};if(!window.parent||window.parent===window)return die();return new Promise(function(res,rej){var id="n"+(++mid);mpend[id]={res:res,rej:rej};say({type:"midi-request",id:id,sysex:!!c.sysex});setTimeout(function(){if(mpend[id]){delete mpend[id];say({type:"media-blocked",error:"midi bridge unavailable"});rej(new DOMException("midi bridge unavailable","NotAllowedError"))}},12000)})};try{Object.defineProperty(navigator,"requestMIDIAccess",{value:rMA,configurable:true})}catch(e){}var makeAccess=function(d){var byId={},acc={sysexEnabled:!!d.sysexEnabled,onstatechange:null};var mkPort=function(sp){var port={id:sp.id,name:sp.name,manufacturer:sp.manufacturer,state:sp.state,connection:sp.connection,type:sp.type,version:sp.version,onstatechange:null};port.open=function(){port.connection="open";say({type:"midi-port",id:d.id,portId:sp.id,op:"open"});return Promise.resolve(port)};port.close=function(){port.connection="closed";say({type:"midi-port",id:d.id,portId:sp.id,op:"close"});return Promise.resolve(port)};if(sp.type==="output"){port.send=function(data,ts){var arr=[];for(var i=0;i<data.length;i++)arr.push(data[i]&255);var m={type:"midi-send",id:d.id,portId:sp.id,data:arr};if(typeof ts==="number")m.timestamp=ts;say(m)}}else{Object.defineProperty(port,"onmidimessage",{get:function(){return port._h||null},set:function(fn){port._h=fn||null;say({type:fn?"midi-listen":"midi-unlisten",id:d.id,portId:sp.id})},configurable:true})}byId[sp.id]=port;return port};var mkMap=function(list){var m=new Map();(list||[]).forEach(function(sp){m.set(sp.id,mkPort(sp))});return m};acc.inputs=mkMap(d.inputs);acc.outputs=mkMap(d.outputs);acc._on=function(msg){if(msg.type==="midi-message"){var inp=acc.inputs.get(msg.portId);if(inp&&inp._h)inp._h({data:new Uint8Array(msg.data||[]),timeStamp:msg.ts||0,target:inp});return}if(msg.type==="midi-state"){var keep={},lists={input:msg.inputs||[],output:msg.outputs||[]};["input","output"].forEach(function(k){var map=k==="input"?acc.inputs:acc.outputs;lists[k].forEach(function(sp){keep[k+sp.id]=1;var pt=byId[sp.id];if(pt){pt.name=sp.name;pt.manufacturer=sp.manufacturer;pt.state=sp.state;pt.connection=sp.connection;pt.version=sp.version}else{pt=mkPort(sp);byId[sp.id]=pt;map.set(sp.id,pt)}});var gone=[];map.forEach(function(pt,id){if(!keep[k+id])gone.push(id)});gone.forEach(function(id){map.delete(id)})});var ch=msg.changed&&byId[msg.changed.id];if(ch&&ch.onstatechange)ch.onstatechange({target:ch});if(acc.onstatechange)acc.onstatechange({target:acc,port:ch})}};macc[d.id]=acc;return acc};window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.source!=="open-bot-shell"||!d.id)return;var p=mpe[d.id];if(d.type==="media-denied"){if(p){delete mpe[d.id];p.rej(new DOMException(d.error||"user denied","NotAllowedError"))}return}if(d.type==="media-offer"&&p){delete mpe[d.id];var pc=new RTCPeerConnection();pc.ontrack=function(e){(mtr[d.id]||(mtr[d.id]=[])).push(e.track);var st=(e.streams&&e.streams[0])||new MediaStream([e.track]);st.getTracks().forEach(function(t){var os2=t.stop.bind(t);t.stop=function(){say({type:"media-release",id:d.id});os2()};t.addEventListener("ended",function(){say({type:"media-release",id:d.id})})});p.res(st)};pc.setRemoteDescription({type:"offer",sdp:d.sdp}).then(function(){return pc.createAnswer()}).then(function(a){return pc.setLocalDescription(a)}).then(function(){var done=false;var fin=function(){if(done)return;done=true;if(pc.localDescription)say({type:"media-answer",id:d.id,sdp:pc.localDescription.sdp})};if(pc.iceGatheringState==="complete"){fin();return}pc.addEventListener("icegatheringstatechange",function(){if(pc.iceGatheringState==="complete")fin()});setTimeout(fin,3000)}).catch(function(e){p.rej(new DOMException("media bridge failed: "+((e&&e.message)||e||"answer failed"),"NotAllowedError"));try{pc.close()}catch(e2){}});return}if(d.type==="media-track-state"){var arr=mtr[d.id];(d.tracks||[]).forEach(function(s2,i){var t=arr&&arr[i];if(!t)return;try{Object.defineProperty(t,"muted",{get:function(){return!!s2.muted},configurable:true})}catch(e3){}});return}
-var q=mpend[d.id];if(d.type==="midi-access"&&q){delete mpend[d.id];q.res(makeAccess(d));return}if(d.type==="midi-denied"&&q){delete mpend[d.id];q.rej(new DOMException(d.error||"user denied","NotAllowedError"));return}var a2=macc[d.id];if(a2&&(d.type==="midi-message"||d.type==="midi-state")){a2._on(d);return}var w=gw[d.id];if(!w)return;if(d.type==="geo-response"){if(d.err){w.err&&w.err(d.err)}else{w.ok&&w.ok(d.pos)}if(w.kind==="current"){delete gw[d.id]}return}if(d.type==="clip-result"){delete gw[d.id];if(d.err){w.rej&&w.rej(new DOMException(d.err,"NotAllowedError"))}else{w.res&&w.res()}return}})}}catch(e){}})()</script>`
-
-export function rewritePreviewHtml(
-  html: string,
-  prefix: string,
-  storageShim = false,
-  // More to run ahead of the page's own scripts, after the storage shim
-  // (a plugin frame's `window.openbot` bridge).
-  extraHead = "",
-  documentRelative = false,
-): string {
-  const base = prefix.endsWith("/") ? prefix : `${prefix}/`
-  const head = (storageShim ? FRAME_STORAGE_SHIM : "") + extraHead
-  // Root-absolute sub-resources: attribute form (href/src plus the
-  // media-heavy srcset/poster), and url(...) inside inline <style> blocks —
-  // the style element is HTML content, so the CSS rewrite below never sees
-  // it. Anything relative is handled by the injected <base>.
-  const out = html
-    .replace(
-      /\b(href|src|action|poster|srcset)=(["'])\/(?!\/)/gi,
-      `$1=$2${base}`,
-    )
-    .replace(
-      /(<style[^>]*>)([\s\S]*?)(<\/style>)/gi,
-      (_match, open: string, css: string, close: string) =>
-        open + rewritePreviewCss(css, base) + close,
-    )
-    // Opt every script out of Cloudflare Rocket Loader. The zone rewrites and
-    // re-inserts scripts on its own schedule, which defers Vite dev modules
-    // past their preloads (credentials-mode mismatch warnings) and breaks HMR
-    // inside sandboxed frames; data-cfasync="false" is Rocket Loader's
-    // documented opt-out — the shim already carries it, page scripts need it
-    // too.
-    .replace(/<script(\s[^>]*)?>/gi, (tag, attrs: string | undefined) =>
-      attrs && /\bdata-cfasync=/i.test(attrs)
-        ? tag
-        : `<script data-cfasync="false"${attrs ?? ""}>`,
-    )
-  // Nested documents already have a directory under the proxy prefix. Keep
-  // that native base for fetch, XHR and sibling assets; absolute URLs above
-  // still belong to the app root. Never interpolate request paths into HTML.
-  if (documentRelative || /<base\s/i.test(out)) return `${head}${out}`
-  if (/<head[^>]*>/i.test(out)) {
-    return out.replace(
-      /<head[^>]*>/i,
-      (tag) => `${tag}${head}<base href="${base}">`,
-    )
-  }
-  return `${head}<base href="${base}">${out}`
-}
-
-export function rewritePreviewCss(css: string, prefix: string): string {
-  const base = prefix.endsWith("/") ? prefix : `${prefix}/`
-  return (
-    css
-      .replace(/url\(\s*(['"]?)\/(?!\/)/g, `url($1${base}`)
-      // @import resolves against the stylesheet's own URL, so the document's
-      // <base> never applies — root-absolute imports must be rewritten too.
-      .replace(/@import\s+(['"])\/(?!\/)/g, `@import $1${base}`)
-  )
-}
+// FRAME_STORAGE_SHIM, rewritePreviewHtml, and rewritePreviewCss live in
+// ./plugin-frame-proxy and are re-exported above.
 
 export function mintPreviewToken(
   userId: string,
@@ -518,70 +431,8 @@ async function cachedPreviewPort(userId: string, sessionId: string) {
   return port
 }
 
-function strippedHeaders(headers: Headers) {
-  const out = new Headers(headers)
-  out.delete("content-encoding")
-  out.delete("content-length")
-  out.delete("x-frame-options")
-  // By these two the dashboard and `ob-preview relay` tell the control
-  // plane's own answer from the preview's: an app that answered them would
-  // speak for it — "Desktop asleep" in the pane, a relay that fails a
-  // working preview.
-  out.delete(FRAME_ANSWER_HEADER)
-  out.delete("x-open-bot-preview-state")
-  out.set("cache-control", "no-cache")
-  out.set("referrer-policy", "no-referrer")
-  return out
-}
-
-async function rewriteBody(
-  upstream: Response,
-  prefix: string,
-): Promise<Response> {
-  const type = upstream.headers.get("content-type") ?? ""
-  const html = type.includes("text/html")
-  const css = type.includes("text/css")
-  if (!html && !css) {
-    return new Response(upstream.body, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: strippedHeaders(upstream.headers),
-    })
-  }
-  const bytes = await upstream.arrayBuffer()
-  if (bytes.byteLength > PREVIEW_HTML_LIMIT) {
-    return new Response(bytes, {
-      status: upstream.status,
-      statusText: upstream.statusText,
-      headers: strippedHeaders(upstream.headers),
-    })
-  }
-  const text = new TextDecoder().decode(bytes)
-  const body = html
-    ? rewritePreviewHtml(text, prefix)
-    : rewritePreviewCss(text, prefix)
-  const headers = strippedHeaders(upstream.headers)
-  if (html && !headers.get("content-type")?.includes("charset")) {
-    headers.set("content-type", "text/html; charset=utf-8")
-  }
-  return new Response(body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers,
-  })
-}
-
-// Credentialed CORS for the preview frame — the sandboxed iframe is an opaque
-// origin, so its module scripts and credentialed fetches are cross-origin and
-// fail without ACAO (same contract as the plugin frame proxy's pageFrameCors).
-// Reflect is safe: the preview token gates the path, and no other /api/*
-// response carries CORS headers, so a page that knows the token gains nothing
-// by also sending cookies.
-// Every answer the control plane itself produces on the frame route carries
-// this: `ob-preview relay` reads it to tell that answer from the preview's,
-// whatever the status or the body (a previewed app can answer a JSON `code`
-// or a plain 404 of its own).
-export const FRAME_ANSWER_HEADER = "x-open-bot-frame"
+// stripPreviewResponseHeaders, rewritePreviewBody, FRAME_ANSWER_HEADER, and
+// previewFrameCors live in `./plugin-frame-proxy.ts`.
 
 function ownAnswer(req: Request, response: Response) {
   const headers = new Headers(response.headers)
@@ -594,29 +445,6 @@ function ownAnswer(req: Request, response: Response) {
       headers,
     }),
   )
-}
-
-export function previewFrameCors(req: Request, response: Response) {
-  const headers = new Headers(response.headers)
-  headers.set(
-    "access-control-allow-origin",
-    req.headers.get("origin") ?? "null",
-  )
-  headers.set("access-control-allow-credentials", "true")
-  headers.set(
-    "access-control-allow-methods",
-    "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-  )
-  const asked = req.headers.get("access-control-request-headers")
-  if (asked) headers.set("access-control-allow-headers", asked)
-  else headers.delete("access-control-allow-headers")
-  headers.append("vary", "Origin")
-  headers.append("vary", "Access-Control-Request-Headers")
-  return new Response(response.body, {
-    status: response.status,
-    statusText: response.statusText,
-    headers,
-  })
 }
 
 // The dashboard's embed answered through an uncaught throw before (#182):
@@ -1120,11 +948,6 @@ export async function proxyPreview(
       req,
       new Response("preview is not running", { status: 404 }),
     )
-  const requestHeaders = new Headers(req.headers)
-  requestHeaders.delete("host")
-  requestHeaders.delete("accept-encoding")
-  requestHeaders.delete("cookie")
-  requestHeaders.delete("authorization")
   const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
   const key = `${grant.userId}\0${grant.sessionId}`
   const address = async (target: number): Promise<Addressed> => {
@@ -1179,13 +1002,12 @@ export async function proxyPreview(
   // rebuilt into a URL, which turned `%3F` and `%23` inside a segment into a
   // query and a fragment and `%2F` into a separator — another resource.
   const send = (target: string) => {
-    requestHeaders.delete("x-open-bot-page-token")
-    requestHeaders.delete("x-open-bot-owner-token")
     const registration = previewAuth.get(key)
-    if (registration && registration.port === port) {
-      requestHeaders.set("x-open-bot-page-token", registration.page)
-      requestHeaders.set("x-open-bot-owner-token", registration.owner)
-    }
+    const auth =
+      registration && registration.port === port
+        ? { page: registration.page, owner: registration.owner }
+        : null
+    const requestHeaders = stripPreviewRequestHeaders(req.headers, auth)
     return fetchUpstream(
       new URL(`${parsed.raw}${url.search}`, target),
       req,
@@ -1217,7 +1039,7 @@ export async function proxyPreview(
   try {
     return previewFrameCors(
       req,
-      await rewriteBody(attempt.response, previewFrameUrl(parsed.token)),
+      await rewritePreviewBody(attempt.response, previewFrameUrl(parsed.token)),
     )
   } catch (error) {
     // The upstream died mid-body (the HTML/CSS rewrite buffers it).

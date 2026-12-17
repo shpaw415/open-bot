@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 if [ "${1:-}" != "--session" ] || [ -z "${2:-}" ]; then
-  echo "usage: ob-page --session SESSION read [--selector CSS] [--name TEXT] | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload ID PATH [PATH...]" >&2
+  echo "usage: ob-page --session SESSION read [--frame[=MATCH]] [--selector CSS] [--name TEXT] | scroll [--frame[=MATCH]] down|up [pages] | click [--frame[=MATCH]] ID | type [--frame[=MATCH]] ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload [--frame[=MATCH]] ID PATH [PATH...]" >&2
   echo "SESSION is the screen id in the system instructions." >&2
   exit 1
 fi

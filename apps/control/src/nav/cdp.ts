@@ -59,12 +59,19 @@ export type CdpSocket = {
   call(
     method: string,
     params?: Record<string, unknown>,
-    options?: { timeoutMs?: number },
+    options?: { timeoutMs?: number; sessionId?: string },
   ): Promise<unknown>
   onEvent?: (listener: (message: unknown) => void) => () => void
   targetId?: string
   targetUrl?: string
   close(): void
+}
+
+export type ChildFrameTarget = {
+  frameId: string
+  url: string
+  sessionId?: string
+  contextId?: number
 }
 
 export type PageTarget = {
@@ -456,7 +463,9 @@ export function openSocket(
               return
             }
             try {
-              ws.send(JSON.stringify({ id, method, params }))
+              const payload: Record<string, unknown> = { id, method, params }
+              if (options?.sessionId) payload.sessionId = options.sessionId
+              ws.send(JSON.stringify(payload))
             } catch {
               clearTimeout(timer)
               pending.delete(id)
@@ -518,12 +527,19 @@ export async function present(socket: CdpSocket) {
 export async function evaluate(
   socket: CdpSocket,
   expression: string,
+  options?: { sessionId?: string; contextId?: number },
 ): Promise<unknown> {
-  const result = (await socket.call("Runtime.evaluate", {
+  const params: Record<string, unknown> = {
     expression,
     returnByValue: true,
     awaitPromise: true,
-  })) as {
+  }
+  if (options?.contextId !== undefined) params.contextId = options.contextId
+  const result = (await socket.call(
+    "Runtime.evaluate",
+    params,
+    options?.sessionId ? { sessionId: options.sessionId } : undefined,
+  )) as {
     result?: { value?: unknown }
     exceptionDetails?: {
       text?: string
@@ -551,12 +567,19 @@ export async function evaluate(
 export async function evaluateObjectId(
   socket: CdpSocket,
   expression: string,
+  options?: { sessionId?: string; contextId?: number },
 ): Promise<string | null> {
-  const result = (await socket.call("Runtime.evaluate", {
+  const params: Record<string, unknown> = {
     expression,
     returnByValue: false,
     awaitPromise: true,
-  })) as {
+  }
+  if (options?.contextId !== undefined) params.contextId = options.contextId
+  const result = (await socket.call(
+    "Runtime.evaluate",
+    params,
+    options?.sessionId ? { sessionId: options.sessionId } : undefined,
+  )) as {
     result?: { objectId?: unknown; subtype?: unknown }
     exceptionDetails?: unknown
   }
@@ -564,6 +587,202 @@ export async function evaluateObjectId(
   return typeof result.result?.objectId === "string"
     ? result.result.objectId
     : null
+}
+
+type FrameTreeNode = {
+  frame?: { id?: string; url?: string; name?: string; parentId?: string }
+  childFrames?: FrameTreeNode[]
+}
+
+function collectChildFrames(
+  node: FrameTreeNode | undefined,
+  out: { frameId: string; url: string; name: string }[],
+  isRoot = true,
+) {
+  if (!node) return
+  if (!isRoot && node.frame?.id) {
+    out.push({
+      frameId: node.frame.id,
+      url: String(node.frame.url ?? ""),
+      name: String(node.frame.name ?? ""),
+    })
+  }
+  for (const child of node.childFrames ?? []) {
+    collectChildFrames(child, out, false)
+  }
+}
+
+/**
+ * Resolves a child iframe target (supporting both same-process child frames
+ * and out-of-process opaque sandboxed OOPIFs) without weakening the iframe
+ * sandbox. Registers listeners BEFORE `Target.setAutoAttach` so existing OOPIF
+ * attach events are never missed, and deduplicates by frameId preferring OOPIF
+ * sessionId entries.
+ */
+export async function resolveChildFrame(
+  socket: CdpSocket,
+  match?: string,
+  deadline = Date.now() + 6000,
+): Promise<ChildFrameTarget> {
+  const oopifs = new Map<
+    string,
+    { frameId: string; url: string; title: string; sessionId: string }
+  >()
+  const contexts = new Map<string, number>()
+
+  const unsub = socket.onEvent?.((raw) => {
+    const msg = raw as {
+      method?: string
+      sessionId?: string
+      params?: Record<string, unknown>
+    } | null
+    if (!msg?.method) return
+    const params = msg.params ?? {}
+    if (msg.method === "Target.attachedToTarget") {
+      const info = params.targetInfo as
+        | { type?: string; targetId?: string; url?: string; title?: string }
+        | undefined
+      const sid = typeof params.sessionId === "string" ? params.sessionId : ""
+      if (info?.type === "iframe" && info.targetId && sid) {
+        oopifs.set(info.targetId, {
+          frameId: info.targetId,
+          url: String(info.url ?? ""),
+          title: String(info.title ?? ""),
+          sessionId: sid,
+        })
+      }
+    } else if (msg.method === "Runtime.executionContextCreated") {
+      const ctx = params.context as
+        | { id?: number; auxData?: { frameId?: string; isDefault?: boolean } }
+        | undefined
+      if (
+        ctx?.auxData?.isDefault &&
+        typeof ctx.auxData.frameId === "string" &&
+        typeof ctx.id === "number"
+      ) {
+        const key = `${msg.sessionId ?? ""}:${ctx.auxData.frameId}`
+        contexts.set(key, ctx.id)
+      }
+    }
+  })
+
+  try {
+    await socket
+      .call(
+        "Target.setAutoAttach",
+        { autoAttach: true, waitForDebuggerOnStart: false, flatten: true },
+        { timeoutMs: Math.max(500, deadline - Date.now()) },
+      )
+      .catch(() => undefined)
+    await socket
+      .call("Page.enable", undefined, {
+        timeoutMs: Math.max(500, deadline - Date.now()),
+      })
+      .catch(() => undefined)
+    const tree = (await socket.call("Page.getFrameTree", undefined, {
+      timeoutMs: Math.max(500, deadline - Date.now()),
+    })) as { frameTree?: FrameTreeNode }
+    const sameProcess: { frameId: string; url: string; name: string }[] = []
+    collectChildFrames(tree.frameTree, sameProcess, true)
+
+    // Deduplicate by frameId, preferring OOPIF sessionId entries.
+    const candidates: {
+      frameId: string
+      url: string
+      label: string
+      sessionId?: string
+    }[] = []
+    const seen = new Set<string>()
+    for (const o of oopifs.values()) {
+      seen.add(o.frameId)
+      candidates.push({
+        frameId: o.frameId,
+        url: o.url,
+        label: o.title,
+        sessionId: o.sessionId,
+      })
+    }
+    for (const f of sameProcess) {
+      if (seen.has(f.frameId)) continue
+      seen.add(f.frameId)
+      candidates.push({
+        frameId: f.frameId,
+        url: f.url,
+        label: f.name,
+      })
+    }
+
+    const filter = (match ?? "").trim().toLowerCase()
+    const picked = filter
+      ? candidates.find(
+          (c) =>
+            c.url.toLowerCase().includes(filter) ||
+            c.label.toLowerCase().includes(filter) ||
+            c.frameId.toLowerCase().includes(filter),
+        )
+      : candidates[0]
+
+    if (!picked) {
+      throw new Error(
+        filter
+          ? `no child iframe matching "${match}" on this page`
+          : "no child iframe found on this page",
+      )
+    }
+
+    if (picked.sessionId) {
+      await socket.call("Page.enable", undefined, {
+        timeoutMs: Math.max(500, deadline - Date.now()),
+        sessionId: picked.sessionId,
+      })
+      await socket.call("Runtime.enable", undefined, {
+        timeoutMs: Math.max(500, deadline - Date.now()),
+        sessionId: picked.sessionId,
+      })
+      const subTree = (await socket
+        .call("Page.getFrameTree", undefined, {
+          timeoutMs: Math.max(500, deadline - Date.now()),
+          sessionId: picked.sessionId,
+        })
+        .catch(() => null)) as { frameTree?: FrameTreeNode } | null
+      const realFrameId = subTree?.frameTree?.frame?.id ?? picked.frameId
+      const realUrl = subTree?.frameTree?.frame?.url ?? picked.url
+      const waitUntil = Math.min(deadline, Date.now() + 1500)
+      while (
+        !contexts.has(`${picked.sessionId}:${realFrameId}`) &&
+        Date.now() < waitUntil
+      ) {
+        await Bun.sleep(25)
+      }
+      return {
+        frameId: realFrameId,
+        url: realUrl,
+        sessionId: picked.sessionId,
+        contextId: contexts.get(`${picked.sessionId}:${realFrameId}`),
+      }
+    }
+
+    await socket.call("Runtime.enable", undefined, {
+      timeoutMs: Math.max(500, deadline - Date.now()),
+    })
+    const waitUntil = Math.min(deadline, Date.now() + 1500)
+    while (!contexts.has(`:${picked.frameId}`) && Date.now() < waitUntil) {
+      await Bun.sleep(25)
+    }
+    const contextId = contexts.get(`:${picked.frameId}`)
+    if (contextId === undefined) {
+      throw new Error(
+        `child iframe execution context unavailable for frame ${picked.frameId}`,
+      )
+    }
+    return {
+      frameId: picked.frameId,
+      url: picked.url,
+      contextId,
+    }
+  } finally {
+    unsub?.()
+  }
 }
 
 function singleLine(value: string) {

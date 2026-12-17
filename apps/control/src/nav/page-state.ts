@@ -1,5 +1,5 @@
 import type { ActionObservation } from "./action-observation"
-import type { CdpSocket } from "./cdp"
+import type { CdpSocket, ChildFrameTarget } from "./cdp"
 import {
   activeDialog,
   type DialogInfo,
@@ -101,6 +101,24 @@ type ProtocolEvent = {
     }
   }
 }
+type FrameTreeNode = {
+  frame?: { id?: string; loaderId?: string; url?: string }
+  childFrames?: FrameTreeNode[]
+}
+
+function findFrameInTree(
+  node: FrameTreeNode | undefined,
+  frameId: string,
+): { id?: string; loaderId?: string; url?: string } | null {
+  if (!node) return null
+  if (node.frame?.id === frameId) return node.frame
+  for (const child of node.childFrames ?? []) {
+    const hit = findFrameInTree(child, frameId)
+    if (hit) return hit
+  }
+  return null
+}
+
 type RuntimeResult = {
   result?: { value?: unknown }
   exceptionDetails?: { text?: string; exception?: { description?: string } }
@@ -126,6 +144,7 @@ export class PageSession {
   private withinDocument = 0
   private loaded = new Set<string>()
   private dialogWaiters = new Set<() => void>()
+  private initialized = false
 
   constructor(
     readonly socket: CdpSocket,
@@ -133,21 +152,40 @@ export class PageSession {
     private remoteDialog: () => DialogRecord | null = () => null,
     private initialUrl = "",
     readonly startedAt = Date.now(),
+    readonly frameTarget?: ChildFrameTarget,
   ) {
     this.dialogRecord = newDialogRecord(binding)
+    if (frameTarget) {
+      this.frame = { id: frameTarget.frameId, loaderId: "", url: frameTarget.url }
+      if (frameTarget.contextId !== undefined) {
+        this.contexts.set(frameTarget.frameId, { id: frameTarget.contextId })
+      }
+    }
     this.unsubscribe = socket.onEvent?.((raw) => this.receive(raw))
   }
 
   receive(raw: unknown) {
-    const message = raw as ProtocolEvent | null
+    const message = raw as (ProtocolEvent & { sessionId?: string }) | null
+    const expectedSession = this.frameTarget?.sessionId
+    if (expectedSession) {
+      if (message?.sessionId !== expectedSession) return
+    } else if (message?.sessionId) {
+      return
+    }
     const params = message?.params ?? {}
     const dialog = observeDialog(this.dialogRecord, raw)
     if (dialog) {
       this.dialogRecord = dialog
       for (const wake of this.dialogWaiters) wake()
     }
-    if (message?.method === "Page.frameNavigated" && !params.frame?.parentId)
-      this.setFrame(params.frame)
+    if (message?.method === "Page.frameNavigated") {
+      if (this.frameTarget && !this.frameTarget.sessionId) {
+        if (params.frame?.id === this.frameTarget.frameId)
+          this.setFrame(params.frame)
+      } else if (!params.frame?.parentId) {
+        this.setFrame(params.frame)
+      }
+    }
     if (
       message?.method === "Page.navigatedWithinDocument" &&
       this.frame &&
@@ -310,7 +348,12 @@ export class PageSession {
         this.receipt("unknown", "observation_deadline"),
       )
     const result = this.socket
-      .call(method, params, { timeoutMs: deadline - Date.now() })
+      .call(method, params, {
+        timeoutMs: deadline - Date.now(),
+        ...(this.frameTarget?.sessionId
+          ? { sessionId: this.frameTarget.sessionId }
+          : {}),
+      })
       .then(
         (value) => ({ ok: true as const, value }),
         (error) => ({ ok: false as const, error }),
@@ -363,8 +406,15 @@ export class PageSession {
   }
 
   async initialize(deadline: number) {
+    if (this.initialized) return
     await this.call("Page.enable", undefined, deadline)
-    await this.call("Inspector.enable", undefined, deadline)
+    if (this.frameTarget) {
+      await this.call("Inspector.enable", undefined, deadline).catch(
+        () => undefined,
+      )
+    } else {
+      await this.call("Inspector.enable", undefined, deadline)
+    }
     await this.call("Runtime.enable", undefined, deadline)
     await this.call(
       "Page.setLifecycleEventsEnabled",
@@ -372,6 +422,43 @@ export class PageSession {
       deadline,
     )
     await this.refreshFrame(deadline)
+    this.initialized = true
+  }
+
+  /**
+   * Returns live evaluation target options (`sessionId` / `contextId`).
+   * For same-process child frames, fails closed if the child frame has no
+   * default execution context so execution can never leak into the main frame.
+   */
+  evalTargetOptions(): { sessionId?: string; contextId?: number } | undefined {
+    if (!this.frameTarget) return undefined
+    if (this.frameTarget.sessionId) {
+      return { sessionId: this.frameTarget.sessionId }
+    }
+    const ctx = this.frame ? this.contexts.get(this.frame.id) : undefined
+    if (!ctx) {
+      throw new Error(
+        `child iframe execution context unavailable for frame ${this.frameTarget.frameId}`,
+      )
+    }
+    return { contextId: ctx.id }
+  }
+
+  private async requireChildContext(
+    deadline: number,
+  ): Promise<Record<string, unknown>> {
+    if (!this.frameTarget || this.frameTarget.sessionId) return {}
+    const waitUntil = Math.min(deadline, Date.now() + 1000)
+    for (;;) {
+      const ctx = this.context()
+      if (Object.keys(ctx).length > 0) return ctx
+      if (Date.now() >= waitUntil) {
+        throw new BrowserOperationError(
+          this.receipt("unknown", "child_frame_context_unavailable"),
+        )
+      }
+      await Bun.sleep(25)
+    }
   }
 
   private async refreshFrame(deadline: number) {
@@ -379,8 +466,13 @@ export class PageSession {
       "Page.getFrameTree",
       undefined,
       deadline,
-    )) as { frameTree?: { frame?: unknown } }
-    this.setFrame(tree.frameTree?.frame)
+    )) as { frameTree?: FrameTreeNode }
+    if (this.frameTarget && !this.frameTarget.sessionId) {
+      const child = findFrameInTree(tree.frameTree, this.frameTarget.frameId)
+      if (child) this.setFrame(child)
+    } else {
+      this.setFrame(tree.frameTree?.frame)
+    }
   }
 
   private context() {
@@ -423,14 +515,21 @@ export class PageSession {
           continue
         }
         const loader = this.frame?.loaderId
-        // Omitted context selects this inspected page's current main world.
-        // Reusing a cached numeric id here can read a previous document.
+        const evalParams: Record<string, unknown> = {
+          expression: readExpression(probe),
+          returnByValue: true,
+        }
+        if (this.frameTarget && !this.frameTarget.sessionId) {
+          const ctx = this.context()
+          if (Object.keys(ctx).length === 0) {
+            await Bun.sleep(50)
+            continue
+          }
+          Object.assign(evalParams, ctx)
+        }
         const result = (await this.call(
           "Runtime.evaluate",
-          {
-            expression: readExpression(probe),
-            returnByValue: true,
-          },
+          evalParams,
           deadline,
         )) as RuntimeResult
         if (result.exceptionDetails)
@@ -506,7 +605,23 @@ export class PageSession {
       await this.initialize(deadline)
       const previous = this.frame?.loaderId
       this.dispatch = "unknown"
-      await this.call("Page.reload", { ignoreCache: fresh }, deadline)
+      if (this.frameTarget) {
+        // Chromium Page.reload is top-level only; reload child frames via
+        // location.reload() inside the target frame context (fail closed if
+        // same-process child context is missing — never reload the parent!).
+        const childCtx = await this.requireChildContext(deadline)
+        await this.call(
+          "Runtime.evaluate",
+          {
+            expression: "location.reload()",
+            returnByValue: true,
+            ...childCtx,
+          },
+          deadline,
+        )
+      } else {
+        await this.call("Page.reload", { ignoreCache: fresh }, deadline)
+      }
       this.dispatch = "acknowledged"
       await this.read(probe, deadline, { wait: true, changedFrom: previous })
       return this.receipt("ready")
@@ -519,13 +634,17 @@ export class PageSession {
     await this.initialize(deadline)
     this.dispatch = "unknown"
     try {
+      const ctxParams =
+        this.frameTarget && !this.frameTarget.sessionId
+          ? await this.requireChildContext(deadline)
+          : this.context()
       const result = (await this.call(
         "Runtime.evaluate",
         {
           expression,
           returnByValue: true,
           awaitPromise: true,
-          ...this.context(),
+          ...ctxParams,
         },
         deadline,
       )) as RuntimeResult

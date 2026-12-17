@@ -4,6 +4,7 @@ import { requestMedia } from "./media"
 import {
   boundCdpPort,
   type CdpSocket,
+  type ChildFrameTarget,
   clearActiveTabId,
   evaluate,
   fetchBrowserEpoch,
@@ -14,6 +15,7 @@ import {
   present,
   readActiveTabId,
   recordBrowserEpoch,
+  resolveChildFrame,
   writeActiveTabId,
 } from "./cdp"
 import {
@@ -62,7 +64,7 @@ import {
 } from "./viewport"
 
 export const USAGE =
-  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url | back | forward | reload [--fresh] | cache clear [--origin URL] [--cookies] [--reload] | console [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [N] | metrics | dom | eval [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
+  "usage: chrome.ts PORT SESSION navigate URL | tab [list [--full]|new [URL]|close [N] [--last]|switch N] | newtab URL | tabs [--full] | switch N | closetab [N] [--last] | dialog stay|leave [--text TEXT] | url [--frame[=MATCH]] | back | forward | reload [--fresh] [--frame[=MATCH]] | cache clear [--origin URL] [--cookies] [--reload] | console [--frame] [--level L] [--all | --since ISO|+5m] [--origin URL] [--limit N] [--clear] | network [--frame] [N] [--body] | metrics | dom | eval [--frame[=MATCH]] [--raw] [--timeout SECONDS] JS | storage idb ORIGIN [DB [STORE]] [--limit N] | viewport [list | mobile [PRESET] | PRESET | WxH [--dpr N] [--landscape] [--desktop] | rotate | off]"
 
 export type PageState = {
   url: string
@@ -85,6 +87,7 @@ export async function observePageSocket(
   target: { id: string; url: string },
   socket: CdpSocket,
   startedAt = Date.now(),
+  frameTarget?: ChildFrameTarget,
 ) {
   const binding = {
     targetId: target.id,
@@ -97,6 +100,7 @@ export async function observePageSocket(
     () => (session ? readDialogRecord(eventsDir(session), binding) : null),
     target.url,
     startedAt,
+    frameTarget,
   )
 }
 
@@ -564,10 +568,35 @@ export async function navigate(
   }
 }
 
-async function current(port: number, session?: string): Promise<PageState> {
+function frameFilterFrom(flags: Record<string, string | boolean>): {
+  enabled: boolean
+  match?: string
+} {
+  if (flags.frame === true) return { enabled: true }
+  if (typeof flags.frame === "string")
+    return { enabled: true, match: flags.frame }
+  return { enabled: false }
+}
+
+async function current(
+  port: number,
+  session?: string,
+  frame?: { enabled: boolean; match?: string },
+): Promise<PageState> {
   const { socket } = await resolvePage(port, session)
   try {
-    const state = await readState(socket)
+    let state: PageState
+    if (frame?.enabled) {
+      const child = await resolveChildFrame(socket, frame.match)
+      const raw = await evaluate(socket, STATE_SCRIPT, {
+        sessionId: child.sessionId,
+        contextId: child.sessionId ? undefined : child.contextId,
+      }).catch(() => ({ url: child.url, title: "", readyState: "unknown" }))
+      state = shapeState(raw)
+      if (!state.url && child.url) state.url = redactBrowserUrl(child.url)
+    } else {
+      state = await readState(socket)
+    }
     // A resumed turn learns here that the browser relaunched (its saved
     // in-memory page state is gone) instead of mistaking about:blank for
     // the workflow's own page (#108).
@@ -602,6 +631,7 @@ async function reload(
   port: number,
   session?: string,
   fresh?: boolean,
+  frame?: { enabled: boolean; match?: string },
 ): Promise<PageState> {
   const deadline = Date.now() + NAVIGATION_BUDGET_MS
   const { socket, target } = await resolvePage(
@@ -609,12 +639,22 @@ async function reload(
     session,
     Math.max(1, deadline - Date.now()),
   )
+  let frameTarget: ChildFrameTarget | undefined
+  try {
+    if (frame?.enabled) {
+      frameTarget = await resolveChildFrame(socket, frame.match, deadline)
+    }
+  } catch (err) {
+    socket.close()
+    throw err
+  }
   const page = await observePageSocket(
     port,
     session,
     target,
     socket,
     deadline - NAVIGATION_BUDGET_MS,
+    frameTarget,
   )
   try {
     return await page.reload(STATE_SCRIPT, deadline, fresh)
@@ -1025,6 +1065,21 @@ async function waitLoaderChange(
 // `console --level error --limit 20` and `network --filter api --limit 10 3
 // --body` parse the same way: --key VALUE pairs, bare --flags, everything
 // else is positional (the request index for network).
+// Bare flags that never consume a following space-separated positional token.
+// `--flag=VALUE` still works for all flags because `item.indexOf("=")` runs first.
+const BOOLEAN_FLAGS = new Set([
+  "frame",
+  "raw",
+  "full",
+  "clear",
+  "body",
+  "last",
+  "fresh",
+  "cookies",
+  "reload",
+  "all",
+])
+
 export function flagsFrom(argv: string[]): {
   positional: string[]
   flags: Record<string, string | boolean>
@@ -1042,11 +1097,16 @@ export function flagsFrom(argv: string[]): {
       flags[item.slice(2, eq)] = item.slice(eq + 1)
       continue
     }
+    const name = item.slice(2)
+    if (BOOLEAN_FLAGS.has(name)) {
+      flags[name] = true
+      continue
+    }
     const next = argv[index + 1]
     if (next !== undefined && !next.startsWith("--")) {
-      flags[item.slice(2)] = next
+      flags[name] = next
       index += 1
-    } else flags[item.slice(2)] = true
+    } else flags[name] = true
   }
   return { positional, flags }
 }
@@ -1186,6 +1246,7 @@ export async function consoleCmd(
     {
       ...(since !== undefined ? { since } : {}),
       ...(request.origin ? { origin: request.origin } : {}),
+      ...(flags.frame !== undefined ? { frame: "child" as const } : {}),
     },
   )
   return {
@@ -1253,10 +1314,15 @@ async function fetchBody(
   session: string,
   requestId: string,
   mime: string,
+  sessionId?: string,
 ): Promise<{ body: string; bodyBytes?: number }> {
   const dir = eventsDir(session)
   const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
-  writeBodyRequest(dir, { nonce, requestId })
+  writeBodyRequest(dir, {
+    nonce,
+    requestId,
+    ...(sessionId ? { sessionId } : {}),
+  })
   const deadline = Date.now() + 8000
   for (;;) {
     if (Date.now() > deadline)
@@ -1306,6 +1372,7 @@ async function networkCmd(
     return { cleared: true }
   }
   const filter = typeof flags.filter === "string" ? flags.filter : ""
+  const frameFilter = flags.frame !== undefined ? ("child" as const) : undefined
   const index = positional[0]
   if (index !== undefined) {
     const which = Number(index)
@@ -1313,7 +1380,7 @@ async function networkCmd(
       throw new Error(`bad request index ${index}`)
     // The detail view recomputes the same last-25 window `network` prints, so
     // the printed `n` stays meaningful.
-    const list = readNetwork(file, filter, 25)
+    const list = readNetwork(file, filter, 25, frameFilter)
     const record = list[which - 1]
     if (!record)
       throw new Error(
@@ -1334,12 +1401,15 @@ async function networkCmd(
       responseHeaders: record.responseHeaders,
     }
     if (flags.body === true)
-      Object.assign(out, await fetchBody(session, record.id, record.mime ?? ""))
+      Object.assign(
+        out,
+        await fetchBody(session, record.id, record.mime ?? "", record.sessionId),
+      )
     return out
   }
   const limit = numFlag(flags, "limit", 25)
   return {
-    requests: readNetwork(file, filter, limit).map((row, i) => ({
+    requests: readNetwork(file, filter, limit, frameFilter).map((row, i) => ({
       n: i + 1,
       method: row.method,
       url: row.url,
@@ -1595,8 +1665,29 @@ async function evalCmd(
 ): Promise<Record<string, unknown>> {
   const { expression, raw, timeoutMs } = evalRequest(positional, flags)
   if (!expression.trim()) throw new Error("eval needs a JavaScript expression")
+  const frame = frameFilterFrom(flags)
   const { target, socket } = await resolvePage(port, session, timeoutMs)
-  const page = await observePageSocket(port, session, target, socket)
+  let frameTarget: ChildFrameTarget | undefined
+  try {
+    if (frame.enabled) {
+      frameTarget = await resolveChildFrame(
+        socket,
+        frame.match,
+        Date.now() + timeoutMs,
+      )
+    }
+  } catch (err) {
+    socket.close()
+    throw err
+  }
+  const page = await observePageSocket(
+    port,
+    session,
+    target,
+    socket,
+    Date.now(),
+    frameTarget,
+  )
   try {
     const value = await page
       .evalOnce(expression, Date.now() + timeoutMs)
@@ -2099,13 +2190,15 @@ async function main() {
     state = answered.receipt
     receiptExit = answered.exitCode
   } else if (verb === "url")
-    state = await onScreen(() => current(port, session))
+    state = await onScreen(() => current(port, session, frameFilterFrom(flags)))
   else if (verb === "back")
     state = await onScreen(() => history(port, session, -1))
   else if (verb === "forward")
     state = await onScreen(() => history(port, session, 1))
   else if (verb === "reload")
-    state = await onScreen(() => reload(port, session, flags.fresh === true))
+    state = await onScreen(() =>
+      reload(port, session, flags.fresh === true, frameFilterFrom(flags)),
+    )
   else if (verb === "console") state = await consoleCmd(port, session, flags)
   else if (verb === "network")
     state = await withHeal(session, () => networkCmd(session, args, flags))

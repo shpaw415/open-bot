@@ -1,183 +1,945 @@
-type Options = {
+export type AuthMode = "owner" | "public" | "expired"
+
+export type DevPermissions = {
+  storage: "allow" | "deny"
+  database: "allow" | "deny"
+  agent: "deny" | "sent" | "queued"
+  modal: "allow" | "deny"
+  floating: "allow" | "deny"
+  vault: "allow" | "deny"
+  resources: "allow" | "cancel" | "deny"
+  media: "deny" | "allow"
+  presence: "allow" | "deny"
+}
+
+export type DevRouteOption = {
+  label: string
+  path: string
+  actionId: string
+}
+
+export type DevSimState = {
+  path: string
+  actionId: string
+  authMode: AuthMode
+  language: "en" | "fr"
+  thread: string
+  theme: "light" | "dark"
+  viewport: string
+  stageOnly: boolean
+  permissions: DevPermissions
+}
+
+export type Options = {
   pluginId: string
   actionId: string
   hasDatabase: boolean
   frozen: boolean
+  framePrefix?: string
+  routes?: DevRouteOption[]
+  initialState?: Partial<DevSimState>
+  eventsUrl?: string
+  bridgeEventUrl?: string
+  controlUrl?: string
+  tabContextId?: string
+}
+
+const DEFAULT_PERMISSIONS: DevPermissions = {
+  storage: "allow",
+  database: "allow",
+  agent: "deny",
+  modal: "allow",
+  floating: "allow",
+  vault: "allow",
+  resources: "cancel",
+  media: "deny",
+  presence: "allow",
+}
+
+export function defaultSimState(opts: {
+  actionId?: string
+  path?: string
+}): DevSimState {
+  return {
+    path: opts.path ?? "/",
+    actionId: opts.actionId ?? "",
+    authMode: "owner",
+    language: "en",
+    thread: "dev-a",
+    theme: "light",
+    viewport: "100%",
+    stageOnly: false,
+    permissions: { ...DEFAULT_PERMISSIONS },
+  }
 }
 
 // Serialized into the page. Keep all runtime dependencies inside this function.
-function host({ pluginId, actionId, hasDatabase, frozen }: Options) {
-  const el = (id: string) => document.getElementById(id)!
-  const select = (id: string) => el(id) as HTMLSelectElement
-  const thread = select('thread')
-  const theme = select('theme')
-  const viewport = select('viewport')
-  const agent = select('agent')
-  const events = el('events')
-  let frame = document.querySelector('iframe')!
+function host(cfg: {
+  pluginId: string
+  actionId: string
+  hasDatabase: boolean
+  frozen: boolean
+  framePrefix: string
+  routes: DevRouteOption[]
+  state: DevSimState
+  eventsUrl: string
+  bridgeEventUrl: string
+  controlUrl: string
+  tabContextId: string
+}) {
+  const {
+    pluginId,
+    hasDatabase,
+    frozen,
+    framePrefix,
+    eventsUrl,
+    bridgeEventUrl,
+    controlUrl,
+    tabContextId,
+  } = cfg
+  const state = cfg.state
+  const el = (id: string) => document.getElementById(id)
+  const select = (id: string) => el(id) as HTMLSelectElement | null
+  const thread = select("thread")!
+  const theme = select("theme")!
+  const viewport = select("viewport")!
+  const agent = select("agent")!
+  const storageSel = select("storage")!
+  const dbSel = select("database")!
+  const authSel = select("authMode")
+  const langSel = select("language")
+  const routeSel = select("route")
+  const modalSel = select("modal")
+  const vaultSel = select("vault")
+  const resSel = select("resources")
+  const events = el("events")!
+  let frame = document.querySelector("iframe")!
   let suspended = false
   let seq = 0
-  el('identity').textContent = [pluginId, actionId].filter(Boolean).join(' / ')
+  let currentPath = state.path || "/"
+  let currentActionId = state.actionId ?? cfg.actionId ?? ""
+  const suppressedEventIds = new Set<string>()
+  let eventNonce = 0
+  const checkpoints = new Map<string, unknown>()
+  const modalPayloads = new Map<string, unknown>()
+
+  const THREAD_META: Record<
+    string,
+    {
+      title: string
+      persona: string | null
+      folder: { id: string; name: string }
+      project: { slug: string; id: string; name: string; inherited: boolean }
+    }
+  > = {
+    "dev-a": {
+      title: "Launch plan",
+      persona: "assistant",
+      folder: { id: "fld-launch", name: "Launch" },
+      project: {
+        slug: "launch-app",
+        id: "prj-launch",
+        name: "Launch App",
+        inherited: false,
+      },
+    },
+    "dev-b": {
+      title: "Design review",
+      persona: "designer",
+      folder: { id: "fld-design", name: "Design" },
+      project: {
+        slug: "design-kit",
+        id: "prj-design",
+        name: "Design Kit",
+        inherited: true,
+      },
+    },
+  }
+
+  function applyStateToControls(next: DevSimState) {
+    currentPath = next.path || "/"
+    currentActionId = next.actionId ?? ""
+    Object.assign(state.permissions, next.permissions)
+    if (thread && thread.value !== next.thread) thread.value = next.thread
+    if (theme && theme.value !== next.theme) theme.value = next.theme
+    if (viewport && viewport.value !== next.viewport) viewport.value = next.viewport
+    if (authSel && authSel.value !== next.authMode) authSel.value = next.authMode
+    if (langSel && langSel.value !== next.language) langSel.value = next.language
+    if (agent && agent.value !== next.permissions.agent) agent.value = next.permissions.agent
+    if (storageSel && storageSel.value !== next.permissions.storage)
+      storageSel.value = next.permissions.storage
+    if (dbSel && dbSel.value !== next.permissions.database)
+      dbSel.value = next.permissions.database
+    if (modalSel && modalSel.value !== next.permissions.modal)
+      modalSel.value = next.permissions.modal
+    if (vaultSel && vaultSel.value !== next.permissions.vault)
+      vaultSel.value = next.permissions.vault
+    if (resSel && resSel.value !== next.permissions.resources)
+      resSel.value = next.permissions.resources
+    if (routeSel) {
+      const targetKey = currentPath + "|" + currentActionId
+      if (routeSel.value !== targetKey) routeSel.value = targetKey
+    }
+    if (document.body) {
+      if (next.stageOnly) document.body.dataset.stage = "1"
+      else delete document.body.dataset.stage
+    }
+    if (frame.style) {
+      frame.style.width = next.stageOnly ? "100%" : next.viewport || "100%"
+    }
+    const idEl = el("identity")
+    if (idEl) idEl.textContent = [pluginId, currentActionId].filter(Boolean).join(" / ")
+  }
+
+  applyStateToControls(state)
 
   function inspect(label: string, data: unknown) {
-    const row = document.createElement('details')
-    const title = document.createElement('summary')
-    const body = document.createElement('pre')
-    title.textContent = new Date().toISOString().slice(11, 19) + '  ' + label.slice(0, 80)
+    const row = document.createElement("details")
+    const title = document.createElement("summary")
+    const body = document.createElement("pre")
+    title.textContent = new Date().toISOString().slice(11, 19) + "  " + label.slice(0, 80)
     try {
       let budget = 300
-      const text = JSON.stringify(data, (_, v) => {
-        if (--budget < 0) throw new Error('large event')
-        return typeof v === 'string' && v.length > 1024 ? v.slice(0, 1024) + '…' : v
-      }, 2)
-      body.textContent = text.length > 4096 ? text.slice(0, 4096) + '…' : text
+      const text = JSON.stringify(
+        data,
+        (_, v) => {
+          if (--budget < 0) throw new Error("large event")
+          return typeof v === "string" && v.length > 1024 ? v.slice(0, 1024) + "…" : v
+        },
+        2,
+      )
+      body.textContent = text.length > 4096 ? text.slice(0, 4096) + "…" : text
     } catch {
-      body.textContent = 'Preview unavailable: large or non-JSON event.'
+      body.textContent = "Preview unavailable: large or non-JSON event."
     }
     row.append(title, body)
     events.prepend(row)
     if (events.childElementCount > 100) events.lastElementChild!.remove()
   }
 
-  function send(label: string, data: object) {
-    const envelope = { source: 'open-bot-shell', ...data }
-    frame.contentWindow?.postMessage(envelope, '*')
-    inspect('→ ' + label, envelope)
-  }
-  function currentThread() {
-    const option = thread.selectedOptions[0]!
-    return thread.value ? { id: thread.value, title: option.text, persona: option.dataset.persona || null } : null
-  }
-  function context() {
-    send('ob-context', { type: 'ob-context', context: {
-      plugin: { id: pluginId || null }, action: { id: actionId || null }, thread: currentThread(),
-    } })
-  }
-  function colors() {
-    const mode = theme.value
-    const tokens = mode === 'dark'
-      ? { background:'#111827', surface:'#1f2937', text:'#f9fafb', muted:'#bac6d6', border:'#475569', accent:'#5eead4', primary:'#93c5fd' }
-      : { background:'#f8fafc', surface:'#ffffff', text:'#111827', muted:'#475569', border:'#cbd5e1', accent:'#047857', primary:'#1d4ed8' }
-    send('ob-theme', { type: 'ob-theme', mode, tokens })
-  }
-  function visibility() {
-    const visible = !suspended && !document.hidden
-    send('ob-window', { type: 'ob-window', state: { visible, active: visible, split: !!actionId } })
-  }
-  function capabilities() {
-    const names = ['pane', 'pane.setWidth']
-    if (select('storage').value === 'allow') names.push('storage', 'storage.get', 'storage.set', 'storage.remove', 'storage.keys')
-    if (thread.value && agent.value !== 'deny') names.push('agent', 'agent.request')
-    send('ob-capabilities', { type: 'ob-capabilities', capabilities: names })
+  const local: RequestInit = {
+    credentials: "omit",
+    redirect: "error",
+    mode: "same-origin",
+    cache: "no-store",
   }
 
-  const local: RequestInit = { credentials: 'omit', redirect: 'error', mode: 'same-origin', cache: 'no-store' }
-  const fail = (code: string, message: string) => ({ ok: false, error: { code, message } })
-  async function post(path: './db' | './storage', payload: unknown) {
-    try {
-      const response = await fetch(path, {
-        ...local, method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload), signal: AbortSignal.timeout(20000),
-      })
-      const result = await response.json() as { ok: boolean; value?: unknown; error?: {code: string; message: string} | string }
-      if (response.ok && result.ok === true) return { ok: true, value: result.value }
-      if (typeof result.error === 'string') return fail('unavailable', result.error)
-      if (result.error?.code) return fail(result.error.code, result.error.message || result.error.code)
-    } catch { /* A failed write must not be replayed. */ }
-    return fail('unavailable', 'No valid response from ' + path)
+  function reportBridgeEvent(
+    dir: "in" | "out",
+    type: string,
+    ok?: boolean,
+    code?: string,
+  ) {
+    if (!bridgeEventUrl) return
+    void fetch(bridgeEventUrl, {
+      ...local,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ dir, type, ok, code }),
+    }).catch(() => {})
   }
-  async function handle(message: Record<string, unknown>) {
-    switch (message.type) {
-      case 'agent-request':
-        if (agent.value === 'deny') return fail('permission_denied', 'Agent requests disabled')
-        if (!thread.value || message.thread !== thread.value) return fail('thread_changed', 'Select the current thread')
-        if (typeof message.text !== 'string' || !message.text.trim()) return fail('invalid_request', 'Missing text')
-        return { ok: true, value: { status: agent.value } }
-      case 'storage-get': case 'storage-set': case 'storage-remove': case 'storage-keys':
-        if (select('storage').value !== 'allow') return fail('permission_denied', 'Storage disabled')
-        return post('./storage', { message, thread: thread.value || null })
-      case 'db-status': case 'db-query': case 'db-write': case 'db-sync':
-        if (!hasDatabase) return fail('unavailable', 'No database declared')
-        if (select('database').value !== 'allow') return fail('permission_denied', 'Database disabled')
-        return post('./db', message)
-      case 'pane-width': {
-        const width = message.width
-        if (typeof width !== 'number' || !(width >= .25 && width <= .75)) return fail('invalid_width', 'Expected 0.25–0.75')
-        viewport.value = 'pane'
-        frame.style.width = width * 100 + '%'
-        return { ok: true }
+
+  function send(label: string, data: object) {
+    const envelope = { source: "open-bot-shell", ...data }
+    frame.contentWindow?.postMessage(envelope, "*")
+    inspect("→ " + label, envelope)
+  }
+
+  function currentThread() {
+    const option = thread.selectedOptions?.[0]
+    if (!thread.value) return null
+    const meta = THREAD_META[thread.value]
+    if (meta) {
+      return {
+        id: thread.value,
+        title: option?.text || meta.title,
+        persona: option?.dataset?.persona || meta.persona,
+        folder: meta.folder,
+        project: meta.project,
       }
-      default: return fail('unavailable', 'Unsupported in the local simulator')
+    }
+    return {
+      id: thread.value,
+      title: option?.text || thread.value,
+      persona: option?.dataset?.persona || null,
     }
   }
-  window.addEventListener('message', async event => {
+
+  function context() {
+    send("ob-context", {
+      type: "ob-context",
+      context: {
+        plugin: { id: pluginId || null },
+        action: { id: currentActionId || null },
+        thread: currentThread(),
+      },
+    })
+  }
+
+  function colors() {
+    const mode = theme.value === "dark" ? "dark" : "light"
+    const tokens =
+      mode === "dark"
+        ? {
+            background: "#111827",
+            surface: "#1f2937",
+            text: "#f9fafb",
+            muted: "#bac6d6",
+            border: "#475569",
+            accent: "#5eead4",
+            primary: "#93c5fd",
+          }
+        : {
+            background: "#f8fafc",
+            surface: "#ffffff",
+            text: "#111827",
+            muted: "#475569",
+            border: "#cbd5e1",
+            accent: "#047857",
+            primary: "#1d4ed8",
+          }
+    send("ob-theme", { type: "ob-theme", mode, tokens })
+  }
+
+  function visibility() {
+    const visible = !suspended && !document.hidden
+    send("ob-window", {
+      type: "ob-window",
+      state: { visible, active: visible, split: !!currentActionId },
+    })
+  }
+
+  function perm(name: keyof DevPermissions): string {
+    if (name === "storage") return storageSel.value
+    if (name === "database") return dbSel.value
+    if (name === "agent") return agent.value
+    if (name === "modal") return modalSel?.value ?? state.permissions.modal
+    if (name === "vault") return vaultSel?.value ?? state.permissions.vault
+    if (name === "resources") return resSel?.value ?? state.permissions.resources
+    return state.permissions[name]
+  }
+
+  function capabilities() {
+    const names = [
+      "pane",
+      "pane.navigate",
+      "pane.setWidth",
+      "pane.close",
+      "window",
+      "window.open",
+      "window.focus",
+      "window.maximize",
+      "window.close",
+      "window.save",
+      "window.restore",
+      "window.status",
+    ]
+    if (perm("storage") === "allow") {
+      names.push(
+        "storage",
+        "storage.get",
+        "storage.set",
+        "storage.remove",
+        "storage.keys",
+      )
+    }
+    if (thread.value && perm("agent") !== "deny") {
+      names.push("agent", "agent.request")
+    }
+    if (perm("modal") === "allow") {
+      names.push(
+        "modal",
+        "modal.open",
+        "modal.getData",
+        "modal.submit",
+        "modal.close",
+      )
+    }
+    if (perm("floating") === "allow") {
+      names.push(
+        "floating",
+        "floating.expand",
+        "floating.collapse",
+        "floating.resize",
+        "floating.hide",
+        "floating.onExpand",
+        "floating.onCollapse",
+        "floating.onVisibilityChange",
+        "fab",
+        "fab.update",
+        "fab.hide",
+        "fab.show",
+        "fab.reset",
+      )
+    }
+    if (perm("presence") === "allow") {
+      names.push("presence", "user", "user.presence")
+    }
+    if (perm("vault") === "allow") {
+      names.push("vault", "vault.request")
+    }
+    if (perm("resources") !== "deny") {
+      names.push(
+        "resources",
+        "resources.pickFile",
+        "resources.pickFolder",
+        "resources.share",
+      )
+    }
+    send("ob-capabilities", { type: "ob-capabilities", capabilities: names })
+  }
+
+  const fail = (code: string, message: string) => ({
+    ok: false as const,
+    error: { code, message },
+  })
+
+  async function post(path: "./db" | "./storage", payload: unknown) {
+    try {
+      const response = await fetch(path, {
+        ...local,
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal: AbortSignal.timeout(20000),
+      })
+      const result = (await response.json()) as {
+        ok: boolean
+        value?: unknown
+        error?: { code: string; message: string } | string
+      }
+      if (response.ok && result.ok === true) return { ok: true as const, value: result.value }
+      if (typeof result.error === "string") return fail("unavailable", result.error)
+      if (result.error?.code)
+        return fail(result.error.code, result.error.message || result.error.code)
+    } catch {
+      /* A failed write must not be replayed. */
+    }
+    return fail("unavailable", "No valid response from " + path)
+  }
+
+  function handleSurface(message: Record<string, unknown>) {
+    const op = String(message.op ?? "")
+    const opts = (message.opts ?? {}) as Record<string, unknown>
+    switch (op) {
+      case "open": {
+        if (perm("modal") !== "allow")
+          return fail("permission_denied", "Modals disabled")
+        const id = String(opts.id ?? "")
+        modalPayloads.set(id, opts.data ?? null)
+        return { ok: true as const, value: { status: "submitted", data: opts.data ?? null } }
+      }
+      case "getData": {
+        if (perm("modal") !== "allow")
+          return fail("permission_denied", "Modals disabled")
+        const first = modalPayloads.values().next()
+        return { ok: true as const, value: first.done ? null : first.value }
+      }
+      case "submit":
+      case "close": {
+        if (perm("modal") !== "allow")
+          return fail("permission_denied", "Modals disabled")
+        return { ok: true as const, value: { ok: true } }
+      }
+      case "expand":
+      case "collapse":
+      case "hide":
+      case "resize":
+      case "update": {
+        if (perm("floating") !== "allow")
+          return fail("permission_denied", "Floating surface disabled")
+        return { ok: true as const, value: { ok: true } }
+      }
+      case "presence": {
+        if (perm("presence") !== "allow")
+          return fail("permission_denied", "Presence disabled")
+        return {
+          ok: true as const,
+          value: { online: true, active: !suspended },
+        }
+      }
+      default:
+        return fail("unavailable", "Unsupported surface op: " + op)
+    }
+  }
+
+  async function handle(message: Record<string, unknown>) {
+    switch (message.type) {
+      case "agent-request":
+        if (perm("agent") === "deny")
+          return fail("permission_denied", "Agent requests disabled")
+        if (!thread.value || message.thread !== thread.value)
+          return fail("thread_changed", "Select the current thread")
+        if (typeof message.text !== "string" || !message.text.trim())
+          return fail("invalid_request", "Missing text")
+        return { ok: true as const, value: { status: perm("agent") } }
+      case "storage-get":
+      case "storage-set":
+      case "storage-remove":
+      case "storage-keys":
+        if (perm("storage") !== "allow")
+          return fail("permission_denied", "Storage disabled")
+        return post("./storage", { message, thread: thread.value || null })
+      case "db-status":
+      case "db-query":
+      case "db-write":
+      case "db-sync":
+        if (!hasDatabase) return fail("unavailable", "No database declared")
+        if (perm("database") !== "allow")
+          return fail("permission_denied", "Database disabled")
+        return post("./db", message)
+      case "pane-width": {
+        const width = message.width
+        if (typeof width !== "number" || !(width >= 0.25 && width <= 0.75))
+          return fail("invalid_width", "Expected 0.25–0.75")
+        viewport.value = "pane"
+        if (frame.style) frame.style.width = width * 100 + "%"
+        return { ok: true as const }
+      }
+      case "pane-navigate": {
+        const raw = String(message.path ?? "/")
+        const cleanRaw = raw.startsWith("/") ? raw : "/" + raw
+        const rawPathPart = cleanRaw.split(/[?#]/, 1)[0] ?? ""
+        let decoded = rawPathPart
+        let valid = !cleanRaw.startsWith("//")
+        for (let pass = 0; valid && pass < 4; pass++) {
+          if (!decoded.includes("%")) break
+          try {
+            const next = decodeURIComponent(decoded)
+            if (next === decoded) break
+            decoded = next
+          } catch {
+            valid = false
+          }
+        }
+        if (
+          !valid ||
+          !decoded.startsWith("/") ||
+          decoded.startsWith("//") ||
+          decoded.includes("..") ||
+          decoded.includes("\\") ||
+          /[\u0000-\u001f\u007f]/.test(decoded) ||
+          /[\u0000-\u001f\u007f]/.test(cleanRaw)
+        ) {
+          return fail("invalid_request", "Invalid path")
+        }
+        currentPath = cleanRaw
+        pushControl({ path: currentPath }, true)
+        queueMicrotask(reload)
+        return { ok: true as const }
+      }
+      case "pane-open":
+      case "pane-focus":
+      case "pane-maximize":
+      case "pane-close":
+      case "pane-status":
+        return { ok: true as const }
+      case "pane-save": {
+        const key = (thread.value || "default") + ":" + currentPath
+        const raw = message.value
+        if (raw === null) {
+          checkpoints.delete(key)
+          return { ok: true as const }
+        }
+        const serialized = JSON.stringify(raw)
+        if (serialized && serialized.length > 16384)
+          return fail("invalid_request", "Checkpoint exceeds 16384 chars")
+        checkpoints.set(key, raw)
+        return { ok: true as const }
+      }
+      case "pane-restore": {
+        const key = (thread.value || "default") + ":" + currentPath
+        return { ok: true as const, value: checkpoints.get(key) ?? null }
+      }
+      case "ob-surface":
+        return handleSurface(message)
+      case "vault-request": {
+        if (perm("vault") !== "allow")
+          return fail("permission_denied", "Vault requests disabled")
+        const spec = (message.spec ?? {}) as Record<string, unknown>
+        const binding = (spec.binding ?? {}) as Record<string, unknown>
+        return {
+          ok: true as const,
+          value: {
+            ok: true,
+            slug: String(spec.slug ?? pluginId),
+            mode: String(spec.mode ?? "append-binding"),
+            bindingId: String(binding.id ?? "sim-binding"),
+            bindingCount: 1,
+            destination: String(spec.destination ?? ""),
+            permissions: Array.isArray(spec.permissions) ? spec.permissions : [],
+            savedAt: new Date().toISOString(),
+          },
+        }
+      }
+      case "resource-pickFile":
+      case "resource-pickFolder":
+      case "resource-share": {
+        const mode = perm("resources")
+        if (mode === "deny")
+          return fail("permission_denied", "Resources disabled")
+        if (mode === "cancel")
+          return { ok: true as const, value: null }
+        if (message.type === "resource-pickFolder")
+          return { ok: true as const, value: { path: "/home/agent/workspace" } }
+        return {
+          ok: true as const,
+          value: {
+            name: "sample.txt",
+            mime: "text/plain",
+            bytes: new Uint8Array([115, 97, 109, 112, 108, 101]).buffer,
+          },
+        }
+      }
+      default:
+        return fail("unavailable", "Unsupported in the local simulator")
+    }
+  }
+
+  window.addEventListener("message", async (event) => {
     const message = event.data
-    if (!event.source || event.source !== frame.contentWindow || message?.source !== 'open-bot-frame') return
+    if (
+      !event.source ||
+      event.source !== frame.contentWindow ||
+      message?.source !== "open-bot-frame"
+    )
+      return
     const { type, id } = message
-    if (typeof type !== 'string') return
-    inspect('← ' + type, message)
-    if (type === 'ob-ready') {
-      el('state').textContent = suspended ? 'Suspended' : 'Connected'
+    if (typeof type !== "string") return
+    inspect("← " + type, message)
+    if (type === "ob-ready") {
+      const stateEl = el("state")
+      if (stateEl) stateEl.textContent = suspended ? "Suspended" : "Connected"
+      reportBridgeEvent("in", "ob-ready", true)
       context()
       colors()
       visibility()
       capabilities()
       return
     }
-    if (typeof id !== 'string' || type.startsWith('ob-tour-')) return
+    if (type.startsWith("ob-tour-")) {
+      reportBridgeEvent("in", type, true)
+      return
+    }
+    if (type === "media-request" && typeof id === "string") {
+      reportBridgeEvent("in", type, false, "simulated_denied")
+      send("media-denied", {
+        type: "media-denied",
+        id,
+        error: "Simulated media denial in local dev shell",
+      })
+      return
+    }
+    if (type === "midi-request" && typeof id === "string") {
+      reportBridgeEvent("in", type, false, "simulated_denied")
+      send("midi-denied", {
+        type: "midi-denied",
+        id,
+        error: "Simulated MIDI denial in local dev shell",
+      })
+      return
+    }
+    if (type === "geo-request" && typeof id === "string") {
+      const allow = perm("media") === "allow"
+      reportBridgeEvent("in", type, allow, allow ? undefined : "permission_denied")
+      send("geo-response", {
+        type: "geo-response",
+        id,
+        ...(allow
+          ? {
+              pos: {
+                coords: { latitude: 45.5017, longitude: -73.5673, accuracy: 25 },
+                timestamp: Date.now(),
+              },
+            }
+          : { err: { code: 1, message: "Simulated location denial" } }),
+      })
+      return
+    }
+    if (type === "clip-write" && typeof id === "string") {
+      const allow = perm("media") === "allow"
+      reportBridgeEvent("in", type, allow, allow ? undefined : "permission_denied")
+      send("clip-result", {
+        type: "clip-result",
+        id,
+        ...(allow ? {} : { err: "Simulated clipboard denial" }),
+      })
+      return
+    }
+    if (typeof id !== "string") {
+      reportBridgeEvent("in", type, true)
+      return
+    }
     const result = await handle(message)
     if (event.source !== frame.contentWindow) return
-    send(type + (result.ok ? ' · OK' : ' · Error'), { id, ...result })
-    if (type === 'db-write' && result.ok) send('db-changed', { type: 'db-changed', seq: ++seq })
+    const code = result.ok ? undefined : result.error?.code
+    reportBridgeEvent("out", type, result.ok, code)
+    send(type + (result.ok ? " · OK" : " · Error"), { id, ...result })
+    if (type === "db-write" && result.ok)
+      send("db-changed", { type: "db-changed", seq: ++seq })
   })
 
-  function reload() {
+  function frameUrlForCurrent(): string {
     const active = currentThread()
-    const params = new URLSearchParams({
-      obplugin: pluginId, obaction: actionId, obthread: active?.id || '',
-      obtitle: active?.title || '', obpersona: active?.persona || '',
-    })
+    const baseEntries: [string, string][] = [
+      ["obplugin", pluginId],
+      ["obaction", currentActionId],
+      ["obthread", active?.id || ""],
+      ["obtitle", active?.title || ""],
+      ["obpersona", active?.persona || ""],
+    ]
+    if (langSel?.value) baseEntries.push(["lang", langSel.value])
+    if (tabContextId) baseEntries.push(["obtab", tabContextId])
+    if (active && "folder" in active && active.folder) {
+      baseEntries.push(["obfolderid", active.folder.id])
+      baseEntries.push(["obfolder", active.folder.name])
+    }
+    if (active && "project" in active && active.project) {
+      baseEntries.push(["obproject", active.project.slug])
+      baseEntries.push(["obprojectid", active.project.id])
+      baseEntries.push(["obprojectname", active.project.name])
+      baseEntries.push(["obprojectinherited", active.project.inherited ? "1" : "0"])
+    }
+    if (framePrefix.startsWith("/")) {
+      const rel = currentPath.replace(/^\/+/, "")
+      const built = new URL(framePrefix + rel, "http://frame.local")
+      for (const [k, v] of baseEntries) built.searchParams.set(k, v)
+      return built.pathname + built.search + built.hash
+    }
+    const params = new URLSearchParams(baseEntries)
+    return framePrefix + "?" + params
+  }
+
+  function reload() {
     // Give each build a fresh WindowProxy so late replies cannot cross reloads.
     const next = frame.cloneNode(false) as HTMLIFrameElement
-    next.src = './frame?' + params
+    next.src = frameUrlForCurrent()
     frame.replaceWith(next)
     frame = next
-    el('state').textContent = 'Waiting for bridge…'
+    const stateEl = el("state")
+    if (stateEl) stateEl.textContent = "Waiting for bridge…"
   }
-  thread.onchange = () => { capabilities(); context() }
-  theme.onchange = colors
-  agent.onchange = select('storage').onchange = capabilities
-  viewport.onchange = () => { frame.style.width = viewport.value }
-  el('clear').onclick = () => events.replaceChildren()
-  el('reload').onclick = reload
-  el('pause').onclick = () => {
-    suspended = !suspended
-    frame.inert = suspended
-    el('pause').textContent = suspended ? 'Resume' : 'Suspend'
-    el('state').textContent = suspended ? 'Suspended' : 'Running'
-    visibility()
+
+  function pushControl(
+    patch: Record<string, unknown>,
+    suppressReload = false,
+  ) {
+    if (!controlUrl) return
+    let clientEventId: string | undefined
+    if (suppressReload && eventsUrl) {
+      clientEventId =
+        "ev-" + ++eventNonce + "-" + Math.random().toString(36).slice(2, 8)
+      suppressedEventIds.add(clientEventId)
+      if (suppressedEventIds.size > 32) {
+        const oldest = suppressedEventIds.values().next().value
+        if (oldest) suppressedEventIds.delete(oldest)
+      }
+    }
+    const payload = clientEventId ? { ...patch, clientEventId } : patch
+    void fetch(controlUrl, {
+      ...local,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+      .then((res) => {
+        if (!res.ok && clientEventId) suppressedEventIds.delete(clientEventId)
+      })
+      .catch(() => {
+        if (clientEventId) suppressedEventIds.delete(clientEventId)
+      })
   }
-  document.addEventListener('visibilitychange', visibility)
+
+  thread.onchange = () => {
+    capabilities()
+    context()
+    pushControl({ thread: thread.value })
+  }
+  theme.onchange = () => {
+    colors()
+    pushControl({ theme: theme.value })
+  }
+  agent.onchange = () => {
+    capabilities()
+    pushControl({ permissions: { agent: agent.value } })
+  }
+  storageSel.onchange = () => {
+    capabilities()
+    pushControl({ permissions: { storage: storageSel.value } })
+  }
+  dbSel.onchange = () => {
+    pushControl({ permissions: { database: dbSel.value } })
+  }
+  if (modalSel) {
+    modalSel.onchange = () => {
+      capabilities()
+      pushControl({ permissions: { modal: modalSel.value } })
+    }
+  }
+  if (vaultSel) {
+    vaultSel.onchange = () => {
+      capabilities()
+      pushControl({ permissions: { vault: vaultSel.value } })
+    }
+  }
+  if (resSel) {
+    resSel.onchange = () => {
+      capabilities()
+      pushControl({ permissions: { resources: resSel.value } })
+    }
+  }
+  if (authSel) {
+    authSel.onchange = () => {
+      pushControl({ authMode: authSel.value })
+    }
+  }
+  if (langSel) {
+    langSel.onchange = () => {
+      pushControl({ language: langSel.value, reload: true }, true)
+      reload()
+    }
+  }
+  if (routeSel) {
+    routeSel.onchange = () => {
+      const sep = routeSel.value.indexOf("|")
+      currentPath = sep >= 0 ? routeSel.value.slice(0, sep) : routeSel.value || "/"
+      currentActionId = sep >= 0 ? routeSel.value.slice(sep + 1) : ""
+      const idEl = el("identity")
+      if (idEl)
+        idEl.textContent = [pluginId, currentActionId].filter(Boolean).join(" / ")
+      pushControl({ path: currentPath, actionId: currentActionId }, true)
+      reload()
+    }
+  }
+  viewport.onchange = () => {
+    if (frame.style) frame.style.width = viewport.value
+    pushControl({ viewport: viewport.value })
+  }
+  const clearBtn = el("clear")
+  if (clearBtn) clearBtn.onclick = () => events.replaceChildren()
+  const reloadBtn = el("reload")
+  if (reloadBtn) reloadBtn.onclick = reload
+  const pauseBtn = el("pause")
+  if (pauseBtn) {
+    pauseBtn.onclick = () => {
+      suspended = !suspended
+      frame.inert = suspended
+      pauseBtn.textContent = suspended ? "Resume" : "Suspend"
+      const stateEl = el("state")
+      if (stateEl) stateEl.textContent = suspended ? "Suspended" : "Running"
+      visibility()
+    }
+  }
+  document.addEventListener("visibilitychange", visibility)
   reload()
+
+  if (eventsUrl && typeof EventSource !== "undefined") {
+    try {
+      const es = new EventSource(eventsUrl)
+      es.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(String(ev.data)) as {
+            type?: string
+            seq?: number
+            state?: DevSimState
+            reload?: boolean
+            clientEventId?: string
+          }
+          if (msg.type === "db-changed") {
+            send("db-changed", { type: "db-changed", seq: msg.seq ?? ++seq })
+          } else if (msg.type === "control-update" && msg.state) {
+            const ownEcho =
+              typeof msg.clientEventId === "string" &&
+              suppressedEventIds.delete(msg.clientEventId)
+            applyStateToControls(msg.state)
+            colors()
+            capabilities()
+            context()
+            if (msg.reload && !ownEcho) {
+              reload()
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
   let previous: string | undefined
   async function poll() {
     try {
-      const response = await fetch('./revision', { ...local, signal: AbortSignal.timeout(5000) })
-      const { revision } = await response.json() as { revision: string }
-      if (!response.ok || typeof revision !== 'string') throw new Error('Invalid revision')
+      const response = await fetch("./revision", {
+        ...local,
+        signal: AbortSignal.timeout(5000),
+      })
+      const { revision } = (await response.json()) as { revision: string }
+      if (!response.ok || typeof revision !== "string")
+        throw new Error("Invalid revision")
       if (previous !== undefined && previous !== revision) reload()
       previous = revision
-      el('watch').textContent = 'Watching files'
+      const watchEl = el("watch")
+      if (watchEl) watchEl.textContent = "Watching files"
     } catch {
-      el('watch').textContent = 'Watch offline · retrying'
+      const watchEl = el("watch")
+      if (watchEl) watchEl.textContent = "Watch offline · retrying"
     }
     setTimeout(poll, 1000)
   }
   if (!frozen) void poll()
 }
 
-export function devShell({ pluginId, actionId, hasDatabase, frozen }: Options): string {
-  const config = JSON.stringify({ pluginId, actionId, hasDatabase, frozen }).replaceAll('<', '\\u003c')
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+}
+
+export function devShell(options: Options): string {
+  const {
+    pluginId,
+    actionId,
+    hasDatabase,
+    frozen,
+    framePrefix = "./frame",
+    routes = [{ label: "/", path: "/", actionId }],
+    eventsUrl = "",
+    bridgeEventUrl = "",
+    controlUrl = "",
+    tabContextId = "",
+  } = options
+  const baseState = defaultSimState({ actionId })
+  const state: DevSimState = {
+    ...baseState,
+    ...options.initialState,
+    permissions: {
+      ...baseState.permissions,
+      ...(options.initialState?.permissions ?? {}),
+    },
+  }
+  const config = JSON.stringify({
+    pluginId,
+    actionId,
+    hasDatabase,
+    frozen,
+    framePrefix,
+    routes,
+    state,
+    eventsUrl,
+    bridgeEventUrl,
+    controlUrl,
+    tabContextId,
+  }).replaceAll("<", "\\u003c")
+
+  const routeOptions = routes
+    .map((r) => {
+      const value = `${r.path}|${r.actionId}`
+      const selected =
+        r.path === state.path && r.actionId === state.actionId ? " selected" : ""
+      return `<option value="${escapeHtml(value)}"${selected}>${escapeHtml(r.label)}</option>`
+    })
+    .join("")
+
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-src 'self'; connect-src 'self'; base-uri 'none'">
@@ -200,19 +962,29 @@ aside{display:flex;flex-direction:column;gap:12px}fieldset{border:0;padding:0;ma
 legend{font-weight:650;padding:0 0 8px}fieldset label{grid-template-columns:1fr 55%;align-items:center}
 #events{overflow:auto;flex:1;overflow-wrap:anywhere;font:12px/1.6 ui-monospace,monospace}#events:empty:before{content:'Waiting for events…'}
 details{border-top:1px solid #354259}summary{cursor:pointer;padding:9px 3px;color:#a9d6ff}pre{white-space:pre-wrap;margin:0 0 12px}
+body[data-stage="1"] header,body[data-stage="1"] section,body[data-stage="1"] aside{display:none}
+body[data-stage="1"] main{display:block;padding:0}
+body[data-stage="1"] article{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;border:0;border-radius:0;background:transparent;overflow:hidden}
+body[data-stage="1"] iframe{width:100%;height:100%;border-radius:0}
 @media(max-width:850px){main{grid-template-columns:minmax(0,1fr);padding:8px}article{height:60dvh;min-height:360px}aside{height:540px}section{gap:8px;padding:12px}}
-</style></head><body>
-<header><h1>Open Bot · Plugin simulator</h1><code id="identity"></code><small id="watch" role="status">${frozen ? 'Frozen build' : 'Starting watch…'}</small></header>
+</style></head><body${state.stageOnly ? ' data-stage="1"' : ""}>
+<header><h1>Open Bot · Plugin simulator</h1><code id="identity"></code><small id="watch" role="status">${frozen ? "Frozen build" : "Starting watch…"}</small></header>
 <main><section aria-label="Preview controls">
+<label>Route<select id="route">${routeOptions}</select></label>
+<label>Auth mode<select id="authMode"><option value="owner">Owner (dashboard)</option><option value="public">Public (/hooks)</option><option value="expired">Expired frame (401)</option></select></label>
+<label>Language<select id="language"><option value="en">English</option><option value="fr">Français</option></select></label>
 <label>Mock thread<select id="thread"><option value="dev-a" data-persona="assistant">Launch plan</option><option value="dev-b" data-persona="designer">Design review</option><option value="">No thread</option></select></label>
 <label>Plugin theme<select id="theme"><option value="light">Light</option><option value="dark">Dark</option></select></label>
-<label>Viewport<select id="viewport"><option value="100%">Fit available</option><option value="390px">Phone · 390 px</option><option value="768px">Tablet · 768 px</option><option value="1280px">Desktop · 1280 px</option><option value="pane" disabled>Plugin width</option></select></label>
+<label>Viewport<select id="viewport"><option value="100%">Fit available</option><option value="390px">Phone · 390 px</option><option value="400px">Split · 400 px</option><option value="768px">Tablet · 768 px</option><option value="1280px">Desktop · 1280 px</option><option value="pane" disabled>Plugin width</option></select></label>
 <small role="status" id="state"></small><button id="pause">Suspend</button><button id="reload">Reload frame</button></section>
-<article aria-label="Sandbox preview"><iframe sandbox="allow-scripts" credentialless referrerpolicy="no-referrer" title="Local plugin preview"></iframe></article>
+<article aria-label="Sandbox preview"><iframe sandbox="allow-scripts allow-forms allow-popups" referrerpolicy="no-referrer" allow="microphone 'src'; camera 'src'; autoplay 'src'; geolocation 'src'; midi 'src'; display-capture 'src'" title="Local plugin preview"></iframe></article>
 <aside aria-label="Simulator tools"><fieldset><legend>Simulated permissions</legend>
 <label>Agent request<select id="agent"><option value="deny">Deny</option><option value="sent">Mock sent</option><option value="queued">Mock queued</option></select></label>
 <label>Storage<select id="storage"><option value="allow">In memory</option><option value="deny">Deny</option></select></label>
-<label>Database<select id="database" ${hasDatabase ? '' : 'disabled'}><option value="allow">${hasDatabase ? 'Disposable' : 'Not declared'}</option><option value="deny">Deny</option></select></label>
+<label>Database<select id="database" ${hasDatabase ? "" : "disabled"}><option value="allow">${hasDatabase ? "Disposable" : "Not declared"}</option><option value="deny">Deny</option></select></label>
+<label>Modals<select id="modal"><option value="allow">Allow</option><option value="deny">Deny</option></select></label>
+<label>Vault<select id="vault"><option value="allow">Allow</option><option value="deny">Deny</option></select></label>
+<label>Resources<select id="resources"><option value="cancel">Cancel</option><option value="allow">Mock file</option><option value="deny">Deny</option></select></label>
 <p>Local data only. Agent requests return a receipt without sending a message.</p></fieldset>
 <div class="row"><h2>Bridge events</h2><button id="clear">Clear</button></div>
 <small>Latest 100 · ← from frame · → to frame</small><div tabindex="0" role="region" aria-label="Event inspector" id="events"></div></aside></main>

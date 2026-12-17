@@ -35,6 +35,43 @@ export async function requestMedia(
   throw new Error("color scheme unconfirmed: check the active tab and recorder")
 }
 
+export function readActiveMediaScheme(
+  dir: string,
+  target: string,
+  epoch: string,
+): "auto" | "dark" | "light" | null {
+  try {
+    const req = JSON.parse(readFileSync(join(dir, "media.json"), "utf8"))
+    if (
+      req?.epoch === epoch &&
+      req?.target === target &&
+      (req.scheme === "auto" || req.scheme === "dark" || req.scheme === "light")
+    ) {
+      return req.scheme
+    }
+  } catch {}
+  return null
+}
+
+export async function applyEmulatedMediaToSession(
+  socket: CdpSocket,
+  scheme: "auto" | "dark" | "light",
+  sessionId?: string,
+) {
+  await socket
+    .call(
+      "Emulation.setEmulatedMedia",
+      {
+        features:
+          scheme === "auto"
+            ? []
+            : [{ name: "prefers-color-scheme", value: scheme }],
+      },
+      sessionId ? { sessionId } : undefined,
+    )
+    .catch(() => undefined)
+}
+
 // The recorder owns the override. A new socket replays only a request for
 // this browser and tab. A matching old result cannot acknowledge a new call.
 export async function syncMedia(
@@ -43,6 +80,7 @@ export async function syncMedia(
   target: string,
   epoch: string,
   last: string,
+  childSessions?: Iterable<string>,
 ) {
   let req
   try {
@@ -67,6 +105,11 @@ export async function syncMedia(
           ? []
           : [{ name: "prefers-color-scheme", value: scheme }],
     })
+    if (childSessions) {
+      for (const sid of childSessions) {
+        await applyEmulatedMediaToSession(socket, scheme, sid)
+      }
+    }
     observed = await evaluate(
       socket,
       `matchMedia('(prefers-color-scheme: dark)').matches?'dark':matchMedia('(prefers-color-scheme: light)').matches?'light':null`,

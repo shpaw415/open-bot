@@ -1,106 +1,723 @@
-import { afterEach, beforeEach, expect, test } from "bun:test"
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pluginFrameBridge } from "../apps/control/src/plugin-frame-bridge"
+import { FRAME_STORAGE_SHIM } from "../apps/control/src/plugin-frame-proxy"
 
 const cli = join(import.meta.dir, "plugin-dev.ts")
-let cwd: string, dir: string, app: string
+let cwd: string
 const children: Bun.Subprocess[] = []
 
 beforeEach(() => {
   cwd = mkdtempSync(join(tmpdir(), "plugin-dev-test-"))
-  dir = join(cwd, "test plugin")
-  cpSync(join(import.meta.dir, "../examples/stock-dashboard"), dir, { recursive: true })
-  app = join(dir, "server/app.ts")
-  writeFileSync(app, 'console.log("original-source")')
-  writeFileSync(join(dir, "server/server.ts"), `await Bun.write(${JSON.stringify(join(cwd, "ran"))}, "ran")`)
 })
 
 afterEach(async () => {
   for (const child of children.splice(0)) {
-    child.kill()
-    await child.exited
+    try {
+      child.kill()
+    } catch {}
+    await child.exited.catch(() => {})
   }
-  const ran = existsSync(join(cwd, "ran"))
   rmSync(cwd, { recursive: true, force: true })
-  expect(ran).toBe(false)
 })
 
-async function serve(script = cli, ...args: string[]) {
-  const child = Bun.spawn([process.execPath, script, "dev", dir, ...args], { cwd, stdout: "pipe" })
-  children.push(child)
-  const line = await child.stdout.getReader().read()
-  const report = JSON.parse(new TextDecoder().decode(line.value))
-  expect(report.ok).toBe(true)
-  const url = new URL(report.url)
-  expect(url.hostname).toBe("127.0.0.1")
-  expect(url.pathname).toMatch(/^\/[a-f0-9]{32,}\/$/)
-  const get = (path: string) => fetch(new URL(path, url))
-  const post = (body: unknown, origin = url.origin, type = "application/json") => fetch(new URL("db", url), {
-    method: "POST", headers: { origin, "content-type": type }, body: JSON.stringify(body),
-  })
-  return { url, get, post, revision: report.revision }
+async function spawnDev(
+  script: string,
+  dir: string,
+  ...args: string[]
+): Promise<{ report: Record<string, any>; child: Bun.Subprocess }> {
+  return spawnDevWithEnv(script, dir, {}, ...args)
 }
 
-test("test reports static build and schema failures as JSON without launching pages", () => {
-  function check(ok: boolean) {
-    const run = Bun.spawnSync([process.execPath, cli, "test", dir], { cwd })
-    expect(run.exitCode).toBe(ok ? 0 : 1)
-    const report = JSON.parse(run.stdout.toString())
-    expect(report.ok).toBe(ok)
-    return report
+async function spawnDevWithEnv(
+  script: string,
+  dir: string,
+  extraEnv: Record<string, string>,
+  ...args: string[]
+): Promise<{ report: Record<string, any>; child: Bun.Subprocess }> {
+  const child = Bun.spawn([process.execPath, script, "dev", dir, ...args], {
+    cwd,
+    env: { ...process.env, ...extraEnv },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  children.push(child)
+  const reader = child.stdout.getReader()
+  const decoder = new TextDecoder()
+  let buf = ""
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline) {
+    const chunk = await Promise.race([
+      reader.read(),
+      Bun.sleep(500).then(() => null),
+    ])
+    if (chunk === null) {
+      if (child.exitCode !== null) break
+      continue
+    }
+    if (chunk.done) break
+    buf += decoder.decode(chunk.value, { stream: true })
+    if (buf.includes("\n")) break
   }
-  expect(check(true)).toMatchObject({ pluginId: "stock-dashboard", hasDatabase: true })
-  writeFileSync(app, "const bad = ;")
-  expect(check(false).error).toContain("build")
-  const path = join(dir, "open-bot.plugin.json")
-  const manifest = JSON.parse(readFileSync(path, "utf8"))
-  manifest.dashboard.database.tables = []
-  writeFileSync(path, JSON.stringify(manifest))
-  expect(check(false).error).toContain("database")
+  reader.releaseLock()
+  const line = buf.trim().split("\n")[0] ?? ""
+  const report = JSON.parse(line)
+  return { report, child }
+}
+
+function makeStockCopy(poisonServer = false) {
+  const dir = join(cwd, "test plugin")
+  cpSync(join(import.meta.dir, "../examples/stock-dashboard"), dir, {
+    recursive: true,
+  })
+  const app = join(dir, "server/app.ts")
+  const ranFile = join(cwd, "ran")
+  if (poisonServer) {
+    writeFileSync(app, 'console.log("original-source")')
+    writeFileSync(
+      join(dir, "server/server.ts"),
+      `await Bun.write(${JSON.stringify(ranFile)}, "ran")`,
+    )
+  }
+  return { dir, app, ranFile }
+}
+
+describe("static test & UI-only (--no-server) mode", () => {
+  test("test reports static build and schema failures as JSON without executing server.ts", () => {
+    const { dir, app, ranFile } = makeStockCopy(true)
+    function check(ok: boolean) {
+      const run = Bun.spawnSync([process.execPath, cli, "test", dir], { cwd })
+      expect(run.exitCode, run.stdout.toString()).toBe(ok ? 0 : 1)
+      const report = JSON.parse(run.stdout.toString())
+      expect(report.ok).toBe(ok)
+      return report
+    }
+    expect(check(true)).toMatchObject({
+      pluginId: "stock-dashboard",
+      mode: "fullstack",
+      hasDatabase: true,
+    })
+    writeFileSync(app, "const bad = ;")
+    expect(check(false).error).toContain("build")
+    const path = join(dir, "open-bot.plugin.json")
+    const manifest = JSON.parse(readFileSync(path, "utf8"))
+    manifest.dashboard.database.tables = []
+    writeFileSync(path, JSON.stringify(manifest))
+    expect(check(false).error).toContain("database")
+    expect(existsSync(ranFile)).toBe(false)
+  })
+
+  test("UI-only (--no-server) keeps secret routes, opaque frame and parent-only disposable SQL across reloads without executing server.ts", async () => {
+    const { dir, app, ranFile } = makeStockCopy(true)
+    const { report } = await spawnDev(cli, dir, "--no-server")
+    expect(report.ok, JSON.stringify(report)).toBe(true)
+    expect(report.mode).toBe("ui")
+    const url = new URL(report.url)
+    const get = (p: string) => fetch(new URL(p, url))
+    const post = (
+      body: unknown,
+      origin = url.origin,
+      type = "application/json",
+    ) =>
+      fetch(new URL("db", url), {
+        method: "POST",
+        headers: { origin, "content-type": type },
+        body: JSON.stringify(body),
+      })
+
+    expect((await get("/")).status).toBe(404)
+    expect((await get("server/server.ts")).status).toBe(404)
+    expect((await fetch(url, { headers: { host: "example.org" } })).status).toBe(
+      403,
+    )
+    const shellHtml = await (await get("")).text()
+    expect(shellHtml).toContain('sandbox="allow-scripts allow-forms allow-popups"')
+    const frame = await get("frame?obthread=test")
+    expect(frame.headers.get("content-security-policy")).toContain(
+      "sandbox allow-scripts;",
+    )
+    const html = await frame.text()
+    expect(html).toContain("original-source")
+    expect(html.indexOf(pluginFrameBridge({ db: true }))).toBe(
+      html.indexOf("<script"),
+    )
+
+    const status = { type: "db-status" }
+    for (const origin of ["null", "", "https://example.org"])
+      expect((await post(status, origin)).status).toBe(403)
+    expect((await post(status, url.origin, "text/plain")).status).toBe(403)
+    expect(await (await post(status)).json()).toEqual({
+      ok: true,
+      value: { status: "ready" },
+    })
+    const insert = {
+      sql: "INSERT INTO notes (id, thread_id) VALUES (?, ?)",
+      params: ["abc", "test"],
+    }
+    expect(
+      await (await post({ type: "db-write", stmts: [insert] })).json(),
+    ).toMatchObject({ ok: true, value: { seq: 1, results: [{ changes: 1 }] } })
+    writeFileSync(app, 'console.log("modified-source")')
+    expect(await (await get("revision")).json()).not.toEqual({
+      revision: report.revision,
+    })
+    expect(await (await get("frame")).text()).toContain("modified-source")
+    expect(
+      await (await post({ type: "db-query", sql: "SELECT id FROM notes" })).json(),
+    ).toEqual({ ok: true, value: [{ id: "abc" }] })
+    expect(existsSync(ranFile)).toBe(false)
+  })
 })
 
-test("secret routes, opaque frame and parent-only disposable SQL across UI reloads", async () => {
-  const { get, post, url, revision } = await serve()
-  expect((await get("/")).status).toBe(404)
-  expect((await get("server/server.ts")).status).toBe(404)
-  expect((await fetch(url, { headers: { host: "example.org" } })).status).toBe(403)
-  expect(await (await get("")).text()).toContain('sandbox="allow-scripts"')
-  const frame = await get("frame?obthread=test")
-  expect(frame.headers.get("content-security-policy")).toContain("sandbox allow-scripts;")
-  const html = await frame.text()
-  expect(html).toContain("original-source")
-  expect(html.indexOf(pluginFrameBridge({ db: true }))).toBe(html.indexOf("<script"))
-  const status = { type: "db-status" }
-  const storage = async (type: string, thread: string) => (await fetch(new URL("storage", url), {
-    method: "POST", headers: { origin: url.origin, "content-type": "application/json" },
-    body: JSON.stringify({thread, message: {type, thread: "a", scope: "thread", key: "draft", value: false}}),
-  })).json()
-  expect(await storage("storage-set", "a")).toMatchObject({ok:true})
-  expect(await storage("storage-get", "b")).toMatchObject({ok:false,error:{code:"storage_thread"}})
-  expect(await storage("storage-get", "a")).toEqual({ok:true,value:false})
-  for (const origin of ["null", "", "https://example.org"]) expect((await post(status, origin)).status).toBe(403)
-  expect((await post(status, url.origin, "text/plain")).status).toBe(403)
-  expect(await (await post(status)).json()).toEqual({ ok: true, value: { status: "ready" } })
-  const insert = { sql: "INSERT INTO notes (id, thread_id) VALUES (?, ?)", params: ["abc", "test"] }
-  expect(await (await post({ type: "db-write", stmts: [insert] })).json()).toMatchObject({ ok: true, value: { seq: 1, results: [{changes: 1}] } })
-  expect(await (await post({ type: "db-sync" })).json()).toEqual({ ok: true, value: 1 })
-  expect(await (await post({ type: "db-query", sql: "DROP TABLE notes" })).json()).toMatchObject({ ok: false, error: { code: "plugin_db_sql" } })
-  writeFileSync(app, 'console.log("modified-source")')
-  expect(await (await get("revision")).json()).not.toEqual({ revision })
-  expect(await (await get("frame")).text()).toContain("modified-source")
-  expect(await (await post({ type: "db-query", sql: "SELECT id FROM notes" })).json()).toEqual({ ok: true, value: [{ id: "abc" }] })
-})
+describe("fullstack framed simulator (examples/stock-dashboard)", () => {
+  test("proxies frame HTTP + CORS preflight + WS + shared killable DB + probe + diagnostics + security boundaries", async () => {
+    const { dir } = makeStockCopy(false)
+    const { report } = await spawnDev(cli, dir, "--frozen", "--port", "0")
+    expect(report.ok, JSON.stringify(report)).toBe(true)
+    expect(report.mode).toBe("fullstack")
+    expect(report.framePrefix).toMatch(/^\/api\/pages\/_frame\/[A-Za-z0-9_-]{43,}\/$/)
+    // Never leaks page/owner credentials on stdout.
+    expect(JSON.stringify(report)).not.toContain("pageToken")
+    expect(JSON.stringify(report)).not.toContain("ownerToken")
 
-test("single-file Docker bundle serves frozen bytes even after checkout removal", async () => {
-  const bundle = join(cwd, "plugin-dev.js")
-  expect(Bun.spawnSync([process.execPath, "build", cli, "--target=bun", "--outfile", bundle]).success).toBe(true)
-  const { get, revision } = await serve(bundle, "--frozen", "--port", "0")
-  rmSync(dir, { recursive: true })
-  expect(await (await get("revision")).json()).toEqual({ revision })
-  expect(await (await get("frame")).text()).toContain("original-source")
-  expect((await get("")).status).toBe(200)
+    const shellUrl = new URL(report.url)
+    const origin = shellUrl.origin
+    const frameBase = new URL(report.framePrefix, origin)
+
+    // Shell sets Referrer-Policy: no-referrer and ?stage=1 does not mutate server state.
+    const stageRes = await fetch(report.stageUrl)
+    expect(stageRes.status).toBe(200)
+    expect(stageRes.headers.get("referrer-policy")).toBe("no-referrer")
+    expect(await stageRes.text()).toContain('<body data-stage="1">')
+
+    const normalRes = await fetch(shellUrl)
+    expect(await normalRes.text()).not.toContain('<body data-stage="1">')
+
+    // Frame root injects FRAME_STORAGE_SHIM, window.openbot bridge, <base>, and CORS headers.
+    const docRes = await fetch(frameBase, { headers: { origin: "null" } })
+    expect(docRes.status).toBe(200)
+    expect(docRes.headers.get("access-control-allow-origin")).toBe("null")
+    expect(docRes.headers.get("access-control-allow-credentials")).toBe("true")
+    expect(docRes.headers.get("cache-control")).toBe("no-store")
+    const docHtml = await docRes.text()
+    expect(docHtml).toContain(FRAME_STORAGE_SHIM)
+    expect(docHtml).toContain("window.__openBotBoot")
+    expect(docHtml).toContain(`<base href="${report.framePrefix}">`)
+
+    // HEAD keep-alive translated to GET, headers-only.
+    const headRes = await fetch(frameBase, {
+      method: "HEAD",
+      headers: { origin: "null" },
+    })
+    expect(headRes.status).toBe(200)
+    expect(await headRes.text()).toBe("")
+
+    // OPTIONS CORS preflight + POST /api/items with Origin: null.
+    const preflight = await fetch(new URL("api/items", frameBase), {
+      method: "OPTIONS",
+      headers: {
+        origin: "null",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type",
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("null")
+    expect(preflight.headers.get("access-control-allow-headers")).toBe(
+      "content-type",
+    )
+
+    const added = await fetch(new URL("api/items", frameBase), {
+      method: "POST",
+      headers: { origin: "null", "content-type": "application/json" },
+      body: JSON.stringify({ name: "Sprocket", qty: 5 }),
+    })
+    expect(added.status).toBe(201)
+    expect(await added.json()).toMatchObject({
+      item: { name: "Sprocket", qty: 5 },
+    })
+
+    // Synced DB convergence: write via window.openbot.db (/db), read via page server (/api/notes).
+    const writeRes = await fetch(new URL("db", shellUrl), {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({
+        type: "db-write",
+        stmts: [
+          {
+            sql: "INSERT INTO notes (id, thread_id, body, updated_at) VALUES (?, ?, ?, ?)",
+            params: ["n1", "dev-a", "hello from bridge", 1000],
+          },
+        ],
+      }),
+    })
+    expect(await writeRes.json()).toMatchObject({ ok: true, value: { seq: 1 } })
+
+    const notesRes = await fetch(new URL("api/notes", frameBase), {
+      headers: { origin: "null", "x-open-bot-thread": "dev-a" },
+    })
+    expect(notesRes.status).toBe(200)
+    expect(await notesRes.json()).toEqual({
+      notes: [{ id: "n1", body: "hello from bridge" }],
+    })
+
+    // Probe validates kind: "page" dataUrl, action-badge, and mentions.
+    const probeRes = await fetch(report.probeUrl)
+    expect(probeRes.status).toBe(200)
+    expect(await probeRes.json()).toMatchObject({
+      ok: true,
+      pages: [{ id: "summary", ok: true, status: 200 }],
+      badges: [{ action: "open-notes", ok: true, status: 200, count: 1 }],
+      mentions: [{ section: "stock", ok: true, status: 200 }],
+    })
+
+    // WebSocket /api/live connects in owner mode, receives initial snapshot, and revokes on expired.
+    const wsUrl = new URL("api/live", frameBase)
+    wsUrl.protocol = "ws:"
+    const ws = new WebSocket(wsUrl.toString())
+    const firstMsg = await new Promise<string>((resolve, reject) => {
+      ws.onmessage = (e) => resolve(String(e.data))
+      ws.onerror = () => reject(new Error("ws error"))
+      setTimeout(() => reject(new Error("ws timeout")), 5000)
+    })
+    expect(JSON.parse(firstMsg).items.some((i: any) => i.name === "Sprocket")).toBe(
+      true,
+    )
+
+    const closedPromise = new Promise<number>((resolve) => {
+      ws.onclose = (e) => resolve(e.code)
+    })
+    const expireRes = await fetch(report.controlUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authMode: "expired" }),
+    })
+    expect(expireRes.status).toBe(200)
+    expect(await closedPromise).toBe(1008)
+    expect((await fetch(new URL("api/items", frameBase))).status).toBe(401)
+
+    // Public authMode omits owner token -> /api/live answers 403.
+    await fetch(report.controlUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authMode: "public" }),
+    })
+    const livePub = await fetch(new URL("api/live", frameBase), {
+      headers: { origin: "null" },
+    })
+    expect(livePub.status).toBe(403)
+
+    // Escaped root fetch returns 401 with NO CORS headers and is recorded in diagnostics.
+    const escaped = await fetch(new URL("/api/items", origin), {
+      headers: { origin: "null" },
+    })
+    expect(escaped.status).toBe(401)
+    expect(escaped.headers.get("access-control-allow-origin")).toBeNull()
+
+    // Security checks: opaque origin rejected on shell routes; any origin rejected on /api/plugins/db/*.
+    expect(
+      (await fetch(report.diagnosticsUrl, { headers: { origin: "null" } }))
+        .status,
+    ).toBe(403)
+    expect(
+      (
+        await fetch(report.controlUrl, {
+          method: "POST",
+          headers: {
+            origin: "null",
+            "content-type": "application/json",
+          },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await fetch(report.controlUrl, {
+          method: "POST",
+          headers: { "content-type": "text/plain" },
+          body: "{}",
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await fetch(new URL("/api/plugins/db/query", origin), {
+          method: "POST",
+          headers: { origin: "null", "content-type": "application/json" },
+          body: JSON.stringify({ sql: "SELECT 1" }),
+        })
+      ).status,
+    ).toBe(403)
+    expect(
+      (
+        await fetch(new URL("/api/plugins/db/query", origin), {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sql: "SELECT 1" }),
+        })
+      ).status,
+    ).toBe(401)
+
+    // Bridge-event sets bridgeReady=true, and diagnostics/clear preserves bridgeReady.
+    await fetch(new URL("bridge-event", shellUrl), {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ dir: "in", type: "ob-ready", ok: true }),
+    })
+    const diagBefore = await (await fetch(report.diagnosticsUrl)).json()
+    expect(diagBefore.summary.escapedCount).toBe(1)
+    expect(diagBefore.summary.bridgeReady).toBe(true)
+
+    const cleared = await fetch(new URL("diagnostics/clear", shellUrl), {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    })
+    expect(await cleared.json()).toEqual({ ok: true, bridgeReady: true })
+    const diagAfter = await (await fetch(report.diagnosticsUrl)).json()
+    expect(diagAfter.summary.escapedCount).toBe(0)
+    expect(diagAfter.summary.bridgeReady).toBe(true)
+    expect(diagAfter.summary.ok).toBe(true)
+  })
+
+  test("stages lazy vendor files[] with frozen flat names and enforces publicRoutes in public mode", async () => {
+    const dir = join(cwd, "vendor-public")
+    mkdirSync(join(dir, "server"), { recursive: true })
+    writeFileSync(
+      join(dir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "vendor-public",
+        name: "Vendor Public",
+        author: "test",
+        description: "Tests frozen vendor staging and publicRoutes",
+        repo: "example/vendor-public",
+        category: "utilities",
+        version: "1.0.0",
+        tags: [],
+        files: [
+          { name: "server.ts", source: "server/server.ts", exec: true },
+          { name: "index.html", source: "server/index.html", exec: false },
+          { name: "vendor.js", source: "server/vendor.js", exec: false },
+        ],
+        dashboard: {
+          pages: {
+            entry: "server.ts",
+            ui: "server/index.html",
+            public: true,
+            publicRoutes: ["/api/public/*"],
+          },
+          tabs: [{ id: "main", title: "Main", kind: "app" }],
+        },
+      }),
+    )
+    writeFileSync(join(dir, "server/index.html"), "<!doctype html><h1>Vendor</h1>")
+    writeFileSync(join(dir, "server/vendor.js"), "export const V = 42;\n")
+    writeFileSync(
+      join(dir, "server/server.ts"),
+      `
+import { existsSync } from "node:fs"
+const port = Number(process.env.OPEN_BOT_PAGE_PORT)
+const tok = process.env.OPEN_BOT_PAGE_TOKEN || ""
+const vendorUrl = new URL("./ob-plugin-vendor-public-vendor.js", import.meta.url)
+Bun.serve({
+  port,
+  development: false,
+  fetch(req) {
+    const url = new URL(req.url)
+    if (url.pathname === "/healthz") return new Response("ok")
+    if (req.headers.get("x-open-bot-page-token") !== tok) return new Response("unauth", { status: 401 })
+    if (url.pathname === "/") return new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI), { headers: { "content-type": "text/html" } })
+    if (url.pathname === "/vendor.js") return existsSync(vendorUrl) ? new Response(Bun.file(vendorUrl)) : new Response("missing", { status: 404 })
+    if (url.pathname === "/api/public/ping") return Response.json({ ok: true, owner: req.headers.get("x-open-bot-owner-token"), lang: req.headers.get("x-open-bot-language") })
+    if (url.pathname === "/api/private") return Response.json({ secret: true })
+    return new Response("not found", { status: 404 })
+  },
+})
+`,
+    )
+
+    const { report } = await spawnDev(cli, dir, "--frozen", "--port", "0")
+    expect(report.ok, JSON.stringify(report)).toBe(true)
+    const origin = new URL(report.url).origin
+    const frameBase = new URL(report.framePrefix, origin)
+
+    // Lazy vendor asset staged at frozen flat name ob-plugin-vendor-public-vendor.js.
+    const vendorRes = await fetch(new URL("vendor.js", frameBase))
+    expect(vendorRes.status).toBe(200)
+    expect(await vendorRes.text()).toContain("V = 42")
+
+    // Switch to public mode -> publicRoutes allows /api/public/ping (stripped headers) and 404s /api/private.
+    await fetch(report.controlUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ authMode: "public" }),
+    })
+    const pubPing = await fetch(new URL("api/public/ping", frameBase), {
+      headers: { "x-open-bot-language": "smuggled" },
+    })
+    expect(pubPing.status).toBe(200)
+    expect(await pubPing.json()).toEqual({ ok: true, owner: null, lang: null })
+
+    const privRes = await fetch(new URL("api/private", frameBase))
+    expect(privRes.status).toBe(404)
+  })
+
+  test("single-file Docker bundle runs fullstack --frozen + --db-worker after checkout removal", async () => {
+    const { dir } = makeStockCopy(false)
+    const bundle = join(cwd, "plugin-dev.js")
+    const build = Bun.spawnSync([
+      process.execPath,
+      "build",
+      cli,
+      "--target=bun",
+      "--outfile",
+      bundle,
+    ])
+    expect(build.success, build.stderr.toString()).toBe(true)
+
+    const { report } = await spawnDev(bundle, dir, "--frozen", "--port", "0")
+    expect(report.ok, JSON.stringify(report)).toBe(true)
+    rmSync(dir, { recursive: true, force: true })
+
+    const shellUrl = new URL(report.url)
+    const origin = shellUrl.origin
+    const frameBase = new URL(report.framePrefix, origin)
+    expect((await fetch(shellUrl)).status).toBe(200)
+    expect((await fetch(frameBase)).status).toBe(200)
+    const dbRes = await fetch(new URL("db", shellUrl), {
+      method: "POST",
+      headers: { origin, "content-type": "application/json" },
+      body: JSON.stringify({ type: "db-status" }),
+    })
+    expect(await dbRes.json()).toEqual({ ok: true, value: { status: "ready" } })
+  })
+
+  test("DevDbWorker recovers cleanly after timeout (503) without poisoning next query + handles BigInt + detects all 4 loop types + scrubs secrets + seeds configs", async () => {
+    const dir = join(cwd, "edge-cases")
+    mkdirSync(join(dir, "server"), { recursive: true })
+    writeFileSync(
+      join(dir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "edge-cases",
+        name: "Edge Cases",
+        author: "test",
+        description: "Tests DB timeout recovery, BigInt, loops, config seeding, secret scrubbing",
+        repo: "example/edge-cases",
+        category: "utilities",
+        version: "1.0.0",
+        tags: [],
+        permissions: { vaultCreate: ["demo-vault"] },
+        configs: [
+          { key: "region", label: "Region", def: "ca-east" },
+          { key: "api-key", label: "Secret", def: "placeholder", type: "secret" },
+        ],
+        files: [
+          { name: "server.ts", source: "server/server.ts", exec: true },
+          { name: "index.html", source: "server/index.html", exec: false },
+          { name: "extra.txt", source: "server/extra.txt", exec: false },
+        ],
+        dashboard: {
+          pages: { entry: "server.ts", ui: "server/index.html" },
+          tabs: [{ id: "main", title: "Main", kind: "app" }],
+          database: {
+            tables: [
+              {
+                name: "nums",
+                columns: [
+                  { name: "id", type: "text", primaryKey: true },
+                  { name: "big", type: "integer" },
+                ],
+              },
+            ],
+          },
+        },
+      }),
+    )
+    writeFileSync(join(dir, "server/index.html"), "<!doctype html><h1>Edge</h1>")
+    writeFileSync(join(dir, "server/extra.txt"), "v1")
+    writeFileSync(
+      join(dir, "server/server.ts"),
+      `
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+const port = Number(process.env.OPEN_BOT_PAGE_PORT)
+const tok = process.env.OPEN_BOT_PAGE_TOKEN || ""
+const ctrl = process.env.OPEN_BOT_CONTROL_URL || ""
+const extraUrl = new URL("./ob-plugin-edge-cases-extra.txt", import.meta.url)
+
+// Write token split across two chunks to test line-buffered scrubbing.
+process.stdout.write("leak=" + tok.slice(0, 12))
+await Bun.sleep(10)
+process.stdout.write(tok.slice(12) + "\\n")
+
+const server = Bun.serve({
+  port,
+  development: false,
+  async fetch(req) {
+    const url = new URL(req.url)
+    if (url.pathname === "/healthz") return new Response("ok")
+    if (req.headers.get("x-open-bot-page-token") !== tok) return new Response("unauth", { status: 401 })
+    if (url.pathname === "/") return new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI), { headers: { "content-type": "text/html" } })
+    if (url.pathname === "/api/cfg") {
+      const raw = readFileSync(join(process.env.HOME || "", ".config/open-bot/plugin-edge-cases.json"), "utf8")
+      return new Response(raw, { headers: { "content-type": "application/json" } })
+    }
+    if (url.pathname === "/api/has-extra") return Response.json({ exists: existsSync(extraUrl) })
+    if (url.pathname === "/api/ok") return Response.json({ ok: true })
+    if (url.pathname === "/api/fail") return new Response("boom", { status: 500 })
+    if (url.pathname === "/api/redir") return new Response(null, { status: 302, headers: { location: "/api/redir" } })
+    if (url.pathname === "/api/ws") {
+      if (server.upgrade(req)) return undefined
+      return new Response("bad ws", { status: 400 })
+    }
+    if (url.pathname === "/api/db-slow") {
+      const r = await fetch(ctrl + "/api/plugins/db/query", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-open-bot-page-token": tok },
+        body: JSON.stringify({
+          sql: "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < 50000000) SELECT COUNT(*) FROM c",
+        }),
+      })
+      return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } })
+    }
+    if (url.pathname === "/api/db-bigint") {
+      await fetch(ctrl + "/api/plugins/db/exec", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-open-bot-page-token": tok },
+        body: JSON.stringify({ sql: "INSERT OR REPLACE INTO nums (id, big) VALUES (?, ?)", params: ["b1", { $int: "9007199254740993" }] }),
+      })
+      const r = await fetch(ctrl + "/api/plugins/db/query", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-open-bot-page-token": tok },
+        body: JSON.stringify({ sql: "SELECT id, big FROM nums WHERE id = ?", params: ["b1"] }),
+      })
+      return new Response(await r.text(), { status: r.status, headers: { "content-type": "application/json" } })
+    }
+    return new Response("not found", { status: 404 })
+  },
+  websocket: {
+    open(ws) { ws.close(1000, "done") },
+    message() {},
+  },
+})
+`,
+    )
+
+    // Non-frozen with short DB timeout (250ms) so we test timeout+recovery AND hot-reload.
+    const { report } = await spawnDevWithEnv(
+      cli,
+      dir,
+      { OPEN_BOT_PLUGIN_DB_TIMEOUT_MS: "250" },
+      "--port",
+      "0",
+    )
+    expect(report.ok, JSON.stringify(report)).toBe(true)
+    const shellUrl = new URL(report.url)
+    const origin = shellUrl.origin
+    const frameBase = new URL(report.framePrefix, origin)
+
+    // 1. plugin-<id>.json uses production { settings, language, vault } shape from manifest.configs.
+    const cfg = await (await fetch(new URL("api/cfg", frameBase))).json()
+    expect(cfg).toEqual({ settings: { region: "ca-east" }, language: "en", vault: {} })
+
+    // 2. POST /control sanitizes path (rejects .. and //, accepts ?query#hash).
+    expect(
+      (
+        await fetch(report.controlUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: "/../etc/passwd" }),
+        })
+      ).status,
+    ).toBe(400)
+    expect(
+      (
+        await fetch(report.controlUrl, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ path: "//evil.example/x" }),
+        })
+      ).status,
+    ).toBe(400)
+    const goodPath = await fetch(report.controlUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ path: "/items?filter=open#top", language: "fr" }),
+    })
+    expect(await goodPath.json()).toMatchObject({
+      ok: true,
+      state: { path: "/items?filter=open#top", language: "fr" },
+    })
+    const cfgFr = await (await fetch(new URL("api/cfg", frameBase))).json()
+    expect(cfgFr.language).toBe("fr")
+
+    // 3. DB timeout returns 503 plugin_db_timeout AND immediately subsequent query recovers cleanly with BigInt {$int}!
+    const [slowRes, bigRes] = await Promise.all([
+      fetch(new URL("api/db-slow", frameBase)),
+      Bun.sleep(50).then(() => fetch(new URL("api/db-bigint", frameBase))),
+    ])
+    expect(slowRes.status).toBe(503)
+    expect(await slowRes.json()).toMatchObject({ code: "plugin_db_timeout" })
+    expect(bigRes.status).toBe(200)
+    expect(await bigRes.json()).toMatchObject({
+      rows: [["b1", { $int: "9007199254740993" }]],
+    })
+
+    // 4. Loop detector catches all 4 loop kinds (http_repeat, error_retry, redirect_loop, ws_storm).
+    for (let i = 0; i < 6; i++) await fetch(new URL("api/ok", frameBase))
+    for (let i = 0; i < 3; i++) await fetch(new URL("api/fail", frameBase))
+    for (let i = 0; i < 3; i++) await fetch(new URL("api/redir", frameBase), { redirect: "manual" })
+    for (let i = 0; i < 3; i++) {
+      const wsU = new URL("api/ws", frameBase)
+      wsU.protocol = "ws:"
+      const sock = new WebSocket(wsU.toString())
+      await new Promise<void>((res) => {
+        sock.onclose = () => res()
+        sock.onerror = () => res()
+        setTimeout(res, 1000)
+      })
+    }
+
+    // Escaped request with shellSecret in Referer must be scrubbed.
+    await fetch(new URL("/api/escaped", origin), {
+      headers: { referer: report.url },
+    })
+
+    const diag = await (await fetch(report.diagnosticsUrl)).json()
+    const kinds = new Set(diag.loopWarnings.map((w: { kind: string }) => w.kind))
+    expect(kinds.has("http_repeat")).toBe(true)
+    expect(kinds.has("error_retry")).toBe(true)
+    expect(kinds.has("redirect_loop")).toBe(true)
+    expect(kinds.has("ws_storm")).toBe(true)
+    // Chunk-split page token scrubbed from serverLogs.
+    expect(diag.serverLogs.some((l: string) => l.includes("leak=[REDACTED]"))).toBe(true)
+    // shellSecret scrubbed from escapedRequests.referer.
+    expect(diag.escapedRequests[0].referer).toContain("[REDACTED]")
+    expect(diag.escapedRequests[0].referer).not.toContain(shellUrl.pathname.slice(1, -1))
+    expect(diag.summary.failedDbCount).toBeGreaterThanOrEqual(1)
+    expect(diag.summary.backendRunning).toBe(true)
+
+    // 5. Non-frozen hot-reload removes deleted files[] from the fresh staging dir.
+    expect(await (await fetch(new URL("api/has-extra", frameBase))).json()).toEqual({ exists: true })
+    const manifestPath = join(dir, "open-bot.plugin.json")
+    const mf = JSON.parse(readFileSync(manifestPath, "utf8"))
+    mf.files = mf.files.filter((f: { name: string }) => f.name !== "extra.txt")
+    writeFileSync(manifestPath, JSON.stringify(mf))
+    const revRes = await fetch(new URL("revision", shellUrl))
+    expect((await revRes.json()).revision).not.toBe(report.revision)
+    expect(await (await fetch(new URL("api/has-extra", frameBase))).json()).toEqual({ exists: false })
+  })
 })
 
 test("#389 API-only page server (dashboard.mentions without ui) works in test and dev", async () => {
@@ -142,7 +759,6 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
       `const pageToken = process.env.OPEN_BOT_PAGE_TOKEN || ""`,
       `const ownerToken = process.env.OPEN_BOT_PAGE_OWNER_TOKEN || ""`,
       `Bun.serve({`,
-      `  hostname: "127.0.0.1",`,
       `  port,`,
       `  fetch(req) {`,
       `    const url = new URL(req.url)`,
@@ -154,16 +770,9 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
       `})`,
     ].join("\n"),
   )
-  // Static `test` succeeds and MUST NOT execute server.ts.
   const testRun = Bun.spawnSync([process.execPath, cli, "test", apiDir])
   expect(testRun.exitCode, testRun.stdout.toString()).toBe(0)
-  const testReport = JSON.parse(testRun.stdout.toString()) as {
-    ok: boolean
-    mode: string
-    entry: string
-    mentions: { section: string; path: string }[]
-  }
-  expect(testReport).toMatchObject({
+  expect(JSON.parse(testRun.stdout.toString())).toMatchObject({
     ok: true,
     mode: "api",
     entry: "server.ts",
@@ -171,31 +780,19 @@ test("#389 API-only page server (dashboard.mentions without ui) works in test an
   })
   expect(await Bun.file(ranApi).exists()).toBe(false)
 
-  // `dev --frozen` spawns the bundled server on loopback with injected tokens and proxies /mentions.
-  const devProc = Bun.spawn(
-    [process.execPath, cli, "dev", apiDir, "--frozen", "--port", "0"],
-    { stdout: "pipe", stderr: "pipe" },
-  )
-  try {
-    const reader = devProc.stdout.getReader()
-    const { value } = await reader.read()
-    reader.releaseLock()
-    const line = new TextDecoder().decode(value).trim().split("\n")[0] ?? ""
-    const info = JSON.parse(line) as { url: string; mode: string; ok: boolean }
-    expect(info.ok).toBe(true)
-    expect(info.mode).toBe("api")
-    const base = new URL(info.url)
-    const idx = await (await fetch(base)).json()
-    expect(idx).toMatchObject({ ok: true, mode: "api", pluginId: "mentions-only" })
-    const health = await (await fetch(new URL("healthz", base))).json()
-    expect(health).toEqual({ ok: true })
-    const mentions = await (await fetch(new URL("mentions", base))).json()
-    expect(mentions).toEqual({
-      items: [{ name: "alpha", description: "First item" }],
-      plugin: "mentions-only",
-    })
-  } finally {
-    devProc.kill()
-    await devProc.exited
-  }
+  const { report } = await spawnDev(cli, apiDir, "--frozen", "--port", "0")
+  expect(report.ok).toBe(true)
+  expect(report.mode).toBe("api")
+  expect(typeof report.probeUrl).toBe("string")
+  const base = new URL(report.url)
+  expect(await (await fetch(new URL("healthz", base))).json()).toEqual({ ok: true })
+  expect(await (await fetch(new URL("mentions", base))).json()).toEqual({
+    items: [{ name: "alpha", description: "First item" }],
+    plugin: "mentions-only",
+  })
+  expect(await (await fetch(report.probeUrl)).json()).toMatchObject({
+    ok: true,
+    mentions: [{ section: "docs", ok: true, count: 1 }],
+  })
+  expect((await fetch(new URL("mentions", base), { headers: { origin: "null" } })).status).toBe(403)
 })

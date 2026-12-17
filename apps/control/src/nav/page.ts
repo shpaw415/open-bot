@@ -10,6 +10,7 @@ import type { Snapshot } from "./action-space"
 import {
   actionScript,
   boundCdpPort,
+  type ChildFrameTarget,
   connectCdpSocket,
   evaluate,
   evaluateObjectId,
@@ -18,6 +19,7 @@ import {
   obnavFindExpr,
   PROBE,
   readActiveTabId,
+  resolveChildFrame,
   SENSITIVE_MASK,
   targetedProbe,
 } from "./cdp"
@@ -132,7 +134,26 @@ export function uploadPathsError(paths: string[]): string | null {
 }
 
 const USAGE =
-  "usage: page.ts PORT SESSION read [--selector CSS] [--name TEXT] | scroll down|up [pages] | click ID | type ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload ID PATH [PATH...]"
+  "usage: page.ts PORT SESSION read [--frame[=MATCH]] [--selector CSS] [--name TEXT] | scroll [--frame[=MATCH]] down|up [pages] | click [--frame[=MATCH]] ID | type [--frame[=MATCH]] ID TEXT | type-secret ID --origin ORIGIN [--kind otp|password] (secret on stdin) | upload [--frame[=MATCH]] ID PATH [PATH...]"
+
+// Only strips a leading --frame or --frame=MATCH immediately after the verb so
+// literal arguments like `ob-page type n3 "--frame"` or `""` stay intact.
+export function stripLeadingFrameFlag(tail: string[]): {
+  frame: boolean
+  match?: string
+  rest: string[]
+} {
+  const first = tail[0]
+  if (first === "--frame") return { frame: true, rest: tail.slice(1) }
+  if (first?.startsWith("--frame=")) {
+    return {
+      frame: true,
+      match: first.slice("--frame=".length),
+      rest: tail.slice(1),
+    }
+  }
+  return { frame: false, rest: tail }
+}
 
 export function parsePageAction(verb: "click" | "type", tail: string[]) {
   const [targetId, text] = tail
@@ -151,13 +172,22 @@ const SECRET_INPUT_MAX_BYTES = 1024
 export function parseReadFlags(tail: string[]): {
   selector: string | null
   name: string | null
+  frame?: boolean
+  frameMatch?: string
 } {
   let selector: string | null = null
   let name: string | null = null
+  let frame = false
+  let frameMatch: string | undefined
   const rest = [...tail]
   while (rest.length > 0) {
     const flag = rest.shift()
-    if (flag === "--selector" || flag === "--name") {
+    if (flag === "--frame") {
+      frame = true
+    } else if (flag?.startsWith("--frame=")) {
+      frame = true
+      frameMatch = flag.slice("--frame=".length)
+    } else if (flag === "--selector" || flag === "--name") {
       const value = rest.shift()
       if (value === undefined) throw new Error(USAGE)
       if (flag === "--selector") {
@@ -177,7 +207,12 @@ export function parseReadFlags(tail: string[]): {
       throw new Error(USAGE)
     }
   }
-  return { selector, name }
+  return {
+    selector,
+    name,
+    ...(frame ? { frame: true } : {}),
+    ...(frameMatch !== undefined ? { frameMatch } : {}),
+  }
 }
 
 export function parseTypeSecretArgs(tail: string[]): {
@@ -340,9 +375,26 @@ async function run(session: string | undefined) {
   let port = Number(process.argv[2])
   const verb = process.argv[4] ?? ""
   if (!Number.isInteger(port) || !verb) throw new Error(USAGE)
+  const rawTail = process.argv.slice(5)
+  if (
+    verb === "type-secret" &&
+    rawTail.some((a) => a === "--frame" || a.startsWith("--frame="))
+  ) {
+    throw new Error(
+      "type-secret does not support --frame; secrets belong in native vault dialogs, not plugin iframes",
+    )
+  }
+  const readFlags = verb === "read" ? parseReadFlags(rawTail) : null
+  const leadingFrame =
+    verb === "click" || verb === "type" || verb === "scroll" || verb === "upload"
+      ? stripLeadingFrameFlag(rawTail)
+      : { frame: false, rest: rawTail }
+  const wantsFrame = readFlags ? readFlags.frame : leadingFrame.frame
+  const frameMatch = readFlags ? readFlags.frameMatch : leadingFrame.match
+  const verbTail = leadingFrame.rest
   const requestedAction =
     verb === "click" || verb === "type"
-      ? parsePageAction(verb, process.argv.slice(5))
+      ? parsePageAction(verb, verbTail)
       : null
   // Follow the tab the agent last touched (navigate/newtab/switch record it).
   const activeId = readActiveTabId(session)
@@ -350,17 +402,28 @@ async function run(session: string | undefined) {
     port = boundCdpPort(session, port)
     return (async () => {
       const socket = await connectCdpSocket(port, activeId)
+      const readDeadline = Date.now() + 6000
+      let frameTarget: ChildFrameTarget | undefined
+      try {
+        if (wantsFrame) {
+          frameTarget = await resolveChildFrame(socket, frameMatch, readDeadline)
+        }
+      } catch (err) {
+        socket.close()
+        throw err
+      }
       const page = await observePageSocket(
         port,
         session,
         { id: socket.targetId ?? "", url: socket.targetUrl ?? "" },
         socket,
+        Date.now(),
+        frameTarget,
       )
       try {
-        const readDeadline = Date.now() + 6000
         await page.initialize(readDeadline)
         if (verb === "read") {
-          const flags = parseReadFlags(process.argv.slice(5))
+          const flags = readFlags!
           if (flags.selector === null && flags.name === null) {
             console.log(JSON.stringify(await view(page, readDeadline)))
             return
@@ -409,13 +472,17 @@ async function run(session: string | undefined) {
         }
         if (verb === "scroll") {
           page.dispatch = "unknown"
-          const direction = process.argv[5] === "up" ? "up" : "down"
+          const direction = verbTail[0] === "up" ? "up" : "down"
           const pages = Math.min(
-            Math.max(Number(process.argv[6] ?? 1) || 1, 1),
+            Math.max(Number(verbTail[1] ?? 1) || 1, 1),
             10,
           )
           for (let index = 0; index < pages; index += 1) {
-            await evaluate(socket, actionScript({ kind: "scroll", direction }))
+            await evaluate(
+              socket,
+              actionScript({ kind: "scroll", direction }),
+              page.evalTargetOptions(),
+            )
             await Bun.sleep(80)
           }
           page.dispatch = "acknowledged"
@@ -529,14 +596,16 @@ async function run(session: string | undefined) {
           // chooser can land in the browser address bar when the chooser
           // loses focus; assigning files to the input by protocol never
           // touches native windows at all.
-          const id = process.argv[5] ?? ""
-          const paths = process.argv.slice(6)
+          const id = verbTail[0] ?? ""
+          const paths = verbTail.slice(1)
           if (!id) throw new Error(USAGE)
           const bad = uploadPathsError(paths)
           if (bad) throw new Error(bad)
+          const liveEvalOpts = page.evalTargetOptions()
           const objectId = await evaluateObjectId(
             socket,
             obnavFindExpr(JSON.stringify(id)),
+            liveEvalOpts,
           )
           if (!objectId)
             throw new Error(
@@ -545,13 +614,21 @@ async function run(session: string | undefined) {
           const isFile = await evaluate(
             socket,
             `(() => { const el = ${obnavFindExpr(JSON.stringify(id))}; return !!el && el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file' })()`,
+            liveEvalOpts,
           ).catch(() => false)
           if (!isFile) throw new Error(`${id} is not a file input on this page`)
-          await socket.call("DOM.enable").catch(() => undefined)
-          await socket.call("DOM.setFileInputFiles", {
-            files: paths,
-            objectId,
-          })
+          const domOpts = frameTarget?.sessionId
+            ? { sessionId: frameTarget.sessionId }
+            : undefined
+          await socket.call("DOM.enable", undefined, domOpts).catch(() => undefined)
+          await socket.call(
+            "DOM.setFileInputFiles",
+            {
+              files: paths,
+              objectId,
+            },
+            domOpts,
+          )
           await Bun.sleep(200)
           console.log(JSON.stringify(await view(page)))
           return
@@ -577,11 +654,6 @@ async function run(session: string | undefined) {
           }
           console.log(JSON.stringify({ ...after, action }))
           process.exitCode = actionExitCode(action)
-          return
-        }
-        if (verb === "upload") {
-          const { id, files } = parseUploadArgs(process.argv.slice(5))
-          console.log(JSON.stringify(await upload(socket, id, files)))
           return
         }
         throw new Error(USAGE)

@@ -189,6 +189,7 @@ import {
   wakeDesktopForPage,
   withFrameQuery,
 } from "./plugin-pages"
+import { forwardableCloseCode } from "./plugin-frame-proxy"
 import { updatePluginPresence } from "./plugin-presence"
 import {
   inferenceConfig,
@@ -458,21 +459,6 @@ import { workspaceVideoPath, workspaceVideoResponse } from "./workspace-video"
 const PROXY_WS_QUEUE_MAX_MESSAGES = 64
 const PROXY_WS_QUEUE_MAX_BYTES = 1024 * 1024
 const PROXY_WS_CONNECT_TIMEOUT_MS = 15_000
-
-function forwardableCloseCode(code: number | undefined): number | undefined {
-  if (code === undefined) return undefined
-  if (
-    (code >= 1000 &&
-      code <= 1014 &&
-      code !== 1004 &&
-      code !== 1005 &&
-      code !== 1006) ||
-    (code >= 3000 && code <= 4999)
-  ) {
-    return code
-  }
-  return undefined
-}
 
 function safeCloseSocket(
   ws: { close: (code?: number, reason?: string) => void },

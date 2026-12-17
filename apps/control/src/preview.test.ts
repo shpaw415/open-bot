@@ -385,15 +385,35 @@ describe("preview frame cors", () => {
     expect(res.headers.get("access-control-allow-credentials")).toBe("true")
   })
 
-  test("echoes requested preflight headers", () => {
+  test("echoes sanitized preflight headers on OPTIONS only, rejects Origin: *, and strips Set-Cookie", () => {
     const req = new Request("https://open-bot.test/api/preview/frame/tok/", {
+      method: "OPTIONS",
       headers: {
         origin: "null",
-        "access-control-request-headers": "content-type",
+        "access-control-request-headers": "content-type, authorization",
       },
     })
-    const res = previewFrameCors(req, new Response(null, { status: 204 }))
+    const res = previewFrameCors(
+      req,
+      new Response(null, {
+        status: 204,
+        headers: { "set-cookie": "evil=1; Path=/" },
+      }),
+    )
     expect(res.headers.get("access-control-allow-headers")).toBe("content-type")
+    expect(res.headers.get("set-cookie")).toBeNull()
+
+    const starGet = previewFrameCors(
+      new Request("https://open-bot.test/api/preview/frame/tok/", {
+        headers: {
+          origin: " * ",
+          "access-control-request-headers": "content-type",
+        },
+      }),
+      new Response("ok", { status: 200 }),
+    )
+    expect(starGet.headers.get("access-control-allow-origin")).toBe("null")
+    expect(starGet.headers.get("access-control-allow-headers")).toBeNull()
   })
 })
 

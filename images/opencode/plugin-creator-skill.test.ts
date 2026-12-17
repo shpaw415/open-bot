@@ -69,6 +69,16 @@ describe("plugin-creator seed skill", () => {
       "![council: <review-name>](open-bot://council/<review-name>)",
     )
     expect(read("testing.md")).toContain("review.md")
+    expect(read("testing.md")).toContain("ob-plugin dev")
+    expect(read("testing.md")).toContain("stageUrl")
+    expect(read("testing.md")).toContain("diagnosticsUrl")
+    expect(read("testing.md")).toContain("controlUrl")
+    expect(read("testing.md")).toContain("probeUrl")
+    expect(read("testing.md")).toContain("ob-page --session SESSION read --frame")
+    expect(read("testing.md")).toContain("ob-chrome --session SESSION network --frame")
+    expect(read("testing.md")).toContain(
+      "ob-chrome --session SESSION console --frame --level error",
+    )
     expect(read("publish.md")).toContain("review.md")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")

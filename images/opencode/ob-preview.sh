@@ -8,6 +8,7 @@ BASE="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}"
 PORT_MIN=4700
 PORT_MAX=4719
 SPAWN=/opt/open-bot/preview-spawn.ts
+FRAME_SCRIPT="${OB_PREVIEW_FRAME_SCRIPT:-/opt/open-bot/preview-frame.js}"
 
 usage() {
   echo "usage: ob-preview up --session SESSION DIR" >&2
@@ -16,6 +17,7 @@ usage() {
   echo "       ob-preview down --session SESSION" >&2
   echo "       ob-preview status --session SESSION [--json]" >&2
   echo "       ob-preview relay --session SESSION [--path /route]" >&2
+  echo "       ob-preview frame --session SESSION [--path /route] [--port PORT]" >&2
   exit 2
 }
 
@@ -508,10 +510,11 @@ session=""
 entry=""
 dir=""
 path=""
+frame_port=""
 json=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --session | --entry | --path)
+    --session | --entry | --path | --port)
       # A value is the next word: present, not empty, not another flag —
       # `--session --json` names no session.
       [ "$#" -ge 2 ] && [ -n "$2" ] &&
@@ -520,6 +523,7 @@ while [ $# -gt 0 ]; do
         --session) session=$2 ;;
         --entry) entry=$2 ;;
         --path) path=$2 ;;
+        --port) frame_port=$2 ;;
       esac
       shift 2
       ;;
@@ -543,6 +547,8 @@ done
 valid_session "$session" || usage
 # --json is a status spelling; relay always answers JSON.
 [ "$json" = 0 ] || case "$cmd" in status | relay) ;; *) usage ;; esac
+# --port is only for the framed simulator.
+[ -z "$frame_port" ] || [ "$cmd" = frame ] || usage
 reg="$REGDIR/$session"
 log="$REGDIR/$session.log"
 mkdir -p "$REGDIR"
@@ -769,6 +775,48 @@ case "$cmd" in
       exit 3
     fi
     exit 1
+    ;;
+  frame)
+    [ -z "$entry" ] && [ -z "$dir" ] || usage
+    if [ -n "$frame_port" ]; then
+      case "$frame_port" in
+        '' | *[!0-9]* | ??????*) usage ;;
+      esac
+      if [ "$frame_port" -ne 0 ] && { [ "$frame_port" -lt 1024 ] || [ "$frame_port" -gt 65535 ]; }; then
+        usage
+      fi
+    else
+      frame_port=0
+    fi
+    read_status
+    if [ "$st_up" != true ] || [ -z "$st_port" ]; then
+      echo "ob-preview: no preview is running for this session — run ob-preview up --session $session DIR (or --entry FILE) first" >&2
+      exit 1
+    fi
+    if [ ! -f "$FRAME_SCRIPT" ]; then
+      echo "ob-preview: framed simulator not installed ($FRAME_SCRIPT)" >&2
+      exit 1
+    fi
+    frame_page=""
+    frame_owner=""
+    if [ "$reg_kind" = "entry" ]; then
+      case "$reg_entry" in
+        *..* | "") ;;
+        /home/agent/plugins-create/*)
+          if [ "$(dirname "$reg_entry")" = "$reg_root" ]; then
+            frame_page="${reg_page:-}"
+            frame_owner="${reg_owner:-}"
+          fi
+          ;;
+      esac
+    fi
+    exec env OB_PREVIEW_PAGE_TOKEN="$frame_page" OB_PREVIEW_OWNER_TOKEN="$frame_owner" \
+      bun "$FRAME_SCRIPT" \
+      --upstream-port "$st_port" \
+      --port "$frame_port" \
+      --path "${path:-/}" \
+      --session "$session" \
+      --reg-file "$reg"
     ;;
   up) ;;
   *) usage ;;

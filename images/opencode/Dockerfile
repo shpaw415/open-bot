@@ -1,14 +1,15 @@
 FROM oven/bun:1.4 AS plugin-dev-build
 WORKDIR /build
 COPY packages/plugin-kit/ packages/plugin-kit/
-COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-db-engine.ts apps/control/src/
+COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
-COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/
+COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/
 # Resolve the dependency-free workspace package without installing the monorepo.
 RUN mkdir -p node_modules/@open-bot \
     && ln -s /build/packages/plugin-kit node_modules/@open-bot/plugin-kit \
-    && bun build --target=bun scripts/plugin-dev.ts --outfile /build/plugin-dev.js
+    && bun build --target=bun scripts/plugin-dev.ts --outfile /build/plugin-dev.js \
+    && bun build --target=bun scripts/preview-frame.ts --outfile /build/preview-frame.js
 
 FROM debian:bookworm-slim
 
@@ -127,6 +128,7 @@ COPY --chmod=755 scripts/ob-secret.sh /usr/local/bin/ob-secret
 COPY scripts/ob-config.sh /usr/local/bin/ob-config
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
+COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js
 COPY scripts/ob-backup.sh /usr/local/bin/ob-backup
 COPY scripts/ob-reset.sh /usr/local/bin/ob-reset
 COPY images/opencode/apply-plugin-auth.sh /opt/open-bot/apply-plugin-auth.sh

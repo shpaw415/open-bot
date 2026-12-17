@@ -5,7 +5,7 @@ description: Serve a page from this desktop and embed it in the thread. Use when
 
 # Preview
 
-Show a page in the thread. Do not paste the HTML as the only deliverable. Do not use the desktop browser for a page you are building.
+Show a page in the thread. Do not paste the HTML as the only deliverable. Do not use the desktop browser as the deliverable for a page you are building (use it only for framed E2E testing below).
 
 SESSION is the screen id in this thread's system instructions.
 
@@ -52,22 +52,35 @@ The embed is a control-plane iframe that forwards every request to your port
 no rate limit, no MIME rewriting, and WebSockets upgrade through. What is
 different from the direct `127.0.0.1:<port>` URL:
 
-- The frame is an opaque origin: storage and `getUserMedia` go through the
-  injected shim (see *Devices* in
-  `~/.config/opencode/skills/plugin/reference/dashboard-pages.md`), and the
-  capability token in the path expires after ~10 idle minutes — a stale
-  embed reloads.
+- The frame is an opaque origin (`sandbox="allow-scripts allow-forms allow-popups allow-modals"`, no `allow-same-origin`): unguarded `localStorage`, `sessionStorage`, and `document.cookie` throw `SecurityError` (guard them with `try/catch` and an in-memory fallback), `window.openbot` does not exist in chat previews, and root-absolute `fetch("/api/...")` or `Location: /...` redirects escape `/api/preview/frame/<token>/`. The capability token in the path expires after ~10 idle minutes — a stale embed reloads.
 - Every asset request is one control-plane → desktop round trip over the
   tunnel. Per-frame `img.src` churn or per-keystroke fetches amplify badly;
   batch or swap sources in-page instead.
 - Cache-busting query imports (`import('./mod?cb=…')`) reach your server
   verbatim — if they fail in the embed, suspect your server's module
-  resolution (or the opaque-origin shim), not the proxy.
+  resolution (or the opaque origin), not the proxy.
 
-Smoke test before shipping: exercise the app on the direct port first
-(`curl 127.0.0.1:<port>/…` for status, the managed browser for interaction);
-whatever works there works verbatim through the embed unless it touches
-storage, media devices, or relative-path rewriting of HTML bodies.
+## Framed end-to-end testing (before shipping)
+
+Testing only `http://127.0.0.1:<port>` hides every framing bug (opaque-origin `SecurityError`, credentialed CORS preflights, root-absolute `fetch("/...")` escapes, unrewritten redirects, WebSocket proxy paths). Run the local framed simulator against your live preview instead:
+
+1. Start your preview with `ob-preview up --session SESSION ...`.
+2. Launch the framed simulator as a managed background job and capture the returned job ID (`p-<hex>`):
+   ```sh
+   ob-process start --name preview-frame -- ob-preview frame --session SESSION
+   ob-process log <job-id>
+   ```
+   The first line is JSON with `url`, `stageUrl` (chromeless full-viewport iframe for screenshots), `diagnosticsUrl`, and `controlUrl`.
+3. Drive the real sandboxed iframe in Chrome using `--frame` (`--session SESSION` always comes first; never test only the outer shell or bare loopback):
+   ```sh
+   ob-chrome --session SESSION navigate "<stageUrl>"
+   ob-page --session SESSION read --frame
+   ob-page --session SESSION click --frame <id>
+   ob-chrome --session SESSION console --frame
+   ob-chrome --session SESSION network --frame
+   ```
+4. Check `curl -sS "<diagnosticsUrl>"`: `summary.ok` must be `true` (`escapedRequests`, `unrewrittenRedirects`, `failedResponses`, `upstreamErrors`, and `loopWarnings` all empty). Optionally test desktop sleep/expiry handling via `curl -sS -X POST -H 'Content-Type: application/json' -d '{"powerMode":"asleep"}' "<controlUrl>"` (`"asleep"` / `"expired"` / `"awake"`) or switch routes (`{"path":"/about"}`).
+5. Stop the temporary test harness (`ob-process stop <job-id>`) when done — leave the preview server itself running for the user — and run `ob-preview relay --session SESSION` once to verify the real control-plane tunnel before sending `![short title](open-bot://preview)`.
 
 ## "It shows 502" — local health is not the user's answer
 
