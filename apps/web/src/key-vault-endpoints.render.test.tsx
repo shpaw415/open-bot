@@ -91,6 +91,61 @@ test("protected key shows scope, usage and recent dispatches and can be disabled
   }
 })
 
+test("protected GitHub key shows active git leases and revokes them", async () => {
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const original = globalThis.fetch
+  const revoked: string[] = []
+  globalThis.fetch = (async (url, init) => {
+    const u = String(url)
+    if (init?.method === "POST" && u.includes("/api/secrets/git/leases/")) {
+      revoked.push(u)
+      return Response.json({ ok: true })
+    }
+    if (!u.endsWith("/api/secrets/vault"))
+      return Response.json({ catalog: [], team: { mode: "personal" } })
+    return Response.json({
+      slots: [
+        {
+          target: "api/github/GITHUB_TOKEN",
+          label: "GitHub token",
+          revision: "r-gh",
+          linked: true,
+        },
+      ],
+      gitLeases: revoked.length
+        ? []
+        : [
+            {
+              id: "gt_lease_1",
+              repo: "M2Tech-Solutions/maza-bar-a-pates",
+              mode: "read",
+              kind: "lease",
+              createdAt: Date.now() - 5000,
+              expiresAt: Date.now() + 3600_000,
+              uses: 3,
+            },
+          ],
+    })
+  }) as typeof fetch
+  try {
+    resetTeamModeCache()
+    await act(async () => root.render(<KeyVault />))
+    expect(host.textContent).toContain("Active Git repository grants")
+    expect(host.textContent).toContain("M2Tech-Solutions/maza-bar-a-pates")
+    expect(host.textContent).toContain("git read")
+    expect(host.textContent).toContain("3 uses")
+    await click("Revoke")
+    expect(revoked).toEqual(["/api/secrets/git/leases/gt_lease_1/revoke"])
+    expect(host.textContent).not.toContain("M2Tech-Solutions/maza-bar-a-pates")
+  } finally {
+    globalThis.fetch = original
+    await act(async () => root.unmount())
+    resetTeamModeCache()
+    host.remove()
+  }
+})
+
 test("vault save only sends the selected draft and preserves the other after refresh", async () => {
   const host = document.body.appendChild(document.createElement("div"))
   const root = createRoot(host)

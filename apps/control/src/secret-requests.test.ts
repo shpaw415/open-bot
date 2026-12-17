@@ -770,7 +770,7 @@ test("#380 capabilities endpoint and vault headers detect stale ob-secret CLI", 
       method: "GET",
       headers: {
         "x-open-bot-cli-capabilities":
-          "custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities",
+          "custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities,github-git",
       },
     })
     const freshRes = await f.bucket.handle(

@@ -954,14 +954,29 @@ describe("docs drift", () => {
       seedSkill("plugin-creator/pages-theme.md"),
       "utf8",
     )
+    const payloads = readFileSync(
+      seedSkill("plugin-creator/payloads.md"),
+      "utf8",
+    )
+    const review = readFileSync(seedSkill("plugin-creator/review.md"), "utf8")
     const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
     const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
     const stockServer = readFileSync(
       join(repoRoot, "examples/stock-dashboard/server/server.ts"),
       "utf8",
     )
+    const floatingServer = readFileSync(
+      join(repoRoot, "examples/floating-voice/server.ts"),
+      "utf8",
+    )
 
-    for (const src of [cli, stockServer, pluginPages]) {
+    for (const src of [
+      cli,
+      stockServer,
+      floatingServer,
+      pluginPages,
+      payloads,
+    ]) {
       expect(src).toContain("const withCors =")
       expect(src).toContain('if (req.method === "OPTIONS")')
       expect(src).toContain("development: false")
@@ -969,5 +984,7 @@ describe("docs drift", () => {
     expect(pagesTheme).toContain("withCors()")
     expect(pagesTheme).toContain("Origin: null")
     expect(pagesTheme).toContain("Access-Control-Allow-Credentials: true")
+    expect(review).toContain("withCors()")
+    expect(review).toContain("Access-Control-Allow-Credentials: true")
   })
 })

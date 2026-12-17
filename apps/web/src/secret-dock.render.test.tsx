@@ -224,3 +224,86 @@ describe("SecretDock plugin card", () => {
     }
   })
 })
+
+describe("SecretDock git grant card", () => {
+  const gitReadCard = {
+    id: "sr_git_1",
+    sessionId: "ses_1",
+    label: "GitHub token",
+    action: "Authorize git read (clone/fetch/pull) for acme/private-repo",
+    url: "https://github.com/acme/private-repo.git",
+    method: "GET",
+    status: "pending",
+    expiresAt: Date.now() + 600000,
+    vault: {
+      mode: "use" as const,
+      slot: { target: "api/github/GITHUB_TOKEN" },
+    },
+    git: {
+      repo: "acme/private-repo",
+      mode: "read" as const,
+      leaseDurations: [900, 3600, 14400],
+    },
+  }
+
+  test("defaults to one-shot approval and lets owner opt into a time-bounded lease", async () => {
+    const bodies: unknown[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (_input: unknown, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return new Response(
+        JSON.stringify({ ...gitReadCard, status: "accepted" }),
+        { status: 200 },
+      )
+    }) as typeof fetch
+    try {
+      const view = await mount(
+        <SecretCard card={gitReadCard} refresh={() => {}} dismiss={() => {}} />,
+      )
+      expect(view.textContent).toContain("Git read:")
+      expect(view.textContent).toContain("https://github.com/acme/private-repo.git")
+      expect(view.textContent).toContain("Approve git read once")
+      // No password input for linked vault git operations
+      expect(view.querySelector('input[type="password"]')).toBeNull()
+
+      const form = view.querySelector("form")
+      expect(form).not.toBeNull()
+      await act(async () => {
+        if (form) trustedSubmit(form)
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      expect(bodies[0]).toEqual({ sessionId: "ses_1" })
+
+      // Opt into a time-bounded lease
+      const checkbox = view.querySelector<HTMLInputElement>('input[name="gitLease"]')
+      expect(checkbox).not.toBeNull()
+      await act(async () => {
+        checkbox?.click()
+      })
+      expect(view.textContent).toContain("Approve git read lease")
+      expect(view.textContent).toContain("raw GitHub token never leaves the vault")
+
+      const select = view.querySelector<HTMLSelectElement>(
+        'select[name="gitLeaseDuration"]',
+      )
+      expect(select).not.toBeNull()
+      await act(async () => {
+        if (!select) return
+        select.value = "14400"
+        select.dispatchEvent(new Event("change", { bubbles: true }))
+      })
+      expect(select?.value).toBe("14400")
+
+      await act(async () => {
+        if (form) trustedSubmit(form)
+        await new Promise((r) => setTimeout(r, 20))
+      })
+      expect(bodies[1]).toEqual({
+        sessionId: "ses_1",
+        gitLease: { durationSeconds: 14400 },
+      })
+    } finally {
+      globalThis.fetch = realFetch
+    }
+  })
+})

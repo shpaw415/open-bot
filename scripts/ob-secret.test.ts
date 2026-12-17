@@ -10,6 +10,11 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { ProtectedVault, slots } from "../apps/control/src/protected-vault"
+import {
+  type PluginSecretsAdapter,
+  SecretRequests,
+} from "../apps/control/src/secret-requests"
 
 const script = join(import.meta.dir, "ob-secret.sh")
 
@@ -323,10 +328,13 @@ test("#380 capabilities prints supported flags and unknown flags surface refresh
     }
     expect(parsed.cli).toBe("ob-secret")
     expect(parsed.capabilities).toContain("custom-slots")
+    expect(parsed.capabilities).toContain("github-git")
     expect(parsed.requestFlags).toEqual(
       expect.arrayContaining(["--destination", "--method", "--expires-in"]),
     )
-    expect(parsed.commands).toContain("capabilities")
+    expect(parsed.commands).toEqual(
+      expect.arrayContaining(["capabilities", "git"]),
+    )
 
     const badFlag = await run(home, [
       "request",
@@ -348,5 +356,345 @@ test("#380 capabilities prints supported flags and unknown flags surface refresh
     expect(badCmd.stderr).toContain("bun run images && bun run update")
   } finally {
     rmSync(home, { recursive: true, force: true })
+  }
+})
+
+function pktLine(text: string) {
+  return `${(text.length + 4).toString(16).padStart(4, "0")}${text}`
+}
+
+async function execGit(cwd: string, args: string[]) {
+  const proc = Bun.spawn(["git", ...args], {
+    cwd,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@example.com",
+    },
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const [stdout, stderr, code] = await Promise.all([
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+    proc.exited,
+  ])
+  if (code !== 0) throw new Error(`git ${args.join(" ")} failed: ${stderr}`)
+  return stdout
+}
+
+test("#396 ob-secret git clone, pull, push and ls-remote work end-to-end through the vault proxy without leaking credentials", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ob-secret-git-e2e-"))
+  const bare = join(root, "bare.git")
+  const seed = join(root, "seed")
+  const work = join(root, "work")
+  mkdirSync(work, { recursive: true })
+
+  const pat = "ghp_e2e_vault_token_secret_42"
+  const llmToken = "llm_e2e_bearer_token"
+  const repo = "M2Tech-Solutions/maza-bar-a-pates"
+
+  // Create a real bare repository with one initial commit.
+  await execGit(root, ["init", "--bare", bare])
+  await execGit(root, ["init", "-b", "main", seed])
+  writeFileSync(join(seed, "README.md"), "initial\n")
+  await execGit(seed, ["add", "README.md"])
+  await execGit(seed, ["commit", "-m", "init"])
+  await execGit(seed, ["remote", "add", "origin", bare])
+  await execGit(seed, ["push", "-u", "origin", "main"])
+  await execGit(bare, ["symbolic-ref", "HEAD", "refs/heads/main"])
+
+  const expectedAuth = `Basic ${Buffer.from(`x-access-token:${pat}`).toString("base64")}`
+
+  // Mock GitHub Smart-HTTP server backed by real git upload-pack / receive-pack.
+  const githubServer = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      if (req.headers.get("authorization") !== expectedAuth) {
+        return new Response("unauthorized", {
+          status: 401,
+          headers: { "www-authenticate": 'Basic realm="GitHub"' },
+        })
+      }
+      const url = new URL(req.url)
+      const gitProto = req.headers.get("git-protocol")
+      const env = {
+        ...process.env,
+        ...(gitProto ? { GIT_PROTOCOL: gitProto } : {}),
+      }
+      if (url.pathname === `/${repo}.git/info/refs`) {
+        const service = url.searchParams.get("service")
+        if (service !== "git-upload-pack" && service !== "git-receive-pack") {
+          return new Response("forbidden", { status: 403 })
+        }
+        const sub = service === "git-upload-pack" ? "upload-pack" : "receive-pack"
+        const proc = Bun.spawn(
+          ["git", sub, "--stateless-rpc", "--advertise-refs", bare],
+          { env, stdout: "pipe", stderr: "pipe" },
+        )
+        const out = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
+        await proc.exited
+        const header = Buffer.from(`${pktLine(`# service=${service}\n`)}0000`)
+        return new Response(Buffer.concat([header, out]), {
+          status: 200,
+          headers: {
+            "content-type": `application/x-${service}-advertisement`,
+            "set-cookie": "gh_should_strip=1",
+          },
+        })
+      }
+      if (
+        url.pathname === `/${repo}.git/git-upload-pack` ||
+        url.pathname === `/${repo}.git/git-receive-pack`
+      ) {
+        const sub = url.pathname.endsWith("git-upload-pack")
+          ? "upload-pack"
+          : "receive-pack"
+        let bodyBytes = new Uint8Array(await req.arrayBuffer())
+        if (req.headers.get("content-encoding") === "gzip") {
+          bodyBytes = Bun.gunzipSync(bodyBytes)
+        }
+        const proc = Bun.spawn(["git", sub, "--stateless-rpc", bare], {
+          env,
+          stdin: bodyBytes,
+          stdout: "pipe",
+          stderr: "pipe",
+        })
+        const out = new Uint8Array(await new Response(proc.stdout).arrayBuffer())
+        await proc.exited
+        return new Response(out, {
+          status: 200,
+          headers: {
+            "content-type": `application/x-git-${sub}-result`,
+          },
+        })
+      }
+      return new Response("not found", { status: 404 })
+    },
+  })
+
+  const vault = new ProtectedVault(join(root, "vault"), join(root, "keys"))
+  vault.apply("u1", slots[0], null, "store", pat, true)
+  const noPlugins: PluginSecretsAdapter = {
+    target: () => null,
+    apply: async () => ({ result: "refused" }),
+  }
+  const bucket = new SecretRequests(
+    async () => "accepted",
+    600000,
+    vault,
+    async () => ["1.1.1.1"],
+    undefined,
+    { upstreamOrigin: `http://127.0.0.1:${githubServer.port}` },
+  )
+  const agentCtx = {
+    userId: "u1",
+    origin: null as string | null,
+    valid: async (id: string) => id === "ses_1",
+    changed: () => {},
+    wake: () => {},
+    plugins: noPlugins,
+  }
+  const dashCtx = { ...agentCtx, origin: "https://bot.example" }
+
+  const controlServer = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    async fetch(req) {
+      if (req.headers.get("authorization") !== `Bearer ${llmToken}`) {
+        return Response.json({ error: "unauthorized" }, { status: 401 })
+      }
+      const url = new URL(req.url)
+      return bucket.handle(req, url, agentCtx)
+    },
+  })
+
+  const runReal = async (args: string[], cwd = work) => {
+    const proc = Bun.spawn(["bash", script, ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        HOME: work,
+        OPEN_BOT_LLM_TOKEN: llmToken,
+        OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${controlServer.port}`,
+      },
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ])
+    return { code, stdout, stderr }
+  }
+
+  const approveGit = async (
+    operation: "github.git.read" | "github.git.push",
+    gitLease?: { durationSeconds: number },
+  ) => {
+    const reqUrl = new URL("http://control/api/secrets/requests")
+    const createBody = JSON.stringify({
+      sessionId: "ses_1",
+      operation,
+      source: "api/github/GITHUB_TOKEN",
+      target: repo,
+    })
+    const createRes = await bucket.handle(
+      new Request(reqUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(Buffer.byteLength(createBody)),
+        },
+        body: createBody,
+      }),
+      reqUrl,
+      agentCtx,
+    )
+    const card = (await createRes.json()) as { id: string }
+    const subUrl = new URL(`http://control/api/secrets/requests/${card.id}/submit`)
+    const subBody = JSON.stringify({
+      sessionId: "ses_1",
+      ...(gitLease ? { gitLease } : {}),
+    })
+    const subRes = await bucket.handle(
+      new Request(subUrl, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(Buffer.byteLength(subBody)),
+          origin: "https://bot.example",
+        },
+        body: subBody,
+      }),
+      subUrl,
+      dashCtx,
+    )
+    const done = (await subRes.json()) as { gitGrant: { id: string } }
+    return done.gitGrant.id
+  }
+
+  try {
+    // 1. Without a grant, ob-secret git clone fails with actionable request command.
+    const noGrant = await runReal(["git", "clone", repo, "no-grant"])
+    expect(noGrant.code).toBe(1)
+    expect(noGrant.stderr).toContain("github.git.read")
+    expect(noGrant.stderr).toContain(repo)
+
+    // 2. Forbidden git flags (incl. attached -c*, clone -u, --recurse-submodules) and non-GitHub remotes are refused.
+    for (const badArgs of [
+      ["git", "clone", "-c", "http.extraHeader=x", repo],
+      ["git", "clone", "-chttp.proxy=http://evil", repo],
+      ["git", "clone", "-u", "evil-upload-pack", repo],
+      ["git", "clone", "--recurse-submodules", repo],
+    ]) {
+      const badFlag = await runReal(badArgs)
+      expect(badFlag.code).toBe(2)
+      expect(badFlag.stderr).toContain("not permitted")
+    }
+    const badHost = await runReal(["git", "clone", "https://evil.example/a/b.git"])
+    expect(badHost.code).toBe(2)
+    expect(badHost.stderr).toContain("not a valid GitHub repository")
+
+    // 3. One-shot read grant: clone succeeds, .git/config is clean, and grant burns on exit.
+    const oneshotId = await approveGit("github.git.read")
+    const cloneRes = await runReal([
+      "git",
+      "clone",
+      "--grant",
+      oneshotId,
+      repo,
+      "cloned",
+    ])
+    expect(cloneRes.code, cloneRes.stderr).toBe(0)
+    const clonedDir = join(work, "cloned")
+    expect(readFileSync(join(clonedDir, "README.md"), "utf8")).toBe("initial\n")
+
+    const gitConfig = readFileSync(join(clonedDir, ".git/config"), "utf8")
+    expect(gitConfig).toContain(`url = https://github.com/${repo}.git`)
+    expect(gitConfig).not.toContain(oneshotId)
+    expect(gitConfig).not.toContain(llmToken)
+    expect(gitConfig).not.toContain(pat)
+    expect(gitConfig).not.toContain(`127.0.0.1:${controlServer.port}`)
+
+    // One-shot grant was burned on exit -> reusing it fails.
+    const reuseRes = await runReal(["git", "ls-remote", "--grant", oneshotId, repo])
+    expect(reuseRes.code).toBe(1)
+    expect(reuseRes.stderr).toContain("is not active")
+
+    // 4. Owner opt-in read lease: auto-resolved without --grant and reusable across ls-remote (.git/ + trace env scrubbed) + pull.
+    await approveGit("github.git.read", { durationSeconds: 3600 })
+    const lsProc = Bun.spawn(
+      ["bash", script, "git", "ls-remote", `https://github.com/${repo}.GIT/`],
+      {
+        cwd: work,
+        env: {
+          ...process.env,
+          HOME: work,
+          OPEN_BOT_LLM_TOKEN: llmToken,
+          OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${controlServer.port}`,
+          GIT_TRACE_CURL: "1",
+          GIT_CURL_VERBOSE: "1",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [lsOut, lsErr, lsCode] = await Promise.all([
+      new Response(lsProc.stdout).text(),
+      new Response(lsProc.stderr).text(),
+      lsProc.exited,
+    ])
+    expect(lsCode, lsErr).toBe(0)
+    expect(lsOut).toContain("refs/heads/main")
+    expect(lsErr).not.toContain(llmToken)
+    expect(lsErr).not.toContain(pat)
+
+    // Push a second commit to bare from seed, then pull via lease without --grant.
+    writeFileSync(join(seed, "README.md"), "updated\n")
+    await execGit(seed, ["commit", "-am", "second"])
+    await execGit(seed, ["push", "origin", "main"])
+
+    const pullRes = await runReal(["git", "pull", "-C", clonedDir])
+    expect(pullRes.code, pullRes.stderr).toBe(0)
+    expect(readFileSync(join(clonedDir, "README.md"), "utf8")).toBe("updated\n")
+
+    // 5. Push grant works even when local remote uses SSH syntax (git@github.com:OWNER/REPO.git).
+    await execGit(clonedDir, [
+      "remote",
+      "set-url",
+      "origin",
+      `git@github.com:${repo}.git`,
+    ])
+    writeFileSync(join(clonedDir, "README.md"), "pushed-via-proxy\n")
+    await execGit(clonedDir, ["commit", "-am", "push test"])
+
+    const pushGrantId = await approveGit("github.git.push")
+    const pushRes = await runReal([
+      "git",
+      "push",
+      "--grant",
+      pushGrantId,
+      "-C",
+      clonedDir,
+      "origin",
+      "main",
+    ])
+    expect(pushRes.code, pushRes.stderr).toBe(0)
+
+    // Verify bare repo received the commit.
+    await execGit(seed, ["pull", "origin", "main"])
+    expect(readFileSync(join(seed, "README.md"), "utf8")).toBe(
+      "pushed-via-proxy\n",
+    )
+  } finally {
+    bucket.clear()
+    controlServer.stop(true)
+    githubServer.stop(true)
+    rmSync(root, { recursive: true, force: true })
   }
 })

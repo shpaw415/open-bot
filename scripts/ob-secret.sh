@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities"
+OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities,github-git"
 REQUEST_FLAGS="--session --operation --target --source --destination --method --expires-in --auth-header --query --endpoint --json --account --base-url"
 FETCH_FLAGS="--endpoint --query --json"
 usage() {
@@ -28,8 +28,16 @@ ob-secret fetch SLOT [--endpoint 'GET https://api.example.com/items'] [--query n
   Only for api/SERVICE/ALIAS or quick-tool/SERVICE/ALIAS with owner-enabled automation.
   Use exact approved parameter names (GET query or flat POST JSON scalars).
   Returns {status,data} immediately. A use is spent before dispatch; never replay.
+ob-secret git grants [--repo OWNER/REPO] [--mode read|push]
+ob-secret git clone|ls-remote [--grant ID] <OWNER/REPO|GITHUB_URL> [args...]
+ob-secret git fetch|pull|push [--grant ID] [-C DIR] [remote] [refspec...]
+  Run git against GitHub through the control-plane Smart-HTTP proxy using an
+  approved github.git.read or github.git.push grant or owner lease. The raw
+  GitHub token never enters the desktop or .git/config.
 ob-secret list | vault      List protected slot metadata. Use --source SLOT for a linked operation:
   github.repo.check         OWNER/REPO
+  github.git.read           OWNER/REPO (--source api/github/GITHUB_TOKEN; clone/fetch/pull/ls-remote)
+  github.git.push           OWNER/REPO (--source api/github/GITHUB_TOKEN; push)
   cloudflare.token.verify   (no target)
   cloudflare.pages.retry    ACCOUNT_ID/PROJECT/DEPLOYMENT_ID (redeploys)
 ob-secret list SESSION | status REQUEST_ID | cancel REQUEST_ID
@@ -47,11 +55,32 @@ bad_flag() {
 }
 bad_cmd() {
   local cmd="$1"
-  printf 'ob-secret: unknown command %q (supported: capabilities, vault, list, fetch, request, status, cancel)\n' "$cmd" >&2
+  printf 'ob-secret: unknown command %q (supported: capabilities, vault, list, fetch, git, request, status, cancel)\n' "$cmd" >&2
   printf 'ob-secret: if a documented subcommand is missing, this desktop CLI may be stale — refresh the desktop image (`bun run images && bun run update`). Do not hand-roll curl to /api/secrets/*.\n' >&2
   usage 2
 }
-base="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}/api/secrets/requests"
+parse_github_repo() {
+  local raw="$1" stripped=""
+  case "$raw" in
+    https://github.com/*) stripped="${raw#https://github.com/}" ;;
+    git@github.com:*) stripped="${raw#git@github.com:}" ;;
+    ssh://git@github.com/*) stripped="${raw#ssh://git@github.com/}" ;;
+    *://* | *:*) return 1 ;;
+    *) stripped="$raw" ;;
+  esac
+  stripped="${stripped%/}"
+  if [[ "${stripped,,}" == *.git ]]; then
+    stripped="${stripped%????}"
+  fi
+  [[ "$stripped" =~ ^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?/[A-Za-z0-9._-]{1,100}$ ]] || return 1
+  local repo_part="${stripped#*/}"
+  [[ "$repo_part" != "." && "$repo_part" != ".." && "$repo_part" != *".."* && "${repo_part,,}" != *.git ]] || return 1
+  printf '%s' "$stripped"
+}
+control_url="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}"
+control_url="${control_url%/}"
+base="${control_url}/api/secrets/requests"
+secrets_base="${base%/requests}"
 case ${1:-} in
   --help|-h) usage 0 ;;
   capabilities)
@@ -61,12 +90,271 @@ case ${1:-} in
       '{
         cli: "ob-secret",
         capabilities: ($caps | split(",")),
-        commands: ["capabilities","vault","list","fetch","request","status","cancel"],
+        commands: ["capabilities","vault","list","fetch","git","request","status","cancel"],
         requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url"],
         fetchFlags: ["--endpoint","--query","--json"],
-        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","plugin.store","github.repo.check","cloudflare.token.verify","cloudflare.pages.retry"]
+        gitCommands: ["grants","clone","fetch","pull","push","ls-remote"],
+        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","plugin.store","github.repo.check","github.git.read","github.git.push","cloudflare.token.verify","cloudflare.pages.retry"]
       }'
     exit 0 ;;
+  git)
+    shift
+    [[ $# -ge 1 ]] || usage 2
+    subcmd="$1"
+    shift
+    case "$subcmd" in
+      grants)
+        repo_filter='' mode_filter=''
+        while (( $# )); do
+          case "$1" in
+            --repo)
+              (( $# >= 2 )) || usage 2
+              repo_filter=$(parse_github_repo "$2") || { echo "ob-secret git: invalid GitHub repo: $2" >&2; exit 2; }
+              shift 2 ;;
+            --mode)
+              (( $# >= 2 )) || usage 2
+              [[ "$2" == "read" || "$2" == "push" ]] || { echo "ob-secret git: invalid mode: $2 (expected read or push)" >&2; exit 2; }
+              mode_filter="$2"
+              shift 2 ;;
+            *) bad_flag "git grants" "$1" "--repo --mode" ;;
+          esac
+        done
+        qs=''
+        if [[ -n "$repo_filter" ]]; then qs="repo=${repo_filter}"; fi
+        if [[ -n "$mode_filter" ]]; then qs="${qs:+${qs}&}mode=${mode_filter}"; fi
+        set -- "${secrets_base}/git/grants${qs:+?${qs}}" ;;
+      clone|fetch|pull|push|ls-remote)
+        grant_id='' git_dir=''
+        git_args=()
+        end_opts=0
+        while (( $# )); do
+          if (( !end_opts )); then
+            case "$1" in
+              --grant)
+                (( $# >= 2 && ${#2} > 0 )) || usage 2
+                [[ "$2" =~ ^gt_[a-f0-9-]+$ ]] || { echo "ob-secret git: invalid grant id: $2" >&2; exit 2; }
+                grant_id="$2"
+                shift 2
+                continue ;;
+              --grant=*)
+                val="${1#--grant=}"
+                [[ "$val" =~ ^gt_[a-f0-9-]+$ ]] || { echo "ob-secret git: invalid grant id: $val" >&2; exit 2; }
+                grant_id="$val"
+                shift
+                continue ;;
+              -C)
+                [[ "$subcmd" == "fetch" || "$subcmd" == "pull" || "$subcmd" == "push" ]] || usage 2
+                (( $# >= 2 && ${#2} > 0 )) || usage 2
+                git_dir="$2"
+                shift 2
+                continue ;;
+              -C?*)
+                [[ "$subcmd" == "fetch" || "$subcmd" == "pull" || "$subcmd" == "push" ]] || usage 2
+                git_dir="${1#-C}"
+                shift
+                continue ;;
+              -c*|--config|--config=*|--config-env|--config-env=*|--repo|--repo=*|--upload-pack|--upload-pack=*|--receive-pack|--receive-pack=*|--exec|--exec=*|--all|--multiple|--recurse-submodules|--recurse-submodules=*)
+                echo "ob-secret git: flag $1 is not permitted through the vault proxy" >&2
+                exit 2 ;;
+              -u|-u*)
+                if [[ "$subcmd" == "clone" ]]; then
+                  echo "ob-secret git: flag $1 is not permitted through the vault proxy" >&2
+                  exit 2
+                fi ;;
+              --)
+                end_opts=1
+                git_args+=("$1")
+                shift
+                continue ;;
+            esac
+          fi
+          git_args+=("$1")
+          shift
+        done
+
+        mode=read
+        if [[ "$subcmd" == "push" ]]; then mode=push; fi
+        repo='' remote_url=''
+
+        if [[ "$subcmd" == "clone" || "$subcmd" == "ls-remote" ]]; then
+          pos_idx=-1
+          skip_next=0
+          for (( i=0; i<${#git_args[@]}; i++ )); do
+            arg="${git_args[$i]}"
+            if (( skip_next )); then skip_next=0; continue; fi
+            if [[ "$arg" == "--" ]]; then
+              if (( i + 1 < ${#git_args[@]} )); then pos_idx=$((i + 1)); fi
+              break
+            fi
+            case "$arg" in
+              -b|--branch|-o|--origin|--depth|--filter|--shallow-since|--shallow-exclude|--reference|--reference-if-able|-j|--jobs|--separate-git-dir|--template|--server-option|--sort)
+                skip_next=1 ;;
+              -*) ;;
+              *)
+                pos_idx=$i
+                break ;;
+            esac
+          done
+          if (( pos_idx < 0 )); then
+            echo "ob-secret git $subcmd: missing repository argument" >&2
+            usage 2
+          fi
+          raw_repo="${git_args[$pos_idx]}"
+          repo=$(parse_github_repo "$raw_repo") || {
+            echo "ob-secret git $subcmd: '$raw_repo' is not a valid GitHub repository (expected OWNER/REPO or github.com URL)" >&2
+            exit 2
+          }
+          git_args[$pos_idx]="https://github.com/${repo}.git"
+        else
+          # fetch / pull / push: inspect first non-flag arg for a direct GitHub URL or remote name
+          remote_name=''
+          pos_idx=-1
+          skip_next=0
+          for (( i=0; i<${#git_args[@]}; i++ )); do
+            arg="${git_args[$i]}"
+            if (( skip_next )); then skip_next=0; continue; fi
+            if [[ "$arg" == "--" ]]; then
+              if (( i + 1 < ${#git_args[@]} )); then pos_idx=$((i + 1)); fi
+              break
+            fi
+            case "$arg" in
+              --depth|--deepen|--shallow-since|--shallow-exclude|--negotiation-tip|--refmap|--server-option|-j|--jobs|-o|--push-option|-s|--strategy|-X|--strategy-option|--filter|--recurse-submodules-default|--submodule-prefix|--cleanup)
+                skip_next=1 ;;
+              -*) ;;
+              *)
+                pos_idx=$i
+                break ;;
+            esac
+          done
+          if (( pos_idx >= 0 )); then
+            candidate="${git_args[$pos_idx]}"
+            if parsed=$(parse_github_repo "$candidate" 2>/dev/null) && [[ "$candidate" == */* || "$candidate" == *:* ]]; then
+              repo="$parsed"
+              remote_url="$candidate"
+              git_args[$pos_idx]="https://github.com/${repo}.git"
+            else
+              remote_name="$candidate"
+            fi
+          fi
+          if [[ -z "$repo" ]]; then
+            git_base=(git)
+            if [[ -n "$git_dir" ]]; then git_base+=(-C "$git_dir"); fi
+            if [[ -z "$remote_name" ]]; then
+              cur_branch=$("${git_base[@]}" symbolic-ref --short HEAD 2>/dev/null || true)
+              if [[ "$subcmd" == "push" ]]; then
+                if [[ -n "$cur_branch" ]]; then
+                  remote_name=$("${git_base[@]}" config --get "branch.${cur_branch}.pushRemote" 2>/dev/null || true)
+                fi
+                if [[ -z "$remote_name" ]]; then
+                  remote_name=$("${git_base[@]}" config --get remote.pushDefault 2>/dev/null || true)
+                fi
+              fi
+              if [[ -z "$remote_name" && -n "$cur_branch" ]]; then
+                remote_name=$("${git_base[@]}" config --get "branch.${cur_branch}.remote" 2>/dev/null || true)
+              fi
+              remote_name="${remote_name:-origin}"
+            fi
+            if [[ "$subcmd" == "push" ]]; then
+              remote_url=$("${git_base[@]}" remote get-url --push "$remote_name" 2>/dev/null) || {
+                echo "ob-secret git push: could not resolve git remote '$remote_name'" >&2
+                exit 1
+              }
+            else
+              remote_url=$("${git_base[@]}" remote get-url "$remote_name" 2>/dev/null) || {
+                echo "ob-secret git $subcmd: could not resolve git remote '$remote_name'" >&2
+                exit 1
+              }
+            fi
+            repo=$(parse_github_repo "$remote_url") || {
+              echo "ob-secret git $subcmd: remote '$remote_name' ($remote_url) is not a GitHub repository" >&2
+              exit 2
+            }
+          fi
+        fi
+
+        # Look up grant metadata from control plane (verifying --grant or auto-selecting active lease/grant)
+        grants_reply=$(curl -q -sS --max-time 15 --write-out '\n%{http_code}' \
+          -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" \
+          -H "X-Open-Bot-Cli-Capabilities: ${OB_SECRET_CLI_CAPABILITIES}" \
+          "${secrets_base}/git/grants?repo=${repo}&mode=${mode}") || {
+          echo "ob-secret git: failed to query active git grants" >&2
+          exit 1
+        }
+        grants_status=${grants_reply##*$'\n'}
+        grants_body=${grants_reply%$'\n'*}
+        if [[ "$grants_status" != 2[0-9][0-9] ]]; then
+          printf 'ob-secret git: grant lookup HTTP %s: %s\n' "$grants_status" "$grants_body" >&2
+          exit 1
+        fi
+
+        grant_kind=''
+        if [[ -n "$grant_id" ]]; then
+          grant_kind=$(printf '%s' "$grants_body" | jq -r --arg id "$grant_id" '.grants[] | select(.id == $id) | .kind' | head -n1)
+          if [[ -z "$grant_kind" ]]; then
+            printf 'ob-secret git: grant %s is not active for %s (%s).\n' "$grant_id" "$repo" "$mode" >&2
+            printf 'Request owner approval:\n  ob-secret request --session SESSION --operation github.git.%s --source api/github/GITHUB_TOKEN --target %s\n' "$mode" "$repo" >&2
+            exit 1
+          fi
+        else
+          grant_id=$(printf '%s' "$grants_body" | jq -r '.grants[0].id // empty')
+          grant_kind=$(printf '%s' "$grants_body" | jq -r '.grants[0].kind // empty')
+          if [[ -z "$grant_id" ]]; then
+            printf 'ob-secret git: no active git %s grant for %s.\n' "$mode" "$repo" >&2
+            printf 'Request owner approval first:\n  ob-secret request --session SESSION --operation github.git.%s --source api/github/GITHUB_TOKEN --target %s\n' "$mode" "$repo" >&2
+            exit 1
+          fi
+        fi
+
+        burned=0
+        burn_grant() {
+          if (( !burned )) && [[ "$grant_kind" == "oneshot" && -n "$grant_id" ]]; then
+            burned=1
+            curl -q -sS --max-time 10 -X DELETE \
+              -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" \
+              -H "X-Open-Bot-Cli-Capabilities: ${OB_SECRET_CLI_CAPABILITIES}" \
+              "${secrets_base}/git/${grant_id}" >/dev/null 2>&1 || true
+          fi
+        }
+        trap burn_grant EXIT
+        trap 'burn_grant; exit 130' INT
+        trap 'burn_grant; exit 143' TERM
+
+        proxy_base="${secrets_base}/git/${grant_id}"
+        proxy_repo_url="${proxy_base}/${repo}.git"
+        git_cmd=(git)
+        if [[ -n "$git_dir" ]]; then git_cmd+=(-C "$git_dir"); fi
+        git_cmd+=("$subcmd" ${git_args[@]+"${git_args[@]}"})
+
+        rc=0
+        (
+          unset GIT_CONFIG_PARAMETERS GIT_TRACE_CURL GIT_TRACE_CURL_NO_DATA GIT_CURL_VERBOSE
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_KEY_0="url.${proxy_repo_url}.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/${repo}.git"
+          export GIT_CONFIG_KEY_1="http.${proxy_base}/.extraHeader"
+          export GIT_CONFIG_VALUE_1="Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}"
+          export GIT_CONFIG_KEY_2="http.${proxy_base}/.proxy"
+          export GIT_CONFIG_VALUE_2=""
+          export GIT_CONFIG_KEY_3="http.${proxy_base}/.followRedirects"
+          export GIT_CONFIG_VALUE_3="false"
+          export GIT_CONFIG_KEY_4="submodule.recurse"
+          export GIT_CONFIG_VALUE_4="false"
+          export GIT_CONFIG_KEY_5="core.fsmonitor"
+          export GIT_CONFIG_VALUE_5="false"
+          cfg_count=6
+          if [[ -n "$remote_url" && "$remote_url" != "https://github.com/${repo}.git" ]]; then
+            export "GIT_CONFIG_KEY_${cfg_count}=url.${proxy_repo_url}.insteadOf"
+            export "GIT_CONFIG_VALUE_${cfg_count}=${remote_url}"
+            cfg_count=$((cfg_count + 1))
+          fi
+          export GIT_CONFIG_COUNT="${cfg_count}"
+          exec "${git_cmd[@]}"
+        ) || rc=$?
+        exit "$rc" ;;
+      *)
+        echo "ob-secret git: unknown subcommand '$subcmd' (supported: grants, clone, fetch, pull, push, ls-remote)" >&2
+        usage 2 ;;
+    esac ;;
   vault) [[ $# == 1 ]] || usage 2; set -- "${base%/requests}/vault" ;;
   fetch)
     [[ $# -ge 2 && $2 =~ ^(api|quick-tool)/[^/]+/[^/]+$ ]] || usage 2

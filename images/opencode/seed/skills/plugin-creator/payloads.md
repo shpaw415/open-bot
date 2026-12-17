@@ -136,34 +136,58 @@ const vendorFile = existsSync(frozen) ? frozen : checkout
 // The HTML import only works as a static routes value — branch on the mode
 // before Bun.serve. Frozen installs get OPEN_BOT_PAGE_UI; local checkouts
 // and previews import the file live (bun --hot reloads edits).
+const withCors = (res: Response, req?: Request) => {
+  const headers = new Headers(res.headers)
+  headers.set("access-control-allow-origin", "*")
+  if (req?.method === "OPTIONS") {
+    headers.set("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+    headers.set("access-control-allow-headers", "content-type")
+  }
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers })
+}
 const routes = process.env.OPEN_BOT_PAGE_UI
   ? {
-      "/": () =>
-        new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
-          headers: { "content-type": "text/html; charset=utf-8" },
-        }),
+      "/": {
+        GET: (req: Request) =>
+          withCors(
+            new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
+              headers: { "content-type": "text/html; charset=utf-8" },
+            }),
+            req,
+          ),
+      },
     }
   : { "/": await import("./index.html").then((m) => m.default) }
 
+function handleRequest(req: Request): Response {
+  const url = new URL(req.url)
+  if (url.pathname === "/healthz") return new Response("ok")
+  if (!authorized(req)) return new Response("unauthorized", { status: 401 })
+  // Served from fetch() on purpose: a routes entry would run before the
+  // token check. The explicit type is what lets a module script load it.
+  if (url.pathname === "/vendor-renderer.js") {
+    return new Response(Bun.file(vendorFile), {
+      headers: {
+        "content-type": "text/javascript; charset=utf-8",
+        "cache-control": "no-cache",
+      },
+    })
+  }
+  if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
+  return new Response("not found", { status: 404 })
+}
+
 Bun.serve({
   port,
+  development: false,
   routes,
   fetch(req) {
-    const url = new URL(req.url)
-    if (url.pathname === "/healthz") return new Response("ok")
-    if (!authorized(req)) return new Response("unauthorized", { status: 401 })
-    // Served from fetch() on purpose: a routes entry would run before the
-    // token check. The explicit type is what lets a module script load it.
-    if (url.pathname === "/vendor-renderer.js") {
-      return new Response(Bun.file(vendorFile), {
-        headers: {
-          "content-type": "text/javascript; charset=utf-8",
-          "cache-control": "no-cache",
-        },
-      })
+    if (req.method === "OPTIONS") return withCors(new Response(null, { status: 204 }), req)
+    try {
+      return withCors(handleRequest(req), req)
+    } catch {
+      return withCors(new Response("internal error", { status: 500 }), req)
     }
-    if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
-    return new Response("not found", { status: 404 })
   },
 })
 ```

@@ -212,16 +212,17 @@ if (app?.system) {
 
 ## Device and media access in app tabs
 
-App-tab frames run in capability-token sandboxes (opaque origin), so a page's native `getUserMedia` never works directly. The frame shim bridges it: `getUserMedia`/`getDisplayMedia` posts a media request to the Apps tab, the user confirms in an in-dashboard consent bar, and the shell relays the live tracks over an in-page WebRTC loopback — the page gets a real `MediaStream` with no second origin. The same bridge carries geolocation, `clipboard.writeText`, and Web MIDI (consent-gated). An instance may set `OPEN_BOT_PAGES_ORIGIN` (an https host reaching the same control plane) to give frames real origins with the browser's native permission flow instead. Pages must guard `localStorage` reads, avoid `window.confirm`/`prompt`/`alert` (silently blocked), and call their API with relative paths.
+App-tab frames run in capability-token sandboxes (opaque origin, `Origin: null`), so a page's native `getUserMedia` never works directly and every `fetch("api/...")` is cross-origin to the page server. The frame shim bridges device APIs: `getUserMedia`/`getDisplayMedia` posts a media request to the Apps tab, the user confirms in an in-dashboard consent bar, and the shell relays the live tracks over an in-page WebRTC loopback — the page gets a real `MediaStream` with no second origin. The same bridge carries geolocation, `clipboard.writeText`, and Web MIDI (consent-gated). An instance may set `OPEN_BOT_PAGES_ORIGIN` (an https host reaching the same control plane) to give frames real origins with the browser's native permission flow instead. Pages must guard `localStorage` reads, avoid `window.confirm`/`prompt`/`alert` (silently blocked), call their API with relative paths, and keep the scaffold's non-credentialed `withCors()` wrapper (`Access-Control-Allow-Origin: *` plus pre-auth `204` `OPTIONS` handling, never `Access-Control-Allow-Credentials: true`) so API fetches work both behind the frame proxy and in `ob-plugin dev`.
 
 ## Page-server dev loop
 
 ```sh
+ob-plugin dev DIR               # framed simulator + diagnostics + console/network probe
 ob-plugin page PLUGIN_ID        # {enabled, running, starting, alwaysOn, port, pid, desktop, note?}
 ob-plugin restart PLUGIN_ID     # bounce the server (wakes a sleeping desktop; waits for the whole cold start)
 ```
 
-The spawn writes its port to `~/.open-bot/pages/<pluginId>.port`. Click-testing goes through the managed browser on loopback (`ob-chrome navigate http://127.0.0.1:<port>/`); local installs run the checkout entry with `bun --hot`, so edits apply live. Do not pin the server to `127.0.0.1` in `Bun.serve` — the health probe runs from the control container against the desktop's container IP.
+The spawn writes its port to `~/.open-bot/pages/<pluginId>.port`. For framed testing use `ob-plugin dev`; local installs run the checkout entry with `bun --hot`, so edits apply live. Set `development: false` and do not pin the server to `127.0.0.1` in `Bun.serve` — the health probe runs from the control container against the desktop's container IP.
 
 ## Install surfaces
 

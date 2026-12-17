@@ -111,6 +111,7 @@ function expired({ binding }: ProtectedSlot) {
 function ProtectedKeys() {
   const [rows, setRows] = useState<ProtectedSlot[]>([])
   const [gitLeases, setGitLeases] = useState<GitLease[]>([])
+  const [revokingId, setRevokingId] = useState<string | null>(null)
   const [error, setError] = useState(false)
   const [version, reload] = useState(0)
   const path = "/api/secrets/vault"
@@ -127,6 +128,7 @@ function ProtectedKeys() {
         if (active) {
           setRows(data.slots)
           setGitLeases(data.gitLeases ?? [])
+          setError(false)
         }
       })
       .catch(() => {
@@ -137,6 +139,8 @@ function ProtectedKeys() {
     }
   }, [version])
   async function revokeGitLease(lease: GitLease) {
+    if (revokingId === lease.id) return
+    setRevokingId(lease.id)
     setError(false)
     try {
       const res = await fetch(`/api/secrets/git/leases/${lease.id}/revoke`, {
@@ -147,6 +151,7 @@ function ProtectedKeys() {
     } catch {
       setError(true)
     } finally {
+      setRevokingId(null)
       reload((v) => v + 1)
     }
   }
@@ -282,10 +287,12 @@ function ProtectedKeys() {
                       git {lease.mode} ·{" "}
                       {lease.kind === "lease" ? "Lease" : "One-shot"} ·{" "}
                       {lease.uses} {lease.uses === 1 ? "use" : "uses"} · Expires{" "}
-                      {new Date(lease.expiresAt).toLocaleTimeString()}
+                      {new Date(lease.expiresAt).toLocaleString()}
                     </span>
                     <Button
                       size="small"
+                      disabled={revokingId === lease.id}
+                      aria-label={`Revoke git ${lease.mode} grant for ${lease.repo}`}
                       onClick={() => void revokeGitLease(lease)}
                     >
                       Revoke

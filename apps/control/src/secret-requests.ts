@@ -15,6 +15,16 @@ import {
   projectResponse,
   validGrant,
 } from "./secret-automation"
+import {
+  GITHUB_SLOT,
+  GitGrantStore,
+  type GitLeaseInput,
+  type GitMode,
+  GIT_LEASE_DURATIONS,
+  parseGitHubRepo,
+  proxyGitRequest,
+  validGitLease,
+} from "./secret-git"
 
 function endpoint(value: unknown) {
   if (typeof value !== "string") return null
@@ -110,6 +120,16 @@ type Operation = {
     target: PluginSecretTarget
     account?: string
     baseUrl?: string
+  }
+  git?: {
+    repo: string
+    mode: GitMode
+    leaseDurations: readonly number[]
+  }
+  gitGrant?: {
+    id: string
+    kind: "oneshot" | "lease"
+    expiresAt: number
   }
   label: string
   action: string
@@ -330,6 +350,7 @@ export const SECRET_SERVER_CAPABILITIES = [
   "fetch",
   "list-vault",
   "capabilities",
+  "github-git",
 ] as const
 
 function parseClientCapabilities(req: Request): string[] {
@@ -368,13 +389,22 @@ export class SecretRequests {
   >()
   private starts = new Map<string, number[]>()
   private fetches = new Map<string, number[]>()
+  private gitGrants: GitGrantStore
   constructor(
     private execute = executeSecret,
     private ttl = 600000,
     private vault = protectedVault,
     private lookup = (host: string) => resolve4(host),
     private send = sendPinned,
-  ) {}
+    private gitOptions?: {
+      fetchImpl?: typeof fetch
+      upstreamOrigin?: string
+      timeoutMs?: number
+      now?: () => number
+    },
+  ) {
+    this.gitGrants = new GitGrantStore(gitOptions?.now)
+  }
 
   clear(owner?: string, session?: string) {
     for (const [id, row] of this.rows) {
@@ -390,6 +420,8 @@ export class SecretRequests {
     else if (!session) this.starts.delete(owner)
     if (!owner) this.fetches.clear()
     else if (!session) this.fetches.delete(owner)
+    if (!owner) this.gitGrants.purgeOwner()
+    else if (!session) this.gitGrants.purgeOwner(owner)
   }
 
   private finish(
@@ -521,6 +553,25 @@ export class SecretRequests {
             vault: { slot, revision, mode: "use", link: true },
           }
         : null
+    }
+    if (name === "github.git.read" || name === "github.git.push") {
+      const repo = parseGitHubRepo(target)
+      const slot = GITHUB_SLOT
+      if (!repo || source !== slot.target) return null
+      const { revision, linked } = this.vault.metadata(owner, slot)
+      if (!linked || !revision) return null
+      const mode: GitMode = name === "github.git.push" ? "push" : "read"
+      return {
+        label: slot.label,
+        action:
+          mode === "push"
+            ? `Authorize git push to ${repo}`
+            : `Authorize git read (clone/fetch/pull) for ${repo}`,
+        url: `https://github.com/${repo}.git`,
+        method: mode === "push" ? "POST" : "GET",
+        vault: { slot, revision, mode: "use", link: true },
+        git: { repo, mode, leaseDurations: GIT_LEASE_DURATIONS[mode] },
+      }
     }
     const op = operation(name, target)
     if (op && !source) return op
@@ -671,6 +722,63 @@ export class SecretRequests {
       )
         return fail(403, "Secure same-origin dashboard required")
     }
+    if (path.startsWith("git/")) {
+      const githubMeta = this.vault.metadata(userId, GITHUB_SLOT)
+      if (!githubMeta.linked || !githubMeta.revision) {
+        this.gitGrants.purgeOwner(userId)
+      }
+      if (agent && path === "git/grants" && req.method === "GET") {
+        const repoParam = url.searchParams.get("repo")
+        const modeParam = url.searchParams.get("mode")
+        const repo =
+          repoParam !== null ? parseGitHubRepo(repoParam) : undefined
+        if (repoParam !== null && !repo)
+          return fail(400, "Invalid repository")
+        if (
+          modeParam !== null &&
+          modeParam !== "read" &&
+          modeParam !== "push"
+        )
+          return fail(400, "Invalid git mode")
+        const grants = this.gitGrants
+          .list(userId, {
+            ...(repo ? { repo } : {}),
+            ...(modeParam ? { mode: modeParam } : {}),
+          })
+          .filter((g) => {
+            const full = this.gitGrants.get(userId, g.id)
+            return !!full && full.slotRevision === githubMeta.revision
+          })
+        return reply({ grants }, 200, capabilityHeaders(req, agent))
+      }
+      if (agent && /^git\/gt_[a-f0-9-]+$/.test(path) && req.method === "DELETE") {
+        const grantId = path.slice("git/".length)
+        const burned = this.gitGrants.burnOneshot(userId, grantId)
+        return reply({ ok: true, burned }, 200, capabilityHeaders(req, agent))
+      }
+      const revokeMatch =
+        !agent && req.method === "POST"
+          ? /^git\/leases\/(gt_[a-f0-9-]+)\/revoke$/.exec(path)
+          : null
+      if (revokeMatch) {
+        const revoked = this.gitGrants.revoke(userId, revokeMatch[1])
+        if (!revoked) return fail(404, "Git lease not found")
+        ctx.changed("")
+        return reply({ ok: true })
+      }
+      if (agent && path.startsWith("git/gt_")) {
+        return proxyGitRequest(
+          req,
+          url,
+          path.slice("git/".length),
+          userId,
+          this.gitGrants,
+          this.vault,
+          this.gitOptions,
+        )
+      }
+      return fail(403, "Forbidden")
+    }
     if (
       req.method === "POST" &&
       (req.headers.get("content-type") !== "application/json" ||
@@ -696,12 +804,21 @@ export class SecretRequests {
         capabilityHeaders(req, agent),
       )
     }
-    if (path === "vault" && req.method === "GET")
+    if (path === "vault" && req.method === "GET") {
+      const githubMeta = this.vault.metadata(userId, GITHUB_SLOT)
+      if (!githubMeta.linked || !githubMeta.revision) {
+        this.gitGrants.purgeOwner(userId)
+      }
+      const gitLeases = this.gitGrants.list(userId).filter((g) => {
+        const full = this.gitGrants.get(userId, g.id)
+        return !!full && full.slotRevision === githubMeta.revision
+      })
       return reply(
-        { slots: this.vault.list(userId) },
+        { slots: this.vault.list(userId), gitLeases },
         200,
         capabilityHeaders(req, agent),
       )
+    }
     if (agent && path === "fetch" && req.method === "POST")
       return this.fetchApproved(req, ctx)
     if (!agent && path === "vault" && req.method === "POST") {
@@ -721,9 +838,10 @@ export class SecretRequests {
           input.mode !== "link")
       )
         return fail(400, "Invalid vault action")
-      return this.vault.apply(userId, slot, input.revision, input.mode)
-        ? reply({ ok: true })
-        : fail(409, "Refresh vault")
+      if (!this.vault.apply(userId, slot, input.revision, input.mode))
+        return fail(409, "Refresh vault")
+      if (slot.provider === "github") this.gitGrants.purgeOwner(userId)
+      return reply({ ok: true })
     }
     if (agent && path === "requests" && req.method === "POST") {
       const input = (await req.json().catch(() => null)) as Record<
@@ -814,6 +932,7 @@ export class SecretRequests {
           sessionId?: unknown
           token?: unknown
           automation?: unknown
+          gitLease?: unknown
         } | null)
     if (!agent && data?.sessionId !== card.sessionId)
       return fail(403, "Wrong chat")
@@ -848,6 +967,10 @@ export class SecretRequests {
         if (data.automation.untilRevoked)
           v.slot.binding.expiresAt = 8640000000000000
       }
+      if (data?.gitLease !== undefined) {
+        if (!card.git || !validGitLease(data.gitLease, card.git.mode))
+          return fail(400, "Invalid git lease scope")
+      }
       card.status = "running"
       ctx.changed(card.sessionId)
       let result: Result = "unknown"
@@ -865,6 +988,41 @@ export class SecretRequests {
           )
           result = applied.result
           note = applied.note
+        } else if (card.git) {
+          const value =
+            v && v.slot.provider === "github" && v.mode === "use" && v.revision
+              ? this.vault.apply(userId, v.slot, v.revision, "use")
+              : null
+          if (typeof value === "string" && v?.revision) {
+            const grant = this.gitGrants.issue(
+              userId,
+              card.git.repo,
+              card.git.mode,
+              v.revision,
+              data?.gitLease as GitLeaseInput | undefined,
+            )
+            if (grant) {
+              result = "accepted"
+              card.gitGrant = {
+                id: grant.id,
+                kind: grant.kind,
+                expiresAt: grant.expiresAt,
+              }
+              const cmds =
+                grant.mode === "push" ? "push" : "clone|fetch|pull|ls-remote"
+              const scope =
+                grant.kind === "lease"
+                  ? `lease until ${new Date(grant.expiresAt).toISOString()}`
+                  : `one-shot until ${new Date(grant.expiresAt).toISOString()}`
+              note = `Git ${grant.mode} authorized for ${grant.repo} (grant ${grant.id}, ${scope}). Run: ob-secret git ${cmds} --grant ${grant.id}`
+            } else {
+              result = "refused"
+              note =
+                "Too many active git grants; revoke an existing lease in Keys and try again."
+            }
+          } else {
+            result = "refused"
+          }
         } else {
           let address: string | undefined
           if (v?.slot.provider === "application" && v.mode === "use") {
@@ -892,6 +1050,9 @@ export class SecretRequests {
                 v.link,
               )
             : token
+          if (value === true && v?.slot.provider === "github") {
+            this.gitGrants.purgeOwner(userId)
+          }
           result =
             value === true
               ? "accepted"
