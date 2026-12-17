@@ -37,6 +37,7 @@ import {
 } from "./openai-oauth-broker"
 import { randomToken } from "./passwords"
 import { deleteUserPluginDatabases } from "./plugin-db"
+import { revokeUserPluginPageAccess } from "./plugin-pages"
 import { protectedVault } from "./protected-vault"
 import { destroyUserSandboxes } from "./sandbox"
 import { secretRequests } from "./secret-requests"
@@ -858,6 +859,7 @@ export async function handleAdmin(
     if (error) return json({ error }, 400)
     db.setDisabled(target.id, true)
     db.deleteUserSessions(target.id)
+    revokeUserPluginPageAccess(target.id)
     await stopDesktop(target.id)
     return json({ ok: true })
   }
@@ -868,6 +870,7 @@ export async function handleAdmin(
   if (req.method === "POST" && action === "reset-password") {
     db.forcePasswordReset(target.id)
     db.deleteUserSessions(target.id)
+    revokeUserPluginPageAccess(target.id)
     return json({ ok: true })
   }
   if (req.method === "PATCH" && !action) {
@@ -902,6 +905,7 @@ export async function handleAdmin(
     deleteUserMedia(db, target.id)
     deleteUserVault(db, target.id)
     deleteUserPluginDatabases(target.id)
+    revokeUserPluginPageAccess(target.id)
     secretRequests.clear(target.id)
     protectedVault.clear(target.id)
     db.deleteUser(target.id)

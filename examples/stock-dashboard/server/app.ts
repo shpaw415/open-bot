@@ -431,20 +431,71 @@ function startStock() {
     if (id) await fetch(`api/items/${id}`, { method: "DELETE" })
   })
 
-  let live: EventSource | null = null
-  function sync(visible: boolean) {
-    if (!visible) {
-      live?.close()
+  let live: WebSocket | null = null
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let retryDelay = 1000
+  let wantLive = false
+
+  function closeLive() {
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    if (live) {
+      const sock = live
       live = null
-    } else if (!live) {
-      live = new EventSource("api/live")
-      live.onmessage = (event) => {
-        render((JSON.parse(event.data) as { items: StockItem[] }).items)
+      sock.close()
+    }
+  }
+
+  function connectLive() {
+    if (!wantLive || live) return
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    const wsUrl = new URL("api/live", document.baseURI)
+    wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:"
+    const sock = new WebSocket(wsUrl)
+    live = sock
+    sock.onopen = () => {
+      retryDelay = 1000
+    }
+    sock.onmessage = (event) => {
+      try {
+        const payload = JSON.parse(String(event.data)) as { items?: StockItem[] }
+        if (Array.isArray(payload.items)) render(payload.items)
+      } catch {
+        // Ignore malformed frames.
       }
+    }
+    sock.onclose = () => {
+      if (live === sock) live = null
+      if (!wantLive) return
+      const wait = Math.round(retryDelay * (0.8 + Math.random() * 0.4))
+      retryDelay = Math.min(retryDelay * 2, 15_000)
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        connectLive()
+      }, wait)
+    }
+  }
+
+  function sync(visible: boolean) {
+    wantLive = visible
+    if (!visible) {
+      closeLive()
+    } else if (!live) {
+      connectLive()
       void refresh()
     }
   }
   openbot?.window?.onChange(({ visible }) => sync(visible))
+  window.addEventListener("pagehide", () => {
+    wantLive = false
+    closeLive()
+  })
   sync(openbot?.window?.state?.visible ?? true)
 }
 

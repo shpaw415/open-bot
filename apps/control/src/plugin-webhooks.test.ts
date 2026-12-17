@@ -346,12 +346,15 @@ describe("plugin webhooks", () => {
         "x-open-bot-thread-title": "Notes",
         "x-open-bot-thread-persona": "Assistant",
         "x-open-bot-context": "ctx-1",
+        "x-open-bot-language": "en",
       }),
       "page-tok",
     )
     expect([...posing.keys()]).not.toContain("x-open-bot-thread")
     expect(posing.get("x-open-bot-thread-title")).toBeNull()
     expect(posing.get("x-open-bot-thread-persona")).toBeNull()
+    expect(posing.get("x-open-bot-context")).toBeNull()
+    expect(posing.get("x-open-bot-language")).toBeNull()
   })
 
   test("publicRoutes gate 404s private paths before any wake", async () => {
@@ -397,5 +400,49 @@ describe("plugin webhooks", () => {
     expect(webhookRetryAfter("u1", "weather-pro")).toBe(0)
     clearWebhookState()
     expect(webhookRetryAfter("u1", "stock-pro")).toBe(0)
+  })
+
+  test("publicRoutes gate 404s private WebSocket paths before any wake", async () => {
+    const row = install({
+      userId: USER_ID,
+      pluginId: "stock-pro",
+      webhookToken: "top-secret-hook",
+      manifest: {
+        dashboard: {
+          pages: {
+            entry: "server.ts",
+            public: true,
+            publicRoutes: ["/share/*"],
+          },
+        },
+      } as unknown as Record<string, unknown>,
+    })
+    const db = {
+      installedPlugin: (userId: string, pluginId: string) =>
+        userId === USER_ID && pluginId === "stock-pro" ? row : null,
+      userById: (id: string) =>
+        id === USER_ID ? { id, disabled: false } : null,
+      desktop: () => ({ userId: USER_ID }),
+    } as unknown as Db
+    let upgraded = false
+    const server = {
+      upgrade: () => {
+        upgraded = true
+        return true
+      },
+    } as never
+    const blocked = await handlePluginWebhook(
+      new Request(
+        `http://control.test/hooks/${USER_ID}/stock-pro/api/private-ws?secret=top-secret-hook`,
+        { headers: { upgrade: "websocket" } },
+      ),
+      new URL(
+        `http://control.test/hooks/${USER_ID}/stock-pro/api/private-ws?secret=top-secret-hook`,
+      ),
+      db,
+      server,
+    )
+    expect(blocked?.status).toBe(404)
+    expect(upgraded).toBe(false)
   })
 })

@@ -6,9 +6,12 @@ import { endpoint } from "./docker"
 import { HttpError } from "./http-error"
 import { THREAD_HEADERS } from "./plugin-frame-bridge"
 import {
+  canAcceptPluginPageSocket,
   ensurePluginPageServer,
   pageStateFor,
   pluginUpstreamUrl,
+  registerPluginPageSocket,
+  type RegisteredPluginPageSocket,
   sanitizePluginRest,
   touchPluginPageActivity,
 } from "./plugin-pages"
@@ -194,9 +197,12 @@ export function webhookHeaders(headers: Headers, token: string) {
   out.delete("authorization")
   out.delete(SECRET_HEADER)
   out.delete("x-open-bot-middleware")
-  // The owner token is dashboard-only proof: an external caller must never
-  // be able to present one through this surface, forged or leaked.
+  // The owner token, tab context, and dashboard language are proxy-owned:
+  // an external /hooks caller must never smuggle or forge any x-open-bot-*
+  // platform header.
   out.delete("x-open-bot-owner-token")
+  out.delete("x-open-bot-context")
+  out.delete("x-open-bot-language")
   // Which conversation a dashboard frame is for is the frame's statement
   // alone: an external caller must never be able to pose as one.
   for (const name of THREAD_HEADERS) out.delete(name)
@@ -335,17 +341,53 @@ export async function handlePluginWebhook(
     )
   }
   if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+    if (!canAcceptPluginPageSocket(row.userId, row.pluginId, "public")) {
+      return new Response("too many websockets", { status: 429 })
+    }
     const base = await endpoint(row.userId, "opencode", state.port)
+    const query = new URLSearchParams(url.searchParams)
+    query.delete(ASYNC_PARAM)
+    if (row.webhookToken) query.delete("secret")
+    const expectedToken = state.token
+    let reg: RegisteredPluginPageSocket | null = null
+    const isAlive = () => {
+      const owner = db.userById(row.userId)
+      if (!owner || owner.disabled) return false
+      const current = pageStateFor(row.userId, row.pluginId)
+      return Boolean(current && current.token === expectedToken)
+    }
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
         target: pluginUpstreamUrl(
           base.replace(/^http/, "ws"),
           parsed.rest,
-          url.search,
+          query.toString(),
         ).toString(),
+        // Public /hooks carries ONLY the page token — never the owner token,
+        // thread headers, or webhook secret.
+        upstreamHeaders: {
+          "x-open-bot-page-token": expectedToken,
+        },
         upstream: null,
         queue: [],
+        onOpen: (close) => {
+          reg = registerPluginPageSocket(row.userId, row.pluginId, close, {
+            surface: "public",
+            isAlive,
+          })
+          return reg !== null
+        },
+        onActivity: () => {
+          if (!isAlive()) return false
+          reg?.touch()
+          touchPluginPageActivity(row.userId, row.pluginId)
+          return true
+        },
+        onClose: () => {
+          reg?.unregister()
+          reg = null
+        },
       },
     })
     return ok ? undefined : new Response("upgrade failed", { status: 400 })

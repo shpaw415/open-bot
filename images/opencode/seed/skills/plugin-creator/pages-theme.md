@@ -4,8 +4,8 @@ Read this before writing any `dashboard` section. If the user only needs to *see
 
 ## Pick the tab kind
 
-- `kind: "page"` + `dataUrl` + `pollSeconds` — the dashboard polls your JSON route and renders declarative `cards` (stat / table / list / markdown, `$.path` bindings). No HTML at all. Consecutive stats lay out in responsive columns; `span: 1-4` widens a card; `emptyText` shows (muted) when data resolves empty. **This is the default.**
-- `kind: "app"` — your own UI in a sandboxed iframe; optional `path` is the route on *your* server to open (default `/`). Only for acting: forms, editing, live updates.
+- `kind: "page"` + `dataUrl` + `pollSeconds` — the dashboard polls your JSON route and renders declarative `cards` (stat / table / list / markdown, `$.path` bindings). No HTML at all. Consecutive stats lay out in responsive columns; `span: 1-4` widens a card; `emptyText` shows (muted) when data resolves empty. **Default for simple read-only views.**
+- `kind: "app"` — your own UI in a sandboxed iframe; optional `path` is the route on *your* server to open (default `/`). Use for acting (forms, editing) and **live updates (prioritize WebSockets over `setInterval` polling)**.
 - `kind: "iframe"` + `url` (https) — embeds an external site; your server is not involved.
 
 ## Page server rules
@@ -24,6 +24,22 @@ Read this before writing any `dashboard` section. If the user only needs to *see
 - The dashboard proxies `/api/pages/<pluginId><path>` and **strips the prefix**: your server sees bare `<path>`. Write plain routes (`/`, `/api/summary`) and never repeat `/api/pages/...` in manifest paths, server routes, or redirects. `tabs[].path`/`dataUrl` are routes on your server.
 - **Fetch with relative paths only** (`fetch("api/items")`). A leading `/` escapes the proxy. JavaScript is never rewritten; only HTML/CSS asset URLs get the prefix injected.
 - `cookie`, `authorization`, and `host` headers are stripped before your server sees a request; `x-open-bot-page-token` is injected. The page token is the only credential.
+
+## Live updates (WebSocket first)
+
+- **Prioritize WebSockets over polling** in `kind: "app"` pages whenever state changes over time — avoid `setInterval` polling loops (use `EventSource` / SSE only when unidirectional HTTP streaming is required; keep polling for declarative `kind: "page"` `pollSeconds` cards).
+- **Relative WebSocket URL:** derive the URL from `document.baseURI` so it stays inside `/api/pages/_frame/<token>/` — never hardcode `/api/pages/...` or `ws://127.0.0.1` (note: on multi-segment server paths like `/rooms/42`, `document.baseURI` is document-relative rather than frame-root-relative, so prefer root/single-segment routes or hash routing, or adjust relative depth accordingly):
+
+```ts
+const wsUrl = new URL("api/ws", document.baseURI)
+wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:"
+// For a thread-scoped socket, append ?obthread=<threadId> (validated by the proxy):
+// wsUrl.searchParams.set("obthread", threadId)
+const ws = new WebSocket(wsUrl)
+```
+
+- **Auth & validation on upgrades:** the control-plane proxy injects `x-open-bot-page-token` on all WebSocket upgrades and `x-open-bot-owner-token` on dashboard/frame/preview upgrades only (never on public `/hooks`), and rejects cross-origin `/api/pages/<pluginId>` upgrades. Always check `authorized(req)` on every upgrade, require `ownerAuthorized(req)` on any private/owner socket, keep private sockets off `dashboard.pages.publicRoutes`, never accept auth tokens in query parameters, and validate every incoming WebSocket message's type, schema, and byte length (drop oversized or malformed frames).
+- **Lifecycle & resilience:** pause/close sockets while the pane is hidden (`openbot.window.onChange(({ visible }) => ...)` or `visibilitychange`) and reconnect with bounded exponential backoff + jitter (never tight retry loops). Open WebSockets keep a lazy page server alive past the 5-minute idle window and close automatically when the server stops, restarts, or rotates tokens.
 
 ## Theme (the convention)
 
@@ -112,5 +128,5 @@ Use `dashboard.tourTargets[]` to make up to 64 app controls discoverable without
 
 ## Public endpoints and @mentions (only when asked)
 
-- `dashboard.pages.public: true` exposes `/hooks/<userId>/<pluginId>/<path>` to the internet: any method, streaming, WebSockets. Treat every request as unauthenticated hostile input — validate payloads, trust no headers, keep mutations behind the page token or the optional install secret (`X-Open-Bot-Webhook-Secret`). `?ob_async=1` accepts 202 for senders with strict timeouts.
+- `dashboard.pages.public: true` exposes `/hooks/<userId>/<pluginId>/<path>` to the internet: any method, streaming, WebSockets. Treat every request as unauthenticated hostile input — validate payloads, trust no headers, keep owner-only mutations behind `x-open-bot-owner-token` (`ownerAuthorized(req)`) and off `dashboard.pages.publicRoutes`, or require the optional install secret (`X-Open-Bot-Webhook-Secret`) on public mutations. `?ob_async=1` accepts 202 for senders with strict timeouts.
 - `dashboard.mentions` (max 4, needs a page server) adds `@section/name` composer entries. `section` cannot shadow built-ins (`personas`, `cron`, `skills`, `projects`, `reports`, `plugins`, or singulars). Answer `GET <path>` with `{items: [{name, description?, aliases?, hint?}]}` (≤100 items, name ≤80, description/hint ≤200) and keep it fast — a down server degrades the mention to "list is unavailable".

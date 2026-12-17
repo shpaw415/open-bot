@@ -181,6 +181,7 @@ import {
   mintPageFrameToken,
   proxyPluginPage,
   proxyPluginPageFrame,
+  revokeUserPluginPageAccess,
   sanitizePluginRest,
   sanitizeTabContextId,
   schedulePluginPageRestart,
@@ -454,12 +455,50 @@ import {
 } from "./workspace-snapshots"
 import { workspaceVideoPath, workspaceVideoResponse } from "./workspace-video"
 
+const PROXY_WS_QUEUE_MAX_MESSAGES = 64
+const PROXY_WS_QUEUE_MAX_BYTES = 1024 * 1024
+const PROXY_WS_CONNECT_TIMEOUT_MS = 15_000
+
+function forwardableCloseCode(code: number | undefined): number | undefined {
+  if (code === undefined) return undefined
+  if (
+    (code >= 1000 &&
+      code <= 1014 &&
+      code !== 1004 &&
+      code !== 1005 &&
+      code !== 1006) ||
+    (code >= 3000 && code <= 4999)
+  ) {
+    return code
+  }
+  return undefined
+}
+
+function safeCloseSocket(
+  ws: { close: (code?: number, reason?: string) => void },
+  code?: number,
+  reason?: string,
+) {
+  try {
+    if (code !== undefined) ws.close(code, reason)
+    else ws.close()
+  } catch {
+    // Already closing or closed.
+  }
+}
+
 type ProxySocket = {
   previewHeaders?: Record<string, string>
+  upstreamHeaders?: Record<string, string>
   kind: "proxy"
   target: string
   upstream: WebSocket | null
+  connectTimer?: ReturnType<typeof setTimeout> | null
   queue: (string | Buffer)[]
+  queueBytes?: number
+  onOpen?: (close: (code?: number, reason?: string) => void) => boolean | void
+  onActivity?: () => boolean | void
+  onClose?: () => void
 }
 
 type LoginSocket = {
@@ -1603,6 +1642,9 @@ export function createServer(
           server.timeout(req, 0)
           const pageUser = userFrom(req, db)
           if (!pageUser) return json({ error: "unauthorized" }, 401)
+          if (pageUser.disabled) return json({ error: "account disabled" }, 403)
+          if (pageUser.mustChangePassword)
+            return json({ error: "password change required" }, 403)
           return (
             (await proxyPluginPage(req, url, db, pageUser, hub, server)) ??
             new Response("not found", { status: 404 })
@@ -1683,6 +1725,17 @@ export function createServer(
           return
         }
         const data = ws.data
+        if (data.onActivity?.() === false) {
+          safeCloseSocket(ws, 1008, "revoked")
+          return
+        }
+        if (
+          data.onOpen?.((code, reason) => safeCloseSocket(ws, code, reason)) ===
+          false
+        ) {
+          safeCloseSocket(ws, 1013, "too many connections")
+          return
+        }
         // Bun's client accepts request headers in addition to the DOM overload.
         const Socket = WebSocket as typeof WebSocket & {
           new (
@@ -1690,19 +1743,89 @@ export function createServer(
             options: { headers: Record<string, string> },
           ): WebSocket
         }
-        const upstream = data.previewHeaders
-          ? new Socket(data.target, { headers: data.previewHeaders })
-          : new WebSocket(data.target)
+        const headers = data.upstreamHeaders ?? data.previewHeaders
+        let upstream: WebSocket
+        try {
+          upstream = headers
+            ? new Socket(data.target, { headers })
+            : new WebSocket(data.target)
+        } catch {
+          data.onClose?.()
+          safeCloseSocket(ws, 1011)
+          return
+        }
         upstream.binaryType = "arraybuffer"
         data.upstream = upstream
-        upstream.addEventListener("open", () => {
-          for (const item of data.queue) upstream.send(item)
+        const clearConnectTimer = () => {
+          if (data.connectTimer) {
+            clearTimeout(data.connectTimer)
+            data.connectTimer = null
+          }
+        }
+        data.connectTimer = setTimeout(() => {
+          data.connectTimer = null
           data.queue = []
+          data.queueBytes = 0
+          safeCloseSocket(ws, 1011, "upstream timeout")
+          try {
+            upstream.close()
+          } catch {
+            // Already closed.
+          }
+        }, PROXY_WS_CONNECT_TIMEOUT_MS)
+        upstream.addEventListener("open", () => {
+          clearConnectTimer()
+          const pending = data.queue
+          data.queue = []
+          data.queueBytes = 0
+          for (const item of pending) {
+            try {
+              upstream.send(item)
+            } catch {
+              safeCloseSocket(ws, 1011)
+              try {
+                upstream.close()
+              } catch {
+                // Already closed.
+              }
+              return
+            }
+          }
         })
         upstream.addEventListener("message", (event) => {
-          ws.send(event.data)
+          if (data.onActivity?.() === false) {
+            safeCloseSocket(ws, 1008, "revoked")
+            try {
+              upstream.close()
+            } catch {
+              // Already closed.
+            }
+            return
+          }
+          try {
+            ws.send(event.data)
+          } catch {
+            safeCloseSocket(ws, 1011)
+            try {
+              upstream.close()
+            } catch {
+              // Already closed.
+            }
+          }
         })
-        upstream.addEventListener("close", () => ws.close())
+        upstream.addEventListener("error", () => {
+          clearConnectTimer()
+          data.queue = []
+          data.queueBytes = 0
+          safeCloseSocket(ws, 1011)
+        })
+        upstream.addEventListener("close", (event) => {
+          clearConnectTimer()
+          data.queue = []
+          data.queueBytes = 0
+          const code = forwardableCloseCode(event.code)
+          safeCloseSocket(ws, code, code !== undefined ? event.reason : undefined)
+        })
       },
       message(ws, message) {
         if (ws.data.kind === "dictation")
@@ -1718,12 +1841,49 @@ export function createServer(
           writeTerm(ws, message)
           return
         }
-        const upstream = ws.data.upstream
-        if (!upstream || upstream.readyState !== WebSocket.OPEN) {
-          ws.data.queue.push(message)
+        if (ws.data.onActivity?.() === false) {
+          safeCloseSocket(ws, 1008, "revoked")
+          try {
+            ws.data.upstream?.close()
+          } catch {
+            // Already closed.
+          }
           return
         }
-        upstream.send(message)
+        const upstream = ws.data.upstream
+        if (!upstream || upstream.readyState === WebSocket.CONNECTING) {
+          const bytes =
+            typeof message === "string"
+              ? Buffer.byteLength(message)
+              : message.byteLength
+          const nextBytes = (ws.data.queueBytes ?? 0) + bytes
+          if (
+            ws.data.queue.length >= PROXY_WS_QUEUE_MAX_MESSAGES ||
+            nextBytes > PROXY_WS_QUEUE_MAX_BYTES
+          ) {
+            ws.data.queue = []
+            ws.data.queueBytes = 0
+            safeCloseSocket(ws, 1009, "queue overflow")
+            try {
+              ws.data.upstream?.close()
+            } catch {
+              // Already closed.
+            }
+            return
+          }
+          ws.data.queue.push(message)
+          ws.data.queueBytes = nextBytes
+          return
+        }
+        if (upstream.readyState !== WebSocket.OPEN) {
+          safeCloseSocket(ws, 1001)
+          return
+        }
+        try {
+          upstream.send(message)
+        } catch {
+          safeCloseSocket(ws, 1011)
+        }
       },
       close(ws) {
         if (ws.data.kind === "dictation") return ws.data.stream?.close()
@@ -1744,7 +1904,18 @@ export function createServer(
           closeTerm(ws)
           return
         }
-        ws.data.upstream?.close()
+        if (ws.data.connectTimer) {
+          clearTimeout(ws.data.connectTimer)
+          ws.data.connectTimer = null
+        }
+        ws.data.onClose?.()
+        ws.data.queue = []
+        ws.data.queueBytes = 0
+        try {
+          ws.data.upstream?.close()
+        } catch {
+          // Already closed.
+        }
       },
     },
   })
@@ -2773,6 +2944,7 @@ async function api(
     if (session) {
       db.deleteSession(session.id)
       closeBrowserSignIns(sha256(token))
+      revokeUserPluginPageAccess(session.userId)
       if (session.expiresAt > Date.now())
         void dispatchPluginLifecycle(db, session.userId, "user.logout")
     }

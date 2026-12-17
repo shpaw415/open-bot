@@ -47,11 +47,11 @@ const authorized = (req: Request) =>
 // "open while none is configured": this route would then answer anyone who
 // lacks the page token.
 const expectedOwner = process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? ""
-const notesAuthorized = (req: Request) =>
-  authorized(req) ||
-  (expectedOwner !== "" &&
-    expectedOwner !== "dev-preview" &&
-    req.headers.get("x-open-bot-owner-token") === expectedOwner)
+const ownerAuthorized = (req: Request) =>
+  expectedOwner !== "" &&
+  expectedOwner !== "dev-preview" &&
+  req.headers.get("x-open-bot-owner-token") === expectedOwner
+const notesAuthorized = (req: Request) => authorized(req) || ownerAuthorized(req)
 
 // The plugin's synced database (dashboard.database), from the page server:
 // through the control plane, with the page token — it says which user's
@@ -83,11 +83,27 @@ const items: StockItem[] = [
 let nextId = 4
 
 type SseClient = { send: (line: string) => void }
+type WsClient = { send: (payload: string) => void }
 const sseClients = new Set<SseClient>()
+const wsClients = new Set<WsClient>()
 
 function broadcast() {
-  const line = `data: ${JSON.stringify({ items })}\n\n`
-  for (const client of sseClients) client.send(line)
+  const json = JSON.stringify({ items })
+  const line = `data: ${json}\n\n`
+  for (const client of [...sseClients]) {
+    try {
+      client.send(line)
+    } catch {
+      sseClients.delete(client)
+    }
+  }
+  for (const client of [...wsClients]) {
+    try {
+      client.send(json)
+    } catch {
+      wsClients.delete(client)
+    }
+  }
 }
 
 function summary() {
@@ -127,6 +143,7 @@ const routes = process.env.OPEN_BOT_PAGE_UI
 
 const server = Bun.serve({
   port,
+  development: false,
   routes,
   async fetch(req) {
     const url = new URL(req.url)
@@ -229,19 +246,20 @@ const server = Bun.serve({
     }
 
     if (url.pathname === "/api/live") {
+      if (!ownerAuthorized(req))
+        return new Response("forbidden", { status: 403 })
       if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
         const upgraded = server.upgrade(req)
         if (upgraded) return undefined
         return new Response("upgrade failed", { status: 400 })
       }
-      // Server-sent events for the stock list.
+      // Server-sent events fallback for HTTP stream clients.
       const encoder = new TextEncoder()
       let client: SseClient
       const stream = new ReadableStream({
         start(controller) {
           client = {
             send: (line) => controller.enqueue(encoder.encode(line)),
-            close: () => controller.close(),
           }
           sseClients.add(client)
           client.send(`data: ${JSON.stringify({ items })}\n\n`)
@@ -261,13 +279,18 @@ const server = Bun.serve({
     return new Response("not found", { status: 404 })
   },
   websocket: {
+    maxPayloadLength: 16_384,
     open(ws) {
-      sseClients.add(ws)
-      ws.send(`data: ${JSON.stringify({ items })}\n\n`)
+      wsClients.add(ws)
+      ws.send(JSON.stringify({ items }))
     },
-    message() {},
+    message(ws, message) {
+      if (typeof message !== "string" || message.length > 4096) {
+        ws.close(1009, "message too large")
+      }
+    },
     close(ws) {
-      sseClients.delete(ws)
+      wsClients.delete(ws)
     },
   },
 })

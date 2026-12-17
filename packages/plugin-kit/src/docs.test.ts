@@ -911,4 +911,34 @@ describe("docs drift", () => {
     cites(review, "No waiver")
     cites(review, "follow the `watchdog` skill")
   })
+
+  test("plugin docs, scaffold, and review council stay in sync on secure WebSocket-first live updates", () => {
+    const pagesTheme = readFileSync(
+      seedSkill("plugin-creator/pages-theme.md"),
+      "utf8",
+    )
+    const shape = readFileSync(seedSkill("plugin-creator/shape.md"), "utf8")
+    const review = readFileSync(seedSkill("plugin-creator/review.md"), "utf8")
+    const pluginPages = readFileSync(seedSkill(pluginPagesRef), "utf8")
+    const mdx = readFileSync(
+      join(repoRoot, "apps/doc/src/pages/docs/plugins.mdx"),
+      "utf8",
+    )
+    const cli = readFileSync(join(repoRoot, "scripts/ob-plugin.sh"), "utf8")
+
+    expect(pagesTheme).toContain("Prioritize WebSockets over polling")
+    expect(pagesTheme).toContain('new URL("api/ws", document.baseURI)')
+    expect(pagesTheme).toContain("ownerAuthorized(req)")
+    expect(shape).toContain("prioritize authenticated WebSockets")
+    expect(review).toContain("WebSocket upgrade routes")
+    expect(review).toContain("WebSockets preferred over `setInterval` polling")
+    expect(pluginPages).not.toContain(
+      "WebSocket upgrades carry no tokens on either surface",
+    )
+    expect(pluginPages).toContain("x-open-bot-page-token")
+    expect(pluginPages).toContain("x-open-bot-owner-token")
+    expect(mdx).toContain("capped at 32 per plugin")
+    expect(cli).toContain('if (url.pathname === "/api/ws")')
+    expect(cli).toContain('new URL("api/ws", document.baseURI)')
+  })
 })

@@ -9,9 +9,10 @@ import {
 } from "@open-bot/plugin-kit"
 import { wakeDesktop } from "./desktop-wake"
 import { desktopPhase, endpoint, pluginSetupInFlight } from "./docker"
-import { names, pagesOrigin, webDist } from "./env"
+import { names, pagesOrigin, publicOrigin, trustProxy, webDist } from "./env"
 import { HttpError, httpErrorResponse, RetryableError } from "./http-error"
 import { instanceLanguage } from "./language"
+import { effectiveProto } from "./origin-guard"
 import { randomToken } from "./passwords"
 import { PLUGIN_UI_FILE_NAME } from "./plugin-artifact"
 import {
@@ -378,9 +379,223 @@ function newFrameContextId(): string {
   return `ctx-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("base64url")}`
 }
 const pageFrameGrants = new Map<string, PageFrameGrant>()
+export type PluginPageSocketSurface = "dashboard" | "public"
+export const MAX_PLUGIN_PAGE_SOCKETS = 32
+export const MAX_PUBLIC_PLUGIN_PAGE_SOCKETS = 16
+type ActivePageSocket = {
+  close: (code?: number, reason?: string) => void
+  surface: PluginPageSocketSurface
+  lastActivityAt: number
+  isAlive?: () => boolean
+}
+const activePageSockets = new Map<string, Set<ActivePageSocket>>()
 
 function stateKey(userId: string, pluginId: string) {
   return `${userId}\0${pluginId}`
+}
+
+function surfaceSocketLimit(surface: PluginPageSocketSurface) {
+  return surface === "public"
+    ? MAX_PUBLIC_PLUGIN_PAGE_SOCKETS
+    : MAX_PLUGIN_PAGE_SOCKETS
+}
+
+function surfaceSocketCount(
+  set: Set<ActivePageSocket> | undefined,
+  surface: PluginPageSocketSurface,
+) {
+  if (!set) return 0
+  let count = 0
+  for (const entry of set) {
+    if (entry.surface === surface) count++
+  }
+  return count
+}
+
+export function canAcceptPluginPageSocket(
+  userId: string,
+  pluginId: string,
+  surface: PluginPageSocketSurface = "dashboard",
+) {
+  return (
+    surfaceSocketCount(activePageSockets.get(stateKey(userId, pluginId)), surface) <
+    surfaceSocketLimit(surface)
+  )
+}
+
+export function activePluginPageSocketCount(
+  userId: string,
+  pluginId: string,
+  surface?: PluginPageSocketSurface,
+) {
+  const set = activePageSockets.get(stateKey(userId, pluginId))
+  if (!set) return 0
+  return surface ? surfaceSocketCount(set, surface) : set.size
+}
+
+export type RegisteredPluginPageSocket = {
+  unregister: () => void
+  touch: () => void
+}
+
+// Tracks an open proxied WebSocket for a plugin page server: enforces
+// separate per-surface caps (so public /hooks traffic can never starve
+// dashboard sockets), keeps the lazy idle sweeper from killing the server
+// while live sockets remain open, evicts silent public sockets or expired
+// frame grants, and closes everything when the server stops/rotates.
+export function registerPluginPageSocket(
+  userId: string,
+  pluginId: string,
+  close: (code?: number, reason?: string) => void,
+  options: {
+    surface?: PluginPageSocketSurface
+    isAlive?: () => boolean
+  } = {},
+): RegisteredPluginPageSocket | null {
+  const surface = options.surface ?? "dashboard"
+  const key = stateKey(userId, pluginId)
+  let set = activePageSockets.get(key)
+  if (surfaceSocketCount(set, surface) >= surfaceSocketLimit(surface)) {
+    return null
+  }
+  if (!set) {
+    set = new Set()
+    activePageSockets.set(key, set)
+  }
+  const entry: ActivePageSocket = {
+    close,
+    surface,
+    lastActivityAt: Date.now(),
+    isAlive: options.isAlive,
+  }
+  set.add(entry)
+  touchPluginPageActivity(userId, pluginId)
+  let removed = false
+  return {
+    touch() {
+      entry.lastActivityAt = Date.now()
+    },
+    unregister() {
+      if (removed) return
+      removed = true
+      const current = activePageSockets.get(key)
+      if (current) {
+        current.delete(entry)
+        if (current.size === 0) activePageSockets.delete(key)
+      }
+      touchPluginPageActivity(userId, pluginId)
+    },
+  }
+}
+
+export function closePluginPageSockets(
+  userId: string,
+  pluginId: string,
+  code = 1001,
+  reason = "plugin page stopped",
+) {
+  const key = stateKey(userId, pluginId)
+  const set = activePageSockets.get(key)
+  if (!set) return
+  const snapshot = [...set]
+  activePageSockets.delete(key)
+  for (const entry of snapshot) {
+    try {
+      entry.close(code, reason)
+    } catch {
+      // Already closed.
+    }
+  }
+}
+
+// Revokes all dashboard frame tokens and closes all open plugin page sockets
+// for a user (on logout, disable, forced password reset, or deletion).
+export function revokeUserPluginPageAccess(userId: string) {
+  for (const [token, grant] of [...pageFrameGrants]) {
+    if (grant.userId === userId) pageFrameGrants.delete(token)
+  }
+  const prefix = `${userId}\0`
+  for (const [key, set] of [...activePageSockets]) {
+    if (!key.startsWith(prefix)) continue
+    const snapshot = [...set]
+    activePageSockets.delete(key)
+    for (const entry of snapshot) {
+      try {
+        entry.close(1008, "session revoked")
+      } catch {
+        // Already closed.
+      }
+    }
+  }
+}
+
+function userAllowedForPluginPage(db: Db, userId: string): boolean {
+  if (typeof db.userById !== "function") return true
+  const user = db.userById(userId)
+  return Boolean(user && !user.disabled && !user.mustChangePassword)
+}
+
+// Cross-Site WebSocket Hijacking (CSWSH) guard for cookie-authenticated
+// /api/pages/<pluginId>/* upgrades: browsers always attach cookies and an
+// Origin header on WebSocket upgrades, so a mismatched, downgraded-scheme,
+// or opaque ("null") Origin must be rejected before waking or upgrading.
+export function sameOriginWebSocketAllowed(
+  req: Request,
+  url: URL,
+  canonicalOrigin = "",
+): boolean {
+  const rawOrigin = req.headers.get("origin")
+  if (!rawOrigin) return true
+  if (rawOrigin === "null") return false
+  let parsedOrigin: URL
+  try {
+    parsedOrigin = new URL(rawOrigin)
+  } catch {
+    return false
+  }
+  if (parsedOrigin.protocol !== "http:" && parsedOrigin.protocol !== "https:") {
+    return false
+  }
+  let canonical: URL | null = null
+  if (canonicalOrigin) {
+    try {
+      canonical = new URL(canonicalOrigin)
+      if (parsedOrigin.origin === canonical.origin) return true
+    } catch {
+      canonical = null
+    }
+  }
+  const proto = effectiveProto(
+    {
+      forwardedProto: req.headers.get("x-forwarded-proto"),
+      host: req.headers.get("host"),
+      protocol: url.protocol,
+    },
+    { canonicalOrigin, trustProxy },
+  )
+  const rawHost = req.headers.get("host") || url.host
+  let normalizedHost: string
+  try {
+    normalizedHost = new URL(`${proto}://${rawHost}`).host
+  } catch {
+    return false
+  }
+  if (parsedOrigin.host !== normalizedHost) return false
+  if (
+    canonical &&
+    canonical.protocol === "https:" &&
+    normalizedHost === canonical.host &&
+    parsedOrigin.protocol !== "https:"
+  ) {
+    return false
+  }
+  return parsedOrigin.protocol === `${proto}:`
+}
+
+function canonicalOriginFor(db: Db): string {
+  const configured =
+    typeof db.getSetting === "function" ? db.getSetting("public_origin") : null
+  return configured || publicOrigin()
 }
 
 export function pageStateFor(userId: string, pluginId: string) {
@@ -1324,6 +1539,7 @@ async function stopPageServerLocked(
   keepToken: boolean,
 ): Promise<boolean> {
   const key = stateKey(userId, pluginId)
+  closePluginPageSockets(userId, pluginId)
   // A start in progress ends here too: its waiters find it gone and stop
   // waiting instead of waiting out a server that was just killed.
   const pending = attempts.get(key)
@@ -1429,8 +1645,37 @@ async function sweepPendingPageAttempts(hub: PageHub | undefined) {
 // gone, and the next request respawns.
 export async function sweepIdlePluginPageServers(hub?: PageHub) {
   const now = Date.now()
+  // Evict sockets whose grant/session expired or public /hooks sockets that
+  // have had no application traffic for an entire idle window so they cannot
+  // pin a lazy server alive forever.
+  for (const [key, set] of [...activePageSockets]) {
+    for (const entry of [...set]) {
+      if (entry.isAlive && !entry.isAlive()) {
+        set.delete(entry)
+        try {
+          entry.close(1008, "expired")
+        } catch {
+          // Already closed.
+        }
+        continue
+      }
+      if (
+        entry.surface === "public" &&
+        now - entry.lastActivityAt >= PAGE_IDLE_STOP_MS
+      ) {
+        set.delete(entry)
+        try {
+          entry.close(1001, "idle timeout")
+        } catch {
+          // Already closed.
+        }
+      }
+    }
+    if (set.size === 0) activePageSockets.delete(key)
+  }
   for (const [key, state] of [...states]) {
     if (state.alwaysOn) continue
+    if ((activePageSockets.get(key)?.size ?? 0) > 0) continue
     const last = lastActivity.get(key) ?? state.startedAt
     if (now - last < PAGE_IDLE_STOP_MS) continue
     const [userId, pluginId] = key.split("\0")
@@ -1793,6 +2038,7 @@ export function clearPluginPageState() {
   awakeSince.clear()
   pageLocks.clear()
   pageFrameGrants.clear()
+  activePageSockets.clear()
 }
 
 export type PluginPageInfo = {
@@ -2063,6 +2309,15 @@ export async function proxyPluginPage(
   if (!manifest.dashboard?.pages) {
     return new Response("plugin page not found", { status: 404 })
   }
+  const isWs = req.headers.get("upgrade")?.toLowerCase() === "websocket"
+  if (isWs) {
+    if (!sameOriginWebSocketAllowed(req, url, canonicalOriginFor(db))) {
+      return new Response("forbidden origin", { status: 403 })
+    }
+    if (!canAcceptPluginPageSocket(user.id, parsed.pluginId)) {
+      return new Response("too many websockets", { status: 429 })
+    }
+  }
   let state = pageStateFor(user.id, parsed.pluginId)
   if (!state || !(await healthy(user.id, parsed.pluginId, state.port))) {
     await wakeDesktopForPage(db, user.id)
@@ -2080,14 +2335,51 @@ export async function proxyPluginPage(
   }
   touchPluginPageActivity(user.id, parsed.pluginId)
   const base = await endpoint(user.id, "opencode", state.port)
-  if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+  if (isWs) {
+    if (!canAcceptPluginPageSocket(user.id, parsed.pluginId)) {
+      return new Response("too many websockets", { status: 429 })
+    }
     const wsBase = base.replace(/^http/, "ws")
+    const expectedToken = state.token
+    const expectedOwner = state.ownerToken
+    let reg: RegisteredPluginPageSocket | null = null
+    const isAlive = () => {
+      if (!userAllowedForPluginPage(db, user.id)) return false
+      const current = pageStateFor(user.id, parsed.pluginId)
+      return Boolean(
+        current &&
+          current.token === expectedToken &&
+          current.ownerToken === expectedOwner,
+      )
+    }
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
         target: pluginUpstreamUrl(wsBase, parsed.rest, url.search).toString(),
+        upstreamHeaders: {
+          "x-open-bot-page-token": expectedToken,
+          "x-open-bot-owner-token": expectedOwner,
+          "x-open-bot-language": instanceLanguage(db),
+        },
         upstream: null,
         queue: [],
+        onOpen: (close) => {
+          reg = registerPluginPageSocket(user.id, parsed.pluginId, close, {
+            surface: "dashboard",
+            isAlive,
+          })
+          return reg !== null
+        },
+        onActivity: () => {
+          if (!isAlive()) return false
+          reg?.touch()
+          touchPluginPageActivity(user.id, parsed.pluginId)
+          return true
+        },
+        onClose: () => {
+          reg?.unregister()
+          reg = null
+        },
       },
     })
     return ok ? undefined : new Response("upgrade failed", { status: 400 })
@@ -2357,6 +2649,8 @@ export async function proxyPluginPageFrame(
   const grant = touchPageFrameToken(parsed.token)
   if (!grant)
     return pageFrameCors(req, new Response("unauthorized", { status: 401 }))
+  if (!userAllowedForPluginPage(db, grant.userId))
+    return pageFrameCors(req, new Response("forbidden", { status: 403 }))
   const row = db.installedPlugin(grant.userId, grant.pluginId)
   if (
     !row ||
@@ -2408,6 +2702,47 @@ export async function proxyPluginPageFrame(
   touchPluginPageActivity(grant.userId, grant.pluginId)
   const base = await endpoint(grant.userId, "opencode", state.port)
   if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+    if (!canAcceptPluginPageSocket(grant.userId, grant.pluginId)) {
+      return pageFrameCors(
+        req,
+        new Response("too many websockets", { status: 429 }),
+      )
+    }
+    const expectedToken = state.token
+    const expectedOwner = state.ownerToken
+    const wsHeaders = new Headers()
+    wsHeaders.set("x-open-bot-page-token", expectedToken)
+    wsHeaders.set("x-open-bot-owner-token", expectedOwner)
+    wsHeaders.set("x-open-bot-language", instanceLanguage(db))
+    if (grant.contextId) wsHeaders.set("x-open-bot-context", grant.contextId)
+    const wsThread = validThreadIdHeader(url.searchParams.get("obthread"))
+    if (wsThread) {
+      wsHeaders.set("x-open-bot-thread", wsThread)
+      if (typeof db.userById === "function") {
+        const owner = db.userById(grant.userId)
+        if (owner) {
+          applyResolvedThreadProjectHeaders(
+            wsHeaders,
+            resolveThreadFolderAndProject(db, owner, wsThread),
+          )
+        }
+      }
+    }
+    let reg: RegisteredPluginPageSocket | null = null
+    const grantValid = () => {
+      const currentGrant = pageFrameGrants.get(parsed.token)
+      if (!currentGrant || currentGrant.expiresAt <= Date.now()) {
+        pageFrameGrants.delete(parsed.token)
+        return false
+      }
+      if (!userAllowedForPluginPage(db, grant.userId)) return false
+      const current = pageStateFor(grant.userId, grant.pluginId)
+      return Boolean(
+        current &&
+          current.token === expectedToken &&
+          current.ownerToken === expectedOwner,
+      )
+    }
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
@@ -2416,8 +2751,35 @@ export async function proxyPluginPageFrame(
           parsed.rest,
           url.search,
         ).toString(),
+        upstreamHeaders: Object.fromEntries(wsHeaders.entries()),
         upstream: null,
         queue: [],
+        onOpen: (close) => {
+          reg = registerPluginPageSocket(grant.userId, grant.pluginId, close, {
+            surface: "dashboard",
+            isAlive: grantValid,
+          })
+          return reg !== null
+        },
+        onActivity: () => {
+          if (!touchPageFrameToken(parsed.token)) return false
+          if (!userAllowedForPluginPage(db, grant.userId)) return false
+          const current = pageStateFor(grant.userId, grant.pluginId)
+          if (
+            !current ||
+            current.token !== expectedToken ||
+            current.ownerToken !== expectedOwner
+          ) {
+            return false
+          }
+          reg?.touch()
+          touchPluginPageActivity(grant.userId, grant.pluginId)
+          return true
+        },
+        onClose: () => {
+          reg?.unregister()
+          reg = null
+        },
       },
     })
     return ok

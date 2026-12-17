@@ -56,9 +56,14 @@ export type UpgradeServer = {
       data: {
         kind: "proxy"
         previewHeaders?: Record<string, string>
+        upstreamHeaders?: Record<string, string>
         target: string
         upstream: WebSocket | null
         queue: (string | Buffer)[]
+        queueBytes?: number
+        onOpen?: (close: (code?: number, reason?: string) => void) => boolean | void
+        onActivity?: () => boolean | void
+        onClose?: () => void
       }
     },
   ): boolean
@@ -1162,6 +1167,7 @@ export async function proxyPreview(
           : {}),
         upstream: null,
         queue: [],
+        onActivity: () => Boolean(touchPreviewToken(parsed.token)),
       },
     })
     return ok

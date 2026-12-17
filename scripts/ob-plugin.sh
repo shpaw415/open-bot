@@ -1172,7 +1172,7 @@ const routes = process.env.OPEN_BOT_PAGE_UI
 const server = Bun.serve({
   port,
   routes,
-  fetch(req) {
+  fetch(req, srv) {
     const url = new URL(req.url)
     // /healthz is the control plane's readiness probe. Answer 503 from it
     // while the server is still loading: the control plane then keeps
@@ -1180,8 +1180,26 @@ const server = Bun.serve({
     // requests "starting" instead of forwarding them to a half-ready server.
     if (url.pathname === "/healthz") return new Response("ok")
     if (!authorized(req)) return new Response("unauthorized", { status: 401 })
+    if (url.pathname === "/api/ws") {
+      if (!ownerAuthorized(req)) return new Response("forbidden", { status: 403 })
+      if (srv.upgrade(req)) return undefined
+      return new Response("upgrade failed", { status: 400 })
+    }
     if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
     return new Response("not found", { status: 404 })
+  },
+  websocket: {
+    maxPayloadLength: 16_384,
+    open(ws) {
+      ws.send(JSON.stringify({ type: "hello", ts: Date.now() }))
+    },
+    message(ws, message) {
+      if (typeof message !== "string" || message.length > 16_384) {
+        ws.close(1009, "message too large")
+        return
+      }
+      ws.send(JSON.stringify({ type: "pong", ts: Date.now() }))
+    },
   },
 })
 EOF
@@ -1205,10 +1223,73 @@ EOF
 // Browser code: Bun bundles and transpiles this for both the live import and
 // the standalone build. Relative fetch paths only ("api/ping", never
 // "/api/...") — the dashboard proxies this page under /api/pages/<pluginId>/.
+// For live updates, prioritize WebSockets over setInterval polling: derive the
+// URL from document.baseURI so it stays inside the capability-token frame path.
 const status = document.getElementById("status") as HTMLElement | null
-const res = await fetch("api/ping")
-const data = (await res.json()) as { pong: number }
-if (status) status.textContent = "pong " + data.pong
+let socket: WebSocket | null = null
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+let retryDelay = 1000
+let active = true
+
+function disconnect() {
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+  if (socket) {
+    const current = socket
+    socket = null
+    current.close()
+  }
+}
+
+function connect() {
+  if (!active || socket) return
+  if (retryTimer) {
+    clearTimeout(retryTimer)
+    retryTimer = null
+  }
+  const wsUrl = new URL("api/ws", document.baseURI)
+  wsUrl.protocol = wsUrl.protocol === "https:" ? "wss:" : "ws:"
+  const next = new WebSocket(wsUrl)
+  socket = next
+  next.addEventListener("open", () => {
+    retryDelay = 1000
+  })
+  next.addEventListener("message", (event) => {
+    try {
+      const msg = JSON.parse(String(event.data)) as { ts?: number }
+      if (status && typeof msg.ts === "number") status.textContent = "live " + msg.ts
+    } catch {
+      // Ignore malformed frames.
+    }
+  })
+  next.addEventListener("close", async () => {
+    if (socket === next) socket = null
+    if (!active) return
+    const res = await fetch("api/ping").catch(() => null)
+    const data = res?.ok ? ((await res.json().catch(() => null)) as { pong?: number } | null) : null
+    if (status && typeof data?.pong === "number") status.textContent = "pong " + data.pong
+    const wait = Math.round(retryDelay * (0.8 + Math.random() * 0.4))
+    retryDelay = Math.min(retryDelay * 2, 15_000)
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      connect()
+    }, wait)
+  })
+}
+
+function setVisible(visible: boolean) {
+  active = visible
+  if (visible) connect()
+  else disconnect()
+}
+
+document.addEventListener("visibilitychange", () =>
+  setVisible(document.visibilityState === "visible"),
+)
+window.addEventListener("pagehide", () => setVisible(false))
+setVisible(document.visibilityState !== "hidden")
 EOF
     cat > "$stage/server/styles.css" <<EOF
 /* Follow the dashboard theme (it defaults to the OS setting): light default

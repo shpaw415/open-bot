@@ -1198,7 +1198,435 @@ describe("FRAME_STORAGE_SHIM — executable script", () => {
   })
 })
 
-import { sanitizeTabContextId, withFrameQuery } from "./plugin-pages"
+import {
+  clearWebhookState,
+  handlePluginWebhook,
+} from "./plugin-webhooks"
+import {
+  activePluginPageSocketCount,
+  canAcceptPluginPageSocket,
+  closePluginPageSockets,
+  MAX_PLUGIN_PAGE_SOCKETS,
+  MAX_PUBLIC_PLUGIN_PAGE_SOCKETS,
+  registerPageTokenForTests,
+  registerPluginPageSocket,
+  revokeUserPluginPageAccess,
+  sameOriginWebSocketAllowed,
+  sanitizeTabContextId,
+  withFrameQuery,
+} from "./plugin-pages"
+
+describe("plugin page WebSocket security and lifecycle", () => {
+  test("sameOriginWebSocketAllowed blocks cross-origin, scheme-downgrade, and opaque CSWSH attempts", () => {
+    const url = new URL("https://app.example/api/pages/stock/api/ws")
+    const req = (
+      origin?: string,
+      host = "app.example",
+      extra: Record<string, string> = {},
+    ) =>
+      new Request(url, {
+        headers: {
+          host,
+          ...(origin !== undefined ? { origin } : {}),
+          ...extra,
+        },
+      })
+    expect(sameOriginWebSocketAllowed(req(undefined), url)).toBe(true)
+    expect(sameOriginWebSocketAllowed(req("https://app.example"), url)).toBe(
+      true,
+    )
+    // Normalizes uppercase host and default port.
+    expect(
+      sameOriginWebSocketAllowed(req("https://app.example", "App.Example:443"), url),
+    ).toBe(true)
+    expect(sameOriginWebSocketAllowed(req("null"), url)).toBe(false)
+    expect(sameOriginWebSocketAllowed(req("https://evil.example"), url)).toBe(
+      false,
+    )
+    // Scheme downgrade behind TLS-terminating proxy is rejected even though
+    // Bun's internal listener URL is http:.
+    expect(
+      sameOriginWebSocketAllowed(
+        new Request("http://app.example/api/pages/stock/api/ws", {
+          headers: {
+            host: "app.example",
+            origin: "http://app.example",
+            "x-forwarded-proto": "https",
+          },
+        }),
+        new URL("http://app.example/api/pages/stock/api/ws"),
+        "https://app.example",
+      ),
+    ).toBe(false)
+    // Canonical https origin rejects http downgrade even without x-forwarded-proto.
+    expect(
+      sameOriginWebSocketAllowed(
+        new Request("http://app.example/api/pages/stock/api/ws", {
+          headers: {
+            host: "app.example",
+            origin: "http://app.example",
+          },
+        }),
+        new URL("http://app.example/api/pages/stock/api/ws"),
+        "https://app.example",
+      ),
+    ).toBe(false)
+    expect(
+      sameOriginWebSocketAllowed(
+        req("https://canonical.example", "internal:8787"),
+        new URL("http://internal:8787/api/pages/stock/api/ws"),
+        "https://canonical.example",
+      ),
+    ).toBe(true)
+  })
+
+  test("proxyPluginPage rejects cross-origin WS upgrades with 403 and injects page+owner tokens on same-origin upgrades", async () => {
+    clearPluginPageState()
+    const originalFetch = globalThis.fetch
+    registerPageTokenForTests("u1", "stock-pro", "tok-page-1")
+    const state = pageStateFor("u1", "stock-pro")!
+    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch
+    const row = {
+      pluginId: "stock-pro",
+      enabled: true,
+      manifest: { dashboard: { pages: { entry: "server.ts" } } },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (_userId: string, pluginId: string) =>
+        pluginId === "stock-pro" ? row : null,
+      getSetting: () => null,
+    } as never
+    const hub = { emit() {} } as never
+    let captured: Record<string, unknown> | undefined
+    const server = {
+      upgrade: (_req: Request, opts: { data: Record<string, unknown> }) => {
+        captured = opts.data
+        return true
+      },
+    } as never
+    try {
+      const evil = await proxyPluginPage(
+        new Request("https://app.example/api/pages/stock-pro/api/ws", {
+          headers: {
+            host: "app.example",
+            origin: "https://evil.example",
+            upgrade: "websocket",
+          },
+        }),
+        new URL("https://app.example/api/pages/stock-pro/api/ws"),
+        db,
+        { id: "u1" } as unknown as User,
+        hub,
+        server,
+      )
+      expect(evil?.status).toBe(403)
+      expect(captured).toBeUndefined()
+
+      const opaque = await proxyPluginPage(
+        new Request("https://app.example/api/pages/stock-pro/api/ws", {
+          headers: {
+            host: "app.example",
+            origin: "null",
+            upgrade: "websocket",
+          },
+        }),
+        new URL("https://app.example/api/pages/stock-pro/api/ws"),
+        db,
+        { id: "u1" } as unknown as User,
+        hub,
+        server,
+      )
+      expect(opaque?.status).toBe(403)
+      expect(captured).toBeUndefined()
+
+      const ok = await proxyPluginPage(
+        new Request("https://app.example/api/pages/stock-pro/api/ws", {
+          headers: {
+            host: "app.example",
+            origin: "https://app.example",
+            upgrade: "websocket",
+            cookie: "session=secret",
+            authorization: "Bearer secret",
+            "x-open-bot-middleware": "1",
+            "x-open-bot-owner-token": "forged",
+          },
+        }),
+        new URL("https://app.example/api/pages/stock-pro/api/ws"),
+        db,
+        { id: "u1" } as unknown as User,
+        hub,
+        server,
+      )
+      expect(ok).toBeUndefined()
+      expect(captured).toBeDefined()
+      const wsData = captured as unknown as {
+        upstreamHeaders?: Record<string, string>
+        onOpen: (close: (code?: number, reason?: string) => void) => boolean
+        onActivity: () => boolean
+        onClose: () => void
+      }
+      expect(wsData.upstreamHeaders).toEqual({
+        "x-open-bot-page-token": "tok-page-1",
+        "x-open-bot-owner-token": state.ownerToken,
+        "x-open-bot-language": "fr",
+      })
+
+      const closed: number[] = []
+      expect(wsData.onOpen((code) => closed.push(code ?? 0))).toBe(true)
+      expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(1)
+      expect(wsData.onActivity()).toBe(true)
+      closePluginPageSockets("u1", "stock-pro")
+      expect(closed).toEqual([1001])
+      expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(0)
+      wsData.onClose()
+      registerPageTokenForTests("u1", "stock-pro", "tok-page-2")
+      expect(wsData.onActivity()).toBe(false)
+    } finally {
+      globalThis.fetch = originalFetch
+      clearPluginPageState()
+    }
+  })
+
+  test("proxyPluginPageFrame WS upgrade injects tokens, context, validated obthread, and enforces cap", async () => {
+    clearPluginPageState()
+    const originalFetch = globalThis.fetch
+    registerPageTokenForTests("u1", "stock-pro", "tok-frame-1")
+    const state = pageStateFor("u1", "stock-pro")!
+    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch
+    const row = {
+      pluginId: "stock-pro",
+      enabled: true,
+      manifest: { dashboard: { pages: { entry: "server.ts" } } },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (_userId: string, pluginId: string) =>
+        pluginId === "stock-pro" ? row : null,
+      getSetting: () => null,
+    } as never
+    const hub = { emit() {} } as never
+    let captured: Record<string, unknown> | null = null
+    const server = {
+      upgrade: (_req: Request, opts: { data: Record<string, unknown> }) => {
+        captured = opts.data
+        return true
+      },
+    } as never
+    try {
+      const minted = mintPageFrameToken(
+        "u1",
+        "stock-pro",
+        "/",
+        Date.now(),
+        "ctx-tab-1234",
+      )
+      const res = await proxyPluginPageFrame(
+        new Request(
+          `http://x/api/pages/_frame/${minted.token}/api/ws?obthread=ses_abc123`,
+          { headers: { origin: "null", upgrade: "websocket" } },
+        ),
+        new URL(
+          `http://x/api/pages/_frame/${minted.token}/api/ws?obthread=ses_abc123`,
+        ),
+        db,
+        hub,
+        server,
+      )
+      expect(res).toBeUndefined()
+      const frameData = captured as unknown as {
+        upstreamHeaders?: Record<string, string>
+        onActivity: () => boolean
+      }
+      expect(frameData.upstreamHeaders).toEqual({
+        "x-open-bot-page-token": "tok-frame-1",
+        "x-open-bot-owner-token": state.ownerToken,
+        "x-open-bot-language": "fr",
+        "x-open-bot-context": "ctx-tab-1234",
+        "x-open-bot-thread": "ses_abc123",
+      })
+      expect(frameData.onActivity()).toBe(true)
+
+      const unregisters: (() => void)[] = []
+      for (let i = 0; i < MAX_PLUGIN_PAGE_SOCKETS; i++) {
+        const reg = registerPluginPageSocket("u1", "stock-pro", () => {})
+        expect(reg).not.toBeNull()
+        unregisters.push(reg!.unregister)
+      }
+      const capped = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${minted.token}/api/ws`, {
+          headers: { origin: "null", upgrade: "websocket" },
+        }),
+        new URL(`http://x/api/pages/_frame/${minted.token}/api/ws`),
+        db,
+        hub,
+        server,
+      )
+      expect(capped?.status).toBe(429)
+      expect(capped?.headers.get("access-control-allow-origin")).toBe("null")
+
+      await sweepIdlePluginPageServers()
+      expect(pageStateFor("u1", "stock-pro")).not.toBeNull()
+
+      for (const unreg of unregisters) unreg()
+      expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(0)
+
+      const disabledDb = {
+        installedPlugin: (_userId: string, pluginId: string) =>
+          pluginId === "stock-pro" ? row : null,
+        getSetting: () => null,
+        userById: () => ({ id: "u1", disabled: true, mustChangePassword: false }),
+      } as never
+      const deniedDisabled = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${minted.token}/api/ws`, {
+          headers: { origin: "null", upgrade: "websocket" },
+        }),
+        new URL(`http://x/api/pages/_frame/${minted.token}/api/ws`),
+        disabledDb,
+        hub,
+        server,
+      )
+      expect(deniedDisabled?.status).toBe(403)
+
+      const revokedCodes: number[] = []
+      registerPluginPageSocket("u1", "stock-pro", (code) =>
+        revokedCodes.push(code ?? 0),
+      )
+      revokeUserPluginPageAccess("u1")
+      expect(revokedCodes).toEqual([1008])
+      expect(activePluginPageSocketCount("u1", "stock-pro")).toBe(0)
+      expect(touchPageFrameToken(minted.token)).toBeNull()
+    } finally {
+      globalThis.fetch = originalFetch
+      clearPluginPageState()
+    }
+  })
+
+  test("public /hooks WS uses isolated cap, evicts silent sockets on idle sweep, and strips secret", async () => {
+    clearPluginPageState()
+    clearWebhookState()
+    const userId = "1f0e3dad-9931-4d9a-b1a0-1a2b3c4d5e6f"
+    registerPageTokenForTests(userId, "stock-pro", "tok-hook-page")
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async () => new Response("ok")) as unknown as typeof fetch
+    const row = {
+      id: `${userId}-stock-pro`,
+      userId,
+      pluginId: "stock-pro",
+      version: "1.0.0",
+      enabled: true,
+      webhookToken: "top-secret-hook",
+      manifest: {
+        dashboard: {
+          pages: {
+            entry: "server.ts",
+            public: true,
+            publicRoutes: ["/share/*"],
+          },
+        },
+      },
+    } as unknown as InstalledPlugin
+    const db = {
+      installedPlugin: (uid: string, pluginId: string) =>
+        uid === userId && pluginId === "stock-pro" ? row : null,
+      userById: (id: string) => (id === userId ? { id, disabled: false } : null),
+      desktop: () => ({ userId, status: "running" }),
+    } as never
+    let captured: Record<string, unknown> | null = null
+    const server = {
+      upgrade: (_req: Request, opts: { data: Record<string, unknown> }) => {
+        captured = opts.data
+        return true
+      },
+    } as never
+    try {
+      const blocked = await handlePluginWebhook(
+        new Request(
+          `http://control.test/hooks/${userId}/stock-pro/api/private-ws?secret=top-secret-hook`,
+          { headers: { upgrade: "websocket" } },
+        ),
+        new URL(
+          `http://control.test/hooks/${userId}/stock-pro/api/private-ws?secret=top-secret-hook`,
+        ),
+        db,
+        server,
+      )
+      expect(blocked?.status).toBe(404)
+      expect(captured).toBeNull()
+
+      const res = await handlePluginWebhook(
+        new Request(
+          `http://control.test/hooks/${userId}/stock-pro/share/live?secret=top-secret-hook&room=1`,
+          {
+            headers: {
+              upgrade: "websocket",
+              "x-open-bot-owner-token": "forged-owner",
+              "x-open-bot-thread": "ses_forged",
+            },
+          },
+        ),
+        new URL(
+          `http://control.test/hooks/${userId}/stock-pro/share/live?secret=top-secret-hook&room=1`,
+        ),
+        db,
+        server,
+      )
+      expect(res).toBeUndefined()
+      expect(captured).not.toBeNull()
+      const hookData = captured as unknown as {
+        upstreamHeaders?: Record<string, string>
+        target: string
+      }
+      expect(hookData.upstreamHeaders).toEqual({
+        "x-open-bot-page-token": "tok-hook-page",
+      })
+      expect(hookData.target).toContain("/share/live?room=1")
+      expect(hookData.target).not.toContain("top-secret-hook")
+
+      const closedPublic: number[] = []
+      for (let i = 0; i < MAX_PUBLIC_PLUGIN_PAGE_SOCKETS; i++) {
+        const reg = registerPluginPageSocket(
+          userId,
+          "stock-pro",
+          (code) => closedPublic.push(code ?? 0),
+          { surface: "public" },
+        )
+        expect(reg).not.toBeNull()
+      }
+      expect(canAcceptPluginPageSocket(userId, "stock-pro", "public")).toBe(
+        false,
+      )
+      expect(canAcceptPluginPageSocket(userId, "stock-pro", "dashboard")).toBe(
+        true,
+      )
+      const capped = await handlePluginWebhook(
+        new Request(
+          `http://control.test/hooks/${userId}/stock-pro/share/live?secret=top-secret-hook`,
+          { headers: { upgrade: "websocket" } },
+        ),
+        new URL(
+          `http://control.test/hooks/${userId}/stock-pro/share/live?secret=top-secret-hook`,
+        ),
+        db,
+        server,
+      )
+      expect(capped?.status).toBe(429)
+
+      const now = Date.now()
+      setSystemTime(new Date(now + 6 * 60 * 1000))
+      try {
+        await sweepIdlePluginPageServers()
+      } finally {
+        setSystemTime()
+      }
+      expect(closedPublic.length).toBe(MAX_PUBLIC_PLUGIN_PAGE_SOCKETS)
+      expect(closedPublic.every((code) => code === 1001)).toBe(true)
+      expect(activePluginPageSocketCount(userId, "stock-pro")).toBe(0)
+    } finally {
+      globalThis.fetch = originalFetch
+      clearPluginPageState()
+      clearWebhookState()
+    }
+  })
+})
 
 describe("tab context id (#27)", () => {
   test("accepts uuid-shaped ids, rejects junk", () => {

@@ -174,6 +174,55 @@ test("without a configured owner token the header opens nothing", async () => {
   expect(await status(noOwner, "GET", "/api/notes", withToken)).toBe(400)
 })
 
+test("live WebSocket requires both page and owner tokens and pushes updates", async () => {
+  // Missing page token -> 401; page token without owner token -> 403.
+  expect(
+    await status(installed, "GET", "/api/live", {
+      upgrade: "websocket",
+      connection: "Upgrade",
+    }),
+  ).toBe(401)
+  expect(
+    await status(installed, "GET", "/api/live", {
+      ...withToken,
+      upgrade: "websocket",
+      connection: "Upgrade",
+    }),
+  ).toBe(403)
+  expect(
+    await status(noOwner, "GET", "/api/live", {
+      ...withToken,
+      ...withOwner,
+      upgrade: "websocket",
+      connection: "Upgrade",
+    }),
+  ).toBe(403)
+
+  const Socket = WebSocket as typeof WebSocket & {
+    new (url: string, options: { headers: Record<string, string> }): WebSocket
+  }
+  const ws = new Socket(`ws://127.0.0.1:${installed.port}/api/live`, {
+    headers: { ...withToken, ...withOwner },
+  })
+  const first = await new Promise<string>((resolve, reject) => {
+    ws.addEventListener("message", (event) => resolve(String(event.data)), {
+      once: true,
+    })
+    ws.addEventListener("error", () => reject(new Error("ws error")), {
+      once: true,
+    })
+  })
+  const parsed = JSON.parse(first) as { items: { name: string }[] }
+  expect(parsed.items.length).toBeGreaterThanOrEqual(3)
+
+  // Oversized client message is closed with 1009.
+  const closedCode = await new Promise<number>((resolve) => {
+    ws.addEventListener("close", (event) => resolve(event.code), { once: true })
+    ws.send("x".repeat(5000))
+  })
+  expect(closedCode).toBe(1009)
+})
+
 afterAll(async () => {
   for (const { child } of [installed, noOwner]) {
     child.kill()
