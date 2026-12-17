@@ -220,6 +220,182 @@ export function isGuardJob(job: Pick<CronJobInfo, "name">): boolean {
   return /^plugin:.+:guard$/.test(job.name)
 }
 
+type GuardActiveIssue = {
+  id: string
+  kind: string
+  title: string
+  hits: number
+  note: string | null
+  threadId: string | null
+  threadDeleted: boolean
+  mode: "fix" | "plan" | null
+}
+
+function GuardActiveIssues({
+  pluginId,
+  onOpenThread,
+}: {
+  pluginId: string
+  onOpenThread?: (id: string) => void
+}) {
+  const [issues, setIssues] = useState<GuardActiveIssue[] | null>(null)
+  const [loadError, setLoadError] = useState("")
+  const [reloadSeq, setReloadSeq] = useState(0)
+  const [busyId, setBusyId] = useState<string | null>(null)
+  const [error, setError] = useState("")
+  const { subscribe } = useEventStream(true)
+
+  useEffect(() => {
+    return subscribe(({ type }) => {
+      if (type === "cron.changed") setReloadSeq((n) => n + 1)
+    })
+  }, [subscribe])
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reloadSeq triggers manual/SSE refreshes
+  useEffect(() => {
+    let live = true
+    setLoadError("")
+    api<{ issues: GuardActiveIssue[] }>(
+      `/api/plugins/${encodeURIComponent(pluginId)}/guard/active`,
+    )
+      .then((res) => {
+        if (live) setIssues(Array.isArray(res?.issues) ? res.issues : [])
+      })
+      .catch((e: unknown) => {
+        if (live) {
+          setIssues([])
+          setLoadError(
+            e instanceof Error && e.message
+              ? e.message
+              : "Impossible de charger les signalements en cours.",
+          )
+        }
+      })
+    return () => {
+      live = false
+    }
+  }, [pluginId, reloadSeq])
+
+  async function act(
+    issueId: string,
+    action: "reopen" | "resolve" | "wontfix",
+  ) {
+    if (busyId) return
+    setBusyId(issueId)
+    setError("")
+    try {
+      await api(
+        `/api/plugins/${encodeURIComponent(pluginId)}/guard/issues/${encodeURIComponent(issueId)}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ action }),
+        },
+      )
+      setIssues((prev) => (prev ?? []).filter((item) => item.id !== issueId))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Action impossible")
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  if (issues === null && !loadError) {
+    return (
+      <div className="ob-guard-active" data-ob-ui-protected="true">
+        <Typography variant="caption" color="textSecondary">
+          Chargement des signalements en cours…
+        </Typography>
+      </div>
+    )
+  }
+  if (loadError) {
+    return (
+      <div className="ob-guard-active" data-ob-ui-protected="true">
+        <Typography variant="caption" color="error">
+          {loadError}
+        </Typography>
+        <div className="ob-guard-active-actions">
+          <Button
+            size="small"
+            variant="text"
+            onClick={() => setReloadSeq((n) => n + 1)}
+          >
+            Réessayer
+          </Button>
+        </div>
+      </div>
+    )
+  }
+  if (!issues || issues.length === 0) return null
+  const anyBusy = busyId !== null
+  return (
+    <div className="ob-guard-active" data-ob-ui-protected="true">
+      <Typography variant="caption" color="textSecondary">
+        Signalements en cours ({issues.length})
+      </Typography>
+      {error ? (
+        <Typography variant="caption" color="error">
+          {error}
+        </Typography>
+      ) : null}
+      {issues.map((item) => (
+        <div key={item.id} className="ob-guard-active-row">
+          <Typography variant="body2">
+            <strong>{item.title}</strong> · {item.kind} · {item.hits}×
+            {item.threadDeleted ? " · fil supprimé" : ""}
+          </Typography>
+          <div className="ob-guard-active-actions">
+            {item.threadId && onOpenThread ? (
+              <Button
+                size="small"
+                variant="text"
+                disabled={anyBusy}
+                onClick={() => onOpenThread(item.threadId!)}
+              >
+                Ouvrir le fil
+              </Button>
+            ) : null}
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={anyBusy}
+              onClick={(e) => {
+                if (!e.isTrusted) return
+                void act(item.id, "reopen")
+              }}
+            >
+              Rouvrir
+            </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              disabled={anyBusy}
+              onClick={(e) => {
+                if (!e.isTrusted) return
+                void act(item.id, "resolve")
+              }}
+            >
+              Marquer résolu
+            </Button>
+            <Button
+              size="small"
+              variant="text"
+              color="error"
+              disabled={anyBusy}
+              onClick={(e) => {
+                if (!e.isTrusted) return
+                void act(item.id, "wontfix")
+              }}
+            >
+              Ne pas corriger
+            </Button>
+          </div>
+        </div>
+      ))}
+    </div>
+  )
+}
+
 /**
  * Split the list into the user's automations and the plugin guards, each
  * side keeping its loaded order. The guards render together under one
@@ -1095,6 +1271,12 @@ export function CronView({
             </div>
           )
         })() : null}
+        {isGuardJob(job) ? (
+          <GuardActiveIssues
+            pluginId={job.name.slice("plugin:".length, -":guard".length)}
+            onOpenThread={onOpenThread}
+          />
+        ) : null}
       </Paper>
     )
   }

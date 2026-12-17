@@ -430,3 +430,185 @@ describe("marketplace issue routes", () => {
     }
   })
 })
+
+describe("plugin guard in_progress lifecycle", () => {
+  async function setupOwner() {
+    const db = openTestDb()
+    seedPlugin(db)
+    for (const user of ["owner", "reader", "second"]) {
+      db.raw.run(
+        "INSERT INTO market_users(id,created_at,last_login_at) VALUES (?,1,1)",
+        [user],
+      )
+      db.raw.run(
+        "INSERT INTO api_keys(id,user_id,key_hash,created_at) VALUES (?,?,?,1)",
+        [user, user, await sha256Hex(`obm_${user}`)],
+      )
+    }
+    db.raw.exec("UPDATE plugins SET owner_user_id='owner'")
+    const ctx = (user: string, path = "/", body?: object) =>
+      ({
+        env: { DB: db },
+        params: { id: PLUGIN },
+        request: new Request(`https://test.invalid${path}`, {
+          headers: { authorization: `Bearer obm_${user}` },
+          method: body ? "POST" : "GET",
+          ...(body ? { body: JSON.stringify(body) } : {}),
+        }),
+      }) as unknown as Parameters<typeof guard.onRequestGet>[0]
+    const file = (
+      reporterId: string,
+      title: string,
+      detail = BASE.detail,
+    ) =>
+      fileMarketplaceIssue(
+        db as unknown as D1Database,
+        { ...ENV, reporterId },
+        { ...BASE, pluginId: PLUGIN, title, detail },
+        fakeFetch().fetchFn,
+      )
+    return { db, ctx, file }
+  }
+
+  test("Accept(mode=in_progress) and Review the plan move issues out of open, dedupe repeat hits, and support Resolve/Reopen/Won't fix", async () => {
+    const { db, ctx, file } = await setupOwner()
+    // Self-report marked in_progress by admin must still be excluded from owner GET ?status=in_progress
+    const selfFiled = await file("owner", "Owner self issue")
+    if ("error" in selfFiled) throw new Error(selfFiled.error)
+    await setIssueStatus(
+      db as unknown as D1Database,
+      selfFiled.issue.id,
+      "in_progress",
+      "Admin moved",
+    )
+
+    const first = await file("reader", "Crash on empty input", "Short detail")
+    const second = await file("reader", "Broken layout")
+    if ("error" in first || "error" in second) throw new Error("file failed")
+
+    // Move first issue to in_progress via Accept + mode: "in_progress"
+    const accepted = await guard.onRequestPost(
+      ctx("owner", "/", {
+        id: first.issue.id,
+        decision: "Accept",
+        mode: "in_progress",
+        hits: 1,
+      }),
+    )
+    expect(accepted.status).toBe(200)
+    expect(await accepted.json()).toEqual({
+      id: first.issue.id,
+      status: "in_progress",
+      decision: "Accept",
+    })
+    // Open queue now advances to the second issue without head-of-line blocking
+    expect(
+      await (await guard.onRequestGet(ctx("owner"))).json(),
+    ).toMatchObject({ issues: [{ id: second.issue.id }] })
+
+    // Repeat report with the same fingerprint bumps hits, updates detail, and clears reporter_user_id on the in_progress row
+    const dup = await file(
+      "second",
+      "Crash on empty input",
+      "Much longer diagnostic detail from second reporter",
+    )
+    if ("error" in dup) throw new Error(dup.error)
+    expect(dup.duplicate).toBe(true)
+    expect(dup.issue.id).toBe(first.issue.id)
+    expect(dup.issue.hits).toBe(2)
+    expect(dup.issue.detail).toBe(
+      "Much longer diagnostic detail from second reporter",
+    )
+    expect(
+      db.raw
+        .query("SELECT hits, reporter_user_id, resolved_at FROM issues WHERE id=?")
+        .get(first.issue.id),
+    ).toEqual({ hits: 2, reporter_user_id: null, resolved_at: null })
+
+    // GET ?status=in_progress lists the third-party in_progress issue and excludes the owner self-report
+    const active = await guard.onRequestGet(ctx("owner", "/?status=in_progress"))
+    expect(active.status).toBe(200)
+    const activeJson = (await active.json()) as { issues: { id: string }[] }
+    expect(activeJson.issues.map((item) => item.id)).toEqual([first.issue.id])
+
+    // Resolve closes in_progress -> done without requiring hits, stripping secrets from note
+    const resolved = await guard.onRequestPost(
+      ctx("owner", "/", {
+        id: first.issue.id,
+        decision: "Resolve",
+        note: "Published v1.2.0 Bearer supersecret123",
+      }),
+    )
+    expect(resolved.status).toBe(200)
+    expect(await resolved.json()).toEqual({
+      id: first.issue.id,
+      status: "done",
+      decision: "Resolve",
+    })
+    const closedRow = db.raw
+      .query("SELECT status, note, resolved_at FROM issues WHERE id=?")
+      .get(first.issue.id) as { status: string; note: string; resolved_at: number | null }
+    expect(closedRow.status).toBe("done")
+    expect(closedRow.note).not.toContain("supersecret123")
+    expect(closedRow.resolved_at).toBeNumber()
+
+    // Review the plan moves second issue open -> in_progress (enforcing hits lock)
+    expect(
+      (
+        await guard.onRequestPost(
+          ctx("owner", "/", {
+            id: second.issue.id,
+            decision: "Review the plan",
+            hits: 99,
+          }),
+        )
+      ).status,
+    ).toBe(409)
+    const planned = await guard.onRequestPost(
+      ctx("owner", "/", {
+        id: second.issue.id,
+        decision: "Review the plan",
+        hits: 1,
+      }),
+    )
+    expect(planned.status).toBe(200)
+    expect(await planned.json()).toEqual({
+      id: second.issue.id,
+      status: "in_progress",
+      decision: "Review the plan",
+    })
+
+    // Reopen returns in_progress -> open
+    const reopened = await guard.onRequestPost(
+      ctx("owner", "/", { id: second.issue.id, decision: "Reopen" }),
+    )
+    expect(reopened.status).toBe(200)
+    expect(await reopened.json()).toEqual({
+      id: second.issue.id,
+      status: "open",
+      decision: "Reopen",
+    })
+    expect(
+      await (await guard.onRequestGet(ctx("owner"))).json(),
+    ).toMatchObject({ issues: [{ id: second.issue.id }] })
+
+    // Move back to in_progress, then dismiss via Won't fix without hits lock (even after hits grew)
+    await guard.onRequestPost(
+      ctx("owner", "/", {
+        id: second.issue.id,
+        decision: "Review the plan",
+        hits: 1,
+      }),
+    )
+    await file("second", "Broken layout")
+    const dismissed = await guard.onRequestPost(
+      ctx("owner", "/", { id: second.issue.id, decision: "Won't fix" }),
+    )
+    expect(dismissed.status).toBe(200)
+    expect(await dismissed.json()).toEqual({
+      id: second.issue.id,
+      status: "wontfix",
+      decision: "Won't fix",
+    })
+  })
+})

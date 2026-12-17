@@ -3,6 +3,7 @@ import {
   configIsSecret,
   type FetchLike,
   manifestIssuesText,
+  PLUGIN_ID_PATTERN,
   PLUGIN_VERSION_PATTERN,
   type PluginManifest,
   parsePluginManifest,
@@ -26,6 +27,12 @@ import { keyVaultSpecById } from "./key-vault"
 import { sha256 } from "./passwords"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import { approvedSource, pluginCouncil } from "./plugin-council"
+import {
+  listGuardActive,
+  removeGuardActive,
+  resolveGuardActiveOnPublish,
+} from "./plugin-guard"
+import { redactSecrets } from "./watchdog-rules"
 import {
   commitPluginVaultAtomic,
   isStructuredVaultValue,
@@ -82,7 +89,7 @@ const POLICIES = ["manual", "auto"] as const
 type Policy = (typeof POLICIES)[number]
 const AUTO_UPDATES = ["off", "stable"] as const
 type AutoUpdate = (typeof AUTO_UPDATES)[number]
-const STABLE_VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+export const STABLE_VERSION_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
 
 const GUARD_CRON_NAME = (pluginId: string) => `plugin:${pluginId}:guard`
@@ -296,7 +303,7 @@ function marketToken(db: Db): string {
 
 // The installing user's own marketplace API key (paid-plugin licenses and
 // publish identity live on their marketplace account), or null.
-function userMarketKey(db: Db, userId: string): string | null {
+export function userMarketKey(db: Db, userId: string): string | null {
   return db.userById(userId)?.marketplaceApiKey ?? null
 }
 
@@ -1020,7 +1027,7 @@ function marketKeyVerifyAnswer(
 }
 
 export function guardMessage(manifest: Pick<PluginManifest, "id">): string {
-  return `Check open marketplace reports for ${manifest.id}. Ask the creator to accept a proposal for interactive Plugin Creator review, mark Won't fix or Not relevant. Only a decision closes the marketplace issue.`
+  return `Check open marketplace reports for ${manifest.id}. Propose a minimal solution via read-only review and ask the creator to Accept (interactive Plugin Creator fix), Review the plan, or mark Won't fix.`
 }
 
 // Display only. The scheduler dispatches this built-in by reserved job name.
@@ -2651,12 +2658,169 @@ export function handlePlugins(
     ).then(async (response) => json(await response.json()))
   }
 
+  // Cookie-only human management of `in_progress` Plugin Guard issues.
+  // Never callable with an agent bearer token (Invariant #6).
+  const guardActiveRoute = path.match(/^\/api\/plugins\/([^/]+)\/guard\/active$/)
+  if (guardActiveRoute && req.method === "GET") {
+    if (agent || req.headers.has("authorization") || user.disabled)
+      return json({ error: "forbidden" }, 403)
+    let pluginId: string
+    try {
+      pluginId = decodeURIComponent(guardActiveRoute[1] ?? "")
+    } catch {
+      return json({ error: "invalid plugin id" }, 400)
+    }
+    if (!PLUGIN_ID_PATTERN.test(pluginId))
+      return json({ error: "invalid plugin id" }, 400)
+    const ownerKey = userMarketKey(db, user.id)
+    if (!ownerKey)
+      return json({ error: "Marketplace account key required" }, 403)
+    return marketplace(
+      db,
+      `/api/plugins/${encodeURIComponent(pluginId)}/issues?status=in_progress`,
+      {},
+      ownerKey,
+    )
+      .then(async (response) => {
+        const data = (await response.json().catch(() => ({}))) as {
+          issues?: {
+            id: string
+            kind: string
+            title: string
+            detail: string
+            hits: number
+            note?: string | null
+            created_at?: number
+            last_seen_at?: number
+          }[]
+        }
+        const remote = Array.isArray(data.issues) ? data.issues : []
+        const localAll = listGuardActive(db, user.id)
+        const localForPlugin = localAll.filter(
+          (entry) => entry.pluginId === pluginId,
+        )
+        // Only prune missing local links when the remote list was not truncated at LIMIT 20.
+        if (remote.length < 20) {
+          const remoteIds = new Set(remote.map((item) => item.id))
+          const staleIds = localForPlugin
+            .filter((entry) => !remoteIds.has(entry.issueId))
+            .map((entry) => entry.issueId)
+          if (staleIds.length) removeGuardActive(db, user.id, staleIds)
+        }
+        const byId = new Map(localForPlugin.map((entry) => [entry.issueId, entry]))
+        const issues = remote.map((item) => {
+          const link = byId.get(item.id)
+          return {
+            id: item.id,
+            kind: item.kind,
+            title: item.title,
+            detail: item.detail,
+            hits: item.hits,
+            note: item.note ?? null,
+            createdAt: item.created_at ?? null,
+            lastSeenAt: item.last_seen_at ?? null,
+            threadId: link?.threadId ?? null,
+            threadDeleted: Boolean(link?.threadDeleted),
+            mode: link?.mode ?? null,
+          }
+        })
+        return Response.json(
+          { issues },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        )
+      })
+      .catch((error: unknown) => {
+        if (error instanceof HttpError) throw error
+        return json({ error: "Failed to load active guard issues" }, 502)
+      })
+  }
+
+  const guardIssueRoute = path.match(
+    /^\/api\/plugins\/([^/]+)\/guard\/issues\/([^/]+)$/,
+  )
+  if (guardIssueRoute && req.method === "POST") {
+    if (agent || req.headers.has("authorization") || user.disabled)
+      return json({ error: "forbidden" }, 403)
+    if (
+      req.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
+        "application/json" ||
+      req.headers.get("sec-fetch-site") === "cross-site"
+    )
+      return json({ error: "forbidden" }, 403)
+    let pluginId: string
+    let issueId: string
+    try {
+      pluginId = decodeURIComponent(guardIssueRoute[1] ?? "")
+      issueId = decodeURIComponent(guardIssueRoute[2] ?? "")
+    } catch {
+      return json({ error: "invalid path parameter" }, 400)
+    }
+    if (!PLUGIN_ID_PATTERN.test(pluginId))
+      return json({ error: "invalid plugin id" }, 400)
+    if (!/^[a-f0-9-]{36}$/.test(issueId))
+      return json({ error: "invalid issue id" }, 400)
+    const ownerKey = userMarketKey(db, user.id)
+    if (!ownerKey)
+      return json({ error: "Marketplace account key required" }, 403)
+    return req
+      .json()
+      .then(async (body: Record<string, unknown>) => {
+        const action = body?.action
+        const decisionMap = {
+          reopen: "Reopen",
+          wontfix: "Won't fix",
+          resolve: "Resolve",
+        } as const
+        if (
+          typeof action !== "string" ||
+          !(action in decisionMap)
+        )
+          return json(
+            { error: "action must be reopen, wontfix, or resolve" },
+            400,
+          )
+        const note =
+          typeof body.note === "string" && body.note.trim()
+            ? redactSecrets(body.note.trim()).slice(0, 2000)
+            : undefined
+        const decision = decisionMap[action as keyof typeof decisionMap]
+        const response = await marketplace(
+          db,
+          `/api/plugins/${encodeURIComponent(pluginId)}/issues`,
+          {
+            method: "POST",
+            json: {
+              id: issueId,
+              decision,
+              ...(note ? { note } : {}),
+            },
+          },
+          ownerKey,
+        )
+        const result = (await response.json().catch(() => ({}))) as Record<
+          string,
+          unknown
+        >
+        removeGuardActive(db, user.id, [issueId])
+        hub.emit(user.id, { type: "cron.changed" })
+        return json({ ok: true, ...result })
+      })
+      .catch((error: unknown) => {
+        if (error instanceof HttpError) {
+          if (error.status === 409) removeGuardActive(db, user.id, [issueId])
+          throw error
+        }
+        return json({ error: "invalid json" }, 400)
+      })
+  }
+
   if (path === "/api/plugins/publish" && req.method === "POST") {
     keepAlive()
     return req
       .json()
       .then(async (body: Record<string, unknown>) => {
         const manifest = parsePublishBody(body)
+        let creatorId: string | undefined
         if (agent) {
           const source = await approvedSource(
             db,
@@ -2664,6 +2828,7 @@ export function handlePlugins(
             String(body.path ?? ""),
           )
           await verifyReviewTag(source, manifest)
+          creatorId = source.creatorId
         }
         // Ride the publishing user's marketplace account key when one is
         // stored: the marketplace stamps listing ownership on first publish,
@@ -2684,6 +2849,16 @@ export function handlePlugins(
           unknown
         >
         const guardJobId = ensureGuardCron(db, user, manifest)
+        const resolvedIssues = await resolveGuardActiveOnPublish(
+          db,
+          user.id,
+          manifest,
+          {
+            agent: Boolean(agent),
+            creatorId,
+            resolves: agent ? undefined : body.resolves,
+          },
+        )
         const reviewQuery = new URLSearchParams({
           id: manifest.id,
           version: manifest.version,
@@ -2694,6 +2869,7 @@ export function handlePlugins(
           version: manifest.version,
           marketplace: payload,
           guardCronId: guardJobId,
+          ...(resolvedIssues.length ? { resolvedIssues } : {}),
           review: {
             poll: `/api/plugins/review?${reviewQuery}`,
           },

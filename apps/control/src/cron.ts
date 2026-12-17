@@ -1,9 +1,10 @@
-import type {
-  AgentQuestion,
-  CronJob,
-  CronNotice,
-  CronRunKind,
-  Db,
+import {
+  type AgentQuestion,
+  type CronJob,
+  type CronNotice,
+  type CronRunKind,
+  type Db,
+  DEFAULT_AGENT_STEP_CAP,
 } from "@open-bot/db"
 import {
   ASK_GUIDE,
@@ -14,7 +15,31 @@ import {
   questionRecord,
 } from "./agent-questions"
 import { wakeDesktop } from "./desktop-wake"
-import { guardProposal, queueGuardDecision, resolveGuardDecision } from "./plugin-guard"
+import {
+  buildGuardQuestionSpec,
+  buildInconclusiveGuardSpec,
+  cleanupActiveGuardReviews,
+  executeStructuredGuardDecision,
+  fallbackGuardProposal,
+  fetchNextGuardIssue,
+  GUARD_REVIEW_SYSTEM,
+  GUARD_REVIEW_TIMEOUT_MS,
+  type GuardAnswerOutcome,
+  type GuardSessionOps,
+  guardReviewPrompt,
+  guardSlug,
+  parseGuardReview,
+  queueGuardDecision,
+  resolveGuardDecision,
+  resolveLocalGuardCheckout,
+} from "./plugin-guard"
+import {
+  discardReviewView,
+  materializeReviewView,
+  nativeReviewModel,
+  reviewPermissions,
+  verifyReadOnlyTranscript,
+} from "./plugin-council"
 import { desktopPhase, endpoint, opencodeScript, startDesktop } from "./docker"
 import { applyThinkingEffort } from "./effort"
 import type { EventHub } from "./events"
@@ -509,14 +534,16 @@ type PublishInput = {
   // age rule stands — such callers never saw the run busy over time.
   idleSince?: number | null
   summary: string | null
+  timeoutMs?: number
 }
 
 /** Whether a fired cron run is ready to notify the user. */
 export function publishDecision(input: PublishInput): "wait" | "settle" {
   const age = input.now - input.startedAt
+  const timeoutMs = input.timeoutMs ?? PUBLISH_TIMEOUT_MS
   if (input.summary) return "settle"
-  if (!input.desktopUp) return age >= PUBLISH_TIMEOUT_MS ? "settle" : "wait"
-  if (input.busy) return age >= PUBLISH_TIMEOUT_MS ? "settle" : "wait"
+  if (!input.desktopUp) return age >= timeoutMs ? "settle" : "wait"
+  if (input.busy) return age >= timeoutMs ? "settle" : "wait"
   if (input.sessionMissing && age >= PUBLISH_GRACE_MS) return "settle"
   if (input.seenBusy) {
     // undefined = no watcher tracking idle (single-shot settle): age rule.
@@ -528,9 +555,9 @@ export function publishDecision(input: PublishInput): "wait" | "settle" {
       input.now - input.idleSince >= PUBLISH_IDLE_MS
     )
       return "settle"
-    else if (age < PUBLISH_TIMEOUT_MS) return "wait"
+    else if (age < timeoutMs) return "wait"
   }
-  if (age >= PUBLISH_TIMEOUT_MS) return "settle"
+  if (age >= timeoutMs) return "settle"
   return "wait"
 }
 
@@ -1045,6 +1072,50 @@ async function resumeCronRun(
   )
 }
 
+const guardSessionOps: GuardSessionOps = {
+  createSession,
+  deleteRunSession,
+}
+
+export async function cleanupGuardJobReviews(
+  db: Db,
+  userId: string,
+  jobId: string,
+) {
+  await cleanupActiveGuardReviews(db, userId, jobId, deleteRunSession)
+}
+
+export async function resolveGuardAnswerNow(
+  db: Db,
+  q: AgentQuestion,
+  decision: string,
+  hub?: EventHub,
+  ops: GuardSessionOps = guardSessionOps,
+): Promise<GuardAnswerOutcome> {
+  const notice = db.cronNoticeById(q.runId)
+  if (!notice || notice.summary)
+    return { status: 409, error: "Question déjà traitée ou expirée." }
+  if (settling.has(notice.id))
+    return { status: 409, error: "Décision déjà en cours de traitement." }
+  settling.add(notice.id)
+  try {
+    const current = db.cronNoticeById(notice.id)
+    if (!current || current.summary)
+      return { status: 409, error: "Question déjà traitée ou expirée." }
+    return await executeStructuredGuardDecision(
+      db,
+      current,
+      q,
+      decision,
+      hub,
+      ops,
+      { alreadyAnswered: false },
+    )
+  } finally {
+    settling.delete(notice.id)
+  }
+}
+
 async function settleCronNotice(
   db: Db,
   notice: CronNotice,
@@ -1063,9 +1134,25 @@ async function settleCronNotice(
     const desktop = db.desktop(current.userId)
     if (!account || account.disabled || !desktop)
       throw new Error("account unavailable")
-    if (q && !current.runSessionId && GUARD_JOB_RE.test(current.jobName) && q.messageId.startsWith("guard:")) {
-      const text = await resolveGuardDecision(db, current, q)
-      db.settleCronNotice(current.id, text, q.threadId)
+    if (
+      q &&
+      !current.runSessionId &&
+      GUARD_JOB_RE.test(current.jobName) &&
+      q.messageId.startsWith("guard:")
+    ) {
+      const outcome = await resolveGuardDecision(
+        db,
+        current,
+        q,
+        hub,
+        guardSessionOps,
+      )
+      if (outcome.pending) return { done: false, busy: true }
+      db.settleCronNotice(
+        current.id,
+        outcome.summary,
+        outcome.deliveryThreadId ?? q.threadId,
+      )
       hub?.emit(current.userId, { type: "cron.notices" })
       hub?.emit(current.userId, { type: "questions.changed" })
       return { done: true, busy: false }
@@ -1129,6 +1216,9 @@ async function settleCronNotice(
       summary = read.summary
     }
     await readRun()
+    const guardReview = !q ? current.runContext?.guardReview : undefined
+    const timeoutMs = guardReview ? GUARD_REVIEW_TIMEOUT_MS : PUBLISH_TIMEOUT_MS
+    const timedOut = Boolean(opts.force || Date.now() - startedAt >= timeoutMs)
     const decision =
       opts.force || stopped
         ? "settle"
@@ -1141,6 +1231,7 @@ async function settleCronNotice(
             seenBusy: Boolean(opts.seenBusy || busy),
             idleSince: opts.idleSince,
             summary,
+            timeoutMs,
           })
     if (decision === "wait") return { done: false, busy }
     if (!desktopUp) {
@@ -1151,12 +1242,125 @@ async function settleCronNotice(
     // Last-chance re-read before publishing the no-result fallback (#129):
     // a just-finished reply can lag its `completed` stamp by a beat, and a
     // run that went busy again must go back to waiting, not settle empty.
-    if (!stopped && !summary && !missing && current.runSessionId) {
-      await Bun.sleep(2_000)
-      await readRun()
+    // For Path A guard reviews that already hit their timeout/force cap,
+    // never bounce back to waiting while busy — abort & emit fallback instead.
+    if (!(guardReview && timedOut)) {
+      if (!stopped && !summary && !missing && current.runSessionId) {
+        await Bun.sleep(2_000)
+        await readRun()
+        if (busy) return { done: false, busy }
+      }
       if (busy) return { done: false, busy }
     }
-    if (busy) return { done: false, busy }
+
+    // Path A read-only Plugin Guard reviewer completion: verify the full
+    // read-only transcript, clean up the temporary session & viewDir, and
+    // atomically convert the notice into a pending Attention Center question.
+    if (guardReview && current.runSessionId) {
+      const base = await endpoint(current.userId, "opencode", 4096)
+      const issue = {
+        id: guardReview.issueId,
+        hits: guardReview.hits,
+        kind: guardReview.kind,
+        title: guardReview.title,
+        detail: guardReview.detail,
+      }
+      let delivery = current.deliverySessionId ?? null
+      let proposal: {
+        spec: ReturnType<typeof buildGuardQuestionSpec>["spec"]
+        messageId: string
+      }
+      try {
+        if (timedOut && busy) {
+          // Best-effort abort before deletion; never trust a still-busy transcript.
+          await opencodeJson(
+            `${base}/session/${encodeURIComponent(current.runSessionId)}/abort`,
+            headers,
+            { method: "POST" },
+          ).catch(() => {})
+          proposal = buildInconclusiveGuardSpec(
+            guardReview.pluginId,
+            issue,
+            "Automated code inspection timed out. Use Review the plan to inspect with Plugin Creator, or Won't fix to dismiss.",
+            {
+              checkoutPath: guardReview.checkoutPath,
+              revision: guardReview.revision,
+            },
+          )
+        } else {
+          let messages: unknown = null
+          if (!missing) {
+            const res = await opencodeJson(
+              `${base}/session/${encodeURIComponent(current.runSessionId)}/message`,
+              headers,
+            )
+            if (res.ok) messages = await res.json().catch(() => null)
+          }
+          const verified = verifyReadOnlyTranscript(
+            messages,
+            guardReview.checkoutPath,
+            DEFAULT_AGENT_STEP_CAP,
+          )
+          const parsed = verified.ok ? parseGuardReview(verified.finalText) : null
+          if (verified.ok && parsed) {
+            proposal = buildGuardQuestionSpec({
+              pluginId: guardReview.pluginId,
+              issue,
+              review: parsed,
+              codeGrounded: true,
+              checkoutPath: guardReview.checkoutPath,
+              revision: guardReview.revision,
+            })
+          } else {
+            proposal = buildInconclusiveGuardSpec(
+              guardReview.pluginId,
+              issue,
+              verified.ok
+                ? "Automated code review returned an invalid response. Use Review the plan to inspect with Plugin Creator, or Won't fix to dismiss."
+                : "Automated code inspection did not complete cleanly. Use Review the plan to inspect with Plugin Creator, or Won't fix to dismiss.",
+              {
+                checkoutPath: guardReview.checkoutPath,
+                revision: guardReview.revision,
+              },
+            )
+          }
+        }
+        if (!delivery) {
+          delivery = await ensureGuardDeliveryThread(
+            db,
+            current.userId,
+            base,
+            headers,
+          )
+        }
+      } finally {
+        await deleteRunSession(
+          db,
+          current.userId,
+          base,
+          headers,
+          current.runSessionId,
+        ).catch(() => {})
+        if (guardReview.viewDir)
+          await discardReviewView(current.userId, guardReview.viewDir).catch(
+            () => {},
+          )
+      }
+      const now = Date.now()
+      const created = db.finishGuardReview(current.id, current.userId, {
+        id: crypto.randomUUID(),
+        userId: current.userId,
+        source: "cron",
+        runId: current.id,
+        label: current.jobName,
+        threadId: delivery,
+        ...proposal,
+        createdAt: now,
+        expiresAt: now + 7 * 86_400_000,
+      })
+      if (created) hub?.emit(current.userId, { type: "questions.changed" })
+      return { done: true, busy: false }
+    }
     let text = stopped
       ? questionRecord(stopped)
       : noticeText({ summary, sessionMissing: missing })
@@ -1242,9 +1446,14 @@ async function settleCronNotice(
   }
 }
 
-async function watchCronPublish(db: Db, noticeId: string, hub?: EventHub) {
+async function watchCronPublish(
+  db: Db,
+  noticeId: string,
+  hub?: EventHub,
+  timeoutMs = PUBLISH_TIMEOUT_MS,
+) {
   try {
-    const deadline = Date.now() + PUBLISH_TIMEOUT_MS
+    const deadline = Date.now() + timeoutMs
     let seenBusy = false
     let idleSince: number | null = null
     while (Date.now() < deadline) {
@@ -1316,8 +1525,9 @@ export async function fireCronJob(
     if (!account || account.disabled) throw new Error("account unavailable")
     const desktop = db.desktop(job.userId)
     if (!desktop) throw new Error("desktop record missing")
-    const guard = GUARD_JOB_RE.test(job.name) ? await guardProposal(db, job, desktop.llmToken) : undefined
-    if (guard === null) {
+    const isGuard = GUARD_JOB_RE.test(job.name)
+    const guardIssue = isGuard ? await fetchNextGuardIssue(db, job) : undefined
+    if (guardIssue === null) {
       db.recordCronRun(job.id, null)
       hub?.emit(job.userId, { type: "cron.changed" })
       return null
@@ -1375,9 +1585,118 @@ export async function fireCronJob(
       return sid
     }
 
-    if (guard) {
+    if (guardIssue) {
       const thread = await ensureThread()
-      queueGuardDecision(db, job, thread, guard)
+      const slug = guardSlug(job.name)
+      const reviewModel = slug ? nativeReviewModel(db, account) : null
+      const source =
+        slug && reviewModel
+          ? await resolveLocalGuardCheckout(job.userId, slug)
+          : null
+
+      if (slug && reviewModel && source) {
+        // Path A: strictly read-only OpenCode reviewer inspecting local checkout
+        const nonce = crypto.randomUUID()
+        let viewDir: string | undefined
+        let runSessionId: string | undefined
+        try {
+          viewDir = await materializeReviewView(job.userId, nonce, source)
+          runSessionId = await createSession(
+            base,
+            headers,
+            `worker: guard-review ${slug}`,
+            undefined,
+            reviewPermissions(source.path, viewDir),
+          )
+          if (
+            db.cronJobById(job.id, job.userId)?.name !== job.name ||
+            db.hasActiveCronRun(job.id, job.userId)
+          ) {
+            await deleteRunSession(db, job.userId, base, headers, runSessionId)
+            if (viewDir) await discardReviewView(job.userId, viewDir)
+            return "Automation already running or awaiting a decision"
+          }
+          const promptRes = await opencodeJson(
+            `${base}/session/${encodeURIComponent(runSessionId)}/prompt_async`,
+            headers,
+            {
+              method: "POST",
+              body: JSON.stringify({
+                model: reviewModel,
+                system: GUARD_REVIEW_SYSTEM,
+                parts: [
+                  {
+                    type: "text",
+                    text: guardReviewPrompt(source, guardIssue, viewDir),
+                  },
+                ],
+              }),
+            },
+          )
+          if (!promptRes.ok)
+            throw new Error(`guard review prompt failed (${promptRes.status})`)
+          if (
+            db.cronJobById(job.id, job.userId)?.name !== job.name ||
+            db.hasActiveCronRun(job.id, job.userId)
+          ) {
+            await deleteRunSession(db, job.userId, base, headers, runSessionId)
+            if (viewDir) await discardReviewView(job.userId, viewDir)
+            return "Automation already running or awaiting a decision"
+          }
+          const noticeId = crypto.randomUUID()
+          db.createCronNotice({
+            id: noticeId,
+            userId: job.userId,
+            jobId: job.id,
+            jobName: job.name,
+            runSessionId,
+            deliverySessionId: thread,
+            runContext: {
+              providerId: null,
+              modelId: null,
+              personaId: null,
+              guardReview: {
+                pluginId: slug,
+                issueId: guardIssue.id,
+                hits: guardIssue.hits,
+                kind: guardIssue.kind,
+                title: guardIssue.title,
+                detail: guardIssue.detail,
+                checkoutPath: source.path,
+                revision: source.revision,
+                ...(viewDir ? { viewDir } : {}),
+              },
+            },
+            summary: null,
+            createdAt: Date.now(),
+            viewedAt: null,
+          })
+          db.recordCronRun(job.id, null)
+          hub?.emit(job.userId, { type: "cron.changed" })
+          void watchCronPublish(db, noticeId, hub, GUARD_REVIEW_TIMEOUT_MS)
+          return null
+        } catch {
+          if (runSessionId)
+            await deleteRunSession(
+              db,
+              job.userId,
+              base,
+              headers,
+              runSessionId,
+            ).catch(() => {})
+          if (viewDir)
+            await discardReviewView(job.userId, viewDir).catch(() => {})
+          // Fall through cleanly to Path B text-only triage on setup failure.
+        }
+      }
+
+      // Path B: toolless fallback (missing checkout, manifest mismatch, CLI-only provider, or Path A setup error)
+      const proposal = await fallbackGuardProposal(
+        job,
+        guardIssue,
+        desktop.llmToken,
+      )
+      queueGuardDecision(db, job, thread, proposal)
       db.recordCronRun(job.id, null)
       hub?.emit(job.userId, { type: "questions.changed" })
       hub?.emit(job.userId, { type: "cron.changed" })

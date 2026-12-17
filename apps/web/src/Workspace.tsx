@@ -7908,7 +7908,10 @@ export function Workspace({
                             </div>
                           ) : null}
                           {sessionId ? (
-                            <ThreadQuestionCards threadId={sessionId} />
+                            <ThreadQuestionCards
+                              threadId={sessionId}
+                              onOpenThread={selectThread}
+                            />
                           ) : null}
                           {queueItems.some(
                             (item) => item.id === queueDeferredId,

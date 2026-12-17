@@ -3344,6 +3344,91 @@ body.ob-preview-dragging iframe {
   gap: 8px;
 }
 
+.ob-guard-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.ob-guard-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 500;
+  border: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+}
+
+.ob-guard-badge-muted {
+  color: var(--text-secondary);
+}
+
+.ob-guard-issue {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-border);
+  background: color-mix(in srgb, var(--ob-surface) 92%, var(--ob-text) 4%);
+}
+
+.ob-guard-solution {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ob-accent) 40%, var(--ob-border));
+  background: color-mix(in srgb, var(--ob-accent) 7%, var(--ob-surface));
+}
+
+.ob-guard-solution.ob-guard-nofix {
+  border-color: var(--ob-border);
+  background: var(--ob-surface);
+}
+
+.ob-guard-details {
+  margin-top: 4px;
+}
+
+.ob-guard-details summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+}
+
+.ob-guard-details ol {
+  margin: 6px 0;
+  padding-inline-start: 20px;
+}
+
+.ob-guard-actions {
+  justify-content: flex-start;
+}
+
+.ob-guard-active {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ob-border);
+  display: grid;
+  gap: 8px;
+}
+
+.ob-guard-active-row {
+  display: grid;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ob-border);
+}
+
+.ob-guard-active-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* A conversation's own requests: answered in place at the end of its log. */
 .ob-thread-questions {
   display: grid;

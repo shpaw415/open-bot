@@ -757,3 +757,247 @@ test("a reminder opens the conversation the request is answered in, and is its o
     "une demande",
   )
 })
+
+test("structured Plugin Guard card renders proposed solution, literal untrusted text, 3 direct buttons, and navigates on Review the plan / Accept", async () => {
+  const realFetch = globalThis.fetch
+  const opened: string[] = []
+  const calls: { path: string; body?: unknown }[] = []
+  let failOnce = true
+  const fixQuestion = {
+    id: "q-guard-fix",
+    label: "plugin:weather-pro:guard",
+    threadId: "ses_guard",
+    createdAt: Date.now() - 60_000,
+    expiresAt: Date.now() + 86_400_000,
+    source: "cron",
+    spec: {
+      kind: "decision" as const,
+      title: "weather-pro · Crash on empty payload",
+      context: "fallback context",
+      question: "Choose an action",
+      options: ["Accept", "Review the plan", "Won't fix"],
+      recommended: 1,
+      guard: {
+        pluginId: "weather-pro",
+        issueId: "11111111-1111-1111-1111-111111111111",
+        hits: 3,
+        issueKind: "bug",
+        issueTitle: "Crash on empty payload",
+        issueDetail: "Payload with [evil link](https://evil.invalid) crashes",
+        verdict: "fix" as const,
+        codeGrounded: true,
+        summary: "Missing empty-body check",
+        solution: "Validate payload before JSON.parse and return HTTP 400.",
+        steps: ["Check body length", "Add unit test"],
+        files: ["server.ts"],
+        verification: "bun test",
+      },
+    },
+  }
+  const noFixQuestion = {
+    id: "q-guard-nofix",
+    label: "plugin:weather-pro:guard",
+    threadId: "ses_guard",
+    createdAt: Date.now() - 30_000,
+    expiresAt: Date.now() + 86_400_000,
+    source: "cron",
+    spec: {
+      kind: "decision" as const,
+      title: "weather-pro · Duplicate report",
+      context: "fallback",
+      question: "Choose",
+      options: ["Won't fix", "Review the plan"],
+      recommended: 1,
+      guard: {
+        pluginId: "weather-pro",
+        issueId: "22222222-2222-2222-2222-222222222222",
+        hits: 1,
+        issueKind: "friction",
+        issueTitle: "Duplicate report",
+        issueDetail: "Already handled",
+        verdict: "no_fix" as const,
+        codeGrounded: false,
+        summary: "Already fixed",
+        solution: "",
+        steps: [],
+        files: [],
+        verification: "",
+        reason: "Behavior is already documented in CONFIG.md.",
+      },
+    },
+  }
+  let inboxItems = [fixQuestion, noFixQuestion]
+  globalThis.fetch = (async (input: string | URL, init?: RequestInit) => {
+    const path = new URL(String(input), "http://localhost").pathname
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    calls.push({ path, body })
+    if (path === "/api/questions" || path === "/api/questions/claim")
+      return Response.json({ questions: inboxItems, claimed: [] })
+    if (path === "/api/questions/shown") return Response.json({ ok: true })
+    if (path === "/api/questions/q-guard-fix/answer") {
+      if (failOnce) {
+        failOnce = false
+        return Response.json({ error: "Marketplace indisponible" }, { status: 502 })
+      }
+      inboxItems = inboxItems.filter((item) => item.id !== "q-guard-fix")
+      return Response.json({
+        ok: true,
+        threadId: "ses_plan_42",
+        openThread: true,
+      })
+    }
+    return Response.json({ ok: true })
+  }) as unknown as typeof fetch
+
+  const host = document.createElement("div")
+  document.body.appendChild(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => {
+      root.render(
+        <QuestionsProvider lang="en">
+          <ThreadQuestionCards
+            threadId="ses_guard"
+            onOpenThread={(id) => opened.push(id)}
+          />
+        </QuestionsProvider>,
+      )
+    })
+    expect(host.querySelectorAll('input[type="radio"]')).toHaveLength(0)
+    expect(host.querySelectorAll('a[href="https://evil.invalid"]')).toHaveLength(0)
+    expect(host.textContent).toContain("Validate payload before JSON.parse")
+    expect(host.textContent).toContain("Behavior is already documented in CONFIG.md.")
+    expect(host.textContent).toContain("Text-only triage")
+
+    const actionLabels = [...host.querySelectorAll("button")].map((b) =>
+      b.textContent?.trim(),
+    )
+    expect(actionLabels).toEqual([
+      "Accept & fix",
+      "Review the plan",
+      "Won't fix",
+      "Won't fix",
+      "Discuss anyway",
+    ])
+
+    const reviewBtn = [...host.querySelectorAll("button")].find(
+      (b) => b.textContent?.trim() === "Review the plan",
+    )!
+    await act(async () => {
+      reviewBtn.click()
+    })
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain(
+      "Marketplace indisponible",
+    )
+    expect(opened).toEqual([])
+
+    await act(async () => {
+      reviewBtn.click()
+    })
+    expect(
+      calls.filter((c) => c.path === "/api/questions/q-guard-fix/answer"),
+    ).toEqual([
+      { path: "/api/questions/q-guard-fix/answer", body: { action: "choice", index: 1 } },
+      { path: "/api/questions/q-guard-fix/answer", body: { action: "choice", index: 1 } },
+    ])
+    expect(opened).toEqual(["ses_plan_42"])
+  } finally {
+    await act(async () => {
+      root.unmount()
+    })
+    host.remove()
+    globalThis.fetch = realFetch
+  }
+})
+
+test("QuestionsDialog shows in-flight progress text, blocks close while submitting, and opens thread on Accept", async () => {
+  const realFetch = globalThis.fetch
+  const opened: string[] = []
+  let closed = 0
+  let resolveAnswer: ((r: Response) => void) | null = null
+  const fixQuestion = {
+    id: "q-dialog-guard",
+    label: "plugin:weather-pro:guard",
+    threadId: "ses_guard",
+    createdAt: Date.now() - 60_000,
+    expiresAt: Date.now() + 86_400_000,
+    source: "cron",
+    spec: {
+      kind: "decision" as const,
+      title: "weather-pro · Crash",
+      context: "fallback",
+      question: "Choose",
+      options: ["Accept", "Review the plan", "Won't fix"],
+      recommended: 1,
+      guard: {
+        pluginId: "weather-pro",
+        issueId: "33333333-3333-3333-3333-333333333333",
+        hits: 1,
+        issueKind: "bug",
+        issueTitle: "Crash",
+        issueDetail: "Empty input",
+        verdict: "fix" as const,
+        codeGrounded: true,
+        summary: "Guard empty",
+        solution: "Validate input.",
+        steps: [],
+        files: [],
+        verification: "bun test",
+      },
+    },
+  }
+  let items = [fixQuestion]
+  globalThis.fetch = (async (input: string | URL) => {
+    const path = new URL(String(input), "http://localhost").pathname
+    if (path === "/api/questions" || path === "/api/questions/claim")
+      return Response.json({ questions: items, claimed: [] })
+    if (path === "/api/questions/q-dialog-guard/answer") {
+      return await new Promise<Response>((resolve) => {
+        resolveAnswer = (r) => {
+          items = []
+          resolve(r)
+        }
+      })
+    }
+    return Response.json({ ok: true })
+  }) as unknown as typeof fetch
+
+  const view = await mount(
+    <QuestionsProvider lang="en">
+      <QuestionsDialog
+        open
+        tab="pending"
+        onClose={() => {
+          closed++
+        }}
+        onOpenThread={(id) => opened.push(id)}
+      />
+    </QuestionsProvider>,
+  )
+  try {
+    const dlg = must(document.querySelector('[role="dialog"]'))
+    const acceptBtn = button(dlg, "Accept & fix")
+    await act(async () => {
+      acceptBtn.click()
+    })
+    expect(dlg.textContent).toContain("Starting & opening…")
+    const closeBtn = dlg.querySelector('button[aria-label="Fermer"]') as HTMLButtonElement
+    expect(closeBtn.disabled).toBe(true)
+
+    await act(async () => {
+      resolveAnswer?.(
+        Response.json({
+          ok: true,
+          threadId: "ses_fix_99",
+          openThread: true,
+        }),
+      )
+    })
+    await flush()
+    expect(opened).toEqual(["ses_fix_99"])
+    expect(closed).toBe(1)
+  } finally {
+    await view.close()
+    globalThis.fetch = realFetch
+  }
+})

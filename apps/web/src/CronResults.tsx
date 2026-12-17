@@ -37,10 +37,14 @@ export function CronResultsDialog({
   const titleId = useId()
   const inbox = useQuestions()
   const questions = latest ? inbox.visible : []
+  const handleClose = () => {
+    if (inbox.inFlight > 0) return
+    onClose()
+  }
   return (
     <AccessibleDialog
       open
-      onClose={onClose}
+      onClose={handleClose}
       aria-labelledby={titleId}
       slotProps={{ paper: { style: { width: "min(720px, 94vw)" } } }}
     >
@@ -107,7 +111,11 @@ export function CronResultsDialog({
         ))}
       </DialogContent>
       <DialogActions>
-        <Button variant="contained" onClick={onClose}>
+        <Button
+          variant="contained"
+          disabled={inbox.inFlight > 0}
+          onClick={handleClose}
+        >
           {questions.length ? "Décider plus tard" : "Fermer"}
         </Button>
       </DialogActions>

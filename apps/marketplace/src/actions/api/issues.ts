@@ -34,7 +34,7 @@ export async function onRequestGet(context: EventContext<Env, never, never>) {
     !(ISSUE_STATUSES as readonly string[]).includes(status)
   ) {
     return Response.json(
-      { error: "status must be open, done, wontfix, or all" },
+      { error: "status must be open, in_progress, done, wontfix, or all" },
       { status: 400 },
     )
   }

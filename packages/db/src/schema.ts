@@ -668,6 +668,18 @@ export const improvements = sqliteTable(
   ],
 )
 
+export type GuardReviewContext = {
+  pluginId: string
+  issueId: string
+  hits: number
+  kind: string
+  title: string
+  detail: string
+  checkoutPath: string
+  revision: string
+  viewDir?: string
+}
+
 export const cronNotices = sqliteTable(
   "cron_notices",
   {
@@ -681,6 +693,7 @@ export const cronNotices = sqliteTable(
       providerId: string | null
       modelId: string | null
       personaId: string | null
+      guardReview?: GuardReviewContext
     }>(),
     summary: text("summary"),
     createdAt: integer("created_at").notNull(),
@@ -688,6 +701,25 @@ export const cronNotices = sqliteTable(
   },
   (table) => [index("cron_notices_user").on(table.userId, table.viewedAt)],
 )
+
+export type GuardQuestionSpec = {
+  pluginId: string
+  issueId: string
+  hits: number
+  issueKind: string
+  issueTitle: string
+  issueDetail: string
+  verdict: "fix" | "no_fix"
+  codeGrounded: boolean
+  checkoutPath?: string
+  revision?: string
+  summary: string
+  solution: string
+  steps: string[]
+  files: string[]
+  verification: string
+  reason?: string
+}
 
 export type QuestionSpec = {
   kind: "approval" | "decision" | "information"
@@ -703,6 +735,8 @@ export type QuestionSpec = {
   screen?: boolean
   /** Server-issued, public description only. No form answers or cookies. */
   signIn?: { origin: string; report: string; recovery?: string }
+  /** Server-constructed Plugin Guard triage proposal & action contract. */
+  guard?: GuardQuestionSpec
 }
 
 export const agentQuestions = sqliteTable(

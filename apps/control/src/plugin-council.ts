@@ -240,7 +240,7 @@ for rel, content in payload.items():
     os.chmod(dest, 0o400)
 `
 
-async function materializeReviewView(
+export async function materializeReviewView(
   userId: string,
   nonce: string,
   source: PluginRevision,
@@ -301,7 +301,7 @@ export async function approvedSource(
   userId: string,
   path: string,
   freeze = false,
-) {
+): Promise<PluginRevision & { creatorId?: string }> {
   if (!path) refusal("A reviewed checkout path is required")
   const source = await pluginRevision(userId, path, freeze)
   const row = reviews(db, userId).find((r) => r.path === source.path)
@@ -319,19 +319,23 @@ export async function approvedSource(
       )
     refusal("No closed, approved council for this revision")
   }
-  return source
+  return { ...source, ...(row.creatorId ? { creatorId: row.creatorId } : {}) }
 }
 
 // No caller-supplied reviewer instructions, verdicts or member ids. Only the
 // control-created, one-turn sessions can issue a receipt. CLI harnesses run
 // an independent tool loop and cannot honor OpenCode's read-only rules.
-function modelForReview(db: Db, user: User, from: string) {
+export function nativeReviewModel(
+  db: Db,
+  user: User,
+  from?: string,
+): { providerID: string; modelID: string } | null {
   const desktop = db.desktop(user.id)
   const team = getTeamConfig(db)
   const chat = team.mode === "team" ? team.providers.chat : undefined
   const locked =
     team.mode === "team" && team.lockModelPicker && user.role !== "admin"
-  const parent = locked ? null : db.threadModel(user.id, from)
+  const parent = locked || !from ? null : db.threadModel(user.id, from)
   const picks = [
     parent && [parent.providerId, parent.modelId],
     [desktop?.selectedProvider, desktop?.selectedModel],
@@ -342,6 +346,12 @@ function modelForReview(db: Db, user: User, from: string) {
     if (providerID && modelID && !isCliProviderId(providerID))
       return { providerID, modelID }
   }
+  return null
+}
+
+function modelForReview(db: Db, user: User, from: string) {
+  const pick = nativeReviewModel(db, user, from)
+  if (pick) return pick
   throw new HttpError(
     409,
     "Select a native OpenCode model for read-only review; CLI providers cannot enforce tool permissions",
@@ -579,12 +589,25 @@ export function approves(
   return inspected.ok && inspected.verdict === "approve"
 }
 
-export function inspectReviewReport(
+export type ReadOnlyTranscriptVerification =
+  | {
+      ok: true
+      finalText: string
+      messageId?: string
+      readDirective: boolean
+    }
+  | {
+      ok: false
+      reason: string
+      detail: string
+      messageId?: string
+    }
+
+export function verifyReadOnlyTranscript(
   messages: unknown,
   root: string,
   cap: number,
-  role?: Role,
-): ReviewReportInspection {
+): ReadOnlyTranscriptVerification {
   if (!Array.isArray(messages))
     return {
       ok: false,
@@ -648,7 +671,8 @@ export function inspectReviewReport(
       return {
         ok: false,
         reason: "assistant_error",
-        detail: "an assistant message in the transcript has an error or missing parts",
+        detail:
+          "an assistant message in the transcript has an error or missing parts",
         ...(messageId ? { messageId } : {}),
       }
     for (const part of message.parts) {
@@ -673,13 +697,6 @@ export function inspectReviewReport(
       detail: `missing completed read of ${root}/open-bot.plugin.json`,
       ...(messageId ? { messageId } : {}),
     }
-  if (role === "Directive" && !readDirective)
-    return {
-      ok: false,
-      reason: "directive_not_read",
-      detail: `missing completed read of ${root}/${DIRECTIVE_FILE}`,
-      ...(messageId ? { messageId } : {}),
-    }
   const text = final.parts
     .filter(
       (p: { type: string; synthetic?: boolean; ignored?: boolean }) =>
@@ -693,6 +710,30 @@ export function inspectReviewReport(
       ok: false,
       reason: "empty_text",
       detail: "final assistant message has no visible text",
+      ...(messageId ? { messageId } : {}),
+    }
+  return {
+    ok: true,
+    finalText: text,
+    readDirective,
+    ...(messageId ? { messageId } : {}),
+  }
+}
+
+export function inspectReviewReport(
+  messages: unknown,
+  root: string,
+  cap: number,
+  role?: Role,
+): ReviewReportInspection {
+  const verified = verifyReadOnlyTranscript(messages, root, cap)
+  if (!verified.ok) return verified
+  const { finalText: text, messageId, readDirective } = verified
+  if (role === "Directive" && !readDirective)
+    return {
+      ok: false,
+      reason: "directive_not_read",
+      detail: `missing completed read of ${root}/${DIRECTIVE_FILE}`,
       ...(messageId ? { messageId } : {}),
     }
   let report: Record<string, unknown>

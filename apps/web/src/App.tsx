@@ -781,7 +781,7 @@ export function App() {
   // own.
   const dashboard = (
     <ConversationsProvider key={me.id} identity={me.id}>
-      <QuestionsProvider>
+      <QuestionsProvider lang={me.language === "en" ? "en" : "fr"}>
         <PluginsProvider active={Boolean(me)} identity={me.id}>
           <HandoffProvider fr={me.language === "fr"}>
             <Shell

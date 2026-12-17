@@ -6,7 +6,12 @@ import type {
   User,
 } from "@open-bot/db"
 import { type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
-import { cleanupGuardSharedThread, GUARD_JOB_RE, nextRunMs } from "./cron"
+import {
+  cleanupGuardJobReviews,
+  cleanupGuardSharedThread,
+  GUARD_JOB_RE,
+  nextRunMs,
+} from "./cron"
 import { wakeDesktop } from "./desktop-wake"
 import { syncInference } from "./plugin-providers"
 import {
@@ -1137,7 +1142,10 @@ async function uninstallPlugin(db: Db, user: User, row: InstalledPlugin): Promis
   const guardSessionIds: string[] = []
   for (const job of db.cronJobs(user.id)) {
     if (!job.name.startsWith(`plugin:${row.pluginId}:`)) continue
-    if (GUARD_JOB_RE.test(job.name)) guardSessionIds.push(job.sessionId ?? "")
+    if (GUARD_JOB_RE.test(job.name)) {
+      guardSessionIds.push(job.sessionId ?? "")
+      await cleanupGuardJobReviews(db, user.id, job.id).catch(() => {})
+    }
     db.deleteCronJob(job.id, user.id)
   }
   if (guardSessionIds.length > 0) {

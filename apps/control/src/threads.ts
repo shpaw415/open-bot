@@ -41,6 +41,7 @@ import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { trimDashboardMessages } from "./messages-trim"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { randomToken, sha256 } from "./passwords"
+import { markGuardActiveThreadDeleted } from "./plugin-guard"
 import {
   ASSISTANT_ID,
   builtinLoadsAllSkills,
@@ -1106,6 +1107,7 @@ export async function cleanupDeletedThread(
   // A deferred relaunch aimed at a session that no longer exists must never
   // fire: closing the council or deleting the member cancels it.
   clearDeferredPosts(db, userId, sessionId)
+  markGuardActiveThreadDeleted(db, userId, sessionId)
   deleteSessionMedia(db, userId, sessionId)
   await stopThreadScreen(db, userId, sessionId)
 }

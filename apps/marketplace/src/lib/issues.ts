@@ -18,7 +18,7 @@ export const ISSUE_SURFACES = [
   "config",
   "other",
 ] as const
-export const ISSUE_STATUSES = ["open", "done", "wontfix"] as const
+export const ISSUE_STATUSES = ["open", "in_progress", "done", "wontfix"] as const
 export const ISSUE_TITLE_MAX = 120
 export const ISSUE_DETAIL_MAX = 4000
 export const ISSUE_NOTE_MAX = 2000
@@ -254,7 +254,7 @@ export async function getIssue(
 async function openIssueByFingerprint(db: D1Database, fingerprint: string) {
   const row = await db
     .prepare(
-      "SELECT * FROM issues WHERE fingerprint = ?1 AND status = 'open' ORDER BY created_at ASC LIMIT 1",
+      "SELECT * FROM issues WHERE fingerprint = ?1 AND status IN ('open', 'in_progress') ORDER BY created_at ASC LIMIT 1",
     )
     .bind(fingerprint)
     .first<IssueRow>()
@@ -296,7 +296,10 @@ export async function setIssueStatus(
 ): Promise<MarketIssue | null> {
   const row = await getIssue(db, id)
   if (!row) return null
-  const resolvedAt = status === "open" ? null : (row.resolvedAt ?? Date.now())
+  const resolvedAt =
+    status === "open" || status === "in_progress"
+      ? null
+      : (row.resolvedAt ?? Date.now())
   await db
     .prepare(
       "UPDATE issues SET status = ?2, resolved_at = ?3, note = ?4 WHERE id = ?1",
@@ -438,7 +441,7 @@ export async function fileMarketplaceIssue(
       .prepare(
         `UPDATE issues SET hits = hits + 1, last_seen_at = ?2, detail = ?3,
          reporter_user_id = CASE WHEN reporter_user_id = ?4 THEN reporter_user_id END
-         WHERE id = ?1 AND status = 'open'`,
+         WHERE id = ?1 AND status IN ('open', 'in_progress')`,
       )
       .bind(existing.id, now, detail, deps.reporterId ?? null)
       .run()

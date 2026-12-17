@@ -473,22 +473,34 @@ describe("plugins router", () => {
       expect(path).toBe("/api/plugins/weather-pro/issues")
       expect(key).toBe("obm_owner")
       if (!init?.json) return Response.json({ issues: closed ? [] : [issue] })
-      expect(init.json).toEqual({ id: issue.id, hits: 2, decision: "Accept" })
+      expect(init.json).toEqual({ id: issue.id, hits: 2, decision: "Won't fix" })
       closed = true
-      return Response.json({ id: issue.id, decision: "Accept", status: "done" })
+      return Response.json({ id: issue.id, decision: "Won't fix", status: "wontfix" })
     })
     const model = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
-      choices: [{ message: { content: "Patch: validate empty input." } }],
+      choices: [{
+        message: {
+          content: JSON.stringify({
+            verdict: "fix",
+            summary: "Validate empty input",
+            solution: "Patch: validate empty input before parsing.",
+            steps: ["Guard empty input"],
+            files: ["src/index.ts"],
+            verification: "bun test",
+          }),
+        },
+      }],
     }))
     const desktop = spyOn(db, "desktop").mockReturnValue({ llmToken: "local" } as NonNullable<ReturnType<Db["desktop"]>>)
     try {
       const proposal = await guardProposal(db, job, "local")
       const q = queueGuardDecision(db, job, "thread", proposal!)!
-      expect(q.spec.options).toEqual(["Accept", "Won't fix", "Not relevant"])
+      expect(q.spec.options).toEqual(["Accept", "Review the plan", "Won't fix"])
+      expect(q.spec.guard?.solution).toContain("validate empty input")
       expect(queueGuardDecision(db, job, "thread", proposal!)).toBeUndefined()
       await settleCronNotices(db)
       expect(closed).toBe(false)
-      db.answerQuestion(q.id, "a", "Accept")
+      db.answerQuestion(q.id, "a", "Won't fix")
       await settleCronNotices(db)
       expect(db.cronNoticeById(q.runId)?.summary).toContain("validate empty input")
       expect(closed).toBe(true)

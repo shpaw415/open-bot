@@ -33,6 +33,7 @@ import {
 } from "./cli-bridge/providers"
 import { handleCouncils, isCouncilPath } from "./councils"
 import {
+  cleanupGuardJobReviews,
   cleanupGuardSharedThread,
   cronModelFields,
   cronPersonaFields,
@@ -45,6 +46,7 @@ import {
   parseCron,
   parseRunKind,
   processCronAnswer,
+  resolveGuardAnswerNow,
   supervised,
   UNLIMITED_STEPS_AGENT,
 } from "./cron"
@@ -2852,6 +2854,28 @@ async function api(
     if (!match?.[1]) return json({ error: "not found" }, 404)
     const q = db.userQuestion(match[1], user.id)
     if (!q) return json({ error: "question not found" }, 404)
+    const isStructuredGuard =
+      q.source === "cron" &&
+      q.messageId.startsWith("guard:") &&
+      Boolean(q.spec.guard)
+    if (isStructuredGuard) {
+      if (!body || body.action !== "choice")
+        return json({ error: "Choix invalide pour cette alerte." }, 400)
+      const decision = questionAnswer(q.spec, body)
+      if (!decision || !q.spec.options.includes(decision))
+        return json({ error: "Choix invalide pour cette alerte." }, 400)
+      holdOpen?.()
+      const outcome = await resolveGuardAnswerNow(db, q, decision, hub)
+      if ("ok" in outcome) {
+        return json({
+          ok: true,
+          ...(outcome.threadId ? { threadId: outcome.threadId } : {}),
+          ...(outcome.openThread ? { openThread: true } : {}),
+          ...(outcome.warning ? { warning: outcome.warning } : {}),
+        })
+      }
+      return json({ error: outcome.error }, outcome.status)
+    }
     const answer =
       q.source === "cron" &&
       q.messageId.startsWith("guard:") &&
@@ -6006,6 +6030,9 @@ async function handleCron(
   if (idMatch && !idMatch[2] && req.method === "DELETE") {
     const jobId = decodeURIComponent(idMatch[1] ?? "")
     const job = db.cronJobById(jobId, user.id)
+    if (job && GUARD_JOB_RE.test(job.name)) {
+      await cleanupGuardJobReviews(db, user.id, job.id).catch(() => {})
+    }
     const removed = db.deleteCronJob(jobId, user.id)
     if (!removed) return json({ error: "job not found" }, 404)
     if (job && GUARD_JOB_RE.test(job.name)) {

@@ -71,7 +71,7 @@ Before running a checkout, start its review from an interactive chat. Security a
 
 1. `ob-plugin doctor DIR` — catch manifest/repo/tag problems first.
 2. `ob-plugin publish DIR` — registers the manifest on the marketplace; the GitHub repo and the `v<version>` release must already exist (the scaffold README and the `plugin` skill's checklist carry the git commands), and only `--dev` does the commit → push → tag → release itself. Publishing auto-enqueues the **security and privacy review** and, once approved, moves `latest_version` (see [Marketplace](/docs/marketplace)).
-3. The built-in daily `plugin:<id>:guard` uses your marketplace account key to assess the oldest open marketplace report, skipping known self-reports. In the dashboard, choose **Accept**, **Won't fix**, or **Not relevant** to close it. Accept saves the proposal in Automations for interactive Plugin Creator review. Dismissing the request leaves the issue open. GitHub copies are managed separately. Turn it off with `guard off` when maintenance stops.
+3. The built-in daily `plugin:<id>:guard` uses your marketplace account key to assess the oldest open marketplace report (skipping known self-reports) via a strictly read-only reviewer inspecting your local checkout when available. In the Attention Center, choose **Accept** (moves the issue to `in_progress` and opens a Plugin Creator fix thread that asks before publishing, closing as `done` on stable release), **Review the plan** (opens a Plugin Creator thread seeded with the plan and no turn-1 edits), or **Won't fix** (closes as `wontfix`). Manage active `in_progress` issues in Automations → *Garde des plugins*. GitHub copies are managed separately. Turn it off with `guard off` when maintenance stops.
 
 ## Dev tags
 

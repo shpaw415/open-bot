@@ -832,7 +832,11 @@ export type CronJob = {
   targetSessionId?: string | null
 }
 
-export type { QuestionSpec } from "./schema"
+export type {
+  GuardQuestionSpec,
+  GuardReviewContext,
+  QuestionSpec,
+} from "./schema"
 export type AgentQuestion = typeof agentQuestions.$inferSelect
 
 export type CronNotice = {
@@ -3906,6 +3910,59 @@ export function openDatabase(path: string) {
           .get(),
       )
     },
+    activeGuardNotices(jobId: string, userId: string) {
+      return orm
+        .select()
+        .from(cronNotices)
+        .where(
+          and(
+            eq(cronNotices.jobId, jobId),
+            eq(cronNotices.userId, userId),
+            isNull(cronNotices.summary),
+          ),
+        )
+        .all()
+        .map(mapCronNotice)
+    },
+    finishGuardReview(
+      noticeId: string,
+      userId: string,
+      question: typeof agentQuestions.$inferInsert,
+    ) {
+      return orm.transaction((tx) => {
+        const notice = tx
+          .select({ id: cronNotices.id })
+          .from(cronNotices)
+          .where(
+            and(
+              eq(cronNotices.id, noticeId),
+              eq(cronNotices.userId, userId),
+              isNull(cronNotices.summary),
+            ),
+          )
+          .get()
+        if (!notice) return undefined
+        tx.update(cronNotices)
+          .set({
+            runSessionId: null,
+            runContext: {
+              providerId: null,
+              modelId: null,
+              personaId: null,
+            },
+          })
+          .where(
+            and(eq(cronNotices.id, noticeId), eq(cronNotices.userId, userId)),
+          )
+          .run()
+        return tx
+          .insert(agentQuestions)
+          .values(question)
+          .onConflictDoNothing()
+          .returning()
+          .get()
+      })
+    },
     createAgentQuestion(question: typeof agentQuestions.$inferInsert) {
       return orm
         .insert(agentQuestions)
@@ -4121,6 +4178,35 @@ export function openDatabase(path: string) {
         .update(agentQuestions)
         .set({ state, ...(state === "sending" ? { sentAt: Date.now() } : {}) })
         .where(and(eq(agentQuestions.id, id), eq(agentQuestions.state, from)))
+        .returning()
+        .get()
+    },
+    updateQuestionThread(id: string, userId: string, threadId: string) {
+      return orm
+        .update(agentQuestions)
+        .set({ threadId })
+        .where(
+          and(eq(agentQuestions.id, id), eq(agentQuestions.userId, userId)),
+        )
+        .returning()
+        .get()
+    },
+    revertSendingQuestion(id: string, userId: string) {
+      return orm
+        .update(agentQuestions)
+        .set({
+          state: "pending",
+          answer: null,
+          answeredAt: null,
+          sentAt: null,
+        })
+        .where(
+          and(
+            eq(agentQuestions.id, id),
+            eq(agentQuestions.userId, userId),
+            eq(agentQuestions.state, "sending"),
+          ),
+        )
         .returning()
         .get()
     },

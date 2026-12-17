@@ -20,6 +20,25 @@ import { ScreenTakeover } from "./ScreenView"
 import { SecureSignIn } from "./SecureSignIn"
 import { THREADS_UI } from "./texts"
 
+export type GuardQuestionSpec = {
+  pluginId: string
+  issueId: string
+  hits: number
+  issueKind: string
+  issueTitle: string
+  issueDetail: string
+  verdict: "fix" | "no_fix"
+  codeGrounded: boolean
+  checkoutPath?: string
+  revision?: string
+  summary: string
+  solution: string
+  steps: string[]
+  files: string[]
+  verification: string
+  reason?: string
+}
+
 export type Question = {
   id: string
   label: string
@@ -43,6 +62,7 @@ export type Question = {
     /** The user's hands are needed on the asking thread's screen. */
     screen?: boolean
     signIn?: { origin: string; report: string; recovery?: string }
+    guard?: GuardQuestionSpec
   }
 }
 
@@ -104,6 +124,12 @@ type InboxValue = {
   visible: Question[]
   /** Counts inbox reads: views of settled requests refetch on it. */
   revision: number
+  /** UI language for localized guard cards ("fr" default). */
+  lang: "en" | "fr"
+  /** Count of answer submissions currently in flight (blocks accidental dismiss). */
+  inFlight: number
+  beginSubmit: () => void
+  endSubmit: () => void
   /** Requests whose screen the user took and gave back: the card now asks
    * whether what was needed is done. */
   handedBack: readonly string[]
@@ -121,6 +147,10 @@ const Inbox = createContext<InboxValue>({
   pending: [],
   visible: [],
   revision: 0,
+  lang: "fr",
+  inFlight: 0,
+  beginSubmit: () => {},
+  endSubmit: () => {},
   handedBack: [],
   open: () => {},
   defer: () => {},
@@ -131,11 +161,20 @@ const Inbox = createContext<InboxValue>({
 })
 export const useQuestions = () => useContext(Inbox)
 
-export function QuestionsProvider({ children }: { children: ReactNode }) {
+export function QuestionsProvider({
+  children,
+  lang = "fr",
+}: {
+  children: ReactNode
+  lang?: "en" | "fr"
+}) {
   const [pending, setPending] = useState<Question[]>([])
   const [shown, setShown] = useState<string[]>([])
   const [revision, setRevision] = useState(0)
+  const [inFlight, setInFlight] = useState(0)
   const [receipt, setReceipt] = useState("")
+  const beginSubmit = useCallback(() => setInFlight((n) => n + 1), [])
+  const endSubmit = useCallback(() => setInFlight((n) => Math.max(0, n - 1)), [])
   useEffect(() => {
     if (!receipt) return
     const timer = setTimeout(() => setReceipt(""), 6500)
@@ -209,6 +248,10 @@ export function QuestionsProvider({ children }: { children: ReactNode }) {
         pending,
         visible: pending.filter((q) => shown.includes(q.id)),
         revision,
+        lang,
+        inFlight,
+        beginSubmit,
+        endSubmit,
         handedBack,
         claim,
         markShown,
@@ -271,7 +314,13 @@ export function ThreadQuestions({ threadId }: { threadId: string }) {
  * seeing it: it is marked shown so the notification popup does not repeat
  * it. An answered card leaves at once; the answer's readable trace is the
  * thread's own continuation message. */
-export function ThreadQuestionCards({ threadId }: { threadId: string }) {
+export function ThreadQuestionCards({
+  threadId,
+  onOpenThread,
+}: {
+  threadId: string
+  onOpenThread?: (id: string) => void
+}) {
   const { pending, markShown } = useQuestions()
   const own = pending.filter((q) => askedOf(q, threadId))
   const key = own.map((q) => q.id).join("\n")
@@ -280,9 +329,9 @@ export function ThreadQuestionCards({ threadId }: { threadId: string }) {
   }, [key, markShown])
   if (!own.length) return null
   return (
-    <div className="ob-thread-questions">
+    <div className="ob-thread-questions" data-ob-ui-protected="true">
       {own.map((q) => (
-        <QuestionCard key={q.id} item={q} />
+        <QuestionCard key={q.id} item={q} onOpenThread={onOpenThread} />
       ))}
     </div>
   )
@@ -307,6 +356,29 @@ export function ThreadWaitingMark({ threadId }: { threadId: string }) {
 const SCREEN_DONE_TEXT =
   "L’utilisateur a pris l’écran et indique avoir fait ce qui était demandé."
 
+function guardButtonLabel(
+  option: string,
+  verdict: "fix" | "no_fix",
+  en: boolean,
+  pending: boolean,
+): string {
+  if (option === "Accept") {
+    if (pending) return en ? "Starting & opening…" : "Démarrage et ouverture…"
+    return en ? "Accept & fix" : "Accepter et corriger"
+  }
+  if (option === "Review the plan") {
+    if (pending) return en ? "Opening plan…" : "Ouverture du plan…"
+    if (verdict === "no_fix")
+      return en ? "Discuss anyway" : "En discuter quand même"
+    return en ? "Review the plan" : "Revoir le plan"
+  }
+  if (option === "Won't fix") {
+    if (pending) return en ? "Closing…" : "Fermeture…"
+    return en ? "Won't fix" : "Ne pas corriger"
+  }
+  return option
+}
+
 export function QuestionCard({
   item,
   onOpenThread,
@@ -317,7 +389,8 @@ export function QuestionCard({
   /** The screen was handed over: a view that would cover it closes. */
   onScreen?: () => void
 }) {
-  const { answered, takeScreen, handedBack } = useQuestions()
+  const { answered, takeScreen, handedBack, lang, beginSubmit, endSubmit } =
+    useQuestions()
   const { spec } = item
   const name = useId()
   const [choice, setChoice] = useState<number | null>(null)
@@ -329,7 +402,8 @@ export function QuestionCard({
   const [error, setError] = useState("")
   const approval = spec.kind === "approval"
   const help = spec.helpMode
-  const en = help === "en"
+  const guardSpec = spec.guard
+  const en = help ? help === "en" : guardSpec ? lang === "en" : false
   const when = (value: number) => formatQuestionWhen(value, en)
   const inCenter = !!onScreen
   const Icon = approval ? LockIcon : HelpIcon
@@ -339,7 +413,8 @@ export function QuestionCard({
     inCenter && approval ? spec.question.search(/\? (?=\p{Lu})/u) : -1
   // A screen request is answered by what the user did, not in words.
   const screen = spec.screen === true
-  const free = !screen && (spec.kind === "information" || choice === -1)
+  const free =
+    !screen && !guardSpec && (spec.kind === "information" || choice === -1)
   const guard = item.source === "cron" && /^plugin:.+:guard$/.test(item.label)
   const gaveBack = screen && handedBack.includes(item.id)
   if (spec.signIn)
@@ -358,6 +433,7 @@ export function QuestionCard({
   ) {
     if (busy) return
     setBusy(true)
+    beginSubmit()
     setPendingAction(
       action === "choice" ? index : action === "reject" ? "reject" : null,
     )
@@ -369,29 +445,161 @@ export function QuestionCard({
           : action === "choice"
             ? { action, index }
             : { action }
-      await api(`/api/questions/${item.id}/answer`, {
+      const response = await api<{
+        ok?: boolean
+        threadId?: string
+        openThread?: boolean
+        warning?: string
+      }>(`/api/questions/${item.id}/answer`, {
         method: "POST",
         body: JSON.stringify(body),
       })
-      answered(item.id)
+      answered(item.id, response?.warning)
+      if (response?.openThread && response.threadId && onOpenThread) {
+        onOpenThread(response.threadId)
+      }
     } catch (e) {
       if (e instanceof ApiHttpError && (e.status === 409 || e.status === 404))
         answered(item.id)
       else
         setError(
           en
-            ? "Couldn't send your answer. Please try again."
-            : e instanceof Error
+            ? e instanceof Error && e.message
+              ? e.message
+              : "Couldn't send your answer. Please try again."
+            : e instanceof Error && e.message
               ? e.message
               : "Envoi impossible",
         )
     } finally {
+      endSubmit()
       setBusy(false)
       setPendingAction(null)
     }
   }
+  if (guardSpec) {
+    const isFix = guardSpec.verdict === "fix"
+    const hasDetails =
+      guardSpec.steps.length > 0 ||
+      guardSpec.files.length > 0 ||
+      Boolean(guardSpec.verification)
+    return (
+      <article
+        className="ob-question ob-guard-card"
+        data-ob-ui-protected="true"
+        aria-labelledby={name}
+        lang={en ? "en" : "fr"}
+      >
+        <div className="ob-request-heading">
+          <Icon width={20} height={20} />
+          <div>
+            <h3 id={name}>{guardSpec.issueTitle}</h3>
+            <div className="ob-guard-meta">
+              <span className="ob-guard-badge">{guardSpec.pluginId}</span>
+              <span className="ob-guard-badge">
+                {guardSpec.issueKind} · {guardSpec.hits}×
+              </span>
+              {!guardSpec.codeGrounded && (
+                <span className="ob-guard-badge ob-guard-badge-muted">
+                  {en ? "Text-only triage" : "Analyse sans code local"}
+                </span>
+              )}
+              <span className="ob-request-date">{when(item.createdAt)}</span>
+            </div>
+          </div>
+        </div>
+        <div className="ob-guard-issue">
+          <p>{guardSpec.issueDetail}</p>
+        </div>
+        <div
+          className={
+            isFix ? "ob-guard-solution" : "ob-guard-solution ob-guard-nofix"
+          }
+        >
+          <strong>
+            {isFix
+              ? en
+                ? "Proposed solution"
+                : "Solution proposée"
+              : en
+                ? "Reviewer assessment — no fix recommended"
+                : "Avis du réviseur — aucune modification recommandée"}
+          </strong>
+          <p>
+            {isFix ? guardSpec.solution : guardSpec.reason || guardSpec.summary}
+          </p>
+          {isFix && hasDetails && (
+            <details className="ob-guard-details">
+              <summary>{en ? "Plan details" : "Détails du plan"}</summary>
+              {guardSpec.steps.length > 0 && (
+                <ol>
+                  {guardSpec.steps.map((step, i) => (
+                    <li key={`${i}-${step}`}>{step}</li>
+                  ))}
+                </ol>
+              )}
+              {guardSpec.files.length > 0 && (
+                <p className="ob-guard-files">
+                  <strong>{en ? "Files: " : "Fichiers : "}</strong>
+                  {guardSpec.files.join(", ")}
+                </p>
+              )}
+              {guardSpec.verification && (
+                <p className="ob-guard-verify">
+                  <strong>{en ? "Check: " : "Vérification : "}</strong>
+                  {guardSpec.verification}
+                </p>
+              )}
+            </details>
+          )}
+        </div>
+        <div className="ob-request-note">
+          {inCenter && <ScheduleIcon width={16} height={16} />}
+          <span>
+            {isFix
+              ? en
+                ? "Accept starts a Plugin Creator fix and asks before publishing. "
+                : "Accepter lance un correctif Plugin Creator et demande confirmation avant publication. "
+              : en
+                ? "No code change is started unless you choose to discuss it. "
+                : "Aucune modification n’est lancée sauf si vous choisissez d’en discuter. "}
+            <span className="ob-request-expiry">
+              {en ? "Expires" : "Expire le"} {when(item.expiresAt)}.
+            </span>
+          </span>
+        </div>
+        {error && <div role="alert">{error}</div>}
+        <footer className="ob-guard-actions" aria-busy={busy}>
+          {spec.options.map((option, i) => {
+            const isPending = busy && pendingAction === i
+            const variant =
+              spec.recommended === i + 1 ? "contained" : "outlined"
+            const color =
+              option === "Won't fix" && isFix ? "error" : undefined
+            return (
+              <Button
+                key={option}
+                variant={variant}
+                color={color}
+                disabled={busy}
+                aria-busy={isPending}
+                onClick={() => void send("choice", i)}
+              >
+                {guardButtonLabel(option, guardSpec.verdict, en, isPending)}
+              </Button>
+            )
+          })}
+        </footer>
+      </article>
+    )
+  }
   return (
-    <article className="ob-question" aria-labelledby={name} lang={help}>
+    <article
+      className="ob-question"
+      data-ob-ui-protected="true"
+      aria-labelledby={name}
+      lang={help}
+    >
       {inCenter ? (
         <div className="ob-request-heading">
           <Icon width={20} height={20} />
@@ -649,13 +857,15 @@ export function QuestionsDialog({
     if (open) setView(tab)
   }, [open, tab])
   const close = () => {
+    if (inbox.inFlight > 0) return
     // Nothing stays claimed: a request left unanswered keeps its badge.
     inbox.defer()
     onClose()
   }
   const jump = onOpenThread
     ? (id: string) => {
-        close()
+        inbox.defer()
+        onClose()
         onOpenThread(id)
       }
     : undefined
@@ -682,7 +892,12 @@ export function QuestionsDialog({
       <div className="ob-request-center">
         <div className="ob-request-header">
           <h2 id={title}>Demandes des agents</h2>
-          <button type="button" aria-label="Fermer" onClick={close}>
+          <button
+            type="button"
+            aria-label="Fermer"
+            disabled={inbox.inFlight > 0}
+            onClick={close}
+          >
             <CloseIcon width={20} height={20} />
           </button>
         </div>

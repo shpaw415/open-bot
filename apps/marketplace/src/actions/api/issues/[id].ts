@@ -54,7 +54,7 @@ export async function onRequestPatch(context: EventContext<Env, "id", never>) {
   const status = typeof body.status === "string" ? body.status : ""
   if (!(ISSUE_STATUSES as readonly string[]).includes(status)) {
     return Response.json(
-      { error: "status must be open, done, or wontfix" },
+      { error: "status must be open, in_progress, done, or wontfix" },
       { status: 400 },
     )
   }
