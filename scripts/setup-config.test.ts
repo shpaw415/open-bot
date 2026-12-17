@@ -2,6 +2,9 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  bootstrapPasswordFromLog,
+  connectTutorialLines,
+  dashboardUrl,
   defaultGithubRepo,
   defaultMarketplaceUrl,
   defaultPublishHost,
@@ -27,6 +30,8 @@ const fullAnswers = {
   githubToken: "gh-secret-value",
   githubRepo: "shpaw415/open-bot",
   pagesOrigin: "",
+  pluginRuntimes: "",
+  signInSites: "",
   cookieSecure: true,
 }
 
@@ -46,7 +51,9 @@ describe("setup config", () => {
     expect(
       renderDeployEnv(fullAnswers, others.others).indexOf("MY_EXTRA_ENV"),
     ).toBeGreaterThan(renderDeployEnv(fullAnswers).indexOf("COOKIE_SECURE"))
-    expect(parseDeployEnv("PUBLISH_HOST=127.0.0.1\n").answers.publicUrl).toBeUndefined()
+    expect(
+      parseDeployEnv("PUBLISH_HOST=127.0.0.1\n").answers.publicUrl,
+    ).toBeUndefined()
     expect(
       validatePublish({
         publishHost: "bad host",
@@ -63,9 +70,9 @@ describe("setup config", () => {
   test("cookie secure parses from the compose value", () => {
     expect(parseDeployEnv("COOKIE_SECURE=1\n").answers.cookieSecure).toBe(true)
     expect(parseDeployEnv("COOKIE_SECURE=0\n").answers.cookieSecure).toBe(false)
-    expect(
-      renderDeployEnv({ ...fullAnswers, cookieSecure: false }),
-    ).toContain("COOKIE_SECURE=0")
+    expect(renderDeployEnv({ ...fullAnswers, cookieSecure: false })).toContain(
+      "COOKIE_SECURE=0",
+    )
   })
 
   test("public url is an optional http(s) origin", () => {
@@ -111,6 +118,29 @@ describe("setup config", () => {
     expect(
       validateServices({ ...fullAnswers, githubRepo: "not a repo shape" }),
     ).toHaveLength(1)
+    // The runtime registry must parse as a JSON object when set; the
+    // control plane re-validates each entry's shape at read time.
+    expect(
+      validateServices({
+        ...fullAnswers,
+        pluginRuntimes: '{"codex":{"protocol":"cli","argv":["/opt/codex"]}}',
+      }),
+    ).toHaveLength(0)
+    expect(
+      validateServices({ ...fullAnswers, pluginRuntimes: "{oops" }),
+    ).toHaveLength(1)
+    expect(
+      validateServices({ ...fullAnswers, pluginRuntimes: "[1]" }),
+    ).toHaveLength(1)
+    expect(
+      validateServices({ ...fullAnswers, signInSites: "[]" }),
+    ).toHaveLength(0)
+    expect(
+      validateServices({ ...fullAnswers, signInSites: "{oops" }),
+    ).toHaveLength(1)
+    expect(
+      validateServices({ ...fullAnswers, signInSites: "{}" }),
+    ).toHaveLength(1)
   })
 
   test("compose publish defaults match the wizard", () => {
@@ -128,6 +158,84 @@ describe("setup config", () => {
     expect(dockerignore).toContain("config/ai.ts")
     expect(gitignore).toContain("deploy/.env")
     expect(manualCommands()[2]).toBe(`docker pull ${vikingImage}`)
+  })
+
+  test("the connect tutorial names real credentials, never a fixed password", () => {
+    // The bootstrap password is random and lives in the control plane's
+    // first startup logs. Without a fetched password the tutorial says so
+    // with the exact log command — the old ending printed
+    // "login: admin@localhost / changeme", a password the server refuses
+    // (server.ts rejects "changeme" outright).
+    const local = connectTutorialLines({
+      publishHost: "127.0.0.1",
+      publishPort: 8787,
+      publicUrl: "",
+    }).join("\n")
+    expect(local).toContain("admin@localhost")
+    expect(local).toContain(
+      'docker logs open-bot 2>&1 | grep "bootstrap admin"',
+    )
+    expect(local).toContain("password: <random>")
+    expect(local).toContain("first sign-in asks you to choose a new password")
+    expect(local.toLowerCase()).not.toContain("changeme")
+    expect(
+      dashboardUrl({
+        publishHost: "127.0.0.1",
+        publishPort: 8787,
+        publicUrl: "",
+      }),
+    ).toBe("http://127.0.0.1:8787")
+
+    // When setup read the generated password back from the logs, it is
+    // shown directly instead of pointing at the grep command.
+    const shown = connectTutorialLines(
+      { publishHost: "127.0.0.1", publishPort: 8787, publicUrl: "" },
+      "s3cret-pw-42",
+    ).join("\n")
+    expect(shown).toContain("password: s3cret-pw-42")
+    expect(shown).toContain("first sign-in asks you to choose a new password")
+    expect(shown).not.toContain("password: <random>")
+    expect(shown).not.toContain("read it from the logs:")
+
+    // A public https origin replaces the local host:port everywhere.
+    const https = connectTutorialLines({
+      publishHost: "127.0.0.1",
+      publishPort: 8787,
+      publicUrl: "https://bot.example.com",
+    }).join("\n")
+    expect(https).toContain("Open https://bot.example.com in a browser")
+    expect(https).not.toContain("http://127.0.0.1:8787")
+
+    // Plain HTTP on a non-local address carries a keep-it-trusted note.
+    const lan = connectTutorialLines({
+      publishHost: "192.168.1.10",
+      publishPort: 8787,
+      publicUrl: "",
+    }).join("\n")
+    expect(lan).toContain("plain HTTP on a non-local address")
+    const loopback = connectTutorialLines({
+      publishHost: "localhost",
+      publishPort: 8787,
+      publicUrl: "",
+    }).join("\n")
+    expect(loopback).not.toContain("plain HTTP on a non-local address")
+  })
+
+  test("the bootstrap password parses from the real log line", () => {
+    // Exact shape printed by apps/control/src/index.ts on an empty
+    // database, alongside unrelated log noise from the same boot.
+    const log = [
+      "listening on 0.0.0.0:8787",
+      "open-bot bootstrap admin admin@localhost password: 9f2c1ab77e044d1e",
+      "desktop 0 ready",
+    ].join("\n")
+    expect(bootstrapPasswordFromLog(log)).toBe("9f2c1ab77e044d1e")
+    expect(bootstrapPasswordFromLog("no bootstrap here\n")).toBeNull()
+    expect(bootstrapPasswordFromLog("")).toBeNull()
+    // A re-run finds the old line among later boots' noise; the first
+    // match is the first-ever bootstrap.
+    const twice = `${log}\nopen-bot bootstrap admin admin@localhost password: second\n`
+    expect(bootstrapPasswordFromLog(twice)).toBe("9f2c1ab77e044d1e")
   })
 
   test("the wizard asks for every env value compose consumes", () => {
@@ -149,10 +257,11 @@ describe("setup config", () => {
       "OPEN_BOT_GITHUB_TOKEN",
       "OPEN_BOT_GITHUB_REPO",
       "OPEN_BOT_PAGES_ORIGIN",
+      "OPEN_BOT_PLUGIN_RUNTIMES",
+      "OPEN_BOT_SIGN_IN_SITES",
       "COOKIE_SECURE",
     ])
-    for (const slot of slots)
-      expect(writtenByWizard.has(slot)).toBe(true)
+    for (const slot of slots) expect(writtenByWizard.has(slot)).toBe(true)
     // And the defaults the wizard suggests match the marketplace.
     expect(defaultMarketplaceUrl).toBe("https://market.open-bot.app")
     expect(defaultGithubRepo).toBe("shpaw415/open-bot")

@@ -79,11 +79,13 @@ origin users open (your domain or reverse-proxy host), written as
 `8787` as the port; leave the public URL empty for a local trial. It then asks
 for every service setting compose consumes: the plugin **marketplace URL and
 instance token** (the catalogue, security reviews, and paid installs ride
-them — leave both empty only to run without the marketplace), a **GitHub
+them — type `-` on both prompts to run without the marketplace), a **GitHub
 token** for the desktop agents' gh/git identity, the **GitHub repo** plugin
-issues file to, the **Pages origin** serving app-tab frames, and whether
-session cookies are **Secure-only** (derived from the public URL: on for
-https, off for a plain-HTTP trial). Values are re-offered on a re-run and
+issues file to, the **Pages origin** serving app-tab frames, two **advanced
+JSON prompts** (plugin desktop runtimes and sign-in form adapters; Enter
+skips both), and whether session cookies are **Secure-only** (derived from
+the public URL: on for https, off for a plain-HTTP trial). It ends with a
+review, then a connect tutorial. Values are re-offered on a re-run and
 hand-added `deploy/.env` lines survive. Let the wizard write `deploy/.env`,
 then answer **no** to the install and start prompt so you can configure
 sign-in before the first launch.
@@ -111,9 +113,12 @@ docker logs --follow open-bot
 ```
 
 1. **Sign in as `admin@localhost`.** On an empty database, the server generates
-   a random password. Find the `open-bot bootstrap admin` line in the first
-   startup logs, press `Ctrl+C` to stop following the logs, then sign in and
-   change the password. Use the logged password even if the wizard suggests another.
+   a random password. When the setup wizard brings the stack up it reads this
+   password from the startup logs and prints it — sign in with what it shows
+   and change the password at the first login. If you started the services
+   yourself, find the `open-bot bootstrap admin` line with
+   `docker logs open-bot 2>&1 | grep "bootstrap admin"`, then press `Ctrl+C`
+   to stop following the logs.
 2. **Set up memory** in `/config/memory`. Choose an embedding model for search
    and a vision-language model for OpenViking. See the
    [Cloudflare Workers AI walkthrough](docs/openviking-setup.md) for one configuration.
