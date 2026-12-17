@@ -1,7 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+OB_SECRET_CLI_CAPABILITIES="custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities"
+REQUEST_FLAGS="--session --operation --target --source --destination --method --expires-in --auth-header --query --endpoint --json --account --base-url"
+FETCH_FLAGS="--endpoint --query --json"
 usage() {
   cat <<'HELP'
+ob-secret capabilities
+  Print this desktop CLI's supported commands, flags, and capabilities as JSON.
 ob-secret request --session SESSION --operation OP [--target TARGET] [--source SLOT]
   vault.store               protected/github, protected/cloudflare or SLOT (save and link)
     For an API: --target api/SERVICE/ALIAS --destination https://api.example.com/path
@@ -33,21 +38,51 @@ operation once and the chat resumes with a status only.
 HELP
   exit "$1"
 }
+bad_flag() {
+  local subcmd="$1" flag="$2" supported="$3"
+  printf 'ob-secret: unknown flag %q for %s\n' "$flag" "$subcmd" >&2
+  printf 'ob-secret: supported %s flags: %s\n' "$subcmd" "$supported" >&2
+  printf 'ob-secret: if a documented flag is rejected, this desktop CLI may be stale — inspect `ob-secret capabilities` and refresh the desktop image (`bun run images && bun run update`). Do not hand-roll curl to /api/secrets/*.\n' >&2
+  usage 2
+}
+bad_cmd() {
+  local cmd="$1"
+  printf 'ob-secret: unknown command %q (supported: capabilities, vault, list, fetch, request, status, cancel)\n' "$cmd" >&2
+  printf 'ob-secret: if a documented subcommand is missing, this desktop CLI may be stale — refresh the desktop image (`bun run images && bun run update`). Do not hand-roll curl to /api/secrets/*.\n' >&2
+  usage 2
+}
 base="${OPEN_BOT_CONTROL_URL:-http://open-bot:8787}/api/secrets/requests"
 case ${1:-} in
   --help|-h) usage 0 ;;
+  capabilities)
+    [[ $# == 1 ]] || usage 2
+    jq -cn \
+      --arg caps "$OB_SECRET_CLI_CAPABILITIES" \
+      '{
+        cli: "ob-secret",
+        capabilities: ($caps | split(",")),
+        commands: ["capabilities","vault","list","fetch","request","status","cancel"],
+        requestFlags: ["--session","--operation","--target","--source","--destination","--method","--expires-in","--auth-header","--query","--endpoint","--json","--account","--base-url"],
+        fetchFlags: ["--endpoint","--query","--json"],
+        operations: ["vault.store","vault.link","vault.revoke","api.request","quick-tool.use","plugin.store","github.repo.check","cloudflare.token.verify","cloudflare.pages.retry"]
+      }'
+    exit 0 ;;
   vault) [[ $# == 1 ]] || usage 2; set -- "${base%/requests}/vault" ;;
   fetch)
     [[ $# -ge 2 && $2 =~ ^(api|quick-tool)/[^/]+/[^/]+$ ]] || usage 2
     source=$2 endpoint='' json='' query=()
     shift 2
     while (( $# )); do
+      case $1 in
+        --endpoint|--query|--json) ;;
+        -*) bad_flag fetch "$1" "$FETCH_FLAGS" ;;
+      esac
       [[ $# -ge 2 && -n $2 ]] || usage 2
       case $1 in
         --endpoint) [[ -z $endpoint ]] || usage 2; endpoint=$2 ;;
         --query) [[ -z $json && $2 == ?*=* && $2 != =* ]] || usage 2; query+=("$2") ;;
         --json) [[ -z $json && ${#query[@]} == 0 ]] || usage 2; json=$2 ;;
-        *) usage 2 ;;
+        *) bad_flag fetch "$1" "$FETCH_FLAGS" ;;
       esac
       shift 2
     done
@@ -58,7 +93,9 @@ case ${1:-} in
       + (if ($ARGS.positional|length)>0 then {query:$ARGS.positional} else {} end)' -- "${query[@]}")
     # Even a lost response may have spent the grant. Never redirect or retry.
     reply=$(curl -q -sS --max-time 30 --write-out '\n%{http_code}' \
-      -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" -H 'Content-Type: application/json' \
+      -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" \
+      -H "X-Open-Bot-Cli-Capabilities: ${OB_SECRET_CLI_CAPABILITIES}" \
+      -H 'Content-Type: application/json' \
       --data "$body" "${base%/requests}/fetch") || {
       echo 'ob-secret: fetch outcome unknown; do not replay' >&2
       exit 1
@@ -79,6 +116,10 @@ case ${1:-} in
     account='' base_url=''
     endpoints=()
     while (( $# )); do
+      case $1 in
+        --session|--operation|--target|--source|--destination|--method|--expires-in|--auth-header|--query|--endpoint|--json|--account|--base-url) ;;
+        *) bad_flag request "$1" "$REQUEST_FLAGS" ;;
+      esac
       (( $# >= 2 )) || usage 2
       case $1 in
         --session) session=$2 ;;
@@ -94,7 +135,7 @@ case ${1:-} in
         --json) [[ -n $2 ]] || usage 2; json=$2 ;;
         --account) [[ -n $2 ]] || usage 2; account=$2 ;;
         --base-url) [[ -n $2 ]] || usage 2; base_url=$2 ;;
-        *) usage 2 ;;
+        *) bad_flag request "$1" "$REQUEST_FLAGS" ;;
       esac
       shift 2
     done
@@ -141,6 +182,10 @@ case ${1:-} in
       [[ $# == 2 && $2 =~ ^ses_[a-zA-Z0-9_-]+$ ]] || usage 2
       set -- "$base?sessionId=$2"
     fi ;;
-  *) usage 2 ;;
+  '') usage 2 ;;
+  *) bad_cmd "$1" ;;
 esac
-curl -q -sS --fail-with-body --max-time 30 -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" "$@"
+curl -q -sS --fail-with-body --max-time 30 \
+  -H "Authorization: Bearer ${OPEN_BOT_LLM_TOKEN:?}" \
+  -H "X-Open-Bot-Cli-Capabilities: ${OB_SECRET_CLI_CAPABILITIES}" \
+  "$@"

@@ -282,6 +282,7 @@ var hostCapabilities = new Set([
   "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
   "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange",
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
+  "vault", "vault.request",
   "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
   "apps", "apps.request", "apps.handle",
   "voice", "voice.availability", "voice.start",
@@ -783,6 +784,13 @@ var api = {
     getData: function () { return surfaceCall("getData"); },
     submit: function (data) { return surfaceCall("submit", { data: data }); },
     close: function () { return surfaceCall("close"); },
+  },
+  vault: {
+    request: async function (spec) {
+      if (!spec || typeof spec !== "object" || Array.isArray(spec))
+        throw failure("invalid_request", "Expected a vault request object");
+      return call("vault-request", { spec: spec }, 90000);
+    },
   },
   presence: presence,
   user: { presence: presence },

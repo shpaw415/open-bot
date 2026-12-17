@@ -38,6 +38,8 @@ const NARROWED = [
   "/home/agent/.openviking",
   "/home/agent/.local/share/opencode",
   "/home/agent/plugins-create",
+  "/home/agent/.bun",
+  "/tmp/opencode",
   "'('",
   "!",
   "-user",
@@ -82,7 +84,7 @@ function localArgv(
 ) {
   let next = 0
   return command.map((token, index) =>
-    token.startsWith("/home/agent/")
+    token.startsWith("/home/agent/") || token === "/tmp/opencode"
       ? roots[next++ % roots.length]
       : token === "agent"
         ? String(command[index - 1] === "-group" ? gid : user)
@@ -173,6 +175,22 @@ describe("the chown passes of the entrypoint (#337)", () => {
       expect(lstatSync(dangling).isSymbolicLink()).toBe(true)
     } finally {
       rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  test("#387 creates and owns /tmp/opencode and ~/.bun and never runs bun as root", () => {
+    const mkdirLine = script.find((line) => line.startsWith("mkdir -p /home/agent/workspace"))
+    expect(mkdirLine).toBeTruthy()
+    expect(mkdirLine).toContain("/tmp/opencode")
+    expect(mkdirLine).toContain("/home/agent/.bun/install/cache")
+    const narrowed = narrowedCommand()
+    expect(narrowed).toContain("/tmp/opencode")
+    expect(narrowed).toContain("/home/agent/.bun")
+    // Every `bun ` invocation in entrypoint.sh must run via `run "..."` as agent, never as root.
+    const bunLines = script.filter((line) => /(?:^|[\s"(])bun\s/.test(line))
+    expect(bunLines.length).toBeGreaterThan(0)
+    for (const line of bunLines) {
+      expect(line).toMatch(/\brun\s+"bun\s/)
     }
   })
 })

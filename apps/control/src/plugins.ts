@@ -26,6 +26,11 @@ import { keyVaultSpecById } from "./key-vault"
 import { sha256 } from "./passwords"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import { approvedSource, pluginCouncil } from "./plugin-council"
+import {
+  commitPluginVaultAtomic,
+  isStructuredVaultValue,
+  parseVaultCommitRequest,
+} from "./plugin-vault-store"
 import { managedPlugin } from "./pack-plugin-state"
 import {
   type InstallProgress,
@@ -1380,6 +1385,32 @@ function managedAnswer() {
   return json({ error: "Plugin managed by a team pack", code: "plugin_managed" }, 409)
 }
 
+const vaultCommitHits = new Map<string, number[]>()
+
+function isSecureSameOriginDashboard(req: Request, url: URL): boolean {
+  if (req.headers.get("sec-fetch-site") === "cross-site") return false
+  const originHeader = req.headers.get("origin")
+  if (!originHeader) return false
+  if (
+    !/^(https:\/\/|http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$)/.test(
+      originHeader,
+    )
+  )
+    return false
+  const forwardedProto = req.headers
+    .get("x-forwarded-proto")
+    ?.split(",")[0]
+    ?.trim()
+  const forwardedHost = req.headers
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim()
+  const host = forwardedHost || req.headers.get("host") || url.host
+  const proto = forwardedProto || url.protocol.replace(/:$/, "")
+  const expected = `${proto}://${host}`
+  return originHeader === expected || originHeader === url.origin
+}
+
 export function handlePlugins(
   req: Request,
   url: URL,
@@ -2313,6 +2344,99 @@ export function handlePlugins(
       .catch(() => json({ error: "invalid json" }, 400))
   }
 
+  // Owner-only native vault form commit (#376): cookie-authenticated dashboard
+  // owner only (never agent token, never public /hooks), same-origin secure
+  // context, atomic read-modify-write preserving sibling bindings, returns
+  // strictly a non-secret receipt.
+  const vaultCommit = path.match(
+    /^\/api\/plugins\/installed\/([^/]+)\/vault\/commit$/,
+  )
+  if (vaultCommit && req.method === "POST") {
+    keepAlive()
+    if (agent || req.headers.has("authorization"))
+      return Response.json(
+        { error: "Owner dashboard session required", code: "owner_only" },
+        { status: 403, headers: { "cache-control": "no-store" } },
+      )
+    if (!isSecureSameOriginDashboard(req, url))
+      return Response.json(
+        {
+          error: "Secure same-origin dashboard required",
+          code: "origin_required",
+        },
+        { status: 403, headers: { "cache-control": "no-store" } },
+      )
+    const now = Date.now()
+    const recent = (vaultCommitHits.get(user.id) ?? []).filter(
+      (t) => t > now - 60_000,
+    )
+    if (recent.length >= 10)
+      return Response.json(
+        { error: "Too many vault commits; try again shortly", code: "rate_limited" },
+        { status: 429, headers: { "cache-control": "no-store" } },
+      )
+    vaultCommitHits.set(user.id, [...recent, now])
+    const pluginId = decodeURIComponent(vaultCommit[1] ?? "")
+    return req
+      .json()
+      .catch(() => {
+        throw new HttpError(400, "Invalid JSON body", "invalid_json")
+      })
+      .then(async (raw: unknown) => {
+        const input = parseVaultCommitRequest(raw)
+        const { row, receipt } = commitPluginVaultAtomic(
+          db,
+          user.id,
+          pluginId,
+          input,
+        )
+        const manifest = row.manifest as PluginManifest
+        let vaultDeferred = false
+        let vaultSyncNote: string | null = null
+        try {
+          await reapplyPluginConfig(db, user, row)
+        } catch (error) {
+          vaultDeferred =
+            error instanceof Error && error.message.includes("deferred")
+          vaultSyncNote =
+            error instanceof Error ? error.message : "config sync failed"
+        }
+        void dispatchPluginLifecycle(
+          db,
+          user.id,
+          "plugin.configChanged",
+          pluginId,
+        )
+        if (manifest.dashboard?.pages) {
+          schedulePluginPageRestart(db, user.id, row, hub)
+        }
+        return Response.json(
+          {
+            ...receipt,
+            ...(vaultSyncNote
+              ? {
+                  configSync: vaultDeferred
+                    ? "deferred — desktop asleep; the file syncs when the desktop starts"
+                    : `pending — ${vaultSyncNote}; the file syncs when the desktop next comes up`,
+                }
+              : {}),
+          },
+          { status: 200, headers: { "cache-control": "no-store" } },
+        )
+      })
+      .catch((error: unknown) => {
+        if (error instanceof HttpError)
+          return Response.json(
+            { error: error.message, code: error.code },
+            { status: error.status, headers: { "cache-control": "no-store" } },
+          )
+        return Response.json(
+          { error: "vault commit failed", code: "internal" },
+          { status: 500, headers: { "cache-control": "no-store" } },
+        )
+      })
+  }
+
   // Plugin vault: the agent token fills or clears the key vault slugs its own
   // manifest declares via permissions.vaultCreate; the dashboard may also fill
   // custom permissions.vaultRead slugs — shared provider slugs always stay on
@@ -2389,10 +2513,23 @@ export function handlePlugins(
         // stored value — the dashboard saves metadata without re-typing the
         // secret it never saw.
         const current = db.getUserKey(user.id, slug)
+        const incomingKey =
+          typeof value.apiKey === "string" ? value.apiKey.trim() : undefined
+        if (
+          isStructuredVaultValue(current?.apiKey) &&
+          incomingKey !== undefined &&
+          incomingKey !== ""
+        ) {
+          return json(
+            {
+              error: `Vault slot "${slug}" holds structured bindings; use the native vault form to append a binding or clear explicitly with an empty value`,
+              code: "vault_format_conflict",
+            },
+            409,
+          )
+        }
         const apiKey =
-          typeof value.apiKey === "string"
-            ? value.apiKey.trim()
-            : (current?.apiKey ?? "")
+          incomingKey !== undefined ? incomingKey : (current?.apiKey ?? "")
         if (apiKey.length > 4096) {
           return json({ error: "apiKey is too long" }, 400)
         }

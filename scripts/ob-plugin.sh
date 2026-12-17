@@ -31,7 +31,9 @@ Usage:
                                       sources, repo + v<version> tag, UI build (8 MB cap), bun test;
                                       warns on CONFIG.md placeholder, JavaScript, personal information
    ob-plugin council start DIR --from SESSION   start independent source review before execution
-   ob-plugin council finish DIR       verify all verdicts before ob-thread council close NAME
+   ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume]   verify all verdicts before ob-thread council close NAME
+   ob-plugin council resume DIR       rerun only missing or unapproved review roles for this revision
+   ob-plugin council show DIR         inspect the stored review receipt and per-role diagnostics
    ob-plugin council history DIR      recent recorded blockers and recommendations
    ob-plugin council test DIR         offline Bun tests on a closed Security-approved revision
    ob-plugin council check DIR        verify closed approval for these exact files
@@ -235,6 +237,7 @@ fail_on_error() {
     # A refusal may say what to do next (an install refused on its review,
     # #314): one indented line per step, never a value the body carries.
     printf '%s' "$1" | jq -r 'if type == "object" then ((.next // [])[] | "  " + .) else empty end' >&2 2>/dev/null || true
+    printf '%s' "$1" | jq -r 'if type == "object" and (.diagnostics | type == "array") then (.diagnostics[] | "  [" + .role + "] status=" + .status + (if .verdict then " verdict=" + .verdict else "" end) + (if .blockerCount != null then " blockers=" + (.blockerCount|tostring) else "" end) + (if .messageId then " msg=" + .messageId else "" end) + (if .reason then " reason=" + .reason else "" end) + (if .detail then " (" + .detail + ")" else "" end)) else empty end' >&2 2>/dev/null || true
     exit 1
   fi  # Success responses are JSON documents — objects (the common case) or
   # arrays (e.g. GET /api/cron). Anything that does not parse as JSON (an
@@ -991,7 +994,8 @@ case "$cmd" in
     printf '%s\n' "$out" | jq .
     ;;
   council)
-    case "${1:-}" in
+    caction="${1:-}"
+    case "$caction" in
       start)
         if [ "$#" -eq 4 ] && [ "$3" = --from ] && [ -n "$4" ]; then
           :
@@ -1001,32 +1005,85 @@ case "$cmd" in
           usage; exit 2
         fi
         ;;
-      finish|check|history|test) [ "$#" -eq 2 ] || { usage; exit 2; } ;;
+      finish)
+        [ "$#" -ge 2 ] || { usage; exit 2; }
+        ;;
+      resume|show|check|history|test)
+        [ "$#" -eq 2 ] || { usage; exit 2; }
+        ;;
       *) usage; exit 2 ;;
     esac
-    if [ "$1" = check ]; then
+    if [ "$caction" = check ]; then
       review_check "$2"
       printf '%s\n' "$review_result"
     else
-      dir=$(realpath -e -- "$2") || exit 1
+      cdir="$2"
+      cfrom=""
+      cresume=false
+      crebind='{}'
+      if [ "$caction" = start ]; then
+        cfrom="${4:-}"
+      elif [ "$caction" = finish ]; then
+        shift 2
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            --resume) cresume=true; shift ;;
+            --rebind)
+              [ "$#" -ge 2 ] || { usage; exit 2; }
+              case "$2" in
+                *=*)
+                  rrole="${2%%=*}"
+                  rsid="${2#*=}"
+                  [ -n "$rrole" ] && [ -n "$rsid" ] || { usage; exit 2; }
+                  crebind=$(printf '%s' "$crebind" | jq -c --arg k "$rrole" --arg v "$rsid" '.[$k] = $v')
+                  ;;
+                *) usage; exit 2 ;;
+              esac
+              shift 2
+              ;;
+            *) usage; exit 2 ;;
+          esac
+        done
+      fi
+      dir=$(realpath -e -- "$cdir") || exit 1
       caller="${OPEN_BOT_SESSION_ID:-}"
-      body=$(jq -cn --arg path "$dir" --arg action "$1" --arg from "${4:-}" --arg caller "$caller" \
-        '{action:$action,path:$path,from:$from} + (if $caller != "" then {callerSessionId:$caller} else {} end)')
+      body=$(jq -cn \
+        --arg path "$dir" \
+        --arg action "$caction" \
+        --arg from "$cfrom" \
+        --arg caller "$caller" \
+        --argjson resume "$cresume" \
+        --argjson rebind "$crebind" \
+        '{action:$action,path:$path,from:$from}
+         + (if $caller != "" then {callerSessionId:$caller} else {} end)
+         + (if $resume then {resume:true} else {} end)
+         + (if ($rebind | length) > 0 then {rebind:$rebind} else {} end)')
       out=$(request POST /api/plugins/council "$body" 100)
       fail_on_error "$out"
       warning=$(printf '%s' "$out" | jq -r '.warning // empty' 2>/dev/null) || warning=""
       if [ -n "$warning" ]; then
         echo "ob-plugin: $warning" >&2
       fi
-      if [ "$1" = history ]; then
+      if [ "$caction" = history ]; then
         printf '%s\n' "$out" | jq -e 'select(.rounds|type=="array")'
         exit 0
-      elif [ "$1" = test ]; then
+      elif [ "$caction" = show ]; then
+        printf '%s\n' "$out" | jq -e 'select(type=="object" and (.found == true or .found == false))'
+        exit 0
+      elif [ "$caction" = test ]; then
         printf '%s\n' "$out" | jq -e 'select(.offlineOnly == true and .revision)'
         printf '%s\n' "$out" | jq -e '.code == 0' >/dev/null
         exit 0
+      elif [ "$caction" = resume ] || [ "$cresume" = true ]; then
+        if printf '%s' "$out" | jq -e '.resumed == true' >/dev/null 2>&1; then
+          printf '%s\n' "$out" | jq -e 'select(.name and .revision and (.resumedRoles | type == "array"))'
+          exit 0
+        fi
       fi
-      printf '%s\n' "$out" | jq -e --arg action "$1" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
+      if [ "$caction" = finish ]; then
+        printf '%s' "$out" | jq -r '(.diagnostics // [])[] | "  [" + .role + "] status=" + .status + (if .verdict then " verdict=" + .verdict else "" end) + (if .blockerCount != null then " blockers=" + (.blockerCount|tostring) else "" end) + (if .messageId then " msg=" + .messageId else "" end)' >&2 2>/dev/null || true
+      fi
+      printf '%s\n' "$out" | jq -e --arg action "$caction" 'select(.name and .revision and (.members | length >= 2) and ($action == "start" or .approvedAt))'
     fi
     ;;
   new)

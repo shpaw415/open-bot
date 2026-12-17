@@ -4,8 +4,11 @@ import { HttpError } from "./http-error"
 import { drainKnowledge, knowledge, queueKnowledge } from "./pack-knowledge"
 import {
   importSnapshot,
-  snapshotPlugin,
+  prepareSnapshotPlugin,
+  resolveSnapshotPreview,
+  type SnapshotPreview,
   validatePackPlugin,
+  validatePackPluginSettings,
 } from "./pack-plugins"
 import { validatePackResources } from "./pack-resources"
 import {
@@ -291,7 +294,7 @@ type Change = Partial<Pack> & {
   members: string[]
   enabled: boolean
   revision: number
-  source: string
+  source: string | { path: string }
   userId: string
 }
 export async function handlePacks(
@@ -307,7 +310,18 @@ export async function handlePacks(
         req.headers.get("sec-fetch-site") !== "cross-site" &&
           req.headers.get("content-type")?.split(";")[0] === "application/json",
       )
-    const b = req.method === "POST" ? ((await req.json()) as Change) : null
+    let b: Change | null = null
+    if (req.method === "POST") {
+      try {
+        b = (await req.json()) as Change
+      } catch {
+        throw new HttpError(
+          400,
+          'Invalid or empty JSON request body (expected a JSON object with "op" and numeric catalog "version")',
+          "invalid_json",
+        )
+      }
+    }
     const u = db.userById(user.id)
     check(
       u && !u.disabled && teamMode(db) === "team",
@@ -319,7 +333,16 @@ export async function handlePacks(
       c = catalog(db)
     if (req.method === "GET") return Response.json(view(db, c, u, agent))
     permit(!agent || admin)
-    check(b && typeof b.op === "string")
+    check(
+      b && typeof b === "object" && !Array.isArray(b) && typeof b.op === "string",
+      'Missing required field "op"',
+    )
+    if (typeof b.version !== "number" || !Number.isInteger(b.version))
+      throw new HttpError(
+        400,
+        'Missing or invalid required catalog "version" field (read the current catalog version from ob-pack list or status)',
+        "missing_version",
+      )
     check(
       b.version === c.version,
       "Packs changed. Refresh before editing.",
@@ -348,6 +371,12 @@ export async function handlePacks(
         { headers: { "cache-control": "no-store" } },
       )
     }
+    let snapshotPreview: SnapshotPreview | null = null
+    if (op === "snapshot" && (!agent || b.preview || Boolean(b.approval))) {
+      permit(admin)
+      check(p, "Unknown pack", 404)
+      snapshotPreview = await resolveSnapshotPreview(db, me, b.source, agent)
+    }
     if (
       agent &&
       ([
@@ -368,9 +397,17 @@ export async function handlePacks(
     ) {
       const { approval, preview, ...change } = b
       const draft = b.draft
+      const sourceSummary =
+        op === "snapshot" && snapshotPreview
+          ? snapshotPreview.kind === "checkout"
+            ? `${snapshotPreview.id}@${snapshotPreview.version} (${snapshotPreview.path} @ ${snapshotPreview.revision?.slice(0, 12)})`
+            : `${snapshotPreview.id}@${snapshotPreview.version}`
+          : typeof b.source === "string"
+            ? b.source
+            : ""
       const summary = [
         draft?.name ?? p?.draft.name ?? b.name ?? "team",
-        ...(op === "snapshot" || op === "transfer" ? [b.source] : []),
+        ...(op === "snapshot" || op === "transfer" ? [sourceSummary] : []),
         ...(draft || op === "create" || op === "import"
           ? [
               `Personas: ${draft?.personas?.map((x) => x.name).join(", ") || "—"}`,
@@ -388,6 +425,7 @@ export async function handlePacks(
             uid,
             db.userVikingProjectMemberships(uid).map((m) => m.projectId),
           ]),
+          ...(snapshotPreview?.revision ? [snapshotPreview.revision] : []),
         ]),
       )
       const context = `Team Packs ${op} · ${summary.length > 1800 ? `${summary.slice(0, 1800)}…` : summary} · ${digest}`
@@ -397,6 +435,7 @@ export async function handlePacks(
           targets: b.targets ?? p?.targets,
           members: b.members,
           version: c.version,
+          ...(snapshotPreview ? { snapshot: snapshotPreview } : {}),
         })
       const q = approval && db.userQuestion(approval, me)
       check(
@@ -412,6 +451,7 @@ export async function handlePacks(
       )
     } else if (b.preview)
       return Response.json({ confirmation: false, version: c.version })
+    let stagedSnapshot: { key: string; raw: string } | undefined
     if (op === "group") {
       permit(admin)
       const g = c.groups.find((g) => g.id === id)
@@ -503,10 +543,25 @@ export async function handlePacks(
         permit(editor)
         if (op === "snapshot") {
           permit(admin)
-          const plugin = await snapshotPlugin(db, me, b.source)
+          const prepared = await prepareSnapshotPlugin(db, me, b.source, {
+            agent,
+            deferStore: true,
+          })
+          const existing = p.draft.plugins.find(
+            (x) => x.id === prepared.pin.id,
+          )
+          const merged = {
+            ...prepared.pin,
+            ...(existing?.scope ? { scope: existing.scope } : {}),
+            ...(existing?.groupId ? { groupId: existing.groupId } : {}),
+            ...(existing?.settings ? { settings: existing.settings } : {}),
+          }
+          if (prepared.manifest && merged.settings)
+            validatePackPluginSettings(prepared.manifest, merged.settings)
+          stagedSnapshot = prepared.staged
           p.draft.plugins = [
-            ...p.draft.plugins.filter((x) => x.id !== plugin.id),
-            plugin,
+            ...p.draft.plugins.filter((x) => x.id !== merged.id),
+            merged,
           ]
         } else if (op === "transfer") {
           permit(admin)
@@ -574,8 +629,10 @@ export async function handlePacks(
           db.userById(me)?.role === u.role &&
           !db.userById(me)?.disabled,
       )
+      if (stagedSnapshot)
+        db.setSetting(stagedSnapshot.key, stagedSnapshot.raw)
       if (op === "transfer")
-        db.setSetting(`pack_origin:${me}:${id}:${b.source}`, b.source)
+        db.setSetting(`pack_origin:${me}:${id}:${b.source}`, String(b.source))
       c.version++
       db.setSetting(catalogKey, JSON.stringify(c))
       if (p && (changedLive || op === "delete"))
@@ -612,7 +669,10 @@ export async function handlePacks(
     return Response.json({ ...view(db, c, u, agent), changed: id })
   } catch (e) {
     if (e instanceof HttpError)
-      return Response.json({ error: e.message }, { status: e.status })
+      return Response.json(
+        { error: e.message, code: e.code },
+        { status: e.status },
+      )
     return Response.json(
       {
         error:

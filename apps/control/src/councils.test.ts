@@ -12,7 +12,9 @@ let death: {
   exitCode: number | null
 } | null = null
 
+const realDocker = await import("./docker")
 mock.module("./docker", () => ({
+  ...realDocker,
   containerIp: async () => null,
   desktopDeathInfo: async () => death,
   desktopExec: () => {
@@ -21,6 +23,7 @@ mock.module("./docker", () => ({
   desktopPhase: async () => phase,
   endpoint: async () => "http://opencode:4096",
   isRunning: () => false,
+  mergeInferenceProviders: async () => false,
   opencodeExec: (_user: string, args: string[]) => {
     execArgs.push(args)
     if (processList !== null && args[0] === "/usr/local/bin/ob-process")
@@ -30,6 +33,7 @@ mock.module("./docker", () => ({
   opencodeScript: () => {
     throw new Error("not mocked")
   },
+  pendingRestart: () => undefined,
   restartOpencode: async () => {
     throw new Error("not mocked")
   },
@@ -1541,6 +1545,65 @@ describe("GET /api/councils/:name/status", () => {
     expect(byId.get("s2")).toMatchObject({
       status: "unknown",
       statusSource: "none",
+    })
+  })
+
+  test("#385 refuses closing a plugin-review council with unrecorded evidence unless --force", async () => {
+    installFetch()
+    const store = makeDb()
+    const settings = new Map<string, string>()
+    const db = Object.assign(store.db, {
+      getSetting: (k: string) => settings.get(k) ?? null,
+      setSetting: (k: string, v: string) => settings.set(k, v),
+    }) as Db
+    const council = {
+      id: "plugin-review:abc12345",
+      userId: "user-1",
+      name: "review-demo-abc12345",
+      createdAt: 1,
+    }
+    store.councils.push(council)
+    store.members.push({
+      councilId: council.id,
+      userId: "user-1",
+      sessionId: "s1",
+      role: "Security",
+      createdAt: 1,
+    })
+    settings.set(
+      "plugin_reviews:user-1",
+      JSON.stringify([
+        {
+          path: "/home/agent/plugins-create/demo",
+          revision: "r1",
+          councilId: council.id,
+          name: council.name,
+          members: [{ role: "Security", sessionId: "s1" }],
+        },
+      ]),
+    )
+    const blocked = await request(
+      "DELETE",
+      `/api/councils/${council.name}`,
+      undefined,
+      db,
+    )
+    expect(blocked).not.toBeNull()
+    expect(blocked!.status).toBe(409)
+    expect((await blocked!.json()) as { code: string }).toMatchObject({
+      code: "review_evidence_unrecorded",
+    })
+    // Explicit --force overrides the guard.
+    const forced = await request(
+      "DELETE",
+      `/api/councils/${council.name}?force=1`,
+      undefined,
+      db,
+    )
+    expect(forced).not.toBeNull()
+    expect(forced!.status).toBe(200)
+    expect((await forced!.json()) as { closed: boolean }).toMatchObject({
+      closed: true,
     })
   })
 })

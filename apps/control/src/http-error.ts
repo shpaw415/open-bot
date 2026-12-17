@@ -3,6 +3,7 @@ export class HttpError extends Error {
     readonly status: number,
     message: string,
     readonly code: string,
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message)
     this.name = "HttpError"
@@ -33,6 +34,7 @@ export function httpErrorResponse(error: unknown) {
       {
         error: error.message,
         code: error.code,
+        ...(error.extra ?? {}),
         ...(retryable ? { retryable: true, retryAfter: error.retryAfter } : {}),
       },
       {

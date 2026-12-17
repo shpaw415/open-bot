@@ -95,6 +95,8 @@ Declare `dashboard.floating` with entries such as `{"id":"orb","title":"Assistan
 
 Set `permissions.modals:true` and declare `dashboard.modals:[{"id":"review","title":"Review","path":"/review"}]`. From an installed frame, `await window.openbot.modal.open({id:"review",data:{item:42}})` returns a status and optional data. In the modal, `await window.openbot.modal.getData()` reads input; `submit(data)` answers and `close()` dismisses. Deferred requests appear in Notifications. Use small non-secret JSON. Test the dialog with a user in the dashboard.
 
+For owner-only write-only secret entry into a plugin's own `permissions.vaultCreate` slug, check `window.openbot.supports("vault.request")` and call `await window.openbot.vault.request({ slug, mode: "append-binding", destination, permissions, binding: { id, label, fields }, secretLabel, secretField })`. The host renders a native consent dialog with exact destination and permissions, commits atomically without overwriting sibling bindings, and returns only a non-secret receipt.
+
 Root `hooks` can POST to a local page route (`{"event":"user.online","run":"endpoint","endpoint":"/events"}`) or run a script, prompt, both or auto. Verify both page and owner tokens before handling a hook. `user.login/logout` are authentication events; `user.online/offline` track dashboard sockets with 60s disconnect grace. Query `window.openbot.user.presence()` with `permissions.presence:true`. Also available: `desktop.start/stop`, `plugin.enable/disable/configChanged`. Teardown is best effort.
 
 ## Dynamic @mentions

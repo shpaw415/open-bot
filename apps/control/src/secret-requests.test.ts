@@ -743,3 +743,45 @@ test("plugin.store refuses stale values, unavailable plugins and bad tokens", as
   ).toBe(400)
   f.bucket.clear()
 })
+
+test("#380 capabilities endpoint and vault headers detect stale ob-secret CLI", async () => {
+  const f = fixture()
+  try {
+    const staleReq = new Request("http://control/api/secrets/capabilities", {
+      method: "GET",
+    })
+    const staleRes = await f.bucket.handle(
+      staleReq,
+      new URL("http://control/api/secrets/capabilities"),
+      f.agent,
+    )
+    expect(staleRes.status).toBe(200)
+    expect(staleRes.headers.get("x-open-bot-cli-stale")).toBe("1")
+    const staleBody = (await staleRes.json()) as {
+      stale: boolean
+      missing: string[]
+      refreshGuidance: string
+    }
+    expect(staleBody.stale).toBe(true)
+    expect(staleBody.missing).toContain("custom-slots")
+    expect(staleBody.refreshGuidance).toContain("bun run images && bun run update")
+
+    const freshReq = new Request("http://control/api/secrets/capabilities", {
+      method: "GET",
+      headers: {
+        "x-open-bot-cli-capabilities":
+          "custom-slots,endpoints,plugin-store,fetch,list-vault,capabilities",
+      },
+    })
+    const freshRes = await f.bucket.handle(
+      freshReq,
+      new URL("http://control/api/secrets/capabilities"),
+      f.agent,
+    )
+    expect(freshRes.status).toBe(200)
+    expect(freshRes.headers.get("x-open-bot-cli-stale")).toBeNull()
+    expect(await freshRes.json()).toMatchObject({ stale: false, missing: [] })
+  } finally {
+    f.bucket.clear()
+  }
+})

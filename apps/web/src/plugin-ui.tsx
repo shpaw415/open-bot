@@ -506,6 +506,33 @@ export function usePluginVoicePermission(identity: string, pluginId: string, ins
       plugin.manifest.permissions?.voice === true))
 }
 
+const EMPTY_VAULT_SLUGS: readonly string[] = []
+
+/** Live declared permissions.vaultCreate slugs for an active installed plugin frame (#376). */
+export function usePluginVaultCreateSlugs(
+  identity: string,
+  pluginId: string,
+  installId?: string,
+): readonly string[] {
+  const store = useContext(PluginsContext)
+  if (
+    !identity ||
+    !pluginId ||
+    !installId ||
+    store?.identityKey !== identity ||
+    store.status !== "ready" ||
+    store.error
+  )
+    return EMPTY_VAULT_SLUGS
+  const found = store.plugins.find(
+    (plugin) =>
+      plugin.id === installId &&
+      plugin.pluginId === pluginId &&
+      plugin.enabled === true,
+  )
+  return found?.manifest.permissions?.vaultCreate ?? EMPTY_VAULT_SLUGS
+}
+
 export function PluginsProvider({
   active,
   identity,

@@ -1,12 +1,22 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { openDatabase } from "@open-bot/db"
+import { validatePluginManifest } from "@open-bot/plugin-kit"
+import * as docker from "./docker"
 import { drainKnowledge, knowledge, queueKnowledge } from "./pack-knowledge"
 import { reserve } from "./pack-license"
 import { saveManagedPlugin } from "./pack-plugin-state"
+import * as packPlugins from "./pack-plugins"
 import { audience, catalog, catalogKey, packBinding } from "./pack-state"
 import { refreshPacks } from "./pack-sync"
 import { resolvePersona } from "./personas"
+import * as pluginCouncil from "./plugin-council"
+import * as pluginLocal from "./plugin-local"
+import * as pluginRevision from "./plugin-revision"
 import { handlePacks } from "./team-packs"
+
+afterEach(() => {
+  mock.restore()
+})
 
 function required<T>(value: T | null | undefined): T {
   if (value == null) throw Error("Missing fixture row")
@@ -397,4 +407,217 @@ test("private dependencies require inheritance; reject cycles and stale writes",
     true,
   )
   expect(await res.text()).not.toContain("Private")
+})
+
+test("#388 empty body and missing version return typed 400 errors", async () => {
+  const { db } = fixture()
+  const admin = required(db.userById("a"))
+  const emptyRes = await handlePacks(
+    new Request("http://localhost/api/team-packs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "",
+    }),
+    db,
+    admin,
+  )
+  expect(emptyRes.status).toBe(400)
+  expect(await emptyRes.json()).toMatchObject({ code: "invalid_json" })
+
+  const missingVer = await handlePacks(
+    new Request("http://localhost/api/team-packs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ op: "create", name: "NoVersion" }),
+    }),
+    db,
+    admin,
+  )
+  expect(missingVer.status).toBe(400)
+  expect(await missingVer.json()).toMatchObject({ code: "missing_version" })
+})
+
+test("#390 snapshot accepts checkout path in preview and apply, preserves scope/group/settings, and stages atomically", async () => {
+  const { db, change } = fixture()
+  const admin = required(db.userById("a"))
+  const groupId = await change({ op: "group", name: "Core", members: ["b"] })
+  const packId = await change({ op: "create", name: "DevPack" })
+  const parsed1 = validatePluginManifest({
+    id: "frame-master",
+    version: "1.0.0",
+    name: "Frame Master",
+    description: "Demo",
+    author: "open-bot",
+    repo: "shpaw415/frame-master",
+    category: "utilities",
+    tags: [],
+    configs: [{ key: "mode", label: "Mode", def: "fast" }],
+  })
+  const parsed2 = validatePluginManifest({
+    id: "frame-master",
+    version: "1.1.0",
+    name: "Frame Master",
+    description: "Demo",
+    author: "open-bot",
+    repo: "shpaw415/frame-master",
+    category: "utilities",
+    tags: [],
+    configs: [{ key: "mode", label: "Mode", def: "fast" }],
+  })
+  if (!parsed1.ok || !parsed2.ok) throw Error("manifest")
+
+  const checkoutPath = "/home/agent/plugins-create/frame-master"
+  let activeManifest = parsed1.manifest
+  let activeRev = "1".repeat(64)
+  spyOn(pluginRevision, "pluginRevision").mockImplementation(
+    async (_uid, _p, freeze) => ({
+      path: checkoutPath,
+      manifest: activeManifest,
+      readme: null,
+      files: new Map(),
+      revision: activeRev,
+      snapshot: freeze ? "/home/agent/.open-bot/reviewed-plugins/tmp-test" : null,
+    }),
+  )
+  spyOn(pluginRevision, "discardSnapshot").mockResolvedValue(undefined)
+  spyOn(pluginCouncil, "approvedSource").mockImplementation(
+    async (_db, _uid, _p, freeze) => ({
+      path: checkoutPath,
+      manifest: activeManifest,
+      readme: null,
+      files: new Map(),
+      revision: activeRev,
+      snapshot: freeze ? "/home/agent/.open-bot/reviewed-plugins/tmp-test" : null,
+    }),
+  )
+  spyOn(pluginLocal, "readLocalPluginFiles").mockResolvedValue([])
+  spyOn(pluginLocal, "readLocalPluginConfigGuide").mockResolvedValue(null)
+  spyOn(docker, "syncPluginAuth").mockResolvedValue(true)
+
+  // Preview rejects unknown installed plugin ID (parity with apply).
+  const badPreview = await handlePacks(
+    new Request("http://localhost/api/team-packs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        op: "snapshot",
+        id: packId,
+        source: "not-installed",
+        version: catalog(db).version,
+        preview: true,
+      }),
+    }),
+    db,
+    admin,
+    true,
+  )
+  expect(badPreview.status).toBe(404)
+
+  // Apply 1.0.0 from checkout path directly (dashboard admin).
+  await change({ op: "snapshot", id: packId, source: checkoutPath })
+  const pack1 = catalog(db).packs.find((p) => p.id === packId)!
+  const pin1 = pack1.draft.plugins[0]!
+  expect(pin1.id).toBe("frame-master")
+  expect(pin1.version).toBe("1.0.0")
+  expect(pin1.snapshot).toBeTruthy()
+  expect(db.getSetting(`pack_snapshot:${pin1.snapshot}`)).toBeTruthy()
+
+  // Set scope, groupId, and settings via save.
+  await change({
+    op: "save",
+    id: packId,
+    draft: {
+      ...pack1.draft,
+      plugins: [
+        {
+          ...pin1,
+          scope: "group",
+          groupId,
+          settings: { mode: { mode: "enforced", value: "strict" } },
+        },
+      ],
+    },
+  })
+
+  // Refresh to 1.1.0 from checkout path (agent preview + approval + apply).
+  activeManifest = parsed2.manifest
+  activeRev = "2".repeat(64)
+  const ver = catalog(db).version
+  const previewRes = await handlePacks(
+    new Request("http://localhost/api/team-packs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        op: "snapshot",
+        id: packId,
+        source: { path: checkoutPath },
+        version: ver,
+        preview: true,
+      }),
+    }),
+    db,
+    admin,
+    true,
+  )
+  expect(previewRes.status).toBe(200)
+  const previewBody = (await previewRes.json()) as {
+    context: string
+    snapshot: { id: string; version: string; revision: string }
+  }
+  expect(previewBody.snapshot).toMatchObject({
+    id: "frame-master",
+    version: "1.1.0",
+    revision: activeRev,
+  })
+  const qid = "q-snap-1"
+  db.createAgentQuestion({
+    id: qid,
+    userId: admin.id,
+    source: "thread",
+    runId: "run",
+    messageId: "step",
+    label: "Pack",
+    threadId: "ses_1",
+    state: "pending",
+    spec: {
+      kind: "approval",
+      title: "Team Packs",
+      question: "Refresh frame-master?",
+      context: previewBody.context,
+      options: [],
+      recommended: null,
+    },
+    createdAt: Date.now(),
+    expiresAt: Date.now() + 60000,
+  })
+  db.answerQuestion(qid, admin.id, "Approved once")
+  const applyRes = await handlePacks(
+    new Request("http://localhost/api/team-packs", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        op: "snapshot",
+        id: packId,
+        source: { path: checkoutPath },
+        version: ver,
+        approval: qid,
+      }),
+    }),
+    db,
+    admin,
+    true,
+  )
+  expect(applyRes.status).toBe(200)
+  const pack2 = catalog(db).packs.find((p) => p.id === packId)!
+  const pin2 = pack2.draft.plugins[0]!
+  expect(pin2).toMatchObject({
+    id: "frame-master",
+    version: "1.1.0",
+    scope: "group",
+    groupId,
+    settings: { mode: { mode: "enforced", value: "strict" } },
+  })
+  expect(pin2.snapshot).not.toBe(pin1.snapshot)
+  expect(db.getSetting(`pack_snapshot:${pin2.snapshot}`)).toBeTruthy()
+  void packPlugins
 })

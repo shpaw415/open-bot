@@ -1,16 +1,23 @@
-import { beforeEach, describe, expect, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { mkdtempSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { type Db, openDatabase } from "@open-bot/db"
+import { isInternalPrompt } from "./internal-prompt"
 import {
   ALLOCATION_SETTLE_MS,
+  cancelScreenWait,
   DISPLAY_MIN,
+  drainScreenWaiters,
+  enqueueScreenWait,
   ensureThreadScreen,
   ensureThreadScreenWait,
+  provisionScreenPrompt,
   releaseThreadScreen,
+  resetScreenWaitersForTest,
   type ScreenRuntime,
   screenProvisionState,
+  screenWaitQueueFor,
   settleProvisionState,
   threadScreenCap,
 } from "./screens"
@@ -360,5 +367,103 @@ describe("allocation settle and release (#263/#264/#252)", () => {
     await releaseThreadScreen(db, user.id, "ses-a", runtime)
     const view = await ensureThreadScreen(db, user.id, "ses-b", runtime)
     expect(view.display).toBe(DISPLAY_MIN)
+  })
+})
+
+describe("#377 bounded capacity wait queue and screen-free notifications", () => {
+  let db: Db
+
+  beforeEach(() => {
+    db = openDatabase(":memory:")
+    db.createUser(user)
+  })
+
+  afterEach(() => {
+    resetScreenWaitersForTest()
+  })
+
+  test("provisionScreenPrompt queues one bounded wait on capacity, deduplicates, and notifies when a slot frees", async () => {
+    const cap = threadScreenCap()
+    let busyIds = Array.from({ length: cap }, (_, i) => `ses-busy-${i}`)
+    let listed = busyIds
+      .map((id, i) => `${id} ${DISPLAY_MIN + i} ${100 + i}`)
+      .join("\n")
+    for (let i = 0; i < cap; i++) {
+      db.upsertThreadScreen({
+        userId: user.id,
+        sessionId: `ses-busy-${i}`,
+        display: DISPLAY_MIN + i,
+        rfbPort: 5900 + DISPLAY_MIN + i,
+        lastActiveAt: Date.now() - (cap - i) * 1000,
+      })
+    }
+    const runtime = fakeRuntime({ listed, busy: busyIds })
+    runtime.busy = async () => [...busyIds]
+    runtime.run = async (_u, _c, script) => {
+      if (script.endsWith("screen-list.sh")) return listed
+      return ""
+    }
+    runtime.stop = async (_u, sessionId) => {
+      listed = listed
+        .split("\n")
+        .filter((line) => !line.startsWith(`${sessionId} `))
+        .join("\n")
+    }
+
+    const line = await provisionScreenPrompt(
+      db,
+      user.id,
+      "ses-wait-1",
+      4000,
+      runtime,
+    )
+    expect(line).toContain("A bounded wait is queued (position 1")
+    expect(screenProvisionState(user.id, "ses-wait-1").waitQueue?.position).toBe(1)
+
+    // Repeat enqueue for the same session deduplicates without taking another slot.
+    const dup = enqueueScreenWait(db, user.id, "ses-wait-1", { runtime })
+    expect(dup.position).toBe(1)
+    expect(screenWaitQueueFor(user.id)).toHaveLength(1)
+
+    // Second session enters position 2 (FIFO).
+    const second = enqueueScreenWait(db, user.id, "ses-wait-2", { runtime })
+    expect(second.position).toBe(2)
+
+    // One busy sibling goes idle (becomes evictable) -> draining allocates to ses-wait-1 only and queues notice.
+    busyIds = busyIds.slice(1)
+    const woken = await drainScreenWaiters(db, user.id, runtime)
+    expect(woken).toEqual(["ses-wait-1"])
+    expect(db.threadScreen(user.id, "ses-wait-1")).not.toBeNull()
+    expect(screenWaitQueueFor(user.id)).toHaveLength(1)
+    expect(screenWaitQueueFor(user.id)[0]?.position).toBe(1)
+
+    const queued = db.threadQueue(user.id, "ses-wait-1")
+    expect(queued).toHaveLength(1)
+    expect(queued[0]?.text).toContain(
+      "[screen] A screen slot freed up and is ready for this thread.",
+    )
+    expect(isInternalPrompt(queued[0]?.text ?? "")).toBe(true)
+
+    expect(cancelScreenWait(user.id, "ses-wait-2")).toBe(true)
+    expect(screenWaitQueueFor(user.id)).toHaveLength(0)
+  })
+
+  test("bounded wait timeout enqueues a timeout notice and removes the waiter", async () => {
+    const cap = threadScreenCap()
+    const busyIds = Array.from({ length: cap }, (_, i) => `ses-busy-${i}`)
+    const listed = busyIds
+      .map((id, i) => `${id} ${DISPLAY_MIN + i} ${100 + i}`)
+      .join("\n")
+    const runtime = fakeRuntime({ listed, busy: busyIds })
+    enqueueScreenWait(db, user.id, "ses-timeout", { waitSeconds: 1, runtime })
+    expect(screenWaitQueueFor(user.id)).toHaveLength(1)
+    await Bun.sleep(1150)
+    expect(screenWaitQueueFor(user.id)).toHaveLength(0)
+    const queued = db.threadQueue(user.id, "ses-timeout")
+    expect(queued).toHaveLength(1)
+    expect(queued[0]?.text).toContain(
+      "[screen] Bounded screen wait timed out without a free slot.",
+    )
+    expect(isInternalPrompt(queued[0]?.text ?? "")).toBe(true)
   })
 })

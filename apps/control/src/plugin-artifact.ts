@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import type { Db } from "@open-bot/db"
 import { isDevVersion, type PluginFile } from "@open-bot/plugin-kit"
 import { dataDir, marketplaceToken, marketplaceUrl } from "./env"
@@ -169,6 +169,7 @@ export function extractPluginFiles(
   tarballPath: string,
   files: PluginFile[],
   uiSource?: string | null,
+  pageEntry?: string | null,
 ): PluginArtifactFile[] {
   if (files.length === 0 && !uiSource) return []
   const dir = mkdtempSync(join(tmpdir(), "ob-artifact-"))
@@ -198,7 +199,7 @@ export function extractPluginFiles(
         "artifact_layout",
       )
     }
-    const resolved = files.map((file) => {
+    const staged = files.map((file) => {
       const source = join(root, file.source)
       if (
         !source.startsWith(`${root}/`) ||
@@ -214,14 +215,118 @@ export function extractPluginFiles(
       }
       return {
         name: file.name,
+        source: file.source,
         content: readFileSync(source, "utf8"),
         exec: file.exec !== false,
       }
     })
+    const bundledServer = pageEntry
+      ? buildPluginPageServer(staged, pageEntry)
+      : null
+    const resolved: PluginArtifactFile[] = staged.map((item) => ({
+      name: item.name,
+      content:
+        bundledServer !== null && item.name === pageEntry
+          ? bundledServer
+          : item.content,
+      exec: item.exec,
+    }))
     if (uiSource) resolved.push(buildPluginUi(root, uiSource))
     return resolved
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+}
+
+// Bundles a frozen plugin's page-server entry (and any relative modules it
+// imports from declared `files[]`) into a single self-contained JS module so
+// flat `/usr/local/bin/ob-plugin-<id>-<name>` installs never fail to resolve
+// relative imports (#384). Stages ONLY declared `files[]` so unreviewed repo
+// files can never be smuggled into the bundle.
+export function buildPluginPageServer(
+  files: { name: string; source: string; content: string; exec?: boolean }[],
+  entryName: string,
+): string {
+  const entry = files.find((f) => f.name === entryName)
+  if (!entry) {
+    throw new HttpError(
+      404,
+      `dashboard.pages.entry "${entryName}" is not declared in files[]`,
+      "artifact_file",
+    )
+  }
+  const stage = mkdtempSync(join(tmpdir(), "ob-page-build-"))
+  try {
+    const srcRoot = join(stage, "src")
+    mkdirSync(srcRoot, { recursive: true })
+    for (const file of files) {
+      const dest = join(srcRoot, file.source)
+      if (!dest.startsWith(`${srcRoot}/`)) {
+        throw new HttpError(
+          400,
+          `invalid file source path: ${file.source}`,
+          "page_build_failed",
+        )
+      }
+      mkdirSync(dirname(dest), { recursive: true })
+      writeFileSync(dest, file.content, "utf8")
+    }
+    const stagedEntry = join(srcRoot, entry.source)
+    const outFile = join(stage, "out.js")
+    const build = Bun.spawnSync(
+      [
+        process.execPath,
+        "build",
+        "--target=bun",
+        "--packages=external",
+        "--external=*.html",
+        "--no-macros",
+        "--no-env-file",
+        "--no-install",
+        stagedEntry,
+        "--outfile",
+        outFile,
+      ],
+      {
+        cwd: stage,
+        env: { HOME: stage },
+        timeout: UI_BUILD_TIMEOUT_MS,
+      },
+    )
+    if (build.exitCode !== 0) {
+      const detail =
+        build.stderr.toString().trim() || build.stdout.toString().trim()
+      throw new HttpError(
+        400,
+        `could not bundle dashboard page server (${entry.source}): ${detail.slice(0, 400)}`,
+        "page_build_failed",
+      )
+    }
+    if (!existsSync(outFile)) {
+      throw new HttpError(
+        502,
+        "the dashboard page server build produced no output",
+        "page_build_failed",
+      )
+    }
+    const content = readFileSync(outFile, "utf8")
+    if (content.length === 0) {
+      throw new HttpError(
+        502,
+        "the dashboard page server build produced an empty file",
+        "page_build_failed",
+      )
+    }
+    if (Buffer.byteLength(content) > MAX_UI_BUNDLE_BYTES) {
+      throw new HttpError(
+        400,
+        `the dashboard page server bundle is larger than ${MAX_UI_BUNDLE_BYTES} bytes`,
+        "page_build_size",
+      )
+    }
+    return content
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
   }
 }
 

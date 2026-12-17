@@ -323,8 +323,42 @@ type Context = {
   wake: (session: string, message: string) => void
   plugins: PluginSecretsAdapter
 }
-const reply = (data: unknown, status = 200) =>
-  Response.json(data, { status, headers: { "cache-control": "no-store" } })
+export const SECRET_SERVER_CAPABILITIES = [
+  "custom-slots",
+  "endpoints",
+  "plugin-store",
+  "fetch",
+  "list-vault",
+  "capabilities",
+] as const
+
+function parseClientCapabilities(req: Request): string[] {
+  const raw = req.headers.get("x-open-bot-cli-capabilities") ?? ""
+  return raw
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function capabilityHeaders(req: Request, agent: boolean): Record<string, string> {
+  if (!agent) return {}
+  const client = new Set(parseClientCapabilities(req))
+  const stale = SECRET_SERVER_CAPABILITIES.some((cap) => !client.has(cap))
+  return {
+    "x-open-bot-secret-capabilities": SECRET_SERVER_CAPABILITIES.join(","),
+    ...(stale ? { "x-open-bot-cli-stale": "1" } : {}),
+  }
+}
+
+const reply = (
+  data: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+) =>
+  Response.json(data, {
+    status,
+    headers: { "cache-control": "no-store", ...(extraHeaders ?? {}) },
+  })
 const fail = (status: number, error: string) => reply({ error }, status)
 
 export class SecretRequests {
@@ -643,8 +677,31 @@ export class SecretRequests {
         Number(req.headers.get("content-length") ?? Infinity) > 8192)
     )
       return fail(400, "Expected small JSON request")
+    if (path === "capabilities" && req.method === "GET") {
+      const clientCaps = parseClientCapabilities(req)
+      const clientSet = new Set(clientCaps)
+      const missing = SECRET_SERVER_CAPABILITIES.filter(
+        (cap) => !clientSet.has(cap),
+      )
+      return reply(
+        {
+          capabilities: [...SECRET_SERVER_CAPABILITIES],
+          clientCapabilities: clientCaps,
+          stale: agent ? missing.length > 0 : false,
+          missing: agent ? missing : [],
+          refreshGuidance:
+            "Refresh the desktop image and container (bun run images && bun run update); never work around a stale ob-secret CLI with raw curl.",
+        },
+        200,
+        capabilityHeaders(req, agent),
+      )
+    }
     if (path === "vault" && req.method === "GET")
-      return reply({ slots: this.vault.list(userId) })
+      return reply(
+        { slots: this.vault.list(userId) },
+        200,
+        capabilityHeaders(req, agent),
+      )
     if (agent && path === "fetch" && req.method === "POST")
       return this.fetchApproved(req, ctx)
     if (!agent && path === "vault" && req.method === "POST") {
@@ -737,7 +794,7 @@ export class SecretRequests {
       }, this.ttl)
       this.rows.set(card.id, { owner: userId, card, timer })
       ctx.changed(sessionId)
-      return reply(card, 201)
+      return reply(card, 201, capabilityHeaders(req, agent))
     }
     const [, id, action] =
       /^requests\/(sr_[a-f0-9-]+)(?:\/(submit|decline))?$/.exec(path) ?? []

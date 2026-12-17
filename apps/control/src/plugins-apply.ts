@@ -364,9 +364,10 @@ async function resolvePluginFiles(
 ): Promise<PluginToolFile[]> {
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
+  const pageEntry = manifest.dashboard?.pages?.entry ?? null
   if (declared.length === 0 && !ui) return []
   const path = archive ?? await installedArchive(db, userId, pluginId, version)
-  return extractPluginFiles(path, declared, ui)
+  return extractPluginFiles(path, declared, ui, pageEntry)
 }
 
 async function installedArchive(db: Db, userId: string, id: string, version: string) {

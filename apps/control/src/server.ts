@@ -3086,7 +3086,7 @@ async function api(
       basic(desktop.opencodePassword),
       String(body.sessionId ?? ""),
     )
-    await setScreenHold(user.id, root, false)
+    await setScreenHold(user.id, root, false, db, hub)
     return json({ sessionId: root, held: false })
   }
   if (url.pathname === "/api/desktop/apps" && req.method === "GET") {

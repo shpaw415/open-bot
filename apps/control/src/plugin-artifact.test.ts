@@ -233,3 +233,73 @@ describe("fixUiScriptOrder", () => {
     )
   })
 })
+
+describe("#384 frozen multi-file page server bundling", () => {
+  test("bundles relative TS and JSON imports into one runnable entry and keeps *.html external", () => {
+    const tarball = packTree({
+      "server/server.ts": [
+        `import { label } from "./graph"`,
+        `import cfg from "./defaults.json"`,
+        `const loadHtml = () => import("./index.html")`,
+        `console.log(JSON.stringify({ label: label("ok"), cfg, hasLoader: typeof loadHtml === "function" }))`,
+      ].join("\n"),
+      "server/graph.ts": `export const label = (s: string) => "graph:" + s\n`,
+      "server/defaults.json": `{"limit":42}\n`,
+      "server/index.html": `<!doctype html><html><body>hi</body></html>\n`,
+      "server/unreviewed.ts": `export const leaked = true\n`,
+    })
+    const runDir = mkdtempSync(join(tmpdir(), "ob-frozen-run-"))
+    try {
+      const files = extractPluginFiles(
+        tarball,
+        [
+          { name: "server.ts", source: "server/server.ts", exec: true },
+          { name: "graph.ts", source: "server/graph.ts" },
+          { name: "defaults.json", source: "server/defaults.json" },
+          { name: "index.html", source: "server/index.html" },
+        ],
+        "server/index.html",
+        "server.ts",
+      )
+      const serverFile = files.find((f) => f.name === "server.ts")!
+      expect(serverFile).toBeTruthy()
+      // Run the single bundled file from a completely separate directory with no sibling files.
+      const flat = join(runDir, "ob-plugin-demo-server.ts")
+      writeFileSync(flat, serverFile.content, "utf8")
+      const run = Bun.spawnSync([process.execPath, "run", flat])
+      expect(run.exitCode, run.stderr.toString()).toBe(0)
+      expect(JSON.parse(run.stdout.toString())).toEqual({
+        label: "graph:ok",
+        cfg: { limit: 42 },
+        hasLoader: true,
+      })
+    } finally {
+      rmSync(runDir, { recursive: true, force: true })
+      rmSync(join(tarball, ".."), { recursive: true, force: true })
+    }
+  })
+
+  test("rejects importing an undeclared sibling file omitted from manifest files[]", () => {
+    const tarball = packTree({
+      "server/server.ts": `import { leaked } from "./unreviewed"\nconsole.log(leaked)\n`,
+      "server/unreviewed.ts": `export const leaked = true\n`,
+    })
+    try {
+      let caught: unknown = null
+      try {
+        extractPluginFiles(
+          tarball,
+          [{ name: "server.ts", source: "server/server.ts", exec: true }],
+          null,
+          "server.ts",
+        )
+      } catch (e) {
+        caught = e
+      }
+      expect(caught).toBeInstanceOf(HttpError)
+      expect((caught as HttpError).code).toBe("page_build_failed")
+    } finally {
+      rmSync(join(tarball, ".."), { recursive: true, force: true })
+    }
+  })
+})

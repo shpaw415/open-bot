@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pluginFrameBridge } from "../apps/control/src/plugin-frame-bridge"
@@ -101,4 +101,101 @@ test("single-file Docker bundle serves frozen bytes even after checkout removal"
   expect(await (await get("revision")).json()).toEqual({ revision })
   expect(await (await get("frame")).text()).toContain("original-source")
   expect((await get("")).status).toBe(200)
+})
+
+test("#389 API-only page server (dashboard.mentions without ui) works in test and dev", async () => {
+  const apiDir = join(cwd, "mentions-only")
+  mkdirSync(join(apiDir, "server"), { recursive: true })
+  writeFileSync(
+    join(apiDir, "open-bot.plugin.json"),
+    JSON.stringify({
+      id: "mentions-only",
+      name: "Mentions Only",
+      author: "test",
+      description: "API-only mentions plugin",
+      repo: "example/mentions-only",
+      category: "utilities",
+      version: "1.0.0",
+      tags: [],
+      files: [
+        { name: "server.ts", source: "server/server.ts", exec: true },
+        { name: "items.ts", source: "server/items.ts", exec: false },
+      ],
+      dashboard: {
+        pages: { entry: "server.ts" },
+        mentions: [{ section: "docs", label: "Docs", path: "/mentions" }],
+      },
+    }),
+  )
+  writeFileSync(
+    join(apiDir, "server", "items.ts"),
+    `export const items = [{ name: "alpha", description: "First item" }]\n`,
+  )
+  const ranApi = join(cwd, "api-ran")
+  writeFileSync(
+    join(apiDir, "server", "server.ts"),
+    [
+      `import { writeFileSync } from "node:fs"`,
+      `import { items } from "./items"`,
+      `writeFileSync(${JSON.stringify(ranApi)}, "ran")`,
+      `const port = Number(process.env.OPEN_BOT_PAGE_PORT || 0)`,
+      `const pageToken = process.env.OPEN_BOT_PAGE_TOKEN || ""`,
+      `const ownerToken = process.env.OPEN_BOT_PAGE_OWNER_TOKEN || ""`,
+      `Bun.serve({`,
+      `  hostname: "127.0.0.1",`,
+      `  port,`,
+      `  fetch(req) {`,
+      `    const url = new URL(req.url)`,
+      `    if (url.pathname === "/healthz") return Response.json({ ok: true })`,
+      `    if (req.headers.get("x-open-bot-page-token") !== pageToken || req.headers.get("x-open-bot-owner-token") !== ownerToken) return new Response("forbidden", { status: 403 })`,
+      `    if (url.pathname === "/mentions") return Response.json({ items, plugin: process.env.OPEN_BOT_PLUGIN_ID })`,
+      `    return new Response("not found", { status: 404 })`,
+      `  },`,
+      `})`,
+    ].join("\n"),
+  )
+  // Static `test` succeeds and MUST NOT execute server.ts.
+  const testRun = Bun.spawnSync([process.execPath, cli, "test", apiDir])
+  expect(testRun.exitCode, testRun.stdout.toString()).toBe(0)
+  const testReport = JSON.parse(testRun.stdout.toString()) as {
+    ok: boolean
+    mode: string
+    entry: string
+    mentions: { section: string; path: string }[]
+  }
+  expect(testReport).toMatchObject({
+    ok: true,
+    mode: "api",
+    entry: "server.ts",
+    mentions: [{ section: "docs", path: "/mentions" }],
+  })
+  expect(await Bun.file(ranApi).exists()).toBe(false)
+
+  // `dev --frozen` spawns the bundled server on loopback with injected tokens and proxies /mentions.
+  const devProc = Bun.spawn(
+    [process.execPath, cli, "dev", apiDir, "--frozen", "--port", "0"],
+    { stdout: "pipe", stderr: "pipe" },
+  )
+  try {
+    const reader = devProc.stdout.getReader()
+    const { value } = await reader.read()
+    reader.releaseLock()
+    const line = new TextDecoder().decode(value).trim().split("\n")[0] ?? ""
+    const info = JSON.parse(line) as { url: string; mode: string; ok: boolean }
+    expect(info.ok).toBe(true)
+    expect(info.mode).toBe("api")
+    const base = new URL(info.url)
+    const idx = await (await fetch(base)).json()
+    expect(idx).toMatchObject({ ok: true, mode: "api", pluginId: "mentions-only" })
+    const health = await (await fetch(new URL("healthz", base))).json()
+    expect(health).toEqual({ ok: true })
+    const mentions = await (await fetch(new URL("mentions", base))).json()
+    expect(mentions).toEqual({
+      items: [{ name: "alpha", description: "First item" }],
+      plugin: "mentions-only",
+    })
+  } finally {
+    devProc.kill()
+    await devProc.exited
+  }
 })

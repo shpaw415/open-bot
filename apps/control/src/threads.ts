@@ -702,7 +702,13 @@ export async function handleThreads(
         // empty or non-JSON body: plain ensure, as before
       }
       if (release) {
-        const result = await releaseThreadScreen(db, agent.id, root)
+        const result = await releaseThreadScreen(
+          db,
+          agent.id,
+          root,
+          undefined,
+          hub,
+        )
         return json({ sessionId: root, state: "unallocated", ...result })
       }
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -1508,6 +1514,18 @@ async function startThread(req: Request, db: Db, agent: User, hub?: EventHub) {
   let warning: string | null = null
   let dir: ThreadDirView | null = null
   let council: CouncilView | null = null
+  if (councilName) {
+    const existingCouncil = db.councilByName(agent.id, councilName)
+    if (existingCouncil?.id.startsWith("plugin-review:"))
+      return json(
+        {
+          error:
+            "plugin review council membership is control-managed; use ob-plugin council finish DIR --resume instead",
+          code: "review_council_managed",
+        },
+        409,
+      )
+  }
   if (dirName) {
     dir = findOrCreateThreadDir(db, agent.id, dirName)
     db.setThreadDir(agent.id, sessionId, dir.id)
@@ -1816,6 +1834,14 @@ async function deleteThreads(
   const deleted: string[] = [...deletedEarly]
   const skipped: { id: string; reason: string }[] = []
   for (const id of desktopIds) {
+    if (reviewMember(db, agent.id, id)) {
+      skipped.push({
+        id,
+        reason:
+          "plugin review member — run ob-plugin council finish DIR then ob-thread council close",
+      })
+      continue
+    }
     if (!deletable.has(id)) {
       skipped.push({ id, reason: "not a hidden agent thread" })
       continue

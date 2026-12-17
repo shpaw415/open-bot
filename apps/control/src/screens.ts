@@ -1,11 +1,12 @@
 import type { Db } from "@open-bot/db"
 import { desktopExec, endpoint, opencodeExec } from "./docker"
 import { maxThreadScreens } from "./env"
-import type { EventHub } from "./events"
+import type { EventHub, HubEvent } from "./events"
 import { HttpError } from "./http-error"
 import { emittedAtSentence } from "./internal-prompt"
 import { lostDesktopProcesses } from "./processes"
 import { parseSessionStatusMap } from "./session-state"
+import { enqueueDelegationMessage } from "./thread-queue-enqueue"
 
 // A replacement the thread has not been told about yet: owed from the loss
 // itself, delivered by whichever allocation finally replaces the screen.
@@ -47,6 +48,12 @@ export type ScreenCapacitySnapshot = {
   reason: "occupied" | "status_unverified"
 }
 
+export type ScreenWaitQueueReceipt = {
+  queuedAt: number
+  deadlineAt: number
+  position: number
+}
+
 export type ScreenProvisionState = {
   sessionId: string
   state: "unallocated" | "allocating" | "ready" | "held" | "capacity" | "failed"
@@ -54,6 +61,7 @@ export type ScreenProvisionState = {
   code?: string
   message?: string
   capacity?: ScreenCapacitySnapshot
+  waitQueue?: ScreenWaitQueueReceipt
   // What an `allocating` receipt waits for (#305): the moment the
   // allocation started, the step it has reached, and how many screen
   // operations of the same user were ahead of it when it was admitted.
@@ -201,10 +209,14 @@ export async function reconcileLostScreens(
 export function screenProvisionLine(userId: string, sessionId: string): string {
   const state = screenProvisionState(userId, sessionId)
   const prefix = `This thread's screen id (also your session id, for ob-thread --from) is ${sessionId}.`
+  const waitHint =
+    state.state === "capacity" && state.waitQueue
+      ? ` A bounded wait is queued (position ${state.waitQueue.position}, until ${new Date(state.waitQueue.deadlineAt).toISOString()}); you will be notified automatically when a slot frees without taking another thread's screen.`
+      : ""
   const detail =
     state.state === "allocating"
       ? 'Screen allocation is in progress (a cold relaunch can take about a minute; browser CLIs wait for it boundedly and exit 3 with state "provisioning" when it is still not up — rerun the same command once after ~30s, never switch screens).'
-      : `Screen is ${state.state}${state.code ? ` (${state.code})` : ""}${state.message ? `: ${state.message}` : "."}`
+      : `Screen is ${state.state}${state.code ? ` (${state.code})` : ""}${state.message ? `: ${state.message}` : "."}${waitHint}`
   return `${prefix} ${detail} Inspect with ob-thread screen ${sessionId}; request authoritative recovery with ob-thread screen ${sessionId} --ensure. Do not guess a display, port, or another thread's screen.`
 }
 
@@ -213,11 +225,25 @@ export async function provisionScreenPrompt(
   userId: string,
   sessionId: string,
   budgetMs = 4000,
+  runtime = screenRuntime,
+  hub?: EventHub,
 ): Promise<string> {
+  // A fresh prompt cancels any superseded wait before re-evaluating capacity.
+  cancelScreenWait(userId, sessionId)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const screen = await Promise.race([
-      ensureThreadScreen(db, userId, sessionId).catch(() => null),
+      ensureThreadScreen(db, userId, sessionId, runtime, hub ?? registeredScreenHub).catch(
+        (error: unknown) => {
+          if (error instanceof HttpError && error.code === "screen_capacity") {
+            enqueueScreenWait(db, userId, sessionId, {
+              runtime,
+              hub: hub ?? registeredScreenHub,
+            })
+          }
+          return null
+        },
+      ),
       new Promise<null>((resolve) => {
         timer = setTimeout(() => resolve(null), budgetMs)
       }),
@@ -848,6 +874,8 @@ export async function setScreenHold(
   userId: string,
   sessionId: string,
   held: boolean,
+  db?: Db,
+  hub?: EventHub,
 ) {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
@@ -870,6 +898,9 @@ export async function setScreenHold(
       result.stderr.trim() || "could not update screen control",
       "screen_hold",
     )
+  }
+  if (!held && db) {
+    void drainScreenWaiters(db, userId, screenRuntime, hub ?? registeredScreenHub)
   }
 }
 
@@ -1019,6 +1050,7 @@ export function ensureThreadScreen(
         state: view.held ? "held" : "ready",
         updatedAt: Date.now(),
       })
+      cancelScreenWait(userId, id)
       if (view.replaced)
         await rememberScreenReplacement(db, userId, id, view.replaced, runtime)
       const { replaced: _replaced, ...plain } = view
@@ -1056,6 +1088,231 @@ export function ensureThreadScreen(
 
 const SCREEN_WAIT_INTERVAL_MS = 2_000
 const SCREEN_WAIT_MAX_SECONDS = 240
+
+// Bounded FIFO capacity wait queue (#377): when a prompt or council relaunch
+// hits screen_capacity (429), enqueue one bounded wait per session instead of
+// dropping the thread or taking another screen. Releasing a screen, stopping a
+// screen, clearing a user hold, or a busy sibling going idle (`session.idle`)
+// drains the queue head-first, allocates the freed slot, and notifies the
+// waiting thread via a durable `notice` wake.
+type ScreenWaiter = {
+  db: Db
+  userId: string
+  sessionId: string
+  queuedAt: number
+  deadlineAt: number
+  timer: ReturnType<typeof setTimeout>
+  runtime: ScreenRuntime
+  hub?: EventHub
+}
+
+let registeredScreenHub: EventHub | undefined
+const screenWaiters = new Map<string, ScreenWaiter[]>()
+const drainingUsers = new Set<string>()
+
+export function registerScreenHub(hub: EventHub) {
+  registeredScreenHub = hub
+}
+
+function syncWaitQueueReceipts(userId: string) {
+  const queue = screenWaiters.get(userId) ?? []
+  queue.forEach((entry, index) => {
+    const key = `${userId}\0${entry.sessionId}`
+    const current = provisionStates.get(key)
+    if (current && current.state === "capacity") {
+      provisionStates.set(key, {
+        ...current,
+        waitQueue: {
+          queuedAt: entry.queuedAt,
+          deadlineAt: entry.deadlineAt,
+          position: index + 1,
+        },
+      })
+    }
+  })
+}
+
+export function screenWaitQueueFor(userId: string): ScreenWaitQueueReceipt[] & { sessionId?: string }[] {
+  return (screenWaiters.get(userId) ?? []).map((entry, idx) => ({
+    sessionId: entry.sessionId,
+    queuedAt: entry.queuedAt,
+    deadlineAt: entry.deadlineAt,
+    position: idx + 1,
+  })) as ScreenWaitQueueReceipt[] & { sessionId?: string }[]
+}
+
+export function resetScreenWaitersForTest() {
+  for (const queue of screenWaiters.values()) {
+    for (const waiter of queue) clearTimeout(waiter.timer)
+  }
+  screenWaiters.clear()
+  drainingUsers.clear()
+}
+
+export function cancelScreenWait(userId: string, sessionId: string): boolean {
+  const queue = screenWaiters.get(userId)
+  if (!queue) return false
+  const idx = queue.findIndex((w) => w.sessionId === sessionId)
+  if (idx === -1) return false
+  const [removed] = queue.splice(idx, 1)
+  if (removed) clearTimeout(removed.timer)
+  if (queue.length === 0) screenWaiters.delete(userId)
+  else syncWaitQueueReceipts(userId)
+  const key = `${userId}\0${sessionId}`
+  const current = provisionStates.get(key)
+  if (current?.waitQueue) {
+    const { waitQueue: _dropped, ...rest } = current
+    provisionStates.set(key, rest)
+  }
+  return true
+}
+
+export function enqueueScreenWait(
+  db: Db,
+  userId: string,
+  sessionId: string,
+  options?: {
+    waitSeconds?: number
+    runtime?: ScreenRuntime
+    hub?: EventHub
+  },
+): ScreenWaitQueueReceipt {
+  const id = screenSessionId(sessionId) ?? sessionId
+  const queue = screenWaiters.get(userId) ?? []
+  const existingIdx = queue.findIndex((w) => w.sessionId === id)
+  if (existingIdx !== -1) {
+    const existing = queue[existingIdx]!
+    const receipt = {
+      queuedAt: existing.queuedAt,
+      deadlineAt: existing.deadlineAt,
+      position: existingIdx + 1,
+    }
+    syncWaitQueueReceipts(userId)
+    return receipt
+  }
+  const requested =
+    typeof options?.waitSeconds === "number" && Number.isFinite(options.waitSeconds)
+      ? Math.max(1, Math.min(Math.floor(options.waitSeconds), SCREEN_WAIT_MAX_SECONDS))
+      : SCREEN_WAIT_MAX_SECONDS
+  const now = Date.now()
+  const deadlineAt = now + requested * 1000
+  const hub = options?.hub ?? registeredScreenHub
+  const runtime = options?.runtime ?? screenRuntime
+  const waiter: ScreenWaiter = {
+    db,
+    userId,
+    sessionId: id,
+    queuedAt: now,
+    deadlineAt,
+    runtime,
+    hub,
+    timer: setTimeout(() => {
+      if (!cancelScreenWait(userId, id)) return
+      const at = Date.now()
+      const text = `[screen] Bounded screen wait timed out without a free slot. ${emittedAtSentence(at)} Retry with ob-thread screen ${id} --ensure --wait 60 once another thread finishes.`
+      try {
+        enqueueDelegationMessage(db, userId, id, text, hub, {
+          kind: "notice",
+          subject: "screen-wait-timeout",
+          emittedAt: at,
+        })
+      } catch {
+        // Best-effort notice on timeout.
+      }
+    }, requested * 1000),
+  }
+  waiter.timer.unref?.()
+  queue.push(waiter)
+  screenWaiters.set(userId, queue)
+  syncWaitQueueReceipts(userId)
+  return {
+    queuedAt: now,
+    deadlineAt,
+    position: queue.length,
+  }
+}
+
+export async function drainScreenWaiters(
+  db: Db,
+  userId: string,
+  runtime = screenRuntime,
+  hub = registeredScreenHub,
+): Promise<string[]> {
+  const queue = screenWaiters.get(userId)
+  if (!queue || queue.length === 0 || drainingUsers.has(userId)) return []
+  drainingUsers.add(userId)
+  const woken: string[] = []
+  try {
+    while (true) {
+      const active = screenWaiters.get(userId)
+      const head = active?.[0]
+      if (!head) break
+      if (Date.now() >= head.deadlineAt) {
+        cancelScreenWait(userId, head.sessionId)
+        continue
+      }
+      try {
+        const view = await ensureThreadScreen(
+          head.db ?? db,
+          userId,
+          head.sessionId,
+          head.runtime ?? runtime,
+          head.hub ?? hub,
+        )
+        cancelScreenWait(userId, head.sessionId)
+        const at = Date.now()
+        const text = `[screen] A screen slot freed up and is ready for this thread. ${emittedAtSentence(at)} Display :${view.display} is now allocated to ${head.sessionId}; continue browser work without switching screens.`
+        try {
+          enqueueDelegationMessage(
+            head.db ?? db,
+            userId,
+            head.sessionId,
+            text,
+            head.hub ?? hub,
+            {
+              kind: "notice",
+              subject: "screen-ready",
+              emittedAt: at,
+            },
+          )
+        } catch {
+          // Best-effort wake notice.
+        }
+        woken.push(head.sessionId)
+        // Wake at most one waiter per capacity-release event: the newly
+        // allocated session stays idle until its queued notice flushes, so
+        // looping immediately to the next waiter would evict it right back.
+        break
+      } catch (error) {
+        if (error instanceof HttpError && error.code === "screen_capacity") {
+          break
+        }
+        cancelScreenWait(userId, head.sessionId)
+      }
+    }
+  } finally {
+    drainingUsers.delete(userId)
+  }
+  return woken
+}
+
+export function dispatchScreenCapacityWake(
+  db: Db,
+  hub: EventHub,
+  userId: string,
+  event: HubEvent,
+) {
+  const queue = screenWaiters.get(userId)
+  if (!queue || queue.length === 0) return
+  if (
+    event.type === "session.idle" ||
+    (event.type === "session.status" &&
+      (event.properties as { status?: { type?: string } } | undefined)?.status
+        ?.type === "idle")
+  ) {
+    void drainScreenWaiters(db, userId, screenRuntime, hub).catch(() => {})
+  }
+}
 
 // Bounded wait for capacity (#248/#250/#263): retries the ensure on
 // screen_capacity until a screen frees or the deadline passes, so the
@@ -1105,6 +1362,7 @@ export async function releaseThreadScreen(
   userId: string,
   sessionId: string,
   runtime = screenRuntime,
+  hub?: EventHub,
 ): Promise<{ released: boolean; keptData: true }> {
   const id = screenSessionId(sessionId)
   if (!id) throw new HttpError(400, "invalid thread id", "bad_session")
@@ -1136,6 +1394,7 @@ export async function releaseThreadScreen(
     db.clearThreadScreen(userId, id)
     await downgradeScreen(runtime, userId, id, "screen_released")
   })
+  void drainScreenWaiters(db, userId, runtime, hub ?? registeredScreenHub)
   return { released: true, keptData: true }
 }
 
@@ -1147,6 +1406,7 @@ export function stopThreadScreen(
 ) {
   const id = screenSessionId(sessionId)
   if (!id) return Promise.resolve()
+  cancelScreenWait(userId, id)
   return lockUser(userId, async () => {
     try {
       await stopProcesses(userId, id, purge)
@@ -1157,6 +1417,8 @@ export function stopThreadScreen(
     // Not awaited: thread deletion must not wait on the desktop, which may
     // be asleep — the receipt is best-effort like the teardown above.
     void downgradeScreen(screenRuntime, userId, id, "screen_stopped")
+  }).finally(() => {
+    void drainScreenWaiters(db, userId, screenRuntime, registeredScreenHub)
   })
 }
 

@@ -23,6 +23,11 @@ export type OpenBotErrorCode =
   | "storage_quota"
   | "storage_thread"
   | "storage_unavailable"
+  | "owner_only"
+  | "binding_exists"
+  | "vault_format_conflict"
+  | "rate_limited"
+  | "expired"
   | `plugin_db_${string}`
   | (string & {}) // Keep completions while allowing newer host codes.
 
@@ -43,6 +48,47 @@ export type ThreadProjectContext = {
   name: string
   /** True when the project is inherited from the thread's folder rather than bound directly. */
   inherited: boolean
+}
+
+export type VaultRequestSpec = {
+  /** Declared in manifest permissions.vaultCreate (never a shared provider slug). */
+  slug: string
+  /** Defaults to "append-binding" when `binding` is provided, otherwise "set". */
+  mode?: "append-binding" | "set"
+  /** Optional short heading shown in the owner consent dialog (<= 80 chars). */
+  title?: string
+  /** Optional explanation shown in the owner consent dialog (<= 240 chars). */
+  reason?: string
+  /** Exact destination shown prominently in the consent dialog (e.g. URL or host:port). */
+  destination: string
+  /** Exact permissions/scopes shown prominently in the consent dialog (1..16 items). */
+  permissions: readonly string[]
+  /** Label for the owner-entered password input (default "Secret"). */
+  secretLabel?: string
+  /** Property name inside the binding object storing the owner's secret (default "secret"). */
+  secretField?: string
+  /** Optional non-secret account identifier for mode "set". */
+  accountId?: string
+  /** Optional non-secret base URL for mode "set". */
+  baseUrl?: string
+  /** Structured non-secret binding template for mode "append-binding". Siblings are never overwritten. */
+  binding?: {
+    id: string
+    label?: string
+    fields?: Record<string, string | number | boolean>
+  }
+}
+
+export type VaultRequestReceipt = {
+  ok: true
+  slug: string
+  mode: "append-binding" | "set"
+  bindingId?: string
+  bindingCount?: number
+  destination: string
+  permissions: string[]
+  savedAt: number
+  configSync?: string
 }
 
 export type OpenBotContext = {
@@ -206,6 +252,10 @@ export interface OpenBot {
     feature(id: string): void
     register(name: string, handler: TourHandler): Unsubscribe
     simulate(name: string, handler: TourHandler): Unsubscribe
+  }
+  /** Owner-only native write-only vault consent dialog (#376). Returns a non-secret receipt only. */
+  vault?: {
+    request(spec: VaultRequestSpec): Promise<VaultRequestReceipt>
   }
   /** Only injected for plugins declaring dashboard.database. */
   db?: OpenBotDatabase

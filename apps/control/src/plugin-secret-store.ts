@@ -13,6 +13,7 @@ import {
 import { keyVaultSpecById } from "./key-vault"
 import { type PageHub, schedulePluginPageRestart } from "./plugin-pages"
 import { dispatchPluginLifecycle } from "./plugin-hooks"
+import { isStructuredVaultValue } from "./plugin-vault-store"
 import { reapplyPluginConfig } from "./plugins-apply"
 import type { PluginSecretTarget, Result } from "./secret-requests"
 
@@ -104,6 +105,11 @@ export function pluginSecretsFor(
       let changed = false
       if (target.kind === "vault") {
         const saved = db.getUserKey(user.id, target.key)
+        if (isStructuredVaultValue(saved?.apiKey))
+          return {
+            result: "refused",
+            note: "vault slot holds structured bindings — append a binding through the plugin dashboard's native vault dialog",
+          }
         changed = saved?.apiKey !== token || (meta.account !== undefined && saved?.accountId !== meta.account)
         db.setUserKey(user.id, target.key, {
           apiKey: token,

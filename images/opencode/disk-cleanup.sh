@@ -162,4 +162,7 @@ line=$(printf '{"at":%s,"ageDays":%s,"dryRun":%s,"freedBytes":%s,"pruned":%s}' \
 printf '%s\n' "$line"
 if [ "$dry_run" != 1 ]; then
   printf '%s\n' "$line" >>"$log"
+  if [ "$(id -u)" = 0 ]; then
+    chown agent:agent "$log" 2>/dev/null || true
+  fi
 fi

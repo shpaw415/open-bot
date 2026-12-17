@@ -14,7 +14,15 @@ import { type PluginManifest, parsePluginManifest } from "@open-bot/plugin-kit"
 import * as daemon from "./desktop-daemon"
 import * as docker from "./docker"
 import { httpErrorResponse } from "./http-error"
-import { approves, reviewRoles } from "./plugin-council"
+import {
+  approves,
+  buildSkillReviewBundle,
+  inspectReviewReport,
+  pluginCouncil,
+  reviewPermissions,
+  reviewRoles,
+  VIEW_LINE_LIMIT,
+} from "./plugin-council"
 import * as local from "./plugin-local"
 import { pageCheckoutEntry, pageServerCmdline } from "./plugin-pages"
 import { pluginRevision, verifyReviewTag } from "./plugin-revision"
@@ -543,3 +551,274 @@ test("a forked branch starting a plugin review binds watches to the fork even wh
     rmSync(home, { recursive: true, force: true })
   }
 }, 30000)
+
+test("#385 inspectReviewReport returns exact structural reasons and messageId", () => {
+  const good = [
+    { info: { role: "user" }, parts: [{ type: "text", text: "review" }] },
+    {
+      info: { role: "assistant", finish: "tool-calls" },
+      parts: [
+        {
+          type: "tool",
+          tool: "read",
+          state: {
+            status: "completed",
+            input: { filePath: `${path}/open-bot.plugin.json` },
+          },
+        },
+      ],
+    },
+    {
+      info: {
+        id: "msg_final_1",
+        role: "assistant",
+        finish: "stop",
+        time: { completed: 123 },
+      },
+      parts: [{ type: "text", text: JSON.stringify(report) }],
+    },
+  ]
+  const ok = inspectReviewReport(good, path, 512)
+  expect(ok.ok).toBe(true)
+  if (ok.ok) {
+    expect(ok.verdict).toBe("approve")
+    expect(ok.messageId).toBe("msg_final_1")
+  }
+  const fenced = inspectReviewReport(
+    [
+      good[0],
+      good[1],
+      {
+        info: {
+          id: "msg_fenced",
+          role: "assistant",
+          finish: "stop",
+          time: { completed: 123 },
+        },
+        parts: [{ type: "text", text: `\`\`\`json\n${JSON.stringify(report)}\n\`\`\`` }],
+      },
+    ],
+    path,
+    512,
+  )
+  expect(fenced.ok).toBe(false)
+  if (!fenced.ok) {
+    expect(fenced.reason).toBe("invalid_json")
+    expect(fenced.messageId).toBe("msg_fenced")
+  }
+  const extraKey = inspectReviewReport(
+    transcript("review", { ...report, notes: "extra" }),
+    path,
+    512,
+  )
+  expect(extraKey.ok).toBe(false)
+  if (!extraKey.ok) expect(extraKey.reason).toBe("unknown_keys")
+  const badRec = inspectReviewReport(
+    transcript("review", { ...report, recommendations: ["polish styling"] }),
+    path,
+    512,
+  )
+  expect(badRec.ok).toBe(false)
+  if (!badRec.ok) expect(badRec.reason).toBe("invalid_recommendations")
+  const extraUser = inspectReviewReport([...good, good[0]], path, 512)
+  expect(extraUser.ok).toBe(false)
+  if (!extraUser.ok) expect(extraUser.reason).toBe("extra_user_messages")
+})
+
+test("#378 buildSkillReviewBundle decodes long inline skills and paginates lines > 1600 chars losslessly", () => {
+  const longLine = "A".repeat(VIEW_LINE_LIMIT + 900)
+  const body = `# My Skill\n\nIntro line\n${longLine}\nFooter`
+  const withSkill: PluginManifest = {
+    ...manifest,
+    skills: [
+      {
+        name: "long-skill",
+        description: "Skill with a long line",
+        body,
+      },
+    ],
+  }
+  const bundle = buildSkillReviewBundle({
+    revision: "a".repeat(64),
+    manifest: withSkill,
+  })
+  expect(bundle).not.toBeNull()
+  expect(bundle?.files["INDEX.txt"]).toContain("Revision: " + "a".repeat(64))
+  expect(bundle?.files["skills/long-skill.md"]).toContain(body)
+  expect(bundle?.pageFiles).toEqual(["skills/long-skill.pages/line-4.txt"])
+  const page = bundle?.files["skills/long-skill.pages/line-4.txt"] ?? ""
+  expect(page).toContain("chunk 1/2")
+  expect(page).toContain("chunk 2/2")
+  // Every line in the paginated file stays safely under OpenCode's 2000-char read cap.
+  for (const l of page.split("\n")) {
+    expect(l.length).toBeLessThan(1900)
+  }
+  // Reassembling chunk payloads reconstructs the exact original long line losslessly.
+  const reconstructed = page
+    .split("\n")
+    .filter((_, idx, arr) => idx > 0 && arr[idx - 1]?.startsWith("--- chunk "))
+    .join("")
+  expect(reconstructed).toBe(longLine)
+
+  const perms = reviewPermissions(path, "/home/agent/.open-bot/review-views/abc12345")
+  expect(
+    perms.some(
+      (r) =>
+        r.permission === "read" &&
+        r.pattern === "/home/agent/.open-bot/review-views/abc12345/*" &&
+        r.action === "allow",
+    ),
+  ).toBe(true)
+})
+
+test("#385/#383 partial persistence, receipt finalization after close, role rebind, and --resume", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-review-recover-"))
+  const dir = join(home, "example")
+  const parsed = parsePluginManifest(JSON.stringify(manifest))
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues))
+  mkdirSync(dir)
+  writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(manifest))
+  const db = openDatabase(join(home, "control.sqlite"))
+  db.createUser(user)
+  db.setThreadModel({
+    userId: user.id,
+    sessionId: "ses_parent",
+    providerId: "native",
+    modelId: "test",
+    effort: null,
+  })
+  const prompts = new Map<string, string>()
+  const verdicts = new Map<string, unknown>()
+  let created = 0
+  const upstream = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      const route = new URL(req.url).pathname
+      if (route === "/session/ses_parent")
+        return Response.json({ id: "ses_parent", title: "Creator" })
+      if (route === "/session/status") return Response.json({})
+      if (route === "/session") return Response.json({ id: `ses_${++created}` })
+      const id = route.split("/")[2] ?? ""
+      if (req.method === "PATCH") return Response.json({})
+      if (route.endsWith("/prompt_async")) {
+        const body = await req.json()
+        prompts.set(id, body.parts[0].text)
+        return new Response(null, { status: 204 })
+      }
+      if (route.endsWith("/message"))
+        return Response.json(
+          transcript(prompts.get(id) ?? "", verdicts.get(id) ?? report),
+        )
+      return new Response(null, { status: 404 })
+    },
+  })
+  const spies = [
+    spyOn(daemon, "resolveDesktopDaemon").mockResolvedValue({
+      ready: true,
+      phase: "running",
+      base: upstream.url.origin,
+      headers: { authorization: "test", "content-type": "application/json" },
+    }),
+    spyOn(local, "readLocalPluginManifest").mockResolvedValue({
+      path,
+      manifest: parsed.manifest,
+      readme: null,
+    }),
+    spyOn(docker, "opencodeExec").mockImplementation(async (_, args) => {
+      if (args[0] !== "python3") return { code: 0, stdout: "", stderr: "" }
+      const run = Bun.spawnSync([
+        ...args.slice(0, 4),
+        dir,
+        args[5] ? join(home, "snapshots") : "",
+      ])
+      return {
+        code: run.exitCode,
+        stdout: run.stdout.toString(),
+        stderr: run.stderr.toString(),
+      }
+    }),
+  ]
+  try {
+    const started = (await pluginCouncil(db, user, {
+      action: "start",
+      path,
+      from: "ses_parent",
+    })) as { councilId: string; members: { role: string; sessionId: string }[] }
+    const uiMember = started.members.find((m) => m.role === "UI/UX")!
+    // Make UI/UX return invalid JSON on first finish attempt while Security + Good practices approve.
+    verdicts.set(uiMember.sessionId, "not-an-object")
+    let failed: unknown = null
+    try {
+      await pluginCouncil(db, user, { action: "finish", path })
+    } catch (e) {
+      failed = e
+    }
+    expect(failed).toBeInstanceOf(Error)
+    const shown = (await pluginCouncil(db, user, {
+      action: "show",
+      path,
+    })) as {
+      found: boolean
+      lastAttempt: { diagnostics: { role: string; status: string; reason?: string }[] }
+      savedReports: Record<string, { approved: boolean }>
+    }
+    expect(shown.found).toBe(true)
+    expect(shown.savedReports.Security?.approved).toBe(true)
+    expect(shown.savedReports["Good practices"]?.approved).toBe(true)
+    expect(
+      shown.lastAttempt.diagnostics.find((d) => d.role === "UI/UX")?.reason,
+    ).toBe("invalid_json")
+
+    // Simulate membership churn (#383): replace UI/UX member with a new bound session.
+    db.clearCouncilMember(user.id, uiMember.sessionId)
+    const replacementId = "ses_replacement"
+    prompts.set(replacementId, prompts.get(uiMember.sessionId)!)
+    verdicts.set(replacementId, report)
+    db.setCouncilMember({
+      userId: user.id,
+      councilId: started.councilId,
+      sessionId: replacementId,
+      role: "UI/UX",
+      createdAt: Date.now(),
+      briefAt: Date.now(),
+    })
+    const finished = (await pluginCouncil(db, user, {
+      action: "finish",
+      path,
+    })) as { approvedAt?: number; members: { role: string; sessionId: string; reboundFrom?: string }[] }
+    expect(finished.approvedAt).toBeNumber()
+    expect(
+      finished.members.find((m) => m.role === "UI/UX")?.reboundFrom,
+    ).toBe(uiMember.sessionId)
+
+    // Even if council is closed before another finish call, receipt finalizes cleanly.
+    db.deleteCouncil(started.councilId, user.id)
+    const fromReceipt = (await pluginCouncil(db, user, {
+      action: "finish",
+      path,
+    })) as { source?: string; approvedAt?: number }
+    expect(fromReceipt.source).toBe("receipt")
+    expect(fromReceipt.approvedAt).toBeNumber()
+
+    // Test targeted --resume when only 1 role is missing on a closed council:
+    // clear UI/UX from savedReports and call resume — only UI/UX should spawn!
+    const rawReviews = JSON.parse(db.getSetting(`plugin_reviews:${user.id}`) ?? "[]")
+    delete rawReviews[0].approvedAt
+    delete rawReviews[0].outcome
+    delete rawReviews[0].savedReports["UI/UX"]
+    db.setSetting(`plugin_reviews:${user.id}`, JSON.stringify(rawReviews))
+    const resumed = (await pluginCouncil(db, user, {
+      action: "finish",
+      path,
+      resume: true,
+    })) as { resumed: boolean; resumedRoles: string[]; preservedRoles: string[] }
+    expect(resumed.resumed).toBe(true)
+    expect(resumed.resumedRoles).toEqual(["UI/UX"])
+    expect(resumed.preservedRoles).toEqual(["Security", "Good practices"])
+  } finally {
+    for (const spy of spies) spy.mockRestore()
+    upstream.stop(true)
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 20000)

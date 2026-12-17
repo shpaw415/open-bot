@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 export HOME=/home/agent
-mkdir -p /home/agent/workspace /home/agent/plugins-create /home/agent/.config/opencode/skills /home/agent/.local/bin /home/agent/.local/share/opencode /home/agent/.openviking /home/agent/.open-bot /tmp/.X11-unix /home/agent/.config/chromium /home/agent/.config/chromium-threads
+mkdir -p /home/agent/workspace /home/agent/plugins-create /home/agent/.config/opencode/skills /home/agent/.local/bin /home/agent/.local/share/opencode /home/agent/.openviking /home/agent/.open-bot /home/agent/.bun/install/cache /tmp/.X11-unix /tmp/opencode /home/agent/.config/chromium /home/agent/.config/chromium-threads
 # Per-thread screen claims and X sockets outlive a container restart (both
 # sit on the writable layer) while none of their processes do. A claim left
 # by the previous boot refused the display's next real owner on every ensure
@@ -104,7 +104,6 @@ cat > /home/agent/.openviking/ovcli.conf <<EOF
 {"url":"${OPENVIKING_URL}","api_key":"${OPENVIKING_API_KEY}","plugin":${ovcli_plugin}}
 EOF
 chmod 600 /home/agent/.openviking/ovcli.conf
-( bun /opt/open-bot/viking-knobs.ts >>/home/agent/.open-bot/viking-knobs.log 2>&1 || true ) &
 # A full recursive chown of the persistent home is slow (5 GB+), so only the
 # subtrees that root tooling writes get one on every boot. A volume restore
 # drops .open-bot/need-full-chown to request the whole-home pass.
@@ -131,6 +130,8 @@ find \
   /home/agent/.openviking \
   /home/agent/.local/share/opencode \
   /home/agent/plugins-create \
+  /home/agent/.bun \
+  /tmp/opencode \
   '(' ! -user agent -o ! -group agent ')' \
   -exec chown -h agent:agent {} +
 chmod 1777 /tmp/.X11-unix
@@ -191,6 +192,7 @@ rm -f /home/agent/.open-bot/apt-restore.done
   else
     echo "apt restore failed" >&2
   fi
+  chown agent:agent /home/agent/.open-bot/apt-restore.log /home/agent/.open-bot/apt-restore.done 2>/dev/null || true
 ) &
 # Daily disk housekeeping: stale thread browser profiles and package caches.
 # First pass 30 minutes after boot, then once a day. The script writes its
@@ -205,6 +207,8 @@ rm -f /home/agent/.open-bot/apt-restore.done
 run() {
   su -s /bin/sh agent -c "export HOME=/home/agent; $1"
 }
+# Run viking-knobs as agent (never as root with HOME=/home/agent, #387).
+( run "bun /opt/open-bot/viking-knobs.ts >>/home/agent/.open-bot/viking-knobs.log 2>&1" || true ) &
 # CLI subscription providers: merge the claude-code / muse-code /
 # antigravity entries into opencode.json (idempotent; registry lives in
 # the bridge module), then supervise the OpenAI-compatible bridge on
@@ -214,7 +218,7 @@ run() {
 run "bun /opt/open-bot/cli-bridge/apply-config.ts --boot" || true
 (
   while true; do
-    run "bun /opt/open-bot/cli-bridge/server.ts" >>/home/agent/.open-bot/cli-bridge-daemon.log 2>&1 || true
+    run "bun /opt/open-bot/cli-bridge/server.ts >>/home/agent/.open-bot/cli-bridge-daemon.log 2>&1" || true
     sleep 5
   done
 ) &
@@ -223,7 +227,7 @@ run "bun /opt/open-bot/cli-bridge/apply-config.ts --boot" || true
 # control plane. No-ops while disabled in ~/.config/open-bot/watchdog.json.
 (
   while true; do
-    run "bun /opt/open-bot/watchdog-daemon.ts" >>/home/agent/.open-bot/watchdog-daemon.log 2>&1 || true
+    run "bun /opt/open-bot/watchdog-daemon.ts >>/home/agent/.open-bot/watchdog-daemon.log 2>&1" || true
     sleep 5
   done
 ) &
@@ -253,6 +257,7 @@ run "ttyd -p 7681 -W -b /desktop/term bash" &
         && mv /tmp/oc-limits.json "$cfg" \
         && chown agent:agent "$cfg" \
         && touch "$flag" \
+        && chown agent:agent "$flag" \
         && pkill -TERM -f "opencode serve" || true
     fi
     sleep 2

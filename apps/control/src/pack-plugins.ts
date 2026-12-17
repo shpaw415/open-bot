@@ -23,6 +23,7 @@ import {
 } from "./pack-plugin-state"
 import { sha256 } from "./passwords"
 import {
+  buildPluginPageServer,
   fetchPluginArtifact,
   fixUiScriptOrder,
   PLUGIN_UI_FILE_NAME,
@@ -32,10 +33,16 @@ import {
   readLocalPluginFiles,
   readLocalPluginManifest,
 } from "./plugin-local"
-import { checkoutRevision, discardSnapshot } from "./plugin-revision"
+import { approvedSource } from "./plugin-council"
+import {
+  checkoutRevision,
+  discardSnapshot,
+  pluginRevision,
+} from "./plugin-revision"
 import { fetchDetail } from "./plugins"
 import {
   applyPluginInstall,
+  assertPluginCompatible,
   type PluginInstallOptions,
   reapplyPluginConfig,
   retryPluginSetup,
@@ -253,6 +260,35 @@ async function buildUi(userId: string, root: string, ui: string) {
   }
 }
 
+async function buildCheckoutPayload(
+  userId: string,
+  frozenPath: string,
+  manifest: PluginManifest,
+) {
+  const files = await readLocalPluginFiles(userId, frozenPath, manifest)
+  const guide = await readLocalPluginConfigGuide(userId, frozenPath)
+  const pageEntry = manifest.dashboard?.pages?.entry
+  if (pageEntry) {
+    const declared = manifest.files ?? []
+    const staged = files.flatMap((item) => {
+      const decl = declared.find((d) => d.name === item.name)
+      return decl
+        ? [{ name: item.name, source: decl.source, content: item.content, exec: item.exec }]
+        : []
+    })
+    const bundled = buildPluginPageServer(staged, pageEntry)
+    for (const item of files) {
+      if (item.name === pageEntry) item.content = bundled
+    }
+  }
+  const ui = manifest.dashboard?.pages?.ui
+  if (ui) files.push(await buildUi(userId, frozenPath, ui))
+  const raw = JSON.stringify({ manifest, files, guide })
+  if (Buffer.byteLength(raw) > 40 * 1024 * 1024)
+    throw new HttpError(413, "Plugin snapshot exceeds 40 MiB", "pack_size")
+  return raw
+}
+
 async function localPayload(row: InstalledPlugin) {
   const { userId, pluginId: id, version } = row
   const manifest = checkManifest(row.manifest, { id, version })
@@ -276,48 +312,185 @@ async function localPayload(row: InstalledPlugin) {
         "Checkout changed; reinstall before snapshotting",
         "pack_checkout",
       )
-    const files = await readLocalPluginFiles(userId, path, manifest)
-    const guide = await readLocalPluginConfigGuide(userId, path)
-    const ui = manifest.dashboard?.pages?.ui
-    if (ui) files.push(await buildUi(userId, path, ui))
-    const raw = JSON.stringify({ manifest, files, guide })
-    if (Buffer.byteLength(raw) > 40 * 1024 * 1024)
-      throw new HttpError(413, "Plugin snapshot exceeds 40 MiB", "pack_size")
-    return raw
+    return await buildCheckoutPayload(userId, path, manifest)
   } finally {
     await discardSnapshot(userId, path)
   }
 }
 
-export async function snapshotPlugin(
+export type SnapshotSource =
+  | { kind: "id"; id: string }
+  | { kind: "path"; path: string }
+
+export function parseSnapshotSource(source: unknown): SnapshotSource {
+  let raw: string | null = null
+  if (typeof source === "string") raw = source.trim()
+  else if (
+    source &&
+    typeof source === "object" &&
+    !Array.isArray(source) &&
+    typeof (source as { path?: unknown }).path === "string"
+  )
+    raw = (source as { path: string }).path.trim()
+  if (!raw)
+    throw new HttpError(
+      400,
+      "Expected snapshot source as an installed plugin ID or checkout path under /home/agent/plugins-create/",
+      "pack_snapshot_source",
+    )
+  if (raw.startsWith("~/")) raw = `/home/agent/${raw.slice(2)}`
+  if (raw.startsWith("/")) return { kind: "path", path: raw }
+  return { kind: "id", id: raw }
+}
+
+export type SnapshotPreview = {
+  kind: "installed" | "checkout"
+  id: string
+  version: string
+  path?: string
+  revision?: string
+}
+
+export async function resolveSnapshotPreview(
   db: Db,
   userId: string,
-  id: string,
-): Promise<PackPlugin> {
+  source: unknown,
+  agent = false,
+): Promise<SnapshotPreview> {
+  const user = db.userById(userId)
+  if (teamMode(db) !== "team" || user?.role !== "admin" || user.disabled)
+    throw new HttpError(403, "Team administrator required", "pack_admin")
+  const parsed = parseSnapshotSource(source)
+  if (parsed.kind === "path") {
+    const rev = agent
+      ? await approvedSource(db, userId, parsed.path, false)
+      : await pluginRevision(userId, parsed.path, false)
+    const manifest = checkManifest(rev.manifest, {
+      id: rev.manifest.id,
+      version: rev.manifest.version,
+    })
+    assertPluginCompatible(manifest)
+    checkPin({ id: manifest.id, version: manifest.version })
+    return {
+      kind: "checkout",
+      id: manifest.id,
+      version: manifest.version,
+      path: rev.path,
+      revision: rev.revision,
+    }
+  }
+  const row = db.installedPlugin(userId, parsed.id)
+  if (!row)
+    throw new HttpError(404, "Plugin not installed", "plugin_not_found")
+  return { kind: "installed", id: row.pluginId, version: row.version }
+}
+
+export type PreparedSnapshot = {
+  pin: PackPlugin
+  manifest?: PluginManifest
+  staged?: { key: string; raw: string }
+}
+
+export function validatePackPluginSettings(
+  manifest: PluginManifest,
+  settings: PackPlugin["settings"],
+) {
+  for (const [key, rule] of Object.entries(settings ?? {})) {
+    const field = manifest.configs?.find((x) => x.key === key)
+    if (
+      !field ||
+      configIsSecret(field) ||
+      !validateConfigValue(field, rule.value).ok
+    )
+      throw new HttpError(
+        400,
+        `Invalid pack plugin setting "${key}" for ${manifest.id}@${manifest.version}`,
+        "pack_plugin_settings",
+      )
+  }
+}
+
+export async function prepareSnapshotPlugin(
+  db: Db,
+  userId: string,
+  source: unknown,
+  options?: { agent?: boolean; deferStore?: boolean },
+): Promise<PreparedSnapshot> {
   return serializePlugins(userId, async () => {
     const user = db.userById(userId)
     if (teamMode(db) !== "team" || user?.role !== "admin" || user.disabled)
       throw new HttpError(403, "Team administrator required", "pack_admin")
+    const parsed = parseSnapshotSource(source)
+    if (parsed.kind === "path") {
+      const rev = options?.agent
+        ? await approvedSource(db, userId, parsed.path, true)
+        : await pluginRevision(userId, parsed.path, true)
+      const frozenPath = rev.snapshot
+      if (!frozenPath)
+        throw new HttpError(409, "Cannot freeze checkout", "pack_checkout")
+      try {
+        const manifest = checkManifest(rev.manifest, {
+          id: rev.manifest.id,
+          version: rev.manifest.version,
+        })
+        assertPluginCompatible(manifest)
+        const raw = await buildCheckoutPayload(userId, frozenPath, manifest)
+        const snapshot = sha256(raw)
+        const pin: PackPlugin = {
+          id: manifest.id,
+          version: manifest.version,
+          snapshot,
+        }
+        checkPin(pin)
+        const key = `pack_snapshot:${snapshot}`
+        if (!options?.deferStore) db.setSetting(key, raw)
+        return {
+          pin,
+          manifest,
+          ...(options?.deferStore ? { staged: { key, raw } } : {}),
+        }
+      } finally {
+        await discardSnapshot(userId, frozenPath)
+      }
+    }
+    const id = parsed.id
     const row = db.installedPlugin(userId, id)
     if (!row)
       throw new HttpError(404, "Plugin not installed", "plugin_not_found")
-    const pin = { id, version: row.version }
+    const pin: PackPlugin = { id, version: row.version }
     if (row.source === "marketplace") {
       checkPin(pin)
-      await marketplaceRelease(db, pin)
-      return pin
+      const release = await marketplaceRelease(db, pin)
+      return { pin, manifest: release.manifest }
     }
     const state = managedPlugin(db, userId, id)
     if (state?.snapshot && !row.localPath) {
-      const p = { ...pin, snapshot: state.snapshot }
+      const p: PackPlugin = { ...pin, snapshot: state.snapshot }
       validatePackPlugin(db, p)
-      return p
+      const existing = frozenPlugin(db, state.snapshot, id, row.version)
+      return { pin: p, manifest: existing.manifest }
     }
     const raw = await localPayload(row)
     const snapshot = sha256(raw)
-    db.setSetting(`pack_snapshot:${snapshot}`, raw)
-    return { ...pin, snapshot }
+    const key = `pack_snapshot:${snapshot}`
+    if (!options?.deferStore) db.setSetting(key, raw)
+    return {
+      pin: { ...pin, snapshot },
+      manifest: checkManifest(row.manifest, { id, version: row.version }),
+      ...(options?.deferStore ? { staged: { key, raw } } : {}),
+    }
   })
+}
+
+export async function snapshotPlugin(
+  db: Db,
+  userId: string,
+  source: unknown,
+): Promise<PackPlugin> {
+  const prepared = await prepareSnapshotPlugin(db, userId, source, {
+    deferStore: false,
+  })
+  return prepared.pin
 }
 
 function conflict(id: string, a: string, b: string) {

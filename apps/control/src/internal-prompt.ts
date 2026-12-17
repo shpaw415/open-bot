@@ -50,6 +50,9 @@ const INTERNAL_PROMPT_PREFIXES = [
   /^\[teammate update from \S+\] /,
   // A replaced screen (notifyScreenReplaced in screens.ts).
   /^\[screen\] This thread's screen was re-provisioned: /,
+  // Bounded screen capacity wait queue notices (#377).
+  /^\[screen\] A screen slot freed up and is ready for this thread\./,
+  /^\[screen\] Bounded screen wait timed out without a free slot\./,
   /^\[secret request\] sr_[a-f0-9-]+: /,
 ]
 

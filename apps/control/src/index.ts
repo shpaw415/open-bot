@@ -45,6 +45,10 @@ import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks, dispatchPluginLifecycle } from "./plugin-hooks"
+import {
+  dispatchScreenCapacityWake,
+  registerScreenHub,
+} from "./screens"
 import { messageEvents } from "./message-events"
 import { syncInference } from "./plugin-providers"
 import {
@@ -143,9 +147,11 @@ const hub: EventHub = new EventHub(
     dispatchDelegationWakes(db, userId, event, hub)
     dispatchThreadQueueFlush(db, hub, userId, event)
     dispatchPermissionAsks(db, hub, userId, event)
+    dispatchScreenCapacityWake(db, hub, userId, event)
   },
   notifyMiddleware,
 )
+registerScreenHub(hub)
 function scheduleBriefRecovery(userId: string) {
   const boot = Date.now()
   const attempt = async (remaining: number) => {

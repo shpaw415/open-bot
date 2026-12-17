@@ -9,7 +9,7 @@ import {
   turnEndStalled,
 } from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
-import { desktopPhase, endpoint } from "./docker"
+import { desktopPhase, endpoint, opencodeExec } from "./docker"
 import {
   stepLimitReached,
   storedThreadAgent,
@@ -18,6 +18,7 @@ import {
 } from "./effort"
 import type { EventHub } from "./events"
 import { builtins } from "./personas"
+import { reviewForCouncil, VIEW_DIR_PATTERN } from "./plugin-review-state"
 import { type DesktopProcess, desktopProcesses } from "./processes"
 import { fetchSessionStatusMap, sessionObservation } from "./session-state"
 import {
@@ -573,8 +574,33 @@ async function closeCouncil(
   if (!council)
     return json({ deleted: [], skipped: [], closed: true, alreadyGone: true })
   const rows = db.councilMembers(user.id, council.id)
+  if (!force && council.id.startsWith("plugin-review:")) {
+    const review = reviewForCouncil(db, user.id, council.id)
+    if (
+      review &&
+      !review.approvedAt &&
+      review.outcome?.revision !== review.revision
+    ) {
+      return json(
+        {
+          error: `Plugin review evidence for ${review.name} is not recorded yet. Run ob-plugin council finish ${review.path} first (or pass --force to discard).`,
+          code: "review_evidence_unrecorded",
+          council: review.name,
+          path: review.path,
+        },
+        409,
+      )
+    }
+  }
   if (rows.length === 0) {
     db.deleteCouncil(council.id, user.id)
+    const viewDir = council.id.startsWith("plugin-review:")
+      ? reviewForCouncil(db, user.id, council.id)?.viewDir
+      : undefined
+    if (viewDir && VIEW_DIR_PATTERN.test(viewDir))
+      await opencodeExec(user.id, ["rm", "-rf", "--", viewDir], 10_000).catch(
+        () => {},
+      )
     hub.emit(user.id, { type: "councils.changed" })
     hub.emit(user.id, { type: "threads.changed" })
     return json({ deleted: [], skipped: [], closed: true })
@@ -676,7 +702,16 @@ async function closeCouncil(
       })
   }
   const closed = remaining.length === 0
-  if (closed) db.deleteCouncil(council.id, user.id)
+  if (closed) {
+    db.deleteCouncil(council.id, user.id)
+    const viewDir = council.id.startsWith("plugin-review:")
+      ? reviewForCouncil(db, user.id, council.id)?.viewDir
+      : undefined
+    if (viewDir && VIEW_DIR_PATTERN.test(viewDir))
+      await opencodeExec(user.id, ["rm", "-rf", "--", viewDir], 10_000).catch(
+        () => {},
+      )
+  }
   hub.emit(user.id, { type: "councils.changed" })
   hub.emit(user.id, { type: "threads.changed" })
   return json({ deleted, skipped, closed })

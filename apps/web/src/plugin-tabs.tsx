@@ -75,8 +75,10 @@ import {
   type PluginCardSpec,
   PluginCards,
   type PluginsStatus,
+  usePluginVaultCreateSlugs,
   usePluginVoicePermission,
 } from "./plugin-ui"
+import { usePluginVaultDialog } from "./plugin-vault-dialog"
 import { usePluginWindow, WindowContext } from "./plugin-window"
 import { PARAM_PLUGIN_PATH } from "./routes"
 import Stack from "./stack"
@@ -115,6 +117,7 @@ export type PluginTab = {
   installId?: string
   statusCommands?: string[]
   resources?: string[]
+  vaultCreate?: string[]
 }
 
 export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
@@ -126,6 +129,7 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
         pluginId: plugin.pluginId,
         installId: plugin.id,
         resources:plugin.manifest.dashboard?.resources,
+        vaultCreate: plugin.manifest.permissions?.vaultCreate,
         statusCommands: plugin.manifest.dashboard?.contributions?.filter(c => c.slot === "home.widget" || c.slot === "status.tray").map(c => c.command),
         pluginName: plugin.name,
         pluginDescription: plugin.description,
@@ -1207,8 +1211,14 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   launchRef.current = launch
   const host = useContext(WindowContext)
   const handoffHost = useContext(Handoff)
-  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice })
-  bridgeHost.current = { tab, identity, host, handoffHost, voice }
+  const vaultCreateSlugs = usePluginVaultCreateSlugs(
+    identity,
+    tab.pluginId,
+    tab.installId,
+  )
+  const hasVaultRequest = !passive && vaultCreateSlugs.length > 0
+  const bridgeHost = useRef({ tab, identity, host, handoffHost, voice, hasVaultRequest })
+  bridgeHost.current = { tab, identity, host, handoffHost, voice, hasVaultRequest }
   const followedThread = launch?.threadId || ""
   const theme = useContext(FrameTheme)
   const themeRef = useRef(theme)
@@ -1254,6 +1264,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       "floating.resize", "floating.hide", "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange")
     if (identity && tab.installId && tab.pluginId) {
       if (bridgeHost.current.voice) capabilities.push("voice", "voice.availability", "voice.start")
+      if (bridgeHost.current.hasVaultRequest) capabilities.push("vault", "vault.request")
       capabilities.push("apps", "apps.request", "apps.handle")
       capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
       if (host) {
@@ -1275,7 +1286,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     if (resources.length) capabilities.push("resources", ...resources.map(name => `resources.${name}`))
     postToFrame({ source: "open-bot-shell", type: "ob-capabilities", capabilities })
   }, [postToFrame])
-  useEffect(postCapabilities, [postCapabilities, voice])
+  useEffect(postCapabilities, [postCapabilities, voice, hasVaultRequest])
   const postContext = useCallback(() => {
     const context = pluginFrameContext(
       tab.pluginId,
@@ -1293,6 +1304,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   // Send updated conversation context before any one-shot input for it.
   const review = usePluginHandoff(tab, launch, frameRef, src)
   const intentReview = usePluginIntents(tab, identity, frameRef, phase === "ready" ? src : "", Boolean(onPaneWidth))
+  const vaultDialog = usePluginVaultDialog(tab, identity, frameRef, phase === "ready" ? src : "", isolated, passive)
   useResourceFrame(tab, frameRef, src)
   const onNavigateRef = useRef(onNavigate)
   onNavigateRef.current = onNavigate
@@ -1664,6 +1676,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     <Box sx={{ height: "100%", width: "100%", position: "relative" }}>
       {review}
       {intentReview}
+      {vaultDialog}
       {mediaAsk ? (
         <Stack
           direction="row"

@@ -308,3 +308,45 @@ test("the protected-vault request body is unchanged", async () => {
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("#380 capabilities prints supported flags and unknown flags surface refresh guidance", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-secret-caps-"))
+  fakeCurl(home)
+  try {
+    const caps = await run(home, ["capabilities"])
+    expect(caps.code, caps.stderr).toBe(0)
+    const parsed = JSON.parse(caps.stdout) as {
+      cli: string
+      capabilities: string[]
+      requestFlags: string[]
+      commands: string[]
+    }
+    expect(parsed.cli).toBe("ob-secret")
+    expect(parsed.capabilities).toContain("custom-slots")
+    expect(parsed.requestFlags).toEqual(
+      expect.arrayContaining(["--destination", "--method", "--expires-in"]),
+    )
+    expect(parsed.commands).toContain("capabilities")
+
+    const badFlag = await run(home, [
+      "request",
+      "--session",
+      "ses_a",
+      "--operation",
+      "vault.store",
+      "--future-flag",
+      "val",
+    ])
+    expect(badFlag.code).toBe(2)
+    expect(badFlag.stderr).toContain("unknown flag")
+    expect(badFlag.stderr).toContain("--destination")
+    expect(badFlag.stderr).toContain("bun run images && bun run update")
+
+    const badCmd = await run(home, ["unknown-subcmd"])
+    expect(badCmd.code).toBe(2)
+    expect(badCmd.stderr).toContain("unknown command")
+    expect(badCmd.stderr).toContain("bun run images && bun run update")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
