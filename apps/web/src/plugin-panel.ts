@@ -8,7 +8,11 @@ import {
   workspacePath,
 } from "./routes"
 import { buildSplitUrl, parseSplit, stripSplit } from "./split"
-import type { ThreadInfo } from "./thread-info"
+import type {
+  ThreadFolderInfo,
+  ThreadInfo,
+  ThreadProjectInfo,
+} from "./thread-info"
 
 /**
  * A plugin page opened beside a conversation.
@@ -182,7 +186,13 @@ export function followPluginPanels(fullUrl: string): string {
 export type PluginFrameContext = {
   plugin: { id: string }
   action: { id: string | null }
-  thread: { id: string; title: string; persona: string | null } | null
+  thread: {
+    id: string
+    title: string
+    persona: string | null
+    folder: ThreadFolderInfo | null
+    project: ThreadProjectInfo | null
+  } | null
 }
 
 export function pluginFrameContext(
@@ -199,6 +209,8 @@ export function pluginFrameContext(
           id: threadId,
           title: (info?.title ?? "").slice(0, 500),
           persona: info?.persona ?? null,
+          folder: info?.folder ?? null,
+          project: info?.project ?? null,
         }
       : null,
   }
@@ -223,6 +235,27 @@ export function pluginFrameQuery(
       url.searchParams.set("obtitle", context.thread.title)
     if (context.thread.persona) {
       url.searchParams.set("obpersona", context.thread.persona)
+    }
+    if (context.thread.folder) {
+      if (context.thread.folder.id) {
+        url.searchParams.set("obfolderid", context.thread.folder.id)
+      }
+      if (context.thread.folder.name) {
+        url.searchParams.set("obfolder", context.thread.folder.name)
+      }
+    }
+    if (context.thread.project?.slug) {
+      url.searchParams.set("obproject", context.thread.project.slug)
+      if (context.thread.project.id) {
+        url.searchParams.set("obprojectid", context.thread.project.id)
+      }
+      if (context.thread.project.name) {
+        url.searchParams.set("obprojectname", context.thread.project.name)
+      }
+      url.searchParams.set(
+        "obprojectinherited",
+        context.thread.project.inherited ? "1" : "0",
+      )
     }
   }
   const absolute = url.toString()

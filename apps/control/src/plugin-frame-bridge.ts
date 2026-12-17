@@ -29,41 +29,83 @@
 // Values a header can carry whatever the thread's title holds: UTF-8,
 // percent-encoded, bounded.
 import { PLUGIN_API_VERSION } from "@open-bot/plugin-kit"
+import type { ResolvedThreadContext } from "./viking-projects"
 
 export const THREAD_HEADER = "x-open-bot-thread"
 export const THREAD_TITLE_HEADER = "x-open-bot-thread-title"
 export const THREAD_PERSONA_HEADER = "x-open-bot-thread-persona"
+export const THREAD_FOLDER_ID_HEADER = "x-open-bot-thread-folder-id"
+export const THREAD_FOLDER_HEADER = "x-open-bot-thread-folder"
+export const THREAD_PROJECT_HEADER = "x-open-bot-thread-project"
+export const THREAD_PROJECT_ID_HEADER = "x-open-bot-thread-project-id"
+export const THREAD_PROJECT_NAME_HEADER = "x-open-bot-thread-project-name"
+export const THREAD_PROJECT_INHERITED_HEADER =
+  "x-open-bot-thread-project-inherited"
+export const THREAD_PROJECT_HEADERS = [
+  THREAD_FOLDER_ID_HEADER,
+  THREAD_FOLDER_HEADER,
+  THREAD_PROJECT_HEADER,
+  THREAD_PROJECT_ID_HEADER,
+  THREAD_PROJECT_NAME_HEADER,
+  THREAD_PROJECT_INHERITED_HEADER,
+]
 export const THREAD_HEADERS = [
   THREAD_HEADER,
   THREAD_TITLE_HEADER,
   THREAD_PERSONA_HEADER,
+  ...THREAD_PROJECT_HEADERS,
 ]
 
 export const THREAD_ID_MAX = 200
 export const THREAD_TITLE_MAX = 500
 const ENCODED_MAX = 1800
 
+export function validThreadIdHeader(raw: string | null | undefined): string {
+  const value = (raw ?? "").trim()
+  if (!value || value.length > THREAD_ID_MAX || !/^[!-~]+$/.test(value)) {
+    return ""
+  }
+  return value
+}
+
 /**
  * The conversation a frame's request says it is for. Only the frame proxy
  * forwards these (the public endpoint and the direct page proxy drop
  * them): they are the page's own statement, for its own page server.
  */
-export function threadContextOf(
-  headers: Headers,
-): { thread: string; title: string; persona: string } | null {
-  const thread = (headers.get(THREAD_HEADER) ?? "").trim()
-  if (
-    !thread ||
-    thread.length > THREAD_ID_MAX ||
-    // Printable ASCII without spaces — what a header value can be.
-    !/^[!-~]+$/.test(thread)
-  ) {
-    return null
-  }
+export function threadContextOf(headers: Headers): {
+  thread: string
+  title: string
+  persona: string
+  folderId?: string
+  folder?: string
+  project?: string
+  projectId?: string
+  projectName?: string
+  projectInherited?: "1" | "0"
+} | null {
+  const thread = validThreadIdHeader(headers.get(THREAD_HEADER))
+  if (!thread) return null
+  const folderId = validThreadIdHeader(headers.get(THREAD_FOLDER_ID_HEADER))
+  const folder = bounded(headers.get(THREAD_FOLDER_HEADER))
+  const project = validThreadIdHeader(headers.get(THREAD_PROJECT_HEADER))
+  const projectId = validThreadIdHeader(headers.get(THREAD_PROJECT_ID_HEADER))
+  const projectName = bounded(headers.get(THREAD_PROJECT_NAME_HEADER))
+  const inheritedRaw = (
+    headers.get(THREAD_PROJECT_INHERITED_HEADER) ?? ""
+  ).trim()
+  const projectInherited =
+    inheritedRaw === "1" || inheritedRaw === "0" ? inheritedRaw : undefined
   return {
     thread,
     title: bounded(headers.get(THREAD_TITLE_HEADER)),
     persona: bounded(headers.get(THREAD_PERSONA_HEADER)),
+    ...(folderId ? { folderId } : {}),
+    ...(folder ? { folder } : {}),
+    ...(project ? { project } : {}),
+    ...(projectId ? { projectId } : {}),
+    ...(projectName ? { projectName } : {}),
+    ...(project && projectInherited ? { projectInherited } : {}),
   }
 }
 
@@ -81,6 +123,48 @@ export function applyThreadContext(
   headers.set(THREAD_HEADER, context.thread)
   if (context.title) headers.set(THREAD_TITLE_HEADER, context.title)
   if (context.persona) headers.set(THREAD_PERSONA_HEADER, context.persona)
+  if (context.folderId) headers.set(THREAD_FOLDER_ID_HEADER, context.folderId)
+  if (context.folder) headers.set(THREAD_FOLDER_HEADER, context.folder)
+  if (context.project) headers.set(THREAD_PROJECT_HEADER, context.project)
+  if (context.projectId)
+    headers.set(THREAD_PROJECT_ID_HEADER, context.projectId)
+  if (context.projectName)
+    headers.set(THREAD_PROJECT_NAME_HEADER, context.projectName)
+  if (context.project && context.projectInherited) {
+    headers.set(THREAD_PROJECT_INHERITED_HEADER, context.projectInherited)
+  }
+}
+
+/**
+ * Overwrite folder/project headers with the control plane's authoritative
+ * resolution for the signed-in user and thread so stale or spoofed client
+ * values never reach a plugin page server.
+ */
+export function applyResolvedThreadProjectHeaders(
+  headers: Headers,
+  resolved: ResolvedThreadContext,
+) {
+  for (const name of THREAD_PROJECT_HEADERS) headers.delete(name)
+  if (resolved.folder) {
+    const folderId = validThreadIdHeader(resolved.folder.id)
+    if (folderId) headers.set(THREAD_FOLDER_ID_HEADER, folderId)
+    const folderName = bounded(encodeURIComponent(resolved.folder.name))
+    if (folderName) headers.set(THREAD_FOLDER_HEADER, folderName)
+  }
+  if (resolved.project) {
+    const slug = validThreadIdHeader(resolved.project.slug)
+    const id = validThreadIdHeader(resolved.project.id)
+    if (slug) {
+      headers.set(THREAD_PROJECT_HEADER, slug)
+      if (id) headers.set(THREAD_PROJECT_ID_HEADER, id)
+      const name = bounded(encodeURIComponent(resolved.project.name))
+      if (name) headers.set(THREAD_PROJECT_NAME_HEADER, name)
+      headers.set(
+        THREAD_PROJECT_INHERITED_HEADER,
+        resolved.project.inherited ? "1" : "0",
+      )
+    }
+  }
 }
 
 const SCRIPT = `(function(){
@@ -90,6 +174,12 @@ var query = new URLSearchParams(location.search);
 var pluginId = query.get("obplugin") || "";
 var actionId = query.get("obaction") || "";
 var threadId = query.get("obthread") || "";
+var folderId = query.get("obfolderid") || "";
+var folderName = query.get("obfolder") || "";
+var projectSlug = query.get("obproject") || "";
+var projectId = query.get("obprojectid") || "";
+var projectName = query.get("obprojectname") || "";
+var projectInherited = query.get("obprojectinherited") === "1";
 var context = {
   plugin: { id: pluginId || null },
   action: { id: actionId || null },
@@ -98,6 +188,17 @@ var context = {
         id: threadId,
         title: query.get("obtitle") || "",
         persona: query.get("obpersona") || null,
+        folder: folderId || folderName
+          ? { id: folderId, name: folderName }
+          : null,
+        project: projectSlug
+          ? {
+              id: projectId,
+              slug: projectSlug,
+              name: projectName || projectSlug,
+              inherited: projectInherited,
+            }
+          : null,
       }
     : null,
 };
@@ -475,6 +576,25 @@ function contextHeaders(set) {
     "x-open-bot-thread-persona",
     encodeURIComponent(context.thread.persona || ""),
   );
+  if (context.thread.folder) {
+    set("x-open-bot-thread-folder-id", context.thread.folder.id || "");
+    set(
+      "x-open-bot-thread-folder",
+      encodeURIComponent(context.thread.folder.name || ""),
+    );
+  }
+  if (context.thread.project && context.thread.project.slug) {
+    set("x-open-bot-thread-project", context.thread.project.slug);
+    set("x-open-bot-thread-project-id", context.thread.project.id || "");
+    set(
+      "x-open-bot-thread-project-name",
+      encodeURIComponent(context.thread.project.name || ""),
+    );
+    set(
+      "x-open-bot-thread-project-inherited",
+      context.thread.project.inherited ? "1" : "0",
+    );
+  }
 }
 function isEmpty(value) {
   return value === undefined || value === null || value === "";

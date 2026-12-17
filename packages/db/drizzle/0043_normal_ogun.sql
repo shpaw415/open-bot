@@ -1,0 +1,1 @@
+ALTER TABLE `thread_dirs` ADD `project_id` text;

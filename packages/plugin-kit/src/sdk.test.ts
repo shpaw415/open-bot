@@ -74,6 +74,10 @@ function contract(api: OpenBot) {
   api.storage.keys("thread") satisfies Promise<string[]>
   api.storage.get<string>("draft") satisfies Promise<string | null>
   api.lifecycle.on("beforeClose", () => {})()
+  const projectSlug: string | undefined = api.context.thread?.project?.slug
+  const folderName: string | undefined = api.context.thread?.folder?.name
+  void projectSlug
+  void folderName
   // @ts-expect-error No global scope
   api.storage.keys("global")
   // @ts-expect-error Only JSON values

@@ -169,6 +169,7 @@ async function projectItems(db: Db, userId: string): Promise<RefItem[]> {
       hint: `the project root directory is ${project.path} in the desktop container; create, read and edit files there`,
     }
   })
+  const sharedViking = sharedVikingActive(db)
   const shared: RefItem[] = resolveUserSharedProjectMounts(db, userId).map(
     (mount) => {
       const aliases = new Set<string>([mount.slug])
@@ -180,14 +181,17 @@ async function projectItems(db: Db, userId: string): Promise<RefItem[]> {
         : mount.readOnly
           ? `shared, ${mount.role} read-only`
           : `shared, ${mount.role} read-write`
+      const memoryHint = sharedViking
+        ? `; shared OpenViking project memory lives under viking://resources/projects/${mount.slug}/ — focus this thread on it with openviking_select_project(project="${mount.slug}", session_id="<id>") or \`ob-viking use ${mount.slug} --session <id>\``
+        : ""
       return {
         id: sharedProjectApiId(mount.projectId),
         name: mount.name,
         aliases: [...aliases],
         detail: `shared project directory ${mount.mountPath} (${accessLabel})`,
         hint: mount.readOnly
-          ? `the shared company project directory is ${mount.mountPath} in the desktop container (mounted read-only for your role; read files there)`
-          : `the shared company project directory is ${mount.mountPath} in the desktop container (synced live with team members who have access; create, read and edit files there)`,
+          ? `the shared company project directory is ${mount.mountPath} in the desktop container (mounted read-only for your role; read files there)${memoryHint}`
+          : `the shared company project directory is ${mount.mountPath} in the desktop container (synced live with team members who have access; create, read and edit files there)${memoryHint}`,
       }
     },
   )

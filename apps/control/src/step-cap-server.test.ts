@@ -674,3 +674,137 @@ test("#361: the agent model list and council start agree on the active Codex acc
       db.setModel(user.id, desktop.selectedProvider, desktop.selectedModel)
   }
 })
+
+describe("team project memory on a new dashboard thread", () => {
+  test("binds the picked project at creation and refuses one the user cannot see", async () => {
+    const { saveTeamConfig } = await import("./team")
+    saveTeamConfig(db, {
+      mode: "team",
+      sharedViking: {
+        enabled: true,
+        deployment: "managed",
+        companyWritePolicy: "admin",
+        autoRecallProjects: true,
+      },
+      // The desktop start resolves the shared Viking spec; a ready custom
+      // endpoint keeps this test on the create route, not the model setup.
+      providers: {
+        viking: {
+          embedProvider: "custom-openai-compatible",
+          baseURL: "https://viking.example/v1",
+          apiKey: "test-key",
+          embedModel: "text-embedding-3-small",
+          embedDimension: "1024",
+          vlmSource: "custom",
+          vlmModel: "gpt-4o-mini",
+        },
+      },
+    })
+    try {
+      const now = Date.now()
+      const project = (
+        id: string,
+        slug: string,
+        name: string,
+        visibility: "company" | "restricted",
+      ) =>
+        db.createVikingProject({
+          id,
+          slug,
+          name,
+          description: "",
+          visibility,
+          accountId: `proj_${slug}`,
+          createdBy: user.id,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+        })
+      project("p-billing", "billing", "Billing Platform", "company")
+      project("p-secret", "secret", "Secret", "restricted")
+      const cookie = await login()
+
+      // The project pick rides the session-create body: the binding exists
+      // before the first prompt, whose system line names the project.
+      const bound = await call("/api/opencode/session", {
+        method: "POST",
+        cookie,
+        body: { projectId: "billing" },
+      })
+      expect(bound.status).toBe(201)
+      const thread = (await bound.json()) as { id: string }
+      expect(db.threadVikingProject(user.id, thread.id)).toMatchObject({
+        projectId: "p-billing",
+      })
+      prompts.length = 0
+      const sent = await call(`/api/opencode/session/${thread.id}/message`, {
+        method: "POST",
+        cookie,
+        body: { parts: [{ type: "text", text: "hello" }] },
+      })
+      expect(sent.status).toBe(200)
+      expect(String(prompts[0]?.system)).toContain("Billing Platform")
+
+      // An inaccessible project is refused before any session is created.
+      const count = created
+      const refused = await call("/api/opencode/session", {
+        method: "POST",
+        cookie,
+        body: { projectId: "secret" },
+      })
+      expect(refused.status).toBe(404)
+      expect(created).toBe(count)
+
+      // Non-string projectId returns 400 without creating a session.
+      const badType = await call("/api/opencode/session", {
+        method: "POST",
+        cookie,
+        body: { projectId: 123 },
+      })
+      expect(badType.status).toBe(400)
+      expect(created).toBe(count)
+
+      // Creating a session in a project folder (dirId only) inherits that
+      // folder's project on the very first prompt.
+      const dirRes = await call("/api/thread-dirs", {
+        method: "POST",
+        cookie,
+        body: { name: "Billing folder", projectId: "billing" },
+      })
+      expect(dirRes.status).toBe(201)
+      const dir = (await dirRes.json()) as { id: string }
+      const folderBound = await call("/api/opencode/session", {
+        method: "POST",
+        cookie,
+        body: { dirId: dir.id },
+      })
+      expect(folderBound.status).toBe(201)
+      const folderThread = (await folderBound.json()) as { id: string }
+      prompts.length = 0
+      const folderPrompt = await call(
+        `/api/opencode/session/${folderThread.id}/message`,
+        {
+          method: "POST",
+          cookie,
+          body: { parts: [{ type: "text", text: "first turn" }] },
+        },
+      )
+      expect(folderPrompt.status).toBe(200)
+      expect(String(prompts[0]?.system)).toContain("Billing Platform")
+      expect(String(prompts[0]?.system)).toContain("inherited from its folder")
+
+      // Outside shared OpenViking, passing projectId is refused with 400.
+      saveTeamConfig(db, { mode: "personal" })
+      const countBeforePersonal = created
+      const personalRefused = await call("/api/opencode/session", {
+        method: "POST",
+        cookie,
+        body: { projectId: "billing" },
+      })
+      expect(personalRefused.status).toBe(400)
+      expect(created).toBe(countBeforePersonal)
+    } finally {
+      saveTeamConfig(db, { mode: "personal" })
+    }
+  })
+})

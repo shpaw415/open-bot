@@ -15,11 +15,14 @@ import { instanceLanguage } from "./language"
 import { randomToken } from "./passwords"
 import { PLUGIN_UI_FILE_NAME } from "./plugin-artifact"
 import {
+  applyResolvedThreadProjectHeaders,
   applyThreadContext,
   pluginFrameBridge,
   THREAD_HEADERS,
   threadContextOf,
+  validThreadIdHeader,
 } from "./plugin-frame-bridge"
+import { resolveThreadFolderAndProject } from "./viking-projects"
 import {
   frameNoticeHtml,
   rewritePreviewCss,
@@ -2182,7 +2185,13 @@ export async function handlePluginActionBadge(
       undefined,
       state.ownerToken,
     )
-    if (thread) upstream.set("x-open-bot-thread", thread)
+    if (thread) {
+      upstream.set("x-open-bot-thread", thread)
+      applyResolvedThreadProjectHeaders(
+        upstream,
+        resolveThreadFolderAndProject(db, user, thread),
+      )
+    }
     const res = await fetch(target, {
       headers: upstream,
       redirect: "error",
@@ -2431,7 +2440,20 @@ export async function proxyPluginPageFrame(
     state.ownerToken,
     grant.contextId,
   )
-  applyThreadContext(upstreamHeaders, threadContextOf(req.headers))
+  const frameThread = threadContextOf(req.headers)
+  applyThreadContext(upstreamHeaders, frameThread)
+  const effectiveThread =
+    frameThread?.thread ||
+    validThreadIdHeader(url.searchParams.get("obthread"))
+  if (effectiveThread && typeof db.userById === "function") {
+    const owner = db.userById(grant.userId)
+    if (owner) {
+      applyResolvedThreadProjectHeaders(
+        upstreamHeaders,
+        resolveThreadFolderAndProject(db, owner, effectiveThread),
+      )
+    }
+  }
   const upstream = await fetch(dest, {
     method: head ? "GET" : req.method,
     headers: upstreamHeaders,

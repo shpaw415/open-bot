@@ -1,11 +1,18 @@
 import { describe, expect, test } from "bun:test"
 import type { OpenBot } from "../../../packages/plugin-kit/src/sdk"
 import {
+  applyResolvedThreadProjectHeaders,
   applyThreadContext,
   pluginFrameBridge,
+  THREAD_FOLDER_HEADER,
+  THREAD_FOLDER_ID_HEADER,
   THREAD_HEADER,
   THREAD_HEADERS,
   THREAD_PERSONA_HEADER,
+  THREAD_PROJECT_HEADER,
+  THREAD_PROJECT_ID_HEADER,
+  THREAD_PROJECT_INHERITED_HEADER,
+  THREAD_PROJECT_NAME_HEADER,
   THREAD_TITLE_HEADER,
   threadContextOf,
 } from "./plugin-frame-bridge"
@@ -202,7 +209,13 @@ test("live host colors update the app without reloading; subscriptions detach", 
   expect(updates).toBe(1)
 })
 
-type ThreadContext = { id: string; title: string; persona: string | null }
+type ThreadContext = {
+  id: string
+  title: string
+  persona: string | null
+  folder?: { id: string; name: string } | null
+  project?: { id: string; slug: string; name: string; inherited: boolean } | null
+}
 type Scope = "user" | "session" | "thread" | "window"
 type Api = {
   voice: {
@@ -590,8 +603,43 @@ describe("the plugin frame bridge (window.openbot)", () => {
     expect(frame.api.context).toEqual({
       plugin: { id: "notes-pro" },
       action: { id: "open-board" },
-      thread: { id: "ses_1", title: "Notes de réunion", persona: "Assistant" },
+      thread: {
+        id: "ses_1",
+        title: "Notes de réunion",
+        persona: "Assistant",
+        folder: null,
+        project: null,
+      },
     })
+    // Folder and team project query params seed openbot.context and headers.
+    const withProject = run(
+      `${SEARCH}&obfolderid=d1&obfolder=Billing%20team&obproject=billing&obprojectid=p-billing&obprojectname=Billing%20Platform&obprojectinherited=1`,
+      false,
+    )
+    expect(withProject.api.context.thread).toEqual({
+      id: "ses_1",
+      title: "Notes de réunion",
+      persona: "Assistant",
+      folder: { id: "d1", name: "Billing team" },
+      project: {
+        id: "p-billing",
+        slug: "billing",
+        name: "Billing Platform",
+        inherited: true,
+      },
+    })
+    withProject.fetch("/api/pages/_frame/tok/api/notes", {})
+    const projHeaders = new Headers(
+      (withProject.fetchCalls[0]?.init as RequestInit).headers,
+    )
+    expect(projHeaders.get(THREAD_FOLDER_ID_HEADER)).toBe("d1")
+    expect(projHeaders.get(THREAD_FOLDER_HEADER)).toBe("Billing%20team")
+    expect(projHeaders.get(THREAD_PROJECT_HEADER)).toBe("billing")
+    expect(projHeaders.get(THREAD_PROJECT_ID_HEADER)).toBe("p-billing")
+    expect(projHeaders.get(THREAD_PROJECT_NAME_HEADER)).toBe(
+      "Billing%20Platform",
+    )
+    expect(projHeaders.get(THREAD_PROJECT_INHERITED_HEADER)).toBe("1")
     // No database declared: there is no database to reach.
     expect(frame.api.db).toBeUndefined()
     // Follows the conversation the shell says is open now.
@@ -805,7 +853,33 @@ describe("thread context headers", () => {
     expect([...out.keys()]).toEqual([THREAD_HEADER, THREAD_PERSONA_HEADER])
     applyThreadContext(out, null)
     expect([...out.keys()]).toEqual([THREAD_HEADER, THREAD_PERSONA_HEADER])
-    expect(THREAD_HEADERS).toHaveLength(3)
+    expect(THREAD_HEADERS).toHaveLength(9)
+
+    // Authoritative control-plane overwrite strips spoofed project headers and
+    // applies the verified folder + project context.
+    const spoofed = new Headers({
+      [THREAD_HEADER]: "ses_1",
+      [THREAD_PROJECT_HEADER]: "spoofed",
+      [THREAD_PROJECT_ID_HEADER]: "p-evil",
+    })
+    applyResolvedThreadProjectHeaders(spoofed, {
+      folder: { id: "d1", name: "Billing team" },
+      project: {
+        id: "p-billing",
+        slug: "billing",
+        name: "Billing Platform",
+        inherited: true,
+      },
+    })
+    expect(spoofed.get(THREAD_FOLDER_ID_HEADER)).toBe("d1")
+    expect(spoofed.get(THREAD_FOLDER_HEADER)).toBe("Billing%20team")
+    expect(spoofed.get(THREAD_PROJECT_HEADER)).toBe("billing")
+    expect(spoofed.get(THREAD_PROJECT_ID_HEADER)).toBe("p-billing")
+    expect(spoofed.get(THREAD_PROJECT_NAME_HEADER)).toBe("Billing%20Platform")
+    expect(spoofed.get(THREAD_PROJECT_INHERITED_HEADER)).toBe("1")
+    applyResolvedThreadProjectHeaders(spoofed, { folder: null, project: null })
+    expect(spoofed.get(THREAD_PROJECT_HEADER)).toBeNull()
+    expect(spoofed.get(THREAD_FOLDER_ID_HEADER)).toBeNull()
   })
 
   test("sit after the storage shim and ahead of the page's scripts", () => {

@@ -413,6 +413,9 @@ export const threadDirs = sqliteTable(
     id: text("id").primaryKey(),
     userId: text("user_id").notNull(),
     name: text("name").notNull(),
+    // Team project this folder's threads are about. Threads inherit it as
+    // their project-memory scope unless they carry their own binding.
+    projectId: text("project_id"),
     createdAt: integer("created_at").notNull(),
   },
   (table) => [

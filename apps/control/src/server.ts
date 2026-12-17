@@ -376,6 +376,7 @@ import {
   canWriteCompanySpace,
   projectAccountId,
   resolveUserProjectAccess,
+  resolveUserProjectRef,
 } from "./viking-projects"
 import {
   getDesktopVikingRebuildStatus,
@@ -878,6 +879,26 @@ async function createOpencodeSession(
       return json({ error: "unknown folder" }, 400)
     dirId = raw.dirId
   }
+  // Team project memory: the blank composer can focus the new thread on one
+  // company project before its first prompt, so that prompt already carries
+  // the project's guidance (the thread-viking-project binding).
+  let projectId: string | null = null
+  if (raw.projectId != null) {
+    if (typeof raw.projectId !== "string")
+      return json({ error: "projectId must be a string" }, 400)
+    const ref = raw.projectId.trim()
+    if (ref && ref !== "none") {
+      if (!sharedVikingActive(db))
+        return json({ error: "shared OpenViking is not enabled" }, 400)
+      const access = resolveUserProjectRef(db, user, ref)
+      if (!access)
+        return json(
+          { error: `project not found or access denied: ${ref}` },
+          404,
+        )
+      projectId = access.project.id
+    }
+  }
   // steps:"unlimited" binds the new session to the no-step-cap agent variant
   // (same contract as POST /api/threads); a raw agent field is not accepted —
   // the web speaks the steps semantic, the control plane owns the mapping.
@@ -933,6 +954,7 @@ async function createOpencodeSession(
   const rest = { ...raw }
   delete rest.personaId
   delete rest.dirId
+  delete rest.projectId
   delete rest.agent
   delete rest.model
   delete rest.thinkingEffort
@@ -971,6 +993,14 @@ async function createOpencodeSession(
       if (created.id) db.setThreadPersona(userId, created.id, personaId)
     } catch {
       // return the upstream body even if the id cannot be stored
+    }
+  }
+  if (upstream.ok && projectId) {
+    try {
+      const created = JSON.parse(text) as { id?: string }
+      if (created.id) db.setThreadVikingProject(userId, created.id, projectId)
+    } catch {
+      // return the upstream body even if the binding cannot be stored
     }
   }
   // The step-cap binding is stored, not only sent on the create body:
@@ -1507,7 +1537,7 @@ export function createServer(
         }
         if (url.pathname === "/viking/mcp") {
           server.timeout(req, 0)
-          return await handleVikingMcp(req, url, db)
+          return await handleVikingMcp(req, url, db, { hub })
         }
         if (url.pathname === "/viking" || url.pathname.startsWith("/viking/")) {
           server.timeout(req, 0)

@@ -2537,3 +2537,30 @@ test("the wait timeout line carries the same unit fields", async () => {
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("dirs prints each folder and appends its team project slug when present", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-thread-dirs-"))
+  try {
+    const bin = join(home, "bin")
+    mkdirSync(bin)
+    const body = JSON.stringify({
+      dirs: [
+        {
+          id: "d1",
+          name: "Billing team",
+          project: { id: "p1", slug: "billing", name: "Billing" },
+        },
+        { id: "d2", name: "General", project: null },
+      ],
+    })
+    writeFileSync(join(bin, "curl"), `#!/bin/sh\nprintf '%s\\n' '${body}'\n`)
+    chmodSync(join(bin, "curl"), 0o755)
+    const result = await run(home, ["dirs"])
+    expect(result.code).toBe(0)
+    expect(result.stdout).toBe(
+      "- [d1] Billing team · project: billing\n- [d2] General\n",
+    )
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

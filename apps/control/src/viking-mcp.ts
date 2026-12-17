@@ -21,7 +21,11 @@ import {
   issueGatewayUploadToken,
   resolveResourceWriteTarget,
 } from "./viking-gateway"
-import { projectVirtualRoot } from "./viking-projects"
+import {
+  projectVirtualRoot,
+  resolveUserProjectRef,
+  threadProjectSource,
+} from "./viking-projects"
 
 const PROTOCOL_VERSION = "2025-06-18"
 const REMOTE_SOURCE_RE = /^(?:https?:\/\/|git@|ssh:\/\/|git:\/\/)/i
@@ -76,11 +80,21 @@ const MCP_TOOLS = [
   {
     name: "recall",
     description:
-      "Type-quota personal memory recall with optional project context.",
+      "Type-quota personal memory recall with optional company project context.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string" },
+        project: {
+          type: "string",
+          description:
+            "Optional company project slug or id to bias shared project recall.",
+        },
+        session_id: {
+          type: "string",
+          description:
+            "Optional thread session id whose bound or folder-inherited project biases recall.",
+        },
         max_chars: { type: "integer" },
         min_score: { type: "number" },
         peer_scope: { type: "string", enum: ["actor", "all"], default: "all" },
@@ -292,6 +306,26 @@ const MCP_TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
+    name: "select_project",
+    description:
+      'Focus a thread on a company project memory when the conversation refers to that project, or pass project="none" to clear the thread binding.',
+    inputSchema: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "The current thread's session id.",
+        },
+        project: {
+          type: "string",
+          description:
+            'Company project slug or id to bind, or "none" (or empty) to clear the thread binding.',
+        },
+      },
+      required: ["session_id"],
+    },
+  },
+  {
     name: "health",
     description: "Check whether the shared OpenViking server is healthy.",
     inputSchema: { type: "object", properties: {} },
@@ -383,6 +417,50 @@ async function runTool(
     return { text: lines.join("\n") }
   }
 
+  if (name === "select_project") {
+    const sessionId =
+      typeof args.session_id === "string" ? args.session_id.trim() : ""
+    if (!sessionId) {
+      return { text: "Error: session_id is required.", isError: true }
+    }
+    if (
+      args.project !== undefined &&
+      args.project !== null &&
+      typeof args.project !== "string"
+    ) {
+      return {
+        text: 'Error: project must be a string, "none", or omitted.',
+        isError: true,
+      }
+    }
+    const rawProject =
+      typeof args.project === "string" ? args.project.trim() : ""
+    if (!rawProject || rawProject === "none") {
+      ctx.db.clearThreadVikingProject(ctx.user.id, sessionId)
+      ctx.hub?.emit(ctx.user.id, { type: "threads.changed" })
+      const fallback = threadProjectSource(ctx.db, ctx.user, sessionId)
+      if (fallback) {
+        return {
+          text: `Cleared thread binding for ${sessionId}; active project is now inherited from its folder: "${fallback.access.project.name}" (${fallback.access.project.slug}, ${projectVirtualRoot(fallback.access.project.slug)}/).`,
+        }
+      }
+      return { text: `Cleared active project for thread ${sessionId}.` }
+    }
+    const access = resolveUserProjectRef(ctx.db, ctx.user, rawProject)
+    if (!access) {
+      return {
+        text: `Error: project not found or access denied: ${rawProject}`,
+        isError: true,
+      }
+    }
+    ctx.db.setThreadVikingProject(ctx.user.id, sessionId, access.project.id)
+    ctx.hub?.emit(ctx.user.id, { type: "threads.changed" })
+    const mode = access.canWrite ? access.role : "read-only"
+    return {
+      text: `Focused thread ${sessionId} on company project "${access.project.name}" (${access.project.slug}, ${projectVirtualRoot(access.project.slug)}/, access: ${mode}).`,
+    }
+  }
+
   if (name === "find" || name === "search") {
     const payload: Record<string, unknown> = {
       query: String(args.query ?? ""),
@@ -440,8 +518,38 @@ async function runTool(
   }
 
   if (name === "recall") {
-    const out = await gatewayRecall(ctx, {
+    if (
+      args.project !== undefined &&
+      args.project !== null &&
+      typeof args.project !== "string"
+    ) {
+      return { text: "Error: project must be a string.", isError: true }
+    }
+    if (
+      args.session_id !== undefined &&
+      args.session_id !== null &&
+      typeof args.session_id !== "string"
+    ) {
+      return { text: "Error: session_id must be a string.", isError: true }
+    }
+    let recallCtx = ctx
+    const rawProject =
+      typeof args.project === "string" ? args.project.trim() : ""
+    const rawSession =
+      typeof args.session_id === "string" ? args.session_id.trim() : ""
+    if (rawProject) {
+      const access = resolveUserProjectRef(ctx.db, ctx.user, rawProject)
+      if (!access) {
+        return {
+          text: `Error: project not found or access denied: ${rawProject}`,
+          isError: true,
+        }
+      }
+      recallCtx = { ...ctx, activeProjectSlug: access.project.slug }
+    }
+    const out = await gatewayRecall(recallCtx, {
       query: String(args.query ?? ""),
+      ...(rawSession ? { session_id: rawSession } : {}),
       ...(typeof args.max_chars === "number"
         ? { max_chars: args.max_chars }
         : {}),

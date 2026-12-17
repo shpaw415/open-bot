@@ -1,5 +1,4 @@
 import Alert from "@shpaw415/mui-lite/Alert"
-import { guideName } from "../../../packages/ai/src/guide-names"
 import Box from "@shpaw415/mui-lite/Box"
 import Button from "@shpaw415/mui-lite/Button"
 import CheckBox from "@shpaw415/mui-lite/CheckBox"
@@ -12,7 +11,6 @@ import Paper from "@shpaw415/mui-lite/Paper"
 import { CircularProgress } from "@shpaw415/mui-lite/Progress"
 import Select from "@shpaw415/mui-lite/Select"
 import Skeleton from "@shpaw415/mui-lite/Skeleton"
-import TextField from "./TextField"
 import Typography from "@shpaw415/mui-lite/Typography"
 import {
   memo,
@@ -30,6 +28,7 @@ import {
   useState,
 } from "react"
 import { createPortal, flushSync } from "react-dom"
+import { guideName } from "../../../packages/ai/src/guide-names"
 import AccessibleDialog, {
   DialogActions,
   DialogContent,
@@ -47,9 +46,14 @@ import {
   api,
   clientId,
   type DesktopStatus,
+  fetchThreadVikingProject,
+  fetchUserThreadVikingProjects,
+  fetchUserVikingProjects,
   getJson,
   isTeamLockedError,
   type Me,
+  type ThreadVikingProjectBinding,
+  type UserVikingProject,
   waitForDesktop,
 } from "./api"
 import { type AppEntry, filterApps } from "./app-launcher"
@@ -83,6 +87,7 @@ import {
   applyMessageDelta,
   type ChatMessage,
   chatLinkUrl,
+  createStreamingTranscript,
   eventTouchesSession,
   handoffStamp,
   lastHandoffStamp,
@@ -99,7 +104,6 @@ import {
   speakableText,
   splitPluginCards,
   type TranscriptEntry,
-  createStreamingTranscript,
   turnError,
   userMessageCount,
   visibleMessages,
@@ -133,7 +137,6 @@ import {
 } from "./draft"
 import { FilePreviewOverlay, FilePreviewPane } from "./FileView"
 import { FilePreviewContext, filePathFromSrc } from "./file-view"
-import { usePreferredViewer } from "./plugin-resources"
 import {
   chatColumnWidth,
   isNarrowPane,
@@ -163,6 +166,7 @@ import {
   FolderOpenIcon,
   ForkRightIcon,
   GroupsIcon,
+  MemoryIcon,
   MicIcon,
   MoreVertIcon,
   PauseIcon,
@@ -207,6 +211,7 @@ import {
   pageMeta,
 } from "./message-page"
 import { MessageSkeletons } from "./message-skeletons"
+import { useMessageReview } from "./middleware-review"
 import {
   createSettingsSaver,
   type MeLike,
@@ -235,6 +240,7 @@ import {
   Handoff,
   useMessageSharing,
 } from "./plugin-handoff"
+import { usePreferredViewer } from "./plugin-resources"
 import { pluginTabs } from "./plugin-tabs"
 import { type PluginCardSpec, PluginCards, usePlugins } from "./plugin-ui"
 import { ProjectRefsContext } from "./project-refs"
@@ -275,6 +281,7 @@ import {
 import { fitSidePanes, minPaneWidth, type SidePane } from "./side-panes"
 import Stack from "./stack"
 import { TeachDialog } from "./TeachDialog"
+import TextField from "./TextField"
 import { ThreadProjectPicker } from "./ThreadProjectPicker"
 import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
@@ -283,7 +290,6 @@ import { STATES, THREAD, THREADS_UI } from "./texts"
 import { expandFolder, parseCollapsedFolders } from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
 import { dropQueueItem, isQueueItemGone, reviewedMessage } from "./thread-queue"
-import { useMessageReview } from "./middleware-review"
 import {
   councilReceipt,
   QueueDock,
@@ -350,6 +356,13 @@ type ThreadDirInfo = {
   id: string
   name: string
   createdAt: number
+  /** Team project this folder's threads are about (absent on older planes). */
+  project?: {
+    id: string
+    slug: string
+    name: string
+    archived?: boolean
+  } | null
 }
 type SessionStatus = { type?: string }
 
@@ -1548,6 +1561,36 @@ const ThreadsPanel = memo(function ThreadsPanel({
                     >
                       {group.label} ({visibleItems.length})
                     </Typography>
+                    {dir?.project ? (
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        icon={<MemoryIcon width={12} height={12} />}
+                        label={
+                          dir.project.archived
+                            ? `${dir.project.name} (archivé)`
+                            : dir.project.name
+                        }
+                        title={
+                          dir.project.archived
+                            ? `Mémoire de projet : ${dir.project.name} (archivé · lecture seule)`
+                            : `Mémoire de projet : ${dir.project.name}`
+                        }
+                        sx={{
+                          flexShrink: 1,
+                          minWidth: 0,
+                          maxWidth: 112,
+                          height: 20,
+                          fontSize: 11,
+                          "& .MUI_Chip_Content": {
+                            minWidth: 0,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          },
+                        }}
+                      />
+                    ) : null}
                     {isCollapsed ? (
                       <>
                         {activity.unread > 0 ? (
@@ -3023,6 +3066,7 @@ export function Workspace({
     batchDelete: `${dialogIdBase}-batch-delete`,
     folder: `${dialogIdBase}-folder`,
     folderDelete: `${dialogIdBase}-folder-delete`,
+    threadProject: `${dialogIdBase}-thread-project`,
   }
   const [phase, setPhase] = useState<Phase>(me.desktop ?? "sleeping")
   const [stopping, setStopping] = useState(false)
@@ -3180,11 +3224,29 @@ export function Workspace({
     dir?: ThreadDirInfo
   } | null>(null)
   const [folderName, setFolderName] = useState("")
+  const [folderProject, setFolderProject] = useState("")
   const [folderDeleteTarget, setFolderDeleteTarget] =
     useState<ThreadDirInfo | null>(null)
   const [folderMenuDir, setFolderMenuDir] = useState<ThreadDirInfo | null>(null)
   const [moveMenuThread, setMoveMenuThread] = useState<SessionInfo | null>(null)
   const [newThreadDir, setNewThreadDir] = useState("")
+  // Team project memory: the blank composer's project pick (applied when the
+  // first send creates the session), the accessible catalog, and the thread
+  // whose binding the thread-menu dialog edits.
+  const [newThreadProject, setNewThreadProject] = useState("")
+  const [vikingShared, setVikingShared] = useState(false)
+  const [vikingProjects, setVikingProjects] = useState<UserVikingProject[]>([])
+  const [threadProjectMap, setThreadProjectMap] = useState<
+    Record<string, ThreadVikingProjectBinding["project"]>
+  >({})
+  const [projectThread, setProjectThread] = useState<SessionInfo | null>(null)
+  const [openThreadProject, setOpenThreadProject] = useState<{
+    name: string
+    slug: string
+    inherited: boolean
+    folderName?: string
+  } | null>(null)
+  const openThreadProjectSeq = useRef(0)
   // Blank-composer pick: bind the new session to the no-step-cap agent so a
   // long coordinating turn is never cut at the default step guard (512).
   const [newUnlimitedSteps, setNewUnlimitedSteps] = useState(false)
@@ -3643,20 +3705,53 @@ export function Workspace({
     [installedPlugins],
   )
   // What a plugin page opened beside this chat is told about the open
-  // conversation: its title, persona and whether a turn runs.
+  // conversation: its title, persona, folder, active team project (own
+  // binding or inherited from its folder) and whether a turn runs.
   // biome-ignore lint/correctness/useExhaustiveDependencies: threadTitle and personaName read the state listed here; binding them would republish every render
   useEffect(() => {
+    const dirById = new Map(dirs.map((d) => [d.id, d] as const))
     publishThreadInfos(
-      sessions.map((item) => ({
-        id: item.id,
-        title: threadTitle(item),
-        persona: threadPersona[item.id]
-          ? personaName(threadPersona[item.id])
-          : null,
-        busy: councilRunning(sessionStatus[item.id]),
-      })),
+      sessions.map((item) => {
+        const dirId = threadDirMap[item.id]
+        const dir = dirId ? (dirById.get(dirId) ?? null) : null
+        const folder = dir ? { id: dir.id, name: dir.name } : null
+        const eligible =
+          vikingShared && !sandboxBySession.has(item.id) && !item.parentID
+        const own = eligible ? threadProjectMap[item.id] : undefined
+        const fromFolder = eligible ? (dir?.project ?? null) : null
+        const project = own
+          ? { id: own.id, slug: own.slug, name: own.name, inherited: false }
+          : fromFolder
+            ? {
+                id: fromFolder.id,
+                slug: fromFolder.slug,
+                name: fromFolder.name,
+                inherited: true,
+              }
+            : null
+        return {
+          id: item.id,
+          title: threadTitle(item),
+          persona: threadPersona[item.id]
+            ? personaName(threadPersona[item.id])
+            : null,
+          busy: councilRunning(sessionStatus[item.id]),
+          folder,
+          project,
+        }
+      }),
     )
-  }, [sessions, threadPersona, sessionStatus, personas])
+  }, [
+    sessions,
+    threadPersona,
+    sessionStatus,
+    personas,
+    dirs,
+    threadDirMap,
+    threadProjectMap,
+    vikingShared,
+    sandboxBySession,
+  ])
   const pluginRenderers = useMemo(() => {
     const map = new Map<string, PluginRenderer>()
     for (const plugin of installedPlugins) {
@@ -3810,6 +3905,134 @@ export function Workspace({
         .catch(() => {})
     })
   }, [subscribe])
+  // The team project memory catalog feeds the blank composer's pick, the
+  // thread-menu binding dialog and the context-bar summary.
+  const [vikingLoaded, setVikingLoaded] = useState(false)
+  const vikingProjectsSeq = useRef(0)
+  const loadVikingProjects = useCallback(async () => {
+    const seq = ++vikingProjectsSeq.current
+    try {
+      const body = await fetchUserVikingProjects()
+      if (seq !== vikingProjectsSeq.current) return
+      setVikingShared(body.shared)
+      setVikingProjects(body.projects)
+      setVikingLoaded(true)
+    } catch {
+      // Keep the last good catalog: a hiccup must not wipe a valid pick.
+    }
+  }, [])
+  useEffect(() => {
+    void loadVikingProjects()
+  }, [loadVikingProjects])
+  useEffect(() => {
+    return subscribe((event) => {
+      if (event.type === "team.changed") void loadVikingProjects()
+    })
+  }, [subscribe, loadVikingProjects])
+  // A pick that left the catalog (team mode off, project deleted, access
+  // lost) must not survive to the first send or the folder save. Judged only
+  // on a real catalog answer, never on a failed refresh. A transient team-off
+  // flicker must not wipe an open folder dialog's stored pick (saving outside
+  // team mode omits projectId anyway).
+  useEffect(() => {
+    if (!vikingLoaded) return
+    const known = (slug: string) =>
+      vikingShared && vikingProjects.some((p) => p.slug === slug)
+    if (newThreadProject && !known(newThreadProject)) setNewThreadProject("")
+    if (
+      vikingShared &&
+      folderDialog &&
+      folderProject &&
+      !vikingProjects.some((p) => p.slug === folderProject)
+    )
+      setFolderProject("")
+    if (!vikingShared && projectThread) setProjectThread(null)
+  }, [
+    vikingLoaded,
+    vikingShared,
+    vikingProjects,
+    newThreadProject,
+    folderProject,
+    folderDialog,
+    projectThread,
+  ])
+  const hasActiveVikingProjects =
+    vikingShared && vikingProjects.some((p) => !p.archived)
+  const openSessionIsSandbox = Boolean(
+    sessionId && sandboxBySession.has(sessionId),
+  )
+  const openSessionIsChild = Boolean(
+    sessionId && sessions.find((s) => s.id === sessionId)?.parentID,
+  )
+  const loadOpenThreadProject = useCallback(async () => {
+    const seq = ++openThreadProjectSeq.current
+    if (
+      !vikingShared ||
+      !sessionId ||
+      openSessionIsSandbox ||
+      openSessionIsChild
+    ) {
+      setOpenThreadProject(null)
+      return
+    }
+    try {
+      const body = await fetchThreadVikingProject(sessionId)
+      if (seq !== openThreadProjectSeq.current) return
+      setOpenThreadProject(
+        body.project
+          ? {
+              name: body.project.name,
+              slug: body.project.slug,
+              inherited: Boolean(body.inherited),
+              folderName: body.folder?.name,
+            }
+          : null,
+      )
+    } catch {
+      if (seq === openThreadProjectSeq.current) setOpenThreadProject(null)
+    }
+  }, [vikingShared, sessionId, openSessionIsSandbox, openSessionIsChild])
+  useEffect(() => {
+    // Clear immediately on thread/mode change so the previous thread's badge
+    // never flashes on the next thread while its binding loads.
+    openThreadProjectSeq.current += 1
+    setOpenThreadProject(null)
+    void loadOpenThreadProject()
+  }, [loadOpenThreadProject])
+  useEffect(() => {
+    if (
+      !vikingShared ||
+      !sessionId ||
+      openSessionIsSandbox ||
+      openSessionIsChild
+    )
+      return
+    return subscribe((event) => {
+      if (event.type === "team.changed" || event.type === "threads.changed") {
+        void loadOpenThreadProject()
+      }
+    })
+  }, [
+    subscribe,
+    loadOpenThreadProject,
+    vikingShared,
+    sessionId,
+    openSessionIsSandbox,
+    openSessionIsChild,
+  ])
+  // The folder the blank composer will file its new thread in may already
+  // carry a project: the thread inherits it at creation, so the draft shows
+  // it even though it sends nothing.
+  const blankFolderProject =
+    vikingShared && newThreadDir
+      ? (dirs.find((dir) => dir.id === newThreadDir)?.project ?? null)
+      : null
+  const blankProjectName = !vikingShared
+    ? ""
+    : newThreadProject
+      ? (vikingProjects.find((p) => p.slug === newThreadProject)?.name ??
+        newThreadProject)
+      : (blankFolderProject?.name ?? "")
   const baseSections = useMemo<RefSectionView[]>(
     () => [
       {
@@ -4341,6 +4564,7 @@ export function Workspace({
     create: () => startBlankThread(),
     newFolder: () => {
       setFolderName("")
+      setFolderProject("")
       setFolderDialog({ mode: "create" })
     },
     createIn: (dirId) => startBlankThread(dirId),
@@ -4390,6 +4614,7 @@ export function Workspace({
         councilBody,
         sandboxBody,
         sandboxProfilesBody,
+        threadProjectsBody,
       ] = await Promise.all([
         // The desktop routes start the desktop server-side (ensure), so a
         // failed poll here means "unavailable right now" — never an empty
@@ -4415,6 +4640,7 @@ export function Workspace({
         api<{ profiles?: SandboxProfileEntry[] }>(
           "/api/sandbox-profiles",
         ).catch(() => null),
+        fetchUserThreadVikingProjects().catch(() => null),
       ])
       if (sandboxBody?.threads)
         setSandboxBySession(
@@ -4467,6 +4693,20 @@ export function Workspace({
           if (row.sessionId && row.dirId) dirAssigned[row.sessionId] = row.dirId
         }
         setThreadDirMap(dirAssigned)
+      }
+      if (threadProjectsBody) {
+        const projectAssigned: Record<
+          string,
+          ThreadVikingProjectBinding["project"]
+        > = {}
+        if (threadProjectsBody.shared) {
+          for (const row of threadProjectsBody.threads ?? []) {
+            if (row.sessionId && row.project?.slug) {
+              projectAssigned[row.sessionId] = row.project
+            }
+          }
+        }
+        setThreadProjectMap(projectAssigned)
       }
       if (delegationBody) setDelegations(parseDelegationWatches(delegationBody))
       if (councilBody) setCouncilList(parseCouncilSummaries(councilBody))
@@ -5071,7 +5311,9 @@ export function Workspace({
         type === "session.updated" ||
         type === "session.deleted" ||
         type === "threads.changed" ||
-        type === "councils.changed"
+        type === "councils.changed" ||
+        // A team change moves folders' project names and visibility too.
+        type === "team.changed"
       ) {
         scheduleThreads()
       }
@@ -5713,6 +5955,7 @@ export function Workspace({
         blankChatRef.current = false
         setNewPersonaId("assistant")
         setNewThreadDir("")
+        setNewThreadProject("")
         setNewUnlimitedSteps(false)
         setNewSandboxProfile("")
         setHasBlankDraft(false)
@@ -5850,6 +6093,7 @@ export function Workspace({
     blankPickRef.current = null
     setNewPersonaId("assistant")
     setNewThreadDir(dirId)
+    setNewThreadProject("")
     setNewUnlimitedSteps(false)
     if (sessionId) {
       setSessionId("")
@@ -6060,6 +6304,7 @@ export function Workspace({
         ? { personaId: newPersonaId }
         : {}),
       ...(newThreadDir ? { dirId: newThreadDir } : {}),
+      ...(newThreadProject ? { projectId: newThreadProject } : {}),
       ...(newUnlimitedSteps ? { steps: "unlimited" } : {}),
       // The blank composer's model/effort pick becomes the new thread's
       // own pick on the server — never the desktop default.
@@ -6102,19 +6347,39 @@ export function Workspace({
     setError("")
     setActionBusy(true)
     try {
+      // Team mode only: outside it the picker is hidden and the stored
+      // reference is left alone (omitted field = keep on a rename).
+      const changed =
+        folderDialog.mode === "create" ||
+        (folderDialog.dir?.project?.slug ?? "") !== folderProject
+      const sentProject =
+        vikingShared && changed ? folderProject || null : undefined
+      const body = JSON.stringify({
+        name,
+        ...(sentProject !== undefined ? { projectId: sentProject } : {}),
+      })
+      let saved: ThreadDirInfo | null = null
       if (folderDialog.mode === "create") {
-        await api("/api/thread-dirs", {
+        saved = await api<ThreadDirInfo>("/api/thread-dirs", {
           method: "POST",
-          body: JSON.stringify({ name }),
+          body,
         })
       } else if (folderDialog.dir) {
-        await api(`/api/thread-dirs/${folderDialog.dir.id}`, {
-          method: "PUT",
-          body: JSON.stringify({ name }),
-        })
+        // Only a changed pick is written: a plain rename must not revert a
+        // re-point made in another tab meanwhile.
+        saved = await api<ThreadDirInfo>(
+          `/api/thread-dirs/${folderDialog.dir.id}`,
+          { method: "PUT", body },
+        )
       }
       setFolderDialog(null)
       await loadThreads()
+      // An older control plane ignores projectId: say it instead of
+      // pretending the folder carries a project it does not.
+      if (sentProject && saved && !saved.project)
+        setError(
+          "Le projet n’a pas été enregistré sur le dossier (plan de contrôle plus ancien ?).",
+        )
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -7076,14 +7341,59 @@ export function Workspace({
                 >
                   {sessionId &&
                   (!chatMobile ||
-                    personaName(threadPersona[sessionId]) !== "Assistant") ? (
-                    <Typography
-                      variant="caption"
-                      color="textSecondary"
+                    personaName(threadPersona[sessionId]) !== "Assistant" ||
+                    Boolean(openThreadProject)) ? (
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      alignItems="center"
+                      flexWrap="wrap"
                       sx={{ px: 1.5, pt: 0.75 }}
                     >
-                      {personaName(threadPersona[sessionId])}
-                    </Typography>
+                      {!chatMobile ||
+                      personaName(threadPersona[sessionId]) !== "Assistant" ? (
+                        <Typography variant="caption" color="textSecondary">
+                          {personaName(threadPersona[sessionId])}
+                        </Typography>
+                      ) : null}
+                      {openThreadProject ? (
+                        <Button
+                          size="small"
+                          variant="text"
+                          startIcon={<MemoryIcon width={14} height={14} />}
+                          aria-label={
+                            openThreadProject.inherited &&
+                            openThreadProject.folderName
+                              ? `Mémoire de projet héritée du dossier ${openThreadProject.folderName} : ${openThreadProject.name}`
+                              : `Mémoire de projet active : ${openThreadProject.name}`
+                          }
+                          title={
+                            openThreadProject.inherited &&
+                            openThreadProject.folderName
+                              ? `Mémoire de projet héritée du dossier « ${openThreadProject.folderName} » — cliquer pour modifier`
+                              : "Mémoire de projet active sur ce fil — cliquer pour modifier"
+                          }
+                          onClick={() =>
+                            setProjectThread(
+                              sessions.find((s) => s.id === sessionId) ?? {
+                                id: sessionId,
+                              },
+                            )
+                          }
+                          sx={{
+                            minHeight: chatMobile ? 36 : 26,
+                            py: 0,
+                            px: 0.75,
+                            fontSize: 12,
+                            textTransform: "none",
+                          }}
+                        >
+                          {openThreadProject.inherited
+                            ? `${openThreadProject.name} (dossier)`
+                            : openThreadProject.name}
+                        </Button>
+                      ) : null}
+                    </Stack>
                   ) : null}
                   {/* A blank draft survives detours and reloads; when another
                     thread is open, the recovery stays one visible tap away —
@@ -7135,6 +7445,30 @@ export function Workspace({
                                   dirs.find((dir) => dir.id === newThreadDir)
                                     ?.name
                                 }
+                              </span>
+                            )}
+                            {blankProjectName && (
+                              <span
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 4,
+                                  minWidth: 0,
+                                }}
+                              >
+                                <MemoryIcon
+                                  width={14}
+                                  height={14}
+                                  style={{ flexShrink: 0 }}
+                                />
+                                <span
+                                  style={{
+                                    borderRight: "none",
+                                    paddingRight: 0,
+                                  }}
+                                >
+                                  {blankProjectName}
+                                </span>
                               </span>
                             )}
                             {newUnlimitedSteps && <strong>Sans limite</strong>}
@@ -7192,9 +7526,19 @@ export function Workspace({
                               disabled={
                                 actionBusy || Boolean(newSandboxProfile)
                               }
-                              onChange={(event) =>
-                                setNewThreadDir(event.currentTarget.value)
-                              }
+                              onChange={(event) => {
+                                const nextDir = event.currentTarget.value
+                                setNewThreadDir(nextDir)
+                                const inheritedSlug =
+                                  dirs.find((dir) => dir.id === nextDir)
+                                    ?.project?.slug ?? ""
+                                if (
+                                  inheritedSlug &&
+                                  inheritedSlug === newThreadProject
+                                ) {
+                                  setNewThreadProject("")
+                                }
+                              }}
                             >
                               {[
                                 <option key="none" value="">
@@ -7208,6 +7552,17 @@ export function Workspace({
                               ]}
                             </select>
                           </div>
+                          <ThreadProjectPicker
+                            shared={vikingShared}
+                            projects={vikingProjects}
+                            draftValue={newSandboxProfile ? "" : newThreadProject}
+                            onDraftChange={setNewThreadProject}
+                            folderDefault={
+                              newSandboxProfile ? null : blankFolderProject
+                            }
+                            disabled={actionBusy || Boolean(newSandboxProfile)}
+                            subscribe={subscribe}
+                          />
                           <label
                             className={`ob-blank-pick ob-blank-pick-toggle${
                               newUnlimitedSteps && !newSandboxProfile
@@ -7767,12 +8122,6 @@ export function Workspace({
                       reconnects={reconnects}
                     />
                   )}
-                  {sessionId && !sandboxBySession.has(sessionId) && (
-                    <ThreadProjectPicker
-                      sessionId={sessionId}
-                      subscribe={subscribe}
-                    />
-                  )}
                   <Composer
                     quickAction={actionRow}
                     key={sessionId}
@@ -8198,6 +8547,20 @@ export function Workspace({
                     <ListItemText primary={THREADS_UI.voiceRelay} />
                   </ListItemButton>
                 ) : null}
+                {vikingShared &&
+                vikingProjects.length > 0 &&
+                !menuThread.parentID &&
+                !sandboxBySession.has(menuThread.id) ? (
+                  <ListItemButton
+                    onClick={() => {
+                      setProjectThread(menuThread)
+                      setMenuThread(null)
+                    }}
+                  >
+                    <MemoryIcon />
+                    <ListItemText primary="Mémoire de projet" />
+                  </ListItemButton>
+                ) : null}
                 {onOpenPluginPanel && threadCommands.length > 0 ? (
                   <Box sx={{ maxHeight: "32vh", overflowY: "auto" }}>
                     {threadCommands.map((cmd) => (
@@ -8301,12 +8664,19 @@ export function Workspace({
                 <ListItemButton
                   onClick={() => {
                     setFolderName(folderMenuDir.name)
+                    setFolderProject(folderMenuDir.project?.slug ?? "")
                     setFolderDialog({ mode: "rename", dir: folderMenuDir })
                     setFolderMenuDir(null)
                   }}
                 >
                   <EditIcon />
-                  <ListItemText primary={THREADS_UI.renameFolder} />
+                  <ListItemText
+                    primary={
+                      hasActiveVikingProjects || Boolean(folderMenuDir.project)
+                        ? "Modifier le dossier"
+                        : THREADS_UI.renameFolder
+                    }
+                  />
                 </ListItemButton>
                 <ListItemButton
                   onClick={() => {
@@ -8329,6 +8699,48 @@ export function Workspace({
             }
             onClose={() => setRelayTarget(null)}
           />
+
+          {projectThread && vikingShared ? (
+            <AccessibleDialog
+              open
+              onClose={() => setProjectThread(null)}
+              aria-labelledby={dialogIds.threadProject}
+            >
+              <DialogTitle id={dialogIds.threadProject}>
+                Mémoire de projet
+              </DialogTitle>
+              <DialogContent>
+                <Typography
+                  variant="caption"
+                  color="textSecondary"
+                  sx={{ display: "block", mb: 1 }}
+                >
+                  {threadTitle(projectThread)}
+                </Typography>
+                <Box className="ob-blank-picks ob-thread-settings">
+                  <ThreadProjectPicker
+                    sessionId={projectThread.id}
+                    shared={vikingShared}
+                    projects={vikingProjects}
+                    subscribe={subscribe}
+                  />
+                </Box>
+                <Typography variant="body2" sx={{ mt: 1 }}>
+                  Le projet choisi oriente la mémoire et les instructions de ce
+                  fil : l’agent enregistre et rappelle les connaissances
+                  partagées de ce projet.
+                </Typography>
+              </DialogContent>
+              <DialogActions>
+                <Button
+                  variant="contained"
+                  onClick={() => setProjectThread(null)}
+                >
+                  Terminé
+                </Button>
+              </DialogActions>
+            </AccessibleDialog>
+          ) : null}
 
           {lesson && lesson.sessionId === sessionId && (
             <TeachDialog
@@ -8497,7 +8909,9 @@ export function Workspace({
               <DialogTitle id={dialogIds.folder}>
                 {folderDialog.mode === "create"
                   ? THREADS_UI.newFolderTitle
-                  : THREADS_UI.renameFolderTitle}
+                  : hasActiveVikingProjects || Boolean(folderDialog.dir?.project)
+                    ? "Modifier le dossier"
+                    : THREADS_UI.renameFolderTitle}
               </DialogTitle>
               <DialogContent>
                 <Typography
@@ -8521,6 +8935,23 @@ export function Workspace({
                     }
                   }}
                 />
+                {vikingShared &&
+                (hasActiveVikingProjects ||
+                  Boolean(folderProject) ||
+                  Boolean(folderDialog.dir?.project)) ? (
+                  <Box className="ob-blank-picks ob-thread-settings" sx={{ mt: 1 }}>
+                    <ThreadProjectPicker
+                      shared={vikingShared}
+                      projects={vikingProjects}
+                      draftValue={folderProject}
+                      onDraftChange={setFolderProject}
+                      emptyLabel="Aucun projet"
+                      keepWhenEmpty={Boolean(folderDialog.dir?.project)}
+                      disabled={actionBusy}
+                      subscribe={subscribe}
+                    />
+                  </Box>
+                ) : null}
               </DialogContent>
               <DialogActions>
                 <Button variant="text" onClick={() => setFolderDialog(null)}>

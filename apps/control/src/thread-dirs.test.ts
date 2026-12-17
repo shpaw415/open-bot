@@ -10,12 +10,20 @@ import {
 
 const user = { id: "user-1", disabled: false } as unknown as User
 
-type DirRow = { id: string; userId: string; name: string; createdAt: number }
+type DirRow = {
+  id: string
+  userId: string
+  name: string
+  projectId: string | null
+  createdAt: number
+}
 type AssignRow = { userId: string; sessionId: string; dirId: string }
 
 function dirDb(seed: DirRow[] = [], assignments: AssignRow[] = []) {
   const events: { userId: string; type: string }[] = []
   const db = {
+    getSetting: () => null,
+    userById: (id: string) => ({ id, role: "user", disabled: false }),
     threadDirs: (userId: string) =>
       seed
         .filter((row) => row.userId === userId)
@@ -37,6 +45,28 @@ function dirDb(seed: DirRow[] = [], assignments: AssignRow[] = []) {
       row.name = name
       return row
     },
+    setThreadDirProject: (
+      id: string,
+      userId: string,
+      projectId: string | null,
+    ) => {
+      const row = seed.find((item) => item.id === id && item.userId === userId)
+      if (!row) return null
+      row.projectId = projectId
+      return row
+    },
+    vikingProjectById: (id: string) => ({
+      id,
+      slug: "billing",
+      name: "Billing",
+      description: "",
+      visibility: "company",
+      accountId: "proj_billing",
+      createdBy: "user-1",
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+    }),
     deleteThreadDir: (id: string, userId: string) => {
       const index = seed.findIndex(
         (row) => row.id === id && row.userId === userId,
@@ -107,12 +137,19 @@ describe("sanitizeDirName", () => {
 describe("findOrCreateThreadDir", () => {
   test("reuses an existing folder case-insensitively and creates missing ones", () => {
     const database = dirDb([
-      { id: "d1", userId: "user-1", name: "Billing", createdAt: 1 },
+      {
+        id: "d1",
+        userId: "user-1",
+        name: "Billing",
+        projectId: null,
+        createdAt: 1,
+      },
     ])
     expect(findOrCreateThreadDir(database.db, "user-1", "billing")).toEqual({
       id: "d1",
       name: "Billing",
       createdAt: 1,
+      project: null,
     })
     expect(database.seed).toHaveLength(1)
     const created = findOrCreateThreadDir(database.db, "user-1", "Work")
@@ -124,15 +161,31 @@ describe("findOrCreateThreadDir", () => {
 describe("handleThreadDirs", () => {
   test("lists folders and assignments", async () => {
     const database = dirDb(
-      [{ id: "d1", userId: "user-1", name: "Billing", createdAt: 1 }],
+      // A stored project reference is not shown outside shared Viking.
+      [
+        {
+          id: "d1",
+          userId: "user-1",
+          name: "Billing",
+          projectId: "p-x",
+          createdAt: 1,
+        },
+      ],
       [{ userId: "user-1", sessionId: "s1", dirId: "d1" }],
     )
     const dirs = await request("GET", "/api/thread-dirs", undefined, database)
     expect((await dirs.call).status).toBe(200)
     const dirsBody = (await (await dirs.call).json()) as {
-      dirs: { id: string; name: string; createdAt: number }[]
+      dirs: {
+        id: string
+        name: string
+        createdAt: number
+        project: unknown
+      }[]
     }
-    expect(dirsBody.dirs).toEqual([{ id: "d1", name: "Billing", createdAt: 1 }])
+    expect(dirsBody.dirs).toEqual([
+      { id: "d1", name: "Billing", createdAt: 1, project: null },
+    ])
     const assigns = await request(
       "GET",
       "/api/thread-dirs/assignments",
@@ -143,6 +196,89 @@ describe("handleThreadDirs", () => {
       threads: unknown
     }
     expect(assignsBody.threads).toEqual([{ sessionId: "s1", dirId: "d1" }])
+  })
+
+  test("redacts a folder's project in dirView when the user has no access to it", async () => {
+    const database = dirDb([
+      {
+        id: "d1",
+        userId: "user-1",
+        name: "Secret work",
+        projectId: "p-secret",
+        createdAt: 1,
+      },
+    ])
+    const sharedDb = {
+      ...database.db,
+      getSetting: (key: string) =>
+        key === "team_config"
+          ? JSON.stringify({
+              mode: "team",
+              sharedViking: { enabled: true },
+            })
+          : null,
+      vikingProjectById: () => ({
+        id: "p-secret",
+        slug: "secret",
+        name: "Secret",
+        description: "",
+        visibility: "restricted",
+        accountId: "proj_secret",
+        createdBy: "admin",
+        createdAt: 1,
+        updatedAt: 1,
+        archivedAt: null,
+      }),
+      vikingProjectBySlug: () => ({
+        id: "p-secret",
+        slug: "secret",
+        name: "Secret",
+        description: "",
+        visibility: "restricted",
+        accountId: "proj_secret",
+        createdBy: "admin",
+        createdAt: 1,
+        updatedAt: 1,
+        archivedAt: null,
+      }),
+      vikingProjectMember: () => null,
+    } as unknown as Db
+    const url = new URL("http://localhost/api/thread-dirs")
+    const res = await handleThreadDirs(
+      new Request(url),
+      url,
+      sharedDb,
+      user,
+      database.hub,
+    )
+    expect(res?.status).toBe(200)
+    const body = (await res?.json()) as {
+      dirs: { id: string; name: string; createdAt: number; project: unknown }[]
+    }
+    expect(body.dirs).toEqual([
+      { id: "d1", name: "Secret work", createdAt: 1, project: null },
+    ])
+
+    // Fail-closed: omitting the viewer in dirView never leaks project metadata.
+    const { dirView } = await import("./thread-dirs")
+    const firstDir = database.seed[0]
+    expect(firstDir).toBeDefined()
+    if (firstDir) expect(dirView(sharedDb, firstDir).project).toBeNull()
+
+    // Non-object JSON bodies return 400 rather than throwing a 500 TypeError.
+    const putUrl = new URL("http://localhost/api/thread-dirs/d1")
+    const primitivePut = await handleThreadDirs(
+      new Request(putUrl, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify("not-an-object"),
+      }),
+      putUrl,
+      sharedDb,
+      user,
+      database.hub,
+    )
+    expect(primitivePut?.status).toBe(400)
   })
 
   test("creates, renames, and deletes folders with events", async () => {
@@ -222,7 +358,13 @@ describe("handleThreadDirs", () => {
 
   test("assigns and unfiles threads, validating the folder", async () => {
     const database = dirDb([
-      { id: "d1", userId: "user-1", name: "Work", createdAt: 1 },
+      {
+        id: "d1",
+        userId: "user-1",
+        name: "Work",
+        projectId: null,
+        createdAt: 1,
+      },
     ])
     const assign = await request(
       "PUT",
@@ -239,6 +381,7 @@ describe("handleThreadDirs", () => {
       id: "d2",
       userId: "user-1",
       name: "Play",
+      projectId: null,
       createdAt: 2,
     })
     await request(

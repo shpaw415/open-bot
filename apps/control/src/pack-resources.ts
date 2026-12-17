@@ -330,7 +330,13 @@ function seedDefaults(db: Db, userId: string, packs: ResourcePack[]) {
       const id = namespace(userId, p.id, "folder", name)
       if (seeded.has(id)) continue
       if (!db.threadDirs(userId).some((f) => f.id === id))
-        db.createThreadDir({ userId, id, name, createdAt: Date.now() })
+        db.createThreadDir({
+          userId,
+          id,
+          name,
+          projectId: null,
+          createdAt: Date.now(),
+        })
       seeded.add(id)
     }
   }

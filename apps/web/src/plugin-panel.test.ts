@@ -164,17 +164,37 @@ describe("what the plugin frame is told", () => {
         title: "Notes de réunion",
         persona: "Assistant",
         busy: false,
+        folder: { id: "d1", name: "Billing team" },
+        project: {
+          id: "p-billing",
+          slug: "billing",
+          name: "Billing Platform",
+          inherited: true,
+        },
       }),
     ).toEqual({
       plugin: { id: "notes-pro" },
       action: { id: "open-board" },
-      thread: { id: "ses_a", title: "Notes de réunion", persona: "Assistant" },
+      thread: {
+        id: "ses_a",
+        title: "Notes de réunion",
+        persona: "Assistant",
+        folder: { id: "d1", name: "Billing team" },
+        project: {
+          id: "p-billing",
+          slug: "billing",
+          name: "Billing Platform",
+          inherited: true,
+        },
+      },
     })
     // Before the chat's list has loaded the id is known, the rest is not.
     expect(pluginFrameContext("notes-pro", launch).thread).toEqual({
       id: "ses_a",
       title: "",
       persona: null,
+      folder: null,
+      project: null,
     })
     expect(pluginFrameContext("notes-pro", null).thread).toBeNull()
     expect(
@@ -197,6 +217,13 @@ describe("what the plugin frame is told", () => {
       title: "Notes & détail",
       persona: "Reviewer",
       busy: false,
+      folder: { id: "d1", name: "Billing team" },
+      project: {
+        id: "p-billing",
+        slug: "billing",
+        name: "Billing Platform",
+        inherited: true,
+      },
     })
     const url = new URL(
       pluginFrameQuery("/api/pages/_frame/tok/board?lang=fr", context),
@@ -209,6 +236,12 @@ describe("what the plugin frame is told", () => {
     expect(url.searchParams.get("obthread")).toBe("ses_a")
     expect(url.searchParams.get("obtitle")).toBe("Notes & détail")
     expect(url.searchParams.get("obpersona")).toBe("Reviewer")
+    expect(url.searchParams.get("obfolderid")).toBe("d1")
+    expect(url.searchParams.get("obfolder")).toBe("Billing team")
+    expect(url.searchParams.get("obproject")).toBe("billing")
+    expect(url.searchParams.get("obprojectid")).toBe("p-billing")
+    expect(url.searchParams.get("obprojectname")).toBe("Billing Platform")
+    expect(url.searchParams.get("obprojectinherited")).toBe("1")
     // An absolute frame URL (a dedicated pages origin) keeps its origin.
     expect(
       pluginFrameQuery(

@@ -165,6 +165,10 @@ function useBadges(
     const timer = window.setInterval(refresh, 30000)
     document.addEventListener("visibilitychange", refresh)
     const unsubscribe = subscribe?.((event) => {
+      if (event.type === "threads.changed" || event.type === "team.changed") {
+        for (const a of enabled) if (a.thread) void load(a)
+        return
+      }
       if (event.type !== "plugin-db.changed") return
       const changed = event.properties as { pluginId?: string } | undefined
       for (const a of enabled)

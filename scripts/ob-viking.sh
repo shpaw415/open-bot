@@ -171,7 +171,11 @@ case "$cmd" in
       exit 0
     fi
     if [ "$target" = "none" ]; then
-      echo "cleared active project for thread $session_id"
+      if [ "$(printf '%s' "$out" | jq -r '.project != null')" = "true" ]; then
+        printf '%s' "$out" | jq -r --arg sid "$session_id" '"cleared thread binding for " + $sid + "; active project is inherited from its folder: " + .project.slug + " (" + .project.uri + "/)"'
+      else
+        echo "cleared active project for thread $session_id"
+      fi
     else
       printf '%s' "$out" | jq -r '"active project set to " + .project.slug + " (" + .project.uri + "/, " + (if .project.canWrite then .project.role else "read-only" end) + ")"'
     fi

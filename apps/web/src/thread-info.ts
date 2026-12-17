@@ -10,6 +10,19 @@
  * sessions, so two panes holding a Workspace agree.
  */
 
+export type ThreadFolderInfo = {
+  id: string
+  name: string
+}
+
+export type ThreadProjectInfo = {
+  id: string
+  slug: string
+  name: string
+  /** True when inherited from the thread's folder rather than bound directly. */
+  inherited: boolean
+}
+
 export type ThreadInfo = {
   id: string
   title: string
@@ -17,10 +30,37 @@ export type ThreadInfo = {
   persona: string | null
   /** A turn is running on the thread. */
   busy: boolean
+  /** Folder this thread is filed in, or null when unfiled. */
+  folder?: ThreadFolderInfo | null
+  /** Active team project for this thread (direct or folder-inherited), or null. */
+  project?: ThreadProjectInfo | null
 }
 
 const infos = new Map<string, ThreadInfo>()
 const listeners = new Set<() => void>()
+
+function sameFolder(
+  a: ThreadFolderInfo | null | undefined,
+  b: ThreadFolderInfo | null | undefined,
+): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return a.id === b.id && a.name === b.name
+}
+
+function sameProject(
+  a: ThreadProjectInfo | null | undefined,
+  b: ThreadProjectInfo | null | undefined,
+): boolean {
+  if (!a && !b) return true
+  if (!a || !b) return false
+  return (
+    a.id === b.id &&
+    a.slug === b.slug &&
+    a.name === b.name &&
+    a.inherited === b.inherited
+  )
+}
 
 /** Replace what is known (each Workspace publishes its whole list). */
 export function publishThreadInfos(next: Iterable<ThreadInfo>): void {
@@ -33,7 +73,9 @@ export function publishThreadInfos(next: Iterable<ThreadInfo>): void {
       !prior ||
       prior.title !== info.title ||
       prior.persona !== info.persona ||
-      prior.busy !== info.busy
+      prior.busy !== info.busy ||
+      !sameFolder(prior.folder, info.folder) ||
+      !sameProject(prior.project, info.project)
     ) {
       changed = true
     }

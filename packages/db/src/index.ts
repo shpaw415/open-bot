@@ -716,6 +716,8 @@ export type ThreadDir = {
   id: string
   userId: string
   name: string
+  /** Team project this folder's threads are about (null = none). */
+  projectId: string | null
   createdAt: number
 }
 
@@ -2679,6 +2681,11 @@ export function openDatabase(path: string) {
         tx.delete(threadVikingProjects)
           .where(eq(threadVikingProjects.projectId, id))
           .run()
+        // A folder keeps existing without its project reference.
+        tx.update(threadDirs)
+          .set({ projectId: null })
+          .where(eq(threadDirs.projectId, id))
+          .run()
         tx.delete(vikingProjectMembers)
           .where(eq(vikingProjectMembers.projectId, id))
           .run()
@@ -3053,6 +3060,15 @@ export function openDatabase(path: string) {
         .run()
       return this.threadDirById(id, userId)
     },
+    setThreadDirProject(id: string, userId: string, projectId: string | null) {
+      if (!this.threadDirById(id, userId)) return null
+      orm
+        .update(threadDirs)
+        .set({ projectId })
+        .where(and(eq(threadDirs.id, id), eq(threadDirs.userId, userId)))
+        .run()
+      return this.threadDirById(id, userId)
+    },
     deleteThreadDir(id: string, userId: string) {
       if (!this.threadDirById(id, userId)) return false
       orm
@@ -3098,6 +3114,20 @@ export function openDatabase(path: string) {
         .from(threadDirAssignments)
         .where(eq(threadDirAssignments.userId, userId))
         .all()
+    },
+    threadDirAssignment(userId: string, sessionId: string) {
+      return (
+        orm
+          .select()
+          .from(threadDirAssignments)
+          .where(
+            and(
+              eq(threadDirAssignments.userId, userId),
+              eq(threadDirAssignments.sessionId, sessionId),
+            ),
+          )
+          .get() ?? null
+      )
     },
     clearThreadDir(userId: string, sessionId: string) {
       orm

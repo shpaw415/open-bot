@@ -162,3 +162,65 @@ test("endpoint posts only to its own server, without following redirects or star
     server.stop(true)
   }
 })
+
+test("session.idle hook carries the thread's folder and inherited team project", async () => {
+  const { userId, db } = fixture([
+    { event: "session.idle", run: "script", script: "true" },
+  ])
+  const richDb = {
+    ...db,
+    userById: () => ({ id: userId, role: "user", disabled: false }),
+    getSetting: (key: string) =>
+      key === "team_config"
+        ? JSON.stringify({ mode: "team", sharedViking: { enabled: true } })
+        : null,
+    threadDirAssignment: () => ({ userId, sessionId: "ses-1", dirId: "d1" }),
+    threadDirById: () => ({
+      id: "d1",
+      userId,
+      name: "Billing team",
+      projectId: "p-billing",
+      createdAt: 1,
+    }),
+    threadVikingProject: () => null,
+    vikingProjectById: () => ({
+      id: "p-billing",
+      slug: "billing",
+      name: "Billing Platform",
+      description: "",
+      visibility: "company",
+      accountId: "proj_billing",
+      createdBy: "admin",
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+    }),
+    vikingProjectMember: () => null,
+  } as unknown as Db
+  using _phase = spyOn(docker, "desktopPhase").mockResolvedValue("running")
+  using _setup = spyOn(docker, "pluginSetupDone").mockResolvedValue(undefined)
+  using script = spyOn(docker, "opencodeScript").mockResolvedValue({
+    code: 0,
+    stdout: "",
+    stderr: "",
+    timedOut: false,
+    spawnError: null,
+  })
+  dispatchPluginHooks(richDb, userId, {
+    type: "session.idle",
+    properties: { sessionID: "ses-1" },
+  })
+  await Bun.sleep(40)
+  expect(script).toHaveBeenCalledTimes(2)
+  expect(JSON.parse(script.mock.calls[0]?.[3] ?? "")).toMatchObject({
+    event: "session.idle",
+    sessionId: "ses-1",
+    folder: { id: "d1", name: "Billing team" },
+    project: {
+      id: "p-billing",
+      slug: "billing",
+      name: "Billing Platform",
+      inherited: true,
+    },
+  })
+})

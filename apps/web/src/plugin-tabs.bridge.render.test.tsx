@@ -784,6 +784,13 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
         title: "Notes de réunion",
         persona: "Reviewer",
         busy: false,
+        folder: { id: "d1", name: "Billing team" },
+        project: {
+          id: "p-billing",
+          slug: "billing",
+          name: "Billing Platform",
+          inherited: true,
+        },
       },
     ])
     const view = mount()
@@ -800,6 +807,10 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
       expect(url.searchParams.get("obthread")).toBe("ses_a")
       expect(url.searchParams.get("obtitle")).toBe("Notes de réunion")
       expect(url.searchParams.get("obpersona")).toBe("Reviewer")
+      expect(url.searchParams.get("obfolderid")).toBe("d1")
+      expect(url.searchParams.get("obfolder")).toBe("Billing team")
+      expect(url.searchParams.get("obproject")).toBe("billing")
+      expect(url.searchParams.get("obprojectinherited")).toBe("1")
       // The mirror opened, took the server's schema and replayed the log.
       expect(view.workerCalls.slice(0, 3)).toEqual(["open", "schema", "apply"])
       expect(view.pulls).toEqual(["?since=0"])
@@ -816,6 +827,13 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
             id: "ses_a",
             title: "Notes de réunion",
             persona: "Reviewer",
+            folder: { id: "d1", name: "Billing team" },
+            project: {
+              id: "p-billing",
+              slug: "billing",
+              name: "Billing Platform",
+              inherited: true,
+            },
           },
         },
       }
@@ -828,6 +846,49 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
         await new Promise((resolve) => setTimeout(resolve, 5))
       })
       expect(view.posted.filter((m) => m.type === "ob-context")).toHaveLength(2)
+
+      // When the thread's project changes (e.g. folder re-pointed or agent/user
+      // selects another project), the plugin frame receives a fresh ob-context.
+      await act(async () => {
+        publishThreadInfos([
+          {
+            id: "ses_a",
+            title: "Notes de réunion",
+            persona: "Reviewer",
+            busy: false,
+            folder: { id: "d1", name: "Billing team" },
+            project: {
+              id: "p-core",
+              slug: "core",
+              name: "Core API",
+              inherited: false,
+            },
+          },
+        ])
+      })
+      expect(view.posted.filter((m) => m.type === "ob-context")).toHaveLength(3)
+      expect(view.posted.filter((m) => m.type === "ob-context").at(-1)).toEqual(
+        {
+          source: "open-bot-shell",
+          type: "ob-context",
+          context: {
+            plugin: { id: "notes" },
+            action: { id: "open-board" },
+            thread: {
+              id: "ses_a",
+              title: "Notes de réunion",
+              persona: "Reviewer",
+              folder: { id: "d1", name: "Billing team" },
+              project: {
+                id: "p-core",
+                slug: "core",
+                name: "Core API",
+                inherited: false,
+              },
+            },
+          },
+        },
+      )
 
       await view.send({ type: "db-status", id: "q1" })
       expect(view.posted).toContainEqual({
@@ -1007,7 +1068,13 @@ describe("a plugin page opened beside a chat (the frame host)", () => {
         context: {
           plugin: { id: "notes" },
           action: { id: "open-board" },
-          thread: { id: "ses_a", title: "Renamed", persona: null },
+          thread: {
+            id: "ses_a",
+            title: "Renamed",
+            persona: null,
+            folder: null,
+            project: null,
+          },
         },
       })
       // The control plane says the database changed: the mirror pulls.

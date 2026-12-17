@@ -899,7 +899,7 @@ case "$cmd" in
   dirs)
     out=$(request GET /api/thread-dirs)
     fail_on_error "$out"
-    printf '%s' "$out" | jq -r 'if (.dirs | length) == 0 then "(no folders yet)" else .dirs[] | "- [\(.id)] \(.name)" end'
+    printf '%s' "$out" | jq -r 'if (.dirs | length) == 0 then "(no folders yet)" else .dirs[] | "- [\(.id)] \(.name)\(if .project then " · project: \(.project.slug)" else "" end)" end'
     ;;
   list)
     out=$(request GET /api/threads)

@@ -1,12 +1,25 @@
-import type { Db, User } from "@open-bot/db"
+import type { Db, ThreadDir, User } from "@open-bot/db"
 import type { EventHub } from "./events"
+import { sharedVikingActive } from "./team"
+import {
+  resolveUserProjectAccess,
+  resolveUserProjectRef,
+} from "./viking-projects"
 
 export const DIR_NAME_MAX = 48
+
+export type ThreadDirProjectView = {
+  id: string
+  slug: string
+  name: string
+  archived: boolean
+}
 
 export type ThreadDirView = {
   id: string
   name: string
   createdAt: number
+  project: ThreadDirProjectView | null
 }
 
 function json(body: unknown, status = 200) {
@@ -27,12 +40,40 @@ export function sanitizeDirName(raw: unknown): string | null {
   return stripped.replace(/\s+/g, " ").trim().slice(0, DIR_NAME_MAX)
 }
 
-export function dirView(row: {
-  id: string
-  name: string
-  createdAt: number
-}): ThreadDirView {
-  return { id: row.id, name: row.name, createdAt: row.createdAt }
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+export function dirView(
+  db: Db,
+  row: ThreadDir,
+  user?: Pick<User, "id" | "role" | "disabled">,
+): ThreadDirView {
+  const project =
+    row.projectId && typeof db.vikingProjectById === "function"
+      ? db.vikingProjectById(row.projectId)
+      : null
+  // The project reference is a Team-mode fact: fail closed when outside
+  // shared OpenViking, when the viewer is unknown, or when access is revoked.
+  const visible =
+    project &&
+    sharedVikingActive(db) &&
+    Boolean(user && resolveUserProjectAccess(db, user, project.slug))
+      ? project
+      : null
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: row.createdAt,
+    project: visible
+      ? {
+          id: visible.id,
+          slug: visible.slug,
+          name: visible.name,
+          archived: visible.archivedAt !== null,
+        }
+      : null,
+  }
 }
 
 function nameTaken(
@@ -47,6 +88,33 @@ function nameTaken(
     .some((row) => row.id !== exceptId && row.name.toLowerCase() === wanted)
 }
 
+/**
+ * A folder's project pick: a slug, a project id, or null to clear it.
+ * Access is checked against the signed-in user, exactly like a thread's
+ * own project binding.
+ */
+function resolveProjectPick(
+  db: Db,
+  user: User,
+  raw: unknown,
+): { projectId: string | null } | { error: Response } {
+  if (raw == null) return { projectId: null }
+  if (typeof raw !== "string")
+    return {
+      error: json({ error: "projectId must be a slug, id, or null" }, 400),
+    }
+  const ref = raw.trim()
+  if (!ref || ref === "none") return { projectId: null }
+  if (!sharedVikingActive(db))
+    return { error: json({ error: "shared OpenViking is not enabled" }, 400) }
+  const access = resolveUserProjectRef(db, user, ref)
+  if (!access)
+    return {
+      error: json({ error: `project not found or access denied: ${ref}` }, 404),
+    }
+  return { projectId: access.project.id }
+}
+
 // Case-insensitive find-or-create used by POST /api/threads (ob-thread --dir):
 // agents name a folder at thread creation and should not need a create call.
 export function findOrCreateThreadDir(
@@ -55,15 +123,20 @@ export function findOrCreateThreadDir(
   name: string,
 ): ThreadDirView {
   const existing = db.threadDirByName(userId, name)
-  if (existing) return dirView(existing)
+  const viewer =
+    typeof db.userById === "function"
+      ? (db.userById(userId) ?? undefined)
+      : undefined
+  if (existing) return dirView(db, existing, viewer)
   const row = {
     id: crypto.randomUUID(),
     userId,
     name,
+    projectId: null,
     createdAt: Date.now(),
   }
   db.createThreadDir(row)
-  return dirView(row)
+  return dirView(db, row, viewer)
 }
 
 export function handleThreadDirs(
@@ -74,7 +147,9 @@ export function handleThreadDirs(
   hub: EventHub,
 ): Response | Promise<Response> | null {
   if (url.pathname === "/api/thread-dirs" && req.method === "GET")
-    return json({ dirs: db.threadDirs(user.id).map(dirView) })
+    return json({
+      dirs: db.threadDirs(user.id).map((row) => dirView(db, row, user)),
+    })
 
   if (url.pathname === "/api/thread-dirs/assignments" && req.method === "GET")
     return json({
@@ -103,24 +178,29 @@ async function createThreadDir(
   user: User,
   hub: EventHub,
 ): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as {
+  const rawBody = await req.json().catch(() => null)
+  if (!isPlainObject(rawBody)) return json({ error: "invalid json" }, 400)
+  const body = rawBody as {
     name?: unknown
-  } | null
-  if (!body) return json({ error: "invalid json" }, 400)
+    projectId?: unknown
+  }
   const name = sanitizeDirName(body.name)
   if (name === null) return json({ error: "name must be a string" }, 400)
   if (!name) return json({ error: "name is required" }, 400)
   if (nameTaken(db, user.id, name))
     return json({ error: "a folder with that name already exists" }, 409)
+  const pick = resolveProjectPick(db, user, body.projectId)
+  if ("error" in pick) return pick.error
   const row = {
     id: crypto.randomUUID(),
     userId: user.id,
     name,
+    projectId: pick.projectId,
     createdAt: Date.now(),
   }
   db.createThreadDir(row)
   hub.emit(user.id, { type: "threads.changed" })
-  return json(dirView(row), 201)
+  return json(dirView(db, row, user), 201)
 }
 
 async function updateThreadDir(
@@ -130,10 +210,12 @@ async function updateThreadDir(
   id: string,
   hub: EventHub,
 ): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as {
+  const rawBody = await req.json().catch(() => null)
+  if (!isPlainObject(rawBody)) return json({ error: "invalid json" }, 400)
+  const body = rawBody as {
     name?: unknown
-  } | null
-  if (!body) return json({ error: "invalid json" }, 400)
+    projectId?: unknown
+  }
   const current = db.threadDirById(id, user.id)
   if (!current) return json({ error: "not found" }, 404)
   const name = sanitizeDirName(body.name ?? current.name)
@@ -141,10 +223,19 @@ async function updateThreadDir(
   if (!name) return json({ error: "name is required" }, 400)
   if (nameTaken(db, user.id, name, id))
     return json({ error: "a folder with that name already exists" }, 409)
-  const saved = db.renameThreadDir(id, user.id, name)
+  let projectId = current.projectId
+  if ("projectId" in body) {
+    const pick = resolveProjectPick(db, user, body.projectId)
+    if ("error" in pick) return pick.error
+    projectId = pick.projectId
+  }
+  let saved = db.renameThreadDir(id, user.id, name)
+  if (saved && "projectId" in body) {
+    saved = db.setThreadDirProject(id, user.id, projectId)
+  }
   if (!saved) return json({ error: "not found" }, 404)
   hub.emit(user.id, { type: "threads.changed" })
-  return json(dirView(saved))
+  return json(dirView(db, saved, user))
 }
 
 function removeThreadDir(
@@ -164,11 +255,12 @@ async function assignThreadDir(
   user: User,
   hub: EventHub,
 ): Promise<Response> {
-  const body = (await req.json().catch(() => null)) as {
+  const rawBody = await req.json().catch(() => null)
+  if (!isPlainObject(rawBody)) return json({ error: "invalid json" }, 400)
+  const body = rawBody as {
     sessionId?: unknown
     dirId?: unknown
-  } | null
-  if (!body) return json({ error: "invalid json" }, 400)
+  }
   if (typeof body.sessionId !== "string" || !body.sessionId.trim())
     return json({ error: "sessionId is required" }, 400)
   let dirId: string | null = null

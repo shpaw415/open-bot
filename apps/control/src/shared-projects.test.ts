@@ -350,6 +350,19 @@ test("creating a company project creates its volume, syncs idle authorized deskt
   )
   expect(refLine).toContain("/home/agent/workspace/shared/apollo")
   expect(refLine).toContain("read-only")
+  expect(refLine).not.toContain("openviking_select_project")
+
+  // When shared OpenViking is enabled, @projects/<slug> also names the shared
+  // project memory URI and how the agent selects it for the thread.
+  saveTeamConfig(db, { mode: "team", sharedViking: { enabled: true } })
+  const sharedRefLine = await resolveReferenceLine(
+    db,
+    viewer,
+    "check @projects/apollo",
+  )
+  expect(sharedRefLine).toContain("viking://resources/projects/apollo/")
+  expect(sharedRefLine).toContain("openviking_select_project")
+  saveTeamConfig(db, { mode: "team", sharedViking: { enabled: false } })
 
   // Deleting the project unmounts idle desktops and destroys its volume.
   const delRes = await fetch(

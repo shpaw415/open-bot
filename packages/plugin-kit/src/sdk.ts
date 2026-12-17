@@ -32,10 +32,31 @@ export function isOpenBotError(error: unknown): error is OpenBotError {
   return error instanceof Error && "code" in error && typeof error.code === "string"
 }
 
+export type ThreadFolderContext = {
+  id: string
+  name: string
+}
+
+export type ThreadProjectContext = {
+  id: string
+  slug: string
+  name: string
+  /** True when the project is inherited from the thread's folder rather than bound directly. */
+  inherited: boolean
+}
+
 export type OpenBotContext = {
   plugin: { id: string | null }
   action: { id: string | null }
-  thread: { id: string; title: string; persona: string | null } | null
+  thread: {
+    id: string
+    title: string
+    persona: string | null
+    /** Folder this thread is filed in, or null when unfiled. */
+    folder?: ThreadFolderContext | null
+    /** Active team project for this thread (direct binding or inherited from its folder), or null. */
+    project?: ThreadProjectContext | null
+  } | null
 }
 
 export type StorageScope = "user" | "session" | "thread" | "window"

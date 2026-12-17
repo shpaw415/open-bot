@@ -10,6 +10,7 @@ import {
 import { EventHub } from "./events"
 import { handleSkills, type SkillScopeTarget } from "./skills-routes"
 import { saveTeamConfig } from "./team"
+import { handleThreadDirs } from "./thread-dirs"
 import {
   clearGatewayUploadTokens,
   handleVikingRestGateway,
@@ -698,13 +699,364 @@ describe("Shared OpenViking Gateway (REST + MCP + Admin)", () => {
         alice,
       )
       expect(bound?.status).toBe(200)
+
+      // Bulk endpoint lists accessible explicit thread bindings for workspace/plugins.
+      const bulkUrl = new URL("http://open-bot:8787/api/viking/thread-projects")
+      const bulkRes = await handleVikingUserRoutes(
+        new Request(bulkUrl),
+        bulkUrl,
+        db,
+        alice,
+      )
+      expect(bulkRes?.status).toBe(200)
+      expect(await bulkRes?.json()).toEqual({
+        shared: true,
+        threads: [
+          {
+            sessionId: "ses-1",
+            project: {
+              id: createdBody.project.id,
+              slug: "billing",
+              name: "Billing Platform",
+              archived: false,
+            },
+          },
+        ],
+      })
       const line = sharedVikingSystemLine(db, alice, "ses-1")
       expect(line).toContain("Billing Platform")
       expect(line).toContain("viking://resources/projects/billing/")
+      expect(line).toContain("openviking_select_project")
 
       const unboundLine = sharedVikingSystemLine(db, alice, "ses-unbound")
+      expect(unboundLine).toContain('billing ("Billing Platform", editor)')
+      expect(unboundLine).toContain(
+        'openviking_select_project(project="<slug>", session_id="ses-unbound")',
+      )
       expect(unboundLine).toContain(
         "ob-viking use <slug> --session ses-unbound",
+      )
+
+      // A folder's project is the default scope of every thread filed in it,
+      // and changing the folder moves its threads with it.
+      const handbook = db.createVikingProject({
+        id: "p-handbook",
+        slug: "handbook",
+        name: "Handbook",
+        description: "",
+        visibility: "company",
+        accountId: "proj_handbook",
+        createdBy: admin.id,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        archivedAt: null,
+      })
+      const hub = new EventHub(async () => null)
+      const jsonReq = (url: URL, method: string, body: unknown) =>
+        new Request(url, {
+          method,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+        })
+      const folderUrl = new URL("http://open-bot:8787/api/thread-dirs")
+      const folderRes = await handleThreadDirs(
+        jsonReq(folderUrl, "POST", {
+          name: "Billing team",
+          projectId: "billing",
+        }),
+        folderUrl,
+        db,
+        alice,
+        hub,
+      )
+      expect(folderRes?.status).toBe(201)
+      const folder = (await folderRes?.json()) as {
+        id: string
+        project: { slug: string } | null
+      }
+      expect(folder.project?.slug).toBe("billing")
+      const unknown = await handleThreadDirs(
+        jsonReq(folderUrl, "POST", { name: "Other", projectId: "nope" }),
+        folderUrl,
+        db,
+        alice,
+        hub,
+      )
+      expect(unknown?.status).toBe(404)
+
+      const assignUrl = new URL("http://open-bot:8787/api/thread-dirs/assign")
+      await handleThreadDirs(
+        jsonReq(assignUrl, "PUT", {
+          sessionId: "ses-folder",
+          dirId: folder.id,
+        }),
+        assignUrl,
+        db,
+        alice,
+        hub,
+      )
+      const folderThreadUrl = new URL(
+        "http://open-bot:8787/api/threads/ses-folder/viking-project",
+      )
+      const read = async () =>
+        (await (
+          await handleVikingUserRoutes(
+            new Request(folderThreadUrl),
+            folderThreadUrl,
+            db,
+            alice,
+          )
+        )?.json()) as {
+          inherited: boolean
+          folder: { name: string } | null
+          project: { slug: string } | null
+        }
+      expect(await read()).toMatchObject({
+        inherited: true,
+        folder: { name: "Billing team" },
+        project: { slug: "billing" },
+      })
+      const folderLine = sharedVikingSystemLine(db, alice, "ses-folder")
+      expect(folderLine).toContain("Billing Platform")
+      expect(folderLine).toContain("inherited from its folder")
+      expect(folderLine).toContain("handbook (viewer)")
+      expect(folderLine).toContain(
+        'openviking_select_project(project="<slug>", session_id="ses-folder")',
+      )
+      // Folder-inherited threads cannot be cleared via "none" — never tell the
+      // agent to pass "none" while no explicit thread binding exists.
+      expect(folderLine).not.toContain('project="none"')
+      expect(folderLine).not.toContain('"none" to clear')
+
+      // MCP select_project binds/clears a thread and notifies subscribers;
+      // recall(session_id) & folder-inherited recall both bias toward it.
+      const mcpEvents: { userId: string; type: string }[] = []
+      const spyHub = {
+        emit: (userId: string, ev: { type: string }) =>
+          mcpEvents.push({ userId, type: ev.type }),
+      } as unknown as EventHub
+      const mcpUrl = new URL("http://open-bot:8787/viking/mcp")
+      const recallAccounts: string[] = []
+      const mcpOpts = {
+        resolveUpstream: async () => fakeUpstream,
+        hub: spyHub,
+        fetchImpl: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const u = new URL(String(input))
+          const h = new Headers(init?.headers)
+          if (u.pathname === "/api/v1/search/recall") {
+            return Response.json({
+              status: "ok",
+              result: { rendered: "<personal/>" },
+            })
+          }
+          if (u.pathname === "/api/v1/search/find") {
+            const acc = h.get("x-openviking-account") ?? ""
+            recallAccounts.push(acc)
+            return Response.json({
+              status: "ok",
+              result: {
+                memories: [],
+                resources: [
+                  {
+                    uri: "viking://resources/architecture.md",
+                    score: 0.9,
+                    abstract: `Notes from ${acc}`,
+                  },
+                ],
+                skills: [],
+              },
+            })
+          }
+          return Response.json({ status: "ok", result: {} })
+        }) as typeof fetch,
+      }
+      const mcpCall = (name: string, args: Record<string, unknown>) =>
+        handleVikingMcp(
+          new Request(mcpUrl, {
+            method: "POST",
+            headers: {
+              authorization: "Bearer tok-alice",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 10,
+              method: "tools/call",
+              params: { name, arguments: args },
+            }),
+          }),
+          mcpUrl,
+          db,
+          mcpOpts,
+        ).then(
+          (r) =>
+            r.json() as Promise<{
+              result: { content: { text: string }[]; isError?: boolean }
+            }>,
+        )
+
+      // Folder-inherited thread biases recall(session_id) toward its folder project.
+      const inheritedRecall = await mcpCall("recall", {
+        query: "invoice architecture",
+        session_id: "ses-folder",
+      })
+      expect(inheritedRecall.result.isError).toBeUndefined()
+      expect(recallAccounts).toEqual(["proj_billing"])
+      expect(inheritedRecall.result.content[0]?.text).toContain(
+        "project:billing",
+      )
+
+      // Agent selects another accessible project via MCP select_project.
+      const selected = await mcpCall("select_project", {
+        session_id: "ses-folder",
+        project: "handbook",
+      })
+      expect(selected.result.isError).toBeUndefined()
+      expect(selected.result.content[0]?.text).toContain("Handbook")
+      expect(mcpEvents).toContainEqual({
+        userId: alice.id,
+        type: "threads.changed",
+      })
+      expect((await read()).inherited).toBe(false)
+      expect((await read()).project?.slug).toBe("handbook")
+
+      // Explicit recall(project) overrides bias on the fly.
+      recallAccounts.length = 0
+      const targetedRecall = await mcpCall("recall", {
+        query: "billing design",
+        project: "billing",
+      })
+      expect(targetedRecall.result.isError).toBeUndefined()
+      expect(recallAccounts).toEqual(["proj_billing"])
+
+      // Unknown / denied project is refused cleanly.
+      const deniedSelect = await mcpCall("select_project", {
+        session_id: "ses-folder",
+        project: "does-not-exist",
+      })
+      expect(deniedSelect.result.isError).toBe(true)
+
+      // Non-string project arguments return an error and never silently clear.
+      const malformedSelect = await mcpCall("select_project", {
+        session_id: "ses-folder",
+        project: { slug: "billing" },
+      })
+      expect(malformedSelect.result.isError).toBe(true)
+      expect((await read()).project?.slug).toBe("handbook")
+
+      // Explicit recall(project) still runs even when autoRecallProjects is off.
+      saveTeamConfig(db, { sharedViking: { autoRecallProjects: false } })
+      recallAccounts.length = 0
+      const manualRecall = await mcpCall("recall", {
+        query: "billing design",
+        project: "billing",
+      })
+      expect(manualRecall.result.isError).toBeUndefined()
+      expect(recallAccounts).toEqual(["proj_billing"])
+      saveTeamConfig(db, { sharedViking: { autoRecallProjects: true } })
+
+      // Read-only project system line warns not to write.
+      const readOnlyLine = sharedVikingSystemLine(db, alice, "ses-folder")
+      expect(readOnlyLine).toContain("read-only for your role")
+      expect(readOnlyLine).not.toContain('pass project="handbook"')
+
+      // Unbound session_id in recall is NOT hijacked by another thread's or
+      // folder's project: it fans out across all accessible active projects.
+      recallAccounts.length = 0
+      const unboundRecall = await mcpCall("recall", {
+        query: "general architecture",
+        session_id: "ses-completely-unbound",
+      })
+      expect(unboundRecall.result.isError).toBeUndefined()
+      expect(recallAccounts.sort()).toEqual(["proj_billing", "proj_handbook"])
+
+      // Clearing via MCP returns to the folder's project and reports it.
+      const cleared = await mcpCall("select_project", {
+        session_id: "ses-folder",
+        project: "none",
+      })
+      expect(cleared.result.isError).toBeUndefined()
+      expect(cleared.result.content[0]?.text).toContain(
+        "inherited from its folder",
+      )
+      expect((await read()).inherited).toBe(true)
+
+      // PUT with whitespace clears and reports the inherited folder fallback.
+      db.setThreadVikingProject(alice.id, "ses-folder", handbook.id)
+      const wsClear = await handleVikingUserRoutes(
+        jsonReq(folderThreadUrl, "PUT", { project: "   " }),
+        folderThreadUrl,
+        db,
+        alice,
+      )
+      expect(wsClear?.status).toBe(200)
+      expect(await wsClear?.json()).toMatchObject({
+        ok: true,
+        inherited: true,
+        project: { slug: "billing" },
+      })
+
+      // Revoked explicit binding falls back cleanly to the folder's project.
+      const secret = db.createVikingProject({
+        id: "p-secret-fallback",
+        slug: "secret-fallback",
+        name: "Secret",
+        description: "",
+        visibility: "restricted",
+        accountId: "proj_secret-fallback",
+        createdBy: admin.id,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        archivedAt: null,
+      })
+      db.setThreadVikingProject(alice.id, "ses-folder", secret.id)
+      expect(await read()).toMatchObject({
+        inherited: true,
+        project: { slug: "billing" },
+      })
+      db.clearThreadVikingProject(alice.id, "ses-folder")
+
+      // The thread's own binding wins; clearing it returns to the folder.
+      db.setThreadVikingProject(alice.id, "ses-folder", handbook.id)
+      expect(sharedVikingSystemLine(db, alice, "ses-folder")).toContain(
+        "Handbook",
+      )
+      expect((await read()).inherited).toBe(false)
+      await handleVikingUserRoutes(
+        jsonReq(folderThreadUrl, "PUT", { project: null }),
+        folderThreadUrl,
+        db,
+        alice,
+      )
+      expect((await read()).inherited).toBe(true)
+
+      // Re-pointing the folder re-scopes its threads; unfiling drops it.
+      const renameUrl = new URL(
+        `http://open-bot:8787/api/thread-dirs/${folder.id}`,
+      )
+      const renamed = await handleThreadDirs(
+        jsonReq(renameUrl, "PUT", { projectId: "handbook" }),
+        renameUrl,
+        db,
+        alice,
+        hub,
+      )
+      expect(
+        ((await renamed?.json()) as { project: { slug: string } | null })
+          .project?.slug,
+      ).toBe("handbook")
+      expect(sharedVikingSystemLine(db, alice, "ses-folder")).toContain(
+        "Handbook",
+      )
+      await handleThreadDirs(
+        jsonReq(assignUrl, "PUT", { sessionId: "ses-folder", dirId: null }),
+        assignUrl,
+        db,
+        alice,
+        hub,
+      )
+      expect(sharedVikingSystemLine(db, alice, "ses-folder")).not.toContain(
+        "This thread's active company project",
       )
 
       const deletedCalls: { account: string | null; path: string }[] = []

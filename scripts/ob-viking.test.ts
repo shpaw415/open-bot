@@ -148,11 +148,35 @@ describe("ob-viking CLI", () => {
     const clearRes = runObViking(["use", "none", "--session", "ses-2"], {
       "PUT /api/threads/ses-2/viking-project": {
         status: 200,
-        body: { ok: true, project: null },
+        body: { ok: true, project: null, inherited: false },
       },
     })
     expect(clearRes.code).toBe(0)
     expect(clearRes.stdout).toContain("cleared active project for thread ses-2")
+
+    const clearInheritedRes = runObViking(
+      ["use", "none", "--session", "ses-2"],
+      {
+        "PUT /api/threads/ses-2/viking-project": {
+          status: 200,
+          body: {
+            ok: true,
+            inherited: true,
+            project: {
+              id: "p1",
+              slug: "acme-api",
+              name: "Acme API",
+              role: "editor",
+              canWrite: true,
+              uri: "viking://resources/projects/acme-api",
+            },
+          },
+        },
+      },
+    )
+    expect(clearInheritedRes.code).toBe(0)
+    expect(clearInheritedRes.stdout).toContain("inherited from its folder")
+    expect(clearInheritedRes.stdout).toContain("acme-api")
   })
 
   test("handles personal mode, errors with --json, non-JSON bodies, transport errors, and bad flags", () => {

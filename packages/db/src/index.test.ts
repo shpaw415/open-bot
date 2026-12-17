@@ -1369,6 +1369,7 @@ describe("thread dirs", () => {
       id: "d1",
       userId: "a",
       name: "Billing",
+      projectId: null,
       createdAt: 1,
     })
     expect(db.threadDirs("a")).toHaveLength(1)
@@ -1394,6 +1395,41 @@ describe("thread dirs", () => {
     expect(db.threadDirAssignments("a")).toHaveLength(0)
   })
 
+  test("a folder keeps a project reference and loses it with the project", () => {
+    const db = openDatabase(
+      join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
+    )
+    db.createUser(user({ id: "a", email: "a@localhost", role: "user" }))
+    const project = db.createVikingProject({
+      id: "vp-1",
+      slug: "core-api",
+      name: "Core API",
+      description: "",
+      visibility: "company",
+      accountId: "proj_core-api",
+      createdBy: "a",
+      createdAt: 1,
+      updatedAt: 1,
+      archivedAt: null,
+    })
+    db.createThreadDir({
+      id: "d1",
+      userId: "a",
+      name: "Billing",
+      projectId: project.id,
+      createdAt: 1,
+    })
+    db.setThreadDir("a", "ses", "d1")
+    expect(db.threadDirAssignment("a", "ses")?.dirId).toBe("d1")
+    expect(db.threadDirAssignment("a", "nope")).toBeNull()
+    expect(db.threadDirById("d1", "a")?.projectId).toBe(project.id)
+    expect(db.setThreadDirProject("d1", "a", null)?.projectId).toBeNull()
+    expect(db.setThreadDirProject("nope", "a", project.id)).toBeNull()
+    db.setThreadDirProject("d1", "a", project.id)
+    db.deleteVikingProject(project.id)
+    expect(db.threadDirById("d1", "a")?.projectId).toBeNull()
+  })
+
   test("clears the assignment when a thread is deleted", () => {
     const db = openDatabase(
       join(mkdtempSync(join(tmpdir(), "ob-")), "bot.sqlite"),
@@ -1403,6 +1439,7 @@ describe("thread dirs", () => {
       id: "d1",
       userId: "a",
       name: "Work",
+      projectId: null,
       createdAt: 1,
     })
     db.setThreadDir("a", "ses", "d1")
@@ -1419,6 +1456,7 @@ describe("thread dirs", () => {
       id: "d1",
       userId: "a",
       name: "Work",
+      projectId: null,
       createdAt: 1,
     })
     db.setThreadDir("a", "ses", "d1")

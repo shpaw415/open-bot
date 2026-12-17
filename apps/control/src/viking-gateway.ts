@@ -1,4 +1,5 @@
 import type { Db, User } from "@open-bot/db"
+import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
 import { randomToken } from "./passwords"
 import { getTeamConfig, sharedVikingActive } from "./team"
@@ -7,6 +8,7 @@ import {
   canWriteCompanySpace,
   type EffectiveProjectAccess,
   projectVirtualRoot,
+  resolveThreadVikingProject,
 } from "./viking-projects"
 import {
   buildUpstreamHeaders,
@@ -94,11 +96,13 @@ export type GatewayContext = {
   activeProjectSlug?: string
   publicBaseUrl: string
   fetchImpl: typeof fetch
+  hub?: EventHub
 }
 
 export type GatewayOptions = {
   fetchImpl?: typeof fetch
   resolveUpstream?: (db: Db) => Promise<SharedVikingUpstream>
+  hub?: EventHub
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -169,6 +173,7 @@ export async function authenticateGateway(
     activeProjectSlug: rawProject || undefined,
     publicBaseUrl: `${url.origin}/viking`,
     fetchImpl: options.fetchImpl ?? fetch,
+    hub: options.hub,
   }
 }
 
@@ -813,6 +818,9 @@ export async function gatewayRecall(
   ctx: GatewayContext,
   payload: Record<string, unknown>,
 ): Promise<{ status: number; body: unknown }> {
+  // Keep OpenCode thread session_id local to the gateway's project-bias
+  // lookup instead of leaking it into upstream OpenViking's recall schema.
+  const { session_id: rawSessionId, ...upstreamPayload } = payload
   const res = await callUpstreamJson(
     ctx,
     COMPANY_ACCOUNT_ID,
@@ -820,27 +828,67 @@ export async function gatewayRecall(
     {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(upstreamPayload),
     },
   )
   if (!res.ok) return { status: res.status, body: res.body }
 
   const cfg = getTeamConfig(ctx.db).sharedViking
   const query = typeof payload.query === "string" ? payload.query.trim() : ""
-  if (!cfg.autoRecallProjects || !query) {
+  if (!query) {
+    return { status: res.status, body: res.body }
+  }
+  const explicitProjectSlug =
+    ctx.activeProjectSlug?.trim().toLowerCase() || undefined
+  if (!cfg.autoRecallProjects && !explicitProjectSlug) {
     return { status: res.status, body: res.body }
   }
 
   const active = activeProjectsOrdered(ctx)
-  let preferredSlug = ctx.activeProjectSlug
-  if (!preferredSlug && typeof ctx.db.userThreadVikingProjects === "function") {
+  const explicitSessionId =
+    typeof rawSessionId === "string" ? rawSessionId.trim() : ""
+  let preferredSlug = explicitProjectSlug
+  if (!preferredSlug && explicitSessionId) {
+    // An explicit session_id scopes recall strictly to that thread (its own
+    // binding or its folder's project). When the thread has neither, never
+    // hijack it with another thread's or folder's project.
+    preferredSlug =
+      resolveThreadVikingProject(ctx.db, ctx.user, explicitSessionId)?.project
+        .slug ?? undefined
+  } else if (
+    !preferredSlug &&
+    !explicitSessionId &&
+    typeof ctx.db.userThreadVikingProjects === "function"
+  ) {
     const bindings = ctx.db.userThreadVikingProjects(ctx.user.id)
     const boundIds = new Set(bindings.map((b) => b.projectId))
     const boundActive = active.find((p) => boundIds.has(p.project.id))
-    if (boundActive) preferredSlug = boundActive.project.slug
+    if (boundActive) {
+      preferredSlug = boundActive.project.slug
+    } else if (
+      typeof ctx.db.threadDirs === "function" &&
+      typeof ctx.db.threadDirAssignments === "function"
+    ) {
+      const usedDirs = new Set(
+        ctx.db.threadDirAssignments(ctx.user.id).map((a) => a.dirId),
+      )
+      const folderIds = new Set(
+        ctx.db
+          .threadDirs(ctx.user.id)
+          .filter((d) => d.projectId && usedDirs.has(d.id))
+          .map((d) => d.projectId as string),
+      )
+      const folderActive = active.find((p) => folderIds.has(p.project.id))
+      if (folderActive) preferredSlug = folderActive.project.slug
+    }
   }
+  const explicitEntry = explicitProjectSlug
+    ? ctx.principal.projects.get(explicitProjectSlug)
+    : undefined
   const recallProjects = preferredSlug
-    ? active.filter((p) => p.project.slug === preferredSlug)
+    ? explicitEntry
+      ? [explicitEntry]
+      : active.filter((p) => p.project.slug === preferredSlug)
     : active.slice(0, 3)
   if (recallProjects.length === 0) {
     return { status: res.status, body: res.body }

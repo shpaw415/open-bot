@@ -1,0 +1,513 @@
+import { GlobalRegistrator } from "@happy-dom/global-registrator"
+
+const registered = !GlobalRegistrator.isRegistered
+if (registered) GlobalRegistrator.register({ url: "http://localhost/" })
+;(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT =
+  true
+
+import { afterAll, expect, test } from "bun:test"
+import { act, type ReactElement } from "react"
+import type { UserVikingProject } from "./api"
+
+const { createRoot } = await import("react-dom/client")
+const { ThreadProjectPicker } = await import("./ThreadProjectPicker")
+
+afterAll(async () => {
+  if (registered) await GlobalRegistrator.unregister()
+})
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function flush(ms = 30) {
+  await act(async () => {
+    await sleep(ms)
+  })
+}
+
+const BILLING: UserVikingProject = {
+  id: "p-billing",
+  slug: "billing",
+  name: "Billing",
+  description: "",
+  visibility: "company",
+  role: "viewer",
+  canWrite: false,
+  canDelete: false,
+  canAdmin: false,
+  archived: false,
+  uri: "viking://resources/projects/billing",
+}
+
+const CORE: UserVikingProject = {
+  id: "p-core",
+  slug: "core",
+  name: "Core API",
+  description: "",
+  visibility: "restricted",
+  role: "editor",
+  canWrite: true,
+  canDelete: false,
+  canAdmin: false,
+  archived: false,
+  uri: "viking://resources/projects/core",
+}
+
+const subscribe = () => () => {}
+
+function mount(ui: ReactElement) {
+  const container = document.createElement("div")
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  act(() => {
+    root.render(ui)
+  })
+  return {
+    container,
+    rerender: (next: ReactElement) => {
+      act(() => {
+        root.render(next)
+      })
+    },
+    cleanup: () => {
+      act(() => root.unmount())
+      container.remove()
+    },
+  }
+}
+
+function selectEl(container: HTMLElement): HTMLSelectElement {
+  const el = container.querySelector<HTMLSelectElement>(
+    'select[name="thread-viking-project"]',
+  )
+  if (!el) throw new Error("project select not found")
+  return el
+}
+
+function selectedLabel(container: HTMLElement): string {
+  const el = selectEl(container)
+  return el.selectedOptions[0]?.textContent ?? ""
+}
+
+function optionTexts(container: HTMLElement): string[] {
+  return [...selectEl(container).options].map((o) => o.textContent ?? "")
+}
+
+async function pick(container: HTMLElement, value: string) {
+  const el = selectEl(container)
+  await act(async () => {
+    el.value = value
+    el.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  await flush()
+}
+
+test("renders nothing outside team mode and cleans up when shared flips off", async () => {
+  const { container, rerender, cleanup } = mount(
+    <ThreadProjectPicker
+      shared
+      projects={[BILLING]}
+      draftValue=""
+      onDraftChange={() => {}}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(selectEl(container).tagName).toBe("SELECT")
+    rerender(
+      <ThreadProjectPicker
+        shared={false}
+        projects={[BILLING]}
+        draftValue=""
+        onDraftChange={() => {}}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    expect(container.innerHTML).toBe("")
+  } finally {
+    cleanup()
+  }
+})
+
+test("a draft pick is kept by the caller, supports custom emptyLabel, and renders nothing with 0 active projects", async () => {
+  const picks: string[] = []
+  const { container, rerender, cleanup } = mount(
+    <ThreadProjectPicker
+      shared
+      projects={[BILLING]}
+      draftValue=""
+      emptyLabel="Aucun projet"
+      onDraftChange={(slug) => picks.push(slug)}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(container.textContent).toContain("Mémoire de projet")
+    expect(selectedLabel(container)).toBe("Aucun projet")
+    await pick(container, "billing")
+    expect(picks).toEqual(["billing"])
+
+    rerender(
+      <ThreadProjectPicker
+        shared
+        projects={[{ ...BILLING, archived: true }]}
+        draftValue=""
+        onDraftChange={(slug) => picks.push(slug)}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    expect(container.innerHTML).toBe("")
+  } finally {
+    cleanup()
+  }
+})
+
+test("draft mode with a matching folder project selects the folder option without dropping or duplicating it", async () => {
+  const picks: string[] = []
+  const { container, cleanup } = mount(
+    <ThreadProjectPicker
+      shared
+      projects={[BILLING, CORE]}
+      draftValue="billing"
+      folderDefault={{ slug: "billing", name: "Billing", archived: true }}
+      onDraftChange={(slug) => picks.push(slug)}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(selectEl(container).value).toBe("__folder__")
+    expect(selectedLabel(container)).toBe(
+      "Projet du dossier : Billing (archivé · lecture seule)",
+    )
+    expect(optionTexts(container)).toEqual([
+      "Projet du dossier : Billing (archivé · lecture seule)",
+      "Core API (éditeur)",
+    ])
+    expect(optionTexts(container).join(" ")).not.toContain("read-only")
+    await pick(container, "core")
+    expect(picks).toEqual(["core"])
+  } finally {
+    cleanup()
+  }
+})
+
+test("draft mode overridden inside a project folder never duplicates the folder project, and keepWhenEmpty stays visible when clearing an archived project", async () => {
+  const { container, rerender, cleanup } = mount(
+    <ThreadProjectPicker
+      shared
+      projects={[BILLING, CORE]}
+      draftValue="core"
+      folderDefault={{ slug: "billing", name: "Billing", archived: false }}
+      onDraftChange={() => {}}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(selectEl(container).value).toBe("core")
+    expect(optionTexts(container)).toEqual([
+      "Projet du dossier : Billing",
+      "Core API (éditeur)",
+    ])
+
+    rerender(
+      <ThreadProjectPicker
+        shared
+        projects={[{ ...BILLING, archived: true }]}
+        draftValue=""
+        emptyLabel="Aucun projet"
+        keepWhenEmpty
+        onDraftChange={() => {}}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    expect(selectedLabel(container)).toBe("Aucun projet")
+    expect(selectEl(container).disabled).toBe(true)
+  } finally {
+    cleanup()
+  }
+})
+
+test("an overridden thread in a project folder returns to the folder default when cleared", async () => {
+  const calls: { method: string; path: string; body?: string }[] = []
+  let overridden = true
+  const realFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input), "http://localhost")
+    calls.push({
+      method: init?.method ?? "GET",
+      path: url.pathname,
+      body: typeof init?.body === "string" ? init.body : undefined,
+    })
+    if (init?.method === "PUT") {
+      const parsed = JSON.parse(String(init.body ?? "{}")) as {
+        project: string | null
+      }
+      overridden = parsed.project !== null
+      return Promise.resolve(Response.json({ ok: true, project: null }))
+    }
+    const active = overridden ? CORE : BILLING
+    return Promise.resolve(
+      Response.json({
+        shared: true,
+        project: {
+          id: active.id,
+          slug: active.slug,
+          name: active.name,
+          role: active.role,
+          canWrite: active.canWrite,
+          uri: active.uri,
+        },
+        inherited: !overridden,
+        folder: {
+          id: "d1",
+          name: "Billing team",
+          project: {
+            slug: BILLING.slug,
+            name: BILLING.name,
+            role: BILLING.role,
+            canWrite: false,
+            archived: false,
+          },
+        },
+      }),
+    )
+  }) as unknown as typeof fetch
+  const { container, cleanup } = mount(
+    <ThreadProjectPicker
+      sessionId="ses_2"
+      shared
+      projects={[BILLING, CORE]}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(selectEl(container).value).toBe("core")
+    expect(optionTexts(container)).toEqual([
+      "Projet du dossier : Billing",
+      "Core API (éditeur)",
+    ])
+    await pick(container, "__folder__")
+    expect(calls.filter((c) => c.method === "PUT")).toEqual([
+      {
+        method: "PUT",
+        path: "/api/threads/ses_2/viking-project",
+        body: JSON.stringify({ project: null }),
+      },
+    ])
+    expect(selectEl(container).value).toBe("__folder__")
+    expect(selectedLabel(container)).toBe("Projet du dossier : Billing")
+  } finally {
+    cleanup()
+    globalThis.fetch = realFetch
+  }
+})
+
+test("initial load stays disabled until GET resolves, and existing thread with 0 active projects shows disabled empty state", async () => {
+  let resolveGet: ((res: Response) => void) | null = null
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (() =>
+    new Promise<Response>((resolve) => {
+      resolveGet = resolve
+    })) as unknown as typeof fetch
+  const { container, cleanup } = mount(
+    <ThreadProjectPicker
+      sessionId="ses_init"
+      shared
+      projects={[]}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    expect(selectEl(container).disabled).toBe(true)
+    expect(selectedLabel(container)).toBe("Chargement…")
+    await act(async () => {
+      resolveGet?.(Response.json({ shared: true, project: null }))
+    })
+    await flush()
+    expect(selectEl(container).disabled).toBe(true)
+    expect(selectedLabel(container)).toBe("Aucun projet actif")
+  } finally {
+    cleanup()
+    globalThis.fetch = realFetch
+  }
+})
+
+test("a change event during a write never leaves the picker disabled, and PUT errors render outside the pick row", async () => {
+  let listener: ((event: { type?: string }) => void) | null = null
+  let resolvePut: ((res: Response) => void) | null = null
+  let failNextPut = false
+  const realFetch = globalThis.fetch
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      if (failNextPut) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ error: "access denied" }), {
+            status: 403,
+          }),
+        )
+      }
+      return new Promise<Response>((resolve) => {
+        resolvePut = resolve
+      })
+    }
+    return Promise.resolve(
+      Response.json({
+        shared: true,
+        project: {
+          id: BILLING.id,
+          slug: BILLING.slug,
+          name: BILLING.name,
+          role: BILLING.role,
+          canWrite: false,
+          uri: BILLING.uri,
+        },
+        inherited: false,
+        folder: null,
+      }),
+    )
+  }) as unknown as typeof fetch
+  const { container, cleanup } = mount(
+    <ThreadProjectPicker
+      sessionId="ses_3"
+      shared
+      projects={[BILLING, CORE]}
+      subscribe={(fn) => {
+        listener = fn
+        return () => {
+          listener = null
+        }
+      }}
+    />,
+  )
+  try {
+    await flush()
+    await pick(container, "__all__")
+    expect(selectEl(container).disabled).toBe(true)
+    await act(async () => {
+      listener?.({ type: "threads.changed" })
+    })
+    await flush()
+    expect(selectEl(container).disabled).toBe(true)
+    await act(async () => {
+      resolvePut?.(Response.json({ ok: true, project: null }))
+    })
+    await flush(60)
+    expect(selectEl(container).disabled).toBe(false)
+
+    // PUT failure shows error beneath the row and re-enables the control.
+    failNextPut = true
+    await pick(container, "core")
+    expect(selectEl(container).disabled).toBe(false)
+    expect(container.textContent).toContain("access denied")
+    expect(
+      container.querySelector(".ob-blank-pick")?.textContent,
+    ).not.toContain("access denied")
+  } finally {
+    cleanup()
+    globalThis.fetch = realFetch
+  }
+})
+
+test("switching sessionId during an in-flight PUT never locks or overwrites the new thread", async () => {
+  let resolvePut: ((res: Response) => void) | null = null
+  const realFetch = globalThis.fetch
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input), "http://localhost").pathname
+    if (init?.method === "PUT") {
+      return new Promise<Response>((resolve) => {
+        resolvePut = resolve
+      })
+    }
+    const project = path.includes("ses_a") ? BILLING : CORE
+    return Promise.resolve(
+      Response.json({
+        shared: true,
+        project: {
+          id: project.id,
+          slug: project.slug,
+          name: project.name,
+          role: project.role,
+          canWrite: project.canWrite,
+          uri: project.uri,
+        },
+        inherited: false,
+        folder: null,
+      }),
+    )
+  }) as unknown as typeof fetch
+  const { container, rerender, cleanup } = mount(
+    <ThreadProjectPicker
+      sessionId="ses_a"
+      shared
+      projects={[BILLING, CORE]}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(selectEl(container).value).toBe("billing")
+    await pick(container, "__all__")
+    expect(selectEl(container).disabled).toBe(true)
+
+    rerender(
+      <ThreadProjectPicker
+        sessionId="ses_b"
+        shared
+        projects={[BILLING, CORE]}
+        subscribe={subscribe}
+      />,
+    )
+    await flush()
+    expect(selectEl(container).disabled).toBe(false)
+    expect(selectEl(container).value).toBe("core")
+
+    // Stale PUT for ses_a resolves late — must not overwrite ses_b or re-lock.
+    await act(async () => {
+      resolvePut?.(Response.json({ ok: true, project: null }))
+    })
+    await flush()
+    expect(selectEl(container).disabled).toBe(false)
+    expect(selectEl(container).value).toBe("core")
+  } finally {
+    cleanup()
+    globalThis.fetch = realFetch
+  }
+})
+
+test("a failed read is named outside the pick row even with no active projects", async () => {
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (() =>
+    Promise.resolve(
+      new Response(JSON.stringify({ error: "upstream" }), { status: 500 }),
+    )) as unknown as typeof fetch
+  const { container, cleanup } = mount(
+    <ThreadProjectPicker
+      sessionId="ses_4"
+      shared
+      projects={[]}
+      subscribe={subscribe}
+    />,
+  )
+  try {
+    await flush()
+    expect(container.textContent).toContain(
+      "Impossible de lire la mémoire de projet",
+    )
+    const row = container.querySelector(".ob-blank-pick")
+    expect(row?.textContent).not.toContain(
+      "Impossible de lire la mémoire de projet",
+    )
+    expect(selectedLabel(container)).toBe("Mémoire indisponible")
+    expect(selectEl(container).disabled).toBe(true)
+  } finally {
+    cleanup()
+    globalThis.fetch = realFetch
+  }
+})

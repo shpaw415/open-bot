@@ -716,6 +716,23 @@ export function fetchUserVikingProjects(): Promise<UserVikingProjectsBody> {
   return api<UserVikingProjectsBody>("/api/viking/projects")
 }
 
+export type ThreadVikingProjectBinding = {
+  sessionId: string
+  project: {
+    id: string
+    slug: string
+    name: string
+    archived: boolean
+  }
+}
+
+export function fetchUserThreadVikingProjects(): Promise<{
+  shared: boolean
+  threads: ThreadVikingProjectBinding[]
+}> {
+  return api("/api/viking/thread-projects")
+}
+
 export function fetchThreadVikingProject(sessionId: string): Promise<{
   shared: boolean
   project: {
@@ -725,6 +742,19 @@ export function fetchThreadVikingProject(sessionId: string): Promise<{
     role: VikingProjectRole
     canWrite: boolean
     uri: string
+  } | null
+  /** The project is the thread's folder's, not its own binding. */
+  inherited?: boolean
+  folder?: {
+    id: string
+    name: string
+    project: {
+      slug: string
+      name: string
+      role: VikingProjectRole
+      canWrite: boolean
+      archived: boolean
+    }
   } | null
 }> {
   return api(`/api/threads/${encodeURIComponent(sessionId)}/viking-project`)

@@ -26,6 +26,7 @@ import {
   touchPluginPageActivity,
 } from "./plugin-pages"
 import { pluginPresence } from "./plugin-presence"
+import { resolveThreadFolderAndProject } from "./viking-projects"
 
 // Loop guards (a hook that writes messages must not feed itself):
 // - sessions the dispatcher spawned (worker: titles) never re-trigger hooks
@@ -153,12 +154,21 @@ async function dispatch(
           !db.desktop(userId)
         )
           return
+        const threadContext = sessionId
+          ? resolveThreadFolderAndProject(db, user, sessionId)
+          : null
         const payload = JSON.stringify({
           event,
           at,
           pluginId: row.pluginId,
           presence,
           sessionId,
+          ...(threadContext
+            ? {
+                folder: threadContext.folder,
+                project: threadContext.project,
+              }
+            : {}),
         })
         const flightKey = `${userId}:${row.pluginId}:${hook.event}`
         if ((inFlight.get(flightKey) ?? 0) >= MAX_CONCURRENT_PER_EVENT) continue
