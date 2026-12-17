@@ -21,7 +21,7 @@ import { THREAD_HEADERS } from "./plugin-frame-bridge"
 //    the media/device bridge over postMessage to the dashboard shell.
 // Injected ahead of every page script in frame-rewritten HTML only. The
 // data-cfasync="false" attribute opts out of Cloudflare Rocket Loader.
-export const FRAME_STORAGE_SHIM = `<script data-cfasync="false">(function(){function make(){var d={};return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}function fix(n){try{window[n].getItem("ob")}catch(e){try{Object.defineProperty(window,n,{value:make(),configurable:true})}catch(e2){}}}fix("localStorage");fix("sessionStorage");try{document.cookie}catch(e){try{Object.defineProperty(document,"cookie",{get:function(){return""},set:function(){},configurable:true})}catch(e2){}}var of=window.fetch;if(of){window.fetch=function(i,n){n=n||{};if(!n.credentials)n.credentials="include";return of.call(this,i,n)}}var os=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(){this.withCredentials=true;return os.apply(this,arguments)};var oe=window.EventSource;if(oe){var WE=function(u,c){c=c||{};if(c.withCredentials===undefined)c.withCredentials=true;return new oe(u,c)};WE.prototype=oe.prototype;window.EventSource=WE};try{var obO=null;try{obO=window.origin}catch(e9){}if(obO==="null"||(window.location&&window.location.origin==="null")||!window.isSecureContext||!navigator.mediaDevices){var mid=0,mpe={},gw={},mpend={},macc={},mtr={};var say=function(m){m.source="open-bot-frame";try{parent.postMessage(m,"*")}catch(e){}};var die=function(m){say({type:"media-blocked"});return Promise.reject(new DOMException(m||"device access is unavailable in this frame","NotAllowedError"))};var ask=function(c,display){if(!window.RTCPeerConnection||!window.parent||window.parent===window)return die();return new Promise(function(res,rej){var id="m"+(++mid);mpe[id]={res:res,rej:rej};say({type:"media-request",id:id,display:!!display,audio:!!(c&&c.audio),video:display?true:!!(c&&c.video)});setTimeout(function(){if(mpe[id]){delete mpe[id];say({type:"media-blocked",error:"media bridge unavailable — the dashboard tab may be stale; refresh the dashboard page"});rej(new DOMException("media bridge unavailable","NotAllowedError"))}},12000)})};var gUM=function(c){c=c||{};if(!c.audio&&!c.video)return die();return ask(c,false)};var gDM=function(c){return ask(c,true)};try{Object.defineProperty(navigator,"mediaDevices",{value:{getUserMedia:gUM,getDisplayMedia:gDM,enumerateDevices:function(){return Promise.resolve([])},addEventListener:function(){},removeEventListener:function(){},ondevicechange:null},configurable:true})}catch(e){}try{Object.defineProperty(navigator,"geolocation",{value:{getCurrentPosition:function(ok,err,o){var id="g"+(++mid);gw[id]={ok:ok,err:err,kind:"current"};say({type:"geo-request",id:id,kind:"current",opts:o||{}});setTimeout(function(){if(gw[id]){delete gw[id];err&&err({code:3,message:"location bridge unavailable"})}},12000)},watchPosition:function(ok,err,o){var id="g"+(++mid);gw[id]={ok:ok,err:err,kind:"watch"};say({type:"geo-request",id:id,kind:"watch",opts:o||{}});return id},clearWatch:function(id){if(gw[id]){delete gw[id];say({type:"geo-clear",id:id})}}},configurable:true})}catch(e){}try{Object.defineProperty(navigator,"clipboard",{value:{writeText:function(t){return new Promise(function(res,rej){var id="c"+(++mid);gw[id]={res:res,rej:rej,kind:"clip"};say({type:"clip-write",id:id,text:String(t)})})}},configurable:true})}catch(e){}try{var pq0=null;try{pq0=navigator.permissions&&navigator.permissions.query?navigator.permissions.query.bind(navigator.permissions):null}catch(e0){}var pqr=function(d){var n=d&&d.name;if(n==="microphone"||n==="camera"||n==="geolocation"||n==="display-capture"||n==="midi")return Promise.resolve({state:"prompt",status:"prompt",name:n,onchange:null});if(pq0)return pq0(d);return Promise.reject(new DOMException("permission "+n+" is unknown","NotSupportedError"))};try{Object.defineProperty(navigator,"permissions",{value:{query:pqr},configurable:true})}catch(e2){if(navigator.permissions){navigator.permissions.query=pqr}}}catch(e){}var rMA=function(c){c=c||{};if(!window.parent||window.parent===window)return die();return new Promise(function(res,rej){var id="n"+(++mid);mpend[id]={res:res,rej:rej};say({type:"midi-request",id:id,sysex:!!c.sysex});setTimeout(function(){if(mpend[id]){delete mpend[id];say({type:"media-blocked",error:"midi bridge unavailable"});rej(new DOMException("midi bridge unavailable","NotAllowedError"))}},12000)})};try{Object.defineProperty(navigator,"requestMIDIAccess",{value:rMA,configurable:true})}catch(e){}var makeAccess=function(d){var byId={},acc={sysexEnabled:!!d.sysexEnabled,onstatechange:null};var mkPort=function(sp){var port={id:sp.id,name:sp.name,manufacturer:sp.manufacturer,state:sp.state,connection:sp.connection,type:sp.type,version:sp.version,onstatechange:null};port.open=function(){port.connection="open";say({type:"midi-port",id:d.id,portId:sp.id,op:"open"});return Promise.resolve(port)};port.close=function(){port.connection="closed";say({type:"midi-port",id:d.id,portId:sp.id,op:"close"});return Promise.resolve(port)};if(sp.type==="output"){port.send=function(data,ts){var arr=[];for(var i=0;i<data.length;i++)arr.push(data[i]&255);var m={type:"midi-send",id:d.id,portId:sp.id,data:arr};if(typeof ts==="number")m.timestamp=ts;say(m)}}else{Object.defineProperty(port,"onmidimessage",{get:function(){return port._h||null},set:function(fn){port._h=fn||null;say({type:fn?"midi-listen":"midi-unlisten",id:d.id,portId:sp.id})},configurable:true})}byId[sp.id]=port;return port};var mkMap=function(list){var m=new Map();(list||[]).forEach(function(sp){m.set(sp.id,mkPort(sp))});return m};acc.inputs=mkMap(d.inputs);acc.outputs=mkMap(d.outputs);acc._on=function(msg){if(msg.type==="midi-message"){var inp=acc.inputs.get(msg.portId);if(inp&&inp._h)inp._h({data:new Uint8Array(msg.data||[]),timeStamp:msg.ts||0,target:inp});return}if(msg.type==="midi-state"){var keep={},lists={input:msg.inputs||[],output:msg.outputs||[]};["input","output"].forEach(function(k){var map=k==="input"?acc.inputs:acc.outputs;lists[k].forEach(function(sp){keep[k+sp.id]=1;var pt=byId[sp.id];if(pt){pt.name=sp.name;pt.manufacturer=sp.manufacturer;pt.state=sp.state;pt.connection=sp.connection;pt.version=sp.version}else{pt=mkPort(sp);byId[sp.id]=pt;map.set(sp.id,pt)}});var gone=[];map.forEach(function(pt,id){if(!keep[k+id])gone.push(id)});gone.forEach(function(id){map.delete(id)})});var ch=msg.changed&&byId[msg.changed.id];if(ch&&ch.onstatechange)ch.onstatechange({target:ch});if(acc.onstatechange)acc.onstatechange({target:acc,port:ch})}};macc[d.id]=acc;return acc};window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.source!=="open-bot-shell"||!d.id)return;var p=mpe[d.id];if(d.type==="media-denied"){if(p){delete mpe[d.id];p.rej(new DOMException(d.error||"user denied","NotAllowedError"))}return}if(d.type==="media-offer"&&p){delete mpe[d.id];var pc=new RTCPeerConnection();pc.ontrack=function(e){(mtr[d.id]||(mtr[d.id]=[])).push(e.track);var st=(e.streams&&e.streams[0])||new MediaStream([e.track]);st.getTracks().forEach(function(t){var os2=t.stop.bind(t);t.stop=function(){say({type:"media-release",id:d.id});os2()};t.addEventListener("ended",function(){say({type:"media-release",id:d.id})})});p.res(st)};pc.setRemoteDescription({type:"offer",sdp:d.sdp}).then(function(){return pc.createAnswer()}).then(function(a){return pc.setLocalDescription(a)}).then(function(){var done=false;var fin=function(){if(done)return;done=true;if(pc.localDescription)say({type:"media-answer",id:d.id,sdp:pc.localDescription.sdp})};if(pc.iceGatheringState==="complete"){fin();return}pc.addEventListener("icegatheringstatechange",function(){if(pc.iceGatheringState==="complete")fin()});setTimeout(fin,3000)}).catch(function(e){p.rej(new DOMException("media bridge failed: "+((e&&e.message)||e||"answer failed"),"NotAllowedError"));try{pc.close()}catch(e2){}});return}if(d.type==="media-track-state"){var arr=mtr[d.id];(d.tracks||[]).forEach(function(s2,i){var t=arr&&arr[i];if(!t)return;try{Object.defineProperty(t,"muted",{get:function(){return!!s2.muted},configurable:true})}catch(e3){}});return}
+export const FRAME_STORAGE_SHIM = `<script data-cfasync="false">(function(){function make(){var d={};return{getItem:function(k){k=String(k);return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d={}},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}function fix(n){try{window[n].getItem("ob")}catch(e){try{Object.defineProperty(window,n,{value:make(),configurable:true})}catch(e2){}}}fix("localStorage");fix("sessionStorage");try{document.cookie}catch(e){try{Object.defineProperty(document,"cookie",{get:function(){return""},set:function(){},configurable:true})}catch(e2){}}var obBase=function(){try{return typeof document!=="undefined"&&document&&document.baseURI?new URL(document.baseURI).origin:null}catch(e){return null}};var obSame=function(u){var b=obBase();if(!b||b==="null")return true;try{var s=typeof u==="string"?u:u&&typeof u.url==="string"?u.url:String(u);return new URL(s,document.baseURI).origin===b}catch(e){return false}};var of=window.fetch;if(of){window.fetch=function(i,n){if(obSame(i)){n=n?Object.assign({},n):{};if(!n.credentials)n.credentials="include"}return of.call(this,i,n)}}var oo=XMLHttpRequest.prototype.open;if(oo){XMLHttpRequest.prototype.open=function(m,u){this._obUrl=u;return oo.apply(this,arguments)}}var os=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(){if(this._obUrl===undefined||obSame(this._obUrl))this.withCredentials=true;return os.apply(this,arguments)};var oe=window.EventSource;if(oe){var WE=function(u,c){c=c?Object.assign({},c):{};if(c.withCredentials===undefined&&obSame(u))c.withCredentials=true;return new oe(u,c)};WE.prototype=oe.prototype;window.EventSource=WE};try{var obO=null;try{obO=window.origin}catch(e9){}if(obO==="null"||(window.location&&window.location.origin==="null")||!window.isSecureContext||!navigator.mediaDevices){var mid=0,mpe={},gw={},mpend={},macc={},mtr={};var say=function(m){m.source="open-bot-frame";try{parent.postMessage(m,"*")}catch(e){}};var die=function(m){say({type:"media-blocked"});return Promise.reject(new DOMException(m||"device access is unavailable in this frame","NotAllowedError"))};var ask=function(c,display){if(!window.RTCPeerConnection||!window.parent||window.parent===window)return die();return new Promise(function(res,rej){var id="m"+(++mid);mpe[id]={res:res,rej:rej};say({type:"media-request",id:id,display:!!display,audio:!!(c&&c.audio),video:display?true:!!(c&&c.video)});setTimeout(function(){if(mpe[id]){delete mpe[id];say({type:"media-blocked",error:"media bridge unavailable — the dashboard tab may be stale; refresh the dashboard page"});rej(new DOMException("media bridge unavailable","NotAllowedError"))}},12000)})};var gUM=function(c){c=c||{};if(!c.audio&&!c.video)return die();return ask(c,false)};var gDM=function(c){return ask(c,true)};try{Object.defineProperty(navigator,"mediaDevices",{value:{getUserMedia:gUM,getDisplayMedia:gDM,enumerateDevices:function(){return Promise.resolve([])},addEventListener:function(){},removeEventListener:function(){},ondevicechange:null},configurable:true})}catch(e){}try{Object.defineProperty(navigator,"geolocation",{value:{getCurrentPosition:function(ok,err,o){var id="g"+(++mid);gw[id]={ok:ok,err:err,kind:"current"};say({type:"geo-request",id:id,kind:"current",opts:o||{}});setTimeout(function(){if(gw[id]){delete gw[id];err&&err({code:3,message:"location bridge unavailable"})}},12000)},watchPosition:function(ok,err,o){var id="g"+(++mid);gw[id]={ok:ok,err:err,kind:"watch"};say({type:"geo-request",id:id,kind:"watch",opts:o||{}});return id},clearWatch:function(id){if(gw[id]){delete gw[id];say({type:"geo-clear",id:id})}}},configurable:true})}catch(e){}try{Object.defineProperty(navigator,"clipboard",{value:{writeText:function(t){return new Promise(function(res,rej){var id="c"+(++mid);gw[id]={res:res,rej:rej,kind:"clip"};say({type:"clip-write",id:id,text:String(t)})})}},configurable:true})}catch(e){}try{var pq0=null;try{pq0=navigator.permissions&&navigator.permissions.query?navigator.permissions.query.bind(navigator.permissions):null}catch(e0){}var pqr=function(d){var n=d&&d.name;if(n==="microphone"||n==="camera"||n==="geolocation"||n==="display-capture"||n==="midi")return Promise.resolve({state:"prompt",status:"prompt",name:n,onchange:null});if(pq0)return pq0(d);return Promise.reject(new DOMException("permission "+n+" is unknown","NotSupportedError"))};try{Object.defineProperty(navigator,"permissions",{value:{query:pqr},configurable:true})}catch(e2){if(navigator.permissions){navigator.permissions.query=pqr}}}catch(e){}var rMA=function(c){c=c||{};if(!window.parent||window.parent===window)return die();return new Promise(function(res,rej){var id="n"+(++mid);mpend[id]={res:res,rej:rej};say({type:"midi-request",id:id,sysex:!!c.sysex});setTimeout(function(){if(mpend[id]){delete mpend[id];say({type:"media-blocked",error:"midi bridge unavailable"});rej(new DOMException("midi bridge unavailable","NotAllowedError"))}},12000)})};try{Object.defineProperty(navigator,"requestMIDIAccess",{value:rMA,configurable:true})}catch(e){}var makeAccess=function(d){var byId={},acc={sysexEnabled:!!d.sysexEnabled,onstatechange:null};var mkPort=function(sp){var port={id:sp.id,name:sp.name,manufacturer:sp.manufacturer,state:sp.state,connection:sp.connection,type:sp.type,version:sp.version,onstatechange:null};port.open=function(){port.connection="open";say({type:"midi-port",id:d.id,portId:sp.id,op:"open"});return Promise.resolve(port)};port.close=function(){port.connection="closed";say({type:"midi-port",id:d.id,portId:sp.id,op:"close"});return Promise.resolve(port)};if(sp.type==="output"){port.send=function(data,ts){var arr=[];for(var i=0;i<data.length;i++)arr.push(data[i]&255);var m={type:"midi-send",id:d.id,portId:sp.id,data:arr};if(typeof ts==="number")m.timestamp=ts;say(m)}}else{Object.defineProperty(port,"onmidimessage",{get:function(){return port._h||null},set:function(fn){port._h=fn||null;say({type:fn?"midi-listen":"midi-unlisten",id:d.id,portId:sp.id})},configurable:true})}byId[sp.id]=port;return port};var mkMap=function(list){var m=new Map();(list||[]).forEach(function(sp){m.set(sp.id,mkPort(sp))});return m};acc.inputs=mkMap(d.inputs);acc.outputs=mkMap(d.outputs);acc._on=function(msg){if(msg.type==="midi-message"){var inp=acc.inputs.get(msg.portId);if(inp&&inp._h)inp._h({data:new Uint8Array(msg.data||[]),timeStamp:msg.ts||0,target:inp});return}if(msg.type==="midi-state"){var keep={},lists={input:msg.inputs||[],output:msg.outputs||[]};["input","output"].forEach(function(k){var map=k==="input"?acc.inputs:acc.outputs;lists[k].forEach(function(sp){keep[k+sp.id]=1;var pt=byId[sp.id];if(pt){pt.name=sp.name;pt.manufacturer=sp.manufacturer;pt.state=sp.state;pt.connection=sp.connection;pt.version=sp.version}else{pt=mkPort(sp);byId[sp.id]=pt;map.set(sp.id,pt)}});var gone=[];map.forEach(function(pt,id){if(!keep[k+id])gone.push(id)});gone.forEach(function(id){map.delete(id)})});var ch=msg.changed&&byId[msg.changed.id];if(ch&&ch.onstatechange)ch.onstatechange({target:ch});if(acc.onstatechange)acc.onstatechange({target:acc,port:ch})}};macc[d.id]=acc;return acc};window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.source!=="open-bot-shell"||!d.id)return;var p=mpe[d.id];if(d.type==="media-denied"){if(p){delete mpe[d.id];p.rej(new DOMException(d.error||"user denied","NotAllowedError"))}return}if(d.type==="media-offer"&&p){delete mpe[d.id];var pc=new RTCPeerConnection();pc.ontrack=function(e){(mtr[d.id]||(mtr[d.id]=[])).push(e.track);var st=(e.streams&&e.streams[0])||new MediaStream([e.track]);st.getTracks().forEach(function(t){var os2=t.stop.bind(t);t.stop=function(){say({type:"media-release",id:d.id});os2()};t.addEventListener("ended",function(){say({type:"media-release",id:d.id})})});p.res(st)};pc.setRemoteDescription({type:"offer",sdp:d.sdp}).then(function(){return pc.createAnswer()}).then(function(a){return pc.setLocalDescription(a)}).then(function(){var done=false;var fin=function(){if(done)return;done=true;if(pc.localDescription)say({type:"media-answer",id:d.id,sdp:pc.localDescription.sdp})};if(pc.iceGatheringState==="complete"){fin();return}pc.addEventListener("icegatheringstatechange",function(){if(pc.iceGatheringState==="complete")fin()});setTimeout(fin,3000)}).catch(function(e){p.rej(new DOMException("media bridge failed: "+((e&&e.message)||e||"answer failed"),"NotAllowedError"));try{pc.close()}catch(e2){}});return}if(d.type==="media-track-state"){var arr=mtr[d.id];(d.tracks||[]).forEach(function(s2,i){var t=arr&&arr[i];if(!t)return;try{Object.defineProperty(t,"muted",{get:function(){return!!s2.muted},configurable:true})}catch(e3){}});return}
 var q=mpend[d.id];if(d.type==="midi-access"&&q){delete mpend[d.id];q.res(makeAccess(d));return}if(d.type==="midi-denied"&&q){delete mpend[d.id];q.rej(new DOMException(d.error||"user denied","NotAllowedError"));return}var a2=macc[d.id];if(a2&&(d.type==="midi-message"||d.type==="midi-state")){a2._on(d);return}var w=gw[d.id];if(!w)return;if(d.type==="geo-response"){if(d.err){w.err&&w.err(d.err)}else{w.ok&&w.ok(d.pos)}if(w.kind==="current"){delete gw[d.id]}return}if(d.type==="clip-result"){delete gw[d.id];if(d.err){w.rej&&w.rej(new DOMException(d.err,"NotAllowedError"))}else{w.res&&w.res()}return}})}}catch(e){}})()</script>`
 
 export function rewritePreviewCss(css: string, prefix: string): string {
@@ -32,6 +32,50 @@ export function rewritePreviewCss(css: string, prefix: string): string {
       // @import resolves against the stylesheet's own URL, so the document's
       // <base> never applies — root-absolute imports must be rewritten too.
       .replace(/@import\s+(['"])\/(?!\/)/g, `@import $1${base}`)
+  )
+}
+
+function isLocalFrameUrl(url: string, base: string): boolean {
+  const trimmed = url.trim()
+  if (!trimmed || trimmed.startsWith("//")) return false
+  if (trimmed.startsWith(base)) return true
+  if (trimmed.startsWith("/")) return false
+  return !/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)
+}
+
+// Bun --hot HTML imports emit `<script type="module" crossorigin src="/chunk-...">`
+// and `<link rel="stylesheet" crossorigin href="/chunk-...">`. Inside an
+// opaque-origin iframe behind edge SSO (Cloudflare Access), anonymous CORS
+// requests omit cookies and fail with a 302 login challenge. Promote local
+// frame asset tags to `crossorigin="use-credentials"` while leaving external
+// CDN tags untouched (third-party `ACAO: *` rejects credentialed loads).
+function rewriteLocalCrossorigin(html: string, base: string): string {
+  return html.replace(
+    /<(script|link)(\s[^>]*?)(\/?)>/gi,
+    (tag, name: string, attrs: string, selfClose: string) => {
+      const urlAttr = name.toLowerCase() === "script" ? "src" : "href"
+      const urlMatch = attrs.match(
+        new RegExp(`\\b${urlAttr}\\s*=\\s*(["'])([^"']*)\\1`, "i"),
+      )
+      if (!urlMatch?.[2] || !isLocalFrameUrl(urlMatch[2], base)) return tag
+      const corsRe = /\bcrossorigin(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/i
+      const corsMatch = attrs.match(corsRe)
+      if (corsMatch) {
+        const val = (corsMatch[1] ?? corsMatch[2] ?? corsMatch[3] ?? "")
+          .trim()
+          .toLowerCase()
+        if (val === "use-credentials") return tag
+        const nextAttrs = attrs.replace(corsRe, 'crossorigin="use-credentials"')
+        return `<${name}${nextAttrs}${selfClose}>`
+      }
+      if (
+        name.toLowerCase() === "script" &&
+        /\btype\s*=\s*(?:"module"|'module'|module(?=\s|$))/i.test(attrs)
+      ) {
+        return `<${name}${attrs} crossorigin="use-credentials"${selfClose}>`
+      }
+      return tag
+    },
   )
 }
 
@@ -46,7 +90,7 @@ export function rewritePreviewHtml(
 ): string {
   const base = prefix.endsWith("/") ? prefix : `${prefix}/`
   const head = (storageShim ? FRAME_STORAGE_SHIM : "") + extraHead
-  const out = html
+  let out = html
     .replace(
       /\b(href|src|action|poster|srcset)=(["'])\/(?!\/)/gi,
       `$1=$2${base}`,
@@ -61,6 +105,9 @@ export function rewritePreviewHtml(
         ? tag
         : `<script data-cfasync="false"${attrs ?? ""}>`,
     )
+  if (storageShim) {
+    out = rewriteLocalCrossorigin(out, base)
+  }
   if (documentRelative || /<base\s/i.test(out)) return `${head}${out}`
   if (/<head[^>]*>/i.test(out)) {
     return out.replace(
@@ -455,7 +502,7 @@ export function forwardableCloseCode(
 // `scripts/preview-frame.ts`)
 // ---------------------------------------------------------------------------
 
-export const PREVIEW_HTML_LIMIT = 2_000_000
+export const PREVIEW_HTML_LIMIT = MAX_REWRITE_BYTES
 export const FRAME_ANSWER_HEADER = "x-open-bot-frame"
 
 export function parsePreviewFramePath(
@@ -504,6 +551,7 @@ export function previewFrameUrl(token: string) {
 export function stripPreviewRequestHeaders(
   headers: Headers,
   auth?: { page: string; owner: string } | null,
+  language?: string,
 ): Headers {
   const out = new Headers(headers)
   out.delete("host")
@@ -516,11 +564,17 @@ export function stripPreviewRequestHeaders(
     out.set("x-open-bot-page-token", auth.page)
     out.set("x-open-bot-owner-token", auth.owner)
   }
+  if (language) out.set("x-open-bot-language", language)
+  else out.delete("x-open-bot-language")
   return out
 }
 
-export function stripPreviewResponseHeaders(headers: Headers): Headers {
+export function stripPreviewResponseHeaders(
+  headers: Headers,
+  rewrittenLocation?: string | null,
+): Headers {
   const out = new Headers(headers)
+  if (rewrittenLocation) out.set("location", rewrittenLocation)
   out.delete("content-encoding")
   out.delete("content-length")
   out.delete("x-frame-options")
@@ -536,11 +590,14 @@ export async function rewritePreviewBody(
   upstream: Response,
   prefix: string,
 ): Promise<Response> {
+  const rewrittenLocation = REDIRECT_STATUSES.has(upstream.status)
+    ? rewritePageRedirectLocation(upstream.headers.get("location"), prefix)
+    : null
   if (isNullBodyStatus(upstream.status)) {
     return new Response(null, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: stripPreviewResponseHeaders(upstream.headers),
+      headers: stripPreviewResponseHeaders(upstream.headers, rewrittenLocation),
     })
   }
   const type = upstream.headers.get("content-type") ?? ""
@@ -550,7 +607,7 @@ export async function rewritePreviewBody(
     return new Response(upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: stripPreviewResponseHeaders(upstream.headers),
+      headers: stripPreviewResponseHeaders(upstream.headers, rewrittenLocation),
     })
   }
   const declaredLength = Number(upstream.headers.get("content-length") ?? "")
@@ -558,7 +615,7 @@ export async function rewritePreviewBody(
     return new Response(upstream.body, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: stripPreviewResponseHeaders(upstream.headers),
+      headers: stripPreviewResponseHeaders(upstream.headers, rewrittenLocation),
     })
   }
   const read = await readBoundedBytes(upstream, PREVIEW_HTML_LIMIT)
@@ -566,14 +623,17 @@ export async function rewritePreviewBody(
     return new Response(read.stream, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: stripPreviewResponseHeaders(upstream.headers),
+      headers: stripPreviewResponseHeaders(upstream.headers, rewrittenLocation),
     })
   }
   const text = new TextDecoder().decode(read.bytes)
   const body = html
-    ? rewritePreviewHtml(text, prefix)
+    ? rewritePreviewHtml(text, prefix, true)
     : rewritePreviewCss(text, prefix)
-  const headers = stripPreviewResponseHeaders(upstream.headers)
+  const headers = stripPreviewResponseHeaders(
+    upstream.headers,
+    rewrittenLocation,
+  )
   if (html && !headers.get("content-type")?.includes("charset")) {
     headers.set("content-type", "text/html; charset=utf-8")
   }

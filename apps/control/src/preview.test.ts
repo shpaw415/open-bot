@@ -591,7 +591,7 @@ describe("preview proxy hops", () => {
       port: 4703,
     })
   })
-  test("a redirect from the preview server passes through, never followed by the proxy", async () => {
+  test("a redirect from the preview server passes through without being followed and keeps root-absolute locations inside the frame", async () => {
     const redirecting = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -611,7 +611,108 @@ describe("preview proxy hops", () => {
     const req = frameRequest(`/api/preview/frame/${token}/moved`)
     const res = await proxyPreview(req, new URL(req.url), fakeServer())
     expect(res?.status).toBe(302)
-    expect(res?.headers.get("location")).toBe("/landing")
+    expect(res?.headers.get("location")).toBe(
+      `/api/preview/frame/${token}/landing`,
+    )
+  })
+
+  test("translates HEAD keep-alive probes to GET upstream and strips body", async () => {
+    const methods: string[] = []
+    const getOnly = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        methods.push(req.method)
+        if (req.method !== "GET") return new Response("unauthorized", { status: 401 })
+        return new Response("<h1>alive</h1>", {
+          headers: { "content-type": "text/html" },
+        })
+      },
+    })
+    servers.push(getOnly)
+    fakes.opencodeExec = () => ({ code: 0, stdout: REGISTRY_ENTRY, stderr: "" })
+    fakes.endpoint = () => `http://127.0.0.1:${getOnly.port}`
+    const { token } = mintedRequest("user", "ses_head")
+    const req = frameRequest(`/api/preview/frame/${token}/`, {}, { method: "HEAD" })
+    const res = await proxyPreview(req, new URL(req.url), fakeServer())
+    expect(res?.status).toBe(200)
+    expect(await res?.text()).toBe("")
+    expect(methods).toEqual(["GET"])
+  })
+
+  test("refreshes rotated plugin tokens on same-port restart for both HTTP GET and WebSocket upgrade", async () => {
+    let activePage = crypto.randomUUID()
+    let activeOwner = crypto.randomUUID()
+    const seenLanguages: Array<string | null> = []
+    const pluginServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req) {
+        seenLanguages.push(req.headers.get("x-open-bot-language"))
+        if (req.headers.get("x-open-bot-page-token") !== activePage)
+          return new Response("unauthorized", { status: 401 })
+        return Response.json({ ok: true })
+      },
+    })
+    servers.push(pluginServer)
+    fakes.endpoint = () => `http://127.0.0.1:${pluginServer.port}`
+    fakes.opencodeExec = () => ({
+      code: 0,
+      stdout: `${REGISTRY_ENTRY.replaceAll("workspace", "plugins-create")}\n${activePage}\n${activeOwner}\n`,
+      stderr: "",
+    })
+
+    const { token } = mintedRequest("user", "ses_rotate")
+    const firstReq = frameRequest(`/api/preview/frame/${token}/api/items`, {
+      "x-open-bot-language": "forged",
+    })
+    const firstRes = await proxyPreview(
+      firstReq,
+      new URL(firstReq.url),
+      fakeServer(),
+      { language: "fr" },
+    )
+    expect(firstRes?.status).toBe(200)
+    expect(seenLanguages).toEqual(["fr"])
+
+    // Simulate `ob-preview restart` on the SAME port with freshly rotated UUID tokens
+    // while the 5s portCache is still warm.
+    activePage = crypto.randomUUID()
+    activeOwner = crypto.randomUUID()
+    const secondReq = frameRequest(`/api/preview/frame/${token}/api/items`)
+    const secondRes = await proxyPreview(
+      secondReq,
+      new URL(secondReq.url),
+      fakeServer(),
+      { language: "fr" },
+    )
+    expect(secondRes?.status).toBe(200)
+
+    // Rotate again while cache is warm and verify WebSocket upgrade refreshes tokens too.
+    activePage = crypto.randomUUID()
+    activeOwner = crypto.randomUUID()
+    let wsOptions: unknown
+    const wsReq = frameRequest(`/api/preview/frame/${token}/api/live`, {
+      upgrade: "websocket",
+    })
+    await proxyPreview(
+      wsReq,
+      new URL(wsReq.url),
+      fakeServer((_req, opts) => {
+        wsOptions = opts
+        return true
+      }),
+      { language: "fr" },
+    )
+    expect(wsOptions).toMatchObject({
+      data: {
+        previewHeaders: {
+          "x-open-bot-page-token": activePage,
+          "x-open-bot-owner-token": activeOwner,
+          "x-open-bot-language": "fr",
+        },
+      },
+    })
   })
 })
 

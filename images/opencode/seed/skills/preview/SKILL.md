@@ -52,7 +52,7 @@ The embed is a control-plane iframe that forwards every request to your port
 no rate limit, no MIME rewriting, and WebSockets upgrade through. What is
 different from the direct `127.0.0.1:<port>` URL:
 
-- The frame is an opaque origin (`sandbox="allow-scripts allow-forms allow-popups allow-modals"`, no `allow-same-origin`): unguarded `localStorage`, `sessionStorage`, and `document.cookie` throw `SecurityError` (guard them with `try/catch` and an in-memory fallback), `window.openbot` does not exist in chat previews, and root-absolute `fetch("/api/...")` or `Location: /...` redirects escape `/api/preview/frame/<token>/`. The capability token in the path expires after ~10 idle minutes — a stale embed reloads.
+- The frame is an opaque origin (`sandbox="allow-scripts allow-forms allow-popups allow-modals"`, no `allow-same-origin`): the proxy injects an in-memory fallback shim for `localStorage`/`sessionStorage`/`document.cookie` and defaults same-host `fetch`/`XHR`/`EventSource` + local module/stylesheet `crossorigin` loads to include credentials (so edge SSO works), and rewrites root-absolute `Location: /...` redirects into the frame prefix. Still keep browser storage guarded for portability; `window.openbot` does not exist in chat previews, and root-absolute JS `fetch("/api/...")` escapes `/api/preview/frame/<token>/`. The capability token in the path expires after ~10 idle minutes — a stale embed reloads.
 - Every asset request is one control-plane → desktop round trip over the
   tunnel. Per-frame `img.src` churn or per-keystroke fetches amplify badly;
   batch or swap sources in-page instead.

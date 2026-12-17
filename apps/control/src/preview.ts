@@ -10,10 +10,13 @@ import {
   parsePreviewFramePath,
   previewFrameCors,
   previewFrameUrl,
+  REDIRECT_STATUSES,
+  rewritePageRedirectLocation,
   rewritePreviewBody,
   rewritePreviewCss,
   rewritePreviewHtml,
   stripPreviewRequestHeaders,
+  stripPreviewResponseHeaders,
 } from "./plugin-frame-proxy"
 import { resolveRootSession, screenSessionId } from "./screens"
 
@@ -417,7 +420,10 @@ function within<T>(promise: Promise<T>, ms: number): Promise<Within<T>> {
   })
 }
 
-async function cachedPreviewPort(userId: string, sessionId: string) {
+async function cachedPreviewPort(
+  userId: string,
+  sessionId: string,
+): Promise<{ port: number | null; cached: boolean }> {
   const key = `${userId}\0${sessionId}`
   const hit = portCache.get(key)
   const now = Date.now()
@@ -425,10 +431,10 @@ async function cachedPreviewPort(userId: string, sessionId: string) {
     hit &&
     now - hit.at < (hit.port === null ? PORT_CACHE_NULL_MS : PORT_CACHE_MS)
   )
-    return hit.port
+    return { port: hit.port, cached: true }
   const port = await readPreviewPort(userId, sessionId)
   portCache.set(key, { port, at: now })
-  return port
+  return { port, cached: false }
 }
 
 // stripPreviewResponseHeaders, rewritePreviewBody, FRAME_ANSWER_HEADER, and
@@ -501,7 +507,9 @@ async function fetchUpstream(
   req: Request,
   headers: Headers,
   timeoutMs: number,
+  methodOverride?: string,
 ): Promise<UpstreamAttempt> {
+  const method = methodOverride ?? req.method
   const controller = new AbortController()
   let timedOut = false
   const timer = setTimeout(() => {
@@ -510,11 +518,10 @@ async function fetchUpstream(
   }, timeoutMs)
   try {
     const response = await fetch(dest, {
-      method: req.method,
+      method,
       headers,
       redirect: "manual",
-      body:
-        req.method === "GET" || req.method === "HEAD" ? undefined : req.body,
+      body: method === "GET" || method === "HEAD" ? undefined : req.body,
       duplex: "half",
       signal: controller.signal,
     } as RequestInit)
@@ -540,6 +547,7 @@ export type PreviewProxyOptions = {
   // up owes nobody a wake — and a wake touches its idle clock; one that is
   // starting is only ever waited on. Unknown reads as sleeping.
   phase?: (userId: string) => Promise<"running" | "starting" | "sleeping">
+  language?: string
   upstreamTimeoutMs?: number
   wakeWaitMs?: number
 }
@@ -885,9 +893,11 @@ export async function proxyPreview(
   // so the desktop sleeps under it: the embed's own load with the person
   // behind it wakes the desktop here instead of answering 404 until the
   // dashboard is reloaded.
-  let port = await cachedPreviewPort(grant.userId, grant.sessionId).catch(
-    () => null,
+  const lookup = await cachedPreviewPort(grant.userId, grant.sessionId).catch(
+    () => ({ port: null, cached: false }),
   )
+  let port = lookup.port
+  let portFromCache = lookup.cached
   const wake = options.wake
   if (port === null && wake) {
     const load = isEmbedNavigation(req)
@@ -898,8 +908,10 @@ export async function proxyPreview(
     const fresh = start
       ? await readPreviewPort(grant.userId, grant.sessionId).catch(() => null)
       : null
-    if (fresh !== null) port = fresh
-    else {
+    if (fresh !== null) {
+      port = fresh
+      portFromCache = false
+    } else {
       const phase = await desktopPhaseOf(options, grant.userId)
       // The person's own load — a click in the preview, Enter on its link —
       // is the one request that may start a desktop. Anything else of the
@@ -934,6 +946,7 @@ export async function proxyPreview(
       port = await readPreviewPort(grant.userId, grant.sessionId).catch(
         () => null,
       )
+      portFromCache = false
     }
     // The start this load waited on is over, and there is no preview: said
     // as what it was — still starting (ask again), or a start that failed —
@@ -950,6 +963,19 @@ export async function proxyPreview(
     )
   const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket"
   const key = `${grant.userId}\0${grant.sessionId}`
+  // A restart on the same port rotates the launch tokens in the registry file.
+  // Refresh before opening a new WebSocket when the port came from cache so
+  // a freshly restarted plugin server never rejects the upgrade with 401/403.
+  if (upgrade && portFromCache) {
+    const freshPort = await readPreviewPort(grant.userId, grant.sessionId).catch(
+      () => null,
+    )
+    if (freshPort !== null) {
+      port = freshPort
+      portCache.set(key, { port, at: Date.now() })
+    }
+    portFromCache = false
+  }
   const address = async (target: number): Promise<Addressed> => {
     const value = await endpoint(grant.userId, "opencode", target).catch(
       (error: unknown) => error as never,
@@ -975,18 +1001,21 @@ export async function proxyPreview(
   }
   if (upgrade) {
     const auth = previewAuth.get(key)
+    const wsHeaders: Record<string, string> = {}
+    if (auth && auth.port === port) {
+      wsHeaders["x-open-bot-page-token"] = auth.page
+      wsHeaders["x-open-bot-owner-token"] = auth.owner
+    }
+    if (options.language) {
+      wsHeaders["x-open-bot-language"] = options.language
+    }
     const wsBase = resolved.base.replace(/^http/, "ws")
     const ok = server.upgrade(req, {
       data: {
         kind: "proxy",
         target: `${wsBase}${parsed.raw}${url.search}`,
-        ...(auth && auth.port === port
-          ? {
-              previewHeaders: {
-                "x-open-bot-page-token": auth.page,
-                "x-open-bot-owner-token": auth.owner,
-              },
-            }
+        ...(Object.keys(wsHeaders).length > 0
+          ? { previewHeaders: wsHeaders }
           : {}),
         upstream: null,
         queue: [],
@@ -998,6 +1027,10 @@ export async function proxyPreview(
       : ownAnswer(req, new Response("upgrade failed", { status: 400 }))
   }
   const timeoutMs = options.upstreamTimeoutMs ?? PREVIEW_UPSTREAM_TIMEOUT_MS
+  // Keep-alive probes hit the frame with HEAD, while plugin servers commonly
+  // route GET only (matching plugin-pages.ts). Translate HEAD to GET upstream
+  // and answer headers-only so a GET-only server never triggers false expiry.
+  const head = req.method === "HEAD"
   // The raw spelling: forwarded as it was asked. The decoded one used to be
   // rebuilt into a URL, which turned `%3F` and `%23` inside a segment into a
   // query and a fragment and `%2F` into a separator — another resource.
@@ -1007,12 +1040,17 @@ export async function proxyPreview(
       registration && registration.port === port
         ? { page: registration.page, owner: registration.owner }
         : null
-    const requestHeaders = stripPreviewRequestHeaders(req.headers, auth)
+    const requestHeaders = stripPreviewRequestHeaders(
+      req.headers,
+      auth,
+      options.language,
+    )
     return fetchUpstream(
       new URL(`${parsed.raw}${url.search}`, target),
       req,
       requestHeaders,
       timeoutMs,
+      head ? "GET" : undefined,
     )
   }
   let attempt = await send(resolved.base)
@@ -1028,18 +1066,72 @@ export async function proxyPreview(
     const revived = await revivePreview(grant.userId, grant.sessionId, port)
     if (revived !== null) {
       port = revived
+      portFromCache = false
       const next = await address(port)
       if (!next.ok) return next.response
       attempt = await send(next.base)
       if (attempt.response !== undefined) reviveServed(key)
     }
+  } else if (
+    attempt.response !== undefined &&
+    (attempt.response.status === 401 || attempt.response.status === 403) &&
+    portFromCache &&
+    (req.method === "GET" || head)
+  ) {
+    // `ob-preview restart` reuses the same port with freshly rotated UUID
+    // tokens. If a cached port/auth pair drew a 401/403 on a safe request,
+    // re-read the registry once and retry when the port or tokens changed.
+    const prevPort = port
+    const prevAuth = previewAuth.get(key)
+    portCache.delete(key)
+    const freshPort = await readPreviewPort(
+      grant.userId,
+      grant.sessionId,
+    ).catch(() => null)
+    if (freshPort !== null) {
+      portCache.set(key, { port: freshPort, at: Date.now() })
+      const nextAuth = previewAuth.get(key)
+      const changed =
+        freshPort !== prevPort ||
+        nextAuth?.page !== prevAuth?.page ||
+        nextAuth?.owner !== prevAuth?.owner
+      if (changed) {
+        void attempt.response.body?.cancel().catch(() => {})
+        port = freshPort
+        const target =
+          freshPort !== prevPort ? await address(port) : resolved
+        if (!target.ok) return target.response
+        attempt = await send(target.base)
+      }
+    }
   }
   if (attempt.response === undefined)
     return upstreamError(req, port, attempt.hop, attempt.error)
+  const framePrefix = previewFrameUrl(parsed.token)
+  if (head) {
+    void attempt.response.body?.cancel().catch(() => {})
+    const rewrittenLocation = REDIRECT_STATUSES.has(attempt.response.status)
+      ? rewritePageRedirectLocation(
+          attempt.response.headers.get("location"),
+          framePrefix,
+        )
+      : null
+    return previewFrameCors(
+      req,
+      new Response(null, {
+        status: attempt.response.status,
+        statusText: attempt.response.statusText,
+        headers: stripPreviewResponseHeaders(
+          attempt.response.headers,
+          rewrittenLocation,
+        ),
+      }),
+    )
+  }
   try {
     return previewFrameCors(
       req,
-      await rewritePreviewBody(attempt.response, previewFrameUrl(parsed.token)),
+      await rewritePreviewBody(attempt.response, framePrefix),
     )
   } catch (error) {
     // The upstream died mid-body (the HTML/CSS rewrite buffers it).

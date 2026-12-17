@@ -141,11 +141,21 @@ function start(root: string, port: number, hostname: string) {
   })
 }
 
+export function previewDirAllowed(root: string): boolean {
+  if (!root || root.includes("\0") || root.includes("..")) return false
+  return (
+    root === "/home/agent/workspace" ||
+    root.startsWith("/home/agent/workspace/") ||
+    root === "/home/agent/plugins-create" ||
+    root.startsWith("/home/agent/plugins-create/")
+  )
+}
+
 if (import.meta.main) {
   const root = process.env.PREVIEW_DIR ?? ""
   const port = Number(process.env.PORT)
   const hostname = process.env.HOST || "0.0.0.0"
-  if (!root.startsWith("/home/agent/workspace") || !Number.isInteger(port)) {
+  if (!previewDirAllowed(root) || !Number.isInteger(port)) {
     console.error("PREVIEW_DIR and PORT are required")
     process.exit(1)
   }

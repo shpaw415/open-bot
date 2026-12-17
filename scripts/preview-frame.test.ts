@@ -8,7 +8,10 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { FRAME_STORAGE_SHIM } from "../apps/control/src/plugin-frame-proxy"
+import {
+  FRAME_STORAGE_SHIM,
+  PREVIEW_HTML_LIMIT,
+} from "../apps/control/src/plugin-frame-proxy"
 import {
   sanitizePreviewPath,
   startPreviewFrameSimulator,
@@ -175,7 +178,7 @@ describe("preview-frame framed E2E simulator", () => {
     })
     expect(badCtrlPath.status).toBe(400)
 
-    // 3. Frame HTML & CSS rewrite match preview.ts (base tag, root-absolute rewrite, NO storageShim, stripped headers).
+    // 3. Frame HTML & CSS rewrite match preview.ts (base tag, root-absolute rewrite, storageShim, stripped headers).
     const framePrefix = new URL(sim.frameUrl).pathname
     const docRes = await fetch(sim.frameUrl, {
       headers: {
@@ -197,7 +200,7 @@ describe("preview-frame framed E2E simulator", () => {
     expect(docHtml).toContain(`href="${framePrefix}app.css"`)
     expect(docHtml).toContain(`src="${framePrefix}app.js"`)
     expect(docHtml).toContain('<script data-cfasync="false"')
-    expect(docHtml).not.toContain(FRAME_STORAGE_SHIM)
+    expect(docHtml).toContain(FRAME_STORAGE_SHIM)
     expect(lastHeaders.cookie).toBeUndefined()
     expect(lastHeaders.authorization).toBeUndefined()
     expect(lastHeaders["x-open-bot-page-token"]).toBe(pageTok)
@@ -300,7 +303,7 @@ describe("preview-frame framed E2E simulator", () => {
       redirect: "manual",
     })
     expect(redirRes.status).toBe(302)
-    expect(redirRes.headers.get("location")).toBe("/escaped-target")
+    expect(redirRes.headers.get("location")).toBe(`${framePrefix}escaped-target`)
 
     for (let i = 0; i < 20; i++) {
       await fetch(`${sim.frameUrl}api/poll`)
@@ -325,8 +328,7 @@ describe("preview-frame framed E2E simulator", () => {
     expect(faultDiag.escapedRequests[0]?.path).toBe("/api/escaped")
     // Frame token in referer must be scrubbed.
     expect(faultDiag.escapedRequests[0]?.referer).toContain("[redacted]")
-    expect(faultDiag.summary.unrewrittenRedirectCount).toBe(1)
-    expect(faultDiag.unrewrittenRedirects[0]?.location).toBe("/escaped-target")
+    expect(faultDiag.summary.unrewrittenRedirectCount).toBe(0)
     const kinds = faultDiag.loopWarnings.map((w) => w.kind)
     expect(kinds).toContain("http-poll-storm")
     expect(kinds).toContain("error-retry-loop")
@@ -541,8 +543,8 @@ describe("preview-frame framed E2E simulator", () => {
     procAuth.kill("SIGTERM")
   })
 
-  test("hardens CSRF/opaque-origin gates, POST /control validation, WS lifecycle/caps/storm, 204/304 & >2MB HTML, and SSE clientEventId echo", async () => {
-    const bigHtml = `<!doctype html><html><body>${"x".repeat(2_050_000)}</body></html>`
+  test("hardens CSRF/opaque-origin gates, POST /control validation, WS lifecycle/caps/storm, 204/304 & >8MB HTML, and SSE clientEventId echo", async () => {
+    const bigHtml = `<!doctype html><html><body>${"x".repeat(PREVIEW_HTML_LIMIT + 50)}</body></html>`
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,

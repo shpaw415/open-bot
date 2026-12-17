@@ -74,6 +74,10 @@ if (import.meta.main) {
     stdio: ["ignore", fd, fd],
     env: {
       ...process.env,
+      // Keep Bun's HTML route bundler out of dev-HMR mode (which injects
+      // /_bun/client and /_bun/hmr sockets that break behind the frame proxy)
+      // while `bun --hot` still reloads server.ts on edits.
+      NODE_ENV: process.env.NODE_ENV || "production",
       // Plugin page servers read OPEN_BOT_PAGE_* instead of PORT/HOST —
       // mirroring them here runs the exact production server.ts on the preview
       // port, unchanged.

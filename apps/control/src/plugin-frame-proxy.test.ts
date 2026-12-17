@@ -5,6 +5,7 @@ import { join } from "node:path"
 import {
   FRAME_STORAGE_SHIM,
   forwardableCloseCode,
+  PREVIEW_HTML_LIMIT,
   pageFrameCors,
   parsePageFramePath,
   previewFrameCors,
@@ -17,6 +18,7 @@ import {
   sanitizePluginRest,
   stripDirectPageHeaders,
   stripFrameRequestHeaders,
+  stripPreviewRequestHeaders,
 } from "./plugin-frame-proxy"
 
 describe("plugin-frame-proxy shared primitives", () => {
@@ -286,7 +288,8 @@ describe("plugin-frame-proxy shared primitives", () => {
     expect(preview205.headers.get("set-cookie")).toBeNull()
     expect(await preview205.text()).toBe("")
 
-    const bigPreview = `<html>${"p".repeat(2_000_050)}</html>`
+    expect(PREVIEW_HTML_LIMIT).toBe(8_000_000)
+    const bigPreview = `<html>${"p".repeat(PREVIEW_HTML_LIMIT + 50)}</html>`
     const previewBigRes = await rewritePreviewBody(
       new Response(bigPreview, {
         headers: {
@@ -300,6 +303,146 @@ describe("plugin-frame-proxy shared primitives", () => {
     const previewBigText = await previewBigRes.text()
     expect(previewBigText.length).toBe(bigPreview.length)
     expect(previewBigText).not.toContain("<base ")
+  })
+
+  test("rewritePreviewBody injects FRAME_STORAGE_SHIM, rewrites local crossorigin chunks and 3xx redirects, and preserves external CDN tags", async () => {
+    const html =
+      '<!doctype html><html><head>' +
+      '<link rel="stylesheet" crossorigin href="/chunk-1.css">' +
+      '<script type="module" crossorigin src="/chunk-2.js"></script>' +
+      '<script type="module" src="./local.js"></script>' +
+      '<script type="module" crossorigin src="https://cdn.example/lib.js"></script>' +
+      '<link rel="stylesheet" crossorigin="anonymous" href="//cdn.example/s.css">' +
+      "</head><body></body></html>"
+    const res = await rewritePreviewBody(
+      new Response(html, { headers: { "content-type": "text/html" } }),
+      "/api/preview/frame/tok/",
+    )
+    const out = await res.text()
+    expect(out).toContain(FRAME_STORAGE_SHIM)
+    expect(out).toContain('<base href="/api/preview/frame/tok/">')
+    expect(out).toContain(
+      '<link rel="stylesheet" crossorigin="use-credentials" href="/api/preview/frame/tok/chunk-1.css">',
+    )
+    expect(out).toContain(
+      '<script data-cfasync="false" type="module" crossorigin="use-credentials" src="/api/preview/frame/tok/chunk-2.js">',
+    )
+    expect(out).toContain(
+      '<script data-cfasync="false" type="module" src="./local.js" crossorigin="use-credentials">',
+    )
+    // External CDN assets must keep anonymous crossorigin (third-party ACAO: * rejects use-credentials).
+    expect(out).toContain(
+      '<script data-cfasync="false" type="module" crossorigin src="https://cdn.example/lib.js">',
+    )
+    expect(out).toContain(
+      '<link rel="stylesheet" crossorigin="anonymous" href="//cdn.example/s.css">',
+    )
+
+    const redir = await rewritePreviewBody(
+      new Response(null, { status: 302, headers: { location: "/dashboard" } }),
+      "/api/preview/frame/tok/",
+    )
+    expect(redir.headers.get("location")).toBe(
+      "/api/preview/frame/tok/dashboard",
+    )
+
+    const extRedir = await rewritePreviewBody(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://external.example/ok" },
+      }),
+      "/api/preview/frame/tok/",
+    )
+    expect(extRedir.headers.get("location")).toBe("https://external.example/ok")
+  })
+
+  test("FRAME_STORAGE_SHIM defaults credentials on same-host requests and preserves third-party CORS requests", async () => {
+    const vm = await import("node:vm")
+    const inner = FRAME_STORAGE_SHIM.slice(
+      FRAME_STORAGE_SHIM.indexOf(">") + 1,
+      -"</script>".length,
+    )
+    const fetched: Array<{ input: unknown; init: Record<string, unknown> | undefined }> = []
+    const esCalls: Array<{ url: string; cfg: Record<string, unknown> }> = []
+    class FakeXHR {
+      withCredentials = false
+      open(_m: string, _u: string) {}
+      send() {}
+    }
+    class FakeES {
+      constructor(u: string, c: Record<string, unknown>) {
+        esCalls.push({ url: u, cfg: c })
+      }
+    }
+    const sandbox: Record<string, unknown> = {
+      URL,
+      Promise,
+      Object,
+      Array,
+      String,
+      Map,
+      Uint8Array,
+      DOMException,
+      setTimeout,
+      clearTimeout,
+      document: { baseURI: "https://open-bot.test/api/preview/frame/tok/" },
+      fetch: (input: unknown, init?: Record<string, unknown>) => {
+        fetched.push({ input, init })
+        return Promise.resolve({})
+      },
+      XMLHttpRequest: FakeXHR,
+      EventSource: FakeES,
+      navigator: {},
+      origin: "null",
+      location: { origin: "null" },
+      isSecureContext: true,
+    }
+    sandbox.window = sandbox
+    vm.createContext(sandbox)
+    vm.runInContext(inner, sandbox)
+
+    const winFetch = sandbox.fetch as (i: unknown, n?: Record<string, unknown>) => Promise<unknown>
+    await winFetch("api/items")
+    await winFetch("https://open-bot.test/api/preview/frame/tok/api/items")
+    await winFetch("https://api.third-party.example/data")
+    expect(fetched[0]?.init?.credentials).toBe("include")
+    expect(fetched[1]?.init?.credentials).toBe("include")
+    expect(fetched[2]?.init?.credentials).toBeUndefined()
+
+    const Xhr = sandbox.XMLHttpRequest as typeof FakeXHR
+    const localXhr = new Xhr()
+    localXhr.open("GET", "api/items")
+    localXhr.send()
+    expect(localXhr.withCredentials).toBe(true)
+
+    const extXhr = new Xhr()
+    extXhr.open("GET", "https://api.third-party.example/data")
+    extXhr.send()
+    expect(extXhr.withCredentials).toBe(false)
+
+    const Es = sandbox.EventSource as typeof FakeES
+    new Es("api/live", {})
+    new Es("https://api.third-party.example/stream", {})
+    expect(esCalls[0]?.cfg.withCredentials).toBe(true)
+    expect(esCalls[1]?.cfg.withCredentials).toBeUndefined()
+  })
+
+  test("stripPreviewRequestHeaders strips forged language and injects instance language", () => {
+    const stripped = stripPreviewRequestHeaders(
+      new Headers({ "x-open-bot-language": "forged", cookie: "a=1" }),
+      null,
+    )
+    expect(stripped.get("x-open-bot-language")).toBeNull()
+    expect(stripped.get("cookie")).toBeNull()
+
+    const localized = stripPreviewRequestHeaders(
+      new Headers({ "x-open-bot-language": "forged" }),
+      { page: "p", owner: "o" },
+      "fr",
+    )
+    expect(localized.get("x-open-bot-language")).toBe("fr")
+    expect(localized.get("x-open-bot-page-token")).toBe("p")
+    expect(localized.get("x-open-bot-owner-token")).toBe("o")
   })
 
   test("rewritePageBody injects shim, extraHead, base on root, omits base on documentRelative", async () => {

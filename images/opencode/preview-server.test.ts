@@ -2,7 +2,25 @@ import { describe, expect, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { injectReload, safePreviewPath, servePreview } from "./preview-server"
+import {
+  injectReload,
+  previewDirAllowed,
+  safePreviewPath,
+  servePreview,
+} from "./preview-server"
+
+describe("preview dir allowlist", () => {
+  test("accepts workspace and plugins-create roots while rejecting traversal and outside paths", () => {
+    expect(previewDirAllowed("/home/agent/workspace")).toBe(true)
+    expect(previewDirAllowed("/home/agent/workspace/site")).toBe(true)
+    expect(previewDirAllowed("/home/agent/plugins-create/stock/server")).toBe(
+      true,
+    )
+    expect(previewDirAllowed("/home/agent/plugins-create/../etc")).toBe(false)
+    expect(previewDirAllowed("/etc")).toBe(false)
+    expect(previewDirAllowed("")).toBe(false)
+  })
+})
 
 describe("preview path", () => {
   test("rejects traversal and maps the root to index.html", () => {

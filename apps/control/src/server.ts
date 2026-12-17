@@ -1597,12 +1597,17 @@ export function createServer(
         // sockets, its own script reloads — answers "asleep", so a tab
         // nobody is looking at never keeps a desktop up or brings back one
         // that was stopped on purpose.
-        if (url.pathname.startsWith("/api/preview/frame/"))
+        if (url.pathname.startsWith("/api/preview/frame/")) {
+          // Preview frames can hold open SSE streams or slow responses; disable
+          // the listener idle timeout just like /api/pages/_frame/.
+          server.timeout(req, 0)
           return await proxyPreviewFrame(req, url, server, {
             wake: (userId) => wakeDesktopForPage(db, userId),
             inflight: (userId) => currentStart(userId),
             phase: (userId) => desktopPhase(userId),
+            language: instanceLanguage(db),
           })
+        }
         if (url.pathname.startsWith("/hooks/")) {
           // Public plugin endpoint: delivery may block on a cold desktop
           // wake; no idle timeout, the handler enforces its own upstream

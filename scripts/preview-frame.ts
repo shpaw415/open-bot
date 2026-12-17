@@ -9,6 +9,7 @@ import {
   previewFrameCors,
   previewFrameUrl,
   REDIRECT_STATUSES,
+  rewritePageRedirectLocation,
   rewritePreviewBody,
   sanitizePluginRest,
   stripPreviewRequestHeaders,
@@ -853,12 +854,13 @@ export function startPreviewFrameSimulator(
     try {
       const fwdHeaders = stripPreviewRequestHeaders(req.headers, auth)
       const dest = new URL(`${rawPath}${search}`, `http://127.0.0.1:${targetPort}`)
+      const head = req.method === "HEAD"
       const response = await fetch(dest, {
-        method: req.method,
+        method: head ? "GET" : req.method,
         headers: fwdHeaders,
         redirect: "manual",
         body:
-          req.method === "GET" || req.method === "HEAD"
+          req.method === "GET" || head
             ? undefined
             : bufferedBody !== undefined
               ? bufferedBody
@@ -1195,6 +1197,21 @@ export function startPreviewFrameSimulator(
             req,
             bufferedBody,
           )
+        } else if (
+          attempt.ok &&
+          (attempt.response.status === 401 || attempt.response.status === 403) &&
+          (req.method === "GET" || req.method === "HEAD") &&
+          refreshFromRegistry()
+        ) {
+          void attempt.response.body?.cancel().catch(() => {})
+          attempt = await fetchUpstreamOnce(
+            upstreamPort,
+            pluginAuth,
+            parsed.raw,
+            url.search,
+            req,
+            bufferedBody,
+          )
         }
         if (!attempt.ok) {
           diag.recordUpstreamError(req.method, parsed.rest, attempt.hop)
@@ -1222,22 +1239,28 @@ export function startPreviewFrameSimulator(
           at: Date.now(),
         })
 
-        // Detect root-absolute 3xx Location headers that escape /api/preview/frame/<token>/
-        // (production preview.ts passes Location through verbatim, so a root-absolute
-        // redirect like Location: /next breaks inside the chat embed).
+        // Detect 3xx Location headers that escape the frame prefix (root-absolute
+        // paths are rewritten into framePrefix by rewritePreviewBody, matching
+        // production preview.ts; record if the final header still escapes).
+        const rewrittenLocation = REDIRECT_STATUSES.has(upstream.status)
+          ? rewritePageRedirectLocation(
+              upstream.headers.get("location"),
+              framePrefix,
+            )
+          : null
         if (REDIRECT_STATUSES.has(upstream.status)) {
-          const loc = upstream.headers.get("location")
+          const finalLoc = rewrittenLocation ?? upstream.headers.get("location")
           if (
-            loc &&
-            loc.startsWith("/") &&
-            !loc.startsWith("//") &&
-            !loc.startsWith(framePrefix)
+            finalLoc &&
+            finalLoc.startsWith("/") &&
+            !finalLoc.startsWith("//") &&
+            !finalLoc.startsWith(framePrefix)
           ) {
             diag.recordUnrewrittenRedirect({
               method: req.method,
               path: parsed.rest,
               status: upstream.status,
-              location: scrub(loc),
+              location: scrub(finalLoc),
               at: Date.now(),
             })
           }
@@ -1252,7 +1275,10 @@ export function startPreviewFrameSimulator(
             new Response(null, {
               status: upstream.status,
               statusText: upstream.statusText,
-              headers: stripPreviewResponseHeaders(upstream.headers),
+              headers: stripPreviewResponseHeaders(
+                upstream.headers,
+                rewrittenLocation,
+              ),
             }),
           )
         }
