@@ -15,7 +15,7 @@ import { formatWorkDuration, type TurnWork } from "./timeline"
 
 // Automatic council prompts use the user role. Match the generated wording
 // as well as the header so a mention or quoted example stays readable.
-export function councilReceipt(text: string) {
+export function councilReceipt(text: string, lang: "en" | "fr" = "fr") {
   const body = text
     .trimStart()
     .replace(
@@ -35,10 +35,22 @@ export function councilReceipt(text: string) {
     return null
   const [, name, count] = match
   const warning = text.includes("[stale snapshot]")
-    ? "Composition modifiée"
+    ? lang === "en"
+      ? "Membership changed"
+      : "Composition modifiée"
     : body.includes("Possibly stopped mid-work")
-      ? "Résultats à vérifier"
+      ? lang === "en"
+        ? "Results to review"
+        : "Résultats à vérifier"
       : null
+  const doneLabel =
+    lang === "en"
+      ? count === "1"
+        ? "1 member finished"
+        : `${count} members finished`
+      : count === "1"
+        ? "1 membre a terminé"
+        : `${count} membres ont terminé`
   return (
     <div
       className="ob-council-receipt"
@@ -50,13 +62,7 @@ export function councilReceipt(text: string) {
         <CheckCircleIcon width={15} height={15} />
       )}
       <strong title={name}>{name}</strong>
-      <span>
-        ·{" "}
-        {warning ??
-          (count === "1"
-            ? "1 membre a terminé"
-            : `${count} membres ont terminé`)}
-      </span>
+      <span>· {warning ?? doneLabel}</span>
     </div>
   )
 }
@@ -81,14 +87,25 @@ export type ThreadQueueItemView = {
   createdAt: number
 }
 
-export const WorkLine = memo(function WorkLine({ work }: { work: TurnWork }) {
+export const WorkLine = memo(function WorkLine({
+  work,
+  lang = "fr",
+}: {
+  work: TurnWork
+  lang?: "en" | "fr"
+}) {
   const [open, setOpen] = useState(false)
-  const label = work.running
-    ? THREADS_UI.workingSteps(work.steps.length)
-    : THREADS_UI.workedFor(
-        formatWorkDuration(work.durationMs),
-        work.steps.length,
-      )
+  const duration = formatWorkDuration(work.durationMs)
+  const label =
+    lang === "en"
+      ? work.running
+        ? `Working · ${work.steps.length} ${work.steps.length === 1 ? "step" : "steps"}`
+        : duration
+          ? `Worked ${duration} · ${work.steps.length} ${work.steps.length === 1 ? "step" : "steps"}`
+          : `Worked · ${work.steps.length} ${work.steps.length === 1 ? "step" : "steps"}`
+      : work.running
+        ? THREADS_UI.workingSteps(work.steps.length)
+        : THREADS_UI.workedFor(duration, work.steps.length)
   return (
     <div className="ob-work">
       <button

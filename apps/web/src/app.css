@@ -1570,18 +1570,21 @@ body,
 }
 
 .ob-sr-only {
-  position: absolute;
+  position: absolute !important;
   width: 1px;
   height: 1px;
   padding: 0;
   margin: -1px;
   overflow: hidden;
   clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
   white-space: nowrap;
   border: 0;
 }
 
 .ob-council-pane {
+  container-type: inline-size;
+  box-sizing: border-box;
   background: var(--ob-surface);
   border: 1px solid var(--ob-border);
   border-radius: 12px;
@@ -1590,35 +1593,51 @@ body,
   gap: 0;
 }
 
+.ob-council-pane:fullscreen {
+  width: 100% !important;
+  height: 100% !important;
+}
+
 .ob-council-pane:fullscreen,
 .ob-council-pane.ob-preview-overlay,
 .ob-preview-overlay.ob-council-overlay {
+  container-type: inline-size;
   background: var(--ob-surface);
   color: var(--ob-text);
   border: 0;
   border-radius: 0;
-  padding: 0;
+  padding: env(safe-area-inset-top, 0px)
+    env(safe-area-inset-right, 0px)
+    env(safe-area-inset-bottom, 0px)
+    env(safe-area-inset-left, 0px);
   gap: 0;
+}
+
+.ob-council-pane:focus,
+.ob-council-overlay:focus {
+  outline: none;
 }
 
 .ob-council-header {
   display: flex;
   flex-direction: row;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   flex-shrink: 0;
   min-height: 44px;
-  padding: 6px 8px 6px 12px;
+  padding: 6px 8px 6px 10px;
   border-bottom: 1px solid var(--ob-border);
   background: var(--ob-surface);
+  min-width: 0;
 }
 
 .ob-council-title-group {
   display: flex;
   align-items: center;
-  gap: 8px;
-  flex: 1;
+  gap: 6px;
+  flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
 }
 
 .ob-council-title-icon {
@@ -1652,9 +1671,17 @@ body,
   border: 1px solid var(--ob-border);
 }
 
+.ob-council-member-bar .ob-council-badge {
+  background: var(--ob-surface);
+}
+
 .ob-council-badge-live {
   color: var(--ob-success);
   border-color: color-mix(in srgb, var(--ob-success) 40%, var(--ob-border));
+}
+
+html[data-theme="light"] .ob-council-badge-live {
+  color: #1b5e20;
 }
 
 .ob-council-badge-waiting {
@@ -1667,6 +1694,38 @@ body,
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+.ob-council-header .MUI_IconButton_Root,
+.ob-council-alert .MUI_IconButton_Root {
+  color: var(--ob-text-2);
+}
+
+.ob-council-header .MUI_IconButton_Root:hover,
+.ob-council-alert .MUI_IconButton_Root:hover {
+  color: var(--ob-text);
+  background: var(--ob-elevated);
+}
+
+.ob-council-actions .MUI_Button {
+  white-space: nowrap;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+/* Keep Close, Fullscreen, Stop, and a readable title unclipped down to
+   minPaneWidth (280px) by dropping the redundant header badge when narrow
+   (the roster strip and member bar right below still show full status). */
+@container (max-width: 440px) {
+  .ob-council-header .ob-council-badge {
+    display: none;
+  }
+}
+
+@container (max-width: 340px) {
+  .ob-council-title-icon {
+    display: none;
+  }
 }
 
 .ob-council-alert {
@@ -1768,19 +1827,27 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  padding: 1px 7px;
+  min-height: 24px;
+  padding: 2px 8px;
   border: 1px solid var(--ob-border);
   border-radius: 999px;
   background: var(--ob-surface);
   color: var(--ob-text-2);
   font: inherit;
-  font-size: 11px;
-  line-height: 1.4;
+  font-size: 11.5px;
+  line-height: 1.3;
   cursor: pointer;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (pointer: coarse) {
+  .ob-council-parent-link {
+    min-height: 36px;
+    padding: 4px 10px;
+  }
 }
 
 .ob-council-parent-link:hover {
@@ -1957,6 +2024,27 @@ body,
   flex-shrink: 0;
 }
 
+/* Neutral unselected roster items so only the active selection uses the
+   primary-blue accent instead of turning the entire roster blue. */
+.ob-council-rail .MUI_Button_text:not([aria-pressed="true"]) {
+  color: var(--ob-text);
+}
+
+.ob-council-rail .MUI_Button_text:not([aria-pressed="true"]):hover {
+  background: var(--ob-elevated);
+}
+
+.ob-council-strip .MUI_Button_outlined.MUI_Button_outlined:not([aria-pressed="true"]) {
+  color: var(--ob-text);
+  border-color: var(--ob-border);
+  background: var(--ob-surface);
+}
+
+.ob-council-strip .MUI_Button_outlined.MUI_Button_outlined:not([aria-pressed="true"]):hover {
+  border-color: var(--ob-accent);
+  background: var(--ob-elevated);
+}
+
 .ob-council-section-label {
   font-size: 11px;
   font-weight: 600;
@@ -2027,16 +2115,21 @@ body,
       calc(8px + env(safe-area-inset-left, 0px));
   }
 
-  .ob-preview-overlay.ob-council-overlay,
-  .ob-council-pane.ob-preview-overlay {
-    padding: env(safe-area-inset-top, 0px)
-      env(safe-area-inset-right, 0px)
-      env(safe-area-inset-bottom, 0px)
-      env(safe-area-inset-left, 0px);
-  }
-
   .ob-preview-overlay .MUI_Button {
     min-height: 36px;
+  }
+
+  .ob-preview-overlay .MUI_IconButton_Root {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
+
+@media (pointer: coarse) {
+  .ob-council-header .MUI_IconButton_Root,
+  .ob-council-alert .MUI_IconButton_Root {
+    min-width: 40px;
+    min-height: 40px;
   }
 }
 
@@ -4392,8 +4485,18 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
    text. Action text uses the text-primary accent (#5d8cff on dark ≈ 6:1,
    #2b55b8 on light ≈ 6.7:1); the border keeps the filled-action blue as a
    non-text boundary, and the focus ring stays --ob-accent. */
-.MUI_Button_outlined.MUI_Button_outlined {
+.MUI_Button_outlined.MUI_Button_outlined:not(
+  ._error,
+  ._warning,
+  ._success,
+  ._secondary
+) {
   color: rgb(var(--text-primary, 25, 118, 210));
+}
+
+.MUI_Button_outlined.MUI_Button_outlined._error {
+  color: var(--ob-danger);
+  border-color: color-mix(in srgb, var(--ob-danger) 55%, transparent);
 }
 
 /* ---- Chat reading column ----

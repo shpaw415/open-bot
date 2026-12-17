@@ -861,7 +861,7 @@ const MessageBubble = memo(function MessageBubble({
     Boolean(message.text.trim() && !entry.pendingId && message.lastMessageId),
   )
   if (mine && !message.images.length && !entry.pendingId) {
-    const receipt = councilReceipt(message.text)
+    const receipt = councilReceipt(message.text, tourFr ? "fr" : "en")
     if (receipt) return receipt
   }
   const copyMessage = () => {
@@ -1004,11 +1004,13 @@ const MessageBubble = memo(function MessageBubble({
             <div className="ob-preview-note" key={slug}>
               {openedCouncil === slug ? (
                 <Typography variant="body2" color="textSecondary">
-                  Council is open.
+                  {tourFr ? "Conseil ouvert." : "Council is open."}
                 </Typography>
               ) : !running ? (
                 <Typography variant="body2" color="textSecondary">
-                  Start the desktop to view this council.
+                  {tourFr
+                    ? "Démarrez l’environnement pour consulter ce conseil."
+                    : "Start the desktop to view this council."}
                 </Typography>
               ) : (
                 <Button
@@ -1017,8 +1019,12 @@ const MessageBubble = memo(function MessageBubble({
                   onClick={() => onOpenCouncil(slug)}
                 >
                   {message.councils.length > 1 || openedCouncil
-                    ? `Open council: ${slug}`
-                    : "Open council"}
+                    ? tourFr
+                      ? `Ouvrir le conseil : ${slug}`
+                      : `Open council: ${slug}`
+                    : tourFr
+                      ? "Ouvrir le conseil"
+                      : "Open council"}
                 </Button>
               )}
             </div>
@@ -3110,6 +3116,10 @@ export function Workspace({
     (Demonstration & { sessionId: string }) | null
   >(null)
   const fr = me.language === "fr"
+  const councilLang: "en" | "fr" = fr ? "fr" : "en"
+  const councilLangRef = useRef(councilLang)
+  councilLangRef.current = councilLang
+  const { pending: pendingQuestions } = useQuestions()
   const teachLabel = fr
     ? "Transformer en automatisation"
     : "Turn into automation"
@@ -3483,6 +3493,8 @@ export function Workspace({
   const [councilData, setCouncilData] = useState<CouncilData | null>(null)
   const [councilError, setCouncilError] = useState("")
   const [councilActionError, setCouncilActionError] = useState("")
+  const councilContextRef = useRef({ mode: councilMode, name: councilName })
+  councilContextRef.current = { mode: councilMode, name: councilName }
   const [councilMemberId, setCouncilMemberId] = useState(() =>
     searchParam(locationSearch, PARAM_MEMBER),
   )
@@ -3600,6 +3612,7 @@ export function Workspace({
       councilLoadGuard.current.begin()
       setCouncilData(null)
       setCouncilError("")
+      setCouncilActionError("")
       setCouncilName(councilParam)
     }
     const action = paneSyncAction(
@@ -4129,24 +4142,54 @@ export function Workspace({
   // a chip, even when the thread list above no longer carries it (closed
   // elsewhere, marker scrolled out of the rendered window).
   const councilSwitcherRows = useMemo(() => {
-    if (
+    const waitingSet = new Set(pendingQuestions.map((q) => q.threadId))
+    const waitingByCouncilId = new Map<string, Set<string>>()
+    for (const watch of delegations) {
+      if (
+        watch.kind === "council" &&
+        watch.councilId &&
+        waitingSet.has(watch.subject)
+      ) {
+        const set = waitingByCouncilId.get(watch.councilId) ?? new Set<string>()
+        set.add(watch.subject)
+        waitingByCouncilId.set(watch.councilId, set)
+      }
+    }
+    const openWaiting = new Set<string>()
+    if (councilData) {
+      for (const m of councilData.members) {
+        if (waitingSet.has(m.sessionId)) openWaiting.add(m.sessionId)
+      }
+      for (const s of councilData.subagents ?? []) {
+        if (waitingSet.has(s.sessionId)) openWaiting.add(s.sessionId)
+      }
+    }
+    const base =
       !councilName ||
       threadCouncilRows.some(
         (row) => row.name.toLowerCase() === councilName.toLowerCase(),
       )
-    ) {
-      return threadCouncilRows
-    }
-    return [
-      {
-        id: "",
-        name: councilName,
-        members: councilData?.members.length ?? 0,
-        running: 0,
-      },
-      ...threadCouncilRows,
-    ]
-  }, [threadCouncilRows, councilName, councilData])
+        ? threadCouncilRows
+        : [
+            {
+              id: councilData?.id ?? "",
+              name: councilName,
+              members: councilData?.members.length ?? 0,
+              running: 0,
+            },
+            ...threadCouncilRows,
+          ]
+    return base.map((row) => {
+      const fromWatches = row.id ? (waitingByCouncilId.get(row.id)?.size ?? 0) : 0
+      const isOpen =
+        Boolean(councilData) &&
+        row.name.toLowerCase() === councilName.toLowerCase()
+      return {
+        ...row,
+        waiting: isOpen ? Math.max(fromWatches, openWaiting.size) : fromWatches,
+      }
+    })
+  }, [threadCouncilRows, councilName, councilData, delegations, pendingQuestions])
   const [councilMenuOpen, setCouncilMenuOpen] = useState(false)
   useBackLayer(councilMenuOpen, () => setCouncilMenuOpen(false), {
     name: "menu",
@@ -4582,6 +4625,7 @@ export function Workspace({
         councilLoadGuard.current.begin()
         setCouncilData(null)
         setCouncilError("")
+        setCouncilActionError("")
         setCouncilMemberId("")
       }
       setCouncilName(name)
@@ -5762,7 +5806,11 @@ export function Workspace({
       if (!councilLoadGuard.current.isCurrent(seq)) return
       setCouncilData(null)
       setCouncilError(
-        caught instanceof Error ? caught.message : "could not open the council",
+        caught instanceof Error
+          ? caught.message
+          : councilLangRef.current === "fr"
+            ? "Impossible d’ouvrir le conseil."
+            : "Could not open the council.",
       )
     }
   }, [councilName])
@@ -6261,7 +6309,6 @@ export function Workspace({
   // Both panes stay mounted on mobile. Only an actual paired chat can
   // accept a reviewed request, with the same model, queue and validators.
   const handoff = useContext(Handoff)
-  const { pending: pendingQuestions } = useQuestions()
   const shareThread =
     tab === "chat" &&
     threadParam === sessionId &&
@@ -6749,11 +6796,11 @@ export function Workspace({
   // council through the same per-session abort as the main thread's Stop.
   // Turns cancel in place — sessions, transcripts, and the council
   // itself stay (closing/deleting is ob-thread council close).
-  const councilLang = me.language === "en" ? "en" : "fr"
   async function stopCouncil() {
     if (!councilData) return
     const ids = councilRunningIds(councilData, councilStatusOf)
     if (ids.length === 0) return
+    const targetName = councilData.name.toLowerCase()
     setCouncilActionError("")
     const results = await Promise.allSettled(
       ids.map((id) =>
@@ -6762,6 +6809,13 @@ export function Workspace({
         }),
       ),
     )
+    const liveCtx = councilContextRef.current
+    if (
+      liveCtx.mode === "closed" ||
+      liveCtx.name.toLowerCase() !== targetName
+    ) {
+      return
+    }
     const failed = results.filter((result) => result.status === "rejected")
     if (failed.length > 0) {
       const first = failed[0]
@@ -6779,6 +6833,7 @@ export function Workspace({
 
   async function stopCouncilMember(memberSessionId: string) {
     if (!memberSessionId) return
+    const targetName = councilName.toLowerCase()
     setCouncilActionError("")
     try {
       await api(
@@ -6786,6 +6841,13 @@ export function Workspace({
         { method: "POST" },
       )
     } catch (caught) {
+      const liveCtx = councilContextRef.current
+      if (
+        liveCtx.mode === "closed" ||
+        liveCtx.name.toLowerCase() !== targetName
+      ) {
+        return
+      }
       const detail = caught instanceof Error ? caught.message : ""
       setCouncilActionError(
         councilLang === "fr"
@@ -8113,7 +8175,11 @@ export function Workspace({
                           >
                             {timeline.map((row) =>
                               row.kind === "work" ? (
-                                <WorkLine key={row.key} work={row.work} />
+                                <WorkLine
+                                  key={row.key}
+                                  work={row.work}
+                                  lang={councilLang}
+                                />
                               ) : (
                                 <MessageBubble
                                   displayOverride={overrides.get(row.entry.message.lastMessageId)}
@@ -8263,7 +8329,10 @@ export function Workspace({
                             {councilLang === "fr" ? "Conseils" : "Councils"} (
                             {threadCouncilRows.length})
                             {councilsRunning > 0 ? (
-                              <span className="ob-councils-fab-dot" />
+                              <span
+                                className="ob-councils-fab-dot"
+                                aria-hidden="true"
+                              />
                             ) : null}
                           </button>
                           <Menu
@@ -8287,7 +8356,7 @@ export function Workspace({
                                     row.members > 0
                                       ? councilLang === "fr"
                                         ? `${row.members} membre${row.members === 1 ? "" : "s"}${row.running > 0 ? ` · ${row.running} actif${row.running === 1 ? "" : "s"}` : ""}`
-                                        : `${row.members} member${row.members === 1 ? "" : "s"}${row.running > 0 ? ` · ${row.running} running` : ""}`
+                                        : `${row.members} member${row.members === 1 ? "" : "s"}${row.running > 0 ? ` · ${row.running} working` : ""}`
                                       : undefined
                                   }
                                 />
@@ -8582,9 +8651,10 @@ export function Workspace({
               onClose={closeScreenStage}
             />
           ) : null}
-          {councilMode === "overlay" && councilData ? (
+          {councilMode === "overlay" ? (
             <CouncilOverlay
               data={councilData}
+              placeholder={councilPlaceholder}
               selectedId={councilMemberId}
               statusOf={councilStatusOf}
               onClose={closeCouncilPane}
@@ -8602,42 +8672,6 @@ export function Workspace({
               onDismissActionError={() => setCouncilActionError("")}
               lang={councilLang}
             />
-          ) : null}
-          {councilMode === "overlay" && !councilData ? (
-            <div className="ob-preview-overlay ob-council-overlay">
-              <div className="ob-council-header">
-                <div className="ob-council-title-group">
-                  <GroupsIcon
-                    width={16}
-                    height={16}
-                    className="ob-council-title-icon"
-                  />
-                  <span className="ob-council-title">
-                    {councilLang === "fr" ? "Conseil" : "Council"}
-                    {councilName ? ` ${councilName}` : ""}
-                  </span>
-                </div>
-                <div className="ob-council-actions">
-                  <IconButton
-                    size="small"
-                    title={councilLang === "fr" ? "Fermer" : "Close"}
-                    aria-label={councilLang === "fr" ? "Fermer" : "Close"}
-                    onClick={closeCouncilPane}
-                  >
-                    <CloseIcon width={18} height={18} />
-                  </IconButton>
-                </div>
-              </div>
-              <div className="ob-council-content">
-                <CouncilGroupSwitcher
-                  councils={councilSwitcherRows}
-                  selectedName={councilName}
-                  onSelect={switchCouncil}
-                  lang={councilLang}
-                />
-                {councilPlaceholder}
-              </div>
-            </div>
           ) : null}
           {fileMode === "overlay" && fileSrc ? (
             <FilePreviewOverlay

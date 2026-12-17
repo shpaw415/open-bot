@@ -94,6 +94,7 @@ export type CouncilGroupOption = {
   name: string
   members: number
   running: number
+  waiting?: number
 }
 
 export function councilStrings(lang: CouncilLang) {
@@ -102,8 +103,9 @@ export function councilStrings(lang: CouncilLang) {
       councilPrefix: "Conseil",
       councilsLabel: "Conseils",
       subagentsLabel: "Sous-agents",
+      subagentTag: "Sous-agent",
       subagentOf: (parent: string) => `Sous-agent de ${parent}`,
-      jumpToParent: (parent: string) => `Voir le membre parent : ${parent}`,
+      jumpToParent: (parent: string) => `Voir le parent : ${parent}`,
       membersCount: (count: number) =>
         count === 1 ? "1 membre" : `${count} membres`,
       workingCount: (count: number) =>
@@ -115,7 +117,8 @@ export function councilStrings(lang: CouncilLang) {
       statusWaiting: "En attente de votre réponse",
       statusWaitingShort: "En attente",
       stopCouncil: "Arrêter le conseil",
-      confirmStopCouncil: "Confirmer l’arrêt ?",
+      stopCompact: "Arrêter",
+      confirmStopCouncil: "Confirmer ?",
       confirmStopCouncilAria: (count: number) =>
         `Confirmer l’arrêt de ${count} ${count === 1 ? "tour en cours" : "tours en cours"}`,
       stopCouncilTip: (count: number) =>
@@ -148,16 +151,23 @@ export function councilStrings(lang: CouncilLang) {
       copyMessage: "Copier le message",
       copiedMessage: "Copié",
       briefLabel: "Consigne",
-      councilGroupTip: (name: string, members: number, running: number) =>
-        `${name} — ${members === 1 ? "1 membre" : `${members} membres`}${running > 0 ? `, ${running === 1 ? "1 actif" : `${running} actifs`}` : ""}`,
+      coordinatorLabel: "Coordinateur",
+      councilGroupTip: (
+        name: string,
+        members: number,
+        running: number,
+        waiting = 0,
+      ) =>
+        `${name} — ${members === 1 ? "1 membre" : `${members} membres`}${waiting > 0 ? `, ${waiting} en attente` : ""}${running > 0 ? `, ${running === 1 ? "1 actif" : `${running} actifs`}` : ""}`,
     } as const
   }
   return {
     councilPrefix: "Council",
     councilsLabel: "Councils",
     subagentsLabel: "Subagents",
+    subagentTag: "Subagent",
     subagentOf: (parent: string) => `Subagent of ${parent}`,
-    jumpToParent: (parent: string) => `Jump to parent member: ${parent}`,
+    jumpToParent: (parent: string) => `Jump to parent: ${parent}`,
     membersCount: (count: number) =>
       count === 1 ? "1 member" : `${count} members`,
     workingCount: (count: number) => `${count} working`,
@@ -167,7 +177,8 @@ export function councilStrings(lang: CouncilLang) {
     statusWaiting: "Waiting for your reply",
     statusWaitingShort: "Waiting",
     stopCouncil: "Stop council",
-    confirmStopCouncil: "Confirm stop?",
+    stopCompact: "Stop",
+    confirmStopCouncil: "Confirm?",
     confirmStopCouncilAria: (count: number) =>
       `Confirm stopping ${count} running ${count === 1 ? "turn" : "turns"}`,
     stopCouncilTip: (count: number) =>
@@ -190,7 +201,7 @@ export function councilStrings(lang: CouncilLang) {
     olderLoadFailed: "Could not load older messages.",
     loadFailed: "Could not load this member's thread.",
     retry: "Retry",
-    noMessagesTitle: "No messages yet.",
+    noMessagesTitle: "No messages yet",
     noMessagesBody:
       "This member's replies and tool steps will appear here live.",
     neverStartedTitle: "Never started",
@@ -200,8 +211,14 @@ export function councilStrings(lang: CouncilLang) {
     copyMessage: "Copy message",
     copiedMessage: "Copied",
     briefLabel: "Brief",
-    councilGroupTip: (name: string, members: number, running: number) =>
-      `${name} — ${members} member${members === 1 ? "" : "s"}${running > 0 ? `, ${running} working` : ""}`,
+    coordinatorLabel: "Coordinator",
+    councilGroupTip: (
+      name: string,
+      members: number,
+      running: number,
+      waiting = 0,
+    ) =>
+      `${name} — ${members} member${members === 1 ? "" : "s"}${waiting > 0 ? `, ${waiting} waiting` : ""}${running > 0 ? `, ${running} working` : ""}`,
   } as const
 }
 
@@ -237,54 +254,52 @@ function subagentLabel(sub: CouncilSubagentInfo): string {
 function CouncilDot({
   live,
   sessionId,
+  waiting: waitingProp = false,
   selected = false,
+  decorative = false,
   lang,
 }: {
   live: boolean
   /** The member or subagent this dot names: one that asked the user waits in amber. */
   sessionId?: string
+  /** Explicit waiting flag (e.g. a council group chip with pending questions). */
+  waiting?: boolean
   /** High-contrast fill when sitting inside a primary-blue selected button. */
   selected?: boolean
+  /** Hide from assistive tech when a sibling badge already states the status. */
+  decorative?: boolean
   lang?: CouncilLang
 }) {
   const questions = useQuestions()
   const resolvedLang = lang ?? questions.lang
   const t = councilStrings(resolvedLang)
-  const waiting = questions.pending.some(
-    (q) => sessionId !== undefined && q.threadId === sessionId,
-  )
-  const selectedClass = selected ? " ob-council-dot-selected" : ""
-  if (waiting) {
-    return (
-      <span
-        role="img"
-        aria-label={t.statusWaiting}
-        className="ob-council-dot-wrap"
-      >
-        <span
-          className={`ob-council-dot ob-council-dot-waiting${selectedClass}`}
-        />
-      </span>
+  const waiting =
+    waitingProp ||
+    questions.pending.some(
+      (q) => sessionId !== undefined && q.threadId === sessionId,
     )
-  }
-  if (live) {
+  const selectedClass = selected ? " ob-council-dot-selected" : ""
+  const kindClass = waiting
+    ? "ob-council-dot-waiting"
+    : live
+      ? "ob-council-dot-live"
+      : "ob-council-dot-idle"
+  if (decorative || (!waiting && !live)) {
     return (
       <span
-        role="img"
-        aria-label={t.statusWorking}
-        className="ob-council-dot-wrap"
-      >
-        <span
-          className={`ob-council-dot ob-council-dot-live${selectedClass}`}
-        />
-      </span>
+        aria-hidden="true"
+        className={`ob-council-dot ${kindClass}${selectedClass}`}
+      />
     )
   }
   return (
     <span
-      aria-hidden="true"
-      className={`ob-council-dot ob-council-dot-idle${selectedClass}`}
-    />
+      role="img"
+      aria-label={waiting ? t.statusWaiting : t.statusWorking}
+      className="ob-council-dot-wrap"
+    >
+      <span className={`ob-council-dot ${kindClass}${selectedClass}`} />
+    </span>
   )
 }
 
@@ -305,21 +320,28 @@ export function councilRunningIds(
  * Header stop for the whole council: aborts every running member (and
  * subagent) through the caller's `onStop`. Two-click armed confirmation
  * prevents accidental aborts right beside Full screen / Close; sessions
- * and transcripts survive.
+ * and transcripts survive. Uses document-level Escape / outside-pointer
+ * listeners while armed so Safari & touch devices disarm reliably too.
  */
 function CouncilStopButton({
   runningCount,
   onStop,
+  compact = false,
   lang = "en",
 }: {
   runningCount: number
   onStop: () => Promise<void>
+  compact?: boolean
   lang?: CouncilLang
 }) {
   const t = councilStrings(lang)
   const [stopping, setStopping] = useState(false)
   const [armed, setArmed] = useState(false)
+  const buttonRef = useRef<HTMLButtonElement | null>(null)
+  const stoppingRef = useRef(false)
+  const mountedRef = useRef(true)
   const armTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
   const clearArm = useCallback(() => {
     if (armTimer.current !== null) {
       clearTimeout(armTimer.current)
@@ -327,52 +349,95 @@ function CouncilStopButton({
     }
     setArmed(false)
   }, [])
-  useEffect(() => clearArm, [clearArm])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (armTimer.current !== null) {
+        clearTimeout(armTimer.current)
+        armTimer.current = null
+      }
+    }
+  }, [])
+
   useEffect(() => {
     if (runningCount === 0) clearArm()
   }, [runningCount, clearArm])
+
+  // Document-level disarm while armed: works even on iOS/macOS Safari where
+  // clicking a <button> does not move keyboard focus onto it.
+  useEffect(() => {
+    if (!armed) return
+    const onKey = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      clearArm()
+    }
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Node | null
+      if (target && buttonRef.current?.contains(target)) return
+      clearArm()
+    }
+    document.addEventListener("keydown", onKey, true)
+    document.addEventListener("pointerdown", onPointer, true)
+    return () => {
+      document.removeEventListener("keydown", onKey, true)
+      document.removeEventListener("pointerdown", onPointer, true)
+    }
+  }, [armed, clearArm])
+
   if (runningCount === 0) return null
+  const label = stopping
+    ? t.stopping
+    : armed
+      ? t.confirmStopCouncil
+      : compact
+        ? t.stopCompact
+        : t.stopCouncil
   return (
-    <Button
-      size="small"
-      variant={armed ? "contained" : "outlined"}
-      color="error"
-      startIcon={<StopIcon width={14} height={14} />}
-      disabled={stopping}
-      title={t.stopCouncilTip(runningCount)}
-      aria-label={
-        armed ? t.confirmStopCouncilAria(runningCount) : t.stopCouncil
-      }
-      onBlur={() => {
-        if (armed) clearArm()
-      }}
-      onKeyDown={(event) => {
-        if (event.key === "Escape" && armed) {
-          event.stopPropagation()
+    <>
+      <Button
+        ref={buttonRef}
+        size="small"
+        variant={armed ? "contained" : "outlined"}
+        color="error"
+        startIcon={<StopIcon width={14} height={14} />}
+        disabled={stopping}
+        title={t.stopCouncilTip(runningCount)}
+        aria-label={
+          armed ? t.confirmStopCouncilAria(runningCount) : t.stopCouncil
+        }
+        onBlur={() => {
+          if (armed) clearArm()
+        }}
+        onClick={() => {
+          if (stoppingRef.current) return
+          if (!armed) {
+            setArmed(true)
+            if (armTimer.current !== null) clearTimeout(armTimer.current)
+            armTimer.current = setTimeout(() => {
+              armTimer.current = null
+              setArmed(false)
+            }, 4000)
+            return
+          }
           clearArm()
-        }
-      }}
-      onClick={() => {
-        if (!armed) {
-          setArmed(true)
-          if (armTimer.current !== null) clearTimeout(armTimer.current)
-          armTimer.current = setTimeout(() => {
-            armTimer.current = null
-            setArmed(false)
-          }, 4000)
-          return
-        }
-        clearArm()
-        setStopping(true)
-        void onStop().finally(() => setStopping(false))
-      }}
-    >
-      {stopping
-        ? t.stopping
-        : armed
-          ? t.confirmStopCouncil
-          : t.stopCouncil}
-    </Button>
+          stoppingRef.current = true
+          setStopping(true)
+          void onStop().finally(() => {
+            stoppingRef.current = false
+            if (mountedRef.current) setStopping(false)
+          })
+        }}
+      >
+        {label}
+      </Button>
+      <span className="ob-sr-only" aria-live="polite">
+        {armed ? t.confirmStopCouncilAria(runningCount) : ""}
+      </span>
+    </>
   )
 }
 
@@ -389,9 +454,16 @@ function MemberStopButton({
 }) {
   const t = councilStrings(lang)
   const [stopping, setStopping] = useState(false)
+  const activeReqRef = useRef(0)
+  const mountedRef = useRef(true)
+
   useEffect(() => {
-    setStopping(false)
-  }, [sessionId])
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   return (
     <Button
       size="small"
@@ -403,8 +475,16 @@ function MemberStopButton({
       aria-label={t.stopMemberTip(label)}
       sx={{ flexShrink: 0, textTransform: "none", py: 0.25, px: 1 }}
       onClick={() => {
+        if (activeReqRef.current !== 0) return
+        const req = Date.now() + Math.random()
+        activeReqRef.current = req
         setStopping(true)
-        void onStopMember(sessionId).finally(() => setStopping(false))
+        void onStopMember(sessionId).finally(() => {
+          if (activeReqRef.current === req) {
+            activeReqRef.current = 0
+            if (mountedRef.current) setStopping(false)
+          }
+        })
       }}
     >
       {stopping ? t.stopping : t.stopMember}
@@ -413,22 +493,26 @@ function MemberStopButton({
 }
 
 function CouncilHeader({
+  councilKey,
   name,
   data,
   runningCount,
   waitingCount,
   onStop,
+  compactStop = false,
   maximized,
   onFullscreen,
   onClose,
   lang = "en",
   isPane,
 }: {
+  councilKey: string
   name: string
   data: CouncilData | null
   runningCount: number
   waitingCount: number
   onStop?: () => Promise<void>
+  compactStop?: boolean
   maximized?: boolean
   onFullscreen?: () => void
   onClose: () => void
@@ -474,8 +558,10 @@ function CouncilHeader({
       <div className="ob-council-actions">
         {onStop ? (
           <CouncilStopButton
+            key={councilKey}
             runningCount={runningCount}
             onStop={onStop}
+            compact={compactStop}
             lang={lang}
           />
         ) : null}
@@ -491,9 +577,6 @@ function CouncilHeader({
             ) : (
               <FullscreenIcon width={18} height={18} />
             )}
-            <span className="ob-sr-only">
-              {maximized ? t.restore : t.fullscreen}
-            </span>
           </IconButton>
         ) : null}
         <IconButton
@@ -503,7 +586,6 @@ function CouncilHeader({
           onClick={onClose}
         >
           <CloseIcon width={18} height={18} />
-          <span className="ob-sr-only">{t.close}</span>
         </IconButton>
       </div>
     </div>
@@ -546,10 +628,14 @@ function CouncilActionAlert({
 // thread, not on a member's worker session.
 const CouncilBubble = memo(function CouncilBubble({
   entry,
+  isFirstUser = false,
   lang = "en",
+  workLang,
 }: {
   entry: TranscriptEntry
+  isFirstUser?: boolean
   lang?: CouncilLang
+  workLang?: CouncilLang
 }) {
   const t = councilStrings(lang)
   const message = entry.message
@@ -563,7 +649,7 @@ const CouncilBubble = memo(function CouncilBubble({
     [],
   )
   if (mine && !message.images.length) {
-    const receipt = councilReceipt(message.text)
+    const receipt = councilReceipt(message.text, workLang)
     if (receipt) return receipt
   }
   const copyMessage = () => {
@@ -586,7 +672,11 @@ const CouncilBubble = memo(function CouncilBubble({
       onClick={copyMessage}
     >
       {copied ? (
-        <CheckCircleIcon width={15} height={15} />
+        <CheckCircleIcon
+          width={15}
+          height={15}
+          style={{ color: "var(--ob-success)" }}
+        />
       ) : (
         <ContentCopyIcon width={15} height={15} />
       )}
@@ -602,7 +692,11 @@ const CouncilBubble = memo(function CouncilBubble({
   ) : null
   return (
     <div className={`ob-msg ${mine ? "ob-msg-user" : "ob-msg-assistant"}`}>
-      {mine ? <span className="ob-council-brief-label">{t.briefLabel}</span> : null}
+      {mine ? (
+        <span className="ob-council-brief-label">
+          {isFirstUser ? t.briefLabel : t.coordinatorLabel}
+        </span>
+      ) : null}
       <Box
         className={`ob-bubble ${mine ? "ob-bubble-user" : "ob-bubble-assistant"}`}
       >
@@ -651,24 +745,33 @@ function useCouncilTimelineRows(
 
 const CouncilRows = memo(function CouncilRows({
   rows,
-  lang = "en",
+  startUserCount = 0,
+  lang,
 }: {
   rows: TimelineRow[]
+  startUserCount?: number
   lang?: CouncilLang
 }) {
+  let seenUser = startUserCount
   return (
     <>
-      {rows.map((row) =>
-        row.kind === "work" ? (
-          <WorkLine key={row.key} work={row.work} />
-        ) : (
+      {rows.map((row) => {
+        if (row.kind === "work") {
+          return <WorkLine key={row.key} work={row.work} lang={lang} />
+        }
+        const isUser = row.entry.message.info?.role === "user"
+        const isFirstUser = isUser && seenUser === 0
+        if (isUser) seenUser += 1
+        return (
           <CouncilBubble
             key={row.entry.message.info?.id ?? `bubble-${row.index}`}
             entry={row.entry}
-            lang={lang}
+            isFirstUser={isFirstUser}
+            lang={lang ?? "en"}
+            workLang={lang}
           />
-        ),
-      )}
+        )
+      })}
     </>
   )
 })
@@ -678,7 +781,7 @@ export function CouncilTimeline({
   messages,
   startUserCount,
   running = false,
-  lang = "en",
+  lang,
 }: {
   messages: ChatMessage[]
   startUserCount: number
@@ -686,8 +789,12 @@ export function CouncilTimeline({
   lang?: CouncilLang
 }) {
   const rows = useCouncilTimelineRows(messages, startUserCount, running)
-  return <CouncilRows rows={rows} lang={lang} />
+  return (
+    <CouncilRows rows={rows} startUserCount={startUserCount} lang={lang} />
+  )
 }
+
+const STALLED_AFTER_MS = 600_000
 
 // Read-only transcript of one council member: the main thread's timeline
 // UI (burst-merged bubbles + per-turn work rows with the tool calls),
@@ -716,7 +823,8 @@ function MemberTranscript({
   const conversations = useConversations()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [loading, setLoading] = useState(true)
-  const [error, setError] = useState("")
+  const [loadError, setLoadError] = useState(false)
+  const [nowTick, setNowTick] = useState(() => Date.now())
   const messagesRef = useRef<ChatMessage[]>([])
   // Lazy history like the main chat: newest page first, older pages
   // prepended on scroll, meta describes where the window starts.
@@ -765,22 +873,22 @@ function MemberTranscript({
           setMessages(merged.messages)
           applyPageMeta(merged.keptPrefix ? pageMetaRef.current : pageMeta(page))
           setLoading(false)
-          setError("")
+          setLoadError(false)
         },
       )
     } catch {
       if (!isCurrent()) return
-      if (!messagesRef.current.length) setError(t.loadFailed)
+      if (!messagesRef.current.length) setLoadError(true)
     } finally {
       if (isCurrent()) setLoading(false)
     }
-  }, [sessionId, applyPageMeta, conversations, t.loadFailed])
+  }, [sessionId, applyPageMeta, conversations])
 
   useEffect(() => {
     messagesRef.current = []
     setMessages([])
     setLoading(true)
-    setError("")
+    setLoadError(false)
     applyPageMeta(EMPTY_PAGE_META)
     olderGuard.current.begin()
     olderLoadingRef.current = false
@@ -789,6 +897,20 @@ function MemberTranscript({
     prependScrollRef.current = null
     void load()
   }, [load, applyPageMeta])
+
+  // Schedule a single wake-up when a briefless member crosses the stalled
+  // threshold while open, so the empty state transitions live.
+  useEffect(() => {
+    if (!briefAt || !live || running || loading || loadError || messages.length)
+      return
+    const remaining = briefAt + STALLED_AFTER_MS - Date.now()
+    if (remaining <= 0) {
+      setNowTick(Date.now())
+      return
+    }
+    const timer = setTimeout(() => setNowTick(Date.now()), remaining + 50)
+    return () => clearTimeout(timer)
+  }, [briefAt, live, running, loading, loadError, messages.length])
 
   // Pull one older page in front of the window (see Workspace.loadOlder):
   // tool-only pages render nothing, so the walk continues, bounded,
@@ -976,15 +1098,15 @@ function MemberTranscript({
       </Stack>
     )
   }
-  if (error) {
+  if (loadError) {
     return (
       <div className="ob-council-empty" role="alert">
-        <p className="ob-council-empty-body">{error}</p>
+        <p className="ob-council-empty-body">{t.loadFailed}</p>
         <Button
           size="small"
           variant="outlined"
           onClick={() => {
-            setError("")
+            setLoadError(false)
             setLoading(true)
             void load()
           }}
@@ -999,13 +1121,18 @@ function MemberTranscript({
     live &&
     !running &&
     !loading &&
-    !error &&
+    !loadError &&
     !messages.length &&
-    Date.now() - (briefAt ?? 0) >= 600_000
+    Math.max(nowTick, Date.now()) - (briefAt ?? 0) >= STALLED_AFTER_MS
 
   return (
     <Box
-      sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}
+      sx={{
+        flex: 1,
+        minHeight: 0,
+        overflowY: "auto",
+        overscrollBehaviorY: "contain",
+      }}
       ref={scrollRef}
       onScroll={() => {
         const el = scrollRef.current
@@ -1054,7 +1181,11 @@ function MemberTranscript({
             ) : null}
           </div>
         ) : rows.length === 0 ? null : (
-          <CouncilRows rows={rows} lang={lang} />
+          <CouncilRows
+            rows={rows}
+            startUserCount={pageMetaState.startUserCount}
+            lang={lang}
+          />
         )}
         {/* What this member asked the user, answered here where it works. */}
         <ThreadQuestionCards threadId={sessionId} />
@@ -1085,6 +1216,9 @@ function parentLabelMap(data: CouncilData): Map<string, string> {
   for (const member of data.members) {
     map.set(member.sessionId, memberLabel(member))
   }
+  for (const sub of data.subagents ?? []) {
+    map.set(sub.sessionId, subagentLabel(sub))
+  }
   return map
 }
 
@@ -1102,7 +1236,9 @@ function handleRosterArrows(
   )
     return
   const buttons = Array.from(
-    event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
+    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+      "button:not(:disabled)",
+    ),
   )
   if (buttons.length === 0) return
   const index = buttons.indexOf(document.activeElement as HTMLButtonElement)
@@ -1134,6 +1270,14 @@ export function CouncilRail({
   const subagents = data.subagents ?? []
   const parents = useMemo(() => parentLabelMap(data), [data])
   const questions = useQuestions()
+  const railRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!selectedId) return
+    railRef.current
+      ?.querySelector('[aria-pressed="true"]')
+      ?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
+  }, [selectedId])
+
   const statusLabelFor = (sessionId: string, live: boolean) =>
     questions.pending.some((q) => q.threadId === sessionId)
       ? t.statusWaiting
@@ -1143,6 +1287,7 @@ export function CouncilRail({
 
   return (
     <Stack
+      ref={railRef}
       spacing={0.5}
       className="ob-council-rail"
       role="group"
@@ -1156,7 +1301,7 @@ export function CouncilRail({
         overflowY: "auto",
       }}
     >
-      {data.members.length === 0 ? (
+      {data.members.length === 0 && subagents.length === 0 ? (
         <Typography variant="body2" color="textSecondary" sx={{ p: 1 }}>
           {t.noMembers}
         </Typography>
@@ -1207,7 +1352,7 @@ export function CouncilRail({
                     component="div"
                     color={selected ? undefined : "textSecondary"}
                     sx={{
-                      opacity: selected ? 0.88 : 0.78,
+                      opacity: selected ? 0.9 : 1,
                       textTransform: "none",
                       overflow: "hidden",
                       textOverflow: "ellipsis",
@@ -1232,7 +1377,7 @@ export function CouncilRail({
             const parentName = parents.get(sub.parentId)
             const tip = [
               label,
-              parentName ? t.subagentOf(parentName) : "",
+              parentName ? t.subagentOf(parentName) : t.subagentTag,
               statusLabelFor(sub.sessionId, live),
             ]
               .filter(Boolean)
@@ -1275,7 +1420,7 @@ export function CouncilRail({
                       component="div"
                       color={selected ? undefined : "textSecondary"}
                       sx={{
-                        opacity: selected ? 0.88 : 0.75,
+                        opacity: selected ? 0.9 : 1,
                         textTransform: "none",
                         overflow: "hidden",
                         textOverflow: "ellipsis",
@@ -1392,7 +1537,7 @@ export function CouncilStrip({
         const parentName = parents.get(sub.parentId)
         const tip = [
           label,
-          parentName ? t.subagentOf(parentName) : "",
+          parentName ? t.subagentOf(parentName) : t.subagentTag,
           statusLabelFor(sub.sessionId, live),
         ]
           .filter(Boolean)
@@ -1420,6 +1565,7 @@ function ChipButton({
   sessionId,
   selected,
   live,
+  waiting = false,
   onClick,
   pressed,
   title,
@@ -1430,6 +1576,7 @@ function ChipButton({
   sessionId?: string
   selected: boolean
   live: boolean
+  waiting?: boolean
   onClick: () => void
   pressed?: boolean
   title?: string
@@ -1452,6 +1599,7 @@ function ChipButton({
         <CouncilDot
           live={live}
           sessionId={sessionId}
+          waiting={waiting}
           selected={selected}
           lang={lang}
         />
@@ -1541,10 +1689,12 @@ export function CouncilGroupSwitcher({
               council.name,
               council.members,
               council.running,
+              council.waiting ?? 0,
             )}
             selected={open}
             pressed={open}
             live={council.running > 0}
+            waiting={(council.waiting ?? 0) > 0}
             lang={lang}
             onClick={() => onSelect(council.name)}
           />
@@ -1556,14 +1706,14 @@ export function CouncilGroupSwitcher({
 
 function SelectedMemberBar({
   member,
-  parentMember,
+  parentInfo,
   live,
   onSelectParent,
   onStopMember,
   lang = "en",
 }: {
   member: CouncilMemberInfo | CouncilSubagentInfo
-  parentMember?: CouncilMemberInfo
+  parentInfo?: { sessionId: string; label: string }
   live: boolean
   onSelectParent?: () => void
   onStopMember?: (sessionId: string) => Promise<void>
@@ -1575,12 +1725,16 @@ function SelectedMemberBar({
   const isMember = "role" in member
   const label = isMember ? memberLabel(member) : subagentLabel(member)
   const meta = isMember ? memberMetaText(member) : ""
-  const parentName = parentMember ? memberLabel(parentMember) : ""
   return (
     <div className="ob-council-member-bar">
       <div className="ob-council-member-info">
         <div className="ob-council-member-heading">
-          <CouncilDot live={live} sessionId={member.sessionId} lang={lang} />
+          <CouncilDot
+            live={live}
+            sessionId={member.sessionId}
+            decorative
+            lang={lang}
+          />
           <span className="ob-council-member-name" title={label}>
             {label}
           </span>
@@ -1595,21 +1749,24 @@ function SelectedMemberBar({
           ) : (
             <span className="ob-council-badge">{t.statusIdle}</span>
           )}
-          {parentName && onSelectParent ? (
+          {!isMember && parentInfo && onSelectParent ? (
             <button
               type="button"
               className="ob-council-parent-link"
-              title={t.jumpToParent(parentName)}
+              title={t.jumpToParent(parentInfo.label)}
               onClick={onSelectParent}
             >
-              {`↳ ${t.subagentOf(parentName)}`}
+              {`↳ ${t.subagentOf(parentInfo.label)}`}
             </button>
+          ) : !isMember ? (
+            <span className="ob-council-badge">{t.subagentTag}</span>
           ) : null}
         </div>
         {meta ? <div className="ob-council-member-meta">{meta}</div> : null}
       </div>
       {live && onStopMember ? (
         <MemberStopButton
+          key={member.sessionId}
           sessionId={member.sessionId}
           label={label}
           onStopMember={onStopMember}
@@ -1649,20 +1806,38 @@ function CouncilBody({
   const member =
     data.members.find((item) => item.sessionId === selectedId) ??
     (data.subagents ?? []).find((item) => item.sessionId === selectedId)
-  const parentMember =
-    member && !("role" in member)
-      ? data.members.find((item) => item.sessionId === member.parentId)
-      : undefined
+  const parentInfo = useMemo(() => {
+    if (!member || "role" in member) return undefined
+    const parentMember = data.members.find(
+      (item) => item.sessionId === member.parentId,
+    )
+    if (parentMember) {
+      return {
+        sessionId: parentMember.sessionId,
+        label: memberLabel(parentMember),
+      }
+    }
+    const parentSub = (data.subagents ?? []).find(
+      (item) => item.sessionId === member.parentId,
+    )
+    if (parentSub) {
+      return {
+        sessionId: parentSub.sessionId,
+        label: subagentLabel(parentSub),
+      }
+    }
+    return undefined
+  }, [member, data])
   const memberLive = member ? councilRunning(statusOf(member.sessionId)) : false
 
   const transcript = member ? (
     <div className="ob-council-transcript-col">
       <SelectedMemberBar
         member={member}
-        parentMember={parentMember}
+        parentInfo={parentInfo}
         live={memberLive}
         onSelectParent={
-          parentMember ? () => onSelect(parentMember.sessionId) : undefined
+          parentInfo ? () => onSelect(parentInfo.sessionId) : undefined
         }
         onStopMember={onStopMember}
         lang={lang}
@@ -1734,6 +1909,56 @@ function useCouncilWaitingCount(data: CouncilData | null): number {
   }, [data, pending])
 }
 
+/** Focus a modal dialog container on activation, trap Tab focus inside it,
+ *  and restore focus on exit without interfering with Workspace back-nav. */
+function useDialogFocus(
+  active: boolean,
+  nodeRef: React.RefObject<HTMLElement | null>,
+) {
+  useEffect(() => {
+    if (!active) return
+    const previous = document.activeElement as HTMLElement | null
+    const target = nodeRef.current
+    if (target && !target.contains(document.activeElement)) {
+      target.focus({ preventScroll: true })
+    }
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Tab") return
+      const root = nodeRef.current
+      if (!root) return
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => el.offsetParent !== null || el === document.activeElement)
+      if (focusables.length === 0) {
+        event.preventDefault()
+        root.focus({ preventScroll: true })
+        return
+      }
+      const first = focusables[0]
+      const last = focusables[focusables.length - 1]
+      const current = document.activeElement as HTMLElement | null
+      if (event.shiftKey) {
+        if (!current || current === root || current === first || !root.contains(current)) {
+          event.preventDefault()
+          last?.focus()
+        }
+      } else if (!current || current === last || !root.contains(current)) {
+        event.preventDefault()
+        first?.focus()
+      }
+    }
+    document.addEventListener("keydown", onKeyDown)
+    return () => {
+      document.removeEventListener("keydown", onKeyDown)
+      if (previous?.isConnected && typeof previous.focus === "function") {
+        previous.focus({ preventScroll: true })
+      }
+    }
+  }, [active, nodeRef])
+}
+
 export function CouncilPane({
   data,
   placeholder,
@@ -1792,8 +2017,25 @@ export function CouncilPane({
   lang?: CouncilLang
 }) {
   const t = councilStrings(lang)
+  const displayName = data?.name ?? selectedCouncilName ?? ""
+  const heading = displayName
+    ? `${t.councilPrefix} ${displayName}`
+    : t.councilPrefix
   const runningCount = data ? councilRunningIds(data, statusOf).length : 0
   const waitingCount = useCouncilWaitingCount(data)
+  const localPaneRef = useRef<HTMLDivElement | null>(null)
+  const attachPaneRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      localPaneRef.current = node
+      if (typeof paneRef === "function") paneRef(node)
+      else if (paneRef && "current" in paneRef)
+        (paneRef as React.MutableRefObject<HTMLDivElement | null>).current =
+          node
+    },
+    [paneRef],
+  )
+  useDialogFocus(Boolean(maximized), localPaneRef)
+
   // The pane's format follows the pane's own width, like any split pane:
   // dragged small it folds its member rail into the chip strip. Seeded
   // with the styled width so the first render is already right; the live
@@ -1801,6 +2043,18 @@ export function CouncilPane({
   // styled width no longer applies).
   const [bodyRef, paneWidth] = useElementWidth<HTMLDivElement>(width)
   const compact = mobile || isNarrowPane(paneWidth)
+  const compactStop = !maximized && paneWidth > 0 && paneWidth < 400
+  const paneA11yProps = maximized
+    ? {
+        role: "dialog" as const,
+        "aria-modal": true as const,
+        "aria-label": heading,
+        tabIndex: -1,
+      }
+    : {
+        role: "region" as const,
+        "aria-label": heading,
+      }
   return (
     <>
       {/* biome-ignore lint/a11y/useSemanticElements: interactive window splitter, not a thematic break */}
@@ -1828,16 +2082,19 @@ export function CouncilPane({
         }}
       />
       <div
-        ref={paneRef}
+        ref={attachPaneRef}
+        {...paneA11yProps}
         className={`ob-preview-pane ob-council-pane${compact ? " ob-council-narrow" : ""}${maximized ? " ob-preview-overlay" : ""}`}
         style={{ width: maximized ? undefined : width }}
       >
         <CouncilHeader
-          name={data?.name ?? selectedCouncilName ?? ""}
+          councilKey={data?.id ?? displayName}
+          name={displayName}
           data={data}
           runningCount={runningCount}
           waitingCount={waitingCount}
           onStop={onStop}
+          compactStop={compactStop}
           maximized={maximized}
           onFullscreen={onFullscreen}
           onClose={onClose}
@@ -1894,6 +2151,7 @@ export function CouncilPane({
 
 export function CouncilOverlay({
   data,
+  placeholder,
   selectedId,
   statusOf,
   onClose,
@@ -1911,7 +2169,8 @@ export function CouncilOverlay({
   onDismissActionError,
   lang = "en",
 }: {
-  data: CouncilData
+  data: CouncilData | null
+  placeholder?: ReactNode
   selectedId: string
   statusOf: (sessionId: string) => { type?: string } | undefined
   onClose: () => void
@@ -1933,18 +2192,33 @@ export function CouncilOverlay({
   onDismissActionError?: () => void
   lang?: CouncilLang
 }) {
-  const runningCount = councilRunningIds(data, statusOf).length
+  const t = councilStrings(lang)
+  const displayName = data?.name ?? selectedCouncilName ?? ""
+  const heading = displayName
+    ? `${t.councilPrefix} ${displayName}`
+    : t.councilPrefix
+  const runningCount = data ? councilRunningIds(data, statusOf).length : 0
   const waitingCount = useCouncilWaitingCount(data)
+  const overlayRef = useRef<HTMLDivElement | null>(null)
+  useDialogFocus(true, overlayRef)
+
   return (
     <div
+      ref={overlayRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={heading}
+      tabIndex={-1}
       className={`ob-preview-overlay ob-council-overlay${mobile ? " ob-council-narrow" : ""}`}
     >
       <CouncilHeader
-        name={data.name}
+        councilKey={data?.id ?? displayName}
+        name={displayName}
         data={data}
         runningCount={runningCount}
         waitingCount={waitingCount}
         onStop={onStop}
+        compactStop={mobile}
         onClose={onClose}
         lang={lang}
         isPane={false}
@@ -1955,28 +2229,42 @@ export function CouncilOverlay({
         lang={lang}
       />
       <div className="ob-council-content">
-        <CouncilBody
-          data={data}
-          selectedId={selectedId}
-          statusOf={statusOf}
-          onSelect={onSelect}
-          onStopMember={onStopMember}
-          subscribe={subscribe}
-          live={live}
-          reconnects={reconnects}
-          compact={mobile}
-          lang={lang}
-          switcher={
-            onSelectCouncil ? (
+        {data ? (
+          <CouncilBody
+            data={data}
+            selectedId={selectedId}
+            statusOf={statusOf}
+            onSelect={onSelect}
+            onStopMember={onStopMember}
+            subscribe={subscribe}
+            live={live}
+            reconnects={reconnects}
+            compact={mobile}
+            lang={lang}
+            switcher={
+              onSelectCouncil ? (
+                <CouncilGroupSwitcher
+                  councils={councils ?? []}
+                  selectedName={selectedCouncilName ?? data.name}
+                  onSelect={onSelectCouncil}
+                  lang={lang}
+                />
+              ) : null
+            }
+          />
+        ) : (
+          <>
+            {onSelectCouncil && (
               <CouncilGroupSwitcher
                 councils={councils ?? []}
-                selectedName={selectedCouncilName ?? data.name}
+                selectedName={selectedCouncilName ?? ""}
                 onSelect={onSelectCouncil}
                 lang={lang}
               />
-            ) : null
-          }
-        />
+            )}
+            {placeholder}
+          </>
+        )}
       </div>
     </div>
   )

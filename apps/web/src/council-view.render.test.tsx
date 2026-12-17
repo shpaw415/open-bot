@@ -500,7 +500,9 @@ describe("CouncilPane — resizing the split", () => {
       expect(sizes).toEqual([430, 400, 280, 430])
       await render(true)
       expect(container.querySelector(".ob-preview-overlay")).toBe(target)
-      expect(container.textContent).toContain("Restore")
+      expect(
+        container.querySelector('button[aria-label="Restore"]'),
+      ).not.toBeNull()
       await render(false)
       expect(container.querySelector(".ob-council-pane")).toBe(target)
     } finally {
@@ -596,6 +598,28 @@ describe("CouncilPane — UI/UX enhancements", () => {
     ],
   }
 
+  function stubNet(
+    handler: (url: string) => Response = () =>
+      Response.json({
+        messages: [],
+        hasMore: false,
+        nextBefore: null,
+        startUserCount: 0,
+      }),
+  ): () => void {
+    const prevFetch = globalThis.fetch
+    const prevSocket = globalThis.WebSocket
+    globalThis.fetch = (async (input: RequestInfo | URL) =>
+      handler(String(input))) as typeof fetch
+    ;(globalThis as any).WebSocket = class {
+      close() {}
+    } as unknown as typeof WebSocket
+    return () => {
+      globalThis.fetch = prevFetch
+      globalThis.WebSocket = prevSocket
+    }
+  }
+
   test("compact 420px pane keeps member metadata, status badge, aria-pressed, and high-contrast selected dot", () => {
     const html = renderToStaticMarkup(
       <CouncilPane
@@ -616,9 +640,33 @@ describe("CouncilPane — UI/UX enhancements", () => {
     expect(html).toContain('aria-pressed="false"')
     expect(html).toContain("ob-council-dot-selected")
     expect(html).toContain('aria-label="Stop reviewer-alice"')
+    expect(html).toContain('role="region"')
+    // SelectedMemberBar dot is decorative so screen readers do not double-announce status.
+    const barIdx = html.indexOf("ob-council-member-bar")
+    const barSlice = html.slice(barIdx, barIdx + 500)
+    expect(barSlice).toContain('aria-hidden="true"')
+    expect(barSlice).not.toContain('role="img"')
   })
 
-  test("subagent lineage links back to its parent member in the member bar and rail", async () => {
+  test("minPaneWidth 280px uses compact Stop label so header never clips Close/Fullscreen", () => {
+    const html = renderToStaticMarkup(
+      <CouncilPane
+        {...paneProps}
+        data={richData}
+        selectedId="s1"
+        mobile={false}
+        width={280}
+        onStop={async () => {}}
+      />,
+    )
+    expect(html).toContain('aria-label="Stop council"')
+    expect(html).not.toContain(">Stop council<")
+    expect(html).toContain('aria-label="Full screen"')
+    expect(html).toContain('aria-label="Close"')
+  })
+
+  test("subagent lineage links back to its parent member (and supports nested/orphan subagents)", async () => {
+    const restoreFetch = stubNet()
     const picked: string[] = []
     const container = document.createElement("div")
     const root = createRoot(container)
@@ -648,22 +696,65 @@ describe("CouncilPane — UI/UX enhancements", () => {
         parentBtn?.click()
       })
       expect(picked).toEqual(["s1"])
+
+      // Nested subagent (parent is another subagent) + orphan subagent fallback.
+      const nested: CouncilData = {
+        ...richData,
+        subagents: [
+          ...(richData.subagents ?? []),
+          {
+            sessionId: "s4",
+            parentId: "s3",
+            title: "worker: deep-scout",
+            createdAt: 4,
+          },
+          {
+            sessionId: "s5",
+            parentId: "unknown-parent",
+            title: "worker: orphan-scout",
+            createdAt: 5,
+          },
+        ],
+      }
+      const nestedHtml = renderToStaticMarkup(
+        <CouncilPane
+          {...paneProps}
+          data={nested}
+          selectedId="s4"
+          mobile={false}
+          width={420}
+        />,
+      )
+      expect(nestedHtml).toContain("Subagent of token-scout")
+      const orphanHtml = renderToStaticMarkup(
+        <CouncilPane
+          {...paneProps}
+          data={nested}
+          selectedId="s5"
+          mobile={false}
+          width={420}
+        />,
+      )
+      expect(orphanHtml).toContain(">Subagent<")
     } finally {
       await act(async () => root.unmount())
+      restoreFetch()
     }
   })
 
-  test("Stop council requires a second confirmation click and Escape disarms it", async () => {
+  test("Stop council requires confirmation, disarms on document Escape/outside pointerdown, and resets across council switch", async () => {
+    const restoreFetch = stubNet()
     let calls = 0
     const container = document.createElement("div")
+    document.body.appendChild(container)
     const root = createRoot(container)
-    try {
-      await act(async () => {
+    const mountPane = (councilData: CouncilData) =>
+      act(async () => {
         root.render(
           <ConversationsProvider identity="test-user">
             <CouncilPane
               {...paneProps}
-              data={richData}
+              data={councilData}
               selectedId="s1"
               mobile={false}
               width={420}
@@ -674,26 +765,48 @@ describe("CouncilPane — UI/UX enhancements", () => {
           </ConversationsProvider>,
         )
       })
+    try {
+      await mountPane(richData)
       const stopBtn = () =>
         Array.from(container.querySelectorAll("button")).find(
           (b) =>
             b.textContent?.includes("Stop council") ||
-            b.textContent?.includes("Confirm stop?"),
+            b.textContent?.includes("Confirm?"),
         )
       await act(async () => {
         stopBtn()?.click()
       })
       expect(calls).toBe(0)
-      expect(stopBtn()?.textContent).toContain("Confirm stop?")
+      expect(stopBtn()?.textContent).toContain("Confirm?")
 
-      // Escape disarms without calling onStop.
+      // Document-level Escape disarms even when button is not focused (Safari fix).
       await act(async () => {
-        stopBtn()?.dispatchEvent(
+        document.dispatchEvent(
           new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
         )
       })
       expect(stopBtn()?.textContent).toContain("Stop council")
       expect(calls).toBe(0)
+
+      // Outside pointerdown disarms too.
+      await act(async () => {
+        stopBtn()?.click()
+      })
+      expect(stopBtn()?.textContent).toContain("Confirm?")
+      await act(async () => {
+        document.body.dispatchEvent(
+          new PointerEvent("pointerdown", { bubbles: true }),
+        )
+      })
+      expect(stopBtn()?.textContent).toContain("Stop council")
+
+      // Switching councils resets armed state (keyed by council id).
+      await act(async () => {
+        stopBtn()?.click()
+      })
+      expect(stopBtn()?.textContent).toContain("Confirm?")
+      await mountPane({ ...richData, id: "c3", name: "other-council" })
+      expect(stopBtn()?.textContent).toContain("Stop council")
 
       // Arm + confirm calls onStop once.
       await act(async () => {
@@ -705,43 +818,82 @@ describe("CouncilPane — UI/UX enhancements", () => {
       expect(calls).toBe(1)
     } finally {
       await act(async () => root.unmount())
+      container.remove()
+      restoreFetch()
     }
   })
 
-  test("per-member stop button aborts only the selected member", async () => {
+  test("per-member stop button isolates in-flight state across member switches", async () => {
+    const restoreFetch = stubNet()
+    const resolvers = new Map<string, () => void>()
     const stopped: string[] = []
     const container = document.createElement("div")
     const root = createRoot(container)
-    try {
-      await act(async () => {
+    const bothRunning = () => ({ type: "running" })
+    const mountSelected = (id: string) =>
+      act(async () => {
         root.render(
           <ConversationsProvider identity="test-user">
             <CouncilPane
               {...paneProps}
               data={richData}
-              selectedId="s1"
+              selectedId={id}
+              statusOf={bothRunning}
               mobile={false}
               width={420}
-              onStopMember={async (id) => {
-                stopped.push(id)
+              onStopMember={(sid) => {
+                stopped.push(sid)
+                return new Promise<void>((resolve) => {
+                  resolvers.set(sid, resolve)
+                })
               }}
             />
           </ConversationsProvider>,
         )
       })
-      const btn = container.querySelector<HTMLButtonElement>(
+    try {
+      await mountSelected("s1")
+      const btn1 = container.querySelector<HTMLButtonElement>(
         'button[aria-label="Stop reviewer-alice"]',
       )
       await act(async () => {
-        btn?.click()
+        btn1?.click()
       })
-      expect(stopped).toEqual(["s1"])
+      expect(btn1?.textContent).toContain("Stopping…")
+
+      // Switch to s2 and start stopping s2 while s1's request is still in flight.
+      await mountSelected("s2")
+      const btn2 = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Stop builder-bob"]',
+      )
+      expect(btn2?.textContent).toContain("Stop")
+      await act(async () => {
+        btn2?.click()
+      })
+      expect(btn2?.textContent).toContain("Stopping…")
+
+      // s1 settles first: s2 must remain in "Stopping…"!
+      await act(async () => {
+        resolvers.get("s1")?.()
+        await Promise.resolve()
+      })
+      expect(btn2?.textContent).toContain("Stopping…")
+      expect(stopped).toEqual(["s1", "s2"])
+
+      // s2 settles: button returns to Stop.
+      await act(async () => {
+        resolvers.get("s2")?.()
+        await Promise.resolve()
+      })
+      expect(btn2?.textContent).toContain("Stop")
     } finally {
       await act(async () => root.unmount())
+      restoreFetch()
     }
   })
 
-  test("inline actionError renders inside pane and overlay, and dismisses", async () => {
+  test("inline actionError renders inside overlay, dismisses, and CouncilOverlay handles loading placeholder", async () => {
+    const restoreFetch = stubNet()
     let dismissed = 0
     const container = document.createElement("div")
     const root = createRoot(container)
@@ -751,6 +903,9 @@ describe("CouncilPane — UI/UX enhancements", () => {
           <ConversationsProvider identity="test-user">
             <CouncilOverlay
               {...baseProps}
+              data={null}
+              selectedCouncilName="auth-review"
+              placeholder={<p>Loading team…</p>}
               mobile
               actionError="Could not stop 1 of 2 council members"
               onDismissActionError={() => {
@@ -760,6 +915,9 @@ describe("CouncilPane — UI/UX enhancements", () => {
           </ConversationsProvider>,
         )
       })
+      const dialog = container.querySelector('[role="dialog"]')
+      expect(dialog?.getAttribute("aria-modal")).toBe("true")
+      expect(dialog?.textContent).toContain("Loading team…")
       const alert = container.querySelector(".ob-council-alert")
       expect(alert?.getAttribute("role")).toBe("alert")
       expect(alert?.textContent).toContain("Could not stop 1 of 2")
@@ -770,6 +928,234 @@ describe("CouncilPane — UI/UX enhancements", () => {
       expect(dismissed).toBe(1)
     } finally {
       await act(async () => root.unmount())
+      restoreFetch()
+    }
+  })
+
+  test("roster keyboard arrows move focus across CouncilRail and CouncilStrip", async () => {
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <CouncilRail
+            data={richData}
+            selectedId="s1"
+            statusOf={() => ({ type: "idle" })}
+            onSelect={() => {}}
+          />,
+        )
+      })
+      const railButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(".ob-council-rail button"),
+      )
+      expect(railButtons).toHaveLength(3)
+      railButtons[0]?.focus()
+      await act(async () => {
+        railButtons[0]?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }),
+        )
+      })
+      expect(document.activeElement).toBe(railButtons[1])
+      await act(async () => {
+        railButtons[1]?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "End", bubbles: true }),
+        )
+      })
+      expect(document.activeElement).toBe(railButtons[2])
+
+      await act(async () => {
+        root.render(
+          <CouncilStrip
+            data={richData}
+            selectedId="s1"
+            statusOf={() => ({ type: "idle" })}
+            onSelect={() => {}}
+          />,
+        )
+      })
+      const stripButtons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>(
+          ".ob-council-strip button",
+        ),
+      )
+      expect(stripButtons).toHaveLength(3)
+      stripButtons[0]?.focus()
+      await act(async () => {
+        stripButtons[0]?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }),
+        )
+      })
+      expect(document.activeElement).toBe(stripButtons[1])
+      await act(async () => {
+        stripButtons[1]?.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Home", bubbles: true }),
+        )
+      })
+      expect(document.activeElement).toBe(stripButtons[0])
+    } finally {
+      await act(async () => root.unmount())
+      container.remove()
+    }
+  })
+
+  test("subagent pending question marks subagent amber in both CouncilRail and CouncilStrip and updates header badge", async () => {
+    const now = Date.now()
+    const restoreFetch = stubNet((url) => {
+      if (url.includes("/api/questions")) {
+        return Response.json({
+          questions: [
+            {
+              id: "q_sub",
+              label: "scout",
+              threadId: "s3",
+              source: "thread",
+              createdAt: now,
+              expiresAt: now + 60_000,
+              spec: {
+                kind: "decision",
+                title: "Confirm token scope",
+                context: "",
+                question: "Include refresh tokens?",
+                options: ["Yes", "No"],
+                recommended: 0,
+              },
+            },
+          ],
+        })
+      }
+      return Response.json({
+        messages: [],
+        hasMore: false,
+        nextBefore: null,
+        startUserCount: 0,
+      })
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <QuestionsProvider lang="en">
+              <CouncilPane
+                {...paneProps}
+                data={richData}
+                selectedId="s1"
+                statusOf={() => ({ type: "idle" })}
+                mobile={false}
+                width={1100}
+                lang="en"
+              />
+            </QuestionsProvider>
+          </ConversationsProvider>,
+        )
+      })
+      await flush(60)
+      const railWaiting = container.querySelectorAll(
+        '.ob-council-rail [aria-label="Waiting for your reply"]',
+      )
+      expect(railWaiting).toHaveLength(1)
+      expect(railWaiting[0]?.closest("button")?.textContent).toContain(
+        "token-scout",
+      )
+      expect(
+        container.querySelector(".ob-council-badge-waiting")?.textContent,
+      ).toContain("1 waiting")
+
+      // Strip mode also marks the subagent waiting dot.
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <QuestionsProvider lang="en">
+              <CouncilStrip
+                data={richData}
+                selectedId="s1"
+                statusOf={() => ({ type: "idle" })}
+                onSelect={() => {}}
+                lang="en"
+              />
+            </QuestionsProvider>
+          </ConversationsProvider>,
+        )
+      })
+      await flush(60)
+      const stripWaiting = container.querySelectorAll(
+        '.ob-council-strip [aria-label="Waiting for your reply"]',
+      )
+      expect(stripWaiting).toHaveLength(1)
+      expect(stripWaiting[0]?.closest("button")?.textContent).toContain(
+        "token-scout",
+      )
+    } finally {
+      await act(async () => root.unmount())
+      restoreFetch()
+    }
+  })
+
+  test("MemberTranscript recovers from load failure via Retry and renders stalled state cleanly", async () => {
+    let attempts = 0
+    const restoreFetch = stubNet(() => {
+      attempts += 1
+      if (attempts === 1) {
+        return new Response("upstream down", { status: 502 })
+      }
+      return Response.json({
+        messages: [],
+        hasMore: false,
+        nextBefore: null,
+        startUserCount: 0,
+      })
+    })
+    const firstMember = richData.members[0]
+    if (!firstMember) throw new Error("expected richData member")
+    const stalledData: CouncilData = {
+      ...richData,
+      members: [
+        {
+          ...firstMember,
+          briefAt: Date.now() - 700_000,
+        },
+      ],
+      subagents: [],
+    }
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <ConversationsProvider identity="test-user">
+            <CouncilPane
+              {...paneProps}
+              data={stalledData}
+              selectedId="s1"
+              statusOf={() => ({ type: "idle" })}
+              mobile={false}
+              width={420}
+              live
+              lang="en"
+            />
+          </ConversationsProvider>,
+        )
+      })
+      await flush(40)
+      expect(container.textContent).toContain(
+        "Could not load this member's thread.",
+      )
+      const retryBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Retry",
+      )
+      expect(retryBtn).toBeDefined()
+      await act(async () => {
+        retryBtn?.click()
+      })
+      await flush(40)
+      expect(container.textContent).toContain("Never started")
+      expect(container.textContent).not.toContain("ob-thread post")
+    } finally {
+      await act(async () => root.unmount())
+      restoreFetch()
     }
   })
 
@@ -783,7 +1169,7 @@ describe("CouncilPane — UI/UX enhancements", () => {
           mobile={false}
           width={420}
           councils={[
-            { name: "security-audit", members: 2, running: 1 },
+            { name: "security-audit", members: 2, running: 1, waiting: 1 },
             { name: "perf", members: 1, running: 0 },
           ]}
           selectedCouncilName="security-audit"
@@ -798,29 +1184,93 @@ describe("CouncilPane — UI/UX enhancements", () => {
     expect(html).toContain("1 actif")
     expect(html).toContain("Arrêter le conseil")
     expect(html).toContain("Sous-agents")
-    expect(html).toContain("Plein écran")
-    expect(html).toContain("Fermer")
+    expect(html).toContain('aria-label="Plein écran"')
+    expect(html).toContain('aria-label="Fermer"')
+    expect(html).toContain("ob-council-dot-waiting")
     expect(html).not.toContain("Stop council")
     expect(html).not.toContain("Full screen")
   })
 
-  test("CouncilTimeline drops misleading You/Agent bubble tooltips and labels briefs", () => {
+  test("CouncilTimeline drops misleading You/Agent tooltips, distinguishes Brief vs Coordinator, and localizes WorkLine & receipts in EN", () => {
     const html = renderToStaticMarkup(
       <CouncilTimeline
         messages={[
           userMsg("u1", "Check auth tokens", 1_000),
-          assistantMsg("a1", 2_000, 3_000, [{ type: "text", text: "Done" }]),
+          assistantMsg("a1", 2_000, 62_000, [
+            toolPart("read", "src/auth.ts"),
+            toolPart("grep", "token"),
+            { type: "text", text: "Done" },
+          ]),
+          userMsg("u2", "Now verify refresh rotation", 63_000),
+          userMsg(
+            "u3",
+            "[council: auth-review] All 2 members finished their work.\n\nThis is an automatic wake-up, not a user reply.",
+            64_000,
+          ),
         ]}
         startUserCount={0}
+        lang="en"
       />,
     )
     expect(html).not.toContain('title="You"')
     expect(html).not.toContain('title="Agent"')
-    expect(html).toContain("ob-council-brief-label")
-    expect(html).toContain("Brief")
+    expect(html).toContain(">Brief<")
+    expect(html).toContain(">Coordinator<")
+    expect(html).toContain("2 steps")
+    expect(html).toContain("2 members finished")
+    expect(html).not.toContain("étapes")
+    expect(html).not.toContain("membres ont terminé")
   })
 
-  test("CouncilOverlay uses theme-safe ob-council-overlay surface instead of hardcoded dark background", () => {
+  test("CouncilBubble copy button writes clipboard and flips to Copied feedback", async () => {
+    const copied: string[] = []
+    const prevClipboard = navigator.clipboard
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => {
+          copied.push(text)
+        },
+      },
+    })
+    const container = document.createElement("div")
+    const root = createRoot(container)
+    try {
+      await act(async () => {
+        root.render(
+          <CouncilTimeline
+            messages={[
+              assistantMsg("a1", 2_000, 3_000, [
+                { type: "text", text: "Audit complete" },
+              ]),
+            ]}
+            startUserCount={0}
+            lang="en"
+          />,
+        )
+      })
+      const btn = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy message"]',
+      )
+      expect(btn).not.toBeNull()
+      await act(async () => {
+        btn?.click()
+        await Promise.resolve()
+      })
+      expect(copied).toEqual(["Audit complete"])
+      expect(
+        container.querySelector('button[aria-label="Copied"]'),
+      ).not.toBeNull()
+    } finally {
+      await act(async () => root.unmount())
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: prevClipboard,
+      })
+    }
+  })
+
+  test("CouncilOverlay and CSS enforce theme-safe surfaces and preserve error outlined button color", () => {
     const html = renderToStaticMarkup(
       <CouncilOverlay {...baseProps} mobile />,
     )
@@ -830,30 +1280,9 @@ describe("CouncilPane — UI/UX enhancements", () => {
     expect(css).toMatch(
       /\.ob-preview-overlay\.ob-council-overlay\s*\{[^}]*background:\s*var\(--ob-surface\)/,
     )
-  })
-
-  test("subagent dot receives sessionId in both CouncilRail and CouncilStrip", () => {
-    // Subagents rendered alongside members must carry their own status dots and aria-pressed.
-    const railHtml = renderToStaticMarkup(
-      <CouncilRail
-        data={richData}
-        selectedId="s3"
-        statusOf={(id) => (id === "s3" ? { type: "running" } : { type: "idle" })}
-        onSelect={() => {}}
-      />,
+    expect(css).toContain(
+      ".MUI_Button_outlined.MUI_Button_outlined:not(",
     )
-    expect(railHtml).toContain("ob-council-dot-live ob-council-dot-selected")
-    expect(railHtml).toContain("↳ reviewer-alice")
-
-    const stripHtml = renderToStaticMarkup(
-      <CouncilStrip
-        data={richData}
-        selectedId="s3"
-        statusOf={(id) => (id === "s3" ? { type: "running" } : { type: "idle" })}
-        onSelect={() => {}}
-      />,
-    )
-    expect(stripHtml).toContain("ob-council-dot-live ob-council-dot-selected")
-    expect(stripHtml).toContain("↳ token-scout")
+    expect(css).toContain(".MUI_Button_outlined.MUI_Button_outlined._error")
   })
 })
