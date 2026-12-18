@@ -61,6 +61,7 @@ describe("plugin schema", () => {
     expect(top.compatibility.required).toEqual(["minApiVersion"])
     expect(top.compatibility.additionalProperties).toBe(false)
     expect(top.compatibility.properties.minApiVersion.pattern).toBe(PLUGIN_API_VERSION_PATTERN.source)
+    expect(top.compatibility.properties.maxApiVersion.pattern).toBe(PLUGIN_API_VERSION_PATTERN.source)
     expect(new RegExp(top.version.pattern).test("beta-1")).toBe(true)
     expect(new RegExp(top.version.pattern).test("1.2.3-beta.1")).toBe(true)
     expect(new RegExp(top.version.pattern).test("1.0")).toBe(false)

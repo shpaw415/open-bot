@@ -22,16 +22,16 @@ The buttons render in a row under the chat's title bar — one per action, for e
 
 ## Optional count on the button
 
-Add `"badge": true` to the action and serve `GET /api/action-badge?action=open-notes` (use your action id). Check the page token as for other private reads. Return only `{"count":3}` (nonnegative integer, response ≤1024 bytes, within 3 seconds). Zero or failure hides the badge; above 99 shows `99+`. This is an automatic read **before opening**, never mark items read here. With `context: ["thread"]` the request carries only `x-open-bot-thread` for conversation context. Use the panel's filter, e.g. `SELECT COUNT(*) FROM notes WHERE thread_id = ?` with the header bound as a parameter. Test two threads including one empty. The visible chat refreshes on plugin database changes and every 30 seconds.
+Add `"badge": true` to the action and register `actionBadges: { "open-notes": async (ctx) => ... }` in `definePluginServer` (`server.md`). The framework mounts `GET /api/action-badge?action=<id>` with `"owner"` auth, validates non-negative safe integers and the ≤1024-byte cap, and returns `204` on `null` (zero or failure hides the badge; above 99 shows `99+`, 3-second budget). This is an automatic read **before opening**, never mark items read here. With `context: ["thread"]` the request carries `x-open-bot-thread` (`ctx.thread?.id`). Use the panel's filter, e.g. `ctx.db.get("SELECT COUNT(*) AS n FROM notes WHERE thread_id = ?", [ctx.thread.id])`. Test two threads including one empty. The visible chat refreshes on plugin database changes and every 30 seconds.
 
 ## What the page is told: `window.openbot`
 
-For typed access, copy `~/.config/opencode/skills/plugin/sdk.ts` into your frontend sources, include it in `files[]` and import `getOpenBot` relatively. It returns undefined outside the dashboard. If API v1 is essential declare `"compatibility": {"minApiVersion":"1.0.0"}` at manifest root. Await `openbot.system.info()` before checking `openbot.supports("storage.set")`. Use `openbot.storage.set(key, value, scope)` and `get(key, scope)` for browser-local JSON preferences (`user` default, `thread`, `session`, `window`), never secrets or durable records. `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
+For typed access, copy `~/.config/opencode/skills/plugin/sdk.ts` (self-contained, zero external imports) into your frontend sources, include it in `files[]`, and import `getOpenBot` relatively. It returns undefined outside the dashboard. Declare `"compatibility": {"minApiVersion": "1.1.0"}` at manifest root for `@open-bot/plugin-server` plugins (or `"1.0.0"` only for legacy raw servers needing frame SDK v1). Await `openbot.system.info()` before checking `openbot.supports("storage.set")`. Use `openbot.storage.set(key, value, scope)` and `get(key, scope)` for browser-local JSON preferences (`user` default, `thread`, `session`, `window`), never secrets or durable records. `openbot.lifecycle.on("suspend", pause)` returns an unsubscribe function; resume on `resume`, refresh on `contextChanged`, and save early because `beforeClose` is best effort.
 
 The dashboard injects `window.openbot` into every plugin frame, ahead of the page's scripts:
 
-- `openbot.context` → `{ plugin: {id}, action: {id}, thread: {id, title, persona} | null }`. `openbot.onContext(listener)` returns an unsubscribe function — render from the listener's argument, because the title can arrive a moment after the id and the whole object is replaced when the conversation changes.
-- The page's own `fetch`/XHR calls to its page server carry `x-open-bot-thread`, `x-open-bot-thread-title`, `x-open-bot-thread-persona` (title and persona percent-encoded — `decodeURIComponent`). A header you set yourself is left alone; requests to another origin carry nothing. The document request gets the same facts as query params (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`), so a server-rendered page can use them too.
+- `openbot.context` → `{ plugin: {id}, action: {id}, thread: {id, title, persona, folder?, project?} | null }`. `openbot.onContext(listener)` returns an unsubscribe function — render from the listener's argument, because the title can arrive a moment after the id and the whole object is replaced when the conversation changes.
+- The page's own `fetch`/XHR calls to its page server carry `x-open-bot-thread`, `x-open-bot-thread-title`, `x-open-bot-thread-persona`, plus optional `x-open-bot-thread-folder*` and `x-open-bot-thread-project*` headers (in `@open-bot/plugin-server`, `ctx.thread` decodes all of these automatically). A header you set yourself is left alone; requests to another origin carry nothing. The document request gets the same facts as query params (`obthread`, `obtitle`, `obpersona`, `obaction`, `obplugin`), so a server-rendered page can use them too.
 - `await openbot.pane.navigate(path)` asks the pane to render another of the plugin's routes (the page reloads there), `openbot.pane.setWidth(share)` resizes it, `openbot.pane.close()` closes it.
 
 Store the thread id as an opaque string and scope every query by it (`WHERE thread_id = ?`); never parse it. Do not copy the title or the persona into the database — they are conversation content and they change; keep the id and read the rest from `openbot.context` when you render.
@@ -64,33 +64,34 @@ One SQLite database for your plugin's own data. The control plane holds the serv
 **In the page** (feature-check first — `window.openbot?.db` is undefined without a database and in the `ob-preview` embed):
 
 ```ts
-const db = window.openbot?.db
-if (!db) show("This page needs the installed plugin.")
-const thread = window.openbot.context.thread?.id ?? ""
-const { body } = await db.get("SELECT body FROM notes WHERE thread_id = ?", [thread]) ?? { body: "" }
-await db.run("INSERT INTO notes (id, thread_id, body) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body", [crypto.randomUUID(), thread, text])
-const undo = db.onChange(() => void render())   // another tab or the server wrote
+const ob = window.openbot
+if (!ob?.db) {
+  show("This page needs the installed plugin.")
+  return
+}
+const thread = ob.context.thread?.id ?? ""
+const row = (await ob.db.get<{ body: string }>("SELECT body FROM notes WHERE thread_id = ?", [thread])) ?? { body: "" }
+const noteId = existingId ?? crypto.randomUUID()
+await ob.db.run("INSERT INTO notes (id, thread_id, body) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET body = excluded.body", [noteId, thread, text])
+const undo = ob.db.onChange(() => void render())   // another tab or the server wrote
 ```
 
-`db.get(sql, params)` returns the first row or `undefined`; `db.all(sql, params)` the rows (objects keyed by column); `db.run(sql, params)` → `{changes, lastInsertRowid}`; `db.tx(stmts)` runs `[{sql, params}, …]` in one transaction and returns each statement's result; `db.sync()` pulls now; `db.onChange(listener)` returns an unsubscribe function; `db.status` is `starting` | `ready` | `offline` | `error`. A read is answered from the browser's copy; a write goes to the server and resolves once the copy holds it. Positional `?` params only.
+`db.get(sql, params)` returns the first row or `undefined`; `db.all(sql, params)` the rows (objects keyed by column); `db.run(sql, params)` → `{changes, lastInsertRowid}`; `db.tx(stmts)` runs `[{sql, params}, …]` in one transaction and returns `{seq, results}` (each entry `{changes, lastInsertRowid}`); `db.sync()` pulls now; `db.onChange(listener)` returns an unsubscribe function; `db.status` is `starting` | `ready` | `offline` | `error`. A read is answered from the browser's copy; a write goes to the server and resolves once the copy holds it. Positional `?` params only.
 
-**In the page server** — through the control plane, with the page token it already checks:
+**In the page server** — use `ctx.db` / `runtime.db` from `@open-bot/plugin-server` (`server.md`), which forwards `x-open-bot-page-token`, encodes/decodes `$int`/`$blob`, and throws typed `PluginDbError`:
 
 ```ts
-const db = async (route: "query" | "exec", body: unknown) => {
-  const base = process.env.OPEN_BOT_CONTROL_URL ?? "http://open-bot:8787"
-  const res = await fetch(`${base}/api/plugins/db/${route}`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-open-bot-page-token": process.env.OPEN_BOT_PAGE_TOKEN ?? "" },
-    body: JSON.stringify(body),
-  })
-  return res.json()   // {columns, rows} | {seq, results} | {error, code}
-}
-const notes = (await db("query", { sql: "SELECT id, body FROM notes WHERE thread_id = ?", params: [thread] })).rows
-await db("exec", { stmts: [{ sql: "UPDATE notes SET body = ? WHERE id = ?", params: [text, id] }] })
+const notes = await ctx.db.all<{ id: string; body: string }>(
+  "SELECT id, body FROM notes WHERE thread_id = ?",
+  [ctx.thread?.id ?? ""],
+)
+await ctx.db.run("UPDATE notes SET body = ? WHERE id = ?", [text, id])
+await ctx.db.tx([{ sql: "DELETE FROM notes WHERE id = ?", params: [id] }])
 ```
 
-The page server's requests learn the conversation from the `x-open-bot-thread*` headers above (on dashboard frames' requests) or from a thread id the page passes in its own API calls.
+*(Legacy `1.0.0` raw servers without `@open-bot/plugin-server` call `POST ${process.env.OPEN_BOT_CONTROL_URL ?? "http://open-bot:8787"}/api/plugins/db/{query,exec}` with `x-open-bot-page-token` directly.)*
+
+The page server's requests learn the conversation from `ctx.thread` (decoded from `x-open-bot-thread*` headers on dashboard frames' requests) or from a thread id the page passes in its own API calls.
 
 ## Rules (enforced, and the errors to expect)
 
@@ -105,7 +106,7 @@ The page server's requests learn the conversation from the `x-open-bot-thread*` 
 
 ## Test it
 
-For automatic chat checks, use `permissions.messages` with `read: true`, explicit `events` such as `["message.beforeSend"]`, and only required `modify`, `cancel`, `stream` flags. Bundle the seeded SDK with the Bun server, mount `createMessageHandler({beforeSend({text}) { return {action:"allow"} }})` at POST `/openbot/messages`. User enables scope under Config → Plugins → Middleware. Test allow, cancel, confirm and modify with synthetic text. Queue checks run on admission; observer events are best effort. Do not log message bodies or credentials.
+For automatic chat checks, declare `permissions.messages` with `read: true`, explicit `events` such as `["message.beforeSend"]`, and only required `modify`, `cancel`, `stream` flags, then add `messages: { beforeSend(payload, runtime) { return { action: "allow" } } }` to `definePluginServer` (`server.md` — mounts `POST /openbot/messages` with middleware auth automatically; legacy `1.0.0` raw servers used `createMessageHandler` from the bundled SDK). User enables scope under Config → Plugins → Middleware. Test allow, cancel, confirm and modify with synthetic text. Queue checks run on admission; observer events are best effort. Do not log message bodies or credentials.
 
 For a `dashboard.pages.ui` (or full-stack `entry` + `ui`) plugin after council approval, run `ob-plugin test DIR` for static manifest, UI/server build and database checks, then `ob-plugin dev DIR` under `ob-process`. Open its printed `stageUrl` (chromeless full-bleed stage) or `url` with `ob-chrome navigate`, and drive the opaque sandboxed iframe with `ob-page --frame` and `ob-chrome --frame`. In full-stack mode, `ob-plugin dev` spawns your bundled page server with production flat `files[]` staging, proxies `/api/pages/_frame/<token>/` (HTTP + WebSockets, CORS preflights, `FRAME_STORAGE_SHIM`, `window.openbot`, and header stripping/injection), and backs both `window.openbot.db` and server `/api/plugins/db/{query,exec}` with one shared disposable SQLite worker. Use `controlUrl` to test threads, language, theme, `authMode` (`owner`/`public`/`expired`), and denied permissions, `probeUrl` to verify `kind: "page"` `dataUrl`, action badges, and mentions, and `diagnosticsUrl` to confirm zero escaped root requests or loops. Stop it after testing. Any edit requires fresh approval and a new launch. Report simulator results separately from installed dashboard behavior.
 
@@ -116,8 +117,14 @@ Because this desktop's browser still cannot open the user's signed-in dashboard 
    ```ts
    // server/notes.ts — the page's data logic, no DOM
    export type Db = {
-     all<T = Record<string, unknown>>(sql: string, params?: unknown[]): Promise<T[]>
-     run(sql: string, params?: unknown[]): Promise<{ changes: number; lastInsertRowid: number | null }>
+     all<T extends Record<string, unknown> = Record<string, unknown>>(
+       sql: string,
+       params?: readonly (string | number | null)[],
+     ): Promise<T[]>
+     run(
+       sql: string,
+       params?: readonly (string | number | null)[],
+     ): Promise<{ changes: number; lastInsertRowid: unknown }>
    }
    export const listNotes = (db: Db, threadId: string) =>
      db.all<{ id: string; body: string }>("SELECT id, body FROM notes WHERE thread_id = ? ORDER BY updated_at DESC", [threadId])
@@ -135,16 +142,21 @@ type Table = { name: string; columns: { name: string; type: string; primaryKey?:
 /** A `window.openbot` for `bun test`: the bridge's shape over an in-memory SQLite holding the declared tables. */
 export function openbotStub(tables: Table[]) {
   const sqlite = new Database(":memory:")
-  for (const t of tables)
-    sqlite.run(`CREATE TABLE ${t.name} (${t.columns.map((c) => `${c.name} ${c.type}${c.primaryKey ? " PRIMARY KEY" : ""}${c.notNull ? " NOT NULL" : ""}`).join(", ")})`)
+  for (const t of tables) {
+    const pkCols = t.columns.filter((c) => c.primaryKey).map((c) => c.name)
+    const defs = t.columns.map((c) => `${c.name} ${c.type}${c.notNull ? " NOT NULL" : ""}`)
+    if (pkCols.length > 0) defs.push(`PRIMARY KEY (${pkCols.join(", ")})`)
+    sqlite.run(`CREATE TABLE ${t.name} (${defs.join(", ")})`)
+  }
   const contextListeners = new Set<(context: unknown) => void>()
   const changeListeners = new Set<() => void>()
-  const bind = (params: unknown[]) => params as SQLQueryBindings[]
-  const rows = <T>(sql: string, params: unknown[]) => sqlite.query(sql).all(...bind(params)) as T[]
-  const run = async (sql: string, params: unknown[] = []) => {
+  const bind = (params: readonly unknown[]) => params as SQLQueryBindings[]
+  const rows = <T>(sql: string, params: readonly unknown[]) => sqlite.query(sql).all(...bind(params)) as T[]
+  let seq = 0
+  const run = async (sql: string, params: readonly unknown[] = []) => {
     const { changes, lastInsertRowid } = sqlite.run(sql, bind(params))
     for (const l of changeListeners) l()
-    return { changes: Number(changes), lastInsertRowid: lastInsertRowid === null ? null : Number(lastInsertRowid) }
+    return { changes: Number(changes), lastInsertRowid: Number(lastInsertRowid) }
   }
   const openbot = {
     context: { plugin: { id: "test" }, action: { id: "test" }, thread: { id: "ses_a", title: "Thread A", persona: null } as Thread },
@@ -154,10 +166,10 @@ export function openbotStub(tables: Table[]) {
     setThread(thread: Thread) { openbot.context = { ...openbot.context, thread }; for (const l of contextListeners) l(openbot.context) },
     db: {
       status: "ready",
-      async all<T = Record<string, unknown>>(sql: string, params: unknown[] = []) { return rows<T>(sql, params) },
-      async get<T = Record<string, unknown>>(sql: string, params: unknown[] = []) { return rows<T>(sql, params)[0] },
+      async all<T = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) { return rows<T>(sql, params) },
+      async get<T = Record<string, unknown>>(sql: string, params: readonly unknown[] = []) { return rows<T>(sql, params)[0] },
       run,
-      async tx(stmts: { sql: string; params?: unknown[] }[]) { const out = []; for (const s of stmts) out.push(await run(s.sql, s.params)); return out },
+      async tx(stmts: readonly { sql: string; params?: readonly unknown[] }[]) { const results: { changes: number; lastInsertRowid: number }[] = []; for (const s of stmts) results.push(await run(s.sql, s.params)); return { seq: ++seq, results } },
       async sync() {},
       onChange(listener: () => void) { changeListeners.add(listener); return () => changeListeners.delete(listener) },
     },
@@ -184,9 +196,10 @@ test("notes are scoped to the conversation and survive a switch", async () => {
 })
    ```
 
-2. **The installed copy, server side.** After `review.md` and isolated tests, `ob-plugin install --path ~/plugins-create/<slug>` installs a snapshot. Use `ob-plugin page <slug>` for the port. Call a database read route that accepts the exact owner token with `ob-plugin owner-token <slug>` inside the command, never printing the credential. Rows prove the server → control plane → database path. Reject a guard that is open while no owner token is configured; reject placeholders too. A preview token is not valid for the installed database. Never show an error as empty data.
+2. **The installed copy, server side.** After `review.md` and isolated tests, `ob-plugin install --path ~/plugins-create/<slug>` installs a snapshot. Use `ob-plugin page <slug>` for the port. Call a database read route with `ob-plugin owner-token <slug>` inside the command, never printing the credential. Rows prove the server → control plane → database path. `@open-bot/plugin-server` enforces exact owner-token auth by default (`401` when unconfigured/invalid, `403` without owner token). Reject any legacy raw-server guard that is open while no owner token is configured; reject placeholders too. A preview token is not valid for the installed database. Never show an error as empty data.
 
    ```ts
+   // Legacy 1.0.0 raw Bun.serve reference only (handled automatically by @open-bot/plugin-server):
    const notesAuthorized = (req: Request) =>
      authorized(req) ||
      (expectedOwner !== "" && expectedOwner !== "dev-preview" &&

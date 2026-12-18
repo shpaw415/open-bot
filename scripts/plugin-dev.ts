@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto"
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,10 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { parseArgs } from "node:util"
-import { fixUiScriptOrder } from "../apps/control/src/plugin-artifact"
+import {
+  fixUiScriptOrder,
+  forbiddenPageBuildSource,
+} from "../apps/control/src/plugin-artifact"
 import {
   DbEngineError,
   PluginDbEngine,
@@ -171,6 +175,10 @@ function compileUi(files: Map<string, Buffer>, ui: string) {
       mkdirSync(dirname(dest), { recursive: true })
       writeFileSync(dest, bytes)
     }
+    const emptyTsconfig = join(cwd, "empty-tsconfig.json")
+    const emptyBunfig = join(cwd, "empty-bunfig.toml")
+    writeFileSync(emptyTsconfig, "{}\n")
+    writeFileSync(emptyBunfig, "\n")
     // Keep bunfig, preloads and credentials out of the compiler's environment.
     const result = Bun.spawnSync(
       [
@@ -181,6 +189,8 @@ function compileUi(files: Map<string, Buffer>, ui: string) {
         "--no-macros",
         "--no-env-file",
         "--no-install",
+        `--config=${emptyBunfig}`,
+        `--tsconfig-override=${emptyTsconfig}`,
         `./src/${ui}`,
         "--outdir=out",
         "--metafile=meta.json",
@@ -221,6 +231,10 @@ function compileServer(
     )
   if (!files.has(entry.source))
     throw new Error(`Missing dashboard.pages.entry source: ${entry.source}`)
+  for (const item of declared) {
+    const issue = forbiddenPageBuildSource(item.source)
+    if (issue) throw new Error(issue)
+  }
   const cwd = mkdtempSync(join(tmpdir(), "ob-plugin-dev-srv-"))
   try {
     const declaredSources = new Set<string>()
@@ -232,16 +246,23 @@ function compileServer(
       mkdirSync(dirname(dest), { recursive: true })
       writeFileSync(dest, bytes)
     }
+    const emptyTsconfig = join(cwd, "empty-tsconfig.json")
+    const emptyBunfig = join(cwd, "empty-bunfig.toml")
+    writeFileSync(emptyTsconfig, "{}\n")
+    writeFileSync(emptyBunfig, "\n")
     const result = Bun.spawnSync(
       [
         process.execPath,
         "build",
         "--target=bun",
         "--packages=external",
+        "--external=@open-bot/plugin-server",
         "--external=*.html",
         "--no-macros",
         "--no-env-file",
         "--no-install",
+        `--config=${emptyBunfig}`,
+        `--tsconfig-override=${emptyTsconfig}`,
         `./src/${entry.source}`,
         "--outfile=out/server.js",
         "--metafile=meta.json",
@@ -252,12 +273,26 @@ function compileServer(
       throw new Error(
         `Page server build failed: ${result.stderr.toString().slice(0, 800)}`,
       )
-    const { inputs } = JSON.parse(readFileSync(join(cwd, "meta.json"), "utf8"))
-    for (const path of Object.keys(inputs)) {
+    const { inputs } = JSON.parse(
+      readFileSync(join(cwd, "meta.json"), "utf8"),
+    ) as {
+      inputs: Record<
+        string,
+        { imports?: { path?: string; external?: boolean }[] }
+      >
+    }
+    for (const [path, info] of Object.entries(inputs)) {
       if (!path.startsWith("src/") || !declaredSources.has(path.slice(4)))
         throw new Error(
           `Page server imports must stay inside declared files[]: ${path}`,
         )
+      for (const imp of info?.imports ?? []) {
+        if ((imp.path ?? "").startsWith("@open-bot/plugin-server/")) {
+          throw new Error(
+            `Subpath import "${imp.path}" from @open-bot/plugin-server is forbidden`,
+          )
+        }
+      }
     }
     const bytes = readFileSync(join(cwd, "out", "server.js"))
     if (!bytes.length || bytes.length > 8 * 1024 * 1024)
@@ -911,11 +946,58 @@ async function startPageBackend(opts: {
   const ownerToken = randomBytes(32).toString("hex")
   const secrets = [...opts.secretsToScrub, pageToken, ownerToken]
 
+  const dockerRuntimeDir = "/opt/open-bot/node_modules/@open-bot/plugin-server"
+  const monorepoRuntimeDir = resolve(import.meta.dir, "../packages/plugin-server")
+  const cwdRuntimeDir = resolve(process.cwd(), "packages/plugin-server")
+  const envNodePathMatch = (process.env.NODE_PATH ?? "")
+    .split(":")
+    .filter(Boolean)
+    .map((dir) => resolve(dir, "@open-bot/plugin-server"))
+    .find((dir) => existsSync(dir))
+  const pluginServerDir = existsSync(dockerRuntimeDir)
+    ? dockerRuntimeDir
+    : existsSync(monorepoRuntimeDir)
+      ? monorepoRuntimeDir
+      : existsSync(cwdRuntimeDir)
+        ? cwdRuntimeDir
+        : (envNodePathMatch ?? null)
+  const devNodePath = existsSync("/opt/open-bot/node_modules")
+    ? "/opt/open-bot/node_modules"
+    : existsSync(resolve(import.meta.dir, "../node_modules/@open-bot/plugin-server"))
+      ? resolve(import.meta.dir, "../node_modules")
+      : existsSync(resolve(process.cwd(), "node_modules/@open-bot/plugin-server"))
+        ? resolve(process.cwd(), "node_modules")
+        : process.env.NODE_PATH
+
+  const emptyBunfig = join(opts.runDir, "empty-bunfig.toml")
+  const forbiddenStub = join(opts.runDir, "plugin-server-forbidden.ts")
+  const serverTsconfig = join(opts.runDir, "plugin-server-tsconfig.json")
+  writeFileSync(emptyBunfig, "\n")
+  writeFileSync(
+    forbiddenStub,
+    'throw new Error("Subpath imports from @open-bot/plugin-server/* are forbidden");\n',
+  )
+  writeFileSync(
+    serverTsconfig,
+    JSON.stringify({
+      compilerOptions: {
+        jsx: "react-jsx",
+        paths: {
+          ...(pluginServerDir
+            ? { "@open-bot/plugin-server": [pluginServerDir] }
+            : {}),
+          "@open-bot/plugin-server/*": [forbiddenStub],
+        },
+      },
+    }),
+  )
+
   const env: Record<string, string> = {
     HOME: opts.runDir,
     DATA_DIR: join(opts.runDir, "data"),
     NODE_ENV: "production",
     PATH: process.env.PATH ?? "",
+    ...(devNodePath ? { NODE_PATH: devNodePath } : {}),
     OPEN_BOT_PAGE_PORT: String(backendPort),
     OPEN_BOT_PAGE_TOKEN: pageToken,
     OPEN_BOT_PAGE_OWNER_TOKEN: ownerToken,
@@ -925,13 +1007,23 @@ async function startPageBackend(opts: {
   if (opts.controlPort)
     env.OPEN_BOT_CONTROL_URL = `http://127.0.0.1:${opts.controlPort}`
 
-  const child = Bun.spawn([process.execPath, "run", entryPath], {
-    cwd: opts.stageDir,
-    env,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
+  const child = Bun.spawn(
+    [
+      process.execPath,
+      "--install=disable",
+      `--config=${emptyBunfig}`,
+      `--tsconfig-override=${serverTsconfig}`,
+      "run",
+      entryPath,
+    ],
+    {
+      cwd: opts.stageDir,
+      env,
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    },
+  )
 
   const logs: string[] = []
   let logBytes = 0
@@ -1661,6 +1753,52 @@ function jsonWithBigInt(
   })
 }
 
+async function handleDevInteractions(
+  req: Request,
+  backend: BackendHandle | null,
+): Promise<Response> {
+  if (req.headers.get("origin") !== null) {
+    return new Response(null, { status: 403 })
+  }
+  if (req.method !== "POST") {
+    return jsonWithBigInt({ error: "method not allowed" }, 405)
+  }
+  const token = req.headers.get("x-open-bot-page-token") ?? ""
+  if (!backend || !safeTokenEqual(token, backend.pageToken)) {
+    return jsonWithBigInt({ error: "unauthorized" }, 401)
+  }
+  const read = await readBoundedText(req, 16 * 1024)
+  if (!read.ok) {
+    return jsonWithBigInt({ error: "payload too large" }, 413)
+  }
+  let body: Record<string, unknown>
+  try {
+    const parsed: unknown = JSON.parse(read.text || "{}")
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return jsonWithBigInt({ error: "invalid json object" }, 400)
+    }
+    body = parsed as Record<string, unknown>
+  } catch {
+    return jsonWithBigInt({ error: "invalid json" }, 400)
+  }
+  if (body.op === "presence") {
+    return jsonWithBigInt(
+      { online: true, connections: 1, graceMs: 60_000 },
+      200,
+    )
+  }
+  if (body.op === "open") {
+    return jsonWithBigInt({ requestId: `dev-req-${Date.now()}` }, 200)
+  }
+  if (body.op === "result") {
+    return jsonWithBigInt({ status: "submitted", data: {} }, 200)
+  }
+  if (body.op === "update") {
+    return jsonWithBigInt({ ok: true }, 200)
+  }
+  return jsonWithBigInt({ error: "unsupported interaction op" }, 400)
+}
+
 type WsProxyData = {
   target: string
   headers: Record<string, string>
@@ -1765,6 +1903,11 @@ async function runFullstackServer(
       }
       const url = new URL(req.url)
       const pathname = url.pathname
+
+      // 1b. Backend-to-control interactions stub (/api/plugins/interactions)
+      if (pathname === "/api/plugins/interactions") {
+        return handleDevInteractions(req, backend)
+      }
 
       // 1. Backend-to-control synced DB routes (/api/plugins/db/query|exec)
       if (
@@ -2875,6 +3018,9 @@ async function main() {
           return new Response(null, { status: 403 })
         const url = new URL(req.url)
         const path = url.pathname
+        if (path === "/api/plugins/interactions") {
+          return handleDevInteractions(req, backend)
+        }
         if (
           path === "/api/plugins/db/query" ||
           path === "/api/plugins/db/exec"
@@ -2935,7 +3081,7 @@ async function main() {
                 "plugin_db_request",
                 "a write needs stmts or sql",
               )
-            const res = await dbWorker.call("exec", { stmts })
+            const res = await dbWorker.call("write", { stmts })
             return jsonWithBigInt(res, 200)
           } catch (err) {
             const code =

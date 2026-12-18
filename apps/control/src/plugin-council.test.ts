@@ -339,7 +339,7 @@ test("CLI → control → recorded council → closed receipt → snapshot insta
     const entry = pageCheckoutEntry(row, manifest, "server.ts")
     expect(
       pageServerCmdline({ bin: "bin", checkoutEntry: entry, reviewed: true }),
-    ).toBe(`bun run ${snapshot}/server.ts`)
+    ).toBe(`bun --install=disable run ${snapshot}/server.ts`)
     const source = await pluginRevision(user.id, path)
     const original = globalThis.fetch
     try {

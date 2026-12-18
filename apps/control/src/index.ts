@@ -43,6 +43,7 @@ import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
 import { startModelCatalogRefresh } from "./model-refresh"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
 import { hashPassword, randomToken } from "./passwords"
+import { schedulePluginCompatSweep } from "./plugin-compat"
 import { dispatchPermissionAsks } from "./permission-asks"
 import { dispatchPluginHooks, dispatchPluginLifecycle } from "./plugin-hooks"
 import {
@@ -174,6 +175,7 @@ onDesktopReady(async (userId) => {
   // run refreshes any Plugins page watching this desktop.
   return reapplyPluginSetup(db, userId).then(() => {
     void dispatchPluginLifecycle(db, userId, "desktop.start")
+    void schedulePluginCompatSweep(db, userId, hub)
     hub.emit(userId, { type: "plugins.changed" })
   })
 })
@@ -335,6 +337,9 @@ setInterval(() => {
   void drainPendingVikingSkills(db, (userId) =>
     hub.emit(userId, { type: "catalog.changed" }),
   )
+  for (const { userId } of db.activeDesktops(0)) {
+    void schedulePluginCompatSweep(db, userId, hub)
+  }
 }, 60_000)
 const restartAttempts = new Map<string, number>()
 

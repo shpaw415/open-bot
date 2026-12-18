@@ -118,6 +118,15 @@ describe("ob-sandbox", () => {
     expect(source).toContain("remount,ro,bind")
     expect(source).toContain("remount,rw,bind")
     expect(source).toContain("/home/agent/.ob-sandbox-probe")
+    expect(source).toContain("/opt/open-bot/.ob-sandbox-probe")
     expect(source).toContain("/proc")
+  })
+
+  test("preserves NODE_PATH, mounts /opt/open-bot read-only, and hides /home/agent for external dirs", () => {
+    expect(source).toContain('NODE_PATH="${NODE_PATH:-/opt/open-bot/node_modules}"')
+    expect(source).toContain("if [ -d /opt/open-bot ]; then")
+    expect(source).toContain("mount --bind /opt/open-bot /opt/open-bot")
+    expect(source).toContain("mount -o remount,ro,bind /opt/open-bot")
+    expect(source).toContain("mount -t tmpfs -o size=1m,ro tmpfs /home/agent")
   })
 })

@@ -231,8 +231,22 @@ async function buildUi(userId: string, root: string, ui: string) {
       `
     out=$(mktemp -d)
     trap 'rm -rf "$out"' EXIT
-    cd "$1"
-    bun build --compile --target=browser "./$2" --outdir "$out" >&2
+    real_root=$(realpath -- "$1")
+    entry="$1/$2"
+    [ -f "$entry" ] && [ ! -L "$entry" ] || exit 1
+    case "$(realpath -- "$entry")" in "$real_root"/*) ;; *) exit 1 ;; esac
+    printf '{}\n' > "$out/empty-tsconfig.json"
+    : > "$out/empty-bunfig.toml"
+    cd "$out"
+    HOME="$out" bun build --compile --target=browser --no-install --no-macros --no-env-file --config="$out/empty-bunfig.toml" --tsconfig-override="$out/empty-tsconfig.json" --metafile="$out/meta.json" "$entry" --outdir "$out" >&2
+    test -f "$out/meta.json" || exit 1
+    jq -r '(.inputs // {}) | keys[]' "$out/meta.json" | while IFS= read -r key; do
+      [ -n "$key" ] || continue
+      case "$key" in /*) p="$key" ;; *) p="$out/$key" ;; esac
+      [ ! -L "$p" ] || exit 1
+      rp=$(realpath -- "$p") || exit 1
+      case "$rp" in "$real_root"/*) ;; *) exit 1 ;; esac
+    done
     set -- "$out"/*.html
     test "$#" = 1 && test -s "$1" && test "$(wc -c < "$1")" -le 8388608 || exit 1
     cat "$1"
@@ -278,7 +292,10 @@ async function buildCheckoutPayload(
     })
     const bundled = buildPluginPageServer(staged, pageEntry)
     for (const item of files) {
-      if (item.name === pageEntry) item.content = bundled
+      if (item.name === pageEntry) {
+        item.content = bundled.content
+        if (bundled.usesPluginServer) item.usesPluginServer = true
+      }
     }
   }
   const ui = manifest.dashboard?.pages?.ui

@@ -1,5 +1,7 @@
 node_modules
 dist
+!packages/plugin-server/dist/
+!packages/plugin-server/dist/index.d.ts
 data
 config/ai.ts
 config/ai.ts.bak.*

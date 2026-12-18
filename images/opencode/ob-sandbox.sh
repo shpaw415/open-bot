@@ -27,8 +27,9 @@
 # write to the agent's home must fail, /proc must show only the box, and a
 # work write must succeed.
 # Limits, by design of this container: root-owned system paths (/usr, /etc,
-# /opt) outside /usr/bin stay writable, and files of other users that are not
-# world-readable are unreadable. Hostile code belongs in a sandbox thread.
+# /opt) outside /usr/bin and /opt/open-bot stay writable, and files of other
+# users that are not world-readable are unreadable. Hostile code belongs in a
+# sandbox thread.
 set -eu
 
 usage() {
@@ -80,6 +81,7 @@ if [ "$(id -u)" != "0" ] && [ "${OB_SANDBOX_ELEVATED:-}" != "1" ] \
     *) self=$(command -v -- "$self" 2>/dev/null || echo "$self") ;;
   esac
   exec sudo -n env OB_SANDBOX_ELEVATED=1 PATH="$PATH" HOME="$HOME" \
+    NODE_PATH="${NODE_PATH:-/opt/open-bot/node_modules}" \
     ${LANG:+LANG="$LANG"} "$self" "$verb" "$@"
 fi
 
@@ -151,6 +153,13 @@ try:
     print("FAIL: the agent home is writable from the box"); sys.exit(1)
 except OSError:
     pass
+if os.path.isdir("/opt/open-bot"):
+    try:
+        open("/opt/open-bot/.ob-sandbox-probe", "w").close()
+        os.unlink("/opt/open-bot/.ob-sandbox-probe")
+        print("FAIL: /opt/open-bot is writable from the box"); sys.exit(1)
+    except OSError:
+        pass
 procs = [name for name in os.listdir("/proc") if name.isdigit()]
 if len(procs) > 16:
     print(f"FAIL: {len(procs)} processes are visible — /proc is not private"); sys.exit(1)
@@ -206,8 +215,19 @@ mount --make-rprivate /
 # edits and replacement before the child user namespace is created.
 mount --bind /usr/bin /usr/bin
 mount -o remount,ro,bind /usr/bin
+if [ -d /usr/local ]; then
+  mount --bind /usr/local /usr/local
+  mount -o remount,ro,bind /usr/local
+fi
+if [ -d /opt/open-bot ]; then
+  mount --bind /opt/open-bot /opt/open-bot
+  mount -o remount,ro,bind /opt/open-bot
+fi
 mount --bind "$src" "$base/src"
 mount -o remount,ro,bind "$base/src"
+if [ -d /home/agent ]; then
+  mount -t tmpfs -o size=1m,ro tmpfs /home/agent
+fi
 mount -t tmpfs -o "size=${mem_mb}m" tmpfs "$base/work"
 if [ "$copy" = "1" ]; then
   cp -a "$base/src/." "$base/work/"

@@ -22,7 +22,7 @@ The rules that make it work:
 
 1. **Declare the vendor file in `files[]`** with `exec: false`. `name` is the installed file name (starts with a lowercase letter or digit; then lowercase letters, digits, dot, hyphen, underscore; at most 64 chars — `FILE_NAME_PATTERN`); `source` is the repo path, a regular file (a symlink is refused). Keep it beside the server source so the checkout layout below holds.
 2. **Never import it with a literal specifier.** `import("./vendor-renderer.js")` is resolved and inlined by the installer's bundler — the problem being avoided. Build the URL at runtime and import that: the bundler leaves a computed import alone, and `document.baseURI` already carries the dashboard's `/api/pages/_frame/<token>/` (or `/api/pages/<id>/`) prefix through the injected `<base>`.
-3. **Serve it from `fetch()` after `authorized()`**, with an explicit `content-type: text/javascript; charset=utf-8` — module scripts refuse any other MIME type. An entry in Bun's `routes` map runs before `fetch()`, so it would skip the token check.
+3. **Serve it from an authenticated route** (`definePluginServer({ routes: { "GET /vendor-renderer.js": ... } })` enforces `"owner"` auth before routing; legacy raw `Bun.serve` servers must serve it from `fetch()` after `authorized()` because Bun's static `routes` map skips `fetch()`), with an explicit `content-type: text/javascript; charset=utf-8` — module scripts refuse any other MIME type.
 4. **Locate the sibling for both install modes.** Frozen installs flatten `files[]` into `/usr/local/bin/ob-plugin-<id>-<name>`; local installs, `ob-preview`, and `bun test` run the checkout layout. Probe the frozen path, fall back to the checkout path.
 5. **Text payloads only.** The installer reads `files[]` as UTF-8 text, so a `.woff2` font cannot be one: ship fonts as base64 `data:` URLs inside a CSS payload served the same way, and add that stylesheet lazily (`<link rel="stylesheet">` created after the first paint). A single payload still has to fit the per-file window, and all of them the total.
 
@@ -30,7 +30,7 @@ The rules that make it work:
 
 Registry proof alone no longer grants an exemption. `ob-plugin vendored request NAME@VERSION --path FILE` requests the shared review of one published file. Nonempty UTF-8 text only, up to 4,000,000 bytes; both review passes read every overlapping chunk. `ob-plugin vendored info NAME@VERSION` reports the digest, status and reason. A pending entry delays publication, a blocked entry prevents it, and approval is reused for that exact path and digest only. A new request requires a marketplace account key (default 10 distinct new versions per UTC month).
 
-A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file leaves both windows once its bytes are proven equal to the published file's:
+Once approved in the shared vendored review AND proven against the npm registry, a vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file leaves both windows once its bytes are proven equal to the published file's:
 
 ```json
 {
@@ -57,9 +57,9 @@ A vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a dia
 | `unavailable` | an ordinary payload's row | `valid with warnings`: the registry's reason (too young, not listed, past a cap…) — the publish counts this file, and a window it then breaks is rejected with that same reason in the error |
 | no `vendored` in the answer | an ordinary payload's row | `valid with warnings`: this control plane is older than the CLI — update it, then validate again |
 
-A verdict is honoured only from an answer whose manifest check passed. A `sha256sum` failure and a malformed declaration are errors that name the entry. `doctor` proves nothing: there a declared file always counts. `--json` carries the answers in `budget.vendored[]`.
+A verdict is honoured only from an answer whose manifest check passed. When the shared vendored review gate is active, `validate` also reports `approval` status (`approved`, `pending`, `unreviewed`, `blocked`, `mismatch`, `unknown`, or `error`; `blocked`/`mismatch` or `permanent: true` errors fail validation until resolved via `ob-plugin vendored request` or removing `vendored`). A `sha256sum` failure and a malformed declaration are errors that name the entry. `doctor` proves nothing: there a declared file always counts. `--json` carries the answers in `budget.vendored[]`.
 
-**What the publish does**: the marketplace proves each declared file again, on the release tarball, once per package version. Three things can happen, and the review's record says which:
+**What the publish does**: the marketplace proves each declared file again, on the release tarball, once per package version (and when the shared vendored review gate is active, requires an `approved` shared review for that exact path and digest — unapproved, pending, blocked, or unvouched vendored declarations fail publish until approved or removed). Three registry outcomes can happen, and the review's record says which:
 
 - **Verified** — the file leaves the review windows and the prompt. The listing keeps a note for it (`Vendored file not read: verified against the npm registry`) with the package, version, path, publication date and digest, so a reader sees what the model was not shown.
 - **Not vouched for** — a version too young, a version or path the registry does not list, a tarball past its cap: the file is an **ordinary payload**. If it fits the windows the publish goes on, the file is read and reviewed like any other, and the listing keeps a note saying why it was not exempt (`Vendored file not exempt: reviewed as an ordinary payload`). If it does not fit, the review fails on the window as it would for any payload, and that error — the line `ob-plugin publish` prints — names the declaration and why it was not honoured; no note is kept, since nothing was read.
@@ -67,7 +67,25 @@ A verdict is honoured only from an answer whose manifest check passed. A `sha256
 
 A registry that cannot be reached is retried by the queue, like a model failure. A vendored file that fits under the per-file window anyway needs none of this: ship it as an ordinary payload.
 
-## Tested example
+## Serving the lazy payload with `@open-bot/plugin-server` (recommended `1.1.0`)
+
+In an `@open-bot/plugin-server` plugin (`server.md`), import `existsSync` from `"node:fs"` and `join` from `"node:path"`, and add one owner-authenticated route that locates the sibling in frozen or checkout layout:
+
+```ts
+"GET /vendor-renderer.js": (ctx) => {
+  const pluginId = ctx.pluginId ?? "dev"
+  const frozen = join(import.meta.dir, `ob-plugin-${pluginId}-vendor-renderer.js`)
+  const path = existsSync(frozen) ? frozen : join(import.meta.dir, "vendor-renderer.js")
+  return new Response(Bun.file(path), {
+    headers: {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "no-cache",
+    },
+  })
+}
+```
+
+## Tested example (legacy `1.0.0` raw `Bun.serve` layout)
 
 `index.html` and `styles.css` are the scaffold's, unchanged. `vendor-renderer.js` stands in for the third-party file, vendored verbatim.
 

@@ -1,5 +1,12 @@
 /** Import from @open-bot/plugin-kit/sdk or copy this file into a plugin UI. */
-export type { ChatAdapter } from "./manifest"
+export type ChatAdapter = {
+  request(chat: Record<string, unknown>): Record<string, unknown>
+  response(value: unknown, chat: Record<string, unknown>): Record<string, unknown>
+  stream?(
+    lines: AsyncIterable<string>,
+    chat: Record<string, unknown>,
+  ): AsyncIterable<Record<string, unknown>>
+}
 export type Unsubscribe = () => void
 export type JsonValue =
   | null
@@ -225,7 +232,7 @@ export type OpenBotUiControl = {
 }
 
 export interface OpenBot {
-  readonly apiVersion: "1.0.0"
+  readonly apiVersion: string
   /** Await system.info() first for capabilities advertised by the host. */
   supports(name: string): boolean
   system: {
@@ -356,7 +363,11 @@ export type MessageHooks = {
   ) => HookResult | Promise<HookResult>
 }
 
-/** Bun page server only. Mount at /openbot/messages; never expose the token to the UI. */
+/**
+ * @deprecated For API 1.1.0+ plugins, prefer `definePluginServer({ messages })`
+ * from `@open-bot/plugin-server` instead of bundling `createMessageHandler`.
+ * Bun page server only. Mount at /openbot/messages; never expose the token to the UI.
+ */
 export function createMessageHandler(hooks: MessageHooks) {
   const runtime = globalThis as { Bun?: { env: Record<string, string | undefined> } }
   const token = runtime.Bun?.env.OPEN_BOT_PAGE_TOKEN

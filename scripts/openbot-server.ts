@@ -1,3 +1,6 @@
+// @deprecated Legacy 1.0.0 helper — for API 1.1.0+ plugins, prefer
+// `ctx.openbot` and `hooks` in `definePluginServer(...)` from
+// `@open-bot/plugin-server` instead of copying this file.
 // Bun page server only. Bundle this module into the server entry before publishing.
 type Presence = { online: boolean; connections: number; graceMs: number }
 type Hook = {

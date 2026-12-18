@@ -7,11 +7,12 @@
   "author": "open-bot",
   "repo": "shpaw415/open-bot",
   "category": "utilities",
+  "compatibility": { "minApiVersion": "1.1.0" },
   "permissions": {"modals":true,"voice":true},
   "files": [
     {"name":"server.ts","source":"server.ts","exec":true},
     {"name":"index.html","source":"index.html","exec":false},
-    {"name":"app.js","source":"app.js","exec":false},
+    {"name":"app.ts","source":"app.ts","exec":false},
     {"name":"styles.css","source":"styles.css","exec":false}
   ],
   "dashboard": {

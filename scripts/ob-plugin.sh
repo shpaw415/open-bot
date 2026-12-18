@@ -63,6 +63,7 @@ Usage:
   ob-plugin setup ID                 re-run a plugin's root setup commands (retry after a failure)
   ob-plugin page ID                  page-server status: port, health, pid, starting / alwaysOn (loopback 4740-4759 in this container)
   ob-plugin restart ID               restart a plugin's page server (the edit loop for dashboard pages)
+  ob-plugin compat-test DIR|ID       run the sandboxed @open-bot/plugin-server compatibility check
   ob-plugin vendored find TEXT | list [--status approved|pending|blocked] | info NAME@VERSION | request NAME@VERSION [--path FILE]
   ob-plugin owner-token ID           owner proof for owner-only page routes: {port, base, ownerToken} — send as x-open-bot-owner-token on loopback calls
   ob-plugin owner-token ID --rotate  revoke the current owner token and mint a fresh one (restarts the page server)
@@ -1110,6 +1111,7 @@ case "$cmd" in
         repo: $repo,
         category: "utilities",
         tags: [],
+        compatibility: { minApiVersion: "1.1.0" },
         skills: [
           {
             name: $id,
@@ -1132,149 +1134,78 @@ case "$cmd" in
       }' > "$stage/$MANIFEST_FILE"
     mkdir -p "$stage/server"
     cat > "$stage/server/server.ts" <<'EOF'
-// Page server entry (Bun runs .ts natively, no build step).
-// Env: OPEN_BOT_PAGE_PORT, OPEN_BOT_PAGE_TOKEN, OPEN_BOT_PLUGIN_ID, and
-// OPEN_BOT_PAGE_UI on frozen installs (the control plane bundles index.html
-// into one self-contained file at install). Reviewed local installs import
-// index.html from a snapshot. Only development previews hot-reload edits.
+// Page server entry built on @open-bot/plugin-server (strict TypeScript,
+// zero boilerplate: auth, opaque-frame CORS, /healthz, frozen OPEN_BOT_PAGE_UI
+// vs live index.html bundling, WS bounds, and shutdown are enforced by the host).
+import { definePluginServer, servePlugin } from "@open-bot/plugin-server"
 
-const port = Number(process.env.OPEN_BOT_PAGE_PORT ?? 4740)
-
-// API auth for anything beyond /healthz. The dashboard proxy and public
-// /hooks inject the page token. Plugin previews inject fresh local tokens.
-const expectedToken = process.env.OPEN_BOT_PAGE_TOKEN ?? ""
-const authorized = (req: Request) =>
-  expectedToken !== "" && expectedToken !== "dev-preview" &&
-  req.headers.get("x-open-bot-page-token") === expectedToken
-
-// Owner-only routes: only the dashboard proxies inject x-open-bot-owner-token
-// (env OPEN_BOT_PAGE_OWNER_TOKEN); the public /hooks endpoint never carries
-// it and strips client copies, so an exact match proves the dashboard owner
-// — no second in-plugin unlock needed. authorized() alone does NOT prove
-// owner: /hooks visitors get the page token injected too. Keep owner routes out of
-// dashboard.pages.publicRoutes so the proxy refuses them publicly as well.
-const expectedOwner = process.env.OPEN_BOT_PAGE_OWNER_TOKEN ?? ""
-const ownerAuthorized = (req: Request) =>
-  expectedOwner !== "" && expectedOwner !== "dev-preview" &&
-  req.headers.get("x-open-bot-owner-token") === expectedOwner
-
-// Sandboxed plugin frames run on an opaque origin (Origin: null). Wrap every
-// HTTP response with wildcard non-credentialed CORS headers and answer OPTIONS
-// preflights before the token gate so browser fetches to api/* work standalone
-// as well as behind the dashboard frame proxy (which replaces ACAO with
-// credentialed origin reflection). Never switch this to reflect Origin with
-// Access-Control-Allow-Credentials: true.
-const blockedCorsHeaders = new Set([
-  "authorization",
-  "cookie",
-  "x-open-bot-page-token",
-  "x-open-bot-owner-token",
-  "x-open-bot-webhook-secret",
-])
-const corsHeaderToken = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
-const allowHeadersFor = (raw: string | null): string => {
-  if (!raw || raw.length > 512) return "content-type"
-  const kept: string[] = []
-  const seen = new Set<string>()
-  for (const part of raw.split(",")) {
-    const name = part.trim()
-    if (!name || !corsHeaderToken.test(name)) return "content-type"
-    const lower = name.toLowerCase()
-    if (blockedCorsHeaders.has(lower) || seen.has(lower)) continue
-    seen.add(lower)
-    kept.push(name)
-  }
-  return kept.length > 0 ? kept.join(", ") : "content-type"
-}
-const withCors = (res: Response, req?: Request): Response => {
-  const headers = new Headers(res.headers)
-  headers.set("access-control-allow-origin", "*")
-  if (req?.method === "OPTIONS") {
-    headers.set(
-      "access-control-allow-methods",
-      "GET, POST, PUT, PATCH, DELETE, OPTIONS",
-    )
-    const asked = req.headers.get("access-control-request-headers")
-    headers.set("access-control-allow-headers", allowHeadersFor(asked))
-    headers.set("vary", "Access-Control-Request-Headers")
-  }
-  return new Response(res.body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers,
-  })
-}
-
-// The "/" route branches on the mode: the HTML import is only valid as a
-// static routes value, so pick the table before the server starts. Scope
-// frozen "/" to GET/HEAD so OPTIONS / and POST / still pass through fetch().
-// Live HTMLBundle assets bypass withCors; test live opaque frames through
-// ob-plugin dev, ob-preview, or the dashboard tab.
-const routes = process.env.OPEN_BOT_PAGE_UI
-  ? {
-      "/": {
-        GET: (req: Request) =>
-          withCors(
-            new Response(Bun.file(process.env.OPEN_BOT_PAGE_UI as string), {
-              headers: { "content-type": "text/html; charset=utf-8" },
-            }),
-            req,
-          ),
-      },
-    }
-  : { "/": await import("./index.html").then((m) => m.default) }
-
-async function handleRequest(
-  req: Request,
-  srv: Bun.Server<undefined>,
-): Promise<Response | undefined> {
-  const url = new URL(req.url)
-  // /healthz is the control plane's readiness probe. Answer 503 from it
-  // while the server is still loading: the control plane then keeps
-  // waiting (up to dashboard.pages.startTimeoutSeconds) and answers
-  // requests "starting" instead of forwarding them to a half-ready server.
-  if (url.pathname === "/healthz") return new Response("ok")
-  if (!authorized(req)) return new Response("unauthorized", { status: 401 })
-  if (url.pathname === "/api/ws") {
-    if (!ownerAuthorized(req)) return new Response("forbidden", { status: 403 })
-    if (srv.upgrade(req)) return undefined
-    return new Response("upgrade failed", { status: 400 })
-  }
-  if (url.pathname === "/api/ping") return Response.json({ pong: Date.now() })
-  return new Response("not found", { status: 404 })
-}
-
-const server = Bun.serve({
-  port,
-  // Keep Bun out of dev/HMR mode: behind the dashboard frame proxy, Bun's
-  // /_bun/hmr WebSocket escapes the frame prefix and loops reconnects.
-  development: false,
-  routes,
-  async fetch(req, srv) {
-    if (req.method === "OPTIONS") {
-      return withCors(new Response(null, { status: 204 }), req)
-    }
-    try {
-      const res = await handleRequest(req, srv)
-      return res ? withCors(res, req) : undefined
-    } catch {
-      return withCors(new Response("internal error", { status: 500 }), req)
-    }
+export const app = definePluginServer({
+  ui: {
+    routes: ["/"],
+    html: () => import("./index.html"),
   },
-  websocket: {
-    maxPayloadLength: 16_384,
-    open(ws) {
-      ws.send(JSON.stringify({ type: "hello", ts: Date.now() }))
+
+  routes: {
+    "GET /api/ping": () => Response.json({ pong: Date.now() }),
+  },
+
+  ws: {
+    "/api/ws": {
+      auth: "owner",
+      maxPayloadLength: 16_384,
+      open(ws) {
+        ws.send(JSON.stringify({ type: "hello", ts: Date.now() }))
+      },
+      message(ws, message) {
+        if (typeof message !== "string" || message.length > 16_384) {
+          ws.close(1009, "message too large")
+          return
+        }
+        ws.send(JSON.stringify({ type: "pong", ts: Date.now() }))
+      },
     },
-    message(ws, message) {
-      if (typeof message !== "string" || message.length > 16_384) {
-        ws.close(1009, "message too large")
-        return
-      }
-      ws.send(JSON.stringify({ type: "pong", ts: Date.now() }))
-    },
+  },
+
+  // Runs inside ob-sandbox during `ob-plugin doctor`, `ob-plugin compat-test`,
+  // and automatically after open-bot framework updates.
+  async selfTest(t) {
+    await t.check("ping requires owner auth and returns timestamp", async () => {
+      const anon = await t.fetch("/api/ping")
+      t.assertEqual(anon.status, 401)
+      const pub = await t.fetch("/api/ping", { auth: "page" })
+      t.assertEqual(pub.status, 403)
+      const res = await t.fetch("/api/ping", { auth: "owner" })
+      t.assertEqual(res.status, 200)
+      const body = (await res.json()) as { pong?: unknown }
+      t.assert(typeof body.pong === "number", "pong must be a number")
+    })
   },
 })
+
+if (import.meta.main) {
+  await servePlugin(app)
+}
+EOF
+    cat > "$stage/tsconfig.json" <<'EOF'
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleDetection": "force",
+    "allowImportingTsExtensions": true,
+    "lib": ["ESNext", "DOM"],
+    "moduleResolution": "bundler",
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "typeRoots": ["/opt/open-bot/ts/node_modules/@types"],
+    "paths": {
+      "@open-bot/plugin-server": ["/opt/open-bot/node_modules/@open-bot/plugin-server"]
+    }
+  },
+  "include": ["server/**/*.ts", "*.test.ts"]
+}
 EOF
     cat > "$stage/server/index.html" <<EOF
 <!doctype html>
@@ -1442,6 +1373,13 @@ describe("plugin smoke", () => {
     expect(
       (manifest.files ?? []).some((file) => file.name === entry),
     ).toBe(true)
+  })
+
+  test("page server passes framework compatibility checks", async () => {
+    const { verifyPluginServer } = await import("@open-bot/plugin-server")
+    const { app } = await import("./server/server.ts")
+    const report = await verifyPluginServer(app)
+    expect(report.ok).toBe(true)
   })
 })
 EOF
@@ -2211,7 +2149,7 @@ EOF
     if curl -fsSL -o /dev/null "https://raw.githubusercontent.com/$repo/v$version/$MANIFEST_FILE" 2>/dev/null; then
       tag_ok=1
       echo "release tag: v$version serves the manifest"
-    elif git ls-remote --tags "https://github.com/$repo.git" "refs/tags/v$version" 2>/dev/null | grep -q "refs/tags/v$version"; then
+    elif GIT_TERMINAL_PROMPT=0 git ls-remote --tags "https://github.com/$repo.git" "refs/tags/v$version" < /dev/null 2>/dev/null | grep -q "refs/tags/v$version"; then
       tag_ok=1
       echo "release tag: v$version exists (raw.githubusercontent not serving it yet)"
     fi
@@ -2256,15 +2194,120 @@ EOF
       fi
     fi
     # Soft advisory: Bun on the desktop runs .ts natively, so plugin code
-    # should be TypeScript; plain JavaScript only for shell scripts.
+    # should be TypeScript; plain JavaScript only for declared vendored npm assets.
     js_files=$(jq -r '
       [ (.dashboard.pages.entry // empty) ] +
-      [ (.files // [])[] | .name, .source ]
+      [ (.files // [])[] | select(.vendored == null) | .name, .source ]
       | .[]
-      | select(test("\\.(js|mjs|cjs)$"))]' "$file" 2>/dev/null | sort -u)
+      | select(test("\\.(js|mjs|cjs)$"))' "$file" 2>/dev/null | sort -u)
     if [ -n "$js_files" ]; then
       echo "warning: prefer TypeScript over JavaScript for plugin code (Bun runs .ts natively); JavaScript found in:"
       printf '%s\n' "$js_files" | sed 's/^/  - /'
+    fi
+    # Guard against runtime/bundler config shadowing in files[].
+    bad_cfg=$(jq -r '
+      (.files // [])[] | .source // empty
+      | select(test("(^|/)node_modules(/|$)|(^|/)(tsconfig\\.json|jsconfig\\.json|bunfig\\.toml|\\.bunfig\\.toml|package\\.json)$"; "i"))
+    ' "$file" 2>/dev/null || true)
+    if [ -n "$bad_cfg" ]; then
+      echo "plugin-server: FAILED — forbidden runtime/bundler config or node_modules path in files[]:" >&2
+      printf '%s\n' "$bad_cfg" | sed 's/^/  - /' >&2
+      problems=$((problems + 1))
+    fi
+    # Check @open-bot/plugin-server compatibility.minApiVersion and subpath usage.
+    page_entry_src=$(jq -r '
+      (.dashboard.pages.entry // empty) as $e
+      | if $e == "" then empty else ((.files // [])[] | select(.name == $e) | .source) end
+    ' "$file" 2>/dev/null | head -n 1)
+    subpath_hits=""
+    framework_hits=""
+    auth_none_hits=""
+    for rel in $(jq -r '(.files // [])[] | select(.vendored == null) | .source // empty' "$file" 2>/dev/null); do
+      case "$rel" in
+        *.ts|*.tsx|*.mts|*.cts|*.js|*.jsx|*.mjs|*.cjs)
+          if [ -f "$dir/$rel" ]; then
+            if grep -Eq '@open-bot/plugin-server/' "$dir/$rel"; then
+              subpath_hits="${subpath_hits}${rel}
+"
+            fi
+            if grep -Eq '["'\'']@open-bot/plugin-server["'\'']' "$dir/$rel"; then
+              framework_hits="${framework_hits}${rel}
+"
+            fi
+            if grep -Eq 'auth[[:space:]]*:[[:space:]]*["'\'']none["'\'']' "$dir/$rel"; then
+              auth_none_hits="${auth_none_hits}${rel}
+"
+            fi
+          fi
+          ;;
+      esac
+    done
+    if [ -n "$subpath_hits" ]; then
+      echo "plugin-server: FAILED — subpath imports from @open-bot/plugin-server/* are forbidden:" >&2
+      printf '%s' "$subpath_hits" | sed 's/^/  - /' >&2
+      problems=$((problems + 1))
+    fi
+    if [ -n "$framework_hits" ]; then
+      min_api=$(jq -r '.compatibility.minApiVersion // empty' "$file" 2>/dev/null)
+      min_ok=$(awk -v v="$min_api" 'BEGIN {
+        n = split(v, a, ".")
+        if (n != 3) { print 0; exit }
+        maj = a[1]+0; min = a[2]+0; pat = a[3]+0
+        print (maj > 1 || (maj == 1 && min >= 1)) ? 1 : 0
+      }')
+      if [ "$min_ok" != "1" ]; then
+        echo "plugin-server: FAILED — plugin imports @open-bot/plugin-server; declare compatibility.minApiVersion >= 1.1.0" >&2
+        problems=$((problems + 1))
+      fi
+      if [ -n "$auth_none_hits" ]; then
+        echo "warning: custom route with auth: \"none\" — will be scrutinized in security review:"
+        printf '%s' "$auth_none_hits" | sed 's/^/  - /'
+      fi
+    fi
+    if [ -n "$page_entry_src" ] && [ -f "$dir/$page_entry_src" ]; then
+      if [ "$(jq -r '.dashboard.pages.public // false' "$file" 2>/dev/null)" = "true" ] \
+        && [ "$(jq -r '(.dashboard.pages.publicRoutes // []) | length' "$file" 2>/dev/null)" = "0" ]; then
+        echo "warning: dashboard.pages.public is true without dashboard.pages.publicRoutes — add publicRoutes to narrow public exposure"
+      fi
+      if [ -f "/opt/open-bot/plugin-compat-test.js" ] && command -v bun >/dev/null 2>&1; then
+        if [ -n "$framework_hits" ]; then
+          real_dir=$(realpath -- "$dir" 2>/dev/null || true)
+          real_entry=$(realpath -- "$dir/$page_entry_src" 2>/dev/null || true)
+          if [ "${page_entry_src#/}" != "$page_entry_src" ] \
+            || printf '%s\n' "$page_entry_src" | grep -Eq '(^|/)\.\.(/|$)' \
+            || printf '%s\n' "$page_entry_src" | grep -Eiq '(^|/)node_modules(/|$)|(^|/)(tsconfig\.json|jsconfig\.json|bunfig\.toml|\.bunfig\.toml|package\.json)$' \
+            || [ -L "$dir/$page_entry_src" ] \
+            || [ -z "$real_dir" ] || [ -z "$real_entry" ] \
+            || [ "${real_entry#"$real_dir"/}" = "$real_entry" ]; then
+            echo "compat-test: FAILED — invalid or symlinked entry source $page_entry_src" >&2
+            problems=$((problems + 1))
+          else
+            compat_log=$(mktemp)
+            compat_pid=$(jq -r '.id // empty' "$file" 2>/dev/null)
+            if (cd "$dir" && ob-sandbox run --timeout 10 --copy -- bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json run /opt/open-bot/plugin-compat-test.js "./$page_entry_src" "$compat_pid") > "$compat_log" 2>&1; then
+              echo "compat-test: ok"
+            else
+              echo "compat-test: FAILED — run: ob-plugin compat-test $dir" >&2
+              tail -8 "$compat_log" | cut -c1-500 | sed 's/^/  /' >&2
+              problems=$((problems + 1))
+            fi
+            rm -f "$compat_log"
+          fi
+        fi
+      fi
+    fi
+    tsc_bin=""
+    if [ -x /opt/open-bot/ts/node_modules/.bin/tsc ]; then
+      tsc_bin=/opt/open-bot/ts/node_modules/.bin/tsc
+    elif command -v tsc >/dev/null 2>&1; then
+      tsc_bin=$(command -v tsc)
+    fi
+    if [ -f "$dir/tsconfig.json" ] && [ -n "$tsc_bin" ]; then
+      if (cd "$dir" && ob-sandbox run --copy -- "$tsc_bin" --noEmit -p tsconfig.json) >/dev/null 2>&1; then
+        echo "typecheck: ok"
+      else
+        echo "warning: tsc --noEmit reported TypeScript errors (run: tsc --noEmit -p $dir/tsconfig.json)"
+      fi
     fi
     # Soft advisory: frontend files the page server references must be
     # declared in files[] or they never ship — frozen installs cannot load
@@ -2287,7 +2330,9 @@ EOF
     # Pre-run the standalone UI build so bundle errors surface pre-publish.
     if [ -n "$ui_entry" ] && command -v bun >/dev/null 2>&1; then
       mkdir -p "$work/build"
-      if bun build --compile --target=browser "$dir/$ui_entry" --outdir "$work/build" >/dev/null 2>&1; then
+      : > "$work/empty-bunfig.toml"
+      printf '{}\n' > "$work/empty-tsconfig.json"
+      if (cd "$work/build" && HOME="$work/build" bun build --compile --target=browser --no-install --no-macros --no-env-file --config="$work/empty-bunfig.toml" --tsconfig-override="$work/empty-tsconfig.json" "$dir/$ui_entry" --outdir "$work/build") >/dev/null 2>&1; then
         built=$(find "$work/build" -maxdepth 1 -name '*.html' | head -n 1)
         if [ -n "$built" ]; then
           bundle_bytes=$(wc -c < "$built" | tr -d ' ')
@@ -2315,7 +2360,14 @@ EOF
       if ! (cd "$dir" && ob-sandbox check --loopback); then
         echo "tests: skipped — private loopback sandbox check failed" >&2
         problems=1
-      elif (cd "$dir" && ob-sandbox run --loopback --copy -- bun test) > "$test_log" 2>&1; then
+      elif (
+        cd "$dir"
+        if [ -f /opt/open-bot/empty-bunfig.toml ] && [ -f /opt/open-bot/plugin-server-tsconfig.json ]; then
+          ob-sandbox run --loopback --copy -- bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json test
+        else
+          ob-sandbox run --loopback --copy -- bun --install=disable test
+        fi
+      ) > "$test_log" 2>&1; then
         echo "tests: ok (private loopback)"
       else
         echo "tests: FAILED — first error and summary (private loopback):" >&2
@@ -2359,6 +2411,77 @@ EOF
       exit 1
     fi
     echo "ready: ob-plugin publish $dir (pass --yes when publishing from a script)"
+    ;;
+  compat-test)
+    [ $# -eq 1 ] || { echo "usage: ob-plugin compat-test <dir|plugin-id>" >&2; exit 2; }
+    target="$1"
+    runner="/opt/open-bot/plugin-compat-test.js"
+    [ -f "$runner" ] || { echo "ob-plugin: $runner not available on this desktop" >&2; exit 1; }
+    if [ -d "$target" ]; then
+      dir=$(cd "$target" && pwd)
+      file="$dir/$MANIFEST_FILE"
+      [ -f "$file" ] || { echo "ob-plugin: missing $file" >&2; exit 2; }
+      pid=$(jq -r '.id // empty' "$file")
+      entry_name=$(jq -r '.dashboard.pages.entry // empty' "$file")
+      [ -n "$entry_name" ] || { echo "ob-plugin: plugin has no dashboard.pages.entry" >&2; exit 2; }
+      entry_src=$(jq -r --arg e "$entry_name" '(.files // [])[] | select(.name == $e) | .source' "$file" | head -n 1)
+      if [ -z "$entry_src" ] || [ "${entry_src#/}" != "$entry_src" ] \
+        || printf '%s\n' "$entry_src" | grep -Eq '(^|/)\.\.(/|$)' \
+        || printf '%s\n' "$entry_src" | grep -Eiq '(^|/)node_modules(/|$)|(^|/)(tsconfig\.json|jsconfig\.json|bunfig\.toml|\.bunfig\.toml|package\.json)$'; then
+        echo "ob-plugin: invalid or forbidden entry source $entry_src" >&2
+        exit 2
+      fi
+      real_dir=$(realpath -- "$dir" 2>/dev/null || true)
+      real_entry=$(realpath -- "$dir/$entry_src" 2>/dev/null || true)
+      if [ ! -f "$dir/$entry_src" ] || [ -L "$dir/$entry_src" ] || [ -z "$real_dir" ] || [ -z "$real_entry" ] || [ "${real_entry#"$real_dir"/}" = "$real_entry" ]; then
+        echo "ob-plugin: missing or symlinked entry source $entry_src" >&2
+        exit 2
+      fi
+      (cd "$dir" && ob-sandbox run --timeout 10 --copy -- bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json run "$runner" "./$entry_src" "$pid")
+    else
+      inst=$(request GET "/api/plugins/installed")
+      fail_on_error "$inst"
+      row=$(printf '%s' "$inst" | jq -c --arg id "$target" '.plugins[]? | select(.pluginId == $id)' | head -n 1)
+      [ -n "$row" ] || { echo "ob-plugin: plugin $target is not installed" >&2; exit 1; }
+      entry_name=$(printf '%s' "$row" | jq -r '.manifest.dashboard.pages.entry // empty')
+      [ -n "$entry_name" ] || { echo "ob-plugin: plugin $target has no dashboard.pages.entry" >&2; exit 2; }
+      src_kind=$(printf '%s' "$row" | jq -r '.source // empty')
+      local_path=$(printf '%s' "$row" | jq -r '.localPath // empty')
+      stage=$(mktemp -d /tmp/ob-compat-XXXXXX)
+      trap 'rm -rf "$stage"' EXIT
+      if [ "$src_kind" = "local" ] && [ -n "$local_path" ]; then
+        snap=$(printf '%s' "$row" | jq -r '.reviewSnapshot // empty')
+        root="${snap:-$local_path}"
+        real_root=$(realpath -- "$root" 2>/dev/null || true)
+        [ -n "$real_root" ] && [ -d "$real_root" ] || { echo "ob-plugin: invalid plugin directory $root" >&2; exit 1; }
+        entry_src=$(printf '%s' "$row" | jq -r --arg e "$entry_name" '(.manifest.files // [])[] | select(.name == $e) | .source' | head -n 1)
+        if [ -z "$entry_src" ] || [ "${entry_src#/}" != "$entry_src" ] || printf '%s\n' "$entry_src" | grep -Eq '(^|/)\.\.(/|$)'; then
+          echo "ob-plugin: invalid entry source $entry_src" >&2
+          exit 1
+        fi
+        [ -f "$root/$entry_src" ] && [ ! -L "$root/$entry_src" ] || { echo "ob-plugin: missing entry source $root/$entry_src" >&2; exit 1; }
+        printf '%s' "$row" | jq -r '(.manifest.files // [])[] | .source // empty' | while IFS= read -r rel; do
+          [ -n "$rel" ] || continue
+          [ "${rel#/}" = "$rel" ] || continue
+          printf '%s\n' "$rel" | grep -Eq '(^|/)\.\.(/|$)' && continue
+          printf '%s\n' "$rel" | grep -Eiq '(^|/)node_modules(/|$)|(^|/)(tsconfig\.json|jsconfig\.json|bunfig\.toml|\.bunfig\.toml|package\.json)$' && continue
+          [ -f "$root/$rel" ] && [ ! -L "$root/$rel" ] || continue
+          real_src=$(realpath -- "$root/$rel" 2>/dev/null || true)
+          case "$real_src" in
+            "$real_root"/*)
+              mkdir -p -- "$stage/$(dirname -- "$rel")"
+              cp -f -- "$real_src" "$stage/$rel"
+              ;;
+          esac
+        done
+        (cd "$stage" && ob-sandbox run --timeout 10 --copy -- bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json run "$runner" "./$entry_src" "$target")
+      else
+        bin="/usr/local/bin/ob-plugin-$target-$entry_name"
+        [ -f "$bin" ] && [ ! -L "$bin" ] || { echo "ob-plugin: installed page entry $bin not found" >&2; exit 1; }
+        cp -f -- "$bin" "$stage/entry.js"
+        (cd "$stage" && ob-sandbox run --timeout 10 --copy -- bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json run "$runner" "./entry.js" "$target")
+      fi
+    fi
     ;;
   vendored)
     case "${1:-}" in

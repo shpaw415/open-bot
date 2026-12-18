@@ -1822,13 +1822,13 @@ describe("plugin remove/reinstall orphans", () => {
   test("incompatible marketplace and local installs stop before the first apply phase", async () => {
     for (const source of ["marketplace", "local"] as const) {
       const entry = skillEntry()
-      entry.manifest.compatibility = { minApiVersion: "1.0.1" }
+      entry.manifest.compatibility = { minApiVersion: "1.1.1" }
       const phases: string[] = []
       await expect(applyPluginInstall(db, user(), entry, {
         source,
         localPath: "/home/agent/plugins-create/weather-pro",
         progress: (phase) => phases.push(phase),
-      })).rejects.toThrow(/1\.0\.1.*1\.0\.0/)
+      })).rejects.toThrow(/1\.1\.1.*1\.1\.0/)
       expect(phases).toEqual([])
       expect(db.installedPlugins("a")).toHaveLength(0)
     }
@@ -3527,5 +3527,192 @@ describe("vendored payload proofs on the validate route", () => {
     })
     expect(status).toBe(200)
     expect((body.vendored as { state: string }[])[0]?.state).toBe("verified")
+  })
+})
+
+describe("plugin compat-test route & publicInstalled", () => {
+  let dir: string
+  let db: Db
+  const hub = { emit: () => {} }
+  const testUser = (overrides: Partial<User> = {}): User => ({
+    id: "u1",
+    email: "alice@example.com",
+    passwordHash: "x",
+    role: "user",
+    createdAt: 1,
+    mustChangePassword: false,
+    disabled: false,
+    ...overrides,
+  })
+  const sampleManifest: PluginManifest = {
+    id: "compat-demo",
+    name: "Compat Demo",
+    version: "1.0.0",
+    description: "Compat demo plugin",
+    author: "tester",
+    repo: "owner/compat-demo",
+    category: "utilities",
+    tags: [],
+    compatibility: { minApiVersion: "1.1.0" },
+    files: [{ name: "server.ts", source: "server/server.ts", exec: true }],
+    dashboard: {
+      pages: { entry: "server.ts" },
+    },
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "ob-plugins-compat-"))
+    db = openDatabase(join(dir, "db.sqlite"))
+    db.createInstalledPlugin({
+      id: "inst-compat-1",
+      userId: "u1",
+      pluginId: "compat-demo",
+      version: "1.0.0",
+      manifest: JSON.stringify(sampleManifest),
+      readme: null,
+      enabled: true,
+      applied: JSON.stringify({
+        ...emptyAppliedLog(),
+        usesPluginServer: true,
+        compatTest: {
+          frameworkVersion: "1.1.0",
+          pluginVersion: "1.0.0",
+          ok: false,
+          ranAt: 1700000000000,
+          summary: "1 failed check",
+          failedChecks: ["healthz: expected 200"],
+        },
+      }),
+      createdAt: 1,
+      updatedAt: 1,
+    })
+  })
+
+  afterEach(() => {
+    db.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+
+  test("GET /api/plugins/installed exposes usesPluginServer and compatTest", async () => {
+    const url = new URL("http://control.test/api/plugins/installed")
+    const req = new Request(url, { method: "GET" })
+    const res = await handlePlugins(req, url, db, testUser(), hub)
+    expect(res?.status).toBe(200)
+    const body = (await res?.json()) as {
+      plugins: Array<{
+        pluginId: string
+        usesPluginServer: boolean
+        compatTest: { ok: boolean; failedChecks: string[] } | null
+      }>
+    }
+    const row = body.plugins.find((p) => p.pluginId === "compat-demo")
+    expect(row?.usesPluginServer).toBe(true)
+    expect(row?.compatTest).toMatchObject({
+      ok: false,
+      failedChecks: ["healthz: expected 200"],
+    })
+  })
+
+  test("POST /api/plugins/installed/:id/compat-test enforces session-only, CSRF, and validation", async () => {
+    const url = new URL(
+      "http://control.test/api/plugins/installed/compat-demo/compat-test",
+    )
+
+    // Desktop agent bearer token is refused with 403
+    const agentRes = await handlePlugins(
+      new Request(url, { method: "POST" }),
+      url,
+      db,
+      testUser(),
+      hub,
+      undefined,
+      true,
+    )
+    expect(agentRes?.status).toBe(403)
+
+    // Authorization header is refused with 403
+    const authHdrRes = await handlePlugins(
+      new Request(url, {
+        method: "POST",
+        headers: { authorization: "Bearer some-token" },
+      }),
+      url,
+      db,
+      testUser(),
+      hub,
+      undefined,
+      false,
+    )
+    expect(authHdrRes?.status).toBe(403)
+
+    // Cross-site fetch is refused with 403
+    const crossSiteRes = await handlePlugins(
+      new Request(url, {
+        method: "POST",
+        headers: { "sec-fetch-site": "cross-site" },
+      }),
+      url,
+      db,
+      testUser(),
+      hub,
+      undefined,
+      false,
+    )
+    expect(crossSiteRes?.status).toBe(403)
+
+    // Disabled user is refused with 403
+    const disabledUserRes = await handlePlugins(
+      new Request(url, { method: "POST" }),
+      url,
+      db,
+      testUser({ disabled: true }),
+      hub,
+      undefined,
+      false,
+    )
+    expect(disabledUserRes?.status).toBe(403)
+
+    // Invalid plugin id -> 400
+    const badIdUrl = new URL(
+      "http://control.test/api/plugins/installed/BAD_ID!/compat-test",
+    )
+    const badIdRes = await handlePlugins(
+      new Request(badIdUrl, { method: "POST" }),
+      badIdUrl,
+      db,
+      testUser(),
+      hub,
+      undefined,
+      false,
+    )
+    expect(badIdRes?.status).toBe(400)
+
+    // Missing plugin -> 404
+    const missingUrl = new URL(
+      "http://control.test/api/plugins/installed/not-installed/compat-test",
+    )
+    const missingRes = await handlePlugins(
+      new Request(missingUrl, { method: "POST" }),
+      missingUrl,
+      db,
+      testUser(),
+      hub,
+      undefined,
+      false,
+    )
+    expect(missingRes?.status).toBe(404)
+
+    // Disabled plugin -> 400
+    db.setInstalledPluginEnabled("u1", "compat-demo", false)
+    const disabledPluginRes = await handlePlugins(
+      new Request(url, { method: "POST" }),
+      url,
+      db,
+      testUser(),
+      hub,
+      undefined,
+      false,
+    )
+    expect(disabledPluginRes?.status).toBe(400)
   })
 })

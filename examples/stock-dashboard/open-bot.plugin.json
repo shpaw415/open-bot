@@ -8,6 +8,7 @@
   "repo": "shpaw415/open-bot-plugin-stock-dashboard",
   "category": "utilities",
   "tags": ["example", "dashboard", "stock"],
+  "compatibility": { "minApiVersion": "1.1.0" },
   "permissions": {"notifications":true},
   "files": [
     {"name":"tour.json","source":"tour.json","exec":false},

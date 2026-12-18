@@ -29,7 +29,12 @@ A prompt job pays a full agent turn on every fire — tokens *and* steps, includ
 
 ## Hooks
 
-`hooks[]` (max 8; 20 runs/day/plugin) run a short prompt in a hidden `worker:` thread on `session.idle` or `thread.created`. For reactive automation only — worker threads never re-trigger hooks, so loops are impossible by design. The `message` is a full cold instruction; keep it short.
+`hooks[]` (max 8; 20 runs/day/plugin) react to lifecycle events: `session.idle`, `thread.created`, `user.login`, `user.logout`, `user.online`, `user.offline`, `desktop.start`, `desktop.stop`, `plugin.enable`, `plugin.disable`, and `plugin.configChanged`. Worker threads never re-trigger hooks, so loops are impossible by design.
+
+Pick the cheapest `run` mode:
+- **`run: "endpoint"`** (cheapest when you have a page server): declare `"endpoint": "/openbot/hooks"` (required in manifest `hooks[]` — setting `endpoint` implies `run: "endpoint"` and must match `hooksEndpoint`, which defaults to `"/openbot/hooks"` in `definePluginServer`). Dispatches authenticated JSON `{ event, at, pluginId, presence, sessionId?, folder?, project? }` with dual page + owner tokens directly into `definePluginServer({ hooks: { ... } })` (`server.md`).
+- **`run: "script"` / `"auto"`**: same deterministic bash filter pattern as cron, waking a hidden `worker:` thread only when `[cron-agent]` is emitted.
+- **`run: "both"` / `"prompt"`**: runs a short cold instruction in a hidden `worker:` thread (last resort — keep `message` tight). If the handler inspects presence outside the hook payload, declare `permissions.presence: true` and call `ctx.openbot.user.presence()`.
 
 ## MCP
 

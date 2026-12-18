@@ -1414,4 +1414,15 @@ describe("vendored payload files in the review", () => {
       "--- data.json (installed as ob-plugin-weather-pro-data.json) ---",
     ])
   })
+
+  test("security system prompt carries @open-bot/plugin-server anti-bypass and selfTest rules", () => {
+    const request = glmReviewRequest("review this plugin")
+    const sys = String(request.messages[0]?.content ?? "")
+    expect(sys).toContain('"@open-bot/plugin-server"')
+    expect(sys).toContain('"@open-bot/plugin-server/*"')
+    expect(sys).toContain("SOLE HTTP/WebSocket listener")
+    expect(sys).toContain("OPEN_BOT_PLUGIN_COMPAT_MODE")
+    expect(sys).toContain("selfTest(t)")
+    expect(sys).toContain(".bunfig.toml")
+  })
 })

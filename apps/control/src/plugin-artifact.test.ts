@@ -302,4 +302,110 @@ describe("#384 frozen multi-file page server bundling", () => {
       rmSync(join(tarball, ".."), { recursive: true, force: true })
     }
   })
+
+  test("rejects tsconfig.json, .bunfig.toml, package.json, and @open-bot/plugin-server/* subpaths; tracks usesPluginServer", () => {
+    for (const badFile of ["tsconfig.json", ".bunfig.toml", "bunfig.toml", "package.json"]) {
+      const tarball = packTree({
+        "server/server.ts": "console.log('hi')\n",
+        [badFile]: "{}\n",
+      })
+      try {
+        expect(() =>
+          extractPluginFiles(
+            tarball,
+            [
+              { name: "server.ts", source: "server/server.ts", exec: true },
+              { name: "cfg", source: badFile, exec: false },
+            ],
+            null,
+            "server.ts",
+          ),
+        ).toThrow(/forbidden runtime\/bundler configuration/)
+      } finally {
+        rmSync(join(tarball, ".."), { recursive: true, force: true })
+      }
+    }
+
+    const subpathTar = packTree({
+      "server/server.ts": `import { x } from "@open-bot/plugin-server/spoof"\nconsole.log(x)\n`,
+    })
+    try {
+      expect(() =>
+        extractPluginFiles(
+          subpathTar,
+          [{ name: "server.ts", source: "server/server.ts", exec: true }],
+          null,
+          "server.ts",
+        ),
+      ).toThrow(/subpath import.*forbidden/)
+    } finally {
+      rmSync(join(subpathTar, ".."), { recursive: true, force: true })
+    }
+
+    const frameworkTar = packTree({
+      "server/server.ts": `import { definePluginServer, servePlugin } from "@open-bot/plugin-server"\nexport const app = definePluginServer({ routes: { "GET /api/ok": () => Response.json({ ok: 1 }) } })\nif (import.meta.main) await servePlugin(app)\n`,
+    })
+    try {
+      const files = extractPluginFiles(
+        frameworkTar,
+        [{ name: "server.ts", source: "server/server.ts", exec: true }],
+        null,
+        "server.ts",
+      )
+      expect(files[0]?.usesPluginServer).toBe(true)
+      expect(files[0]?.content).toContain("@open-bot/plugin-server")
+    } finally {
+      rmSync(join(frameworkTar, ".."), { recursive: true, force: true })
+    }
+  })
+
+  test("rejects tarball symlinks and intermediate directory symlinks in files[] and dashboard UI", () => {
+    // 1. Intermediate directory symlink escaping the archive in files[]
+    const base1 = mkdtempSync(join(tmpdir(), "ob-art-sym-"))
+    const tar1 = join(base1, "pkg.tgz")
+    try {
+      const root = join(base1, "repo-v1")
+      mkdirSync(root, { recursive: true })
+      Bun.spawnSync(["ln", "-s", "/etc", join(root, "server")])
+      const pack = Bun.spawnSync(["tar", "-czf", tar1, "-C", base1, "repo-v1"])
+      expect(pack.exitCode).toBe(0)
+      expect(() =>
+        extractPluginFiles(
+          tar1,
+          [{ name: "passwd", source: "server/passwd", exec: false }],
+          null,
+          null,
+        ),
+      ).toThrow(/not in the plugin artifact/)
+    } finally {
+      rmSync(base1, { recursive: true, force: true })
+    }
+
+    // 2. UI entry importing a symlinked asset pointing outside the archive
+    const base2 = mkdtempSync(join(tmpdir(), "ob-ui-sym-"))
+    const tar2 = join(base2, "pkg.tgz")
+    const outsideSecret = join(base2, "outside.js")
+    writeFileSync(outsideSecret, "export const secret = 'LEAKED'\n")
+    try {
+      const root = join(base2, "repo-v1")
+      mkdirSync(join(root, "ui"), { recursive: true })
+      writeFileSync(
+        join(root, "ui/index.html"),
+        '<!doctype html><script type="module" src="./leak.js"></script>\n',
+      )
+      Bun.spawnSync(["ln", "-s", outsideSecret, join(root, "ui/leak.js")])
+      const pack = Bun.spawnSync(["tar", "-czf", tar2, "-C", base2, "repo-v1"])
+      expect(pack.exitCode).toBe(0)
+      expect(() =>
+        extractPluginFiles(
+          tar2,
+          [{ name: "index.html", source: "ui/index.html", exec: false }],
+          "ui/index.html",
+          null,
+        ),
+      ).toThrow(/symlink|outside plugin archive/)
+    } finally {
+      rmSync(base2, { recursive: true, force: true })
+    }
+  })
 })

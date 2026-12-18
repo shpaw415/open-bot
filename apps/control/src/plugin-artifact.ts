@@ -6,12 +6,13 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import type { Db } from "@open-bot/db"
 import { isDevVersion, type PluginFile } from "@open-bot/plugin-kit"
 import { dataDir, marketplaceToken, marketplaceUrl } from "./env"
@@ -147,6 +148,28 @@ export type PluginArtifactFile = {
   name: string
   content: string
   exec: boolean
+  usesPluginServer?: boolean
+}
+
+const FORBIDDEN_BUILD_CONFIG_BASENAMES = new Set([
+  "tsconfig.json",
+  "jsconfig.json",
+  "bunfig.toml",
+  ".bunfig.toml",
+  "package.json",
+])
+
+export function forbiddenPageBuildSource(source: string): string | null {
+  const normalized = source.replace(/\\/g, "/").replace(/^\/+/, "")
+  const segments = normalized.split("/").filter(Boolean)
+  if (segments.some((seg) => seg.toLowerCase() === "node_modules")) {
+    return `file ${source} cannot live inside node_modules`
+  }
+  const base = segments[segments.length - 1]?.toLowerCase() ?? ""
+  if (FORBIDDEN_BUILD_CONFIG_BASENAMES.has(base)) {
+    return `file ${source} is a forbidden runtime/bundler configuration file`
+  }
+  return null
 }
 
 // The installed name of the built dashboard UI (manifest dashboard.pages.ui):
@@ -192,20 +215,22 @@ export function extractPluginFiles(
       )
     }
     const root = join(dir, rootName)
-    if (!statSync(root).isDirectory()) {
+    if (lstatSync(root).isSymbolicLink() || !statSync(root).isDirectory()) {
       throw new HttpError(
         502,
         "plugin artifact has an unexpected layout",
         "artifact_layout",
       )
     }
+    const realRoot = realpathSync(root)
     const staged = files.map((file) => {
       const source = join(root, file.source)
       if (
         !source.startsWith(`${root}/`) ||
         !existsSync(source) ||
         lstatSync(source).isSymbolicLink() ||
-        !statSync(source).isFile()
+        !statSync(source).isFile() ||
+        !realpathSync(source).startsWith(`${realRoot}/`)
       ) {
         throw new HttpError(
           404,
@@ -227,9 +252,14 @@ export function extractPluginFiles(
       name: item.name,
       content:
         bundledServer !== null && item.name === pageEntry
-          ? bundledServer
+          ? bundledServer.content
           : item.content,
       exec: item.exec,
+      ...(bundledServer !== null &&
+      item.name === pageEntry &&
+      bundledServer.usesPluginServer
+        ? { usesPluginServer: true }
+        : {}),
     }))
     if (uiSource) resolved.push(buildPluginUi(root, uiSource))
     return resolved
@@ -238,15 +268,22 @@ export function extractPluginFiles(
   }
 }
 
+export type BuiltPluginPageServer = {
+  content: string
+  usesPluginServer: boolean
+}
+
 // Bundles a frozen plugin's page-server entry (and any relative modules it
 // imports from declared `files[]`) into a single self-contained JS module so
 // flat `/usr/local/bin/ob-plugin-<id>-<name>` installs never fail to resolve
 // relative imports (#384). Stages ONLY declared `files[]` so unreviewed repo
-// files can never be smuggled into the bundle.
+// files can never be smuggled into the bundle, blocks runtime/bundler config
+// shadowing (tsconfig.json, jsconfig.json, bunfig.toml, .bunfig.toml,
+// package.json, node_modules), and verifies metafile inputs + imports.
 export function buildPluginPageServer(
   files: { name: string; source: string; content: string; exec?: boolean }[],
   entryName: string,
-): string {
+): BuiltPluginPageServer {
   const entry = files.find((f) => f.name === entryName)
   if (!entry) {
     throw new HttpError(
@@ -255,10 +292,17 @@ export function buildPluginPageServer(
       "artifact_file",
     )
   }
+  for (const file of files) {
+    const issue = forbiddenPageBuildSource(file.source)
+    if (issue) {
+      throw new HttpError(400, issue, "page_build_failed")
+    }
+  }
   const stage = mkdtempSync(join(tmpdir(), "ob-page-build-"))
   try {
     const srcRoot = join(stage, "src")
     mkdirSync(srcRoot, { recursive: true })
+    const declaredSources = new Set<string>()
     for (const file of files) {
       const dest = join(srcRoot, file.source)
       if (!dest.startsWith(`${srcRoot}/`)) {
@@ -270,7 +314,16 @@ export function buildPluginPageServer(
       }
       mkdirSync(dirname(dest), { recursive: true })
       writeFileSync(dest, file.content, "utf8")
+      declaredSources.add(
+        `src/${file.source.replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "")}`,
+      )
     }
+    const emptyTsconfig = join(stage, "empty-tsconfig.json")
+    const emptyBunfig = join(stage, "empty-bunfig.toml")
+    const metaFile = join(stage, "meta.json")
+    writeFileSync(emptyTsconfig, "{}\n", "utf8")
+    writeFileSync(emptyBunfig, "\n", "utf8")
+
     const stagedEntry = join(srcRoot, entry.source)
     const outFile = join(stage, "out.js")
     const build = Bun.spawnSync(
@@ -279,10 +332,14 @@ export function buildPluginPageServer(
         "build",
         "--target=bun",
         "--packages=external",
+        "--external=@open-bot/plugin-server",
         "--external=*.html",
         "--no-macros",
         "--no-env-file",
         "--no-install",
+        `--config=${emptyBunfig}`,
+        `--tsconfig-override=${emptyTsconfig}`,
+        `--metafile=${metaFile}`,
         stagedEntry,
         "--outfile",
         outFile,
@@ -302,10 +359,49 @@ export function buildPluginPageServer(
         "page_build_failed",
       )
     }
-    if (!existsSync(outFile)) {
+    if (!existsSync(outFile) || !existsSync(metaFile)) {
       throw new HttpError(
         502,
         "the dashboard page server build produced no output",
+        "page_build_failed",
+      )
+    }
+    let usesPluginServer = false
+    try {
+      const meta = JSON.parse(readFileSync(metaFile, "utf8")) as {
+        inputs?: Record<
+          string,
+          { imports?: { path?: string; external?: boolean }[] }
+        >
+      }
+      for (const [inputKey, info] of Object.entries(meta.inputs ?? {})) {
+        const normalizedKey = inputKey.replace(/\\/g, "/").replace(/^\.\//, "")
+        if (!normalizedKey.startsWith("src/") || !declaredSources.has(normalizedKey)) {
+          throw new HttpError(
+            400,
+            `page server build referenced undeclared input: ${normalizedKey}`,
+            "page_build_failed",
+          )
+        }
+        for (const imp of info?.imports ?? []) {
+          const p = imp.path ?? ""
+          if (p.startsWith("@open-bot/plugin-server/")) {
+            throw new HttpError(
+              400,
+              `subpath import "${p}" from @open-bot/plugin-server is forbidden`,
+              "page_build_failed",
+            )
+          }
+          if (p === "@open-bot/plugin-server" && imp.external === true) {
+            usesPluginServer = true
+          }
+        }
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error
+      throw new HttpError(
+        502,
+        "could not verify page server build metadata",
         "page_build_failed",
       )
     }
@@ -324,7 +420,7 @@ export function buildPluginPageServer(
         "page_build_size",
       )
     }
-    return content
+    return { content, usesPluginServer }
   } finally {
     rmSync(stage, { recursive: true, force: true })
   }
@@ -403,11 +499,14 @@ export function fixUiScriptOrder(html: string): string {
 // build is static (no code runs), so untrusted frontend sources are safe to
 // bundle — the same property the security review relies on reading them.
 function buildPluginUi(root: string, uiSource: string): PluginArtifactFile {
+  const realRoot = realpathSync(root)
   const entry = join(root, uiSource)
   if (
     !entry.startsWith(`${root}/`) ||
     !existsSync(entry) ||
-    !statSync(entry).isFile()
+    lstatSync(entry).isSymbolicLink() ||
+    !statSync(entry).isFile() ||
+    !realpathSync(entry).startsWith(`${realRoot}/`)
   ) {
     throw new HttpError(
       404,
@@ -417,6 +516,11 @@ function buildPluginUi(root: string, uiSource: string): PluginArtifactFile {
   }
   const out = mkdtempSync(join(tmpdir(), "ob-ui-build-"))
   try {
+    const emptyTsconfig = join(out, "empty-tsconfig.json")
+    const emptyBunfig = join(out, "empty-bunfig.toml")
+    const metaFile = join(out, "meta.json")
+    writeFileSync(emptyTsconfig, "{}\n", "utf8")
+    writeFileSync(emptyBunfig, "\n", "utf8")
     // process.execPath is the control container's own bun — no PATH lookup.
     const build = Bun.spawnSync(
       [
@@ -424,11 +528,17 @@ function buildPluginUi(root: string, uiSource: string): PluginArtifactFile {
         "build",
         "--compile",
         "--target=browser",
+        "--no-install",
+        "--no-macros",
+        "--no-env-file",
+        `--config=${emptyBunfig}`,
+        `--tsconfig-override=${emptyTsconfig}`,
+        `--metafile=${metaFile}`,
         entry,
         "--outdir",
         out,
       ],
-      { timeout: UI_BUILD_TIMEOUT_MS },
+      { cwd: out, env: { HOME: out }, timeout: UI_BUILD_TIMEOUT_MS },
     )
     if (build.exitCode !== 0) {
       const detail =
@@ -438,6 +548,44 @@ function buildPluginUi(root: string, uiSource: string): PluginArtifactFile {
         `could not build the dashboard UI (${uiSource}): ${detail.slice(0, 400)}`,
         "ui_build_failed",
       )
+    }
+    if (!existsSync(metaFile)) {
+      throw new HttpError(
+        502,
+        `dashboard UI build did not emit metafile for ${uiSource}`,
+        "ui_build_failed",
+      )
+    }
+    const meta = JSON.parse(readFileSync(metaFile, "utf8")) as {
+      inputs?: Record<string, unknown>
+    }
+    for (const inputKey of Object.keys(meta.inputs ?? {})) {
+      const resolvedInput = resolve(out, inputKey)
+      let realInput = ""
+      try {
+        if (lstatSync(resolvedInput).isSymbolicLink()) {
+          throw new HttpError(
+            400,
+            `dashboard UI build referenced symlink outside plugin archive: ${inputKey}`,
+            "ui_build_failed",
+          )
+        }
+        realInput = realpathSync(resolvedInput)
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        throw new HttpError(
+          400,
+          `dashboard UI build referenced unreadable input: ${inputKey}`,
+          "ui_build_failed",
+        )
+      }
+      if (!realInput.startsWith(`${realRoot}/`) && realInput !== realRoot) {
+        throw new HttpError(
+          400,
+          `dashboard UI build referenced file outside plugin archive: ${inputKey}`,
+          "ui_build_failed",
+        )
+      }
     }
     const produced = readdirSync(out).filter((name) => name.endsWith(".html"))
     if (produced.length !== 1) {

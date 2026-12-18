@@ -861,6 +861,15 @@ export type Project = {
   createdAt: number
 }
 
+export type PluginCompatTestReceipt = {
+  frameworkVersion: string
+  pluginVersion: string
+  ranAt: number
+  ok: boolean
+  summary: string
+  failedChecks?: string[]
+}
+
 export type PluginAppliedLog = {
   review?: { snapshot: string; revision: string }
   personaIds: string[]
@@ -872,6 +881,10 @@ export type PluginAppliedLog = {
   agentsMd?: boolean
   configGuide?: boolean
   tours?: unknown[]
+  /** True when the plugin's page server imports @open-bot/plugin-server or declares minApiVersion >= 1.1.0. */
+  usesPluginServer?: boolean
+  /** Cached result of the sandboxed post-update/on-demand framework compatibility test. */
+  compatTest?: PluginCompatTestReceipt
   /** Frozen installation payload; never reload an authorized adapter from the desktop. */
   inferenceAdapters?: Record<string, string>
   init?: { ranAt: number; ok: boolean; output: string }
@@ -4550,6 +4563,58 @@ export function openDatabase(path: string) {
           ),
         )
         .run()
+    },
+    /**
+     * Atomically merges `applied.compatTest` onto the current row inside a
+     * synchronous SQLite transaction, aborting if the install was disabled,
+     * deleted, upgraded, or had its review revision changed while the sandbox
+     * test was running.
+     */
+    setInstalledPluginCompatTest(
+      userId: string,
+      pluginId: string,
+      expected: {
+        rowId: string
+        version: string
+        reviewRevision?: string | null
+      },
+      receipt: PluginCompatTestReceipt,
+    ): boolean {
+      return orm.transaction((tx) => {
+        const current = tx
+          .select()
+          .from(installedPlugins)
+          .where(
+            and(
+              eq(installedPlugins.userId, userId),
+              eq(installedPlugins.pluginId, pluginId),
+            ),
+          )
+          .get()
+        if (!current || !current.enabled) return false
+        if (current.id !== expected.rowId || current.version !== expected.version) {
+          return false
+        }
+        const mapped = mapInstalledPlugin(current)
+        if (!mapped) return false
+        const currentRev = mapped.applied.review?.revision ?? null
+        const expectedRev = expected.reviewRevision ?? null
+        if (currentRev !== expectedRev) return false
+        const nextApplied: PluginAppliedLog = {
+          ...mapped.applied,
+          compatTest: receipt,
+        }
+        tx.update(installedPlugins)
+          .set({ applied: JSON.stringify(nextApplied), updatedAt: Date.now() })
+          .where(
+            and(
+              eq(installedPlugins.userId, userId),
+              eq(installedPlugins.pluginId, pluginId),
+            ),
+          )
+          .run()
+        return true
+      })
     },
     deleteInstalledPlugin(userId: string, pluginId: string) {
       if (!this.installedPlugin(userId, pluginId)) return false

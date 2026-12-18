@@ -1,8 +1,6 @@
-// The reference plugin models the guard its own documentation mandates: the
-// control plane injects the page token on every proxied request, and nothing
-// beyond /healthz answers without it — except /api/notes, which also takes the
-// exact owner token so the desktop agent can exercise the server-side database
-// read on an installed copy (no command prints the page token).
+// Reference plugin server tests: built on @open-bot/plugin-server, every
+// route defaults to owner-only auth (x-open-bot-owner-token), rejecting
+// unauthenticated calls with 401 and page-token-only (/hooks) calls with 403.
 //
 // The servers run in their own processes and are asked over node:http on
 // purpose. In a whole-repository `bun test` an earlier file may have replaced
@@ -15,10 +13,8 @@ import { join } from "node:path"
 const token = "a".repeat(64)
 const owner = "c".repeat(64)
 
-type Server = { child: Subprocess; port: number }
+type Server = { child: Bun.Subprocess; port: number }
 
-// A fresh port per server: another server of this example must not answer
-// for it.
 function start(extraEnv: Record<string, string>): Server {
   const port = 20_000 + Math.floor(Math.random() * 20_000)
   const child = Bun.spawn(["bun", join(import.meta.dir, "server.ts")], {
@@ -26,10 +22,7 @@ function start(extraEnv: Record<string, string>): Server {
       ...process.env,
       OPEN_BOT_PAGE_PORT: String(port),
       OPEN_BOT_PAGE_TOKEN: token,
-      // The checkout branch of the "/" route: the HTML import, not a bundle.
       OPEN_BOT_PAGE_UI: "",
-      // No control plane here: the plugin database is reachable only from a
-      // running desktop, so the server-side read must refuse, not hang.
       OPEN_BOT_CONTROL_URL: "http://127.0.0.1:9",
       ...extraEnv,
     },
@@ -68,19 +61,18 @@ async function waitForServer(server: Server) {
     await Bun.sleep(50)
   }
   throw new Error(
-    `server did not come up:\n${await new Response(server.child.stderr).text()}`,
+    `server did not come up:\n${await new Response(server.child.stderr as ReadableStream).text()}`,
   )
 }
 
-// An installed server: both tokens configured.
 const installed = start({ OPEN_BOT_PAGE_OWNER_TOKEN: owner })
-// A server started without an owner token: nothing may lean on one.
 const noOwner = start({ OPEN_BOT_PAGE_OWNER_TOKEN: "" })
 
 const withToken = { "x-open-bot-page-token": token }
 const withOwner = { "x-open-bot-owner-token": owner }
+const withBoth = { ...withToken, ...withOwner }
 
-test("healthz is open and every other route needs the exact page token", async () => {
+test("healthz is open and owner-default routes require the owner token", async () => {
   await waitForServer(installed)
 
   expect(await status(installed, "GET", "/api/summary")).toBe(401)
@@ -91,11 +83,10 @@ test("healthz is open and every other route needs the exact page token", async (
       "x-open-bot-page-token": "b".repeat(64),
     }),
   ).toBe(401)
-  // The owner proof opens /api/notes only.
-  expect(await status(installed, "GET", "/api/summary", withOwner)).toBe(401)
 
-  expect(await status(installed, "GET", "/api/summary", withToken)).toBe(200)
-  expect(await status(installed, "GET", "/mentions", withToken)).toBe(200)
+  // Page token alone (public /hooks) is refused with 403 on owner-default routes.
+  expect(await status(installed, "GET", "/api/summary", withToken)).toBe(403)
+  expect(await status(installed, "GET", "/mentions", withToken)).toBe(403)
   expect(
     await status(
       installed,
@@ -104,9 +95,21 @@ test("healthz is open and every other route needs the exact page token", async (
       { ...withToken, "content-type": "application/json" },
       JSON.stringify({ name: "Screw", qty: 3 }),
     ),
+  ).toBe(403)
+
+  // Owner token (or both dashboard tokens) reaches all owner routes.
+  expect(await status(installed, "GET", "/api/summary", withOwner)).toBe(200)
+  expect(await status(installed, "GET", "/mentions", withBoth)).toBe(200)
+  expect(
+    await status(
+      installed,
+      "POST",
+      "/api/items",
+      { ...withBoth, "content-type": "application/json" },
+      JSON.stringify({ name: "Screw", qty: 3 }),
+    ),
   ).toBe(201)
-  // The seeded items are ids 1-3, so the one just added is 4.
-  expect(await status(installed, "DELETE", "/api/items/4", withToken)).toBe(200)
+  expect(await status(installed, "DELETE", "/api/items/4", withBoth)).toBe(200)
 
   // Still closed after the guarded calls.
   expect(await status(installed, "GET", "/api/items")).toBe(401)
@@ -115,22 +118,17 @@ test("healthz is open and every other route needs the exact page token", async (
 test("the notes page and its server-side database read", async () => {
   const badge = "/api/action-badge?action=open-notes"
   expect(await status(installed, "GET", badge)).toBe(401)
-  expect(await status(installed, "GET", badge, withOwner)).toBe(401)
-  expect(await status(installed, "GET", badge, withToken)).toBe(400)
-  // The page a chat action opens: the same bundle, on /notes. The static
-  // page shells ("/" and "/notes") are served before fetch(); every data
-  // route behind them needs a credential.
+  expect(await status(installed, "GET", badge, withToken)).toBe(403)
+  expect(await status(installed, "GET", badge, withOwner)).toBe(204)
   expect(await status(installed, "GET", "/notes")).toBe(200)
 
-  // The page server reads the plugin's database through the control plane;
-  // which conversation is the page's statement (the frame bridge's header).
-  expect(await status(installed, "GET", "/api/notes", withToken)).toBe(400)
+  expect(await status(installed, "GET", "/api/notes", withToken)).toBe(403)
   expect(
     await status(installed, "GET", "/api/notes", {
       ...withToken,
       "x-open-bot-thread": "ses_1",
     }),
-  ).toBe(502)
+  ).toBe(403)
   expect(await status(installed, "GET", "/api/notes")).toBe(401)
   expect(
     await status(installed, "GET", "/api/notes", {
@@ -141,9 +139,6 @@ test("the notes page and its server-side database read", async () => {
 })
 
 test("the exact owner token reaches the database read on an installed server", async () => {
-  // What `ob-plugin owner-token <id>` prints lets the desktop agent exercise
-  // the route: past the guard, then the control plane's answer (unreachable
-  // here, so the route's own failure — never a hang, never empty data).
   expect(await status(installed, "GET", "/api/notes", withOwner)).toBe(400)
   expect(
     await status(installed, "GET", "/api/notes", {
@@ -156,7 +151,6 @@ test("the exact owner token reaches the database read on an installed server", a
 test("without a configured owner token the header opens nothing", async () => {
   await waitForServer(noOwner)
 
-  // Not "open while none is configured": the page token is still required.
   expect(await status(noOwner, "GET", "/api/notes")).toBe(401)
   expect(
     await status(noOwner, "GET", "/api/notes", {
@@ -171,11 +165,10 @@ test("without a configured owner token the header opens nothing", async () => {
     }),
   ).toBe(401)
   expect(await status(noOwner, "GET", "/api/summary", withOwner)).toBe(401)
-  expect(await status(noOwner, "GET", "/api/notes", withToken)).toBe(400)
+  expect(await status(noOwner, "GET", "/api/notes", withToken)).toBe(403)
 })
 
-test("live WebSocket requires both page and owner tokens and pushes updates", async () => {
-  // Missing page token -> 401; page token without owner token -> 403.
+test("live WebSocket requires owner auth and pushes updates", async () => {
   expect(
     await status(installed, "GET", "/api/live", {
       upgrade: "websocket",
@@ -189,6 +182,7 @@ test("live WebSocket requires both page and owner tokens and pushes updates", as
       connection: "Upgrade",
     }),
   ).toBe(403)
+  // Present-but-invalid owner token (when OPEN_BOT_PAGE_OWNER_TOKEN="") fails closed with 401.
   expect(
     await status(noOwner, "GET", "/api/live", {
       ...withToken,
@@ -196,7 +190,7 @@ test("live WebSocket requires both page and owner tokens and pushes updates", as
       upgrade: "websocket",
       connection: "Upgrade",
     }),
-  ).toBe(403)
+  ).toBe(401)
 
   const Socket = WebSocket as typeof WebSocket & {
     new (url: string, options: { headers: Record<string, string> }): WebSocket
@@ -215,7 +209,6 @@ test("live WebSocket requires both page and owner tokens and pushes updates", as
   const parsed = JSON.parse(first) as { items: { name: string }[] }
   expect(parsed.items.length).toBeGreaterThanOrEqual(3)
 
-  // Oversized client message is closed with 1009.
   const closedCode = await new Promise<number>((resolve) => {
     ws.addEventListener("close", (event) => resolve(event.code), { once: true })
     ws.send("x".repeat(5000))

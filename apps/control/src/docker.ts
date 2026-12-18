@@ -3478,6 +3478,7 @@ export type PluginToolFile = {
   name: string
   content: string
   exec: boolean
+  usesPluginServer?: boolean
 }
 
 // First sha256-looking token of a `sha256sum` output line, lowercased.

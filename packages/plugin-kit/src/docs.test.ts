@@ -471,8 +471,8 @@ describe("docs drift", () => {
     expect(card).toContain("export function openbotStub(")
     expect(card).toContain("manifest.dashboard.database.tables")
     expect(card).toContain("setThread(")
-    // The owner guard is the exact token only — stated, and what the
-    // reference plugin runs.
+    // The owner guard is the exact token only — stated in panels.md for raw
+    // servers, and enforced by @open-bot/plugin-server in the reference plugin.
     const exact =
       /expectedOwner !== "" &&\s+expectedOwner !== "dev-preview" &&\s+req\.headers\.get\("x-open-bot-owner-token"\) === expectedOwner/
     expect(card).toContain("authorized(req) ||")
@@ -482,7 +482,9 @@ describe("docs drift", () => {
       join(repoRoot, "examples/stock-dashboard/server/server.ts"),
       "utf8",
     )
-    expect(example).toMatch(exact)
+    expect(example).toContain('from "@open-bot/plugin-server"')
+    expect(example).toContain("definePluginServer(")
+    expect(example).toContain("servePlugin(")
     // The seed working rules and the creator's trigger name the surface.
     const seedAgents = readFileSync(
       join(repoRoot, "images/opencode/seed/AGENTS.md"),
@@ -704,7 +706,7 @@ describe("docs drift", () => {
       cliSource.indexOf("\n  search)"),
     )
     cites(doctor, "ob-sandbox check --loopback")
-    cites(doctor, "ob-sandbox run --loopback --copy -- bun test")
+    cites(doctor, "ob-sandbox run --loopback --copy -- bun --install=disable")
     cites(doctor, "possible personal information in plugin files")
     cites(doctor, "bun build --compile --target=browser")
     cites(pluginSkill, "the plugin's own `bun test`")
@@ -752,23 +754,17 @@ describe("docs drift", () => {
     cites(pluginPages, "`?secret=` still works but is deprecated")
   })
 
-  test("the reference plugin and the skill's example model the page-token guard", () => {
+  test("the reference plugin uses @open-bot/plugin-server and the skill's raw example models the page-token guard", () => {
     const example = readFileSync(
       join(repoRoot, "examples/stock-dashboard/server/server.ts"),
       "utf8",
     )
-    cites(example, 'req.headers.get("x-open-bot-page-token") === expectedToken')
+    cites(example, 'from "@open-bot/plugin-server"')
+    cites(example, "definePluginServer(")
+    cites(example, '"GET /api/notes"')
     cites(
       pluginPages,
       'if (!authorized(req)) return new Response("unauthorized", { status: 401 })',
-    )
-    // The reference plugin's one wider route: its server-side database read
-    // takes the exact owner token beside the page token; every other route
-    // still refuses without the page token.
-    cites(example, 'if (url.pathname !== "/api/notes" && !authorized(req))')
-    cites(
-      example,
-      'req.headers.get("x-open-bot-owner-token") === expectedOwner',
     )
   })
 
@@ -945,7 +941,7 @@ describe("docs drift", () => {
     expect(pluginPages).toContain("x-open-bot-page-token")
     expect(pluginPages).toContain("x-open-bot-owner-token")
     expect(mdx).toContain("capped at 32 per plugin")
-    expect(cli).toContain('if (url.pathname === "/api/ws")')
+    expect(cli).toContain('"/api/ws"')
     expect(cli).toContain('new URL("api/ws", document.baseURI)')
   })
 
@@ -970,13 +966,15 @@ describe("docs drift", () => {
       "utf8",
     )
 
-    for (const src of [
-      cli,
-      stockServer,
-      floatingServer,
-      pluginPages,
-      payloads,
-    ]) {
+    // Scaffold and reference examples delegate auth/CORS/development:false to
+    // the host-provided @open-bot/plugin-server framework.
+    for (const src of [cli, stockServer, floatingServer]) {
+      expect(src).toContain('from "@open-bot/plugin-server"')
+      expect(src).toContain("definePluginServer(")
+      expect(src).toContain("servePlugin(")
+    }
+    // Legacy raw Bun.serve reference cards keep explicit CORS/OPTIONS guidance.
+    for (const src of [pluginPages, payloads]) {
       expect(src).toContain("const withCors =")
       expect(src).toContain('if (req.method === "OPTIONS")')
       expect(src).toContain("development: false")
@@ -984,7 +982,7 @@ describe("docs drift", () => {
     expect(pagesTheme).toContain("withCors()")
     expect(pagesTheme).toContain("Origin: null")
     expect(pagesTheme).toContain("Access-Control-Allow-Credentials: true")
-    expect(review).toContain("withCors()")
-    expect(review).toContain("Access-Control-Allow-Credentials: true")
+    expect(review).toContain("@open-bot/plugin-server")
+    expect(review).toContain("non-credentialed wildcard CORS")
   })
 })

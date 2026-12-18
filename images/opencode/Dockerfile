@@ -1,17 +1,21 @@
-FROM oven/bun:1.4 AS plugin-dev-build
+FROM oven/bun:1.4.5 AS plugin-dev-build
 WORKDIR /build
 COPY packages/plugin-kit/ packages/plugin-kit/
+COPY packages/plugin-server/ packages/plugin-server/
 COPY packages/nav-dom/ packages/nav-dom/
 COPY apps/control/src/plugin-frame-bridge.ts apps/control/src/plugin-frame-proxy.ts apps/control/src/plugin-db-engine.ts apps/control/src/plugin-db-process.ts apps/control/src/
 COPY apps/control/src/plugin-artifact.ts apps/control/src/env.ts apps/control/src/http-error.ts apps/control/src/
 COPY apps/web/src/plugin-storage.ts apps/web/src/
-COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/
-# Resolve the dependency-free workspace package without installing the monorepo.
-RUN mkdir -p node_modules/@open-bot \
+COPY scripts/plugin-dev.ts scripts/plugin-dev-shell.ts scripts/preview-frame.ts scripts/plugin-compat-test.ts scripts/
+# Resolve the dependency-free workspace packages without installing the monorepo.
+RUN mkdir -p node_modules/@open-bot /build/plugin-server \
     && ln -s /build/packages/plugin-kit node_modules/@open-bot/plugin-kit \
+    && ln -s /build/packages/plugin-server node_modules/@open-bot/plugin-server \
     && ln -s /build/packages/nav-dom node_modules/@open-bot/nav-dom \
     && bun build --target=bun scripts/plugin-dev.ts --outfile /build/plugin-dev.js \
-    && bun build --target=bun scripts/preview-frame.ts --outfile /build/preview-frame.js
+    && bun build --target=bun scripts/preview-frame.ts --outfile /build/preview-frame.js \
+    && bun build --target=bun packages/plugin-server/src/index.ts --outfile /build/plugin-server/index.js \
+    && bun build --target=bun --external=@open-bot/plugin-server scripts/plugin-compat-test.ts --outfile /build/plugin-compat-test.js
 
 FROM debian:bookworm-slim
 
@@ -79,9 +83,10 @@ RUN arch=$(dpkg --print-architecture) \
 RUN version="$(opencode --version)" && test -n "$version" \
     && npm install --prefix /opt/open-bot/plugin-deps --ignore-scripts --no-audit --no-fund --save-exact "@opencode-ai/plugin@$version"
 
-RUN curl -fsSL https://bun.sh/install | bash \
+RUN curl -fsSL https://bun.sh/install | bash -s "bun-v1.4.5" \
     && cp /root/.bun/bin/bun /usr/local/bin/bun \
     && chmod 755 /usr/local/bin/bun \
+    && test "$(bun --version)" = "1.4.5" \
     && mkdir -p /opt/cf-ai \
     && cd /opt/cf-ai \
     && bun add cloudflare-ai-worker-cli \
@@ -150,6 +155,28 @@ COPY scripts/ob-config.sh /usr/local/bin/ob-config
 COPY scripts/ob-plugin.sh /usr/local/bin/ob-plugin
 COPY --from=plugin-dev-build /build/plugin-dev.js /opt/open-bot/plugin-dev.js
 COPY --from=plugin-dev-build /build/preview-frame.js /opt/open-bot/preview-frame.js
+COPY --from=plugin-dev-build /build/plugin-compat-test.js /opt/open-bot/plugin-compat-test.js
+COPY --from=plugin-dev-build /build/plugin-server/index.js /opt/open-bot/node_modules/@open-bot/plugin-server/index.js
+COPY packages/plugin-server/dist/index.d.ts /opt/open-bot/node_modules/@open-bot/plugin-server/index.d.ts
+RUN printf '{"name":"@open-bot/plugin-server","version":"1.1.0","type":"module","main":"./index.js","types":"./index.d.ts","exports":{".":{"types":"./index.d.ts","default":"./index.js"}}}\n' \
+      > /opt/open-bot/node_modules/@open-bot/plugin-server/package.json \
+    && printf 'throw new Error("Subpath imports from @open-bot/plugin-server/* are forbidden");\n' \
+      > /opt/open-bot/plugin-server-forbidden.ts \
+    && printf '{"compilerOptions":{"jsx":"react-jsx","paths":{"@open-bot/plugin-server":["/opt/open-bot/node_modules/@open-bot/plugin-server"],"@open-bot/plugin-server/*":["/opt/open-bot/plugin-server-forbidden.ts"]}}}\n' \
+      > /opt/open-bot/plugin-server-tsconfig.json \
+    && : > /opt/open-bot/empty-bunfig.toml \
+    && npm install --prefix /opt/open-bot/ts --ignore-scripts --no-audit --no-fund --save-exact typescript@5.9.2 @types/bun@1.4.5 \
+    && ln -sf /opt/open-bot/ts/node_modules/.bin/tsc /usr/local/bin/tsc \
+    && chmod -R a+rX /opt/open-bot/node_modules/@open-bot/plugin-server /opt/open-bot/ts /opt/open-bot/plugin-compat-test.js /opt/open-bot/plugin-server-forbidden.ts /opt/open-bot/plugin-server-tsconfig.json /opt/open-bot/empty-bunfig.toml
+ENV NODE_PATH=/opt/open-bot/node_modules
+RUN cd / \
+    && test "$(bun --version)" = "1.4.5" \
+    && tsc --version \
+    && test -f /opt/open-bot/plugin-compat-test.js \
+    && bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json -e 'import { servePlugin, definePluginServer, verifyPluginServer } from "@open-bot/plugin-server"; if (typeof servePlugin !== "function" || typeof verifyPluginServer !== "function") process.exit(1); const s = Bun.serve({ port: 0, fetch: () => new Response("ok") }); const hasReload = typeof s.reload === "function"; s.stop(true); if (!hasReload) process.exit(1)' \
+    && ! bun --install=disable --config=/opt/open-bot/empty-bunfig.toml --tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json -e 'import "@open-bot/plugin-server/forbidden-probe"' 2>/dev/null \
+    && tmp=$(mktemp -d) && printf 'export const x = 1\n' > "$tmp/a.ts" && bun build "$tmp/a.ts" --target=bun --metafile="$tmp/m.json" --outfile="$tmp/o.js" && test -s "$tmp/m.json" && rm -rf "$tmp" \
+    && ! grep -Eq 'from[[:space:]]+["'\''](\.\.?/|@open-bot/plugin-kit)' /opt/open-bot/node_modules/@open-bot/plugin-server/index.d.ts
 COPY scripts/ob-backup.sh /usr/local/bin/ob-backup
 COPY scripts/ob-reset.sh /usr/local/bin/ob-reset
 COPY images/opencode/apply-plugin-auth.sh /opt/open-bot/apply-plugin-auth.sh

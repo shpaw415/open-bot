@@ -13,7 +13,7 @@
     "dev:web": "bun run --cwd apps/web dev",
     "dev:doc": "bun run --cwd apps/doc dev",
     "build:doc": "bun run --cwd apps/doc build",
-    "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd packages/db typecheck && bun run --cwd packages/nav-dom typecheck && bun run --cwd packages/plugin-kit typecheck && bun run --cwd apps/control typecheck && bun run --cwd apps/web typecheck && bun run --cwd apps/doc typecheck && bun run --cwd apps/marketplace typecheck",
+    "typecheck": "bun run --cwd packages/ai typecheck && bun run --cwd packages/db typecheck && bun run --cwd packages/nav-dom typecheck && bun run --cwd packages/plugin-kit typecheck && bun run --cwd packages/plugin-server typecheck && bun run --cwd apps/control typecheck && bun run --cwd apps/web typecheck && bun run --cwd apps/doc typecheck && bun run --cwd apps/marketplace typecheck",
     "test": "bun test",
     "tours:audit": "bun scripts/audit-tours.ts",
     "check": "biome check --write .",
@@ -30,6 +30,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.2.4",
+    "@open-bot/plugin-server": "workspace:*",
     "@types/bun": "1.4.5",
     "typescript": "5.9.2"
   }

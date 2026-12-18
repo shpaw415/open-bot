@@ -486,7 +486,16 @@ Bun.serve({
     ])
     expect(build.success, build.stderr.toString()).toBe(true)
 
-    const { report } = await spawnDev(bundle, dir, "--frozen", "--port", "0")
+    // In Docker the image sets ENV NODE_PATH=/opt/open-bot/node_modules so
+    // the bundled /opt/open-bot/plugin-dev.js resolves @open-bot/plugin-server.
+    const { report } = await spawnDevWithEnv(
+      bundle,
+      dir,
+      { NODE_PATH: join(import.meta.dir, "../node_modules") },
+      "--frozen",
+      "--port",
+      "0",
+    )
     expect(report.ok, JSON.stringify(report)).toBe(true)
     rmSync(dir, { recursive: true, force: true })
 

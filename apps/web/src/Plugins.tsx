@@ -416,6 +416,7 @@ function InstalledTable({
   onSettings,
   onReinstall,
   onRetrySetup,
+  onCompatTest,
   onUpdate,
 }: {
   plugins: InstalledPluginInfo[]
@@ -436,6 +437,7 @@ function InstalledTable({
   onSettings: (plugin: InstalledPluginInfo) => void
   onReinstall: (plugin: InstalledPluginInfo) => void
   onRetrySetup: (plugin: InstalledPluginInfo) => void
+  onCompatTest: (plugin: InstalledPluginInfo) => void
   onUpdate: (plugin: InstalledPluginInfo) => void
 }) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
@@ -662,6 +664,43 @@ function InstalledTable({
                           </Button>
                         </Tip>
                       ) : null}
+                      {plugin.compatTest && !plugin.compatTest.ok ? (
+                        <Stack
+                          direction="row"
+                          spacing={0.5}
+                          sx={{ mt: 0.5, flexWrap: "wrap", alignItems: "center" }}
+                        >
+                          <Tip
+                            title={`${plugin.compatTest.summary}${plugin.compatTest.failedChecks?.length ? `\n${plugin.compatTest.failedChecks.join("\n")}` : ""}`}
+                          >
+                            <Button
+                              size="small"
+                              color="warning"
+                              variant="text"
+                              disabled={rowBusy}
+                              onClick={() => onCompatTest(plugin)}
+                              sx={{ px: 0.5 }}
+                            >
+                              compat check failed — re-run
+                            </Button>
+                          </Tip>
+                          {/^[A-Za-z0-9.-]+\/[A-Za-z0-9._-]+$/.test(
+                            plugin.repo,
+                          ) ? (
+                            <Button
+                              size="small"
+                              color="secondary"
+                              variant="text"
+                              href={`https://github.com/${plugin.repo}/issues/new?title=${encodeURIComponent(`Compatibility check failed (framework ${plugin.compatTest.frameworkVersion})`)}&body=${encodeURIComponent(`${plugin.compatTest.summary}\n${(plugin.compatTest.failedChecks ?? []).join("\n")}`)}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              sx={{ px: 0.5 }}
+                            >
+                              report issue
+                            </Button>
+                          ) : null}
+                        </Stack>
+                      ) : null}
                     </TableCell>
                     <TableCell>
                       <Stack direction="row" spacing={0.5}>
@@ -672,7 +711,8 @@ function InstalledTable({
                           size="small"
                           color={
                             plugin.enabled
-                              ? plugin.init && !plugin.init.ok
+                              ? (plugin.init && !plugin.init.ok) ||
+                                (plugin.compatTest && !plugin.compatTest.ok)
                                 ? "warning"
                                 : "success"
                               : undefined
@@ -685,6 +725,14 @@ function InstalledTable({
                             color="warning"
                             variant="outlined"
                             label="setup failed"
+                          />
+                        ) : null}
+                        {plugin.compatTest && !plugin.compatTest.ok ? (
+                          <Chip
+                            size="small"
+                            color="warning"
+                            variant="outlined"
+                            label="compat failed"
                           />
                         ) : null}
                         {actionId === plugin.pluginId ? (
@@ -2119,6 +2167,17 @@ function PluginManager({
                     { method: "POST" },
                   ),
                 `${target.pluginId} setup re-run`,
+              )
+            }
+            onCompatTest={(target) =>
+              void act(
+                target.pluginId,
+                () =>
+                  api(
+                    `/api/plugins/installed/${encodeURIComponent(target.pluginId)}/compat-test`,
+                    { method: "POST", body: "{}" },
+                  ),
+                `${target.pluginId} compatibility check finished`,
               )
             }
             onUpdate={(target) => {

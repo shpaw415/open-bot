@@ -15,10 +15,10 @@ Dev versions pass the same security review and consent as stable but stay out of
 
 ## Pre-publish gate (every time)
 
-1. `bun test` green.
+1. `tsc --noEmit -p tsconfig.json`, `bun test`, and `ob-plugin compat-test ~/plugins-create/NAME` (for page servers) green.
 2. `ob-plugin validate ~/plugins-create/NAME` ends with `valid` (or `valid with warnings` you have read) — never publish on a `rejected for publish` line; its reason names the window, the file and the fix. `unverified: <reason>` means the control plane reached no verdict — it did not answer, or it refused the check and the reason names what it said; nothing local is proven wrong: fix that cause and retry the validate.
-3. **Review council passed (`review.md`):** Security, Good practices, and UI/UX for any dashboard or textbox buttons/renderers approved with zero open blockers and the council is closed.
-4. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, the `*.test.ts` run, CONFIG.md placeholder and privacy checks in one pass. Fix everything it flags before publishing.
+3. **Review council passed (`review.md`):** Security, Good practices, UI/UX (for any dashboard or textbox buttons/renderers), and Directive (whenever `DIRECTIVE.md` exists) approved with zero open blockers and the council is closed.
+4. `ob-plugin doctor ~/plugins-create/NAME` — manifest, repo reachability, `v<version>` tag, payload size budget & 8 MB UI build, forbidden config/`node_modules` & `@open-bot/plugin-server/*` subpath checks, `minApiVersion >= 1.1.0`, strict TS & `tsc --noEmit`, guided tour check, `publicRoutes` advisory, sandboxed `compat-test` and `*.test.ts` run, CONFIG.md placeholder, and privacy checks in one pass. Fix everything it flags before publishing.
 5. **Privacy self-check:** load the `plugin-privacy` skill. No real names, contacts, addresses, keys, or schedule entries in any file — placeholders (`Acme Corp`, `Alex`, `example.com`) and runtime personalization only. The marketplace AI review rejects leaks and reads CONFIG.md as a steering vector, so CONFIG.md configures this plugin and nothing else.
 6. CONFIG.md filled (when configs/vault exist), README written for the person deciding whether to install.
 
@@ -32,6 +32,7 @@ ob-plugin validate ~/plugins-create/NAME
 git init -b main && git add -A && git commit -m "v1.0.0"
 gh repo create OWNER/NAME --public --source . --push
 gh release create v1.0.0 -R OWNER/NAME --notes "First release"
+ob-plugin doctor ~/plugins-create/NAME
 ob-plugin publish ~/plugins-create/NAME
 ob-plugin install NAME
 ```
@@ -40,7 +41,7 @@ The `repo` manifest field must match the GitHub repo, and a release tagged `v<ve
 
 ## Every change after that
 
-Bump `version` → test ladder → commit → `gh release create v<version>` → `ob-plugin publish` → `ob-plugin install NAME`. Never retag a stable version; never publish another creator's plugin under your name; never publish a manifest you did not validate.
+Bump `version` → fresh review council (`review.md`) → test ladder + `ob-plugin validate` → commit → `gh release create v<version>` → `ob-plugin doctor` → `ob-plugin publish` → `ob-plugin install NAME`. Never retag a stable version; never publish another creator's plugin under your name; never publish a manifest you did not validate.
 
 ## Premium (only when the user asks for a paid listing)
 

@@ -6,6 +6,7 @@
       "name": "open-bot",
       "devDependencies": {
         "@biomejs/biome": "2.2.4",
+        "@open-bot/plugin-server": "workspace:*",
         "@types/bun": "1.4.5",
         "typescript": "5.9.2",
       },
@@ -144,6 +145,13 @@
     "packages/plugin-kit": {
       "name": "@open-bot/plugin-kit",
       "version": "0.0.0",
+    },
+    "packages/plugin-server": {
+      "name": "@open-bot/plugin-server",
+      "version": "1.1.0",
+      "dependencies": {
+        "@open-bot/plugin-kit": "workspace:*",
+      },
     },
   },
   "packages": {
@@ -380,6 +388,8 @@
     "@open-bot/nav-dom": ["@open-bot/nav-dom@workspace:packages/nav-dom"],
 
     "@open-bot/plugin-kit": ["@open-bot/plugin-kit@workspace:packages/plugin-kit"],
+
+    "@open-bot/plugin-server": ["@open-bot/plugin-server@workspace:packages/plugin-server"],
 
     "@open-bot/web": ["@open-bot/web@workspace:apps/web"],
 

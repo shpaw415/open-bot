@@ -26,6 +26,11 @@ import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
 import { sha256 } from "./passwords"
 import { fetchPluginArtifact } from "./plugin-artifact"
+import {
+  pluginUsesServerFramework,
+  runPluginCompatTest,
+  schedulePluginCompatSweep,
+} from "./plugin-compat"
 import { approvedSource, pluginCouncil } from "./plugin-council"
 import {
   listGuardActive,
@@ -530,6 +535,8 @@ function publicInstalled(
     permissions: pluginPermissionSummary(manifest),
     setupCommands,
     init: row.applied?.init ?? null,
+    usesPluginServer: pluginUsesServerFramework(row),
+    compatTest: row.applied?.compatTest ?? null,
     shortcuts,
     mentionClashes: shortcuts.flatMap((item) =>
       item.kind === "mention" && item.owner
@@ -547,6 +554,8 @@ function publicInstalled(
         : null,
     source: row.source === "local" ? "local" : "marketplace",
     localPath: row.source === "local" ? (row.localPath ?? null) : null,
+    reviewSnapshot:
+      row.source === "local" ? (row.applied?.review?.snapshot ?? null) : null,
     manifest,
     readme: row.readme,
     ...(row.page ? { page: row.page } : {}),
@@ -1394,6 +1403,25 @@ function managedAnswer() {
 
 const vaultCommitHits = new Map<string, number[]>()
 
+function isSameOriginDashboard(req: Request, url: URL): boolean {
+  const fetchSite = req.headers.get("sec-fetch-site")
+  if (fetchSite === "cross-site" || fetchSite === "same-site") return false
+  const originHeader = req.headers.get("origin")
+  if (!originHeader) return true
+  const forwardedProto = req.headers
+    .get("x-forwarded-proto")
+    ?.split(",")[0]
+    ?.trim()
+  const forwardedHost = req.headers
+    .get("x-forwarded-host")
+    ?.split(",")[0]
+    ?.trim()
+  const host = forwardedHost || req.headers.get("host") || url.host
+  const proto = forwardedProto || url.protocol.replace(/:$/, "")
+  const expected = `${proto}://${host}`
+  return originHeader === expected || originHeader === url.origin
+}
+
 function isSecureSameOriginDashboard(req: Request, url: URL): boolean {
   if (req.headers.get("sec-fetch-site") === "cross-site") return false
   const originHeader = req.headers.get("origin")
@@ -1555,6 +1583,7 @@ export function handlePlugins(
 
   if (path === "/api/plugins/installed" && req.method === "GET") {
     void refreshPluginUpdates(db, user, hub)
+    void schedulePluginCompatSweep(db, user.id, hub)
     const rows = db.installedPlugins(user.id)
     const names = composerNames(db, user.id, rows)
     return json({
@@ -2732,6 +2761,43 @@ export function handlePlugins(
       .catch((error: unknown) => {
         if (error instanceof HttpError) throw error
         return json({ error: "Failed to load active guard issues" }, 502)
+      })
+  }
+
+  const compatTestRoute = path.match(
+    /^\/api\/plugins\/installed\/([^/]+)\/compat-test$/,
+  )
+  if (compatTestRoute && req.method === "POST") {
+    if (
+      agent ||
+      req.headers.has("authorization") ||
+      user.disabled ||
+      !isSameOriginDashboard(req, url)
+    ) {
+      return json({ error: "session required" }, 403)
+    }
+    let pluginId: string
+    try {
+      pluginId = decodeURIComponent(compatTestRoute[1] ?? "")
+    } catch {
+      return json({ error: "invalid path parameter" }, 400)
+    }
+    if (!PLUGIN_ID_PATTERN.test(pluginId)) {
+      return json({ error: "invalid plugin id" }, 400)
+    }
+    const row = db.installedPlugin(user.id, pluginId)
+    if (!row) return json({ error: "plugin not installed" }, 404)
+    keepAlive()
+    return runPluginCompatTest(db, user.id, row, hub)
+      .then((compatTest) => json({ ok: compatTest.ok, compatTest }))
+      .catch((error: unknown) => {
+        if (error instanceof HttpError) {
+          return json(
+            { error: error.message, code: error.code },
+            error.status,
+          )
+        }
+        return json({ error: "compatibility test failed" }, 502)
       })
   }
 

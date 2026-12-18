@@ -1,6 +1,8 @@
 # Plugin interactions from a Bun page server
 
-Copy [openbot-server.ts](../scripts/openbot-server.ts) beside your server source. For a published install bundle it into the **server** entry (`bun build server/main.ts --target=bun --outfile=server/bundle.js` and use that output as the page entry's `files[].source`). Alternatively paste the module into your single server entry. Keep credentials and the helper out of the browser bundle. The installed server supplies `OPEN_BOT_PLUGIN_ID`, `OPEN_BOT_CONTROL_URL`, `OPEN_BOT_PAGE_TOKEN` and `OPEN_BOT_PAGE_OWNER_TOKEN`.
+> **Recommended (API `1.1.0+`):** Import `{ definePluginServer, servePlugin }` from the host-provided `@open-bot/plugin-server` package (declare `"compatibility": { "minApiVersion": "1.1.0" }` in `open-bot.plugin.json`). It provides `ctx.openbot` (`modal`, `fab`, `user.presence`), `hooks`, `messages`, `db`, `mentions`, `actionBadges`, owner-default auth, CORS, `/healthz`, and `selfTest(t)` with zero copy-pasted boilerplate.
+>
+> **Legacy (`1.0.0`):** Copy [openbot-server.ts](../scripts/openbot-server.ts) beside your server source. For a published install bundle it into the **server** entry (`bun build server/main.ts --target=bun --outfile=server/bundle.js` and use that output as the page entry's `files[].source`). Alternatively paste the module into your single server entry. Keep credentials and the helper out of the browser bundle. The installed server supplies `OPEN_BOT_PLUGIN_ID`, `OPEN_BOT_CONTROL_URL`, `OPEN_BOT_PAGE_TOKEN` and `OPEN_BOT_PAGE_OWNER_TOKEN`.
 
 ```ts
 import { openbot } from './openbot-server'

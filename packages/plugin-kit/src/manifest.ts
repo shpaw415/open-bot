@@ -39,8 +39,22 @@ export const SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{0,63}$/
 // digits, dots, dashes, underscores. Every char is glob-safe — a name can
 // never smuggle a minimatch wildcard into a permission rule pattern.
 export const MCP_NAME_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/
-export const PLUGIN_API_VERSION = "1.0.0"
+export const PLUGIN_API_VERSION = "1.1.0"
 export const PLUGIN_API_VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
+export function compareApiVersion(a: string, b: string): number {
+  const aValid = PLUGIN_API_VERSION_PATTERN.test(a)
+  const bValid = PLUGIN_API_VERSION_PATTERN.test(b)
+  if (!aValid && !bValid) return 0
+  if (!aValid) return -1
+  if (!bValid) return 1
+  const left = a.split(".")
+  const right = b.split(".")
+  for (let i = 0; i < 3; i++) {
+    const diff = BigInt(left[i] ?? "0") - BigInt(right[i] ?? "0")
+    if (diff !== 0n) return diff < 0n ? -1 : 1
+  }
+  return 0
+}
 export const SEMVER_PATTERN =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[\dA-Za-z.-]+)?$/
 // Development tags (beta-1, staging.2, rc) for stress-testing before a stable
@@ -694,7 +708,7 @@ export type PluginManifest = {
   category: string
   tags: string[]
   // Declares a paid plugin (one-time purchase, lifetime license). Absent = free.
-  compatibility?: { minApiVersion: string }
+  compatibility?: { minApiVersion: string; maxApiVersion?: string }
   pricing?: PluginPricing
   permissions?: PluginPermissions
   skills?: PluginSkill[]
@@ -747,17 +761,31 @@ export function pluginCompatibilityIssue(value: unknown): ManifestIssue | null {
   if (value === undefined) return null
   if (!isRecord(value))
     return { path: "compatibility", message: "compatibility must be an object" }
-  const path = "compatibility.minApiVersion"
+  const minPath = "compatibility.minApiVersion"
   const min = value.minApiVersion
   if (typeof min !== "string" || !PLUGIN_API_VERSION_PATTERN.test(min))
-    return { path, message: `${path} must be a numeric X.Y.Z version` }
-  const current = PLUGIN_API_VERSION.split(".")
-  for (const [i, part] of min.split(".").entries()) {
-    if (part === current[i]) continue
-    if (Number(part) < Number(current[i])) return null
+    return { path: minPath, message: `${minPath} must be a numeric X.Y.Z version` }
+  const max = value.maxApiVersion
+  if (max !== undefined) {
+    const maxPath = "compatibility.maxApiVersion"
+    if (typeof max !== "string" || !PLUGIN_API_VERSION_PATTERN.test(max))
+      return { path: maxPath, message: `${maxPath} must be a numeric X.Y.Z version` }
+    if (compareApiVersion(max, min) < 0)
+      return {
+        path: maxPath,
+        message: `${maxPath} (${max}) cannot be lower than ${minPath} (${min})`,
+      }
+  }
+  if (compareApiVersion(min, PLUGIN_API_VERSION) > 0) {
     return {
-      path,
+      path: minPath,
       message: `Plugin requires plugin API ${min} or newer; this host supports ${PLUGIN_API_VERSION}`,
+    }
+  }
+  if (typeof max === "string" && compareApiVersion(PLUGIN_API_VERSION, max) > 0) {
+    return {
+      path: "compatibility.maxApiVersion",
+      message: `Plugin supports plugin API up to ${max}; this host runs ${PLUGIN_API_VERSION}`,
     }
   }
   return null

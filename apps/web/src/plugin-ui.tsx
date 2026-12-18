@@ -106,6 +106,15 @@ export type InstalledPluginInfo = {
   permissions: string[]
   setupCommands?: string[]
   init?: { ranAt: number; ok: boolean; output: string } | null
+  usesPluginServer?: boolean
+  compatTest?: {
+    frameworkVersion: string
+    pluginVersion: string
+    ranAt: number
+    ok: boolean
+    summary: string
+    failedChecks?: string[]
+  } | null
   mentionClashes?: { section: string; owner: string }[]
   shortcuts?: {
     key: string

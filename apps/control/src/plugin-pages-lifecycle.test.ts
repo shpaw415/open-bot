@@ -370,7 +370,34 @@ describe("page-server adoption", () => {
     expect(script).toContain(
       `tr '\\0' '\\n' 2>/dev/null < /proc/$pid/environ | grep -Fxq "OPEN_BOT_PAGE_OWNER_TOKEN=$owner"`,
     )
-    expect(script.trimEnd().endsWith("echo alive || echo dead")).toBe(true)
+    expect(script).toContain("else echo unknown; fi")
+    expect(script).toContain("/opt/open-bot/plugin-server-tsconfig.json")
+    expect(script.trimEnd().endsWith("&& echo 1 || echo 0")).toBe(true)
+
+    // Cold-start regression check: when no .pid file exists, line 6 is
+    // "unknown" AND line 7 still runs (never short-circuited by exit 0).
+    const cold = Bun.spawnSync(["sh", "-c", pageFilesScript("/nonexistent/ob-cold-test")])
+    expect(cold.exitCode).toBe(0)
+    const coldLines = cold.stdout.toString().split("\n")
+    expect(coldLines[5]).toBe("unknown")
+    expect(coldLines[6] === "0" || coldLines[6] === "1").toBe(true)
+  })
+
+  test("stale un-recycled desktop fails closed for minApiVersion >= 1.1.0 before adoption", async () => {
+    reset()
+    shResponder = files("alive")
+    const v11Row = {
+      ...row(),
+      manifest: {
+        compatibility: { minApiVersion: "1.1.0" },
+        dashboard: { pages: { entry: "server.ts" } },
+      },
+      applied: { usesPluginServer: true },
+    } as unknown as InstalledPlugin
+    await expect(ensurePluginPageServer("u1", v11Row)).rejects.toThrow(
+      /desktop image update required/,
+    )
+    expect(spawns()).toBe(0)
   })
 
   test("a server a previous control lifetime left running is adopted, not restarted", async () => {
@@ -590,12 +617,13 @@ describe("page-server files on a real process", () => {
         const lines = read.stdout.toString().split("\n")
         expect(lines.slice(0, 6)).toEqual([
           String(child.pid),
-          `bun run ${entry}`,
+          `bun --install=disable run ${entry}`,
           token,
           owner,
           String(port),
           "alive",
         ])
+        expect(lines[6] === "0" || lines[6] === "1").toBe(true)
         Bun.spawnSync(["sh", "-c", killPageServerScript(base, true)])
         const gone = await Promise.race([
           child.exited.then(() => true),
@@ -1233,5 +1261,46 @@ describe("page-server review findings", () => {
       expect(spawns()).toBe(1)
     }
     expect(wakeDesktopCalls).toBe(0)
+  })
+
+  test("reviewed local install refuses adoption when checkout path is null or outside allowed roots", async () => {
+    reset()
+    // Simulate a live server on disk while the reviewed install row has an invalid snapshot path
+    shResponder = (args: string[]) => {
+      const command = String(args.at(-1))
+      if (command.includes(".pid") && command.includes(".cmdline")) {
+        return {
+          code: 0,
+          stdout: [
+            "4242",
+            "bun --install=disable run /home/agent/.open-bot/reviewed-plugins/r1/server.ts",
+            "a".repeat(64),
+            "b".repeat(64),
+            "4745",
+            "alive",
+            "1",
+          ].join("\n"),
+          stderr: "",
+        }
+      }
+      return quietResponder(args)
+    }
+    const reviewedRow = {
+      ...row({}, "rev-pro"),
+      source: "local",
+      localPath: null,
+      applied: {
+        review: {
+          revision: "rev1",
+          snapshot: "/etc/evil-outside-root",
+          reviewedAt: 1,
+        },
+      },
+    } as unknown as InstalledPlugin
+    await expect(ensurePluginPageServer("u1", reviewedRow)).rejects.toThrow(
+      /Reviewed snapshot missing/,
+    )
+    // Must refuse adoption AND refuse spawning when reviewedCheckout is outside allowed roots
+    expect(spawns()).toBe(0)
   })
 })

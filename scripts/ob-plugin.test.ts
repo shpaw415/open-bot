@@ -388,7 +388,7 @@ test("doctor requires private loopback verification and preserves the first Bun 
       `#!/bin/sh
 case "$*" in
   'check --loopback') test -f "$HOME/verified" ;;
-  'run --loopback --copy -- bun test')
+  'run --loopback --copy -- bun --install=disable test'|'run --loopback --copy -- bun --install=disable --config='*' test')
     touch "$HOME/ran"
     seq 30
     echo 'TypeError: first cause' >&2
@@ -3342,12 +3342,32 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
         ...extraEnv,
       }
       if (extraEnv.OPEN_BOT_PAGE_UI === undefined) delete env.OPEN_BOT_PAGE_UI
-      const proc = Bun.spawn(["bun", "run", join(dir, "server/server.ts")], {
-        cwd: dir,
-        env,
-        stdout: "pipe",
-        stderr: "pipe",
-      })
+      const repoPluginServer = join(import.meta.dir, "../packages/plugin-server")
+      const hostTsconfig = join(dir, ".host-test-tsconfig.json")
+      writeFileSync(
+        hostTsconfig,
+        JSON.stringify({
+          compilerOptions: {
+            jsx: "react-jsx",
+            paths: { "@open-bot/plugin-server": [repoPluginServer] },
+          },
+        }),
+      )
+      const proc = Bun.spawn(
+        [
+          "bun",
+          "--install=disable",
+          `--tsconfig-override=${hostTsconfig}`,
+          "run",
+          join(dir, "server/server.ts"),
+        ],
+        {
+          cwd: dir,
+          env,
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
       const base = `http://127.0.0.1:${port}`
       let ready = false
       for (let i = 0; i < 60; i++) {
@@ -3440,8 +3460,19 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
     expect(unauth.status).toBe(401)
     expect(unauth.headers.get("access-control-allow-origin")).toBe("*")
 
-    const ping = await fetch(`${base}/api/ping`, {
+    // Page-token-only (/hooks) is refused with 403 on owner-default routes and unknown paths.
+    const pubPing = await fetch(`${base}/api/ping`, {
       headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(pubPing.status).toBe(403)
+    expect(pubPing.headers.get("access-control-allow-origin")).toBe("*")
+
+    const ping = await fetch(`${base}/api/ping`, {
+      headers: {
+        origin: "null",
+        "x-open-bot-page-token": pageToken,
+        "x-open-bot-owner-token": ownerToken,
+      },
     })
     expect(ping.status).toBe(200)
     expect(ping.headers.get("access-control-allow-origin")).toBe("*")
@@ -3456,14 +3487,25 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
         origin: "null",
         "content-type": "application/json",
         "x-open-bot-page-token": pageToken,
+        "x-open-bot-owner-token": ownerToken,
       },
       body: "{}",
     })
-    expect(postPing.status).toBe(200)
+    expect(postPing.status).toBe(405)
     expect(postPing.headers.get("access-control-allow-origin")).toBe("*")
 
-    const missing = await fetch(`${base}/api/missing`, {
+    const missingPub = await fetch(`${base}/api/missing`, {
       headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(missingPub.status).toBe(403)
+    expect(missingPub.headers.get("access-control-allow-origin")).toBe("*")
+
+    const missing = await fetch(`${base}/api/missing`, {
+      headers: {
+        origin: "null",
+        "x-open-bot-page-token": pageToken,
+        "x-open-bot-owner-token": ownerToken,
+      },
     })
     expect(missing.status).toBe(404)
     expect(missing.headers.get("access-control-allow-origin")).toBe("*")
@@ -3524,8 +3566,16 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
     })
     expect(livePreflight.status).toBe(204)
     expect(livePreflight.headers.get("access-control-allow-origin")).toBe("*")
-    const livePing = await fetch(`${live.base}/api/ping`, {
+    const livePingPub = await fetch(`${live.base}/api/ping`, {
       headers: { origin: "null", "x-open-bot-page-token": pageToken },
+    })
+    expect(livePingPub.status).toBe(403)
+    const livePing = await fetch(`${live.base}/api/ping`, {
+      headers: {
+        origin: "null",
+        "x-open-bot-page-token": pageToken,
+        "x-open-bot-owner-token": ownerToken,
+      },
     })
     expect(livePing.status).toBe(200)
     expect(livePing.headers.get("access-control-allow-origin")).toBe("*")

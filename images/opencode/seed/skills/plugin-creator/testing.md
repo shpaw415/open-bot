@@ -5,8 +5,16 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 ## The ladder
 
 1. **Source review first** (`review.md`): Security, Good practices, UI/UX for any dashboard or textbox buttons/renderers, and Directive (against `DIRECTIVE.md`). Require `ob-plugin council check DIR` to pass for the ladder below. Only `ob-plugin council test DIR` may run earlier under the Security-approved offline exception in `review.md`. Repeat from here after **every** edit.
-2. **Test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then `ob-sandbox run --copy -- bun test` for hermetic tests including `smoke.test.ts`. Use stubs for external services, tools and cron side effects; no real keys or live state. If confinement is unverified, stay source-only and report the block. Use the throwaway fixture below for approved server tests needing loopback (the offline box has no network interfaces). Never run hostile code on the desktop.
-3. **`ob-plugin validate ~/plugins-create/<slug>`** and **`ob-tour validate`** — the last line of `ob-plugin validate` is the verdict: `valid`, `valid with warnings` (advisory), `rejected for publish: <reason>` (exit 1), or `unverified: <reason>` (exit 1 — the control plane reached no verdict: it did not answer, or refused the check, and the reason says which; retry once the cause is fixed). The size budget prints first, before any build; fix every rejection in one pass. For every `kind: "app"` plugin with `dashboard.tours[]`, also run `ob-tour validate ~/plugins-create/<slug>/<tour.source>` and confirm zero schema/step errors (and assert in `*.test.ts` that every tour has bilingual `{en, fr}` titles and descriptions).
+2. **Typecheck & test in isolation.** From the approved plugin root, follow the `sandbox` skill: `ob-sandbox check`, then:
+   - `ob-sandbox run --copy -- tsc --noEmit -p tsconfig.json` (when `tsconfig.json` is present — must pass with zero strict-TS errors).
+   - `ob-sandbox run --copy -- bun test` for hermetic zero-port tests including `smoke.test.ts` (`verifyPluginServer(app)` and `createPluginTestHarness(app)` run with zero ports and no `--loopback`).
+   - `ob-plugin compat-test ~/plugins-create/<slug>` (for `@open-bot/plugin-server` plugins — runs `verifyPluginServer(app)` + `selfTest(t)` inside `ob-sandbox` against the host runtime).
+   Use stubs for external services, tools and cron side effects; no real keys or live state. If confinement is unverified, stay source-only and report the block. Only use the ephemeral-port fallback below when testing something that truly requires loopback. Never run hostile code on the desktop.
+3. **Static build, manifest, doctor & tour checks:**
+   - `ob-plugin test ~/plugins-create/<slug>` — verifies static manifest, UI/server builds, and DB schema without executing `server.ts`.
+   - `ob-plugin validate ~/plugins-create/<slug>` — prints the size budget first (before any build) and ends with one verdict: `valid`, `valid with warnings` (advisory), `rejected for publish: <reason>` (exit 1), or `unverified: <reason>` (exit 1 — control plane did not answer or refused the check; fix and retry). Fix every rejection in one pass.
+   - `ob-plugin doctor ~/plugins-create/<slug>` — remote `repo` / `release tag` checks are expected to fail until pushed to GitHub, while every local gate and warning (manifest, budget, UI build, forbidden files, `minApiVersion`, `tsc`, `compat-test`, `*.test.ts`, tours, privacy) must be clean.
+   - **Plugin guided tours (`dashboard.tours[]`):** **do not** run `ob-tour validate` (that endpoint validates personal tours only and always rejects `page: "app:<tab>"` and `callback`). Validate plugin tours with `ob-plugin validate` (manifest refs), `ob-plugin doctor` (JSON + non-empty `steps[]`), a `*.test.ts` test asserting `id`, `version >= 1`, bilingual `{en, fr}` `title`/`description`, `page: "app:<tab>"`, and unique step slugs, plus `ob-plugin install --path` in Rung 5 (which runs the control plane's plugin `parseTour` validator).
 4. **Coordinator UI check — enforced live landing, auth/framing, request-loop, navigation, and responsiveness verification** for dashboard pages (`kind: "app"` and `kind: "page"`). **Do not skip any of the four gates below**; a failure in any gate blocks install/handover until fixed in the checkout and re-reviewed:
    - **Never hand-roll a reverse proxy or open bare `http://127.0.0.1:<port>/`.** Start the full-stack framed simulator with `ob-process start --name review-ui --session SESSION -- ob-plugin dev ~/plugins-create/<slug>` (requires council approval; edits invalidate approval and require a fresh review + launch). Wait for the single-line JSON receipt on stdout (or nonzero exit with `{ok:false, error, stderrTail}`), and extract `url`, `stageUrl`, `framePrefix`, `diagnosticsUrl`, `controlUrl`, and `probeUrl`.
      - `ob-plugin dev` compiles the frozen UI (`OPEN_BOT_PAGE_UI`) and server bundle, stages all declared `files[]` using production flat names (`ob-plugin-<id>-<name>`), runs your page server in a disposable `HOME`/`DATA_DIR` with `NODE_ENV=production` and fresh `OPEN_BOT_PAGE_TOKEN`/`OPEN_BOT_PAGE_OWNER_TOKEN`, backs `/api/plugins/db/{query,exec}` and `window.openbot.db` with one shared killable SQLite worker, and mounts the UI inside a real opaque-origin `<iframe sandbox="allow-scripts allow-forms allow-popups">` behind `/api/pages/_frame/<token>/` with production `FRAME_STORAGE_SHIM`, `window.openbot`, `OPTIONS` CORS preflights, header stripping/injection, and WebSocket proxying.
@@ -27,7 +35,7 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
        - `{"authMode":"expired"}` (returns `401` and revokes active WS with `1008`): confirm the UI shows a calm error/retry state instead of a tight 401 retry loop.
        - `{"language":"fr","reload":true}` (and back to `"en"`): confirm dashboard language propagates cleanly via `?lang=`, `x-open-bot-language`, and `plugin-<id>.json`.
        - Denied bridge permissions (`{"permissions":{"storage":"deny","database":"deny","agent":"deny"}}`): confirm graceful degradation with no uncaught exceptions.
-       - After negative checks, restore `{"authMode":"owner","language":"en","permissions":{"storage":"allow","database":"allow"},"reload":true}`, then clear buffers (`curl -fsS -X POST -H "Content-Type: application/json" -d '{}' "<diagnosticsUrl>/clear"` — preserves `bridgeReady` — plus `ob-chrome --session SESSION console --clear` and `network --clear`) and confirm a clean settled pass (`GET <diagnosticsUrl>` → `summary.ok === true`).
+       - After negative checks, restore `{"authMode":"owner","language":"en","permissions":{"storage":"allow","database":"allow"},"reload":true}`, wait 2–3 s for the restored iframe reload to settle, then clear buffers (`curl -fsS -X POST -H "Content-Type: application/json" -d '{}' "<diagnosticsUrl>/clear"` — preserves `bridgeReady` — plus `ob-chrome --session SESSION console --clear` and `network --clear`) and confirm a clean settled pass (`GET <diagnosticsUrl>` → `summary.ok === true`).
    - **Gate C — Desktop, mobile, and split-pane responsiveness + theme check (mandatory):**
      - Stay on `stageUrl` (chromeless full-bleed stage) and run on **desktop** (`ob-chrome --session SESSION viewport off`), **mobile** (`ob-chrome --session SESSION viewport mobile` — `390x844`), and **narrow split-pane** (`ob-chrome --session SESSION viewport 400x800` whenever `dashboard.actions` exist):
        - Programmatic overflow check inside the iframe:
@@ -44,20 +52,21 @@ Run the ladder in order and stop at the first failure. Each rung is an order of 
 6. **Installed UI & page-server health check:**
    - If the server is lazy and not running yet, boot it with `ob-plugin restart <slug>` and confirm `ob-plugin page <slug>` reports `running: true` and `starting: false` (never leave an unbooted or warming server untested).
    - Read `~/.open-bot/pages/<slug>.log` — confirm **zero** startup crashes, unhandled rejections, or repeating request errors.
-   - Using the installed port and tokens (`ob-plugin owner-token <slug>` inside the command — never print the credential), verify:
+   - Using the installed port and owner token (`ob-plugin owner-token <slug>` inside the command — never print the credential; note it returns only `ownerToken`, not `pageToken`), verify:
      - `GET /healthz` returns HTTP **200** (not 503).
      - Each declared `dashboard.tabs[]` `path` (for `kind: "app"`) returns HTTP **200** HTML with **no** `/_bun/hmr` or `data-bun-dev-server-script`, and no unexpected 3xx redirect loop; and each `dataUrl` (for `kind: "page"`) returns HTTP **200** valid JSON whose keys satisfy every `$.path` binding in `cards`.
-     - Requests without the page token return HTTP **401** on protected API routes.
+     - Protected API routes return HTTP **401** without credentials (or with an invalid token) and HTTP **200** with `x-open-bot-owner-token`. (The `403` page-token-only boundary on owner routes is verified by `ob-plugin compat-test <slug>` below, `verifyPluginServer` in Rung 2, and `ob-plugin dev` `{"authMode":"public"}` in Rung 4.)
+   - For `@open-bot/plugin-server` plugins, run `ob-plugin compat-test <slug>` to verify the installed payload (frozen or reviewed snapshot) passes `verifyPluginServer` + `selfTest(t)` inside `ob-sandbox`.
    - Keep Rung 6 mandatory even after Rung 4 passes: `ob-plugin dev` runs on loopback, so the installed server check is what proves container-network binding (catching accidental `hostname: "127.0.0.1"` binds). This desktop's browser cannot open the signed-in dashboard: use `ob-plugin dev` (Rung 4) for full framed UI/auth/bridge/DB testing and the installed server checks above, then leave only the final signed-in dashboard/pane click to the user and state clearly (in plain non-technical language by default) what they should click to confirm. A reviewed install uses a snapshot; edits require new approval and reinstall.
 7. **Stress-test** with the `stress-test` skill before any publish (and after any behavior change): 3–5 cases from the user's seat — happy path end-to-end, missing/default config, hostile input (empty / very long / unicode / nonsense), dependency-down failure path, and a repeat run that must not corrupt state. File defects with `ob-report`, iterate, cap at 3 rounds. Personas and cron jobs are exercised via one-shot `ob-cron` runs (`--persona`, `ob-cron run`) since the current thread cannot switch. If fixes change security, UI, or behavior, run a follow-up `review.md` pass before handing over for use or publishing.
 
 ## The test convention
 
 - Tests are `*.test.ts` at the plugin root, run with `bun test`, written with `bun:test`. They are **not** declared in `files[]`, so they never ship — but they are committed to the repo and the doctor runs them on every pre-publish check.
-- Keep `smoke.test.ts` and add one `describe` per surface you ship. Priorities, in order:
+- Keep `smoke.test.ts` and add one `describe` per surface you ship. For `@open-bot/plugin-server` plugins, also define `selfTest(t)` inside `definePluginServer(...)` (so `verifyPluginServer(app)` in `smoke.test.ts`, `ob-plugin compat-test`, and post-update compatibility sweeps exercise your routes with zero ports) — keep `selfTest(t)` pure and hermetic (no network, no subprocesses, no reads outside its temp harness). Priorities, in order:
   1. Pure logic (parsing, shaping, guards) — export it from the module and assert on it directly. Free to run, no ports.
   2. Tool entry behavior with bad input: exit code and the single `{error}` JSON line.
-  3. Server routes: spawn your own instance (below) and assert `/healthz`, the main route's happy path, auth enforcement (`401` without token), and one hostile request.
+  3. Server routes: test zero-port with `verifyPluginServer(app)` and `createPluginTestHarness(app)` (below) — works offline in `ob-sandbox` without loopback — covering `/healthz`, happy paths, auth boundaries (`401` anonymous, `403` page-only on owner routes), `t.mockDb`, `t.seedConfig`, and hostile inputs.
 - Tests are **hermetic**: no network beyond loopback, no reliance on another plugin being installed, no clock-dependent assertions. A test that needs a key tests the *key-missing* path instead — that path is a feature.
 - **Guard/auto scripts get the silence test:** stub the CLIs they call (fixture files + PATH stubs in a temp `HOME`), then assert the contract — first run emits `[cron-agent]` with the items, an immediate second run prints *nothing*, a new/changed fixture line emits only that line, and a failing fetch exits non-zero without advancing the seen state (the next good run still emits the item). The same shape tests any loop-batching tool: one call over a multi-page fixture returns the complete result.
 
@@ -69,48 +78,73 @@ A harness that hits a live server must never be able to touch real user data —
 - Point every data/config env (`DATA_DIR`, config paths, sqlite paths, `OPEN_BOT_PAGE_TOKEN`) at a **fresh temp directory / test value**.
 - Before any cleanup or delete, assert the target is that temp directory. Refuse to run against a default port, default path, or missing env.
 
-Skeleton for the server rung:
+Primary zero-port server test skeleton (`smoke.test.ts` — works offline inside `ob-sandbox`, no ports required):
 
 ```ts
 import { expect, test } from "bun:test"
-import { mkdtempSync } from "node:fs"
+import { createPluginTestHarness, verifyPluginServer } from "@open-bot/plugin-server"
+import { app } from "./server/server.ts"
+
+test("server passes framework contract and selfTest", async () => {
+  const result = await verifyPluginServer(app)
+  expect(result.ok, JSON.stringify(result.checks)).toBe(true)
+})
+
+test("routes enforce owner auth and handle happy path", async () => {
+  const t = await createPluginTestHarness(app)
+  try {
+    t.seedConfig({ settings: { mode: "demo" } })
+    expect((await t.fetch("/api/ping")).status).toBe(401)
+    expect((await t.fetch("/api/ping", { auth: "page" })).status).toBe(403)
+    const ok = await t.fetch("/api/ping", { auth: "owner" })
+    expect(ok.status).toBe(200)
+  } finally {
+    await t.close()
+  }
+})
+```
+
+Ephemeral-port fallback (only when a test truly needs a real TCP socket / WebSocket client):
+
+```ts
+import { expect, test } from "bun:test"
+import { mkdtempSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
+import { servePlugin } from "@open-bot/plugin-server"
+import { app } from "./server/server.ts"
 
-test("server answers healthz and the main route on a throwaway instance", async () => {
+test("server binds an ephemeral port and enforces owner auth", async () => {
   const dataDir = mkdtempSync(join(tmpdir(), "ob-plugin-test-"))
-  const token = crypto.randomUUID()
-  const proc = Bun.spawn(["bun", "server/server.ts"], {
-    cwd: import.meta.dir,
+  const pageToken = crypto.randomUUID()
+  const ownerToken = crypto.randomUUID()
+  const handle = await servePlugin(app, {
     env: {
       HOME: dataDir,
-      NODE_ENV: "production",
-      PATH: process.env.PATH,
-      OPEN_BOT_PAGE_PORT: "4891", // throwaway, never the 4740-4759 live range
-      OPEN_BOT_PAGE_TOKEN: token,
-      OPEN_BOT_PAGE_OWNER_TOKEN: crypto.randomUUID(),
       DATA_DIR: dataDir,
+      OPEN_BOT_PLUGIN_ID: "test-plugin",
+      OPEN_BOT_PAGE_PORT: "0", // ephemeral, never the 4740-4759 live range
+      OPEN_BOT_PAGE_TOKEN: pageToken,
+      OPEN_BOT_PAGE_OWNER_TOKEN: ownerToken,
     },
-    stdout: "ignore",
-    stderr: "ignore",
   })
   try {
-    // poll /healthz until the server is up (bounded; a 503 means still loading)
-    let up = false
-    for (let i = 0; i < 50 && !up; i++) {
-      up = await fetch("http://127.0.0.1:4891/healthz")
-        .then((r) => r.ok)
-        .catch(() => false)
-      if (!up) await Bun.sleep(100)
-    }
-    expect(up).toBe(true)
-    const res = await fetch("http://127.0.0.1:4891/api/ping", {
-      headers: { "x-open-bot-page-token": token },
+    await handle.ready
+    const base = `http://127.0.0.1:${handle.port}`
+    expect((await fetch(`${base}/healthz`)).status).toBe(200)
+    expect((await fetch(`${base}/api/ping`)).status).toBe(401)
+    expect(
+      (await fetch(`${base}/api/ping`, { headers: { "x-open-bot-page-token": pageToken } })).status,
+    ).toBe(403)
+    const ok = await fetch(`${base}/api/ping`, {
+      headers: { "x-open-bot-owner-token": ownerToken },
     })
-    expect(res.ok).toBe(true)
+    expect(ok.status).toBe(200)
   } finally {
-    proc.kill()
-    await proc.exited
+    await handle.stop()
+    if (dataDir.startsWith(tmpdir())) {
+      rmSync(dataDir, { recursive: true, force: true })
+    }
   }
 })
 ```

@@ -195,23 +195,29 @@ describe("plugin pages", () => {
     // The stop path pkills this exact argv, so a spawn whose successor died
     // on EADDRINUSE can still be found and killed.
     expect(frozen).toContain(
-      "printf '%s' 'bun run /usr/local/bin/ob-plugin-stock-pro-server.ts' > '/home/agent/.open-bot/pages/stock-pro.cmd'",
+      "printf '%s' 'bun --install=disable run /usr/local/bin/ob-plugin-stock-pro-server.ts' > '/home/agent/.open-bot/pages/stock-pro.cmd'",
     )
     expect(frozen).toContain(
-      "exec bun run '/usr/local/bin/ob-plugin-stock-pro-server.ts' >> '/home/agent/.open-bot/pages/stock-pro.log' 2>&1",
+      "exec bun --install=disable run '/usr/local/bin/ob-plugin-stock-pro-server.ts' >> '/home/agent/.open-bot/pages/stock-pro.log' 2>&1",
     )
+    expect(frozen).toContain("umask 077")
     // exec replaces the shell, so anything chained after && never runs —
     // the log redirect must ride the exec'd command or boot errors vanish.
-    expect(frozen).not.toMatch(/exec bun run '[^']*' && >/)
+    expect(frozen).not.toMatch(/exec bun .*run '[^']*' && >/)
     const hot = pageServerCommand({
       ...base,
       checkoutEntry: "/checkout/server.ts",
     })
     expect(hot).toContain(
-      "exec bun --hot run '/checkout/server.ts' >> '/home/agent/.open-bot/pages/stock-pro.log' 2>&1",
+      "exec bun --install=disable --hot run '/checkout/server.ts' >> '/home/agent/.open-bot/pages/stock-pro.log' 2>&1",
     )
-    expect(hot).toContain("'bun --hot run /checkout/server.ts'")
+    expect(hot).toContain("'bun --install=disable --hot run /checkout/server.ts'")
     expect(hot).not.toContain("ob-plugin-stock-pro-server.ts'")
+    const hardened = pageServerCommand({ ...base, hardened: true })
+    expect(hardened).toContain("--config=/opt/open-bot/empty-bunfig.toml")
+    expect(hardened).toContain(
+      "--tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json",
+    )
   })
 
   test("bundled UI env only rides frozen installs that declare a ui entry", () => {
@@ -298,7 +304,7 @@ describe("plugin pages", () => {
       expect(script).toContain(`printf '%s' '${port}'`)
       // Marketplace installs (no source/localPath) run the frozen bin.
       expect(script).toContain(
-        "exec bun run '/usr/local/bin/ob-plugin-stock-pro-server.ts'",
+        "exec bun --install=disable run '/usr/local/bin/ob-plugin-stock-pro-server.ts'",
       )
     } finally {
       globalThis.fetch = originalFetch
@@ -326,7 +332,7 @@ describe("plugin pages", () => {
       await ensurePluginPageServer("u1", row)
       const script = shCalls.find((args) => args.includes("-d"))?.at(-1) ?? ""
       expect(script).toContain(
-        "exec bun --hot run '/home/agent/plugins-create/stock-pro/server/server.ts'",
+        "exec bun --install=disable --hot run '/home/agent/plugins-create/stock-pro/server/server.ts'",
       )
     } finally {
       globalThis.fetch = originalFetch

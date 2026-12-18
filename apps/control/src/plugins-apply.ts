@@ -5,7 +5,7 @@ import type {
   PluginAppliedLog,
   User,
 } from "@open-bot/db"
-import { type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
+import { compareApiVersion, type PluginManifest, pageLifecycle, pluginCompatibilityIssue } from "@open-bot/plugin-kit"
 import {
   cleanupGuardJobReviews,
   cleanupGuardSharedThread,
@@ -502,6 +502,33 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
             manifest,
             options.archive,
           )
+
+    const minApi = manifest.compatibility?.minApiVersion
+    const declaredSourceByName = new Map(
+      (manifest.files ?? []).map((f) => [f.name, f.source]),
+    )
+    const importsPluginServer = (files: PluginToolFile[]) =>
+      files.some((file) => {
+        if (file.usesPluginServer === true) return true
+        const srcName = declaredSourceByName.get(file.name) ?? file.name
+        const isCodeFile =
+          file.name === manifest.dashboard?.pages?.entry ||
+          /\.(?:[cm]?[jt]sx?)$/i.test(file.name) ||
+          /\.(?:[cm]?[jt]sx?)$/i.test(srcName)
+        return (
+          isCodeFile &&
+          /(?:^|[^A-Za-z0-9_])(?:from|import|require)\s*(?:\(\s*)?["']@open-bot\/plugin-server["']/.test(
+            file.content,
+          )
+        )
+      })
+    if (
+      manifest.dashboard?.pages?.entry &&
+      ((minApi && compareApiVersion(minApi, "1.1.0") >= 0) ||
+        importsPluginServer(payloadFiles))
+    ) {
+      applied.usesPluginServer = true
+    }
 
     for (const provider of manifest.providers ?? []) {
       if (provider.protocol !== "adapter") continue

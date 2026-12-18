@@ -3,6 +3,7 @@ import { readFileSync, statSync } from "node:fs"
 import { join } from "node:path"
 import type { Db, InstalledPlugin, User } from "@open-bot/db"
 import {
+  compareApiVersion,
   type PluginDashboardPages,
   type PluginManifest,
   pageLifecycle,
@@ -158,6 +159,16 @@ export function pageCheckoutEntry(
 export function isPageCheckoutPath(path: string | null): path is string {
   return typeof path === "string" && path.startsWith("/")
 }
+export const PAGE_HARDENED_TSCONFIG = "/opt/open-bot/plugin-server-tsconfig.json"
+export const PAGE_HARDENED_BUNFIG = "/opt/open-bot/empty-bunfig.toml"
+export const PAGE_HARDENED_FORBIDDEN = "/opt/open-bot/plugin-server-forbidden.ts"
+
+function pageBunFlags(hardened?: boolean): string {
+  return hardened
+    ? `--install=disable --config=${PAGE_HARDENED_BUNFIG} --tsconfig-override=${PAGE_HARDENED_TSCONFIG} `
+    : "--install=disable "
+}
+
 // The exact bun command line the exec'd server ends up with (exec replaces
 // the shell, argv space-joined) — recorded in <id>.cmd so the stop path can
 // pkill an orphan even when its pidfile was clobbered by a failed spawn.
@@ -165,10 +176,12 @@ export function pageServerCmdline(opts: {
   bin: string
   checkoutEntry?: string | null
   reviewed?: boolean
+  hardened?: boolean
 }) {
+  const flags = pageBunFlags(opts.hardened)
   return opts.checkoutEntry
-    ? `bun ${opts.reviewed ? "" : "--hot "}run ${opts.checkoutEntry}`
-    : `bun run ${opts.bin}`
+    ? `bun ${flags}${opts.reviewed ? "" : "--hot "}run ${opts.checkoutEntry}`
+    : `bun ${flags}run ${opts.bin}`
 }
 
 // The in-container shell line that runs the page server: records the pid,
@@ -185,12 +198,15 @@ export function pageServerCommand(opts: {
   bin: string
   checkoutEntry?: string | null
   reviewed?: boolean
+  hardened?: boolean
 }) {
+  const flags = pageBunFlags(opts.hardened)
   const run = opts.checkoutEntry
-    ? `exec bun ${opts.reviewed ? "" : "--hot "}run '${opts.checkoutEntry}' >> '${opts.pidFile}.log' 2>&1`
-    : `exec bun run '${opts.bin}' >> '${opts.pidFile}.log' 2>&1`
+    ? `exec bun ${flags}${opts.reviewed ? "" : "--hot "}run '${opts.checkoutEntry}' >> '${opts.pidFile}.log' 2>&1`
+    : `exec bun ${flags}run '${opts.bin}' >> '${opts.pidFile}.log' 2>&1`
   const cmdline = pageServerCmdline(opts)
   return [
+    "umask 077",
     `echo $$ > '${opts.pidFile}.pid'`,
     `printf '%s' '${opts.token}' > '${opts.pidFile}.token'`,
     `printf '%s' '${opts.ownerToken}' > '${opts.pidFile}.owner-token'`,
@@ -780,21 +796,21 @@ function pageMarkCheck() {
 }
 
 // In-container: is the pid the spawn wrapper recorded still the server it
-// recorded? Prints alive, dead, or unknown (no pid recorded yet).
+// recorded? Prints alive, dead, or unknown (no pid recorded yet). Uses if/else
+// (never exit 0) so compound scripts like pageFilesScript always run later lines.
 export function pagePidScript(pidFile: string) {
   return [
     `pid=$(cat '${pidFile}.pid' 2>/dev/null || true)`,
     `owner=$(cat '${pidFile}.owner-token' 2>/dev/null || true)`,
-    `[ -n "$pid" ] || { echo unknown; exit 0; }`,
-    `[ -n "$owner" ] && ${pageMarkCheck()} && echo alive || echo dead`,
+    `if [ -n "$pid" ]; then [ -n "$owner" ] && ${pageMarkCheck()} && echo alive || echo dead; else echo unknown; fi`,
   ].join("; ")
 }
 
-// Everything the previous run left beside its pid, in one read — six lines:
+// Everything the previous run left beside its pid, in one read — seven lines:
 // the pid, the recorded command line, the two tokens a restart reuses so
-// direct clients survive it, the port, and whether that pid is still that
-// server. Each file is printed as exactly one line: the pid file ends with
-// a newline (the spawn wrapper writes it with echo) and the others do not.
+// direct clients survive it, the port, whether that pid is still that server,
+// and whether the desktop image carries the hardened @open-bot/plugin-server
+// runtime files (1 or 0).
 export function pageFilesScript(pidFile: string) {
   const line = (suffix: string) =>
     `printf '%s\\n' "$(cat '${pidFile}.${suffix}' 2>/dev/null || true)"`
@@ -805,6 +821,7 @@ export function pageFilesScript(pidFile: string) {
     line("owner-token"),
     line("port"),
     pagePidScript(pidFile),
+    `[ -f '${PAGE_HARDENED_TSCONFIG}' ] && [ -f '${PAGE_HARDENED_BUNFIG}' ] && [ -f '${PAGE_HARDENED_FORBIDDEN}' ] && echo 1 || echo 0`,
   ].join("; ")
 }
 
@@ -1099,7 +1116,20 @@ async function launchPageServerLocked(
     priorOwner = "",
     portOut = "",
     pidWord = "",
+    hardenedOut = "",
   ] = prior.stdout.split("\n").map((line) => line.trim())
+  const hardened = hardenedOut === "1"
+  const minApi = manifest.compatibility?.minApiVersion
+  const needsHardened =
+    Boolean(minApi && compareApiVersion(minApi, "1.1.0") >= 0) ||
+    row.applied?.usesPluginServer === true
+  if (!hardened && needsHardened) {
+    throw new HttpError(
+      503,
+      "desktop image update required for plugin API 1.1.0 — restart or recreate desktop",
+      "plugin_page",
+    )
+  }
   const reusable = !opts.freshTokens
   const token =
     reusable && /^[0-9a-f]{64}$/.test(priorToken) ? priorToken : randomToken()
@@ -1110,6 +1140,9 @@ async function launchPageServerLocked(
       : randomToken()
   while (ownerToken === token) ownerToken = randomToken()
   const priorPort = Number(portOut)
+  const reviewedCheckout = row.applied?.review
+    ? pageCheckoutEntry(row, manifest, entry)
+    : null
   const adoptable =
     // The last stop did not run: these files may be a live server's, and
     // adopting it would undo that stop (a restart that restarts nothing, a
@@ -1118,8 +1151,17 @@ async function launchPageServerLocked(
     pidWord === "alive" &&
     /^[1-9]\d{0,9}$/.test(pidOut) &&
     cmdOut !== "" &&
+    (!needsHardened ||
+      cmdOut.includes(`--tsconfig-override=${PAGE_HARDENED_TSCONFIG}`)) &&
     (!row.applied?.review ||
-      cmdOut === `bun run ${pageCheckoutEntry(row, manifest, entry)}`) &&
+      (isPageCheckoutPath(reviewedCheckout) &&
+        cmdOut ===
+          pageServerCmdline({
+            bin: "",
+            checkoutEntry: reviewedCheckout,
+            reviewed: true,
+            hardened,
+          }))) &&
     token === priorToken &&
     ownerToken === priorOwner &&
     Number.isInteger(priorPort) &&
@@ -1175,10 +1217,9 @@ async function launchPageServerLocked(
     )
 
   const made = await opencodeExecUser(n.opencode, [
-    "mkdir",
-    "-p",
-    "--",
-    "/home/agent/.open-bot/pages",
+    "sh",
+    "-c",
+    "mkdir -p -- /home/agent/.open-bot/pages /home/agent/.open-bot/pages-data && chmod 700 /home/agent/.open-bot/pages /home/agent/.open-bot/pages-data",
   ]).catch(() => ({ code: 1, stdout: "", stderr: "" }))
   if (made.code !== 0) {
     throw new HttpError(
@@ -1249,6 +1290,7 @@ async function launchPageServerLocked(
           bin,
           checkoutEntry,
           reviewed: Boolean(row.applied?.review),
+          hardened,
         }),
       ],
       undefined,

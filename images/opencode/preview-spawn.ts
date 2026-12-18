@@ -65,15 +65,27 @@ if (import.meta.main) {
     process.exit(2)
   }
   const fd = openSync(log, "a")
+  const bunFlags = ["--install=disable"]
+  if (existsSync("/opt/open-bot/empty-bunfig.toml")) {
+    bunFlags.push("--config=/opt/open-bot/empty-bunfig.toml")
+  }
+  if (existsSync("/opt/open-bot/plugin-server-tsconfig.json")) {
+    bunFlags.push("--tsconfig-override=/opt/open-bot/plugin-server-tsconfig.json")
+  }
   const args = entry
-    ? ["--hot", entry]
-    : ["--hot", "/opt/open-bot/preview-server.ts"]
+    ? [...bunFlags, "--hot", entry]
+    : [...bunFlags, "--hot", "/opt/open-bot/preview-server.ts"]
   const child = spawn("bun", args, {
     cwd,
     detached: true,
     stdio: ["ignore", fd, fd],
     env: {
       ...process.env,
+      ...(process.env.NODE_PATH
+        ? {}
+        : existsSync("/opt/open-bot/node_modules")
+          ? { NODE_PATH: "/opt/open-bot/node_modules" }
+          : {}),
       // Keep Bun's HTML route bundler out of dev-HMR mode (which injects
       // /_bun/client and /_bun/hmr sockets that break behind the frame proxy)
       // while `bun --hot` still reloads server.ts on edits.
