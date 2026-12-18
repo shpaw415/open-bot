@@ -21,14 +21,17 @@ Usage:
   ob-plugin publish DIR [--yes]      publish the plugin to the marketplace (repo + release must
                                        exist; --yes skips the non-TTY confirmation, so scripts
                                        don't need `yes |`). Exit 0 once the security review
-                                       passes; 3 while it is still running (waitable — poll with
+                                       passes or lists an oversized plugin as unreviewed; 3
+                                       while it is still running (waitable — poll with
                                        ob-plugin review); 1 when it failed or rejected the
-                                       version. Only a passed version installs.
+                                       version. Passed versions install via CLI or dashboard;
+                                       unreviewed versions require manual human confirmation
+                                       in the open-bot Dashboard (Plugins → Marketplace).
   ob-plugin publish DIR --dev        staging loop for a dev-tag version: commit, push, force-move the
                                        v<tag> tag, clobber the release, publish, then reinstall pinned
                                        (--no-commit skips the git commit step)
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
-                                      sources, repo + v<version> tag, UI build (8 MB cap), bun test;
+                                      sources, repo + v<version> tag, UI build (32 MB cap), bun test;
                                       warns on CONFIG.md placeholder, JavaScript, personal information
    ob-plugin council start DIR --from SESSION   start independent source review before execution
    ob-plugin council finish DIR [--rebind ROLE=SESSION] [--resume]   verify all verdicts before ob-thread council close NAME
@@ -40,12 +43,12 @@ Usage:
    ob-plugin dev DIR [--port N]       preview the approved revision without hot reload
    ob-plugin test DIR                 test the frozen, council-approved revision
    ob-plugin review ID [--version X]  poll the marketplace security review for one version
-                                      (exit 0 passed, 3 in flight, 1 failed or rejected)
+                                      (exit 0 passed or unreviewed, 3 in flight, 1 failed or rejected)
    ob-plugin guard status ID          show the plugin's maintenance guard cron
   ob-plugin guard off ID             delete the plugin's maintenance guard cron (stop maintaining)
    ob-plugin search [QUERY]           search the marketplace
    ob-plugin info ID                  marketplace details for one plugin, with each version's review state
-  ob-plugin install ID [--version X] [--yes]   install a marketplace plugin (--version takes semver or a dev tag like beta-1; under the manual policy --yes is the user's confirmation — show them the permission list first)
+  ob-plugin install ID [--version X] [--yes]   install a reviewed marketplace plugin (--version takes semver or a dev tag like beta-1; under the manual policy --yes is the user's confirmation — show them the permission list first; unreviewed oversized plugins cannot be installed by the agent and must be confirmed manually in the Dashboard → Plugins → Marketplace)
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
   ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
   ob-plugin list                     list installed plugins
@@ -217,11 +220,32 @@ install_pending() {
 # Non-fatal install warnings (e.g. an upstream skill-sync failure recorded by
 # the control plane): the install completed, but the named part needs a retry.
 warnings_warn() {
-  printf '%s' "$1" | jq -r '.plugin.warnings // [] | .[]' 2>/dev/null |
+  printf '%s' "$1" | jq -r '([.plugin.warnings // [] | .[]] + (if (.warning | type) == "string" and (.warning | length) > 0 then [.warning] else [] end)) | unique | .[]' 2>/dev/null |
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     echo "ob-plugin: warning: $line" >&2
   done
+}
+
+# Unreviewed oversized plugins cannot be installed or updated by the desktop
+# agent (control plane returns 403 code="human_only"). Surface the risk
+# summary, community trust counts/warnings, and permissions so the user can
+# review and install manually from the open-bot Dashboard.
+unreviewed_human_gate() {
+  if printf '%s' "$1" | jq -e '.code == "human_only" and .securityStatus == "unreviewed"' >/dev/null 2>&1; then
+    echo "WARNING: this plugin has NOT been fully security reviewed (payload code exceeds the automated review size limit)."
+    if printf '%s' "$1" | jq -e '.trust != null' >/dev/null 2>&1; then
+      printf '%s' "$1" | jq -r '"community trust (v\(.trust.version)): \(.trust.trustworthy // 0) trustworthy, \(.trust.untrustworthy // 0) not trustworthy"'
+      printf '%s' "$1" | jq -r '(.trust.recentReports // [])[:3][] | "  ! v\(.version) · \(.author): \(.reason)"'
+    fi
+    printf '%s' "$1" | jq -r '.permissions[]? | " - " + .'
+    if printf '%s' "$1" | jq -e '.setupCommands | length > 0' >/dev/null 2>&1; then
+      echo "setup commands (run as root in this desktop at install and on every desktop start):"
+      printf '%s' "$1" | jq -r '.setupCommands[] | "   $ \(.)"'
+    fi
+    echo "ob-plugin: unreviewed plugins cannot be installed by the desktop agent — open the open-bot Dashboard (Plugins → Marketplace) to review the risk warning and install it yourself." >&2
+    exit 2
+  fi
 }
 
 # One compact line describing a non-JSON control-plane answer (an HTML error
@@ -363,14 +387,14 @@ urlencode() {
 # (REVIEW_* constants; the plugin-kit drift test asserts this text stays in
 # sync). Payload text and manifest JSON past these windows are NOT reviewed:
 # the marketplace fails the publish closed instead of silently truncating.
-REVIEW_PAYLOAD_FILE_CHARS=1000000
-REVIEW_PAYLOAD_TOTAL_CHARS=2000000
-REVIEW_MANIFEST_CHARS=150000
+REVIEW_PAYLOAD_FILE_CHARS=250000
+REVIEW_PAYLOAD_TOTAL_CHARS=500000
+REVIEW_MANIFEST_CHARS=250000
 REVIEW_TAR_PATH_MAX=99
 # The control plane bundles dashboard.pages.ui into one HTML file at install
 # and refuses a bundle past this many bytes (MAX_UI_BUNDLE_BYTES in
 # apps/control/src/plugin-artifact.ts; the plugin-kit drift test pins both).
-UI_BUNDLE_CAP_BYTES=8388608
+UI_BUNDLE_CAP_BYTES=33554432
 # A payload this close to a window still publishes; the headroom warning says
 # so before the next edit tips it over.
 REVIEW_HEADROOM_PERCENT=80
@@ -491,7 +515,7 @@ payload_count() {
   pc_chars="$2"
   pc_why="${3:-}"
   if [ "$pc_chars" -gt "$REVIEW_PAYLOAD_FILE_CHARS" ]; then
-    add_error "payload file \"$pc_source\" is $pc_chars chars; the security-review window is $REVIEW_PAYLOAD_FILE_CHARS chars per file — split it into a second files[] payload the page loads lazily, or shorten it${pc_why:+ ($pc_why)}"
+    add_warning "payload file \"$pc_source\" is $pc_chars chars (past the $REVIEW_PAYLOAD_FILE_CHARS-char automated security-review window per file) — publish will list this version as unreviewed so users are warned and install at their own risk; split or vendor it to get full automated review${pc_why:+ ($pc_why)}"
   elif [ $((pc_chars * 100)) -ge $((REVIEW_PAYLOAD_FILE_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
     add_warning "payload file \"$pc_source\" is at $((pc_chars * 100 / REVIEW_PAYLOAD_FILE_CHARS))% of the $REVIEW_PAYLOAD_FILE_CHARS-char per-file security-review window ($((REVIEW_PAYLOAD_FILE_CHARS - pc_chars)) chars left)"
   fi
@@ -509,7 +533,7 @@ payload_total_check() {
     total_why=" ($(awk 'BEGIN { ORS = "" } { print (NR > 1 ? "; " : "") $0 }' "$work/vendored.unexempted"))"
   fi
   if [ "$total_chars" -gt "$REVIEW_PAYLOAD_TOTAL_CHARS" ]; then
-    add_error "payload files total $total_chars chars; the security-review window is $REVIEW_PAYLOAD_TOTAL_CHARS — trim or split the payloads$total_why"
+    add_warning "payload files total $total_chars chars (past the $REVIEW_PAYLOAD_TOTAL_CHARS-char automated security-review window) — publish will list this version as unreviewed so users are warned and install at their own risk; trim or vendor payloads to get full automated review$total_why"
   elif [ "$payload_files" -gt 0 ] && [ $((total_chars * 100)) -ge $((REVIEW_PAYLOAD_TOTAL_CHARS * REVIEW_HEADROOM_PERCENT)) ]; then
     add_warning "payload files total $total_chars chars is at $((total_chars * 100 / REVIEW_PAYLOAD_TOTAL_CHARS))% of the $REVIEW_PAYLOAD_TOTAL_CHARS-char total security-review window ($((REVIEW_PAYLOAD_TOTAL_CHARS - total_chars)) chars left)"
   fi
@@ -2003,6 +2027,12 @@ EOF
         fi
         echo "ob-plugin: security review passed — v$version is approved on the marketplace" >&2
         ;;
+      unreviewed)
+        if [ -d "$dir/.git" ]; then
+          echo "published tag v$version at $(git -C "$dir" rev-parse HEAD 2>/dev/null || echo unknown-sha)"
+        fi
+        echo "ob-plugin: v$version published as UNREVIEWED — payload code exceeded the automated review window (manifest, setup, and static checks passed; users are warned and install at their own risk)" >&2
+        ;;
       queued|running)
         publish_exit=3
         echo "ob-plugin: publish submitted — the security review is still $verdict; v$version cannot be installed until it passes (exit 3 = waitable, not failed)" >&2
@@ -2033,13 +2063,17 @@ EOF
     # A pinned reinstall needs an approved version: it would only hit the
     # review refusal the verdict above just explained.
     if [ "$publish_exit" -eq 0 ] && [ "$dev" -eq 1 ]; then
-      installed=$(request GET /api/plugins/installed)
-      if printf '%s' "$installed" | jq -e --arg id "$plugin_id" '.plugins[] | select(.pluginId == $id and .source == "marketplace")' >/dev/null 2>&1; then
-        echo "ob-plugin: reinstalling pinned v$version to pick up the republish..." >&2
-        rebody=$(jq -n --arg id "$plugin_id" --arg v "$version" '{pluginId: $id, version: $v, confirm: true}')
-        reout=$(install_request "$rebody")
-        install_pending "$reout"
-        fail_on_error "$reout"
+      if [ "$verdict" = "unreviewed" ]; then
+        echo "ob-plugin: v$version published as unreviewed — reinstall manually from Dashboard → Plugins → Marketplace (or test locally with: ob-plugin install --path $dir)" >&2
+      else
+        installed=$(request GET /api/plugins/installed)
+        if printf '%s' "$installed" | jq -e --arg id "$plugin_id" '.plugins[] | select(.pluginId == $id and .source == "marketplace")' >/dev/null 2>&1; then
+          echo "ob-plugin: reinstalling pinned v$version to pick up the republish..." >&2
+          rebody=$(jq -n --arg id "$plugin_id" --arg v "$version" '{pluginId: $id, version: $v, confirm: true}')
+          reout=$(install_request "$rebody")
+          install_pending "$reout"
+          fail_on_error "$reout"
+        fi
       fi
     fi
     exit "$publish_exit"
@@ -2107,6 +2141,9 @@ EOF
           echo "ob-plugin: review still in flight — poll again with: ob-plugin review $id --version $version" >&2
         fi
         exit 3
+        ;;
+      unreviewed)
+        echo "ob-plugin: v$version is listed as unreviewed (payload code exceeded the automated review window; users install at their own risk)" >&2
         ;;
       concern)
         exit 1
@@ -2535,13 +2572,13 @@ EOF
       out=$(request GET /api/plugins/market)
     fi
     fail_on_error "$out"
-    printf '%s' "$out" | jq -r '.plugins[]? | "- \(.id) v\(.version) [\(.status)] \(.name) — \(.description)\(if .downloads then " (\(.downloads) installs)" else "" end)\(if (.priceCents // 0) > 0 then " [premium $\(.priceCents / 100 | floor).\(.priceCents % 100 | tostring | if length < 2 then "0" + . else . end)]" else "" end)"'
+    printf '%s' "$out" | jq -r '.plugins[]? | "- \(.id) v\(.version) [\(.status)\(if .securityStatus == "unreviewed" then ", unreviewed" else "" end)] \(.name) — \(.description)\(if .downloads then " (\(.downloads) installs)" else "" end)\(if .trust and ((.trust.trustworthy // 0) > 0 or (.trust.untrustworthy // 0) > 0) then " [trust: +\(.trust.trustworthy // 0)/-\(.trust.untrustworthy // 0)]" else "" end)\(if (.priceCents // 0) > 0 then " [premium $\(.priceCents / 100 | floor).\(.priceCents % 100 | tostring | if length < 2 then "0" + . else . end)]" else "" end)"'
     ;;
   info)
     [ $# -eq 1 ] || { usage; exit 2; }
     out=$(request GET "/api/plugins/market/$(urlencode "$1")")
     fail_on_error "$out"
-    printf '%s' "$out" | jq '{id: .plugin.id, name: .plugin.name, version: .plugin.version, status: .plugin.status, description: .plugin.description, author: .plugin.author, repo: .plugin.repo, category: .plugin.category, tags: .plugin.tags, downloads: .plugin.downloads, priceCents: .plugin.priceCents, versions: [.versions[].version | . + (if test("^[0-9]+\\.[0-9]+\\.[0-9]+$") then "" else " (dev)" end)], review: {latest: (.security.status // null), versions: [.versions[] | {version, status: (.securityStatus // "unreviewed")}]}}'
+    printf '%s' "$out" | jq '{id: .plugin.id, name: .plugin.name, version: .plugin.version, status: .plugin.status, description: .plugin.description, author: .plugin.author, repo: .plugin.repo, category: .plugin.category, tags: .plugin.tags, downloads: .plugin.downloads, priceCents: .plugin.priceCents, trust: (.trust // null), versions: [.versions[].version | . + (if test("^[0-9]+\\.[0-9]+\\.[0-9]+$") then "" else " (dev)" end)], review: {latest: (.security.status // null), versions: [.versions[] | {version, status: (.securityStatus // null)}]}}'
     ;;
   install)
     path=""
@@ -2553,6 +2590,10 @@ EOF
         --path) [ $# -ge 2 ] || { usage; exit 2; }; path="$2"; shift 2 ;;
         --version) [ $# -ge 2 ] || { usage; exit 2; }; version="$2"; shift 2 ;;
         --yes) yes=1; shift ;;
+        --allow-unreviewed)
+          echo "ob-plugin: unreviewed plugins cannot be installed by the desktop agent — open the open-bot Dashboard (Plugins → Marketplace) to review the risk warning and install it yourself." >&2
+          exit 2
+          ;;
         -*) echo "unknown option: $1" >&2; usage; exit 2 ;;
         *)
           if [ -n "$id" ]; then
@@ -2589,6 +2630,7 @@ EOF
     out=$(install_request "$body")
     install_pending "$out"
     purchase_gate "$out"
+    unreviewed_human_gate "$out"
     fail_on_error "$out"
     if printf '%s' "$out" | jq -e '.needsConfirm == true' >/dev/null 2>&1; then
       echo "this plugin needs confirmation (policy: manual):"
@@ -2614,6 +2656,7 @@ EOF
           out=$(install_request "$body")
           install_pending "$out"
           purchase_gate "$out"
+          unreviewed_human_gate "$out"
           fail_on_error "$out"
           ;;
         *) echo "cancelled"; exit 1 ;;
@@ -2670,6 +2713,7 @@ EOF
     out=$(install_request "$body")
     install_pending "$out"
     purchase_gate "$out"
+    unreviewed_human_gate "$out"
     fail_on_error "$out"
     page_warn "$out"
     init_warn "$out"

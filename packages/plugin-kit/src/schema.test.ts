@@ -172,7 +172,7 @@ describe("plugin schema", () => {
     expect(top.cron.items.properties.everySeconds.minimum).toBe(60)
     expect(top.cron.items.properties.everySeconds.maximum).toBe(31536000)
     expect(top.tools.items.properties.content.maxLength).toBe(65536)
-    expect(top.files.maxItems).toBe(32)
+    expect(top.files.maxItems).toBe(128)
     expect(top.configs.maxItems).toBe(64)
     expect(top.configs.items.properties.type.enum).toEqual(PLUGIN_CONFIG_TYPES)
     expect(top.configs.items.properties.options.maxItems).toBe(16)

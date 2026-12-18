@@ -133,6 +133,31 @@ describe("security review queue", () => {
       latestVersion: "1.0.0",
       securityStatus: "pass",
     })
+    const unreviewed = listingOnVerdict(
+      underReview,
+      "1.0.0",
+      false,
+      "unreviewed",
+      1,
+      2,
+    )
+    expect(unreviewed).toEqual({
+      touchListing: true,
+      listing: {
+        status: "approved",
+        latestVersion: "1.0.0",
+        securityStatus: "unreviewed",
+      },
+    })
+    const devUnreviewed = listingOnVerdict(
+      landed.listing,
+      "1.1.0-beta.1",
+      true,
+      "unreviewed",
+      2,
+      3,
+    )
+    expect(devUnreviewed.touchListing).toBe(false)
     expect(emptyReview("running")).toEqual({
       status: "running",
       severity: null,

@@ -2,17 +2,17 @@
 
 Read this when a `files[]` file approaches the security-review window, or the page needs a vendor renderer (KaTeX-class math, diagramming, charting) with its fonts. `ob-plugin validate ~/plugins-create/<slug>` prints the budget before any build — read it **before** inlining a vendor bundle, never after.
 
-## The budget (the marketplace review fails the publish closed past it)
+## The budget (payloads past the window publish as `unreviewed`; manifest & UI caps fail closed)
 
 | what | window | past it |
 | --- | --- | --- |
-| one `files[]` source | 1,000,000 chars | publish rejected (the review fails the publish closed) |
-| all `files[]` sources together | 2,000,000 chars | publish rejected |
-| `open-bot.plugin.json` | 150,000 chars | publish rejected |
-| the built dashboard bundle (`dashboard.pages.ui` → one HTML file) | 8,388,608 bytes (8 MB) | install fails (`ui_build_size`) |
+| one `files[]` source | 250,000 chars | published as `unreviewed` (users warned & install at their own risk) |
+| all `files[]` sources together | 500,000 chars | published as `unreviewed` (users warned & install at their own risk) |
+| `open-bot.plugin.json` | 250,000 chars | publish rejected |
+| the built dashboard bundle (`dashboard.pages.ui` → one HTML file) | 33,554,432 bytes (32 MB) | install fails (`ui_build_size`) |
 
-- A char is what the review counts: UTF-16 code units of the decoded text. `ob-plugin validate` measures the same way and prints each file, the total, and the headroom; 80% of a window is a warning (`valid with warnings`, exit 0), past it a `rejected for publish: <reason>` line (exit 1). `unverified: <reason>` (exit 1) means the control-plane manifest check reached no verdict — nothing local is proven wrong, but the manifest was not validated: the reason says whether the control plane did not answer (retry when it is reachable) or refused the check, naming what it said (fix that cause, then retry). CONFIG.md is reviewed separately as the config guide and is not counted.
-- The windows are review policy, not a tuning knob: a 2–3 MB file you wrote or changed cannot ship as one file at all — split it, or file the need with `ob-improve` instead of working around the review. One file is the exception: an unmodified file of a published npm package, declared `vendored` (the third way below).
+- A char is what the review counts: UTF-16 code units of the decoded text. `ob-plugin validate` measures the same way and prints each file, the total, and the headroom; 80% of a window or a payload past the 250,000/500,000-char review window is a warning (`valid with warnings`, exit 0 — publish lists the version as `unreviewed`, where users see a risk warning and install manually from the dashboard at their own risk), while `open-bot.plugin.json` past 250,000 chars or a UI bundle past 32 MB is a `rejected for publish: <reason>` line (exit 1). `unverified: <reason>` (exit 1) means the control-plane manifest check reached no verdict — nothing local is proven wrong, but the manifest was not validated: the reason says whether the control plane did not answer (retry when it is reachable) or refused the check, naming what it said (fix that cause, then retry). CONFIG.md is reviewed separately as the config guide and is not counted.
+- To earn a full `pass` review (and allow autonomous CLI/auto-update/Team Pack installs), keep non-vendored payloads inside the windows — split large modules or declare unmodified published npm files as `vendored` (below). Oversized plugins that cannot fit still publish as `unreviewed` after manifest, setup, cron, agentsMd, CONFIG.md, and streaming static security checks pass.
 
 ## The shape: a second `files[]` payload, loaded at runtime
 
@@ -28,7 +28,7 @@ The rules that make it work:
 
 ## The third way: a published npm file, declared `vendored`
 
-Registry proof alone no longer grants an exemption. `ob-plugin vendored request NAME@VERSION --path FILE` requests the shared review of one published file. Nonempty UTF-8 text only, up to 4,000,000 bytes; both review passes read every overlapping chunk. `ob-plugin vendored info NAME@VERSION` reports the digest, status and reason. A pending entry delays publication, a blocked entry prevents it, and approval is reused for that exact path and digest only. A new request requires a marketplace account key (default 10 distinct new versions per UTC month).
+Registry proof alone no longer grants an exemption. `ob-plugin vendored request NAME@VERSION --path FILE` requests the shared review of one published file. Nonempty UTF-8 text only, up to 16,000,000 bytes; both review passes read every overlapping chunk. `ob-plugin vendored info NAME@VERSION` reports the digest, status and reason. A pending entry delays publication, a blocked entry prevents it, and approval is reused for that exact path and digest only. A new request requires a marketplace account key (default 10 distinct new versions per UTC month).
 
 Once approved in the shared vendored review AND proven against the npm registry, a vendor renderer that is one published file — KaTeX's `dist/katex.mjs`, a diagram library, a font stylesheet — is none of your code, and the npm registry can say so. Declare the entry `vendored: {name, version, path}` and the file leaves both windows once its bytes are proven equal to the published file's:
 
@@ -54,7 +54,7 @@ Once approved in the shared vendored review AND proven against the npm registry,
 | --- | --- | --- |
 | `verified` | `not counted (vendored katex@0.19.1 dist/katex.mjs, sha256 5f0c3749f8b28ce…)` | nothing — the file is out of both windows |
 | `mismatch` | an ordinary payload's row, plus the two digests | `rejected for publish`: the bytes differ from the published file — remove `vendored` or restore the published file |
-| `unavailable` | an ordinary payload's row | `valid with warnings`: the registry's reason (too young, not listed, past a cap…) — the publish counts this file, and a window it then breaks is rejected with that same reason in the error |
+| `unavailable` | an ordinary payload's row | `valid with warnings`: the registry's reason (too young, not listed, past a cap…) — the publish counts this file, and if it pushes payloads past the review window the version publishes as `unreviewed` (with that reason noted) |
 | no `vendored` in the answer | an ordinary payload's row | `valid with warnings`: this control plane is older than the CLI — update it, then validate again |
 
 A verdict is honoured only from an answer whose manifest check passed. When the shared vendored review gate is active, `validate` also reports `approval` status (`approved`, `pending`, `unreviewed`, `blocked`, `mismatch`, `unknown`, or `error`; `blocked`/`mismatch` or `permanent: true` errors fail validation until resolved via `ob-plugin vendored request` or removing `vendored`). A `sha256sum` failure and a malformed declaration are errors that name the entry. `doctor` proves nothing: there a declared file always counts. `--json` carries the answers in `budget.vendored[]`.
@@ -62,7 +62,7 @@ A verdict is honoured only from an answer whose manifest check passed. When the 
 **What the publish does**: the marketplace proves each declared file again, on the release tarball, once per package version (and when the shared vendored review gate is active, requires an `approved` shared review for that exact path and digest — unapproved, pending, blocked, or unvouched vendored declarations fail publish until approved or removed). Three registry outcomes can happen, and the review's record says which:
 
 - **Verified** — the file leaves the review windows and the prompt. The listing keeps a note for it (`Vendored file not read: verified against the npm registry`) with the package, version, path, publication date and digest, so a reader sees what the model was not shown.
-- **Not vouched for** — a version too young, a version or path the registry does not list, a tarball past its cap: the file is an **ordinary payload**. If it fits the windows the publish goes on, the file is read and reviewed like any other, and the listing keeps a note saying why it was not exempt (`Vendored file not exempt: reviewed as an ordinary payload`). If it does not fit, the review fails on the window as it would for any payload, and that error — the line `ob-plugin publish` prints — names the declaration and why it was not honoured; no note is kept, since nothing was read.
+- **Not vouched for** — a version too young, a version or path the registry does not list, a tarball past its cap: the file is an **ordinary payload**. If it fits the windows the publish goes on, the file is read and reviewed like any other, and the listing keeps a note saying why it was not exempt (`Vendored file not exempt: reviewed as an ordinary payload`). If it exceeds the payload windows (and passes manifest, setup, CONFIG.md, and streaming static checks), the version publishes as `unreviewed` with a note naming the file and why it was not exempt.
 - **A changed byte** — the review fails with both digests: the declaration claims unmodified bytes. Restore the published file or remove the declaration, then publish again.
 
 A registry that cannot be reached is retried by the queue, like a model failure. A vendored file that fits under the per-file window anyway needs none of this: ship it as an ordinary payload.

@@ -31,6 +31,7 @@ export const reviewLabels: Record<string, string> = {
   queued: "Queued for review",
   running: "Review in progress",
   pass: "Passed automated review",
+  unreviewed: "Unreviewed — at your own risk",
   approved: "Approved",
   pending: "Awaiting review",
   concern: "Review raised concerns",

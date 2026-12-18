@@ -711,7 +711,7 @@ describe("docs drift", () => {
     cites(doctor, "bun build --compile --target=browser")
     cites(pluginSkill, "the plugin's own `bun test`")
     cites(pluginSkill, "possible personal information")
-    cites(pluginSkill, "dashboard UI build against the 8 MB cap")
+    cites(pluginSkill, "dashboard UI build against the 32 MB cap")
     // A missing HTML file fails the gate; it is not one of the warnings.
     cites(
       pluginSkill,

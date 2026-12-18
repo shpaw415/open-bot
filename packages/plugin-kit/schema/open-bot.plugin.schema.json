@@ -412,7 +412,7 @@
     },
     "files": {
       "type": "array",
-      "maxItems": 32,
+      "maxItems": 128,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -428,7 +428,7 @@
             "minLength": 1,
             "maxLength": 200,
             "pattern": "^(?!/)(?!.*(^|/)\\.\\.?(/|$))[^\\\\]{1,200}$",
-            "description": "Repo-relative path inside the release tarball: 1-8 safe segments, no leading /, no .. segments, no backslashes. Text files only. The security review reads the first 1,000,000 chars per file and 2,000,000 chars total; payloads past that window are rejected at publish. Keep each path segment under 99 chars (longer paths cannot be matched in the review tarball)."
+            "description": "Repo-relative path inside the release tarball: 1-8 safe segments, no leading /, no .. segments, no backslashes. Text files only. Automated AI security review covers up to 250,000 chars per file and 500,000 chars total; larger plugins still undergo static + manifest/setup/cron/agentsMd review and publish as unreviewed (install at your own risk). Keep each path segment under 99 chars (longer paths cannot be matched in the review tarball)."
           },
           "exec": {
             "type": "boolean",

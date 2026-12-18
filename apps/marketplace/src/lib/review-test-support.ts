@@ -43,23 +43,94 @@ export const PRIVACY_CONCERN = modelReply(
 export const PRIVACY_LOW = modelReply(
   '{"verdict":"concern","severity":"low","findings":[{"title":"example email","severity":"low","detail":"an example address in the docs","path":"README"}]}',
 )
+export const COMBINED_PASS = modelReply(
+  '{"security":{"verdict":"pass","severity":"low","findings":[]},"privacy":{"verdict":"pass","severity":"low","findings":[]}}',
+)
+export const COMBINED_SECURITY_CONCERN = modelReply(
+  '{"security":{"verdict":"concern","severity":"high","findings":[{"title":"curl|bash","severity":"high","detail":"pipes a download into a shell","path":"setup"}]},"privacy":{"verdict":"pass","severity":"low","findings":[]}}',
+)
+export const COMBINED_PRIVACY_CONCERN = modelReply(
+  '{"security":{"verdict":"pass","severity":"low","findings":[]},"privacy":{"verdict":"concern","severity":"high","findings":[{"title":"hard-coded email","severity":"high","detail":"a personal address in the readme","path":"README"}]}}',
+)
+export const COMBINED_PRIVACY_LOW = modelReply(
+  '{"security":{"verdict":"pass","severity":"low","findings":[]},"privacy":{"verdict":"concern","severity":"low","findings":[{"title":"example email","severity":"low","detail":"an example address in the docs","path":"README"}]}}',
+)
 // Content, but no verdict in it.
 export const PROSE = modelReply("I reviewed the plugin and it looks clean.")
 export const NO_VERDICT = modelReply('{"verdict":"maybe","findings":[]}')
 
-type SchemaName = "security_verdict" | "privacy_verdict"
+type SchemaName = "security_verdict" | "privacy_verdict" | "review_verdict"
 export type ScriptedAi = Partial<Record<SchemaName, unknown[]>>
 
-export function fakeAi(script: ScriptedAi) {
-  const calls: { name: string; request: Record<string, unknown> }[] = []
-  const run = async (_model: string, request: Record<string, unknown>) => {
-    const format = request.response_format as { json_schema: { name: string } }
-    const name = format.json_schema.name
-    calls.push({ name, request })
-    const queue = script[name as SchemaName] ?? []
-    const next = queue.length > 1 ? queue.shift() : queue[0]
+function mergeLegacyQueues(
+  script: ScriptedAi,
+  name: string,
+): unknown {
+  const direct = script[name as SchemaName]
+  if (direct && direct.length > 0) {
+    const next = direct.length > 1 ? direct.shift() : direct[0]
     if (next instanceof Error) throw next
     return next
+  }
+  // Backwards-compatible adapter for legacy test fixtures that script
+  // security_verdict + privacy_verdict separately.
+  if (name === "review_verdict" && (script.security_verdict || script.privacy_verdict)) {
+    const secQ = script.security_verdict ?? [PASS]
+    const privQ = script.privacy_verdict ?? [PASS]
+    const sec = secQ.length > 1 ? secQ.shift() : secQ[0]
+    const priv = privQ.length > 1 ? privQ.shift() : privQ[0]
+    if (sec instanceof Error && priv instanceof Error) throw sec
+    const parseSide = (item: unknown): { ok: boolean; value?: unknown; raw?: unknown } => {
+      if (item instanceof Error) return { ok: false, raw: item }
+      const choice = (item as { choices?: { finish_reason?: string; message?: { content?: string } }[] })?.choices?.[0]
+      const content = choice?.message?.content ?? ""
+      if (!content.trim() || choice?.finish_reason === "length") return { ok: false, raw: item }
+      try {
+        return { ok: true, value: JSON.parse(content) }
+      } catch {
+        return { ok: false, raw: item }
+      }
+    }
+    const s = parseSide(sec)
+    const p = parseSide(priv)
+    if (s.ok && p.ok) {
+      return modelReply(JSON.stringify({ security: s.value, privacy: p.value }))
+    }
+    if (s.ok && !p.ok) {
+      if (priv instanceof Error) {
+        return modelReply(JSON.stringify({ security: s.value, privacy: null }))
+      }
+      const privRaw = priv as { choices?: { finish_reason?: string; message?: { content?: string } }[] }
+      const finish = privRaw?.choices?.[0]?.finish_reason ?? "stop"
+      if (finish === "length" || !(privRaw?.choices?.[0]?.message?.content ?? "").trim()) {
+        return priv
+      }
+      return modelReply(JSON.stringify({ security: s.value, privacy: { verdict: "maybe" } }), finish)
+    }
+    if (!s.ok && p.ok) {
+      if (sec instanceof Error) {
+        return modelReply(JSON.stringify({ security: null, privacy: p.value }))
+      }
+      const secRaw = sec as { choices?: { finish_reason?: string; message?: { content?: string } }[] }
+      const finish = secRaw?.choices?.[0]?.finish_reason ?? "stop"
+      if (finish === "length" || !(secRaw?.choices?.[0]?.message?.content ?? "").trim()) {
+        return sec
+      }
+      return modelReply(JSON.stringify({ security: { verdict: "maybe" }, privacy: p.value }), finish)
+    }
+    if (sec instanceof Error) throw sec
+    return sec
+  }
+  return undefined
+}
+
+export function fakeAi(script: ScriptedAi) {
+  const calls: { model: string; name: string; request: Record<string, unknown> }[] = []
+  const run = async (model: string, request: Record<string, unknown>) => {
+    const format = request.response_format as { json_schema: { name: string } }
+    const name = format.json_schema.name
+    calls.push({ model, name, request })
+    return mergeLegacyQueues(script, name)
   }
   const env: ReviewRuntime = { AI: { run } as unknown as Ai }
   return { env, calls }
@@ -162,6 +233,27 @@ export type NetworkRoutes = {
   // Absent: the registry answers 404, as it would for a plugin that
   // declares nothing vendored.
   registry?: RegistryRoute
+  // Optional OSV.dev advisory response for vendored npm checks.
+  // Absent: OSV answers `{ vulns: [] }` (no advisories).
+  osv?:
+    | {
+        vulns: {
+          id?: string
+          aliases?: string[]
+          summary?: string
+          withdrawn?: string
+          severity?: { type?: string; score?: string }[]
+          affected?: {
+            ecosystem_specific?: { severity?: string }
+            database_specific?: { severity?: string }
+          }[]
+          database_specific?: { severity?: string }
+        }[]
+        next_page_token?: string
+      }
+    | ((body: { page_token?: string }) => Response)
+    | { status: number }
+    | { down: true }
 }
 
 const NPM_TARBALL = "https://registry.npmjs.org/katex/-/katex-0.19.1.tgz"
@@ -182,7 +274,7 @@ export async function withNetwork<T>(
   const originalFetch = globalThis.fetch
   const originalError = console.error
   let integrity: Promise<string> | null = null
-  globalThis.fetch = (async (input) => {
+  globalThis.fetch = (async (input, init) => {
     const url = String(input)
     if (url.startsWith("https://codeload.github.com/"))
       return routes.archive === "corrupt"
@@ -248,6 +340,20 @@ export async function withNetwork<T>(
       }
       if (url === NPM_TARBALL)
         return new Response(await npmTarball(routes.registry.tarball))
+    }
+    if (url === "https://api.osv.dev/v1/query") {
+      if (routes.osv) {
+        if (typeof routes.osv === "function") {
+          const parsed =
+            typeof init?.body === "string" ? JSON.parse(init.body) : {}
+          return routes.osv(parsed)
+        }
+        if ("down" in routes.osv) throw new Error("connect ECONNREFUSED")
+        if ("status" in routes.osv)
+          return new Response("osv error", { status: routes.osv.status })
+        return Response.json(routes.osv)
+      }
+      return Response.json({ vulns: [] })
     }
     return new Response("not found", { status: 404 })
   }) as typeof fetch

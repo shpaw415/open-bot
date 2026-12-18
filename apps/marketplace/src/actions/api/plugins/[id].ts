@@ -1,6 +1,11 @@
 "no action"
 
 import { detailFromRows, getPluginRow, getVersions } from "../../../lib/db"
+import {
+  getTrustSummary,
+  isPluginAuthor,
+  trustUserAuth,
+} from "../../../lib/trust"
 export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const id = decodeURIComponent(context.params.id as string)
   if (!id)
@@ -14,13 +19,27 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   }
   const url = new URL(context.request.url)
   const versions = await getVersions(context.env.DB, id)
-  const detail = detailFromRows(
-    row,
-    versions,
-    url.searchParams.get("version") ?? undefined,
-  )
+  const requestedVersion = url.searchParams.get("version") ?? undefined
+  const detail = detailFromRows(row, versions, requestedVersion)
   if (!detail) {
     return Response.json({ error: "version not found" }, { status: 404 })
   }
-  return Response.json(detail)
+  const matchedVer = versions.find(
+    (item) => item.version === detail.manifest.version,
+  )
+  const auth = await trustUserAuth(context.env.DB, context.request, false)
+  const viewerUserId = auth && "userId" in auth ? auth.userId : null
+  const viewerIsAuthor = isPluginAuthor(
+    row.owner_user_id,
+    matchedVer?.review_requester,
+    viewerUserId,
+  )
+  const trust = await getTrustSummary(
+    context.env.DB,
+    id,
+    detail.manifest.version,
+    viewerUserId,
+    viewerIsAuthor,
+  )
+  return Response.json({ ...detail, trust })
 }

@@ -137,6 +137,7 @@ const badgeTones: Record<BadgeTone, string> = {
 const badgeStatusMap: Record<string, BadgeTone> = {
   approved: "pass",
   pass: "pass",
+  unreviewed: "pending",
   pending: "pending",
   queued: "pending",
   running: "pending",
@@ -163,6 +164,8 @@ export function Badge({
     >
       {tone === "pass" ? (
         <Icon path={icons.check} className="size-3.5" />
+      ) : status.toLowerCase() === "unreviewed" ? (
+        <Icon path={icons.warning} className="size-3.5" />
       ) : null}
       {label ?? status}
     </span>

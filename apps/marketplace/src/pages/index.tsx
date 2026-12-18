@@ -75,6 +75,23 @@ function Listing({ plugin }: { plugin: MarketPlugin }) {
             <Icon path={icons.download} className="size-4" />
             {plugin.downloads} install{plugin.downloads === 1 ? "" : "s"}
           </span>
+          {plugin.trust &&
+          (plugin.trust.trustworthy > 0 || plugin.trust.untrustworthy > 0) ? (
+            <span
+              className="inline-flex items-center gap-1.5 text-xs font-medium"
+              title="Community trust ratings for current version"
+              aria-label={`${plugin.trust.trustworthy} trustworthy, ${plugin.trust.untrustworthy} not trustworthy`}
+            >
+              <span className="text-good">
+                <span aria-hidden="true">👍</span> {plugin.trust.trustworthy}
+              </span>
+              {plugin.trust.untrustworthy > 0 ? (
+                <span className="text-bad">
+                  <span aria-hidden="true">🚩</span> {plugin.trust.untrustworthy}
+                </span>
+              ) : null}
+            </span>
+          ) : null}
           {plugin.securityStatus && (
             <Badge
               status={plugin.securityStatus}

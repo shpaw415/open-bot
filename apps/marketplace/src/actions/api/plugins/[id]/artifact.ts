@@ -24,6 +24,12 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const id = decodeURIComponent(context.params.id as string)
   const row = await getPluginRow(DB, id)
   if (!row) return Response.json({ error: "plugin not found" }, { status: 404 })
+  if (row.status === "rejected") {
+    return Response.json(
+      { error: "this plugin has been rejected on the marketplace" },
+      { status: 403 },
+    )
+  }
   const priceCents = row.price_cents ?? 0
   const url = new URL(context.request.url)
   const version = url.searchParams.get("version") ?? row.latest_version
@@ -68,6 +74,15 @@ export async function onRequestGet(context: EventContext<Env, "id", never>) {
   const match = versions.find((item) => item.version === version)
   if (!match) {
     return Response.json({ error: "version not found" }, { status: 404 })
+  }
+  if (
+    match.security_status !== "pass" &&
+    match.security_status !== "unreviewed"
+  ) {
+    return Response.json(
+      { error: "artifact is not available for this review status" },
+      { status: 403 },
+    )
   }
   if (!match.artifact_key || !RELEASES) {
     return Response.json(

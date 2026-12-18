@@ -2013,4 +2013,26 @@ describe("a polled page tab needs the page server", () => {
       "navigate your Open-bot dashboard",
     )
   })
+
+  test("allows up to 128 declared payload files for large plugins and rejects 129", () => {
+    const makeFiles = (count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        name: `mod-${i}.ts`,
+        source: `src/mod-${i}.ts`,
+        exec: false,
+      }))
+    const ok128 = validatePluginManifest({
+      ...valid,
+      files: makeFiles(128),
+    })
+    expect(ok128.ok).toBe(true)
+    const tooMany = validatePluginManifest({
+      ...valid,
+      files: makeFiles(129),
+    })
+    expect(tooMany.ok).toBe(false)
+    if (!tooMany.ok) {
+      expect(tooMany.issues.some((i) => i.path === "files" && i.message.includes("128"))).toBe(true)
+    }
+  })
 })

@@ -45,6 +45,12 @@ import {
 } from "../../lib/format"
 import { Markdown } from "../../lib/markdown"
 import { reviewNoteKeys } from "../../lib/review-state"
+import {
+  emptyTrustSummary,
+  getTrustSummary,
+  type TrustSummary,
+  type TrustVerdict,
+} from "../../lib/trust"
 
 type PluginPageData =
   | { ok: false; error: string }
@@ -88,8 +94,11 @@ export const loader_plugin = createLoader({
     const versions = await getVersions(event.env.DB, id)
     const detail = detailFromRows(row, versions)
     if (!detail) return { ok: false, error: "version not found" }
-    const comments = await getComments(event.env.DB, id)
-    return { ok: true, detail, comments }
+    const [comments, trust] = await Promise.all([
+      getComments(event.env.DB, id),
+      getTrustSummary(event.env.DB, id, detail.manifest.version, null),
+    ])
+    return { ok: true, detail: { ...detail, trust }, comments }
   },
 })
 
@@ -119,9 +128,11 @@ type LicenseCheck = "checking" | "owned" | "pending" | "available" | "error"
 function PurchaseCard({
   pluginId,
   priceCents,
+  unreviewed = false,
 }: {
   pluginId: string
   priceCents: number
+  unreviewed?: boolean
 }) {
   const [check, setCheck] = useState<LicenseCheck>("checking")
   const [arrival, setArrival] = useState<"success" | "cancelled" | null>(null)
@@ -242,6 +253,14 @@ function PurchaseCard({
         </div>
       ) : null}
 
+      {unreviewed ? (
+        <p className="mt-3 rounded-[10px] border border-warn-line bg-warn-soft p-3 text-[12.5px] leading-5 text-warn">
+          <strong>Not security reviewed:</strong> payload code exceeded the
+          automated review window. Review permissions and community trust
+          ratings before buying or installing at your own risk.
+        </p>
+      ) : null}
+
       {verifiedOwned ? (
         <>
           <p className="mt-3 rounded-[10px] border border-good-line bg-good-soft p-3 text-[13.5px] leading-5 text-good">
@@ -249,11 +268,23 @@ function PurchaseCard({
             updates. Install it on any desktop signed in with your marketplace
             key.
           </p>
-          <CommandBlock
-            className="mt-3"
-            label="install"
-            command={installCommand(pluginId)}
-          />
+          {unreviewed ? (
+            <p className="mt-3 text-[13px] leading-5 text-ink-2">
+              Install from your open-bot{" "}
+              <strong className="text-ink">
+                Dashboard → Plugins → Marketplace
+              </strong>{" "}
+              (search <code className="font-mono text-ink">{pluginId}</code>).
+              Unreviewed plugins require explicit human confirmation and cannot
+              be installed by the desktop agent.
+            </p>
+          ) : (
+            <CommandBlock
+              className="mt-3"
+              label="install"
+              command={installCommand(pluginId)}
+            />
+          )}
         </>
       ) : null}
 
@@ -342,7 +373,14 @@ function PurchaseCard({
 // Sidebar action panel for free plugins: price fact plus the real install
 // command. There is no fake in-browser install — installs happen on a desktop
 // through the CLI.
-function FreeInstallCard({ pluginId }: { pluginId: string }) {
+function FreeInstallCard({
+  pluginId,
+  unreviewed = false,
+}: {
+  pluginId: string
+  unreviewed?: boolean
+}) {
+  const command = installCommand(pluginId)
   return (
     <Card className="p-5">
       <SectionHeading
@@ -353,18 +391,46 @@ function FreeInstallCard({ pluginId }: { pluginId: string }) {
           </span>
         }
       />
-      <p className="my-3 text-sm leading-5 text-ink-2">
-        Run this in your open-bot desktop terminal or paste it into a chat with
-        your agent.
-      </p>
-      <code className="block rounded-xl bg-sunken p-3 text-[13px] [overflow-wrap:anywhere]">
-        {installCommand(pluginId)}
-      </code>
-      <CopyButton
-        text={installCommand(pluginId)}
-        label="Copy install command"
-        className="mt-3 w-full [&>button]:h-11 [&>button]:w-full [&>button]:bg-accent [&>button]:font-sans [&>button]:text-sm [&>button]:text-white [&>button:hover]:bg-accent-strong"
-      />
+      {unreviewed ? (
+        <>
+          <p className="mt-3 rounded-[10px] border border-warn-line bg-warn-soft p-3 text-[12.5px] leading-5 text-warn">
+            <strong>Not security reviewed:</strong> payload code exceeded the
+            automated review window. Review permissions and community trust
+            ratings before installing at your own risk.
+          </p>
+          <p className="my-3 text-sm leading-5 text-ink-2">
+            Install manually from your open-bot{" "}
+            <strong className="text-ink">
+              Dashboard → Plugins → Marketplace
+            </strong>
+            . Unreviewed plugins require human risk confirmation and cannot be
+            installed by the desktop agent.
+          </p>
+          <code className="block rounded-xl bg-sunken p-3 text-[13px] [overflow-wrap:anywhere]">
+            {pluginId}
+          </code>
+          <CopyButton
+            text={pluginId}
+            label="Copy plugin ID"
+            className="mt-3 w-full [&>button]:h-11 [&>button]:w-full [&>button]:bg-accent [&>button]:font-sans [&>button]:text-sm [&>button]:text-white [&>button:hover]:bg-accent-strong"
+          />
+        </>
+      ) : (
+        <>
+          <p className="my-3 text-sm leading-5 text-ink-2">
+            Run this in your open-bot desktop terminal or paste it into a chat
+            with your agent.
+          </p>
+          <code className="block rounded-xl bg-sunken p-3 text-[13px] [overflow-wrap:anywhere]">
+            {command}
+          </code>
+          <CopyButton
+            text={command}
+            label="Copy install command"
+            className="mt-3 w-full [&>button]:h-11 [&>button]:w-full [&>button]:bg-accent [&>button]:font-sans [&>button]:text-sm [&>button]:text-white [&>button:hover]:bg-accent-strong"
+          />
+        </>
+      )}
     </Card>
   )
 }
@@ -621,6 +687,15 @@ function SecurityPanel({
                 usually under 48 hours.
               </p>
             ) : null}
+            {status === "unreviewed" ? (
+              <p className="mt-2 rounded-[10px] border border-warn-line bg-warn-soft p-3 text-[12.5px] leading-5 text-warn">
+                This plugin&apos;s payload files are too large for automated AI
+                security review. Its manifest, setup commands, cron jobs, agent
+                instructions, and static checks were reviewed, but the full
+                source code was not audited. Install at your own risk and check
+                community trust ratings below.
+              </p>
+            ) : null}
             {findings.length > 0 ? (
               <ul className="mt-3 space-y-2">
                 {findings.map((finding) => (
@@ -676,6 +751,318 @@ function SecurityPanel({
           </p>
         )}
       </div>
+    </Card>
+  )
+}
+
+function CommunityTrustCard({
+  pluginId,
+  version,
+  initial,
+}: {
+  pluginId: string
+  version: string
+  initial?: TrustSummary
+}) {
+  const [trust, setTrust] = useState<TrustSummary>(
+    initial ?? emptyTrustSummary(version),
+  )
+  const [authState, setAuthState] = useState<
+    "loading" | "signed_in" | "signed_out" | "error"
+  >("loading")
+  const [busy, setBusy] = useState(false)
+  const [flagging, setFlagging] = useState(false)
+  const [reason, setReason] = useState("")
+  const [error, setError] = useState("")
+  const [statusMsg, setStatusMsg] = useState("")
+
+  useEffect(() => {
+    let cancelled = false
+    setTrust(initial ?? emptyTrustSummary(version))
+    setAuthState("loading")
+    setFlagging(false)
+    setReason("")
+    setError("")
+    setStatusMsg("")
+    Promise.all([
+      fetch("/api/auth/me").then((r) => (r.ok ? r.json() : null)),
+      fetch(
+        `/api/plugins/${encodeURIComponent(pluginId)}/trust?version=${encodeURIComponent(version)}`,
+      ).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([me, data]) => {
+        if (cancelled) return
+        setAuthState(
+          (me as { user?: unknown } | null)?.user ? "signed_in" : "signed_out",
+        )
+        const next = (data as { trust?: TrustSummary } | null)?.trust
+        if (next) {
+          setTrust(next)
+          setReason(next.viewerReason ?? "")
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setAuthState("error")
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [pluginId, version, initial])
+
+  function friendlyTrustError(
+    body: { code?: string; error?: string },
+    status: number,
+  ): string {
+    if (body.code === "migration_missing") {
+      return "Community ratings are temporarily unavailable."
+    }
+    if (body.code === "trust_rate_limit") {
+      return body.error ?? "Too many rating updates — please try again later."
+    }
+    return body.error ?? `Rating failed (${status})`
+  }
+
+  async function submit(verdict: TrustVerdict) {
+    setBusy(true)
+    setError("")
+    setStatusMsg("")
+    try {
+      const res = await fetch(
+        `/api/plugins/${encodeURIComponent(pluginId)}/trust`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            version,
+            verdict,
+            reason: verdict === "untrustworthy" ? reason : undefined,
+          }),
+        },
+      )
+      const body = (await res.json().catch(() => ({}))) as {
+        trust?: TrustSummary
+        error?: string
+        code?: string
+      }
+      if (!res.ok) {
+        setError(friendlyTrustError(body, res.status))
+        return
+      }
+      if (body.trust) setTrust(body.trust)
+      if (verdict === "trustworthy") setReason("")
+      setFlagging(false)
+      setStatusMsg(
+        verdict === "trustworthy"
+          ? `Marked v${version} as trustworthy.`
+          : `Reported v${version} as not trustworthy.`,
+      )
+    } catch {
+      setError("Network error while submitting rating.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function retract() {
+    setBusy(true)
+    setError("")
+    setStatusMsg("")
+    try {
+      const res = await fetch(
+        `/api/plugins/${encodeURIComponent(pluginId)}/trust?version=${encodeURIComponent(version)}`,
+        { method: "DELETE" },
+      )
+      const body = (await res.json().catch(() => ({}))) as {
+        trust?: TrustSummary
+        error?: string
+        code?: string
+      }
+      if (!res.ok) {
+        setError(friendlyTrustError(body, res.status))
+        return
+      }
+      if (body.trust) setTrust(body.trust)
+      setReason("")
+      setFlagging(false)
+      setStatusMsg("Your rating was removed.")
+    } catch {
+      setError("Network error while removing rating.")
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const trimmedReasonLen = reason.trim().length
+
+  return (
+    <Card className="p-5">
+      <SectionHeading
+        label="Community trust"
+        sub={`Ratings for v${version} by open-bot users`}
+      />
+      <div className="mt-3 flex flex-wrap items-center gap-2 text-[13px]">
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-good-line bg-good-soft px-2.5 py-1 font-semibold text-good">
+          <span aria-hidden="true">👍</span> {trust.trustworthy} trustworthy
+        </span>
+        <span className="inline-flex items-center gap-1.5 rounded-full border border-bad-line bg-bad-soft px-2.5 py-1 font-semibold text-bad">
+          <span aria-hidden="true">🚩</span> {trust.untrustworthy} not trustworthy
+        </span>
+      </div>
+      {trust.totalTrustworthy !== trust.trustworthy ||
+      trust.totalUntrustworthy !== trust.untrustworthy ? (
+        <p className="mt-1.5 text-[11.5px] text-ink-3">
+          All versions: {trust.totalTrustworthy} trustworthy ·{" "}
+          {trust.totalUntrustworthy} not trustworthy (ratings reset per version)
+        </p>
+      ) : null}
+
+      {authState === "loading" ? (
+        <p className="mt-3 text-[12px] text-ink-3">Checking account status…</p>
+      ) : authState === "error" ? (
+        <p className="mt-3 text-[12.5px] text-ink-2">
+          Could not load your rating status —{" "}
+          <a
+            href={`/api/auth/login?plugin=${encodeURIComponent(pluginId)}`}
+            className="font-semibold text-accent underline-offset-4 hover:underline"
+          >
+            sign in
+          </a>{" "}
+          or refresh to rate this version.
+        </p>
+      ) : authState === "signed_out" ? (
+        <p className="mt-3 text-[12.5px] text-ink-2">
+          <a
+            href={`/api/auth/login?plugin=${encodeURIComponent(pluginId)}`}
+            className="font-semibold text-accent underline-offset-4 hover:underline"
+          >
+            Sign in
+          </a>{" "}
+          to rate whether this version is trustworthy.
+        </p>
+      ) : trust.viewerIsAuthor ? (
+        <p className="mt-3 text-[12.5px] text-ink-2">
+          Plugin authors cannot rate their own plugin.
+        </p>
+      ) : (
+        <div className="mt-3 space-y-2.5">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant={
+                trust.viewerVerdict === "trustworthy" ? "primary" : "secondary"
+              }
+              size="sm"
+              disabled={busy}
+              aria-pressed={trust.viewerVerdict === "trustworthy"}
+              onClick={() => void submit("trustworthy")}
+            >
+              <span aria-hidden="true">👍</span> Trustworthy
+            </Button>
+            <Button
+              variant={
+                trust.viewerVerdict === "untrustworthy" ? "danger" : "secondary"
+              }
+              size="sm"
+              disabled={busy}
+              aria-pressed={trust.viewerVerdict === "untrustworthy"}
+              onClick={() => setFlagging((open) => !open)}
+            >
+              <span aria-hidden="true">🚩</span> Not trustworthy
+            </Button>
+            {trust.viewerVerdict ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={busy}
+                onClick={() => void retract()}
+              >
+                Remove vote
+              </Button>
+            ) : null}
+          </div>
+          {flagging ? (
+            <div className="space-y-2 rounded-[10px] border border-line bg-sunken p-3">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor={`trust-reason-${pluginId}`}
+                  className="block text-[12px] font-medium text-ink-2"
+                >
+                  Explain why v{version} is not trustworthy (10–500 chars)
+                </label>
+                <span className="font-mono text-[11px] text-ink-3">
+                  {trimmedReasonLen}/500
+                </span>
+              </div>
+              <Input
+                id={`trust-reason-${pluginId}`}
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Describe suspicious behavior, unexpected requests, etc."
+                maxLength={500}
+              />
+              {trimmedReasonLen > 0 && trimmedReasonLen < 10 ? (
+                <p className="text-[11.5px] text-ink-3">
+                  {10 - trimmedReasonLen} more character
+                  {10 - trimmedReasonLen === 1 ? "" : "s"} needed
+                </p>
+              ) : null}
+              <div className="flex gap-2">
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={busy || trimmedReasonLen < 10}
+                  onClick={() => void submit("untrustworthy")}
+                >
+                  Submit warning
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() => setFlagging(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
+
+      {error ? (
+        <p role="alert" className="mt-2 text-[12.5px] font-medium text-bad">
+          {error}
+        </p>
+      ) : null}
+      {statusMsg ? (
+        <p role="status" className="mt-2 text-[12.5px] font-medium text-good">
+          {statusMsg}
+        </p>
+      ) : null}
+
+      {trust.recentReports.length > 0 ? (
+        <div className="mt-3 border-t border-line pt-3">
+          <p className="text-[12px] font-semibold text-bad">
+            Community warnings
+          </p>
+          <ul className="mt-2 space-y-2">
+            {trust.recentReports.map((report, index) => (
+              <li
+                key={`${report.version}:${report.updatedAt}:${index}`}
+                className="rounded-[10px] border border-bad-line bg-bad-soft p-2.5 text-[12.5px] leading-5 text-ink"
+              >
+                <span className="font-mono text-[11px] text-ink-2">
+                  v{report.version} · {report.author} ·{" "}
+                  {dateText(report.updatedAt)}
+                </span>
+                <p className="mt-0.5">{report.reason}</p>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      <p className="mt-3 text-[11.5px] leading-4 text-ink-3">
+        Community ratings are user opinions, not a security guarantee.
+      </p>
     </Card>
   )
 }
@@ -1069,14 +1456,34 @@ export default function PluginDetail() {
           <PurchaseCard
             pluginId={plugin.id}
             priceCents={plugin.priceCents ?? 0}
+            unreviewed={security.status === "unreviewed"}
           />
         ) : (
-          <FreeInstallCard pluginId={plugin.id} />
+          <FreeInstallCard
+            pluginId={plugin.id}
+            unreviewed={security.status === "unreviewed"}
+          />
         )}
       </div>
-      {paid && (manifest.pricing?.organization ? (
-        <OrganizationCheckout key={plugin.id} plan={manifest.pricing.organization} pluginId={plugin.id} />
-      ) : <p className="mt-4 text-sm text-ink-2">Individual license only. Team pack distribution is unavailable.</p>)}
+      {paid &&
+        (manifest.pricing?.organization ? (
+          security.status === "pass" ? (
+            <OrganizationCheckout
+              key={plugin.id}
+              plan={manifest.pricing.organization}
+              pluginId={plugin.id}
+            />
+          ) : (
+            <p className="mt-4 text-sm text-ink-2">
+              Team pack distribution requires a fully reviewed release.
+              Individual licenses remain available at your own risk.
+            </p>
+          )
+        ) : (
+          <p className="mt-4 text-sm text-ink-2">
+            Individual license only. Team pack distribution is unavailable.
+          </p>
+        ))}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0 space-y-4 lg:order-2 lg:self-start">
           <div className="flex flex-wrap gap-2 sm:hidden">
@@ -1100,6 +1507,12 @@ export default function PluginDetail() {
             analyzedAt={security.analyzedAt}
             findings={security.findings}
             notes={security.notes}
+          />
+          <CommunityTrustCard
+            key={`${plugin.id}:${plugin.version}`}
+            pluginId={plugin.id}
+            version={plugin.version}
+            initial={detail.trust}
           />
           {paid ? <GiftCard pluginId={plugin.id} /> : null}
         </div>

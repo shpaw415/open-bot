@@ -1,0 +1,602 @@
+import { Database } from "bun:sqlite"
+import { describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import {
+  onRequestDelete,
+  onRequestGet,
+  onRequestPost,
+} from "../actions/api/plugins/[id]/trust"
+import { sha256Hex } from "./auth"
+import {
+  deleteTrustRating,
+  getCatalogTrustMap,
+  getTrustSummary,
+  normalizeTrustReason,
+  upsertTrustRating,
+} from "./trust"
+
+function makeD1(applyTrustMigration = true): {
+  db: D1Database
+  sqlite: Database
+} {
+  const sqlite = new Database(":memory:")
+  const migrationsDir = join(import.meta.dir, "../../migrations")
+  const files = [
+    "0001_init.sql",
+    "0002_security_review.sql",
+    "0003_marketplace_auth.sql",
+    "0004_security_review_queue.sql",
+    "0005_plugin_ownership.sql",
+    "0006_paid_plugins.sql",
+    "0007_plugin_gifts.sql",
+    "0008_issues.sql",
+    "0009_review_attempts.sql",
+    "0010_vendored.sql",
+    "0011_organizations.sql",
+    "0012_issue_reporter.sql",
+    "0013_publish_quota.sql",
+    ...(applyTrustMigration ? ["0014_plugin_trust_ratings.sql"] : []),
+  ]
+  for (const file of files) {
+    sqlite.exec(readFileSync(join(migrationsDir, file), "utf8"))
+  }
+  const db = {
+    prepare(sql: string) {
+      let bound: unknown[] = []
+      const stmt = {
+        bind(...params: unknown[]) {
+          bound = params
+          return stmt
+        },
+        async first<T = Record<string, unknown>>() {
+          return (sqlite.query(sql).get(...(bound as never[])) as T | null) ?? null
+        },
+        async all<T = Record<string, unknown>>() {
+          const results = sqlite.query(sql).all(...(bound as never[])) as T[]
+          return { results, success: true, meta: {} }
+        },
+        async run() {
+          const info = sqlite.query(sql).run(...(bound as never[]))
+          return {
+            success: true,
+            meta: { changes: info.changes },
+          }
+        },
+      }
+      return stmt
+    },
+  } as unknown as D1Database
+  return { db, sqlite }
+}
+
+async function seedPluginAndUsers(sqlite: Database) {
+  const now = Date.now()
+  sqlite
+    .query(
+      `INSERT INTO market_users (id, email, name, created_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run("author-1", "author@example.com", "Alice Author", now, now)
+  sqlite
+    .query(
+      `INSERT INTO market_users (id, email, name, created_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run("user-1", "bob@example.com", "Bob Reviewer", now, now)
+  sqlite
+    .query(
+      `INSERT INTO market_users (id, email, name, created_at, last_login_at)
+       VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run("user-2", "carol@example.com", null, now, now)
+  sqlite
+    .query(
+      `INSERT INTO api_keys (id, user_id, key_hash, key_hint, label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run("k-author", "author-1", await sha256Hex("obm_author_key"), "obm_auth", "author", now)
+  sqlite
+    .query(
+      `INSERT INTO api_keys (id, user_id, key_hash, key_hint, label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run("k-user1", "user-1", await sha256Hex("obm_user1_key"), "obm_usr1", "user1", now)
+  sqlite
+    .query(
+      `INSERT INTO api_keys (id, user_id, key_hash, key_hint, label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    )
+    .run("k-user2", "user-2", await sha256Hex("obm_user2_key"), "obm_usr2", "user2", now)
+  sqlite
+    .query(
+      `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at)
+       VALUES (?, ?, ?, ?)`,
+    )
+    .run(await sha256Hex("session-token-1"), "user-1", now, now + 86_400_000)
+
+  sqlite
+    .query(
+      `INSERT INTO plugins (id, name, description, author, repo, category, tags, latest_version, status, security_status, downloads, readme, created_at, updated_at, owner_user_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    )
+    .run(
+      "video-studio",
+      "Video Studio",
+      "Large video editor plugin",
+      "Alice Author",
+      "alice/video-studio",
+      "media",
+      "[]",
+      "2.0.0",
+      "approved",
+      "unreviewed",
+      12,
+      null,
+      now,
+      now,
+      "author-1",
+    )
+  for (const version of ["1.0.0", "2.0.0"]) {
+    sqlite
+      .query(
+        `INSERT INTO plugin_versions (plugin_id, version, manifest, security_status, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        "video-studio",
+        version,
+        JSON.stringify({ id: "video-studio", version }),
+        "unreviewed",
+        now,
+      )
+  }
+}
+
+describe("community trust ratings", () => {
+  test("normalizeTrustReason requires a clear explanation for untrustworthy votes", () => {
+    expect(normalizeTrustReason("trustworthy", undefined)).toEqual({
+      ok: true,
+      reason: null,
+    })
+    expect(normalizeTrustReason("untrustworthy", "too short").ok).toBe(false)
+    expect(
+      normalizeTrustReason(
+        "untrustworthy",
+        "  Sends telemetry\x00 to an undocumented host  ",
+      ),
+    ).toEqual({
+      ok: true,
+      reason: "Sends telemetry to an undocumented host",
+    })
+  })
+
+  test("votes are version-scoped, updatable, retractable, and batched for catalog", async () => {
+    const { db, sqlite } = makeD1(true)
+    await seedPluginAndUsers(sqlite)
+
+    // v1.0.0 gets trustworthy vote from user-1
+    expect(
+      await upsertTrustRating(db, {
+        pluginId: "video-studio",
+        version: "1.0.0",
+        userId: "user-1",
+        verdict: "trustworthy",
+        reason: null,
+        now: 1000,
+      }),
+    ).toEqual({ ok: true, changed: true })
+
+    // v2.0.0 starts at 0 trustworthy (does NOT inherit v1.0.0 votes!)
+    const v2Before = await getTrustSummary(db, "video-studio", "2.0.0", "user-1")
+    expect(v2Before.trustworthy).toBe(0)
+    expect(v2Before.totalTrustworthy).toBe(1)
+    expect(v2Before.viewerVerdict).toBeNull()
+
+    // user-2 flags v2.0.0 as untrustworthy
+    await upsertTrustRating(db, {
+      pluginId: "video-studio",
+      version: "2.0.0",
+      userId: "user-2",
+      verdict: "untrustworthy",
+      reason: "Bundled script phones home without disclosure.",
+      now: 2000,
+    })
+    const v2After = await getTrustSummary(db, "video-studio", "2.0.0", "user-2")
+    expect(v2After.untrustworthy).toBe(1)
+    expect(v2After.viewerVerdict).toBe("untrustworthy")
+    expect(v2After.recentReports).toHaveLength(1)
+    expect(v2After.recentReports[0]?.author).toBe("carol")
+
+    // Catalog batch map reflects current version (2.0.0) only
+    const map = await getCatalogTrustMap(db, [
+      { id: "video-studio", version: "2.0.0" },
+    ])
+    expect(map.get("video-studio")).toEqual({ trustworthy: 0, untrustworthy: 1 })
+
+    // Retract removes vote cleanly
+    await deleteTrustRating(db, "video-studio", "2.0.0", "user-2")
+    const v2Cleared = await getTrustSummary(db, "video-studio", "2.0.0", "user-2")
+    expect(v2Cleared.untrustworthy).toBe(0)
+    expect(v2Cleared.viewerVerdict).toBeNull()
+  })
+
+  test("API enforces auth, CSRF on cookie mutations, no self-voting, and reason validation", async () => {
+    const { db, sqlite } = makeD1(true)
+    await seedPluginAndUsers(sqlite)
+    const env = { DB: db, MARKETPLACE_TOKEN: "shared-instance-secret" } as Env
+    const ctx = (request: Request) =>
+      ({
+        request,
+        env,
+        params: { id: "video-studio" },
+      }) as unknown as EventContext<Env, "id", never>
+
+    // Shared instance token cannot vote (must be a real marketplace user)
+    const instRes = await onRequestPost(
+      ctx(
+        new Request("https://market.open-bot.app/api/plugins/video-studio/trust", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer shared-instance-secret",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ verdict: "trustworthy" }),
+        }),
+      ),
+    )
+    expect(instRes.status).toBe(401)
+
+    // Cross-origin cookie POST refused by CSRF check
+    const csrfRes = await onRequestPost(
+      ctx(
+        new Request("https://market.open-bot.app/api/plugins/video-studio/trust", {
+          method: "POST",
+          headers: {
+            cookie: "mkt_session=session-token-1",
+            origin: "https://evil.example",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ verdict: "trustworthy" }),
+        }),
+      ),
+    )
+    expect(csrfRes.status).toBe(403)
+
+    // Plugin author cannot rate their own plugin
+    const selfRes = await onRequestPost(
+      ctx(
+        new Request("https://market.open-bot.app/api/plugins/video-studio/trust", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer obm_author_key",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ verdict: "trustworthy" }),
+        }),
+      ),
+    )
+    expect(selfRes.status).toBe(403)
+
+    // Negative vote without reason is rejected
+    const noReasonRes = await onRequestPost(
+      ctx(
+        new Request("https://market.open-bot.app/api/plugins/video-studio/trust", {
+          method: "POST",
+          headers: {
+            authorization: "Bearer obm_user1_key",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ verdict: "untrustworthy", reason: "bad" }),
+        }),
+      ),
+    )
+    expect(noReasonRes.status).toBe(400)
+
+    // Valid same-origin cookie vote succeeds
+    const okRes = await onRequestPost(
+      ctx(
+        new Request("https://market.open-bot.app/api/plugins/video-studio/trust", {
+          method: "POST",
+          headers: {
+            cookie: "mkt_session=session-token-1",
+            origin: "https://market.open-bot.app",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ version: "2.0.0", verdict: "trustworthy" }),
+        }),
+      ),
+    )
+    expect(okRes.status).toBe(200)
+    const okBody = (await okRes.json()) as {
+      trust: { trustworthy: number; viewerVerdict: string | null }
+    }
+    expect(okBody.trust.trustworthy).toBe(1)
+    expect(okBody.trust.viewerVerdict).toBe("trustworthy")
+
+    // GET returns current summary and viewerVerdict
+    const getRes = await onRequestGet(
+      ctx(
+        new Request(
+          "https://market.open-bot.app/api/plugins/video-studio/trust?version=2.0.0",
+          { headers: { authorization: "Bearer obm_user1_key" } },
+        ),
+      ),
+    )
+    expect(getRes.status).toBe(200)
+    const getBody = (await getRes.json()) as {
+      trust: { trustworthy: number; viewerVerdict: string | null }
+    }
+    expect(getBody.trust.trustworthy).toBe(1)
+    expect(getBody.trust.viewerVerdict).toBe("trustworthy")
+
+    // DELETE removes the vote
+    const delRes = await onRequestDelete(
+      ctx(
+        new Request(
+          "https://market.open-bot.app/api/plugins/video-studio/trust?version=2.0.0",
+          {
+            method: "DELETE",
+            headers: { authorization: "Bearer obm_user1_key" },
+          },
+        ),
+      ),
+    )
+    expect(delRes.status).toBe(200)
+    const delBody = (await delRes.json()) as {
+      trust: { trustworthy: number; viewerVerdict: string | null }
+    }
+    expect(delBody.trust.trustworthy).toBe(0)
+    expect(delBody.trust.viewerVerdict).toBeNull()
+  })
+
+  test("degrades gracefully when 0014 migration has not been applied yet", async () => {
+    const { db, sqlite } = makeD1(false)
+    await seedPluginAndUsers(sqlite)
+    const summary = await getTrustSummary(db, "video-studio", "2.0.0", "user-1")
+    expect(summary.trustworthy).toBe(0)
+    expect(summary.untrustworthy).toBe(0)
+    const write = await upsertTrustRating(db, {
+      pluginId: "video-studio",
+      version: "2.0.0",
+      userId: "user-1",
+      verdict: "trustworthy",
+      reason: null,
+    })
+    expect(write).toMatchObject({ ok: false, code: "migration_missing" })
+  })
+
+  test("rejects unpublishable versions, blocks ownerless review_requester self-vote, rate-limits mutations, chunks >100 catalog lookups, and clears trust on republish", async () => {
+    const { db, sqlite } = makeD1(true)
+    await seedPluginAndUsers(sqlite)
+    // Add an unpublishable (concern) version and an ownerless plugin with review_requester = user-2
+    sqlite.run(
+      `INSERT INTO plugin_versions (plugin_id, version, manifest, security_status, created_at)
+       VALUES ('video-studio', '3.0.0', '{}', 'concern', 3000)`,
+    )
+    sqlite.run(
+      `INSERT INTO plugins (id, name, description, author, repo, category, tags, latest_version, status, security_status, downloads, readme, created_at, updated_at, owner_user_id)
+       VALUES ('legacy-plug', 'Legacy', 'Desc', 'bob', 'bob/legacy', 'utilities', '[]', '1.0.0', 'approved', 'pass', 0, NULL, 1000, 1000, NULL)`,
+    )
+    sqlite.run(
+      `INSERT INTO plugin_versions (plugin_id, version, manifest, security_status, review_requester, created_at)
+       VALUES ('legacy-plug', '1.0.0', '{}', 'pass', 'user-2', 1000)`,
+    )
+    const env = { DB: db, MARKETPLACE_TOKEN: "shared" } as Env
+    const ctx = (id: string, request: Request) =>
+      ({ request, env, params: { id } }) as unknown as EventContext<
+        Env,
+        "id",
+        never
+      >
+
+    // 1. Unpublishable version ('concern') refused on POST (400) and GET (404)
+    const badVerPost = await onRequestPost(
+      ctx(
+        "video-studio",
+        new Request(
+          "https://market.open-bot.app/api/plugins/video-studio/trust",
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer obm_user1_key",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ version: "3.0.0", verdict: "trustworthy" }),
+          },
+        ),
+      ),
+    )
+    expect(badVerPost.status).toBe(400)
+    expect(await badVerPost.json()).toMatchObject({
+      code: "version_not_ratable",
+    })
+
+    const badVerGet = await onRequestGet(
+      ctx(
+        "video-studio",
+        new Request(
+          "https://market.open-bot.app/api/plugins/video-studio/trust?version=3.0.0",
+        ),
+      ),
+    )
+    expect(badVerGet.status).toBe(404)
+
+    // 2. Ownerless plugin: user-2 is review_requester -> viewerIsAuthor=true & POST 403 self_vote_forbidden
+    const requesterGet = await onRequestGet(
+      ctx(
+        "legacy-plug",
+        new Request(
+          "https://market.open-bot.app/api/plugins/legacy-plug/trust?version=1.0.0",
+          { headers: { authorization: "Bearer obm_user2_key" } },
+        ),
+      ),
+    )
+    expect(requesterGet.status).toBe(200)
+    expect(
+      ((await requesterGet.json()) as { trust: { viewerIsAuthor: boolean } })
+        .trust.viewerIsAuthor,
+    ).toBe(true)
+
+    const requesterPost = await onRequestPost(
+      ctx(
+        "legacy-plug",
+        new Request(
+          "https://market.open-bot.app/api/plugins/legacy-plug/trust",
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer obm_user2_key",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ version: "1.0.0", verdict: "trustworthy" }),
+          },
+        ),
+      ),
+    )
+    expect(requesterPost.status).toBe(403)
+    expect(await requesterPost.json()).toMatchObject({
+      code: "self_vote_forbidden",
+    })
+
+    // 3. Chunked getCatalogTrustMap handles >100 items safely (125 unique + duplicates)
+    await upsertTrustRating(db, {
+      pluginId: "video-studio",
+      version: "2.0.0",
+      userId: "user-1",
+      verdict: "trustworthy",
+      reason: null,
+      now: 1000,
+    })
+    const bigList = [
+      ...Array.from({ length: 120 }, (_, i) => ({
+        id: `plug-${i}`,
+        version: "1.0.0",
+      })),
+      { id: "video-studio", version: "2.0.0" },
+      { id: "video-studio", version: "2.0.0" },
+    ]
+    const chunkedMap = await getCatalogTrustMap(db, bigList)
+    expect(chunkedMap.get("video-studio")).toEqual({
+      trustworthy: 1,
+      untrustworthy: 0,
+    })
+
+    // 4. clearVersionTrustRatings wipes stale ratings on republish
+    const { clearVersionTrustRatings, claimTrustMutationQuota } = await import(
+      "./trust"
+    )
+    await clearVersionTrustRatings(db, "video-studio", "2.0.0")
+    const afterClear = await getTrustSummary(db, "video-studio", "2.0.0")
+    expect(afterClear.trustworthy).toBe(0)
+
+    // 5. Sliding-window rate limit enforces cap
+    for (let i = 0; i < 3; i++) {
+      expect(await claimTrustMutationQuota(db, "user-1", 10_000 + i, 3)).toEqual(
+        { ok: true },
+      )
+    }
+    const limited = await claimTrustMutationQuota(db, "user-1", 10_010, 3)
+    expect(limited).toMatchObject({ ok: false, limit: 3 })
+  })
+
+  test("org entitlement keeps pinned pass version when latest_version is unreviewed, and artifact route gates status", async () => {
+    const { db, sqlite } = makeD1(true)
+    await seedPluginAndUsers(sqlite)
+    const { entitlement } = await import("./organizations")
+    const { onRequestGet: artifactGet } = await import(
+      "../actions/api/plugins/[id]/artifact"
+    )
+    const { getPluginRow } = await import("./db")
+
+    // Seed a paid org-priced plugin whose v1.0.0 is pass and latest v2.0.0 is unreviewed
+    const orgManifest = JSON.stringify({
+      id: "video-studio",
+      name: "Video Studio",
+      version: "1.0.0",
+      pricing: {
+        model: "one-time",
+        amount: 2000,
+        organization: { model: "per-seat", amount: 1000 },
+      },
+    })
+    sqlite.run(
+      `UPDATE plugins SET price_cents = 2000, latest_version = '2.0.0', security_status = 'unreviewed' WHERE id = 'video-studio'`,
+    )
+    sqlite.run(
+      `UPDATE plugin_versions SET manifest = ?, security_status = 'pass', artifact_key = 'releases/video-studio/1.0.0/aaa.tar.gz', artifact_sha256 = 'aaa' WHERE plugin_id = 'video-studio' AND version = '1.0.0'`,
+      [orgManifest],
+    )
+    sqlite.run(
+      `UPDATE plugin_versions SET manifest = ?, security_status = 'unreviewed', artifact_key = 'releases/video-studio/2.0.0/bbb.tar.gz', artifact_sha256 = 'bbb' WHERE plugin_id = 'video-studio' AND version = '2.0.0'`,
+      [orgManifest],
+    )
+    sqlite.run(
+      `INSERT INTO plugin_versions (plugin_id, version, manifest, security_status, artifact_key, created_at)
+       VALUES ('video-studio', '3.0.0', '{}', 'concern', 'releases/video-studio/3.0.0/ccc.tar.gz', 3000)`,
+    )
+    sqlite.run(
+      `INSERT INTO organizations (id, name) VALUES ('org-1', 'Acme')`,
+    )
+    sqlite.run(
+      `INSERT INTO organization_instances (key_id, organization_id, name) VALUES ('k-user1', 'org-1', 'inst-1')`,
+    )
+    sqlite.run(
+      `INSERT INTO purchases (id, user_id, plugin_id, version, amount_cents, fee_cents, earnings_cents, currency, stripe_session_id, stripe_payment_intent_id, status, created_at, paid_at, is_gift, organization_id, organization_model, seats)
+       VALUES ('p-1', 'user-1', 'video-studio', '1.0.0', 5000, 500, 4500, 'usd', 'cs_1', 'pi_1', 'paid', 1000, 1000, 0, 'org-1', 'per-seat', 5)`,
+    )
+
+    const plugin = (await getPluginRow(db, "video-studio"))!
+    // Pinned pass v1.0.0 remains entitled even though latest_version (2.0.0) is unreviewed
+    const v1Ent = await entitlement(db, "k-user1", plugin, "1.0.0", 2, "org-1")
+    expect(v1Ent.status).toBe(200)
+    expect(await v1Ent.json()).toMatchObject({ licensed: true, allocated: 2 })
+
+    // Unreviewed v2.0.0 is still denied for org distribution
+    const v2Ent = await entitlement(db, "k-user1", plugin, "2.0.0", 2, "org-1")
+    expect(v2Ent.status).toBe(403)
+    expect(await v2Ent.json()).toMatchObject({
+      code: "organization_distribution_unavailable",
+    })
+
+    // Artifact route rejects 'concern' versions (403) and rejected plugins (403), allows 'unreviewed'
+    const fakeR2 = {
+      get: async (key: string) => ({ body: new Response(`tar:${key}`).body }),
+    }
+    const env = {
+      DB: db,
+      MARKETPLACE_TOKEN: "inst-secret",
+      RELEASES: fakeR2,
+    } as unknown as Env
+    const concernRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=3.0.0",
+        { headers: { authorization: "Bearer obm_author_key" } },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(concernRes.status).toBe(403)
+
+    const unrevRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer obm_author_key" } },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(unrevRes.status).toBe(200)
+
+    sqlite.run(`UPDATE plugins SET status = 'rejected' WHERE id = 'video-studio'`)
+    const rejRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer obm_author_key" } },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(rejRes.status).toBe(403)
+  })
+})

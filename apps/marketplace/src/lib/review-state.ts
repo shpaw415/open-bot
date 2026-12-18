@@ -5,7 +5,13 @@ import type {
   SecuritySeverity,
 } from "./security"
 
-export type ReviewPhase = "queued" | "running" | "pass" | "concern" | "error"
+export type ReviewPhase =
+  | "queued"
+  | "running"
+  | "pass"
+  | "unreviewed"
+  | "concern"
+  | "error"
 
 // Queue deliveries allowed for one review message. Mirrors max_retries in
 // apps/workers/review-worker/wrangler.jsonc: on this attempt the consumer
@@ -164,21 +170,22 @@ export function listingOnVerdict(
   current: PluginListing,
   version: string,
   dev: boolean,
-  verdict: "pass" | "concern" | "error",
+  verdict: "pass" | "unreviewed" | "concern" | "error",
   currentLatestEnqueuedAt: number | null,
   thisEnqueuedAt: number,
 ): ListingDecision {
   const listed = current.latestVersion === version
+  const publishable = verdict === "pass" || verdict === "unreviewed"
   const keepsPublicListing =
-    !listed && current.status === "approved" && verdict !== "pass"
+    !listed && current.status === "approved" && !publishable
   if (keepsPublicListing) return { touchListing: false, listing: current }
 
-  if (verdict === "pass" && dev && !listed) {
+  if (publishable && dev && !listed) {
     return { touchListing: false, listing: current }
   }
 
   if (
-    verdict === "pass" &&
+    publishable &&
     !dev &&
     !listed &&
     (currentLatestEnqueuedAt ?? 0) > thisEnqueuedAt
@@ -186,13 +193,13 @@ export function listingOnVerdict(
     return { touchListing: false, listing: current }
   }
 
-  if (verdict === "pass") {
+  if (publishable) {
     return {
       touchListing: true,
       listing: {
         status: "approved",
         latestVersion: dev ? current.latestVersion : version,
-        securityStatus: "pass",
+        securityStatus: verdict,
       },
     }
   }

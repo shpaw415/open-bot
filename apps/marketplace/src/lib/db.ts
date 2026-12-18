@@ -1,4 +1,9 @@
 import { isDevVersion, type PluginManifest } from "@open-bot/plugin-kit"
+import {
+  getCatalogTrustMap,
+  type TrustCounts,
+  type TrustSummary,
+} from "./trust"
 
 export type PluginRow = {
   id: string
@@ -87,6 +92,7 @@ export type MarketPlugin = {
   downloads: number
   // Listing price (USD cents); null/undefined = free.
   priceCents: number | null
+  trust?: TrustCounts
   createdAt: number
   updatedAt: number
 }
@@ -96,6 +102,7 @@ export type MarketDetail = {
   manifest: PluginManifest
   readme: string | null
   security: SecuritySummary
+  trust?: TrustSummary
   versions: {
     version: string
     stability: "stable" | "dev"
@@ -361,8 +368,16 @@ export async function searchCatalog(
       .bind(...query.facetParams)
       .all<CatalogFacet>(),
   ])
+  const plugins = (rows.results ?? []).map(pluginFromRow)
+  const trustMap = await getCatalogTrustMap(
+    db,
+    plugins.map((plugin) => ({ id: plugin.id, version: plugin.version })),
+  )
   return {
-    plugins: (rows.results ?? []).map(pluginFromRow),
+    plugins: plugins.map((plugin) => {
+      const counts = trustMap.get(plugin.id)
+      return counts ? { ...plugin, trust: counts } : plugin
+    }),
     total: totalRow?.count ?? 0,
     facets: (facets.results ?? []).filter(
       (facet): facet is CatalogFacet =>

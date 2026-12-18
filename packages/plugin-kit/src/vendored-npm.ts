@@ -176,11 +176,13 @@ export type VerifyVendoredOptions = {
 }
 
 export const NPM_REGISTRY = "https://registry.npmjs.org"
-export const VENDORED_MAX_TARBALL_BYTES = 50 * 1024 * 1024
-// A small tarball can expand without limit. The largest package measured at
-// the bound's choosing (monaco-editor 0.52.2: a 17.6 MiB tarball) unpacks
-// to 95 MiB.
-export const VENDORED_MAX_UNPACKED_BYTES = 128 * 1024 * 1024
+export const VENDORED_MAX_TARBALL_BYTES = 100 * 1024 * 1024
+// A small tarball can expand without limit. Large media/editor packages
+// (e.g. monaco-editor, video/codec runtimes) can unpack past 128 MiB; the
+// reader streams entries without holding the whole archive in memory.
+export const VENDORED_MAX_UNPACKED_BYTES = 256 * 1024 * 1024
+// Single published vendored file cap for shared package review.
+export const VENDORED_MAX_FILE_BYTES = 16_000_000
 // The registry's document for a package lists every version; the largest
 // measured (typescript) is under 4 MiB.
 export const VENDORED_MAX_METADATA_BYTES = 8 * 1024 * 1024
@@ -188,7 +190,7 @@ export const VENDORED_MAX_METADATA_BYTES = 8 * 1024 * 1024
 // that its bytes are "a published package's". Two weeks make that a
 // different thing to arrange.
 export const VENDORED_MIN_AGE_DAYS = 14
-export const VENDORED_TIMEOUT_MS = 20_000
+export const VENDORED_TIMEOUT_MS = 45_000
 
 const DAY_MS = 86_400_000
 
@@ -421,6 +423,16 @@ export type TarStreamOptions = {
   tooLarge: string
   // A `bytes` entry may claim at most this; past it only its size is kept.
   maxEntryBytes: number
+  // Optional total cap across all kept `bytes` entries (excluding paths in
+  // `exemptTotalBytesPaths`). Once exceeded, further `bytes` entries are
+  // recorded as `{ oversize: size }` instead of buffering tens of MiB in RAM.
+  maxTotalKeptBytes?: number
+  exemptTotalBytesPaths?: ReadonlySet<string>
+  // Optional streaming hooks invoked for `{ oversize: size }` entries with the
+  // entry's exact data bytes (excluding tar padding) so callers can run O(1)
+  // static/secret scans without buffering the file.
+  onOversizeChunk?: (entryName: string, chunk: Uint8Array) => void
+  onOversizeEnd?: (entryName: string) => void
   // What an entry is named, for matching against `wanted`: the archive's
   // own name unless a caller strips a root directory.
   nameOf?: (name: string) => string
@@ -453,6 +465,7 @@ export async function readTarStream(
   // What the archive has delivered, and what it has claimed so far.
   let arrived = 0
   let consumed = 0
+  let keptBytesTotal = 0
   let finished = false
   // Waits for at least one more chunk; false when the stream ended.
   const arrive = async (): Promise<boolean> => {
@@ -479,6 +492,25 @@ export async function readTarStream(
       const head = chunks[0]
       if (!head) return false
       const taken = Math.min(count, head.byteLength)
+      if (taken === head.byteLength) chunks.shift()
+      else chunks[0] = head.subarray(taken)
+      queued -= taken
+      count -= taken
+    }
+    return true
+  }
+  // Streams `count` bytes into `onChunk` without buffering the whole entry.
+  const streamThrough = async (
+    count: number,
+    onChunk: (chunk: Uint8Array) => void,
+  ): Promise<boolean> => {
+    consumed += count
+    while (count > 0) {
+      if (queued === 0 && !(await arrive())) return false
+      const head = chunks[0]
+      if (!head) return false
+      const taken = Math.min(count, head.byteLength)
+      onChunk(taken === head.byteLength ? head : head.subarray(0, taken))
       if (taken === head.byteLength) chunks.shift()
       else chunks[0] = head.subarray(taken)
       queued -= taken
@@ -613,15 +645,34 @@ export async function readTarStream(
       } else if (keep) {
         seen.add(entryName)
         if (regular && !duplicated.has(entryName)) {
-          if (keep === "bytes" && size > options.maxEntryBytes) {
-            // Nothing of it is kept but its size.
-            if (!(await drop(padded))) break
+          const exemptFromTotal =
+            options.exemptTotalBytesPaths?.has(entryName) ?? false
+          const exceedsTotal =
+            keep === "bytes" &&
+            !exemptFromTotal &&
+            options.maxTotalKeptBytes !== undefined &&
+            keptBytesTotal + size > options.maxTotalKeptBytes
+          if (keep === "bytes" && (size > options.maxEntryBytes || exceedsTotal)) {
+            if (options.onOversizeChunk) {
+              if (
+                !(await streamThrough(size, (chunk) =>
+                  options.onOversizeChunk!(entryName, chunk),
+                ))
+              )
+                break
+              options.onOversizeEnd?.(entryName)
+              if (!(await drop(padded - size))) break
+            } else {
+              // Nothing of it is kept but its size.
+              if (!(await drop(padded))) break
+            }
             entries.set(entryName, { oversize: size })
             continue
           }
           if (keep === "bytes") {
             const data = await take(padded)
             if (!data) break
+            if (!exemptFromTotal) keptBytesTotal += size
             entries.set(entryName, { bytes: data.subarray(0, size) })
           } else {
             // The file's bytes, and not the zeros that pad its last block.
@@ -957,7 +1008,7 @@ export async function verifyVendoredPackage(
       {
         maxUnpackedBytes: maxUnpacked,
         tooLarge: `the package's tarball unpacks to more than the ${limit(maxUnpacked)} limit`,
-        maxEntryBytes: options.onPublishedFile ? 4_000_000 : 0,
+        maxEntryBytes: options.onPublishedFile ? VENDORED_MAX_FILE_BYTES : 0,
       },
     )
   } catch (error) {
@@ -994,7 +1045,7 @@ export async function verifyVendoredPackage(
         index,
         unavailable(
           entry
-            ? `${claim.path} exceeds the 4 MB package review limit`
+            ? `${claim.path} exceeds the ${Math.round(VENDORED_MAX_FILE_BYTES / 1_000_000)} MB package review limit`
             : `${claim.path} is not a file in ${named}`,
         ),
       )

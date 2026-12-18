@@ -14,12 +14,13 @@ ob-plugin publish DIR        # or: --dev for staging
 ```
 
 1. `POST /api/publish` enqueues `{pluginId, version, enqueuedAt}` on Cloudflare Queue `open-bot-marketplace-security` and returns immediately.
-2. The consumer Worker (`apps/workers/review-worker`, deployed via Workers Builds on push to `main`) runs two passes with Inkling 2 Small (`@cf/thinkingmachines/inkling-2-small`) through the Workers AI `AI` binding on the manifest + repo content at tag `v<version>`. Declared `files[]` payloads are extracted from the codeload tarball and fed in full — they are the plugin's primary execution surface. The **security** pass hunts credential exfiltration, destructive commands, prompt injection and unwanted persistence; the **privacy** pass hunts personal information hard-coded into what ships.
-3. Poll `GET /api/plugins/:id/review?version=` for `queued | running | pass | concern | error`.
+2. The consumer Worker (`apps/workers/review-worker`, deployed via Workers Builds on push to `main`) runs a deterministic static security & secret pre-scanner, diffs unchanged payload files against the last approved release in R2 (SHA-256 verified) when security boundaries did not change, and runs a combined security + privacy review with Gemma 4 26B A4B (`@cf/google/gemma-4-26b-a4b-it`, overridable via `REVIEW_MODEL`) through the Workers AI `AI` binding on the manifest + repo content at tag `v<version>`. Declared `files[]` payloads are extracted from the codeload tarball and fed in full (or diffed against an approved release) — they are the plugin's primary execution surface. The **security** verdict hunts credential exfiltration, destructive commands, prompt injection and unwanted persistence; the **privacy** verdict hunts personal information hard-coded into what ships.
+3. Poll `GET /api/plugins/:id/review?version=` for `queued | running | pass | unreviewed | concern | error`.
 
 | Result | Effect |
 | --- | --- |
-| `pass` | Version approved; `latest_version` moves; release tarball (25 MB cap) stored in R2 with sha256 in D1. |
+| `pass` | Version approved; `latest_version` moves; release tarball (64 MiB cap) stored in R2 with sha256 in D1. |
+| `unreviewed` | Payload code exceeded the automated AI review window (250K chars/file, 500K total). Streaming static pre-scan + manifest/setup/cron/agentsMd/CONFIG.md checks passed; tarball stored in R2; listed with an **Unreviewed — install at your own risk** warning and community trust ratings (never auto-installed, never auto-updated, never distributed via Team Packs, and requires manual human confirmation in the open-bot Dashboard — refused to desktop agents). |
 | `concern` | Version rejected (either pass: any security concern, or a privacy finding of medium or higher); `security-bot` comment + GitHub issue on the plugin repo. A newer version does not hide an already-approved listing. |
 | `error` | Stays `pending`. |
 

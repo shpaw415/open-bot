@@ -13,6 +13,7 @@ import { inlineReadmeImages } from "../../lib/readme-images"
 import { publishOwnerAllowed, shouldQueueReview } from "../../lib/review-state"
 import {
   applySecurityReview,
+  claimPublishQuota,
   enqueueSecurityReview,
   queuedPublishBody,
   reviewViewFromRow,
@@ -92,6 +93,26 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
         error: `manifest is ${JSON.stringify(manifest).length} chars; the security review window is ${REVIEW_MANIFEST_CHARS} — trim skills, personas, tools, or cron content`,
       },
       { status: 400 },
+    )
+  }
+  const quota = await claimPublishQuota(
+    DB,
+    writer.userId,
+    manifest.id,
+    manifest.version,
+    context.env.PUBLISH_DAILY_LIMIT,
+  )
+  if (!quota.ok) {
+    return Response.json(
+      {
+        error: `publish rate limit reached (${quota.limit} publishes per 24h) — try again in ${Math.ceil(quota.retryAfterSeconds / 60)} minute(s)`,
+        code: "publish_rate_limit",
+        retryAfterSeconds: quota.retryAfterSeconds,
+      },
+      {
+        status: 429,
+        headers: { "retry-after": String(quota.retryAfterSeconds) },
+      },
     )
   }
   const notes =

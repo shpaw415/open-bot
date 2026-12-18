@@ -10,6 +10,7 @@ import {
   failSecurityReview,
   expireReviews,
   processSecurityReview,
+  prunePublishEvents,
   terminalReviewError,
 } from "../../../marketplace/src/lib/review-store"
 
@@ -20,17 +21,23 @@ export default {
     if (!env.SECURITY_REVIEW) return
     await expireReviews(env)
     await wakeVendorWaiters(env)
+    await prunePublishEvents(env.DB)
   },
   async queue(batch: MessageBatch<SecurityReviewMessage>, env: Env) {
     for (const message of batch.messages) {
       if (message.body.vendorId) {
-        await processVendor(
-          env,
-          message.body.vendorId,
-          message.attempts >= REVIEW_MAX_ATTEMPTS,
-        )
-        await wakeVendorWaiters(env)
-        message.ack()
+        try {
+          await processVendor(
+            env,
+            message.body.vendorId,
+            message.attempts >= REVIEW_MAX_ATTEMPTS,
+          )
+          await wakeVendorWaiters(env)
+          message.ack()
+        } catch (error) {
+          console.error("vendor review consumer failed", error)
+          message.retry()
+        }
         continue
       }
       const attemptId = crypto.randomUUID()

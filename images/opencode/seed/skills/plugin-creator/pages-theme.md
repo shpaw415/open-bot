@@ -14,9 +14,9 @@ Read this before writing any `dashboard` section. If the user only needs to *see
 
 - **Networking & readiness (`server.md`):** `servePlugin(app)` listens on `OPEN_BOT_PAGE_PORT`, binds all interfaces (never sets `hostname`), sets `development: false` (preventing `/_bun/hmr` WebSocket reconnect loops behind the frame proxy), and serves `GET /healthz` as `503` while async `onStart` runs or `healthCheck` returns `false`, then `200 ok`.
 - **Auth & public routes:** all `routes`, `ws`, `mentions`, `actionBadges`, and `fallback` default to `auth: "owner"` (exact `x-open-bot-owner-token`, refusing `""` and `"dev-preview"`, returning `401`/`403` before routing). Opt into `auth: "page"` only on public `/hooks` paths listed in `dashboard.pages.publicRoutes` (exact paths or trailing-`/*` prefixes) so the proxy refuses everything else publicly. *(Legacy `1.0.0` raw `Bun.serve` servers must enforce these exact checks manually via `authorized()` and `ownerAuthorized()`.)*
-- **UI serving:** declare `ui: { routes: ["/"], html: () => import("./index.html") }` in `definePluginServer`. The framework branches automatically between frozen `OPEN_BOT_PAGE_UI` (`Bun.file`, 8 MB bundle cap at install, headers-only `HEAD`) and live `import("./index.html")` HTMLBundles.
+- **UI serving:** declare `ui: { routes: ["/"], html: () => import("./index.html") }` in `definePluginServer`. The framework branches automatically between frozen `OPEN_BOT_PAGE_UI` (`Bun.file`, 32 MB bundle cap at install, headers-only `HEAD`) and live `import("./index.html")` HTMLBundles.
 - **Size budget, checked before any build:**
-  - Every declared `files[]` source is security-reviewed up to 1,000,000 chars per file and 2,000,000 chars in total (CONFIG.md excepted) — publish is rejected past either — and the built UI bundle must stay under 8 MB (8,388,608 bytes) at install.
+  - Every declared `files[]` source is automated-AI security-reviewed up to 250,000 chars per file and 500,000 chars in total (CONFIG.md excepted) — larger plugins publish as `unreviewed` with a risk warning and community trust ratings — and the built UI bundle must stay under 32 MB (33,554,432 bytes) at install.
   - `ob-plugin validate` prints the measured budget first and ends with one outcome line — `valid` / `valid with warnings` / `rejected for publish: <reason>` / `unverified: <reason>` (the control plane did not answer, or refused the check — the reason says which); `ob-plugin doctor` prints the same budget and ends `ready:` / `not ready:`.
   - A renderer or font set that cannot fit inline goes in a second `files[]` payload served from a route and imported lazily — or, when unmodified from a published npm package version, declared `vendored: {name, version, path}` and left out of both windows once the npm registry vouches for it (`payloads.md`).
 - **Lifecycle:**
@@ -102,7 +102,7 @@ body {
 }
 ```
 
-`system-ui` only (no webfonts — they bloat the bundle, which must stay under the 8 MB cap and the 1,000,000-char per-file review window, and they break offline), muted text via `--muted`, one accent per view, controls `border: 1px solid var(--border)` on `var(--surface)`. Verify **both** schemes before shipping: `ob-chrome` click-testing under each `prefers-color-scheme` (see `testing.md`).
+`system-ui` only (no webfonts — they bloat the bundle, which must stay under the 32 MB cap and the 250,000-char per-file review window, and they break offline), muted text via `--muted`, one accent per view, controls `border: 1px solid var(--border)` on `var(--surface)`. Verify **both** schemes before shipping: `ob-chrome` click-testing under each `prefers-color-scheme` (see `testing.md`).
 
 ## Dashboard contributions
 

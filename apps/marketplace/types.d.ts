@@ -4,11 +4,16 @@ interface Env {
   AI?: Ai
   RELEASES?: R2Bucket
   SECURITY_REVIEW?: Queue<{
+    vendorId?: string
+    resumeVendor?: string
     pluginId: string
     version: string
     enqueuedAt: number
   }>
   SECURITY_REVIEW_ASYNC?: string
+  REVIEW_MODEL?: string
+  REVIEW_ESCALATION_MODEL?: string
+  PUBLISH_DAILY_LIMIT?: string
   OPENAUTH_ISSUER_URL?: string
   OPENAUTH_CLIENT_ID?: string
   MARKETPLACE_TOKEN?: string

@@ -594,9 +594,9 @@ test("ob-plugin new states the size budget in its output and README", async () =
     // The numbers are interpolated from the same constants validate measures
     // against, so the scaffold can never state a stale window.
     expect(result.stdout).toContain(
-      "size budget: files[] payloads are security-reviewed up to 1000000 chars per file and 2000000 chars in total",
+      "size budget: files[] payloads are security-reviewed up to 250000 chars per file and 500000 chars in total",
     )
-    expect(result.stdout).toContain("8388608 bytes at install")
+    expect(result.stdout).toContain("33554432 bytes at install")
     expect(result.stdout).toContain(
       "second files[] payload the page loads lazily",
     )
@@ -605,9 +605,9 @@ test("ob-plugin new states the size budget in its output and README", async () =
       "utf8",
     )
     expect(readme).toContain(
-      "at most 1000000 chars of any one file and 2000000 chars",
+      "at most 250000 chars of any one file and 500000 chars",
     )
-    expect(readme).toContain("under 8388608 bytes at install")
+    expect(readme).toContain("under 33554432 bytes at install")
     expect(readme).toContain("payloads.md")
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -759,7 +759,7 @@ async function runValidate(
   return { code, stdout, stderr, last: lines[lines.length - 1] ?? "" }
 }
 
-test("ob-plugin validate rejects an oversize payload file with one outcome line and no valid verdict", async () => {
+test("ob-plugin validate warns that an oversize payload file publishes as unreviewed", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
     const dir = pluginFixture(home, [
@@ -768,20 +768,16 @@ test("ob-plugin validate rejects an oversize payload file with one outcome line 
         name: "styles.css",
         source: "server/styles.css",
         exec: false,
-        body: 1_000_001,
+        body: 250_001,
       },
     ])
     const result = await runValidate(home, dir)
-    expect(result.code).toBe(1)
-    // The final line names the outcome, the window, the file, its size and
-    // the split guidance — and nothing before it claims the plugin is valid.
-    expect(result.last).toMatch(/^rejected for publish: /)
-    expect(result.last).toContain('"server/styles.css" is 1000001 chars')
-    expect(result.last).toContain("1000000 chars per file")
-    expect(result.last).toContain("split")
-    expect(result.stdout).not.toMatch(/^valid/m)
-    expect(result.stdout).not.toContain("valid with warnings")
-    expect(result.stderr).not.toContain("warning: payload files past")
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid with warnings")
+    expect(result.stdout).toContain('"server/styles.css" is 250001 chars')
+    expect(result.stdout).toContain("250000-char automated security-review window per file")
+    expect(result.stdout).toContain("unreviewed")
+    expect(result.stdout).not.toMatch(/^rejected for publish/m)
     expect(result.stderr).not.toContain("parameter not set")
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -796,7 +792,7 @@ test("ob-plugin validate ends with valid and exit 0 inside the review windows", 
     expect(result.code).toBe(0)
     expect(result.last).toBe("valid")
     expect(result.stdout).toMatch(
-      /^ui build: ok — bundle \d+ bytes of 8388608 \(headroom \d+\)$/m,
+      /^ui build: ok — bundle \d+ bytes of 33554432 \(headroom \d+\)$/m,
     )
     expect(result.stdout).toContain(" - Installs 4 payload files")
     expect(result.stdout).not.toMatch(/^rejected for publish/m)
@@ -970,24 +966,25 @@ test("ob-plugin validate says unverified, not rejected, when the control plane d
 })
 
 test("ob-plugin validate --json reports one JSON document consistent with the exit code", async () => {
-  // rejected
+  // rejected (missing declared source)
   const rejected = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
     const dir = pluginFixture(rejected, [
       {
-        name: "big.css",
-        source: "server/big.css",
+        name: "gone.css",
+        source: "server/gone.css",
         exec: false,
-        body: 1_000_001,
+        body: "body{}",
       },
     ])
+    rmSync(join(dir, "server/gone.css"))
     const result = await runValidate(rejected, dir, ["--json"])
     expect(result.code).toBe(1)
     const doc = JSON.parse(result.stdout)
     expect(doc.valid).toBe(false)
     expect(doc.outcome).toMatch(/^rejected for publish: /)
     expect(doc.errors).toHaveLength(1)
-    expect(doc.errors[0]).toContain('"server/big.css" is 1000001 chars')
+    expect(doc.errors[0]).toContain('"server/gone.css" is missing')
     expect(doc.warnings).toEqual([])
     expect(doc.manifest).toMatchObject({ ok: true, verified: true })
   } finally {
@@ -1076,30 +1073,30 @@ test("ob-plugin validate prints the size budget before any build with the measur
     expect(tableAt).toBeLessThan(out.indexOf("manifest: ok"))
     expect(tableAt).toBeLessThan(buildAt)
     expect(out).toContain("server/styles.css")
-    expect(out).toMatch(/server\/styles\.css\s+2500\s+\/ 1000000\s+997500/)
+    expect(out).toMatch(/server\/styles\.css\s+2500\s+\/ 250000\s+247500/)
     expect(out).toMatch(
-      new RegExp(`server/app\\.ts\\s+${APP_TS_CHARS}\\s+/ 1000000\\s+`),
+      new RegExp(`server/app\\.ts\\s+${APP_TS_CHARS}\\s+/ 250000\\s+`),
     )
     const serverTs = TINY_PAGE[0]?.body as string
     const indexHtml = TINY_PAGE[1]?.body as string
     const total = serverTs.length + indexHtml.length + APP_TS_CHARS + 2500
     expect(out).toMatch(
       new RegExp(
-        `payload total \\(4 files\\)\\s+${total}\\s+/ 2000000\\s+${2_000_000 - total}`,
+        `payload total \\(4 files\\)\\s+${total}\\s+/ 500000\\s+${500_000 - total}`,
       ),
     )
     expect(out).toMatch(
-      /open-bot\.plugin\.json \(sorted, compact\)\s+\d+\s+\/ 150000\s+/,
+      /open-bot\.plugin\.json \(sorted, compact\)\s+\d+\s+\/ 250000\s+/,
     )
     expect(out).toMatch(
-      /ui bundle \(built from server\/index\.html\)\s+-\s+8388608 bytes\s+measured after the build/,
+      /ui bundle \(built from server\/index\.html\)\s+-\s+33554432 bytes\s+measured after the build/,
     )
     const built =
-      /ui build: ok — bundle (\d+) bytes of 8388608 \(headroom (\d+)\)/.exec(
+      /ui build: ok — bundle (\d+) bytes of 33554432 \(headroom (\d+)\)/.exec(
         out,
       )
     expect(built).not.toBeNull()
-    expect(Number(built?.[1]) + Number(built?.[2])).toBe(8_388_608)
+    expect(Number(built?.[1]) + Number(built?.[2])).toBe(33_554_432)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -1108,15 +1105,15 @@ test("ob-plugin validate prints the size budget before any build with the measur
 test("a payload near the window is a headroom warning, never a rejection", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
   try {
-    const dir = pluginFixture(home, budgetPage(850_000), DASHBOARD)
+    const dir = pluginFixture(home, budgetPage(212_500), DASHBOARD)
     const result = await runValidate(home, dir)
     expect(result.code).toBe(0)
     expect(result.last).toBe("valid with warnings")
     expect(result.stdout).toMatch(
-      /warning: payload file "server\/styles\.css" is at 85% of the 1000000-char per-file security-review window \(150000 chars left\)/,
+      /warning: payload file "server\/styles\.css" is at 85% of the 250000-char per-file security-review window \(37500 chars left\)/,
     )
     expect(result.stdout).toMatch(
-      /server\/styles\.css\s+850000\s+\/ 1000000\s+150000/,
+      /server\/styles\.css\s+212500\s+\/ 250000\s+37500/,
     )
     expect(result.stdout).not.toContain("rejected for publish")
   } finally {
@@ -1124,28 +1121,29 @@ test("a payload near the window is a headroom warning, never a rejection", async
   }
 })
 
-test("the budget table marks an oversize file over by the exact amount", async () => {
+test("the budget table marks an oversize file over by the exact amount and warns about unreviewed publish", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
   try {
-    const dir = pluginFixture(home, budgetPage(1_000_001))
+    const dir = pluginFixture(home, budgetPage(250_001))
     const result = await runValidate(home, dir)
-    expect(result.code).toBe(1)
+    expect(result.code).toBe(0)
     expect(result.stdout).toMatch(
-      /server\/styles\.css\s+1000001\s+\/ 1000000\s+over by 1/,
+      /server\/styles\.css\s+250001\s+\/ 250000\s+over by 1/,
     )
-    expect(result.last).toMatch(
-      /^rejected for publish: payload file "server\/styles\.css" is 1000001 chars/,
+    expect(result.last).toBe("valid with warnings")
+    expect(result.stdout).toContain(
+      'warning: payload file "server/styles.css" is 250001 chars',
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
 })
 
-test("ob-plugin validate rejects a dashboard bundle past the installer's 8 MB cap", async () => {
+test("ob-plugin validate rejects a dashboard bundle past the installer's 32 MB cap", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
   try {
-    // Every declared source is tiny; an undeclared 6.5 MB asset the page
-    // imports inflates the built bundle to ~8.67 MB of base64 — a shape the
+    // Every declared source is tiny; an undeclared 26 MB asset the page
+    // imports inflates the built bundle to ~34.7 MB of base64 — a shape the
     // installer refuses at install time (ui_build_size), previously invisible
     // until then.
     const dir = pluginFixture(
@@ -1167,19 +1165,19 @@ test("ob-plugin validate rejects a dashboard bundle past the installer's 8 MB ca
       ],
       DASHBOARD,
     )
-    writeFileSync(join(dir, "server/big.png"), Buffer.alloc(6_500_000, 7))
+    writeFileSync(join(dir, "server/big.png"), Buffer.alloc(26_000_000, 7))
     const result = await runValidate(home, dir)
     expect(result.code).toBe(1)
     expect(result.last).toMatch(
-      /^rejected for publish: the dashboard UI bundle is \d+ bytes; the cap is 8388608 bytes — inline fewer or smaller assets/,
+      /^rejected for publish: the dashboard UI bundle is \d+ bytes; the cap is 33554432 bytes — inline fewer or smaller assets/,
     )
     expect(result.stdout).toMatch(
-      /ui build: built — bundle \d+ bytes of 8388608 \(over by \d+\)/,
+      /ui build: built — bundle \d+ bytes of 33554432 \(over by \d+\)/,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
-}, 30_000)
+}, 60_000)
 
 const payload = (name: string, body: number | string): FixtureFile => ({
   name,
@@ -1192,24 +1190,22 @@ test("ob-plugin validate keeps the warning lines visible beside a rejection", as
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
     const dir = pluginFixture(home, [
-      payload("big.js", 1_000_001),
-      payload("near.js", 850_000),
+      payload("gone.js", "x"),
+      payload("near.js", 212_500),
     ])
+    rmSync(join(dir, "server/gone.js"))
     const result = await runValidate(home, dir)
     expect(result.code).toBe(1)
     expect(result.last).toMatch(
-      /^rejected for publish: payload file "server\/big\.js" is 1000001 chars/,
+      /^rejected for publish: declared files\[\] source "server\/gone\.js" is missing/,
     )
     // the headroom warning on the other file is not swallowed by the verdict
     expect(result.stdout).toMatch(
-      /^warning: payload file "server\/near\.js" is at 85% of the 1000000-char per-file security-review window/m,
+      /^warning: payload file "server\/near\.js" is at 85% of the 250000-char per-file security-review window/m,
     )
-    expect(result.stdout.match(/^warning: /gm)).toHaveLength(2)
     const doc = JSON.parse((await runValidate(home, dir, ["--json"])).stdout)
     expect(doc.valid).toBe(false)
-    expect(doc.errors[0]).toMatch(
-      /payload file "server\/big\.js" is 1000001 chars/,
-    )
+    expect(doc.errors[0]).toMatch(/source "server\/gone\.js" is missing/)
     expect(doc.warnings.join("\n")).toContain('"server/near.js" is at 85%')
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -1220,10 +1216,11 @@ test("ob-plugin validate lists several problems and counts them in the outcome",
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
     const dir = pluginFixture(home, [
-      payload("a.js", 1_000_001),
+      payload("gone-0.js", "x"),
       payload("gone.js", "x"),
       payload("gone-too.js", "x"),
     ])
+    rmSync(join(dir, "server/gone-0.js"))
     rmSync(join(dir, "server/gone.js"))
     rmSync(join(dir, "server/gone-too.js"))
     const result = await runValidate(home, dir)
@@ -1248,24 +1245,25 @@ test("ob-plugin validate lists several problems and counts them in the outcome",
   }
 })
 
-test("ob-plugin validate rejects payloads past the total window", async () => {
+test("ob-plugin validate warns on payloads past the total window (publishes as unreviewed)", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
-    // each file fits its own window; together they do not
+    // each file fits its own window; together they exceed the automated review window
     const dir = pluginFixture(home, [
-      payload("one.js", 900_000),
-      payload("two.js", 900_000),
-      payload("three.js", 900_000),
+      payload("one.js", 220_000),
+      payload("two.js", 220_000),
+      payload("three.js", 220_000),
     ])
     const result = await runValidate(home, dir)
-    expect(result.code).toBe(1)
-    expect(result.last).toMatch(
-      /^rejected for publish: payload files total 2700000 chars; the security-review window is 2000000/,
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid with warnings")
+    expect(result.stdout).toMatch(
+      /warning: payload files total 660000 chars \(past the 500000-char automated security-review window\)/,
     )
     const doc = JSON.parse((await runValidate(home, dir, ["--json"])).stdout)
-    expect(doc.budget.totalChars).toBe(2_700_000)
-    expect(doc.budget.totalWindowChars).toBe(2_000_000)
-    expect(doc.budget.perFileWindowChars).toBe(1_000_000)
+    expect(doc.budget.totalChars).toBe(660_000)
+    expect(doc.budget.totalWindowChars).toBe(500_000)
+    expect(doc.budget.perFileWindowChars).toBe(250_000)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -1346,7 +1344,7 @@ test("ob-plugin validate leaves a verified vendored file outside both windows an
     )
     // The total holds the ordinary payload alone.
     expect(result.stdout).toMatch(
-      /payload total \(1 files\)\s+19\s+\/ 2000000\s+1999981/,
+      /payload total \(1 files\)\s+19\s+\/ 500000\s+499981/,
     )
     // The proof rode on the validate request: one digest per declared file,
     // each at the position its verdict is read back at; and the request
@@ -1400,7 +1398,7 @@ test("ob-plugin validate leaves a verified vendored file outside both windows an
 test("ob-plugin validate counts a vendored file whose bytes differ from the published one, and rejects", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
-    const dir = pluginFixture(home, vendoredPage(1_500_000))
+    const dir = pluginFixture(home, vendoredPage(350_000))
     const published = "f".repeat(64)
     const answer = JSON.stringify({
       ok: true,
@@ -1416,12 +1414,12 @@ test("ob-plugin validate counts a vendored file whose bytes differ from the publ
     })
     const result = await runValidate(home, dir, [], {}, answer)
     expect(result.code).toBe(1)
-    // The declaration leads; the window it then breaks is the second problem.
+    // A tampered vendored file is still a rejection; the window exceedance is a warning.
     expect(result.last).toBe(
-      `rejected for publish: files[] "vendor/katex.mjs" declares vendored katex@0.19.1 dist/katex.mjs, but its bytes differ from the published file (sha256 ${sha256("x".repeat(1_500_000)).slice(0, 16)} here, ${published.slice(0, 16)} published) — the declaration claims unmodified bytes: remove "vendored" from the entry or restore the published file (+1 more problem(s) listed above)`,
+      `rejected for publish: files[] "vendor/katex.mjs" declares vendored katex@0.19.1 dist/katex.mjs, but its bytes differ from the published file (sha256 ${sha256("x".repeat(350_000)).slice(0, 16)} here, ${published.slice(0, 16)} published) — the declaration claims unmodified bytes: remove "vendored" from the entry or restore the published file`,
     )
     expect(result.stdout).toMatch(
-      /vendor\/katex\.mjs\s+1500000\s+\/ 1000000\s+over by 500000/,
+      /vendor\/katex\.mjs\s+350000\s+\/ 250000\s+over by 100000/,
     )
     expect(result.stdout).toMatch(
       /\(declared vendored katex@0\.19\.1 dist\/katex\.mjs — the bytes differ from the published file \(sha256 [0-9a-f]{16} here, ffffffffffffffff published\)\)/,
@@ -1430,7 +1428,7 @@ test("ob-plugin validate counts a vendored file whose bytes differ from the publ
       (await runValidate(home, dir, ["--json"], {}, answer)).stdout,
     )
     expect(doc.valid).toBe(false)
-    expect(doc.errors).toHaveLength(2)
+    expect(doc.errors).toHaveLength(1)
     expect(doc.errors[0]).toMatch(
       /^files\[] "vendor\/katex\.mjs" declares vendored/,
     )
@@ -1440,7 +1438,7 @@ test("ob-plugin validate counts a vendored file whose bytes differ from the publ
       counted: true,
     })
     expect(doc.budget.totalChars).toBe(
-      1_500_000 + "export const x = 1\n".length,
+      350_000 + "export const x = 1\n".length,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -1490,7 +1488,7 @@ test("ob-plugin validate counts a vendored file it could not prove, with a warni
       // The row itself says why the file still counts.
       expect(result.stdout, label).toMatch(
         new RegExp(
-          `katex\\.mjs\\s+24\\s+\\/ 1000000\\s+\\d+\\n\\s+counted\\s+\\(declared vendored katex@0\\.19\\.1 dist\\/katex\\.mjs — ${rowReason.replace(/[()]/g, "\\$&")}\\)`,
+          `katex\\.mjs\\s+24\\s+\\/ 250000\\s+\\d+\\n\\s+counted\\s+\\(declared vendored katex@0\\.19\\.1 dist\\/katex\\.mjs — ${rowReason.replace(/[()]/g, "\\$&")}\\)`,
         ),
       )
       expect(result.stdout, label).toMatch(/payload total \(2 files\)/)
@@ -1518,8 +1516,8 @@ test("ob-plugin validate reads each verdict back by its index, so a twin of a ve
   try {
     // Two sources declare one published file: the first is the real thing,
     // the second a tampered copy of the same length.
-    const genuineText = "x".repeat(1_100_000)
-    const twinText = "y".repeat(1_100_000)
+    const genuineText = "x".repeat(300_000)
+    const twinText = "y".repeat(300_000)
     const dir = pluginFixture(home, [
       payload("tiny.js", "export const x = 1\n"),
       {
@@ -1549,18 +1547,19 @@ test("ob-plugin validate reads each verdict back by its index, so a twin of a ve
       })),
     })
     const result = await runValidate(home, dir, [], {}, aliased)
-    expect(result.code).toBe(1)
-    expect(result.last).toMatch(
-      /^rejected for publish: payload file "vendor\/twin\.mjs" is 1100000 chars/,
+    expect(result.code).toBe(0)
+    expect(result.last).toBe("valid with warnings")
+    expect(result.stdout).toContain(
+      'warning: payload file "vendor/twin.mjs" is 300000 chars',
     )
     expect(result.stdout).toContain(
       'warning: files[] "vendor/twin.mjs" declares vendored katex@0.19.1 dist/katex.mjs, which could not be verified (the control plane verified a different digest than the one this file has) — the publish counts this file against the security-review windows',
     )
     // The genuine file is exempt; the twin counts against both windows.
     expect(result.stdout).toMatch(
-      /vendor\/katex\.mjs\s+1100000\s+not counted\s+\(vendored katex@0\.19\.1 dist\/katex\.mjs, sha256 [0-9a-f]{16}…\)/,
+      /vendor\/katex\.mjs\s+300000\s+not counted\s+\(vendored katex@0\.19\.1 dist\/katex\.mjs, sha256 [0-9a-f]{16}…\)/,
     )
-    expect(result.stdout).toMatch(/payload total \(2 files\)\s+1100019/)
+    expect(result.stdout).toMatch(/payload total \(2 files\)\s+300019/)
 
     // An answer that is about each file by its own digest.
     const indexed = JSON.stringify({
@@ -1573,9 +1572,8 @@ test("ob-plugin validate reads each verdict back by its index, so a twin of a ve
     })
     const byIndex = await runValidate(home, dir, [], {}, indexed)
     expect(byIndex.code).toBe(1)
-    // The mismatch leads; the window the twin then breaks is the second problem.
     expect(byIndex.last).toBe(
-      `rejected for publish: files[] "vendor/twin.mjs" declares vendored katex@0.19.1 dist/katex.mjs, but its bytes differ from the published file (sha256 ${sha256(twinText).slice(0, 16)} here, ${genuine.slice(0, 16)} published) — the declaration claims unmodified bytes: remove "vendored" from the entry or restore the published file (+1 more problem(s) listed above)`,
+      `rejected for publish: files[] "vendor/twin.mjs" declares vendored katex@0.19.1 dist/katex.mjs, but its bytes differ from the published file (sha256 ${sha256(twinText).slice(0, 16)} here, ${genuine.slice(0, 16)} published) — the declaration claims unmodified bytes: remove "vendored" from the entry or restore the published file`,
     )
     // The request named each file by its position.
     const sent = JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
@@ -1633,7 +1631,7 @@ test("ob-plugin validate names a malformed declaration as an error and counts th
           name: "katex.mjs",
           source: "vendor/katex.mjs",
           exec: false,
-          body: 1_100_000,
+          body: 300_000,
         },
       ])
       writeFileSync(
@@ -1656,13 +1654,13 @@ test("ob-plugin validate names a malformed declaration as an error and counts th
       expect(result.code, JSON.stringify(malformed)).toBe(1)
       expect(result.stderr, JSON.stringify(malformed)).not.toContain("jq:")
       expect(result.last, JSON.stringify(malformed)).toMatch(
-        /^rejected for publish: files\[\] "vendor\/katex\.mjs" declares vendored, but the vendored declaration is not an object with a string name, version and path — the declaration cannot be proved, and the publish counts this file against the security-review windows \(\+1 more problem\(s\) listed above\)/,
+        /^rejected for publish: files\[\] "vendor\/katex\.mjs" declares vendored, but the vendored declaration is not an object with a string name, version and path — the declaration cannot be proved, and the publish counts this file against the security-review windows$/,
       )
-      // Measured and counted like any payload: 1,100,000 chars, over the window.
+      // Measured and counted like any payload: 300,000 chars, over the window.
       expect(result.stdout).toMatch(
-        /vendor\/katex\.mjs\s+1100000\s+\/ 1000000\s+over by 100000/,
+        /vendor\/katex\.mjs\s+300000\s+\/ 250000\s+over by 50000/,
       )
-      expect(result.stdout).toMatch(/payload total \(1 files\)\s+1100000/)
+      expect(result.stdout).toMatch(/payload total \(1 files\)\s+300000/)
       // Nothing was asked of the control plane for it.
       const sent = JSON.parse(readFileSync(join(home, "curl.body"), "utf8"))
       expect("vendored" in sent, JSON.stringify(malformed)).toBe(false)
@@ -1675,7 +1673,7 @@ test("ob-plugin validate names a malformed declaration as an error and counts th
 test("ob-plugin validate names a sha256sum failure as an error and counts the file with its measured chars", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
-    const dir = pluginFixture(home, vendoredPage(1_500_000))
+    const dir = pluginFixture(home, vendoredPage(350_000))
     const bin = fakeCurl(home, VALIDATE_OK)
     // A machine where the digest cannot be computed.
     writeFileSync(join(bin, "sha256sum"), "#!/bin/sh\nexit 1\n")
@@ -1700,17 +1698,17 @@ test("ob-plugin validate names a sha256sum failure as an error and counts the fi
     expect(code).toBe(1)
     const last = stdout.trimEnd().split("\n").pop() ?? ""
     expect(last).toBe(
-      'rejected for publish: files[] "vendor/katex.mjs" declares vendored katex@0.19.1 dist/katex.mjs, but its sha256 could not be computed on this machine (sha256sum) — the declaration cannot be proved, and the publish counts this file against the security-review windows (+1 more problem(s) listed above)',
+      'rejected for publish: files[] "vendor/katex.mjs" declares vendored katex@0.19.1 dist/katex.mjs, but its sha256 could not be computed on this machine (sha256sum) — the declaration cannot be proved, and the publish counts this file against the security-review windows',
     )
     // Its declaration is well-formed, so the claim names it.
     expect(last).toContain("katex@0.19.1 dist/katex.mjs")
     expect(stderr).not.toContain("Illegal number")
     // The file's measured chars went against both windows; never a zero.
     expect(stdout).toMatch(
-      /vendor\/katex\.mjs\s+1500000\s+\/ 1000000\s+over by 500000\n\s+counted\s+\(declared vendored katex@0\.19\.1 dist\/katex\.mjs — not verified: its sha256 could not be computed on this machine \(sha256sum\)\)/,
+      /vendor\/katex\.mjs\s+350000\s+\/ 250000\s+over by 100000\n\s+counted\s+\(declared vendored katex@0\.19\.1 dist\/katex\.mjs — not verified: its sha256 could not be computed on this machine \(sha256sum\)\)/,
     )
-    expect(stdout).toMatch(/payload total \(2 files\)\s+1500019\s+\/ 2000000/)
-    expect(stdout).toContain('"vendor/katex.mjs" is 1500000 chars')
+    expect(stdout).toMatch(/payload total \(2 files\)\s+350019\s+\/ 500000/)
+    expect(stdout).toContain('"vendor/katex.mjs" is 350000 chars')
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -1869,12 +1867,12 @@ test("ob-plugin validate handles non-object verdicts and keeps identical twin ve
         vendored: [raw],
       })
       const res = await runValidate(home, dir, [], {}, answer)
-      expect(res.code, JSON.stringify(raw)).toBe(1)
+      expect(res.code, JSON.stringify(raw)).toBe(0)
       expect(res.stderr, JSON.stringify(raw)).not.toContain("jq:")
       expect(res.stdout, JSON.stringify(raw)).toContain(
         "the control plane's answer at index 0 is not an object",
       )
-      expect(res.last, JSON.stringify(raw)).toMatch(/^rejected for publish: /)
+      expect(res.last, JSON.stringify(raw)).toBe("valid with warnings")
     }
     const shortRes = await runValidate(
       home,
@@ -1883,12 +1881,12 @@ test("ob-plugin validate handles non-object verdicts and keeps identical twin ve
       {},
       JSON.stringify({ ok: true, permissions: [], vendored: [] }),
     )
-    expect(shortRes.code).toBe(1)
+    expect(shortRes.code).toBe(0)
     expect(shortRes.stderr).not.toContain("jq:")
     expect(shortRes.stdout).toContain(
       "the control plane returned no verdict at index 0",
     )
-    expect(shortRes.last).toMatch(/^rejected for publish: /)
+    expect(shortRes.last).toBe("valid with warnings")
 
     const twinHome = mkdtempSync(join(tmpdir(), "ob-plugin-validate-twin-"))
     try {
@@ -1928,12 +1926,12 @@ test("ob-plugin validate handles non-object verdicts and keeps identical twin ve
         ],
       })
       const twinRes = await runValidate(twinHome, twinDir, [], {}, twinAnswer)
-      expect(twinRes.code).toBe(1)
+      expect(twinRes.code).toBe(0)
       expect(twinRes.stdout).toContain(
         'payload file "vendor/b.mjs" is 1200000 chars',
       )
       expect(twinRes.stdout).toContain("budget ran out")
-      expect(twinRes.last).toMatch(/^rejected for publish: /)
+      expect(twinRes.last).toBe("valid with warnings")
     } finally {
       rmSync(twinHome, { recursive: true, force: true })
     }
@@ -1945,10 +1943,10 @@ test("ob-plugin validate handles non-object verdicts and keeps identical twin ve
 test("ob-plugin validate honours a verdict only from an answer whose manifest check passed, and does not break on what a verdict carries", async () => {
   const home = mkdtempSync(join(tmpdir(), "ob-plugin-validate-"))
   try {
-    const bigText = "x".repeat(1_500_000)
+    const bigText = "x".repeat(350_000)
     const dir = pluginFixture(home, vendoredPage(bigText))
     const window = (why: string) =>
-      `payload file "vendor/katex.mjs" is 1500000 chars; the security-review window is 1000000 chars per file — split it into a second files[] payload the page loads lazily, or shorten it (${why})`
+      `payload file "vendor/katex.mjs" is 350000 chars (past the 250000-char automated security-review window per file) — publish will list this version as unreviewed so users are warned and install at their own risk; split or vendor it to get full automated review (${why})`
     // A failed manifest check that says "verified" anyway: nothing is exempt.
     const failed = JSON.stringify({
       ok: false,
@@ -2026,11 +2024,12 @@ test("ob-plugin validate honours a verdict only from an answer whose manifest ch
         ],
       }),
     )
-    expect(said.code).toBe(1)
-    expect(said.last).toBe(
-      `rejected for publish: ${window(
+    expect(said.code).toBe(0)
+    expect(said.last).toBe("valid with warnings")
+    expect(said.stdout).toContain(
+      window(
         "declares vendored katex@0.19.1 dist/katex.mjs, which the control plane could not verify: the registry answered 404 for katex@0.19.1",
-      )}`,
+      ),
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -2042,7 +2041,7 @@ test("ob-plugin validate stays unverified when the control plane does not answer
   try {
     // Past the per-file window and unproven: a problem, but not a rejection
     // — the manifest check itself never ran.
-    const dir = pluginFixture(home, vendoredPage(1_500_000))
+    const dir = pluginFixture(home, vendoredPage(350_000))
     const bin = fakeCurl(home, "", true)
     const run = (args: string[]) =>
       Bun.spawn(["sh", script, "validate", dir, ...args], {
@@ -2067,12 +2066,12 @@ test("ob-plugin validate stays unverified when the control plane does not answer
     const lines = stdout.trimEnd().split("\n")
     const last = lines[lines.length - 1] ?? ""
     expect(last).toMatch(
-      /^unverified: the control plane did not answer the manifest check — the local checks ran, the manifest itself is unverified; retry when the control plane is reachable \(\+1 more problem\(s\) listed above\)/,
+      /^unverified: the control plane did not answer the manifest check — the local checks ran, the manifest itself is unverified; retry when the control plane is reachable$/,
     )
     expect(stdout).not.toMatch(/^rejected for publish/m)
-    // The window error is still listed above it, and the file was counted.
-    expect(stdout).toContain('"vendor/katex.mjs" is 1500000 chars')
-    expect(stdout).toMatch(/payload total \(2 files\)\s+1500019/)
+    // The window warning is still listed above it, and the file was counted.
+    expect(stdout).toContain('"vendor/katex.mjs" is 350000 chars')
+    expect(stdout).toMatch(/payload total \(2 files\)\s+350019/)
     const asJson = run(["--json"])
     const [jsonOut, , jsonCode] = await Promise.all([
       new Response(asJson.stdout).text(),
@@ -2083,12 +2082,12 @@ test("ob-plugin validate stays unverified when the control plane does not answer
     const doc = JSON.parse(jsonOut)
     expect(doc.verdict).toBe("unverified")
     expect(doc.outcome).toMatch(
-      /^unverified: the control plane did not answer the manifest check .*\(\+1 more problem\(s\), see errors\[\]\)/,
+      /^unverified: the control plane did not answer the manifest check/,
     )
     // errors[0] is the reason, as everywhere.
     expect(doc.errors[0]).toMatch(/^the control plane did not answer/)
     expect(doc.reason).toMatch(/^the control plane did not answer/)
-    expect(doc.errors).toHaveLength(2)
+    expect(doc.errors).toHaveLength(1)
   } finally {
     rmSync(home, { recursive: true, force: true })
   }
@@ -2152,34 +2151,33 @@ test("ob-plugin validate sends no vendored list when no file declares one, and c
         name: "katex.mjs",
         source: "vendor/katex.mjs",
         vendored: KATEX,
-        body: 950_000,
+        body: 180_000,
       },
-      payload("big.js", "y".repeat(750_000)),
-      payload("mid.js", "z".repeat(350_000)),
+      payload("big.js", "y".repeat(180_000)),
+      payload("mid.js", "z".repeat(180_000)),
     ]
     const dir = pluginFixture(home, pages)
     const verified = JSON.stringify({
       ok: true,
       permissions: [],
       vendored: [
-        { ...KATEX, state: "verified", sha256: sha256("x".repeat(950_000)) },
+        { ...KATEX, state: "verified", sha256: sha256("x".repeat(180_000)) },
       ],
     })
     const exempt = await runValidate(home, dir, [], {}, verified)
     expect(exempt.code).toBe(0)
     expect(exempt.last).toBe("valid")
     expect(exempt.stdout).toMatch(
-      /payload total \(2 files\)\s+1100000\s+\/ 2000000\s+900000/,
+      /payload total \(2 files\)\s+360000\s+\/ 500000\s+140000/,
     )
     const counted = await runValidate(home, dir)
-    expect(counted.code).toBe(1)
-    // A declared file that was not exempted is named in the total it breaks,
-    // with why: a publish may print that line alone.
-    expect(counted.last).toBe(
-      'rejected for publish: payload files total 2050000 chars; the security-review window is 2000000 — trim or split the payloads (declares vendored katex@0.19.1 dist/katex.mjs, which was not proved: this control plane does not verify vendored files (no "vendored" in its answer) — update it, then validate again)',
+    expect(counted.code).toBe(0)
+    expect(counted.last).toBe("valid with warnings")
+    expect(counted.stdout).toContain(
+      'warning: payload files total 540000 chars (past the 500000-char automated security-review window) — publish will list this version as unreviewed so users are warned and install at their own risk; trim or vendor payloads to get full automated review (declares vendored katex@0.19.1 dist/katex.mjs, which was not proved: this control plane does not verify vendored files (no "vendored" in its answer) — update it, then validate again)',
     )
     expect(counted.stdout).toMatch(
-      /payload total \(3 files\)\s+2050000\s+\/ 2000000\s+over by 50000/,
+      /payload total \(3 files\)\s+540000\s+\/ 500000\s+over by 40000/,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -2207,7 +2205,7 @@ test("ob-plugin doctor proves no vendored declaration: a declared file counts, a
       'warning: files[] "vendor/katex.mjs" declares vendored katex@0.19.1 dist/katex.mjs, which was not proved (doctor does not prove it; ob-plugin validate does) — the publish counts this file against the security-review windows',
     )
     expect(result.stdout).toMatch(
-      /vendor\/katex\.mjs\s+24\s+\/ 1000000\s+\d+\n\s+counted\s+\(declared vendored katex@0\.19\.1 dist\/katex\.mjs — not verified: doctor does not prove it; ob-plugin validate does\)/,
+      /vendor\/katex\.mjs\s+24\s+\/ 250000\s+\d+\n\s+counted\s+\(declared vendored katex@0\.19\.1 dist\/katex\.mjs — not verified: doctor does not prove it; ob-plugin validate does\)/,
     )
   } finally {
     rmSync(home, { recursive: true, force: true })
@@ -2222,10 +2220,10 @@ test("ob-plugin validate --json carries the same budget as numbers", async () =>
     expect(result.code).toBe(0)
     const budget = JSON.parse(result.stdout).budget
     expect(budget).toMatchObject({
-      perFileWindowChars: 1_000_000,
-      totalWindowChars: 2_000_000,
-      manifestWindowChars: 150_000,
-      uiBundleCapBytes: 8_388_608,
+      perFileWindowChars: 250_000,
+      totalWindowChars: 500_000,
+      manifestWindowChars: 250_000,
+      uiBundleCapBytes: 33_554_432,
       headroomWarnPercent: 80,
     })
     const byName = Object.fromEntries(
@@ -2290,13 +2288,13 @@ test("ob-plugin doctor prints the size budget and treats an oversize payload as 
         "size budget — declared files[] sources measured on disk, before any build",
       ),
     ).toBeGreaterThanOrEqual(0)
-    expect(out).toMatch(/server\/styles\.css\s+1200\s+\/ 1000000\s+998800/)
+    expect(out).toMatch(/server\/styles\.css\s+1200\s+\/ 250000\s+248800/)
     expect(out).toMatch(/payload total \(4 files\)/)
     expect(out).toMatch(
-      /ui bundle \(built from server\/index\.html\)\s+-\s+8388608 bytes/,
+      /ui bundle \(built from server\/index\.html\)\s+-\s+33554432 bytes/,
     )
     expect(out).toMatch(
-      /ui build: ok — bundle \d+ bytes of 8388608 \(headroom \d+\)/,
+      /ui build: ok — bundle \d+ bytes of 33554432 \(headroom \d+\)/,
     )
     expect(out).toContain("ready: ob-plugin publish")
     expect(out).not.toContain("manifest: valid")
@@ -2304,7 +2302,7 @@ test("ob-plugin doctor prints the size budget and treats an oversize payload as 
   } finally {
     rmSync(ok, { recursive: true, force: true })
   }
-  // oversize: budget printed, exit 1, not ready
+  // oversize: budget printed with unreviewed warning (still passes payload scan; repo/tag fail here)
   const over = mkdtempSync(join(tmpdir(), "ob-plugin-budget-"))
   try {
     flakyRawCurl(over, true)
@@ -2313,14 +2311,14 @@ test("ob-plugin doctor prints the size budget and treats an oversize payload as 
     chmodSync(join(bin, "gh"), 0o755)
     writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n")
     chmodSync(join(bin, "git"), 0o755)
-    const dir = pluginFixture(over, budgetPage(1_000_001))
+    const dir = pluginFixture(over, budgetPage(250_001))
     const result = await run(over, ["doctor", dir], bin)
     expect(result.code).toBe(1)
     expect(result.stdout).toMatch(
-      /server\/styles\.css\s+1000001\s+\/ 1000000\s+over by 1/,
+      /server\/styles\.css\s+250001\s+\/ 250000\s+over by 1/,
     )
-    expect(result.stderr).toContain(
-      'payload file "server/styles.css" is 1000001 chars; the security-review window is 1000000 chars per file',
+    expect(result.stdout).toContain(
+      'warning: payload file "server/styles.css" is 250001 chars',
     )
     expect(result.stdout).toMatch(/^not ready: \d+ problem\(s\)/m)
     expect(result.stdout).not.toContain("ready: ob-plugin publish")

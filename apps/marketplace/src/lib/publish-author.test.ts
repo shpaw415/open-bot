@@ -280,3 +280,40 @@ describe("GET /api/auth/me", () => {
     expect((await call({})).status).toBe(401)
   })
 })
+
+describe("POST /api/publish rate limiting", () => {
+  test("returns 429 with retry-after header when per-user daily quota is exceeded even on same-version republishes", async () => {
+    const { raw, db } = openDb()
+    const userKey = "obm_quota_key_1234567890123456789012"
+    await seedKey(raw, "bob", "Bob", "bob@example.com", userKey)
+    const { env: aiEnv } = fakeAi({ security_verdict: [PASS], privacy_verdict: [PASS] })
+    const env = {
+      DB: db,
+      AI: aiEnv.AI,
+      MARKETPLACE_TOKEN: "instance-secret",
+      PUBLISH_DAILY_LIMIT: "2",
+    } as unknown as Env
+
+    const post = () =>
+      withNetwork({ release: [] }, () =>
+        publishPlugin({
+          request: new Request("http://localhost:3000/api/publish", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${userKey}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ manifest: { ...baseManifest, version: "dev" } }),
+          }),
+          env,
+        } as unknown as EventContext<Env, never, never>),
+      )
+
+    expect((await post()).status).toBe(200)
+    expect((await post()).status).toBe(200)
+    const third = await post()
+    expect(third.status).toBe(429)
+    expect(Number(third.headers.get("retry-after"))).toBeGreaterThanOrEqual(60)
+    expect(await third.json()).toMatchObject({ code: "publish_rate_limit" })
+  })
+})

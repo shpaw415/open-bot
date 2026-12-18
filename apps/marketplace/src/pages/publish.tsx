@@ -80,7 +80,7 @@ const REVIEW_STEPS = [
   {
     step: "03",
     title: "Verdict",
-    desc: "A pass approves the version automatically. A concern rejects it and files a GitHub issue; instance administrators can still approve or reject from the review page.",
+    desc: "A pass approves the version automatically. Oversized payloads past the AI review window publish as unreviewed (after manifest, setup, CONFIG.md, and static checks pass) so users see a risk warning and install manually from their dashboard. A concern rejects the version and files a GitHub issue.",
   },
 ]
 

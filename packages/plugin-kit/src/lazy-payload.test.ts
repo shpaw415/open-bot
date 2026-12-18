@@ -158,9 +158,9 @@ afterAll(() => {
 describe("plugin-creator payloads.md card", () => {
   test("the card documents the review windows and the bundle cap", () => {
     for (const expected of [
-      "1,000,000 chars",
-      "2,000,000 chars",
-      "8,388,608 bytes",
+      "250,000 chars",
+      "500,000 chars",
+      "33,554,432 bytes",
     ]) {
       expect(card).toContain(expected)
     }

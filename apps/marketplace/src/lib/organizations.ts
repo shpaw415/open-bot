@@ -79,7 +79,15 @@ export async function entitlement(
     })
   }
   const release = await getVersionRow(db, pluginId, version)
-  if (!offer(release) || !(await listingOffer(db, plugin)))
+  const latest = await getVersionRow(db, pluginId, plugin.latest_version)
+  // Keep pinned reviewed (`pass`) releases entitled even if a newer oversized
+  // `unreviewed` version becomes `latest_version`; still revoke if the plugin
+  // is unapproved, free, or a newer `pass` release withdrew org pricing.
+  const listingOk =
+    plugin.status === "approved" &&
+    Boolean(plugin.price_cents) &&
+    (Boolean(offer(latest)) || latest?.security_status === "unreviewed")
+  if (!offer(release) || !listingOk)
     return denied("organization_distribution_unavailable")
 
   // Admission and replacement are one SQLite statement: concurrent instances

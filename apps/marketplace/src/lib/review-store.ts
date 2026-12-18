@@ -25,19 +25,114 @@ import {
   findingsComment,
   isReviewTransientError,
   parseFailureDetail,
+  type PreviousApprovedRelease,
   type ReviewRuntime,
   reviewPublish,
   type SecurityFinding,
   type SecurityNote,
   type SecurityReview,
 } from "./security"
+import { clearVersionTrustRatings } from "./trust"
 import { findVendor, requestVendor } from "./vendor-review"
+
+export const DEFAULT_PUBLISH_DAILY_LIMIT = 20
+const DAY_MS = 24 * 60 * 60_000
+const PUBLISH_EVENT_RETENTION_MS = 48 * 60 * 60_000
 
 type ReviewEnv = ReviewRuntime & {
   DB: D1Database
   DYNAMIC_PAGE_KV?: KVNamespace
   SECURITY_REVIEW?: Queue<SecurityReviewMessage>
   SECURITY_REVIEW_ASYNC?: string
+  PUBLISH_DAILY_LIMIT?: string
+}
+
+// Atomically checks and records a publish quota event in one conditional D1
+// INSERT (preventing both same-version overwrite bypasses and concurrent burst
+// TOCTOU races). Instance-token publishes (userId === null) and limit === 0 are
+// exempt.
+export async function claimPublishQuota(
+  db: D1Database,
+  userId: string | null,
+  pluginId: string,
+  version: string,
+  limitRaw?: string,
+  now = Date.now(),
+): Promise<
+  { ok: true } | { ok: false; limit: number; retryAfterSeconds: number }
+> {
+  if (!userId) return { ok: true }
+  const parsed = limitRaw ? Number.parseInt(limitRaw, 10) : Number.NaN
+  const limit =
+    Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_PUBLISH_DAILY_LIMIT
+  if (limit === 0) return { ok: true }
+  const since = now - DAY_MS
+  const inserted = await db
+    .prepare(
+      `INSERT INTO publish_events (requester, plugin_id, version, created_at)
+       SELECT ?1, ?2, ?3, ?4
+       WHERE (SELECT COUNT(*) FROM publish_events WHERE requester = ?1 AND created_at >= ?5) < ?6`,
+    )
+    .bind(userId, pluginId, version, now, since, limit)
+    .run()
+  if ((inserted.meta.changes ?? 0) > 0) return { ok: true }
+  const oldestRow = await db
+    .prepare(
+      `SELECT MIN(created_at) AS oldest
+       FROM publish_events
+       WHERE requester = ?1 AND created_at >= ?2`,
+    )
+    .bind(userId, since)
+    .first<{ oldest: number | null }>()
+  const retryAfterSeconds = Math.max(
+    60,
+    Math.ceil(((oldestRow?.oldest ?? now) + DAY_MS - now) / 1000),
+  )
+  return { ok: false, limit, retryAfterSeconds }
+}
+
+export async function prunePublishEvents(
+  db: D1Database,
+  now = Date.now(),
+): Promise<void> {
+  await db
+    .prepare("DELETE FROM publish_events WHERE created_at < ?1")
+    .bind(now - PUBLISH_EVENT_RETENTION_MS)
+    .run()
+}
+
+async function latestApprovedRelease(
+  db: D1Database,
+  pluginId: string,
+  excludeVersion: string,
+): Promise<PreviousApprovedRelease | null> {
+  const row = await db
+    .prepare(
+      `SELECT version, manifest, artifact_key, artifact_sha256
+       FROM plugin_versions
+       WHERE plugin_id = ?1 AND version != ?2 AND security_status = 'pass'
+       ORDER BY analyzed_at DESC, created_at DESC
+       LIMIT 1`,
+    )
+    .bind(pluginId, excludeVersion)
+    .first<{
+      version: string
+      manifest: string
+      artifact_key: string | null
+      artifact_sha256: string | null
+    }>()
+  if (!row) return null
+  try {
+    const manifest = JSON.parse(row.manifest) as PluginManifest
+    return {
+      version: row.version,
+      manifest,
+      artifactKey: row.artifact_key,
+      artifactSha256: row.artifact_sha256,
+    }
+  } catch {
+    return null
+  }
 }
 
 function listingFromRow(row: PluginRow): PluginListing {
@@ -50,25 +145,31 @@ function listingFromRow(row: PluginRow): PluginListing {
 
 // Migration guard: a Pages deploy that lands before the remote D1 migrate
 // must answer a diagnosable 503 instead of a raw D1 500 on every write (the
-// 0005 outage class). The probe is cached per isolate — one cheap query per
-// fresh deployment, never per request.
-let schemaCheckCache: { ok: true } | { ok: false; error: string } | null = null
+// 0005 outage class). Only a passing probe is cached per isolate — failures
+// are never negatively cached so recovery is immediate once migrations land.
+let schemaCheckOk = false
+export function resetSchemaSelfCheckForTest(): void {
+  schemaCheckOk = false
+}
 export async function schemaSelfCheck(
   DB: D1Database,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  if (schemaCheckCache) return schemaCheckCache
+  if (schemaCheckOk) return { ok: true }
   try {
     await DB.prepare(
       "SELECT review_enqueued_at, review_started_at, review_attempt, vendor_wait, review_requester FROM plugin_versions LIMIT 1",
     ).first()
-    schemaCheckCache = { ok: true }
+    await DB.prepare(
+      "SELECT requester, created_at FROM publish_events LIMIT 1",
+    ).first()
+    schemaCheckOk = true
+    return { ok: true }
   } catch (error) {
-    schemaCheckCache = {
+    return {
       ok: false,
       error: `marketplace schema is missing columns — run D1 migrations before deploying (hint: bunx wrangler d1 migrations apply open-bot-marketplace --remote) [${error instanceof Error ? error.message : "probe failed"}]`,
     }
   }
-  return schemaCheckCache
 }
 
 // The review's stored detail, one JSON array: its findings, and the notes
@@ -122,6 +223,7 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
     status === "queued" ||
     status === "running" ||
     status === "pass" ||
+    status === "unreviewed" ||
     status === "concern" ||
     status === "error"
       ? status
@@ -131,7 +233,10 @@ export function reviewViewFromRow(row: VersionRow): ReviewView {
     ...(phase === "queued" && row.vendor_wait && row.security_error
       ? { waitingFor: row.security_error }
       : {}),
-    severity: phase === "pass" ? null : highestSeverity(findings),
+    severity:
+      phase === "pass" || phase === "unreviewed"
+        ? null
+        : highestSeverity(findings),
     findings,
     notes,
     issueUrl: row.issue_url,
@@ -212,6 +317,9 @@ async function upsertQueuedVersion(
       requester,
     )
     .run()
+  // Invalidate any prior community trust ratings on this exact version so
+  // republishing over an existing tag never inherits trust from older code.
+  await clearVersionTrustRatings(db, manifest.id, manifest.version)
 }
 
 async function writeListing(
@@ -560,6 +668,7 @@ export async function processSecurityReview(
   if (
     version.analyzed_at &&
     (version.security_status === "pass" ||
+      version.security_status === "unreviewed" ||
       version.security_status === "concern" ||
       version.security_status === "error")
   ) {
@@ -595,6 +704,11 @@ export async function processSecurityReview(
         githubToken: env.GITHUB_TOKEN,
       })
     : (plugin?.readme ?? null)
+  const previousReview = await latestApprovedRelease(
+    env.DB,
+    manifest.id,
+    manifest.version,
+  )
   let review: SecurityReview
   try {
     let waiting = false
@@ -602,6 +716,7 @@ export async function processSecurityReview(
       {
         ...env,
         expectedArtifact: version.vendor_artifact,
+        previousReview,
         cachedVendor: (file) => findVendor(env.DB, file),
         vendorGate: async (file, digest, artifact) => {
           const existing = await findVendor(env.DB, file)
@@ -671,10 +786,16 @@ export async function runInlineReview(
   readme: string | null,
   requester: string | null = null,
 ): Promise<SecurityReview> {
+  const previousReview = await latestApprovedRelease(
+    env.DB,
+    manifest.id,
+    manifest.version,
+  ).catch(() => null)
   try {
     return await reviewPublish(
       {
         ...env,
+        previousReview,
         cachedVendor: (file) => findVendor(env.DB, file),
         vendorGate: async (file, digest) => {
           const result = await requestVendor(

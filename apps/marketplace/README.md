@@ -11,8 +11,9 @@ https://market.open-bot.app.
 - D1 (`DB` binding) for `plugins`, `plugin_versions`, `plugin_comments`,
   `market_users`, `auth_sessions`, `api_keys`, `issues`
 - KV (`DYNAMIC_PAGE_KV`) for the dynamic-SSR middleware
-- Workers AI (`AI` binding) — Inkling 2 Small security review, consumed from
-  a queue by the `open-bot-marketplace-review` Worker
+- Workers AI (`AI` binding) — Gemma 4 26B A4B (`@cf/google/gemma-4-26b-a4b-it`,
+  overridable via `REVIEW_MODEL`) combined security + privacy review, consumed
+  from a queue by the `open-bot-marketplace-review` Worker
 - Queues producer `SECURITY_REVIEW` (`open-bot-marketplace-security`)
 - R2 (`RELEASES` binding, bucket `open-bot-marketplace-releases`) — stores the
   release tarball of plugins that pass review
@@ -50,8 +51,13 @@ in `open-bot-marketplace-review` (Pages cannot consume queues):
    retried like a model failure. The notes live beside the findings in
    `security_findings`, tagged `kind: "note"`, and never reach the
    `security-bot` comment.
-3. Asks Inkling 2 Small (`@cf/thinkingmachines/inkling-2-small`) for a
-   strict-JSON verdict.
+3. Runs a deterministic static security & secret pre-scanner ($0), diffs
+   unchanged payload files against the last approved release in R2 (SHA-256
+   verified) when security boundaries did not change, and asks Gemma 4 26B A4B
+   (`@cf/google/gemma-4-26b-a4b-it`, risk-tiered reasoning effort) for a single
+   combined strict-JSON security + privacy verdict. Vendored npm assets use
+   npm provenance (≥14 days) + OSV.dev advisory lookup + static scanning,
+   escalating only flagged slices to a low-effort security-only LLM check.
 4. **pass** → plugin `approved` (public) and `latest_version` moves, tarball
    stored at `releases/<id>/<version>.tar.gz` with its sha256 in D1.
    **concern** → that version is rejected; the currently listed version is

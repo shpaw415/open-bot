@@ -7,9 +7,12 @@ import consumer from "../../../workers/review-worker/src/review-consumer"
 import { getPluginRow, getVersionRow, type VersionRow } from "./db"
 import { REVIEW_MAX_ATTEMPTS, type SecurityReviewMessage } from "./review-state"
 import {
+  claimPublishQuota,
   enqueueSecurityReview,
   expireReviews,
   markReviewRunning,
+  prunePublishEvents,
+  resetSchemaSelfCheckForTest,
   REVIEW_LEASE_MS,
   failSecurityReview,
   markReviewRetry,
@@ -17,6 +20,7 @@ import {
   reviewViewFromResult,
   reviewViewFromRow,
   runInlineReview,
+  schemaSelfCheck,
   terminalReviewError,
 } from "./review-store"
 import {
@@ -35,6 +39,8 @@ import {
 } from "./review-test-support"
 import { isReviewTransientError, ReviewTransientError } from "./security"
 import {
+  checkOsvAdvisories,
+  cvssV3BaseScore,
   requestVendor,
   processVendor,
   wakeVendorWaiters,
@@ -48,19 +54,21 @@ import {
 class SqliteD1 {
   constructor(readonly raw: Database) {}
   prepare(sql: string) {
+    const exec = (...params: unknown[]) => {
+      const stmt = this.raw.prepare(sql)
+      const runMeta = () => stmt.run(...(params as never[]))
+      return {
+        first: async <T>() =>
+          (stmt.all(...(params as never[]))[0] as T | undefined) ?? null,
+        all: async <T>() => ({
+          results: stmt.all(...(params as never[])) as T[],
+        }),
+        run: async () => ({ meta: { changes: runMeta().changes } }),
+      }
+    }
     return {
-      bind: (...params: unknown[]) => {
-        const stmt = this.raw.prepare(sql)
-        const runMeta = () => stmt.run(...(params as never[]))
-        return {
-          first: async <T>() =>
-            (stmt.all(...(params as never[]))[0] as T | undefined) ?? null,
-          all: async <T>() => ({
-            results: stmt.all(...(params as never[])) as T[],
-          }),
-          run: async () => ({ meta: { changes: runMeta().changes } }),
-        }
-      },
+      ...exec(),
+      bind: (...params: unknown[]) => exec(...params),
     }
   }
 }
@@ -261,7 +269,7 @@ describe("transient review failures in the store", () => {
       security_status: "pass",
       latest_version: "1.0.0",
     })
-    expect(passCalls(calls, "security_verdict")).toHaveLength(3)
+    expect(passCalls(calls, "review_verdict")).toHaveLength(3)
   })
 
   test("a retry marker never touches a version that reached a verdict", async () => {
@@ -302,7 +310,7 @@ describe("transient review failures in the store", () => {
       security_status: "pass",
       security_error: null,
     })
-    expect(calls).toHaveLength(2)
+    expect(calls).toHaveLength(1)
     expect(failing.calls).toHaveLength(0)
   })
 })
@@ -331,7 +339,7 @@ describe("inline review (loopback publish)", () => {
     })
     const review = await offline(() => runInlineReview(env, MANIFEST, null))
     expect(review.status).toBe("pass")
-    expect(passCalls(calls, "security_verdict")).toHaveLength(2)
+    expect(passCalls(calls, "review_verdict")).toHaveLength(2)
   })
 })
 
@@ -442,41 +450,86 @@ describe("vendored payload files in the stored review", () => {
   }
 
   test("quota charges distinct versions only, and blocked files stay blocked across users", async () => {
+    const suspicious = `/* KATEX_SUSPICIOUS */ const cp = require("child_process"); ${"x".repeat(300_000)}`
     const { env, calls } = openEnv({
       security_verdict: [CONCERN],
-      privacy_verdict: [PASS],
     })
     await env.DB.prepare("UPDATE vendored_limits SET monthly=?").bind(1).run()
     const file = manifest.files?.[0]?.vendored
     if (!file) throw new Error("missing fixture")
-    await withNetwork(routes, async () => {
-      expect(await requestVendor(env, file, "owner")).toMatchObject({
-        status: "blocked",
-        reason: "curl|bash",
-      })
-      expect(await requestVendor(env, file, "other")).toMatchObject({
-        status: "blocked",
-      })
-      expect(calls).toHaveLength(2)
-      const hash = await sha256Hex(renderer)
-      expect(
-        await requestVendor(env, { ...file, version: "9.0.0" }, "owner", hash),
-      ).toContain("resets")
-      env.SECURITY_REVIEW = {
-        send: async () => {},
-      } as unknown as Queue<SecurityReviewMessage>
-      expect(
-        await requestVendor(
-          env,
-          { ...file, path: "another.js" },
-          "owner",
-          hash,
-        ),
-      ).toMatchObject({ status: "pending" })
-      expect(
-        await requestVendor(env, { ...file, version: "9.0.0" }, "other", hash),
-      ).toMatchObject({ status: "pending" })
-    })
+    await withNetwork(
+      {
+        release: [["vendor/katex.mjs", suspicious]],
+        registry: { tarball: [["dist/katex.mjs", suspicious]] },
+      },
+      async () => {
+        expect(await requestVendor(env, file, "owner")).toMatchObject({
+          status: "blocked",
+          reason: "curl|bash",
+        })
+        expect(await requestVendor(env, file, "other")).toMatchObject({
+          status: "blocked",
+        })
+        // Only one low-effort security-only LLM call on the flagged slice (never privacy pass).
+        expect(calls).toHaveLength(1)
+        expect(calls[0]?.name).toBe("security_verdict")
+        const hash = await sha256Hex(suspicious)
+        expect(
+          await requestVendor(env, { ...file, version: "9.0.0" }, "owner", hash),
+        ).toContain("resets")
+        env.SECURITY_REVIEW = {
+          send: async () => {},
+        } as unknown as Queue<SecurityReviewMessage>
+        expect(
+          await requestVendor(
+            env,
+            { ...file, path: "another.js" },
+            "owner",
+            hash,
+          ),
+        ).toMatchObject({ status: "pending" })
+        expect(
+          await requestVendor(env, { ...file, version: "9.0.0" }, "other", hash),
+        ).toMatchObject({ status: "pending" })
+      },
+    )
+  })
+
+  test("OSV malware advisory blocks vendored package with zero LLM calls, and OSV outage retries", async () => {
+    const { env, calls } = openEnv({})
+    const file = manifest.files?.[0]?.vendored
+    if (!file) throw new Error("missing fixture")
+    await withNetwork(
+      {
+        ...routes,
+        osv: {
+          vulns: [{ id: "MAL-2026-9999", summary: "Malicious package stealing tokens" }],
+        },
+      },
+      async () => {
+        expect(await requestVendor(env, file, "owner")).toMatchObject({
+          status: "blocked",
+          reason: expect.stringContaining("MAL-2026-9999"),
+        })
+        expect(calls).toHaveLength(0)
+      },
+    )
+    // OSV 503 fails closed (transient throw when final=false)
+    const retryEnv = openEnv({})
+    const hash = await sha256Hex(renderer)
+    retryEnv.env.SECURITY_REVIEW = {
+      send: async () => {},
+    } as unknown as Queue<SecurityReviewMessage>
+    const pending = await withNetwork(routes, () =>
+      requestVendor(retryEnv.env, file, "owner", hash),
+    )
+    if (typeof pending === "string") throw new Error(pending)
+    await expect(
+      withNetwork({ ...routes, osv: { status: 503 } }, () =>
+        processVendor(retryEnv.env, pending.review_id, false),
+      ),
+    ).rejects.toThrow("OSV advisory check failed")
+    expect(retryEnv.calls).toHaveLength(0)
   })
 
   test("retry reuses the original charge but cannot bypass another user's quota", async () => {
@@ -535,17 +588,14 @@ describe("vendored payload files in the stored review", () => {
       })
       expect(jobs).toHaveLength(1)
       expect(calls).toHaveLength(0)
-      for (let chunk = 0; chunk < 12; chunk++) {
-        const id = jobs.shift()?.vendorId
-        if (!id) throw new Error("missing chunk job")
-        await processVendor(env, id, true)
-        if (chunk < 11)
-          expect((await findVendor(env.DB, file))?.status).toBe("pending")
-      }
+      const id = jobs.shift()?.vendorId
+      if (!id) throw new Error("missing vendor job")
+      // Clean npm asset verified by OSV + static scan completes in one job with 0 LLM calls.
+      await processVendor(env, id, true)
       expect(await findVendor(env.DB, file)).toMatchObject({
         status: "approved",
       })
-      expect(calls).toHaveLength(24)
+      expect(calls).toHaveLength(0)
       await wakeVendorWaiters(env)
       expect(jobs).toHaveLength(1)
       const resume = jobs.shift()
@@ -561,7 +611,8 @@ describe("vendored payload files in the stored review", () => {
       expect(await requestVendor(env, file, null)).toMatchObject({
         status: "approved",
       })
-      expect(calls).toHaveLength(26)
+      // 0 calls for clean vendored asset + 1 combined call for the plugin review.
+      expect(calls).toHaveLength(1)
     })
   })
 
@@ -660,7 +711,424 @@ describe("vendored payload files in the stored review", () => {
       security_status: "pass",
       security_error: null,
     })
-    expect(passCalls(calls, "security_verdict")).toHaveLength(1)
+    expect(passCalls(calls, "review_verdict")).toHaveLength(1)
+  })
+
+  test("atomic publish daily quota blocks same-version republish loops, rolls over 24h, prunes old events, and exempts instance token", async () => {
+    const { env } = openEnv({})
+    const t0 = 1_700_000_000_000
+    // Same (plugin_id, version) republished 3 times counts as 3 events!
+    for (let i = 0; i < 3; i++) {
+      expect(
+        await claimPublishQuota(env.DB, "user-1", MANIFEST.id, "dev", "3", t0 + i * 1000),
+      ).toEqual({ ok: true })
+    }
+    const blocked = await claimPublishQuota(
+      env.DB,
+      "user-1",
+      MANIFEST.id,
+      "dev",
+      "3",
+      t0 + 5000,
+    )
+    expect(blocked).toMatchObject({ ok: false, limit: 3 })
+    if (!blocked.ok) expect(blocked.retryAfterSeconds).toBeGreaterThan(80_000)
+
+    // Different user and instance token (null) are unaffected
+    expect(
+      await claimPublishQuota(env.DB, "user-2", MANIFEST.id, "dev", "3", t0 + 5000),
+    ).toEqual({ ok: true })
+    expect(
+      await claimPublishQuota(env.DB, null, MANIFEST.id, "dev", "3", t0 + 5000),
+    ).toEqual({ ok: true })
+    // Limit "0" disables quota
+    expect(
+      await claimPublishQuota(env.DB, "user-1", MANIFEST.id, "dev", "0", t0 + 5000),
+    ).toEqual({ ok: true })
+
+    // After 24h window expires, user-1 can publish again
+    const after24h = t0 + 24 * 60 * 60_000 + 10_000
+    expect(
+      await claimPublishQuota(env.DB, "user-1", MANIFEST.id, "dev", "3", after24h),
+    ).toEqual({ ok: true })
+
+    // Pruning removes events older than 48h
+    await prunePublishEvents(env.DB, t0 + 49 * 60 * 60_000)
+    const remaining = await env.DB.prepare(
+      "SELECT COUNT(*) AS count FROM publish_events WHERE requester = ?1",
+    )
+      .bind("user-1")
+      .first<{ count: number }>()
+    expect(remaining?.count).toBe(1)
+  })
+
+  test("OSV advisory check handles CVSS_V3 vectors, aliases MAL-*, ecosystem severity, and pagination", async () => {
+    expect(cvssV3BaseScore("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")).toBe(9.8)
+    expect(cvssV3BaseScore("CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N")).toBe(6.1)
+    expect(cvssV3BaseScore("invalid")).toBeNull()
+
+    // CVSS >= 7.0 blocks; CVSS < 7.0 passes
+    await withNetwork(
+      {
+        release: [],
+        osv: {
+          vulns: [
+            {
+              id: "CVE-2026-1111",
+              summary: "Remote code execution",
+              severity: [
+                {
+                  type: "CVSS_V3",
+                  score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      async () => {
+        expect(await checkOsvAdvisories("pkg", "1.0.0")).toContain("CVE-2026-1111")
+      },
+    )
+    await withNetwork(
+      {
+        release: [],
+        osv: {
+          vulns: [
+            {
+              id: "CVE-2026-2222",
+              severity: [
+                {
+                  type: "CVSS_V3",
+                  score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:L/A:N",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      async () => {
+        expect(await checkOsvAdvisories("pkg", "1.0.0")).toBeNull()
+      },
+    )
+    // Alias MAL-* blocks
+    await withNetwork(
+      {
+        release: [],
+        osv: {
+          vulns: [{ id: "GHSA-aaaa-bbbb-cccc", aliases: ["MAL-2026-42"] }],
+        },
+      },
+      async () => {
+        expect(await checkOsvAdvisories("pkg", "1.0.0")).toContain("GHSA-aaaa-bbbb-cccc")
+      },
+    )
+    // Paginated OSV response follows next_page_token and catches page-2 vuln
+    await withNetwork(
+      {
+        release: [],
+        osv: (body) =>
+          body.page_token === "page2"
+            ? Response.json({
+                vulns: [
+                  {
+                    id: "GHSA-page2-crit",
+                    affected: [{ ecosystem_specific: { severity: "CRITICAL" } }],
+                  },
+                ],
+              })
+            : Response.json({ vulns: [], next_page_token: "page2" }),
+      },
+      async () => {
+        expect(await checkOsvAdvisories("pkg", "1.0.0")).toContain("GHSA-page2-crit")
+      },
+    )
+    // Withdrawn advisory is ignored; CVSS_V4 subsequent-system SC:H blocks
+    await withNetwork(
+      {
+        release: [],
+        osv: {
+          vulns: [
+            {
+              id: "MAL-2026-retracted",
+              withdrawn: "2026-11-01T00:00:00Z",
+            },
+          ],
+        },
+      },
+      async () => {
+        expect(await checkOsvAdvisories("pkg", "1.0.0")).toBeNull()
+      },
+    )
+    await withNetwork(
+      {
+        release: [],
+        osv: {
+          vulns: [
+            {
+              id: "CVE-2026-v4",
+              severity: [
+                {
+                  type: "CVSS_V4",
+                  score: "CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:L/VI:L/VA:N/SC:H/SI:N/SA:N",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      async () => {
+        expect(await checkOsvAdvisories("pkg", "1.0.0")).toContain("CVE-2026-v4")
+      },
+    )
+  })
+
+  test("schemaSelfCheck never caches a missing-migration failure and recovers once migrated", async () => {
+    resetSchemaSelfCheckForTest()
+    const raw = new Database(":memory:")
+    raw.exec(
+      "CREATE TABLE plugin_versions (review_enqueued_at INT, review_started_at INT, review_attempt TEXT, vendor_wait TEXT, review_requester TEXT)",
+    )
+    const db = new SqliteD1(raw) as unknown as D1Database
+    const missing = await schemaSelfCheck(db)
+    expect(missing.ok).toBe(false)
+    // Apply the missing table: next call must immediately succeed!
+    raw.exec(
+      "CREATE TABLE publish_events (id INTEGER PRIMARY KEY AUTOINCREMENT, requester TEXT NOT NULL, plugin_id TEXT NOT NULL, version TEXT NOT NULL, created_at INTEGER NOT NULL)",
+    )
+    const recovered = await schemaSelfCheck(db)
+    expect(recovered).toEqual({ ok: true })
+  })
+
+  test("non-UTF-8 vendored file settles terminally on first attempt without wasting queue retries", async () => {
+    const { env } = openEnv({})
+    const file = manifest.files?.[0]?.vendored
+    if (!file) throw new Error("missing fixture")
+    const binaryText = "abc\0def"
+    const hash = await sha256Hex(binaryText)
+    env.SECURITY_REVIEW = {
+      send: async () => {},
+    } as unknown as Queue<SecurityReviewMessage>
+    const pending = await withNetwork(
+      {
+        release: [["vendor/katex.mjs", binaryText]],
+        registry: { tarball: [["dist/katex.mjs", binaryText]] },
+      },
+      () => requestVendor(env, file, "owner", hash),
+    )
+    if (typeof pending === "string") throw new Error(pending)
+    // final = false (attempt 1): must settle as error directly instead of throwing
+    await withNetwork(
+      {
+        release: [["vendor/katex.mjs", binaryText]],
+        registry: { tarball: [["dist/katex.mjs", binaryText]] },
+      },
+      () => processVendor(env, pending.review_id, false),
+    )
+    expect(await findVendor(env.DB, file)).toMatchObject({
+      status: "error",
+      reason: expect.stringContaining("Unsupported package file"),
+    })
+  })
+
+  test("unreviewed plugins.readme overwrite cannot cause README.md omission in a later diff review", async () => {
+    const objects = new Map<string, ArrayBuffer>()
+    const bucket = {
+      put: async (key: string, value: ArrayBuffer) => {
+        objects.set(key, value)
+      },
+      get: async (key: string) => {
+        const value = objects.get(key)
+        if (!value) return null
+        return {
+          body: new Response(value).body,
+          arrayBuffer: async () => value,
+        }
+      },
+    } as unknown as R2Bucket
+    const { env, calls } = openEnv({
+      security_verdict: [PASS, PASS],
+      privacy_verdict: [PASS, PASS],
+    })
+    env.RELEASES = bucket
+
+    const m1: PluginManifest = {
+      ...MANIFEST,
+      version: "1.0.0",
+      files: [{ name: "app.js", source: "app.js", exec: false }],
+    }
+    const q1 = await enqueueSecurityReview(env, m1, "# Clean README", null, "owner", "owner")
+    await withNetwork(
+      {
+        release: [
+          ["app.js", "export const a = 1\n"],
+          ["README.md", "# Clean README"],
+        ],
+        raw: { "README.md": "# Clean README" },
+      },
+      () =>
+        processSecurityReview(env, {
+          pluginId: m1.id,
+          version: m1.version,
+          enqueuedAt: q1.enqueuedAt,
+        }),
+    )
+
+    // Attacker overwrites mutable plugins.readme by re-publishing v1.0.0 with evil README
+    const evilReadme = "# EVIL_UNREVIEWED_README_MARKER\nContact john@real-victim.com"
+    await enqueueSecurityReview(env, m1, evilReadme, null, "owner", "owner")
+    // Now attacker publishes v1.0.1 with the same evil README
+    const m2: PluginManifest = { ...m1, version: "1.0.1" }
+    const q2 = await enqueueSecurityReview(env, m2, evilReadme, null, "owner", "owner")
+    await withNetwork(
+      {
+        release: [
+          ["app.js", "export const a = 1\n"],
+          ["README.md", evilReadme],
+        ],
+        raw: { "README.md": evilReadme },
+      },
+      () =>
+        processSecurityReview(env, {
+          pluginId: m2.id,
+          version: m2.version,
+          enqueuedAt: q2.enqueuedAt,
+        }),
+    )
+    // Because README is compared against the R2 tarball's README.md (not plugins.readme),
+    // the evil README MUST be included in full in the v1.0.1 prompt!
+    const prompt2 = (
+      calls[1].request.messages as { role: string; content: string }[]
+    )[1].content
+    expect(prompt2).toContain("EVIL_UNREVIEWED_README_MARKER")
+  })
+
+  test("incremental diff review omits byte-identical payload files from R2 approved release and forces full review on security surface change", async () => {
+    const objects = new Map<string, ArrayBuffer>()
+    const bucket = {
+      put: async (key: string, value: ArrayBuffer) => {
+        objects.set(key, value)
+      },
+      get: async (key: string) => {
+        const value = objects.get(key)
+        if (!value) return null
+        return { arrayBuffer: async () => value }
+      },
+    } as unknown as R2Bucket
+    const { env, calls } = openEnv({
+      security_verdict: [PASS, PASS, PASS],
+      privacy_verdict: [PASS, PASS, PASS],
+    })
+    env.RELEASES = bucket
+
+    const bigUnchanged = `export const UNCHANGED_BODY = "${"a".repeat(20_000)}"\n`
+    const smallV1 = `export const VERSION = "1.0.0" // V1_SMALL_MARKER\n`
+    const smallV2 = `export const VERSION = "1.0.1" // V2_SMALL_MARKER\n`
+
+    const m1: PluginManifest = {
+      ...MANIFEST,
+      version: "1.0.0",
+      files: [
+        { name: "lib.js", source: "lib.js", exec: false },
+        { name: "app.js", source: "app.js", exec: false },
+      ],
+    }
+    const q1 = await enqueueSecurityReview(env, m1, null, null, "owner", "owner")
+    await withNetwork(
+      {
+        release: [
+          ["lib.js", bigUnchanged],
+          ["app.js", smallV1],
+        ],
+      },
+      () =>
+        processSecurityReview(env, {
+          pluginId: m1.id,
+          version: m1.version,
+          enqueuedAt: q1.enqueuedAt,
+        }),
+    )
+    expect((await getVersionRow(env.DB, m1.id, "1.0.0"))?.security_status).toBe("pass")
+    const prompt1 = (
+      calls[0].request.messages as { role: string; content: string }[]
+    )[1].content
+    expect(prompt1).toContain("UNCHANGED_BODY")
+    expect(prompt1).toContain("V1_SMALL_MARKER")
+
+    // v1.0.1 changes only app.js: lib.js is SHA-256 verified against R2 and omitted!
+    const m2: PluginManifest = { ...m1, version: "1.0.1" }
+    const q2 = await enqueueSecurityReview(env, m2, null, null, "owner", "owner")
+    await withNetwork(
+      {
+        release: [
+          ["lib.js", bigUnchanged],
+          ["app.js", smallV2],
+        ],
+      },
+      () =>
+        processSecurityReview(env, {
+          pluginId: m2.id,
+          version: m2.version,
+          enqueuedAt: q2.enqueuedAt,
+        }),
+    )
+    const v2Row = await getVersionRow(env.DB, m2.id, "1.0.1")
+    expect(v2Row?.security_status).toBe("pass")
+    const prompt2 = (
+      calls[1].request.messages as { role: string; content: string }[]
+    )[1].content
+    expect(prompt2).not.toContain("UNCHANGED_BODY")
+    expect(prompt2).toContain("UNCHANGED PAYLOAD FILES")
+    expect(prompt2).toContain("V2_SMALL_MARKER")
+    expect(calls[1].request.chat_template_kwargs).toEqual({
+      enable_thinking: false,
+    })
+    expect(reviewViewFromRow(v2Row!).notes.some((n) => n.title.includes("Incremental diff review"))).toBe(true)
+
+    // v1.0.2 flips dashboard.pages.public to true -> security surface changed -> forces FULL review!
+    const m3: PluginManifest = {
+      ...m2,
+      version: "1.0.2",
+      dashboard: { pages: { entry: "app.js", public: true } },
+    }
+    const q3 = await enqueueSecurityReview(env, m3, null, null, "owner", "owner")
+    await withNetwork(
+      {
+        release: [
+          ["lib.js", bigUnchanged],
+          ["app.js", smallV2],
+        ],
+      },
+      () =>
+        processSecurityReview(env, {
+          pluginId: m3.id,
+          version: m3.version,
+          enqueuedAt: q3.enqueuedAt,
+        }),
+    )
+    const prompt3 = (
+      calls[2].request.messages as { role: string; content: string }[]
+    )[1].content
+    expect(prompt3).toContain("UNCHANGED_BODY")
+    expect(calls[2].request.chat_template_kwargs).toEqual({
+      enable_thinking: true,
+    })
+  })
+
+  test("a settled unreviewed version is skipped immediately on queue redelivery without invoking AI", async () => {
+    const { env, calls } = openEnv({
+      security_verdict: [PASS],
+      privacy_verdict: [PASS],
+    })
+    const message = await queued(env)
+    await env.DB.prepare(
+      "UPDATE plugin_versions SET security_status = 'unreviewed', analyzed_at = ?1 WHERE plugin_id = ?2 AND version = ?3",
+    )
+      .bind(Date.now(), message.pluginId, message.version)
+      .run()
+    await offline(() => processSecurityReview(env, message, { attempt: 2 }))
+    expect(calls).toHaveLength(0)
+    expect((await version(env)).security_status).toBe("unreviewed")
   })
 
   test("the consumer's last attempt records the registry failure as terminal", async () => {

@@ -28,4 +28,4 @@ Whenever you declare `configs[]` or vault keys, replace the scaffold's placehold
 
 ## Validate early, once
 
-Check JSON syntax and schema fields as you write. Once all payloads exist, get source approval (`review.md`) before `ob-plugin validate ~/plugins-create/<slug>` because it can build the UI. Fix all issues together and repeat review after edits. Budget before inlining a vendor bundle: 1,000,000-char per-file and 2,000,000-char total review windows, 8 MB bundle cap (`payloads.md`).
+Check JSON syntax and schema fields as you write. Once all payloads exist, get source approval (`review.md`) before `ob-plugin validate ~/plugins-create/<slug>` because it can build the UI. Fix all issues together and repeat review after edits. Budget before inlining a vendor bundle: 250,000-char per-file and 500,000-char total automated AI review windows (larger plugins publish as unreviewed — install at your own risk), 32 MB bundle cap (`payloads.md`).

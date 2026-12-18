@@ -807,15 +807,19 @@ export type ManifestValidation =
 
 const MAX_TEXT = 64 * 1024
 const MAX_AGENTS_MD = 4000
-const MAX_MANIFEST = 512 * 1024
+export const MAX_MANIFEST_BYTES = 1024 * 1024
+const MAX_MANIFEST = MAX_MANIFEST_BYTES
+export const MAX_PLUGIN_FILES = 128
 
 // Security-review coverage windows (single source for the marketplace review,
-// the publish-route rejection, doctor warnings, and doc-drift tests). Payload
-// bytes and manifest JSON past these windows are NOT reviewed: the publish
-// path must fail closed instead of silently truncating.
-export const REVIEW_PAYLOAD_FILE_CHARS = 1000000
-export const REVIEW_PAYLOAD_TOTAL_CHARS = 2000000
-export const REVIEW_MANIFEST_CHARS = 150000
+// doctor/validate warnings, and doc-drift tests). Payloads inside these windows
+// receive full automated AI security & privacy review (`pass`). Payloads past
+// these windows still undergo static pre-scanning and AI review of manifest,
+// setup, cron, agentsMd, and CONFIG.md, then publish as `unreviewed` (users are
+// warned and must explicitly opt in to install at their own risk).
+export const REVIEW_PAYLOAD_FILE_CHARS = 250_000
+export const REVIEW_PAYLOAD_TOTAL_CHARS = 500_000
+export const REVIEW_MANIFEST_CHARS = 250_000
 // Paths longer than this cannot be matched by the review tar parser's 100-char
 // name field (no long-name extension support).
 export const REVIEW_TAR_PATH_MAX = 99
@@ -824,7 +828,7 @@ export const REVIEW_TAR_PATH_MAX = 99
 // and refuses a bundle past this size. It is a separate budget from the review
 // windows above: the bundle is built from the sources, the windows apply to
 // the sources themselves.
-export const UI_BUNDLE_MAX_BYTES = 8 * 1024 * 1024
+export const UI_BUNDLE_MAX_BYTES = 32 * 1024 * 1024
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value)
@@ -1647,8 +1651,11 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
   }
 
   const files = input.files === undefined ? [] : input.files
-  if (!Array.isArray(files) || files.length > 32) {
-    issues.push({ path: "files", message: "files must be a list (max 32)" })
+  if (!Array.isArray(files) || files.length > MAX_PLUGIN_FILES) {
+    issues.push({
+      path: "files",
+      message: `files must be a list (max ${MAX_PLUGIN_FILES})`,
+    })
   } else {
     const seenFiles = new Set<string>()
     const seenSources = new Set<unknown>()

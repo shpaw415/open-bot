@@ -1,16 +1,166 @@
 import {
+  VENDORED_MAX_FILE_BYTES,
   type VendoredNpmFile,
   verifyVendoredPackage,
   sha256Hex,
   vendoredDeclarationError,
 } from "@open-bot/plugin-kit"
-import { reviewVendorText, VENDOR_CHUNK } from "./security"
+import { DEFAULT_REVIEW_MODEL, reviewVendorText } from "./security"
 import type { SecurityReviewMessage } from "./review-state"
 
 type Runtime = {
   DB: D1Database
   AI?: Ai
   SECURITY_REVIEW?: Queue<SecurityReviewMessage>
+  REVIEW_MODEL?: string
+}
+
+type OsvSeverity = {
+  type?: string
+  score?: string
+}
+
+type OsvAffected = {
+  ecosystem_specific?: { severity?: string }
+  database_specific?: { severity?: string }
+}
+
+type OsvVuln = {
+  id?: string
+  aliases?: string[]
+  summary?: string
+  withdrawn?: string
+  severity?: OsvSeverity[]
+  affected?: OsvAffected[]
+  database_specific?: { severity?: string }
+}
+
+const BLOCKING_SEVERITIES = new Set(["HIGH", "CRITICAL"])
+const OSV_MAX_PAGES = 5
+
+const CVSS_AV: Record<string, number> = { N: 0.85, A: 0.62, L: 0.55, P: 0.2 }
+const CVSS_AC: Record<string, number> = { L: 0.77, H: 0.44 }
+const CVSS_PR_U: Record<string, number> = { N: 0.85, L: 0.62, H: 0.27 }
+const CVSS_PR_C: Record<string, number> = { N: 0.85, L: 0.68, H: 0.5 }
+const CVSS_UI: Record<string, number> = { N: 0.85, R: 0.62 }
+const CVSS_CIA: Record<string, number> = { H: 0.56, L: 0.22, N: 0 }
+
+export function cvssV3BaseScore(vector: string): number | null {
+  if (!/^CVSS:3\.[01]\//.test(vector)) return null
+  const metrics: Record<string, string> = {}
+  for (const part of vector.split("/").slice(1)) {
+    const [k, v] = part.split(":")
+    if (k && v) metrics[k] = v
+  }
+  const av = CVSS_AV[metrics.AV ?? ""]
+  const ac = CVSS_AC[metrics.AC ?? ""]
+  const scopeChanged = metrics.S === "C"
+  const scopeValid = metrics.S === "U" || metrics.S === "C"
+  const pr = (scopeChanged ? CVSS_PR_C : CVSS_PR_U)[metrics.PR ?? ""]
+  const ui = CVSS_UI[metrics.UI ?? ""]
+  const c = CVSS_CIA[metrics.C ?? ""]
+  const i = CVSS_CIA[metrics.I ?? ""]
+  const a = CVSS_CIA[metrics.A ?? ""]
+  if (
+    av === undefined ||
+    ac === undefined ||
+    !scopeValid ||
+    pr === undefined ||
+    ui === undefined ||
+    c === undefined ||
+    i === undefined ||
+    a === undefined
+  ) {
+    return null
+  }
+  const iss = 1 - (1 - c) * (1 - i) * (1 - a)
+  const impact = scopeChanged
+    ? 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15
+    : 6.42 * iss
+  if (impact <= 0) return 0
+  const exploitability = 8.22 * av * ac * pr * ui
+  const raw = scopeChanged
+    ? Math.min(1.08 * (impact + exploitability), 10)
+    : Math.min(impact + exploitability, 10)
+  return Math.ceil(Math.round(raw * 100_000) / 10_000) / 10
+}
+
+function isBlockingOsvVuln(vuln: OsvVuln): boolean {
+  if (typeof vuln.withdrawn === "string" && vuln.withdrawn.trim()) return false
+  const id = typeof vuln.id === "string" ? vuln.id : ""
+  if (id.startsWith("MAL-")) return true
+  if (
+    Array.isArray(vuln.aliases) &&
+    vuln.aliases.some((a) => typeof a === "string" && a.startsWith("MAL-"))
+  ) {
+    return true
+  }
+  const checkSev = (val: unknown) =>
+    typeof val === "string" && BLOCKING_SEVERITIES.has(val.toUpperCase())
+  if (checkSev(vuln.database_specific?.severity)) return true
+  for (const aff of vuln.affected ?? []) {
+    if (checkSev(aff.ecosystem_specific?.severity)) return true
+    if (checkSev(aff.database_specific?.severity)) return true
+  }
+  for (const sev of vuln.severity ?? []) {
+    if (typeof sev.score !== "string") continue
+    if (sev.type === "CVSS_V3") {
+      const numeric = Number(sev.score)
+      const score = Number.isFinite(numeric)
+        ? numeric
+        : cvssV3BaseScore(sev.score)
+      if (score !== null && score >= 7.0) return true
+    } else if (sev.type === "CVSS_V4") {
+      const numeric = Number(sev.score)
+      if (Number.isFinite(numeric) && numeric >= 7.0) return true
+      if (/\/(?:VC:H|VI:H|VA:H|SC:H|SI:H|SA:H)\b/.test(sev.score)) return true
+    }
+  }
+  return false
+}
+
+// Checks OpenSSF's OSV advisory database (free, no key) for known malicious
+// packages (MAL-* via id or aliases) or high/critical advisories (database,
+// ecosystem, or CVSS v3/v4 >= 7.0) on this exact npm version. Handles
+// pagination and fails closed (throws) on network, 5xx, or truncated pages.
+export async function checkOsvAdvisories(
+  name: string,
+  version: string,
+): Promise<string | null> {
+  let pageToken: string | undefined
+  for (let page = 0; page < OSV_MAX_PAGES; page++) {
+    const body: Record<string, unknown> = {
+      version,
+      package: { name, ecosystem: "npm" },
+    }
+    if (pageToken) body.page_token = pageToken
+    const response = await fetch("https://api.osv.dev/v1/query", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!response.ok) {
+      throw new Error(`OSV advisory check failed (${response.status})`)
+    }
+    const data = (await response.json()) as {
+      vulns?: OsvVuln[]
+      next_page_token?: string
+    }
+    for (const vuln of data.vulns ?? []) {
+      if (isBlockingOsvVuln(vuln)) {
+        const id = typeof vuln.id === "string" && vuln.id ? vuln.id : "OSV"
+        const summary =
+          typeof vuln.summary === "string" && vuln.summary.trim()
+            ? `: ${vuln.summary.trim().slice(0, 140)}`
+            : ""
+        return `Known npm advisory ${id}${summary}`
+      }
+    }
+    if (!data.next_page_token) return null
+    pageToken = data.next_page_token
+  }
+  throw new Error("OSV advisory response exceeded pagination limit")
 }
 type Entry = VendoredNpmFile & {
   review_id: string
@@ -145,49 +295,64 @@ export async function requestVendor(
   return row
 }
 
+async function fetchAndDecodeVendorText(
+  row: Entry,
+): Promise<{ text: string; publishedAt: string | null }> {
+  const asset = await published(row)
+  const bytes = asset.bytes
+  if (sha256Hex(bytes) !== row.sha256 || !bytes.length)
+    throw new Error("Package bytes unavailable")
+  const maxMb = Math.max(1, Math.round(VENDORED_MAX_FILE_BYTES / 1_000_000))
+  const unsupportedMessage = `Unsupported package file: only nonempty UTF-8 text up to ${maxMb} MB is supported.`
+  let text: string
+  try {
+    text = new TextDecoder("utf-8", {
+      fatal: true,
+      ignoreBOM: false,
+    }).decode(bytes)
+  } catch {
+    throw new Error(unsupportedMessage)
+  }
+  if (!text || text.includes("\0")) {
+    throw new Error(unsupportedMessage)
+  }
+  return { text, publishedAt: asset.publishedAt }
+}
+
 export async function processVendor(env: Runtime, id: string, final: boolean) {
   const row = await env.DB.prepare(
-    `UPDATE vendored_allowlist SET started_at=?1 WHERE review_id=?2 AND status='pending' AND started_at IS NULL RETURNING ${columns},reviewed_chars`,
+    `UPDATE vendored_allowlist SET started_at=?1 WHERE review_id=?2 AND status='pending' AND started_at IS NULL RETURNING ${columns}`,
   )
     .bind(Date.now(), id)
-    .first<Entry & { reviewed_chars: number }>()
+    .first<Entry>()
   if (!row) return
   let status = "approved",
     reason: string | null = null
   let publishedAt: string | null = null
   try {
-    const asset = await published(row)
-    const bytes = asset.bytes
-    publishedAt = asset.publishedAt
-    if (sha256Hex(bytes) !== row.sha256 || !bytes.length || !env.AI)
-      throw new Error("Package bytes or reviewer unavailable")
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-    if (!text || text.includes("\0"))
-      throw new Error("Unsupported package file")
-    // Each pair of passes may take minutes. One chunk per queue delivery;
-    // the cursor advances only after both passes and a fresh digest check.
-    const end = env.SECURITY_REVIEW
-      ? Math.min(row.reviewed_chars + VENDOR_CHUNK, text.length)
-      : text.length
-    reason = await reviewVendorText(env.AI, text, row.reviewed_chars, end)
-    if (!reason && end < text.length && env.SECURITY_REVIEW) {
-      const advanced = await env.DB.prepare(
-        `UPDATE vendored_allowlist SET reviewed_chars=?,started_at=NULL WHERE review_id=? AND status='pending' AND reviewed_chars=?`,
+    // Decode in a nested helper so the raw Uint8Array (up to 16 MB) is
+    // eligible for GC before OSV and Workers AI awaits run.
+    const decoded = await fetchAndDecodeVendorText(row)
+    publishedAt = decoded.publishedAt
+    // 1. Free OSV advisory lookup for known malware or high/critical CVEs.
+    reason = await checkOsvAdvisories(row.name, row.version)
+    // 2. Deterministic static security scan ($0), escalating ONLY flagged
+    // slices to a single low-effort security-only LLM check when needed.
+    if (!reason) {
+      const model = env.REVIEW_MODEL?.trim() || DEFAULT_REVIEW_MODEL
+      reason = await reviewVendorText(
+        env.AI,
+        decoded.text,
+        0,
+        decoded.text.length,
+        model,
       )
-        .bind(end, id, row.reviewed_chars)
-        .run()
-      if (advanced.meta.changes)
-        await env.SECURITY_REVIEW.send({
-          vendorId: id,
-          pluginId: "",
-          version: row.version,
-          enqueuedAt: Date.now(),
-        })
-      return
     }
     if (reason) status = "blocked"
   } catch (error) {
-    if (!final) {
+    const detail = error instanceof Error ? error.message : ""
+    const terminalUnsupported = detail.startsWith("Unsupported package file")
+    if (!final && !terminalUnsupported) {
       await env.DB.prepare(
         `UPDATE vendored_allowlist SET started_at=NULL WHERE review_id=? AND status='pending'`,
       )
@@ -196,8 +361,11 @@ export async function processVendor(env: Runtime, id: string, final: boolean) {
       throw error
     }
     status = "error"
-    reason =
-      "Package review failed; request a retry. Only nonempty UTF-8 text up to 4 MB is supported."
+    reason = terminalUnsupported
+      ? detail
+      : detail
+        ? `Package review failed (${detail.slice(0, 180)}); request a retry.`
+        : "Package review failed; request a retry."
   }
   await env.DB.prepare(
     `UPDATE vendored_allowlist SET status=?,reason=?,reviewed_at=?,published_at=? WHERE review_id=? AND status='pending'`,
