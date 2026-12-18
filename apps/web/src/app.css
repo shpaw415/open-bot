@@ -4428,6 +4428,43 @@ html[data-theme="light"] .MUI_Snackbar_Action_Root .MUI_Button_outlined {
   white-space: nowrap;
 }
 
+.ob-history-panel .MUI_ListItemText_Root {
+  min-width: 0;
+}
+
+.ob-thread-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  margin-left: 6px;
+  margin-right: 0;
+}
+
+.ob-thread-busy-compact {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+.ob-thread-elapsed {
+  font-size: 11px;
+  line-height: 1;
+  font-weight: 500;
+  color: var(--ob-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ob-history-panel .MUI_ListItemButton_Root._selected .ob-thread-elapsed {
+  color: var(--ob-text-2);
+}
+
+.ob-thread-spinner {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .ob-unread-dot {
   width: 8px;
   height: 8px;

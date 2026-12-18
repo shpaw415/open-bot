@@ -19,6 +19,7 @@ import {
   wakeableSessionRow,
 } from "./delegations"
 import { resolveDesktopDaemon } from "./desktop-daemon"
+import { sessionBusyTracker } from "./session-busy"
 import {
   applyModelChoice,
   resolveThreadModel,
@@ -1136,6 +1137,7 @@ export async function cleanupDeletedThread(
   sessionId: string,
 ): Promise<void> {
   secretRequests.clear(userId, sessionId)
+  sessionBusyTracker.clearSession(userId, sessionId)
   // A branch gives back what it inherited before anything of it is dropped
   // (the queue and the watches go a few lines below).
   await releaseBranchDelegations(db, userId, sessionId).catch(() => {})

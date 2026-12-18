@@ -1,4 +1,5 @@
 import { trimDashboardEvent } from "./messages-trim"
+import { type SessionBusyTracker, sessionBusyTracker } from "./session-busy"
 import { revokeUiControlUser } from "./ui-control-hub"
 
 export type EventsSocketData = {
@@ -110,6 +111,7 @@ export class EventHub {
     private readonly resolve: (userId: string) => Promise<Upstream | null>,
     private readonly observe?: (userId: string, event: HubEvent) => void,
     private readonly observeDelta?: (userId: string, event: HubEvent) => void,
+    private readonly busyTracker: SessionBusyTracker = sessionBusyTracker,
   ) {}
 
   private nudge(pump: Pump) {
@@ -227,6 +229,7 @@ export class EventHub {
   /** Full teardown (user deleted / desktop removed): stops the pump. */
   forget(userId: string) {
     revokeUiControlUser(userId)
+    this.busyTracker.clearUser(userId)
     const pump = this.users.get(userId)
     if (!pump) return
     clearInterval(pump.ping)
@@ -268,12 +271,13 @@ export class EventHub {
           this.markUp(pump)
           const parser = createSseParser(
             (event) => {
+              const enriched = this.busyTracker.observeEvent(userId, event)
               try {
                 this.observe?.(userId, event)
               } catch {
                 // observers are best-effort; forwarding never depends on them
               }
-              this.deliver(userId, event)
+              this.deliver(userId, enriched)
             },
             (event) => {
               try {

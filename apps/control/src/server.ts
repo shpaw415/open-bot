@@ -235,7 +235,10 @@ import {
   slugifyName,
 } from "./projects"
 import { prepareDashboardPrompt } from "./prompt-send"
+import { sessionBusyTracker } from "./session-busy"
+import { parseSessionStatusMap } from "./session-state"
 import { withSessionSendLock } from "./session-send-lock"
+import { TAIL_MESSAGES } from "./stale-wake"
 import {
   desktopReports,
   isReportStatus,
@@ -5401,7 +5404,10 @@ async function api(
       const row = db.desktop(user.id)
       if (!row) throw new Error("desktop record missing")
       const base = await opencodeBase(user.id)
-      return proxy(req, base, "/api/opencode", basic(row.opencodePassword))
+      const auth = basic(row.opencodePassword)
+      if (url.pathname === "/api/opencode/session/status")
+        return serveSessionStatus(req, base, auth, user.id)
+      return proxy(req, base, "/api/opencode", auth)
     }
     // Sandbox sessions route to their own container daemon, with no
     // desktop wake and none of the desktop prompt preparation (spec §7).
@@ -5497,6 +5503,8 @@ async function api(
     const desktop = await ensure(user, db)
     const base = await opencodeBase(user.id)
     const auth = basic(desktop.opencodePassword)
+    if (url.pathname === "/api/opencode/session/status" && req.method === "GET")
+      return serveSessionStatus(req, base, auth, user.id)
     const messageSync = url.pathname.match(
       /^\/api\/opencode\/session\/([^/]+)\/message\/sync$/,
     )
@@ -5744,6 +5752,52 @@ async function api(
     return proxy(req, base, "/api/opencode", auth)
   }
   return json({ error: "not found" }, 404)
+}
+
+export async function serveSessionStatus(
+  req: Request,
+  base: string,
+  auth: Record<string, string>,
+  userId: string,
+  tracker = sessionBusyTracker,
+): Promise<Response> {
+  const snapshotSeq = tracker.snapshotToken()
+  const upstream = await proxy(req, base, "/api/opencode", auth)
+  if (!upstream.ok) return upstream
+  const text = await upstream.text()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    return new Response(text, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: upstream.headers,
+    })
+  }
+  const map = parseSessionStatusMap(parsed)
+  if (!map) {
+    return new Response(text, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: upstream.headers,
+    })
+  }
+  const enriched = await tracker.reconcileStatusMap(userId, map, {
+    snapshotSeq,
+    fetchMessages: async (sessionId) => {
+      const res = await fetch(
+        `${base}/session/${encodeURIComponent(sessionId)}/message?limit=${TAIL_MESSAGES}`,
+        {
+          headers: auth,
+          signal: AbortSignal.timeout(2_500),
+        },
+      ).catch(() => null)
+      if (!res?.ok) return null
+      return res.json().catch(() => null)
+    },
+  })
+  return json(enriched)
 }
 
 const CRON_LOOKAHEAD_MS = 4 * 366 * 24 * 60 * 60 * 1000

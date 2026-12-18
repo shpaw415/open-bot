@@ -124,7 +124,6 @@ import {
 import {
   type CouncilSummary,
   type DelegationWatch,
-  delegatedBusyIds,
   parseCouncilSummaries,
   parseDelegationWatches,
   threadCouncils,
@@ -222,6 +221,7 @@ import {
   type SettingsSaver,
 } from "./model-effort"
 import {
+  idleSessionId,
   OPEN_THREAD_EVENT,
   seenThread,
   setNoticeFocus,
@@ -291,6 +291,14 @@ import { ThreadRelayDialog } from "./ThreadRelayDialog"
 import { Tip } from "./Tip"
 import { chatLesson, type Demonstration, repeatedRequest } from "./teach"
 import { STATES, THREAD, THREADS_UI } from "./texts"
+import {
+  applySessionStatusEvent,
+  computeThreadBusySince,
+  mergeSessionStatusSnapshot,
+  removeSessionStatus,
+  type SessionStatus,
+  ThreadBusyIndicator,
+} from "./thread-busy"
 import { expandFolder, parseCollapsedFolders } from "./thread-folders"
 import { publishThreadInfos } from "./thread-info"
 import { dropQueueItem, isQueueItemGone, reviewedMessage } from "./thread-queue"
@@ -368,8 +376,6 @@ type ThreadDirInfo = {
     archived?: boolean
   } | null
 }
-type SessionStatus = { type?: string }
-
 const FOLDERS_COLLAPSED_KEY = "ob-thread-folders-collapsed"
 /** The manifest request is small; a control plane that cannot answer must not hold images back for long. */
 const MEDIA_REQUEST_MS = 4000
@@ -1113,7 +1119,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   open,
   personaLabel,
   sandboxBySession,
-  busyIds,
+  busySince,
   unread,
   actionBusy,
   selectMode,
@@ -1137,7 +1143,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   open: boolean
   personaLabel: (id: string) => string
   sandboxBySession: ReadonlyMap<string, SandboxThreadInfo>
-  busyIds: ReadonlySet<string>
+  busySince: ReadonlyMap<string, number | undefined>
   unread: ReadonlySet<string>
   actionBusy: boolean
   selectMode: boolean
@@ -1160,6 +1166,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
   }
 }) {
   const allSelected = sessions.length > 0 && selectedIds.size >= sessions.length
+  const panelVisible = !((mobile || mid) && !open)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() =>
     parseCollapsedFolders(localStorage.getItem(FOLDERS_COLLAPSED_KEY)),
   )
@@ -1193,7 +1200,10 @@ const ThreadsPanel = memo(function ThreadsPanel({
     return sections
   }, [sessions, dirs, threadDirMap])
   const groupActivity = useMemo(() => {
-    const counts: Record<string, { unread: number; busy: number }> = {}
+    const counts: Record<
+      string,
+      { unread: number; busy: number; busySince?: number }
+    > = {}
     for (const group of groups) counts[group.key] = { unread: 0, busy: 0 }
     for (const group of groups) {
       for (const item of group.items) {
@@ -1201,11 +1211,20 @@ const ThreadsPanel = memo(function ThreadsPanel({
         if (!entry) continue
         if (unread.has(item.id) && !(item.id === sessionId && !document.hidden))
           entry.unread += 1
-        if (busyIds.has(item.id)) entry.busy += 1
+        if (busySince.has(item.id)) {
+          entry.busy += 1
+          const since = busySince.get(item.id)
+          if (
+            since !== undefined &&
+            (entry.busySince === undefined || since < entry.busySince)
+          ) {
+            entry.busySince = since
+          }
+        }
       }
     }
     return counts
-  }, [groups, unread, busyIds, sessionId])
+  }, [groups, unread, busySince, sessionId])
   const toggleCollapsed = (key: string) => {
     setCollapsed((current) => {
       const next = new Set(current)
@@ -1278,7 +1297,7 @@ const ThreadsPanel = memo(function ThreadsPanel({
         onClick={() =>
           selectMode ? actions.toggleSelect(item.id) : actions.select(item.id)
         }
-        sx={{ flex: 1, minWidth: 0, pr: 5 }}
+        sx={{ flex: 1, minWidth: 0, pr: selectMode ? 1.5 : 5 }}
       >
         <ListItemText
           primary={
@@ -1311,8 +1330,11 @@ const ThreadsPanel = memo(function ThreadsPanel({
             secondary: { noWrap: true } as never,
           }}
         />
-        {busyIds.has(item.id) ? (
-          <CircularProgress size={1.2} sx={{ mr: 1 }} />
+        {busySince.has(item.id) ? (
+          <ThreadBusyIndicator
+            since={busySince.get(item.id)}
+            active={panelVisible}
+          />
         ) : null}
       </ListItemButton>
       {selectMode ? null : (
@@ -1620,7 +1642,12 @@ const ThreadsPanel = memo(function ThreadsPanel({
                           </>
                         ) : null}
                         {activity.busy > 0 ? (
-                          <CircularProgress size={1.2} sx={{ flexShrink: 0 }} />
+                          <ThreadBusyIndicator
+                            since={activity.busySince}
+                            showElapsed={false}
+                            busyCount={activity.busy}
+                            active={panelVisible}
+                          />
                         ) : null}
                       </>
                     ) : null}
@@ -4483,23 +4510,11 @@ export function Workspace({
     stopping,
     threadBusy,
   ])
-  const busyIds = useMemo(() => {
-    const set = new Set<string>()
-    for (const item of sessions) {
-      if (threadBusy(item.id)) set.add(item.id)
-    }
-    // Delegated work is invisible on its own row (hidden council members are
-    // filtered out of the list), so a hidden busy member lifts its spinner
-    // onto the coordinating thread. Visible subjects spin on their own row.
-    for (const id of delegatedBusyIds(
-      delegations,
-      threadBusy,
-      new Set(sessions.map((item) => item.id)),
-    )) {
-      set.add(id)
-    }
-    return set
-  }, [sessions, threadBusy, delegations])
+  const busySince = useMemo(
+    () => computeThreadBusySince(sessions, sessionStatus, delegations),
+    [sessions, sessionStatus, delegations],
+  )
+  const busyIds = useMemo(() => new Set(busySince.keys()), [busySince])
   const personaLabel = useCallback(
     (id: string) => {
       const pid = threadPersona[id]
@@ -4731,33 +4746,17 @@ export function Workspace({
       snapshot: Record<string, SessionStatus> | null,
       startedAt: number,
       sandboxThreads?: SandboxThreadInfo[] | null,
-    ): Record<string, SessionStatus> => {
-      const next: Record<string, SessionStatus> = snapshot ? { ...snapshot } : { ...current }
-      // Preserve live SSE session.status updates that arrived after this HTTP
-      // poll started, so a slower HTTP response never flips a freshly-busy
-      // parent thread back to idle mid-council-wake.
-      for (const [id, at] of statusEventAtRef.current) {
-        if (at >= startedAt) {
-          if (id in current) next[id] = current[id]!
-          else delete next[id]
-        }
-      }
-      if (sandboxThreads) {
-        for (const row of sandboxThreads) {
-          const at = statusEventAtRef.current.get(row.sessionId) ?? 0
-          if (at < startedAt) {
-            next[row.sessionId] = { type: row.running ? "busy" : "idle" }
-          }
-        }
-      } else {
-        for (const [id, value] of Object.entries(current)) {
-          if (sandboxBySessionRef.current.has(id) && !(id in next)) {
-            next[id] = value
-          }
-        }
-      }
-      return next
-    },
+      sandboxServerNow?: number,
+    ): Record<string, SessionStatus> =>
+      mergeSessionStatusSnapshot(
+        current,
+        snapshot,
+        statusEventAtRef.current,
+        startedAt,
+        sandboxThreads,
+        sandboxBySessionRef.current,
+        sandboxServerNow,
+      ),
     [],
   )
 
@@ -4797,9 +4796,9 @@ export function Workspace({
         ).catch(() => null),
         api<unknown>("/api/delegations").catch(() => null),
         api<unknown>("/api/councils").catch(() => null),
-        api<{ threads?: SandboxThreadInfo[] }>("/api/sandbox-threads").catch(
-          () => null,
-        ),
+        api<{ threads?: SandboxThreadInfo[]; serverNow?: number }>(
+          "/api/sandbox-threads",
+        ).catch(() => null),
         api<{ profiles?: SandboxProfileEntry[] }>(
           "/api/sandbox-profiles",
         ).catch(() => null),
@@ -4838,6 +4837,7 @@ export function Workspace({
             : null,
           startedAt,
           sandboxBody?.threads ?? null,
+          sandboxBody?.serverNow,
         ),
       )
       if (personaBody) setPersonas(personaBody.personas ?? [])
@@ -5368,10 +5368,9 @@ export function Workspace({
           !Array.isArray(props.status)
         ) {
           statusEventAtRef.current.set(id, Date.now())
-          setSessionStatus((prev) => ({
-            ...prev,
-            [id]: props.status as SessionStatus,
-          }))
+          setSessionStatus((prev) =>
+            applySessionStatusEvent(prev, id, props.status as SessionStatus),
+          )
         }
         return
       }
@@ -5436,10 +5435,21 @@ export function Workspace({
         scheduleTick()
         return
       }
-      if (type === "session.idle" && eventTouchesSession(event, sessionId)) {
-        window.dispatchEvent(new CustomEvent('ob-tour-idle',{detail:sessionId}))
-        scheduleTick()
-        scheduleMediaLoad()
+      if (type === "session.idle") {
+        const idleId = idleSessionId(event)
+        if (idleId) {
+          statusEventAtRef.current.set(idleId, Date.now())
+          setSessionStatus((prev) =>
+            applySessionStatusEvent(prev, idleId, { type: "idle" }),
+          )
+        }
+        if (eventTouchesSession(event, sessionId)) {
+          window.dispatchEvent(
+            new CustomEvent("ob-tour-idle", { detail: sessionId }),
+          )
+          scheduleTick()
+          scheduleMediaLoad()
+        }
       }
     })
   }, [
@@ -5457,6 +5467,8 @@ export function Workspace({
     if (!running) {
       restoredRef.current = false
       setThreadsOpen(false)
+      setSessionStatus({})
+      statusEventAtRef.current.clear()
       return
     }
     setSessionsLoading(true)
@@ -5492,7 +5504,11 @@ export function Workspace({
             : typeof props?.sessionID === "string"
               ? props.sessionID
               : ""
-        if (id) writeDraft(localStorage, id, "")
+        if (id) {
+          writeDraft(localStorage, id, "")
+          statusEventAtRef.current.set(id, Date.now())
+          setSessionStatus((prev) => removeSessionStatus(prev, id))
+        }
       }
       if (
         type === "session.created" ||
@@ -7709,7 +7725,7 @@ export function Workspace({
                   open={threadsOpen}
                   personaLabel={personaLabel}
                   sandboxBySession={sandboxBySession}
-                  busyIds={busyIds}
+                  busySince={busySince}
                   unread={unread}
                   actionBusy={actionBusy}
                   selectMode={threadSelectMode}

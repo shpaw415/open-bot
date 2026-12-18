@@ -291,6 +291,14 @@ export const THREADS_UI = {
       : `A travaillé · ${steps} ${steps === 1 ? "étape" : "étapes"}`,
   workingSteps: (steps: number) =>
     `En cours · ${steps} ${steps === 1 ? "étape" : "étapes"}`,
+  working: "En cours",
+  workingSince: (duration: string) =>
+    duration ? `${THREADS_UI.working} depuis ${duration}` : THREADS_UI.working,
+  folderWorking: (count: number, duration: string) => {
+    const base =
+      count === 1 ? "1 conversation en cours" : `${count} conversations en cours`
+    return duration ? `${base} · depuis ${duration}` : base
+  },
 } as const
 
 /** Copy-to-clipboard button shown on code blocks in chat and council transcripts. */

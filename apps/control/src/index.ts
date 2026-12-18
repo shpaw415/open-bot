@@ -37,6 +37,7 @@ import {
   port,
 } from "./env"
 import { EventHub } from "./events"
+import { sessionBusyTracker } from "./session-busy"
 import { refreshPacks } from './pack-sync'
 import { setFileWatchSink } from "./file-watch"
 import { ensureTeamVikingOverlay, resolveDesktopProviders } from "./key-vault"
@@ -165,7 +166,10 @@ function scheduleBriefRecovery(userId: string) {
   setTimeout(() => void attempt(2), 600_000).unref()
 }
 setInterval(()=>refreshPacks(db,hub),60000).unref()
-onDesktopStopping((userId) => dispatchPluginLifecycle(db, userId, "desktop.stop"))
+onDesktopStopping((userId) => {
+  sessionBusyTracker.clearUser(userId)
+  return dispatchPluginLifecycle(db, userId, "desktop.stop")
+})
 onDesktopReady(async (userId) => {
   hub.ensurePump(userId)
   await refreshPacks(db,hub,userId)

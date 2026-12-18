@@ -64,6 +64,7 @@ export type SandboxThreadInfo = {
   bash: boolean
   state: string
   running: boolean
+  runningSince?: number
   createdAt: number
   expiresAt: number
   lastActiveAt: number

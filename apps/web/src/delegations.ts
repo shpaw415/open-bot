@@ -185,3 +185,62 @@ export function delegatedBusyIds(
   }
   return busy
 }
+
+function earlierSince(
+  current: number | undefined,
+  incoming: number | undefined,
+): number | undefined {
+  if (incoming === undefined) return current
+  if (current === undefined) return incoming
+  return Math.min(current, incoming)
+}
+
+/**
+ * Earliest busy start timestamp lifted from hidden delegated subjects onto
+ * each visible coordinating thread (matching `delegatedBusyIds`).
+ * A key present with `undefined` means a hidden subject is busy without a
+ * known start timestamp.
+ */
+export function delegatedBusySince(
+  watches: readonly DelegationWatch[],
+  isBusy: (sessionId: string) => boolean,
+  busySinceOf: (sessionId: string) => number | undefined,
+  visibleIds: ReadonlySet<string>,
+): ReadonlyMap<string, number | undefined> {
+  const busy = new Map<string, number | undefined>()
+  const parents = new Map<string, string[]>()
+  const queue: string[] = []
+  const relax = (target: string, incoming: number | undefined) => {
+    if (!busy.has(target)) {
+      busy.set(target, incoming)
+      queue.push(target)
+      return
+    }
+    const prev = busy.get(target)
+    const next = earlierSince(prev, incoming)
+    if (next !== prev) {
+      busy.set(target, next)
+      queue.push(target)
+    }
+  }
+  for (const watch of watches) {
+    if (visibleIds.has(watch.subject)) continue
+    const list = parents.get(watch.subject) ?? []
+    list.push(watch.creator)
+    parents.set(watch.subject, list)
+    if (isBusy(watch.subject)) {
+      const raw = busySinceOf(watch.subject)
+      const since =
+        typeof raw === "number" && Number.isFinite(raw) && raw > 0
+          ? raw
+          : undefined
+      relax(watch.creator, since)
+    }
+  }
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i]!
+    const since = busy.get(id)
+    for (const parent of parents.get(id) ?? []) relax(parent, since)
+  }
+  return busy
+}

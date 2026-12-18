@@ -17,7 +17,10 @@ import { createSseParser, type EventHub, type HubEvent } from "./events"
 import { HttpError } from "./http-error"
 import { type McpEntry, readMcpConfig } from "./mcp"
 import { mcpDenyRules, type PersonaView, type ScopeRule } from "./personas"
+import { isBusyStatusType, sandboxBusyTracker } from "./session-busy"
+import { parseSessionStatusMap } from "./session-state"
 import { docker, sh } from "./shell"
+import { TAIL_MESSAGES } from "./stale-wake"
 
 // Sandbox threads (docs/sandbox-threads-spec.md): an untrusted prompt runs
 // in an ephemeral, capability-scoped container. The boundary is the
@@ -1168,7 +1171,7 @@ function handleSandboxEvent(
       }).catch(() => null)
     }
   }
-  hub.emit(userId, event)
+  hub.emit(userId, sandboxBusyTracker.observeEvent(userId, event))
 }
 
 /** Stream the sandbox daemon's /event into the user's hub fan-out. */
@@ -1180,6 +1183,7 @@ export function attachSandboxEvents(
   daemon: { base: string; headers: Record<string, string> },
 ) {
   detachSandboxEvents(row.id)
+  if (row.sessionId) sandboxBusyTracker.clearSession(row.userId, row.sessionId)
   const abort = new AbortController()
   sandboxStreams.set(row.id, abort)
   void (async () => {
@@ -1224,6 +1228,7 @@ export async function destroySandbox(
   hub?: EventHub,
 ) {
   detachSandboxEvents(row.id)
+  if (row.sessionId) sandboxBusyTracker.clearSession(row.userId, row.sessionId)
   const daemon = row.sessionId
     ? await sandboxDaemon(db, row.userId, row.sessionId).catch(() => null)
     : null
@@ -1441,7 +1446,13 @@ function json(body: unknown, status = 200) {
 export async function listSandboxThreads(
   db: Db,
   user: User,
+  opts?: {
+    resolveDaemon?: typeof sandboxDaemon
+    tracker?: typeof sandboxBusyTracker
+  },
 ): Promise<Response> {
+  const resolveDaemon = opts?.resolveDaemon ?? sandboxDaemon
+  const tracker = opts?.tracker ?? sandboxBusyTracker
   const rows = (db.liveSandboxes?.(user.id) ?? []).filter(
     (row) => row.sessionId,
   )
@@ -1450,8 +1461,9 @@ export async function listSandboxThreads(
       const profile = sandboxProfileFromJson(row.profile)
       let title = `Bac à sable · ${profile.name}`
       let running = false
+      let runningSince: number | undefined
       const daemon = row.sessionId
-        ? await sandboxDaemon(db, user.id, row.sessionId)
+        ? await resolveDaemon(db, user.id, row.sessionId)
         : null
       if (daemon && row.sessionId) {
         const sessionRes = await fetch(
@@ -1462,16 +1474,46 @@ export async function listSandboxThreads(
           title?: unknown
         } | null
         if (typeof info?.title === "string" && info.title) title = info.title
+        const snapshotSeq = tracker.snapshotToken()
         const statusRes = await fetch(`${daemon.base}/session/status`, {
           headers: daemon.headers,
           signal: AbortSignal.timeout(5_000),
         }).catch(() => null)
-        const statusBody = (await statusRes?.json().catch(() => null)) as Record<
-          string,
-          { type?: unknown } | undefined
-        > | null
-        const entry = statusBody?.[row.sessionId]
-        running = Boolean(entry && entry.type && entry.type !== "idle")
+        const statusMap = statusRes?.ok
+          ? parseSessionStatusMap(await statusRes.json().catch(() => null))
+          : null
+        const sid = row.sessionId
+        if (statusMap) {
+          const entry = statusMap[sid]
+          const snapshotBusy = Boolean(entry && isBusyStatusType(entry.type))
+          runningSince = await tracker.trackPolledBusy(
+            user.id,
+            sid,
+            snapshotBusy,
+            {
+              snapshotSeq,
+              fetchMessages: async () => {
+                const msgRes = await fetch(
+                  `${daemon.base}/session/${encodeURIComponent(sid)}/message?limit=${TAIL_MESSAGES}`,
+                  {
+                    headers: daemon.headers,
+                    signal: AbortSignal.timeout(2_500),
+                  },
+                ).catch(() => null)
+                if (!msgRes?.ok) return null
+                return msgRes.json().catch(() => null)
+              },
+            },
+          )
+          running = snapshotBusy || runningSince !== undefined
+        } else {
+          // Transient status read failure: never clear tracked busy state.
+          const existingSince = tracker.getSince(user.id, sid)
+          if (existingSince !== undefined) {
+            running = true
+            runningSince = existingSince
+          }
+        }
       }
       return {
         sessionId: row.sessionId,
@@ -1482,13 +1524,14 @@ export async function listSandboxThreads(
         bash: profile.tools.bash,
         state: row.state,
         running,
+        ...(runningSince !== undefined ? { runningSince } : {}),
         createdAt: row.createdAt,
         expiresAt: row.expiresAt,
         lastActiveAt: row.lastActiveAt,
       }
     }),
   )
-  return json({ threads })
+  return json({ threads, serverNow: Date.now() })
 }
 
 export function isSandboxProfilesRequest(pathname: string): boolean {
