@@ -498,7 +498,13 @@ async function recordSample(signal: AbortSignal, started: () => void) {
   }
 }
 
-function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
+async function readResponseError(response: Response, fallback: string) {
+  const raw = ((await response.json().catch(() => null)) as { error?: unknown } | null)?.error
+  const detail = typeof raw === "string" ? raw.trim() : ""
+  return detail || fallback
+}
+
+export function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
   const current = useRef<AbortController | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState("")
@@ -537,10 +543,14 @@ function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
           body: form,
           signal,
         })
-        if (!response.ok)
+        if (!response.ok) {
           throw new Error(
-            `Transcription failed (${response.status}). Check your speech provider.`,
+            await readResponseError(
+              response,
+              `Transcription failed (${response.status}). Check your speech provider.`,
+            ),
           )
+        }
         const body = (await response.json()) as { text?: string }
         if (!signal.aborted)
           setMessage(
@@ -556,10 +566,14 @@ function VoiceTests({ stt, tts }: { stt: boolean; tts: boolean }) {
           body: JSON.stringify({ text: "Hello, this is a voice test." }),
           signal,
         })
-        if (!response.ok)
+        if (!response.ok) {
           throw new Error(
-            `Speech generation failed (${response.status}). Check your speech provider.`,
+            await readResponseError(
+              response,
+              `Speech generation failed (${response.status}). Check your speech provider.`,
+            ),
           )
+        }
         const audio = await response.blob()
         signal.throwIfAborted()
         if (!audio.size) throw new Error("No audio received.")

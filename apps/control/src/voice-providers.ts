@@ -1,5 +1,6 @@
 import type { Db, VoiceConfig } from "@open-bot/db"
 import { effectiveUserKey, getTeamConfig, objectHasAnyField } from "./team"
+import { redactSecrets } from "./watchdog-rules"
 import {
   AURA_TTS_MODEL,
   canonicalVoiceProviderId,
@@ -179,7 +180,9 @@ async function providerError(
   label: string,
   kind: VoiceKind,
 ): Promise<string> {
-  const detail = (await response.text().catch(() => "")).slice(0, 200)
+  const detail = redactSecrets(
+    (await response.text().catch(() => "")).slice(0, 1024),
+  ).slice(0, 200)
   if (response.status === 401 || response.status === 403) {
     return `${label} rejected the ${kind === "stt" ? "speech-to-text" : "text-to-speech"} API key (${response.status})`
   }
@@ -246,7 +249,7 @@ function cloudflareEnvelopeError(body: {
     .filter((text) => text !== "")
   if (body.success === false || messages.length > 0) {
     return messages.length > 0
-      ? messages.join("; ")
+      ? redactSecrets(messages.join("; "))
       : "the request was rejected"
   }
   return null
@@ -275,6 +278,11 @@ export type SttInput = {
   fetchImpl?: FetchImpl
 }
 
+function audioContentType(mime: string): string {
+  const base = mime.split(";")[0]?.trim().toLowerCase() ?? ""
+  return /^audio\/[a-z0-9.+-]+$/.test(base) ? base : "audio/webm"
+}
+
 async function cloudflareStt(
   config: Extract<SttConfig, { provider: "cloudflare-stt" }>,
   input: SttInput,
@@ -282,27 +290,41 @@ async function cloudflareStt(
 ): Promise<string> {
   const language = languageCode(input.language)
   const deepgram = config.model === DEEPGRAM_STT_MODEL
-  // The whisper REST schema wants raw bytes as a JSON number array, not a
-  // base64 string; nova-3 takes the same array plus formatting flags.
-  const payload: Record<string, unknown> = { audio: Array.from(input.audio) }
-  if (deepgram) {
-    payload.smart_format = true
-    payload.punctuate = true
-  } else {
-    payload.vad_filter = true
+  let url = cloudflareRunUrl(config.accountId, config.model)
+  const headers: Record<string, string> = {
+    authorization: `Bearer ${config.apiKey}`,
   }
-  if (language) payload.language = language
+  let bodyInit: BodyInit
+  if (deepgram) {
+    // Deepgram Nova-3 REST expects raw audio bytes with an audio Content-Type
+    // and transcription options in the query string.
+    const query = new URLSearchParams({
+      smart_format: "true",
+      punctuate: "true",
+      language: language || "multi",
+    })
+    url = `${url}?${query.toString()}`
+    headers["content-type"] = audioContentType(input.mime)
+    bodyInit = Buffer.from(input.audio)
+  } else {
+    // @cf/openai/whisper-large-v3-turbo expects base64-encoded audio in JSON
+    // (unlike the retired @cf/openai/whisper byte-array schema).
+    const payload: Record<string, unknown> = {
+      audio: Buffer.from(input.audio).toString("base64"),
+      vad_filter: true,
+    }
+    if (language) payload.language = language
+    headers["content-type"] = "application/json"
+    bodyInit = JSON.stringify(payload)
+  }
   const response = await providerFetch(
     fetchImpl,
     "Cloudflare Workers AI",
-    cloudflareRunUrl(config.accountId, config.model),
+    url,
     {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${config.apiKey}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(payload),
+      headers,
+      body: bodyInit,
     },
     60_000,
   )

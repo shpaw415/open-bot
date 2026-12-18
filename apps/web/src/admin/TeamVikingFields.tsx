@@ -181,21 +181,39 @@ export function TeamVikingFields({
             )),
           ]}
         </Select>
-        {spec && spec.accountMode !== "hidden" ? (
-          <TextField
-            label="Cloudflare account ID"
-            disabled={vault.locked && embeddings.hasAccountId && !values.embedAccountId}
-            value={values.embedAccountId ?? ""}
-            placeholder={
-              sharedVaultKey
-                ? "(from shared Cloudflare key — optional override)"
-                : "1234…abcdef"
-            }
-            onChange={(event) =>
-              onChange("embedAccountId", event.currentTarget.value)
-            }
-          />
-        ) : null}
+        {spec && spec.accountMode !== "hidden" ? (() => {
+          const accountFromVault =
+            sharedVaultKey && embeddings.hasAccountId && !values.embedAccountId
+          const accountLocked = vault.locked && accountFromVault
+          return (
+            <TextField
+              label={
+                accountLocked
+                  ? "Cloudflare account ID (from team vault)"
+                  : accountFromVault
+                    ? "Cloudflare account ID (optional override — blank uses team vault)"
+                    : "Cloudflare account ID"
+              }
+              disabled={accountLocked}
+              value={values.embedAccountId ?? ""}
+              placeholder={
+                sharedVaultKey
+                  ? "(from shared Cloudflare key — optional override)"
+                  : "1234…abcdef"
+              }
+              helpText={
+                accountLocked
+                  ? "Using the Account ID from Shared keys. Check the override box below to set a different one."
+                  : accountFromVault
+                    ? "Leave blank to use the Account ID from Shared keys, or enter a different one."
+                    : undefined
+              }
+              onChange={(event) =>
+                onChange("embedAccountId", event.currentTarget.value)
+              }
+            />
+          )
+        })() : null}
         {spec && spec.baseMode !== "hidden" ? (
           <TextField
             label={
@@ -212,7 +230,19 @@ export function TeamVikingFields({
         ) : null}
         {spec && spec.keyMode !== "hidden" ? (
           <TextField
-            label="API key"
+            label={
+              vault.locked
+                ? keyStored
+                  ? "API key (using saved override)"
+                  : "API key (using team vault key)"
+                : keyStored
+                  ? hasVaultKey
+                    ? "API key (saved override — leave blank to keep)"
+                    : "API key (stored — leave blank to keep)"
+                  : hasVaultKey
+                    ? "API key (override — leave blank for team vault)"
+                    : "API key"
+            }
             disabled={vault.locked}
             type="password"
             value={values.apiKey ?? ""}
@@ -222,6 +252,17 @@ export function TeamVikingFields({
                 : sharedVaultKey
                   ? "(using shared key — optional override)"
                   : "(not set)"
+            }
+            helpText={
+              vault.locked
+                ? keyStored
+                  ? "Using a saved override key. Check the box below to replace it."
+                  : "Using the key from Shared keys. Leave unchecked unless OpenViking needs a different key."
+                : keyStored
+                  ? "Leave blank to keep the stored key, or enter a new one."
+                  : hasVaultKey
+                    ? "Enter a key to override Shared keys, or leave blank to use the team vault."
+                    : undefined
             }
             onChange={(event) => onChange("apiKey", event.currentTarget.value)}
           />

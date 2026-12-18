@@ -181,6 +181,7 @@ describe("TeamVikingFields — admin OpenViking overlay", () => {
     try {
       const text = container.textContent ?? ""
       expect(text).toContain("Cloudflare account ID")
+      expect(text).toContain("API key (using team vault key)")
       expect(text).not.toContain("Base URL")
       const passwords = [
         ...container.querySelectorAll<HTMLInputElement>(
@@ -192,6 +193,72 @@ describe("TeamVikingFields — admin OpenViking overlay", () => {
       ])
     } finally {
       await cleanup()
+    }
+  })
+
+  test("Cloudflare saved override API key with blank account ID leaves account ID editable", async () => {
+    const realFetch = globalThis.fetch
+    const events = modelEvents()
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL) => {
+        const path = String(input)
+        if (path.includes("/api/model-inventory")) {
+          return Response.json({
+            status: "live",
+            models: [{ id: "@cf/qwen/qwen3-embedding-0.6b" }],
+            updatedAt: null,
+            source: "saved",
+            hasVaultKey: true,
+            hasAccountId: true,
+          })
+        }
+        return Response.json({})
+      },
+      { preconnect: realFetch.preconnect },
+    )
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <StrictMode>
+            <TeamVikingFields
+              embedProviders={VIKING_EMBED_SPECS}
+              supportedVlmProviders={["openai"]}
+              values={{
+                embedProvider: "cloudflare-workers-ai",
+                embedAccountId: "",
+                baseURL: "",
+                apiKey: "",
+                embedModel: "@cf/qwen/qwen3-embedding-0.6b",
+                embedDimension: "1024",
+                vlmSource: "custom",
+                vlmProvider: "",
+                vlmModel: "@cf/thinkingmachines/inkling-2-small",
+              }}
+              secrets={{ apiKey: true }}
+              keys={[{ slug: "cloudflare", hasKey: true }]}
+              onChange={() => {}}
+            />
+          </StrictMode>,
+        )
+      })
+      await flush()
+      const accountInput = container.querySelector<HTMLInputElement>(
+        'input[placeholder="1234…abcdef"]',
+      )!
+      expect(accountInput.disabled).toBe(false)
+      expect(container.textContent).toContain("Required: Cloudflare account ID")
+      expect(container.textContent).not.toContain(
+        "Cloudflare account ID (from team vault)",
+      )
+    } finally {
+      act(() => root.unmount())
+      events.restore()
+      container.remove()
+      globalThis.fetch = realFetch
+      await flush(5)
     }
   })
 

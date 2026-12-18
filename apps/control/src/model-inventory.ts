@@ -148,6 +148,16 @@ function text(value: unknown): string {
   return value;
 }
 
+function intField(value: unknown): number | undefined {
+  if (value === undefined) return undefined;
+  const n =
+    typeof value === "string" && /^\d+$/.test(value.trim())
+      ? Number(value.trim())
+      : value;
+  check(typeof n === "number" && Number.isSafeInteger(n) && n >= 0);
+  return n;
+}
+
 async function readPage(
   url: URL,
   headers: Source["headers"],
@@ -172,7 +182,11 @@ async function readPage(
     signal.throwIfAborted();
     size += chunk.byteLength;
     check(size <= limit);
-    body += decoder.decode(chunk, { stream: true });
+    try {
+      body += decoder.decode(chunk, { stream: true });
+    } catch {
+      throw Error("Invalid model inventory JSON");
+    }
   }
   signal.throwIfAborted();
   try {
@@ -212,11 +226,14 @@ function workersModel(kind: InventoryRequest["kind"], row: Row, model: Model) {
     return true;
   }
   if (clef || model.id.startsWith("@cf/cloudflare/clairic")) return false;
-  const task = text(
-    typeof row.task === "string" ? row.task : object(row.task).name,
-  )
-    .toLowerCase()
-    .replace(/[\s_\p{Pd}]/gu, "");
+  const rawTask =
+    typeof row.task === "string"
+      ? row.task
+      : row.task && typeof row.task === "object" && !Array.isArray(row.task)
+        ? (row.task as Row).name
+        : "";
+  if (typeof rawTask !== "string" || !rawTask.trim()) return false;
+  const task = rawTask.toLowerCase().replace(/[\s_\p{Pd}]/gu, "");
   switch (kind) {
     case "image":
       return task === "texttoimage";
@@ -395,7 +412,9 @@ function parse(
   if (typeof name === "string" && name !== id) model.name = name.slice(0, 160);
   if (workers && Array.isArray(row.properties)) {
     for (const property of row.properties) {
-      const { property_id, value } = object(property);
+      if (!property || typeof property !== "object" || Array.isArray(property))
+        continue;
+      const { property_id, value } = property as Row;
       if (!value || value === "false") continue;
       if (property_id === "deprecated" || property_id === "deprecation_date")
         model.deprecated = true;
@@ -528,34 +547,30 @@ export async function fetchInventory(
           !(Array.isArray(body.errors) && body.errors.length),
       );
       const info = object(body.result_info);
-      check(info.page === undefined || info.page === page);
-      check(info.count === undefined || info.count === rows.length);
-      if (info.total_count !== undefined) {
-        check(
-          typeof info.total_count === "number" &&
-            Number.isSafeInteger(info.total_count) &&
-            info.total_count >= count,
-        );
-        check(total === undefined || total === info.total_count);
-        total = info.total_count;
+      const infoPage = intField(info.page);
+      const infoCount = intField(info.count);
+      const infoTotal = intField(info.total_count);
+      const infoPages = intField(info.total_pages);
+      check(infoPage === undefined || infoPage === page);
+      check(infoCount === undefined || infoCount === rows.length);
+      if (infoTotal !== undefined) {
+        check(infoTotal >= count);
+        check(total === undefined || total === infoTotal);
+        total = infoTotal;
       }
-      if (info.total_pages !== undefined) {
-        check(
-          typeof info.total_pages === "number" &&
-            Number.isSafeInteger(info.total_pages) &&
-            info.total_pages >= page,
-        );
-        check(pages === undefined || pages === info.total_pages);
-        pages = info.total_pages;
+      if (infoPages !== undefined) {
+        check(infoPages >= page);
+        check(pages === undefined || pages === infoPages);
+        pages = infoPages;
       }
-      if (info.total_count === undefined && info.total_pages === undefined) {
+      if (infoTotal === undefined && infoPages === undefined) {
         // The SDK's V4PagePaginationArray also permits count-only pages.
         // Probe through the empty terminator even if the server caps per_page.
         check(
           total === undefined &&
             pages === undefined &&
-            info.page === page &&
-            info.count === rows.length,
+            infoPage === page &&
+            infoCount === rows.length,
         );
         if (!rows.length) return [...models.values()];
       }

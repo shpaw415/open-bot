@@ -13,6 +13,15 @@ export type InventoryModel = {
 }
 
 type Kind = "image" | "video" | "model3d" | "system1" | "watchdog" | "stt" | "tts" | "embedding" | "vlm"
+type InventoryError =
+  | "unauthorized"
+  | "forbidden"
+  | "rate_limited"
+  | "timeout"
+  | "network"
+  | "upstream"
+  | "invalid"
+  | "invalid_account"
 type Inventory = {
   models: InventoryModel[]
   source: "vault" | "saved" | "none"
@@ -21,6 +30,18 @@ type Inventory = {
   hasVaultKey?: boolean
   status: "live" | "cached" | "builtin" | "missing" | "failed" | "loading"
   updatedAt: number | null
+  error?: InventoryError
+}
+
+const FAILED_REASON: Record<InventoryError, string> = {
+  unauthorized: "Refresh failed (API key rejected)",
+  forbidden: "Refresh failed (key lacks model-list permission)",
+  rate_limited: "Refresh failed (rate limited)",
+  timeout: "Refresh failed (timed out)",
+  network: "Refresh failed (provider unreachable)",
+  upstream: "Refresh failed (provider error)",
+  invalid: "Refresh failed (unexpected model list)",
+  invalid_account: "Refresh failed (invalid Cloudflare account ID)",
 }
 
 const interval = 15 * 60_000
@@ -62,7 +83,7 @@ export function useInventory(
         if (signal.aborted) return
         if (error && typeof error === "object" && "status" in error &&
           [401, 403, 409].includes(Number(error.status))) data = empty
-        data = { ...data, status: "failed" }
+        data = { ...data, status: "failed", error: undefined }
       }
       pending = undefined
       setState({ key, data, loading: false })
@@ -149,7 +170,7 @@ export function InventoryPicker({
   const select = useRef<HTMLSelectElement>(null)
   const results = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState("")
-  const { models, status, updatedAt, loading } = credentialsDirty
+  const { models, status, updatedAt, loading, error: failureReason } = credentialsDirty
     ? { ...empty, loading: false } : inventory
   const labels = new Map(options.map(o => [o.id, o.label]))
   const listed = status === "live" || status === "cached" || models.length > 0
@@ -183,9 +204,13 @@ export function InventoryPicker({
     onChange(key)
   }
   const current = models.find(m => m.id === value)
+  const failedNote =
+    failureReason && Object.hasOwn(FAILED_REASON, failureReason)
+      ? FAILED_REASON[failureReason]
+      : "Refresh failed"
   const notes = [{
     loading: "Loading models…", live: "Provider list", cached: "Cached list",
-    builtin: "Built-in list", missing: "Credentials missing", failed: "Refresh failed",
+    builtin: "Built-in list", missing: "Credentials missing", failed: failedNote,
   }[status]]
   if ((status === "failed" || status === "missing") && choices.size) {
     notes.push(listed ? "Using last known list" : "Using built-in list")

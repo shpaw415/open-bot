@@ -146,22 +146,53 @@ function TeamVoiceSide({
         </Select>
         {spec
           ? spec.fields.map((field) =>
-              field.key === "accountId" ? (
+              field.key === "accountId" ? (() => {
+                const accountFromVault =
+                  accountSupplied && !values[accountField]
+                const accountLocked = vault.locked && accountFromVault
+                return (
+                  <TextField
+                    key={field.key}
+                    label={
+                      accountLocked
+                        ? `${field.label} (from team vault)`
+                        : accountFromVault
+                          ? `${field.label} (optional override — blank uses team vault)`
+                          : field.label
+                    }
+                    value={values[accountField] ?? ""}
+                    disabled={accountLocked}
+                    placeholder={
+                      accountSupplied ? "From team vault" : field.placeholder
+                    }
+                    helpText={
+                      accountLocked
+                        ? "Using the Account ID from Shared keys. Check Override below to set a different one."
+                        : accountFromVault
+                          ? "Leave blank to use the Account ID from Shared keys, or enter a different one."
+                          : field.hint
+                    }
+                    onChange={(event) =>
+                      onChange(accountField, event.currentTarget.value)
+                    }
+                  />
+                )
+              })() : (
                 <TextField
                   key={field.key}
-                  label={field.label}
-                  value={values[accountField] ?? ""}
-                  disabled={vault.locked && accountSupplied && !values[accountField]}
-                  placeholder={accountSupplied ? "From team vault" : field.placeholder}
-                  helpText={field.hint}
-                  onChange={(event) =>
-                    onChange(accountField, event.currentTarget.value)
+                  label={
+                    vault.locked
+                      ? keyStored
+                        ? `${field.label} (using saved override)`
+                        : `${field.label} (using team vault key)`
+                      : keyStored
+                        ? hasVaultKey
+                          ? `${field.label} (saved override — leave blank to keep)`
+                          : `${field.label} (stored — leave blank to keep)`
+                        : hasVaultKey
+                          ? `${field.label} (override — leave blank for team vault)`
+                          : field.label
                   }
-                />
-              ) : (
-                <TextField
-                  key={field.key}
-                  label={hasVaultKey && keyStored ? `${field.label} (saved override)` : field.label}
                   type="password"
                   disabled={vault.locked || inventory.status === "loading"}
                   value={values[apiKeyField] ?? ""}
@@ -171,6 +202,17 @@ function TeamVoiceSide({
                       : keyStored
                         ? "(stored — leave blank to keep)"
                         : "(not set)"
+                  }
+                  helpText={
+                    vault.locked
+                      ? keyStored
+                        ? "Using a saved override key. Check Override below to replace it."
+                        : "Using the key from Shared keys. Leave unchecked unless this side needs a different key."
+                      : keyStored
+                        ? "Leave blank to keep the stored key, or enter a new one."
+                        : hasVaultKey
+                          ? "Enter a key to override Shared keys, or leave blank to use the team vault."
+                          : undefined
                   }
                   onChange={(event) =>
                     onChange(apiKeyField, event.currentTarget.value)

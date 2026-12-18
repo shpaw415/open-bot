@@ -236,6 +236,72 @@ describe("TeamVoiceFields — admin team voice is provider-aware", () => {
     }
   })
 
+  test("vault-supplied Cloudflare credentials label both fields clearly and show inventory failure reasons", async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = Object.assign(
+      async () =>
+        Response.json({
+          status: "failed",
+          error: "forbidden",
+          updatedAt: null,
+          source: "vault",
+          hasVaultKey: true,
+          hasAccountId: true,
+          models: [],
+        }),
+      { preconnect: original.preconnect },
+    )
+    const container = document.createElement("div")
+    document.body.appendChild(container)
+    const root = createRoot(container)
+    try {
+      act(() => {
+        root.render(
+          <StrictMode>
+            <TeamVoiceFields
+              providers={PROVIDERS}
+              values={{
+                sttProvider: "cloudflare-stt",
+                sttAccountId: "",
+                sttApiKey: "",
+                sttModel: "@cf/openai/whisper-large-v3-turbo",
+                ttsProvider: "",
+                ttsAccountId: "",
+                ttsApiKey: "",
+                ttsModel: "",
+              }}
+              onChange={() => {}}
+            />
+          </StrictMode>,
+        )
+      })
+      await flush()
+      const text = container.textContent ?? ""
+      expect(text).toContain("Account ID (from team vault)")
+      expect(text).toContain("API token (using team vault key)")
+      expect(text).toContain("Refresh failed (key lacks model-list permission)")
+      expect(text).toContain("Using built-in list")
+
+      const toggle = container.querySelector<HTMLInputElement>(
+        'input[type="checkbox"]',
+      )!
+      act(() => toggle.click())
+      await flush()
+      const unlocked = container.textContent ?? ""
+      expect(unlocked).toContain(
+        "Account ID (optional override — blank uses team vault)",
+      )
+      expect(unlocked).toContain(
+        "Leave blank to use the Account ID from Shared keys",
+      )
+    } finally {
+      globalThis.fetch = original
+      act(() => root.unmount())
+      container.remove()
+      await flush(5)
+    }
+  })
+
   test("legacy overlay ids and the retired whisper model display canonical", async () => {
     const { container, cleanup } = await renderFields({
       sttProvider: "workers-ai-stt",

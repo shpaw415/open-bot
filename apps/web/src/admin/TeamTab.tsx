@@ -38,6 +38,7 @@ import { Actions, Panel, useLoad, useOperation } from "./TeamSections"
 import { TeamSharedViking } from "./TeamSharedViking"
 import { TeamVikingFields } from "./TeamVikingFields"
 import { TeamVoiceFields } from "./TeamVoiceFields"
+import { VoiceTests } from "../VoiceProvider"
 
 type Props = {
   adminBusy: boolean
@@ -541,6 +542,34 @@ export function TeamTab(props: Props) {
                       op.clear(id)
                     }}>Cancel</Button>}
                     {op.feedback(id)}
+                    {id === "voice" &&
+                      !busy &&
+                      (() => {
+                        const sttReady =
+                          Boolean(saved.voice?.sttProvider) &&
+                          validity.voice?.stt !== false
+                        const ttsReady =
+                          Boolean(saved.voice?.ttsProvider) &&
+                          validity.voice?.tts !== false
+                        if (changed) {
+                          return team &&
+                            (saved.voice?.sttProvider ||
+                              saved.voice?.ttsProvider) ? (
+                            <small>
+                              Save or cancel changes before testing.
+                            </small>
+                          ) : null
+                        }
+                        if (!sttReady && !ttsReady) return null
+                        return team ? (
+                          <VoiceTests stt={sttReady} tts={ttsReady} />
+                        ) : (
+                          <small>
+                            Saved for Team mode. Switch to Team mode above to
+                            activate and test these shared providers.
+                          </small>
+                        )
+                      })()}
                     {id === "viking" &&
                       data.sharedVikingStatus?.embeddingMismatch &&
                       !data.sharedVikingStatus.rebuild?.rebuilding && (

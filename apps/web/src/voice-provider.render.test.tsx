@@ -312,6 +312,37 @@ describe("VoiceProvider — only the selected provider's fields render", () => {
       await flush()
       expect(requests).toEqual(["/api/tts"])
       expect(container.textContent).toContain("Speech generation failed (503)")
+
+      globalThis.fetch = Object.assign(
+        async () =>
+          Response.json(
+            { error: "Cloudflare Workers AI failed (400): bad audio" },
+            { status: 502 },
+          ),
+        { preconnect: globalThis.fetch.preconnect },
+      )
+      act(() =>
+        Array.from(container.querySelectorAll("button"))
+          .find((b) => b.textContent === "Test playback")
+          ?.click(),
+      )
+      await flush()
+      expect(container.textContent).toContain(
+        "Cloudflare Workers AI failed (400): bad audio",
+      )
+
+      globalThis.fetch = Object.assign(
+        async () => Response.json({ error: { nested: true } }, { status: 502 }),
+        { preconnect: globalThis.fetch.preconnect },
+      )
+      act(() =>
+        Array.from(container.querySelectorAll("button"))
+          .find((b) => b.textContent === "Test playback")
+          ?.click(),
+      )
+      await flush()
+      expect(container.textContent).toContain("Speech generation failed (502)")
+      expect(container.textContent).not.toContain("[object Object]")
     } finally {
       await cleanup()
     }

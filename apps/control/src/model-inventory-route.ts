@@ -8,20 +8,79 @@ import { redactSecrets } from "./watchdog-rules"
 
 type Models = NonNullable<Awaited<ReturnType<typeof fetchInventory>>>
 type Snapshot = { models: Models; updatedAt: number }
+type InventoryError =
+  | "unauthorized"
+  | "forbidden"
+  | "rate_limited"
+  | "timeout"
+  | "network"
+  | "upstream"
+  | "invalid"
+  | "invalid_account"
 type Result = {
   status: "live" | "cached" | "builtin" | "failed" | "missing"
   models: Models
   updatedAt: number | null
+  error?: InventoryError
 }
 const ttl = 15 * 60_000
 const maxAge = 24 * 60 * 60_000
 const cooldown = 30_000
 const headers = { "cache-control": "no-store" }
-const empty = (status: Result["status"]): Result => ({
+const empty = (status: Result["status"], error?: InventoryError): Result => ({
   status,
   models: [],
   updatedAt: null,
+  ...(error ? { error } : {}),
 })
+
+const KNOWN_INVALID_MESSAGES = new Set([
+  "Invalid or incomplete model inventory",
+  "Invalid model inventory JSON",
+  "Incomplete model inventory: page limit",
+  "Unsafe inventory",
+])
+
+function classifyFailure(cause: unknown): InventoryError {
+  if (cause instanceof Error) {
+    if (cause.name === "TimeoutError" || cause.name === "AbortError")
+      return "timeout"
+    if (cause.message === "Invalid Cloudflare account") return "invalid_account"
+    const refused = /^Model inventory refused \((\d+)\)$/.exec(cause.message)
+    if (refused) {
+      const status = Number(refused[1])
+      if (status === 401) return "unauthorized"
+      if (status === 403) return "forbidden"
+      if (status === 429) return "rate_limited"
+      return "upstream"
+    }
+    if (KNOWN_INVALID_MESSAGES.has(cause.message)) return "invalid"
+  }
+  return "network"
+}
+
+function safeFailureDetail(cause: unknown): string {
+  if (!(cause instanceof Error)) return ""
+  if (/^Model inventory refused \(\d+\)$/.test(cause.message))
+    return cause.message
+  if (
+    cause.message === "Invalid Cloudflare account" ||
+    KNOWN_INVALID_MESSAGES.has(cause.message)
+  )
+    return cause.message
+  return ""
+}
+
+function logFailure(
+  input: InventoryRequest,
+  code: InventoryError,
+  cause: unknown,
+) {
+  const detail = safeFailureDetail(cause)
+  console.warn(
+    `[model-inventory] ${input.kind}:${input.provider} failed (${code})${detail ? `: ${detail}` : ""}`,
+  )
+}
 
 // Fixed slots bound SQLite growth across account/key churn. Only the exact
 // credential + scope can authenticate a snapshot; collisions are cache misses.
@@ -108,6 +167,7 @@ class InventoryCache {
   good = new Map<string, Snapshot>()
   pending = new Map<string, Promise<Result>>()
   retryAfter = new Map<string, number>()
+  lastError = new Map<string, InventoryError>()
 
   async read(
     db: Db,
@@ -119,11 +179,11 @@ class InventoryCache {
     const running = this.pending.get(key)
     if (running) return running
     const previous = this.good.get(key) ?? restore(db, key, input)
-    const fallback = (): Result => {
+    const fallback = (error?: InventoryError): Result => {
       const age = previous ? Date.now() - previous.updatedAt : -1
       return previous && age >= 0 && age < maxAge
         ? { ...previous, status: "cached" }
-        : empty("failed")
+        : empty("failed", error ?? this.lastError.get(key))
     }
     const now = Date.now()
     if (
@@ -134,7 +194,10 @@ class InventoryCache {
     )
       return fallback()
     for (const [id, until] of this.retryAfter)
-      if (until <= now || until > now + cooldown) this.retryAfter.delete(id)
+      if (until <= now || until > now + cooldown) {
+        this.retryAfter.delete(id)
+        this.lastError.delete(id)
+      }
     if (
       this.pending.size >= 16 ||
       this.retryAfter.has(key) ||
@@ -143,22 +206,23 @@ class InventoryCache {
       return fallback()
     const task = this.probe(db, key, input, current)
       .then((result) => {
+        if (result.status !== "failed") this.lastError.delete(key)
         if (force && result.status === "live")
           this.retryAfter.set(key, Date.now() + cooldown)
         return result
       })
       .catch((cause) => {
+        const code = classifyFailure(cause)
         this.retryAfter.set(key, Date.now() + cooldown)
+        this.lastError.set(key, code)
+        logFailure(input, code, cause)
         // readPage reports only the HTTP status, never provider response text.
-        if (
-          cause instanceof Error &&
-          /^Model inventory refused \((401|403)\)$/.test(cause.message)
-        ) {
+        if (code === "unauthorized" || code === "forbidden") {
           this.good.delete(key)
           if (restore(db, key, input)) db.setSetting(slot(key), "")
-          return empty("failed")
+          return empty("failed", code)
         }
-        return fallback()
+        return fallback(code)
       })
     this.pending.set(key, task)
     try {

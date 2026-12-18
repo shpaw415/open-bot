@@ -397,6 +397,53 @@ test("static, mismatched and custom sources never send credentials", async () =>
   expect(calls).toHaveLength(0);
 });
 
+test("Workers accepts numeric string pagination and ignores unrelated rows with missing task or bad properties", async () => {
+  replies(
+    {
+      success: true,
+      result: [
+        { name: "@cf/experimental/no-task", task: null },
+        { name: "@cf/experimental/empty-task", task: { name: "" } },
+      ],
+      result_info: { page: "1", per_page: "2", count: "2", total_pages: "2" },
+    },
+    {
+      success: true,
+      result: [
+        {
+          name: "@cf/openai/whisper-large-v3-turbo",
+          task: { name: "Automatic Speech Recognition" },
+          properties: [null, "bad", { property_id: "beta", value: "false" }],
+        },
+      ],
+      result_info: { page: "2", per_page: "2", count: "1", total_pages: "2" },
+    },
+  );
+  expect(await inventory("stt", "cloudflare-stt")).toEqual([
+    { id: "@cf/openai/whisper-large-v3-turbo" },
+  ]);
+  for (const badInfo of [
+    { page: "", count: "1", total_count: "1" },
+    { page: "-1", count: "1", total_count: "1" },
+    { page: "1.5", count: "1", total_count: "1" },
+    { page: "abc", count: "1", total_count: "1" },
+    { page: null, count: "1", total_count: "1" },
+    { page: "2", count: "1", total_count: "1" },
+    { page: "1", count: "1", total_count: "99999999999999999999" },
+  ]) {
+    replies({
+      success: true,
+      result: [chat],
+      result_info: badInfo,
+    });
+    await expect(inventory("stt", "cloudflare-stt")).rejects.toThrow();
+  }
+  replies(new Response(new Uint8Array([0xff, 0xfe]), { status: 200 }));
+  await expect(inventory("stt", "cloudflare-stt")).rejects.toThrow(
+    "Invalid model inventory JSON",
+  );
+});
+
 test("no partial returns on missing, inconsistent or failed Workers pages", async () => {
   for (const last of [
     cf([image], 2, 2),

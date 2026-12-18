@@ -161,3 +161,148 @@ test("storage rejects tiny sizes and requires confirmation before clearing, pres
     expect(writes).toEqual([{ mediaSnapshotCapMb: 0 }])
     expect(vault?.value).toBe("6")
   }))
+
+test("team voice renders per-side tests only when active, clean, and not busy", async () => {
+  const original = globalThis.fetch
+  const events = modelEvents()
+  const host = document.body.appendChild(document.createElement("div"))
+  const root = createRoot(host)
+  const voiceProviders = [
+    {
+      id: "cloudflare-stt",
+      label: "Cloudflare Workers AI",
+      kind: "stt",
+      vaultSlug: "cloudflare",
+      fields: [
+        { key: "accountId", label: "Account ID", placeholder: "Account", required: true },
+        { key: "apiKey", label: "API token", placeholder: "Token", required: true, secret: true },
+      ],
+      models: [{ id: "@cf/openai/whisper-large-v3-turbo", label: "Whisper Large v3 Turbo" }],
+      defaultModel: "@cf/openai/whisper-large-v3-turbo",
+      voices: null,
+      defaultVoice: "",
+    },
+    {
+      id: "xai-tts",
+      label: "xAI (Grok Voice)",
+      kind: "tts",
+      vaultSlug: "xai",
+      fields: [{ key: "apiKey", label: "API key", placeholder: "Key", required: true, secret: true }],
+      models: [],
+      defaultModel: "",
+      voices: null,
+      defaultVoice: "",
+    },
+  ]
+  let mode: "team" | "personal" = "team"
+  globalThis.fetch = Object.assign(
+    async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith("/settings"))
+        return Response.json({
+          mediaSnapshotCapMb: 1024,
+          mediaSnapshotUsedBytes: 0,
+          mediaVaultCapMb: 3072,
+          mediaVaultUsedBytes: 0,
+          desktopDiskMaxGb: 0,
+        })
+      if (url.endsWith("/quotas"))
+        return Response.json({ default: null, behavior: "block", users: [] })
+      if (url.includes("/model-inventory")) {
+        const kind = new URL(url, "http://localhost").searchParams.get("kind")
+        return Response.json(
+          kind === "stt"
+            ? { status: "live", models: [{ id: "@cf/openai/whisper-large-v3-turbo" }], source: "vault", hasVaultKey: true, hasAccountId: true, updatedAt: null }
+            : { status: "missing", models: [], source: "none", hasVaultKey: false, hasAccountId: false, updatedAt: null },
+        )
+      }
+      return Response.json({
+        config: {
+          mode,
+          providers: {
+            voice: {
+              sttProvider: "cloudflare-stt",
+              sttModel: "@cf/openai/whisper-large-v3-turbo",
+              ttsProvider: "xai-tts",
+            },
+          },
+        },
+        secrets: {},
+        voiceProviders,
+        providerCatalogs: {},
+        keys: [{ slug: "cloudflare", hasKey: true }],
+        catalog: [],
+      })
+    },
+    { preconnect: original.preconnect },
+  )
+  try {
+    await act(async () =>
+      root.render(
+        <TeamTab
+          adminBusy={false}
+          onFactoryReset={async () => {}}
+        />,
+      ),
+    )
+    await expand("Shared provider settings")
+    await expand("Voice")
+    // STT is ready via team vault while TTS is missing its key -> only mic test renders.
+    expect(document.body.textContent).toContain("Test microphone")
+    expect(document.body.textContent).not.toContain("Test playback")
+
+    // Busy hides VoiceTests.
+    await act(async () =>
+      root.render(
+        <TeamTab
+          adminBusy={true}
+          onFactoryReset={async () => {}}
+        />,
+      ),
+    )
+    expect(document.body.textContent).not.toContain("Test microphone")
+
+    // Unbusy restores VoiceTests; editing hides tests and prompts to save/cancel.
+    await act(async () =>
+      root.render(
+        <TeamTab
+          adminBusy={false}
+          onFactoryReset={async () => {}}
+        />,
+      ),
+    )
+    expect(document.body.textContent).toContain("Test microphone")
+    const ttsKey = document.querySelectorAll<HTMLInputElement>('input[type="password"]')[1]
+    await edit(ttsKey, "draft-key")
+    expect(document.body.textContent).not.toContain("Test microphone")
+    expect(document.body.textContent).toContain("Save or cancel changes before testing.")
+    await act(async () => button("Cancel").click())
+
+    // Personal mode shows the Team-mode note instead of live test buttons.
+    mode = "personal"
+    await act(async () => root.unmount())
+    const root2 = createRoot(host)
+    try {
+      await act(async () =>
+        root2.render(
+          <TeamTab
+            adminBusy={false}
+            onFactoryReset={async () => {}}
+          />,
+        ),
+      )
+      await expand("Shared provider settings")
+      await expand("Voice")
+      expect(document.body.textContent).not.toContain("Test microphone")
+      expect(document.body.textContent).toContain(
+        "Saved for Team mode. Switch to Team mode above to activate and test these shared providers.",
+      )
+    } finally {
+      await act(async () => root2.unmount())
+    }
+  } finally {
+    events.restore()
+    host.remove()
+    globalThis.fetch = original
+  }
+})

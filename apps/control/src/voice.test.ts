@@ -340,7 +340,7 @@ describe("voice providers", () => {
     expect(resolved.ttsSource).toBe("setup")
   })
 
-  test("runStt posts a byte array plus language and vad to workers ai", async () => {
+  test("runStt posts base64 audio plus language and vad to whisper-large-v3-turbo", async () => {
     let seen: { url: string; init: RequestInit } | null = null
     const text = await runStt({
       config: {
@@ -364,12 +364,14 @@ describe("voice providers", () => {
     expect(decodeURIComponent(call?.url ?? "")).toContain(
       "api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/openai/whisper-large-v3-turbo",
     )
+    const headers = new Headers(call?.init.headers)
+    expect(headers.get("content-type")).toBe("application/json")
     const body = JSON.parse(String(call?.init.body)) as {
-      audio: number[]
+      audio: string
       language?: string
       vad_filter?: boolean
     }
-    expect(body.audio).toEqual([1, 2, 3])
+    expect(body.audio).toBe(Buffer.from([1, 2, 3]).toString("base64"))
     expect(body.language).toBe("fr")
     expect(body.vad_filter).toBe(true)
   })
@@ -395,14 +397,16 @@ describe("voice providers", () => {
     })
     const call = seen as unknown as { url: string; init: RequestInit } | null
     const body = JSON.parse(String(call?.init.body)) as {
+      audio: string
       language?: string
       vad_filter?: boolean
     }
+    expect(body.audio).toBe(Buffer.from([1]).toString("base64"))
     expect(body.language).toBeUndefined()
     expect(body.vad_filter).toBe(true)
   })
 
-  test("runStt parses the deepgram nova-3 transcript shape", async () => {
+  test("runStt posts raw audio bytes and query params to deepgram nova-3", async () => {
     let seen: { url: string; init: RequestInit } | null = null
     const text = await runStt({
       config: {
@@ -413,7 +417,7 @@ describe("voice providers", () => {
       },
       language: "fr-CA",
       audio: new Uint8Array([4, 5]),
-      mime: "audio/webm",
+      mime: "audio/webm;codecs=opus",
       fetchImpl: async (url, init) => {
         seen = { url: String(url), init: init ?? {} }
         return new Response(
@@ -432,19 +436,80 @@ describe("voice providers", () => {
     })
     expect(text).toBe("Bonjour le monde")
     const call = seen as unknown as { url: string; init: RequestInit } | null
-    expect(decodeURIComponent(call?.url ?? "")).toContain(
-      "api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/deepgram/nova-3",
+    const parsed = new URL(call?.url ?? "")
+    expect(decodeURIComponent(parsed.pathname)).toBe(
+      "/client/v4/accounts/acc/ai/run/@cf/deepgram/nova-3",
     )
-    const body = JSON.parse(String(call?.init.body)) as {
-      audio: number[]
-      language?: string
-      smart_format?: boolean
-      punctuate?: boolean
+    expect(parsed.searchParams.get("language")).toBe("fr")
+    expect(parsed.searchParams.get("smart_format")).toBe("true")
+    expect(parsed.searchParams.get("punctuate")).toBe("true")
+    const headers = new Headers(call?.init.headers)
+    expect(headers.get("content-type")).toBe("audio/webm")
+    expect(new Uint8Array(call?.init.body as Uint8Array)).toEqual(
+      new Uint8Array([4, 5]),
+    )
+  })
+
+  test("runStt defaults deepgram nova-3 language to multi and sanitizes mime values", async () => {
+    for (const [mime, expected] of [
+      ["text/plain", "audio/webm"],
+      ["", "audio/webm"],
+      [" AUDIO/MP4 ; codecs=mp4a ", "audio/mp4"],
+      ["audio/webm\r\nX-Injected: 1", "audio/webm"],
+    ] as const) {
+      let seen: { url: string; init: RequestInit } | null = null
+      await runStt({
+        config: {
+          provider: "cloudflare-stt",
+          apiKey: "tok",
+          accountId: "acc",
+          model: "@cf/deepgram/nova-3",
+        },
+        language: "auto",
+        audio: new Uint8Array([9]),
+        mime,
+        fetchImpl: async (url, init) => {
+          seen = { url: String(url), init: init ?? {} }
+          return new Response(
+            JSON.stringify({
+              result: {
+                results: { channels: [{ alternatives: [{ transcript: "ok" }] }] },
+              },
+            }),
+            { status: 200 },
+          )
+        },
+      })
+      const call = seen as unknown as { url: string; init: RequestInit } | null
+      const parsed = new URL(call?.url ?? "")
+      expect(parsed.searchParams.get("language")).toBe("multi")
+      const headers = new Headers(call?.init.headers)
+      expect(headers.get("content-type")).toBe(expected)
     }
-    expect(body.audio).toEqual([4, 5])
-    expect(body.language).toBe("fr")
-    expect(body.smart_format).toBe(true)
-    expect(body.punctuate).toBe(true)
+  })
+
+  test("runStt redacts secret tokens echoed in upstream error bodies", async () => {
+    const leaked = "sk-proj-1234567890abcdefghijklmnop"
+    let err: Error | null = null
+    try {
+      await runStt({
+        config: {
+          provider: "cloudflare-stt",
+          apiKey: "tok",
+          accountId: "acc",
+          model: "@cf/openai/whisper-large-v3-turbo",
+        },
+        language: "en",
+        audio: new Uint8Array([1]),
+        mime: "audio/webm",
+        fetchImpl: async () =>
+          new Response(`rejected token ${leaked}`, { status: 400 }),
+      })
+    } catch (caught) {
+      err = caught as Error
+    }
+    expect(err?.message).toContain("Cloudflare Workers AI failed (400)")
+    expect(err?.message).not.toContain(leaked)
   })
 
   test("runStt posts multipart to groq with a normalized language", async () => {

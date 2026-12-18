@@ -169,12 +169,178 @@ test("TTL, automatic backoff, malformed and secret-bearing pages, hard stale exp
     setSystemTime(at + 86400000)
     expect(await read()).toMatchObject({
       status: "failed",
+      error: "upstream",
       models: [],
       updatedAt: null,
     })
   }))
 
-for (const status of [401, 403])
+test("failure classification covers rate_limited, invalid, timeout, network and never logs secrets", async () => {
+  const db = openDatabase(":memory:")
+  const server = createServer(
+    db,
+    {} as never,
+    "127.0.0.1",
+    new EventHub(async () => null),
+    { port: 0 },
+  )
+  const http = globalThis.fetch
+  const realWarn = console.warn
+  const warnings: string[] = []
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(" "))
+  }
+  let nextFetch: () => Promise<Response> = async () =>
+    new Response("secret-rate-limit", { status: 429 })
+  try {
+    db.createUser({
+      id: "u",
+      role: "user",
+      email: "u@example.org",
+      createdAt: 1,
+      passwordHash: "unused",
+      disabled: false,
+      mustChangePassword: false,
+      marketplaceApiKey: null,
+    })
+    db.createSession({
+      id: "s",
+      userId: "u",
+      tokenHash: sha256("test"),
+      expiresAt: Date.now() + 172800000,
+    })
+    db.setUserKey("u", "openai", {
+      apiKey: "old-secret",
+      baseUrl: "",
+      accountId: "",
+      gatewayId: "",
+      gatewaySlug: "",
+      gatewayToken: "",
+    })
+    globalThis.fetch = Object.assign(
+      async () => nextFetch(),
+      { preconnect: http.preconnect },
+    )
+    const read = async () => {
+      const r = await http(
+        `http://127.0.0.1:${server.port}/api/model-inventory?kind=image&provider=openai&scope=personal`,
+        { headers: { cookie: "ob_session=test" } },
+      )
+      expect(r.status).toBe(200)
+      const body = await r.text()
+      expect(body).not.toContain("secret")
+      return JSON.parse(body)
+    }
+    expect(await read()).toMatchObject({
+      status: "failed",
+      error: "rate_limited",
+    })
+    setSystemTime(Date.now() + 31000)
+    nextFetch = async () => new Response("{secret-broken-json")
+    expect(await read()).toMatchObject({
+      status: "failed",
+      error: "invalid",
+    })
+    setSystemTime(Date.now() + 31000)
+    nextFetch = async () => {
+      const err = new Error("secret-timeout-detail")
+      err.name = "TimeoutError"
+      throw err
+    }
+    expect(await read()).toMatchObject({
+      status: "failed",
+      error: "timeout",
+    })
+    setSystemTime(Date.now() + 31000)
+    nextFetch = async () => {
+      throw new Error("Invalid TLS handshake secret-net-detail")
+    }
+    expect(await read()).toMatchObject({
+      status: "failed",
+      error: "network",
+    })
+    expect(warnings.length).toBe(4)
+    for (const line of warnings) {
+      expect(line).not.toContain("secret")
+    }
+  } finally {
+    setSystemTime()
+    console.warn = realWarn
+    globalThis.fetch = http
+    server.stop(true)
+    db.close()
+  }
+})
+
+test("invalid Cloudflare account ID reports invalid_account without hitting network", async () => {
+  const db = openDatabase(":memory:")
+  const server = createServer(
+    db,
+    {} as never,
+    "127.0.0.1",
+    new EventHub(async () => null),
+    { port: 0 },
+  )
+  const http = globalThis.fetch
+  let externalCalls = 0
+  try {
+    db.createUser({
+      id: "u",
+      role: "user",
+      email: "u@example.org",
+      createdAt: 1,
+      passwordHash: "unused",
+      disabled: false,
+      mustChangePassword: false,
+      marketplaceApiKey: null,
+    })
+    db.createSession({
+      id: "s",
+      userId: "u",
+      tokenHash: sha256("test"),
+      expiresAt: Date.now() + 3600_000,
+    })
+    db.setUserKey("u", "cloudflare", {
+      apiKey: "cf-secret-token",
+      accountId: "../bad-account",
+      gatewayId: "",
+      gatewaySlug: "",
+      gatewayToken: "",
+      baseUrl: "",
+    })
+    globalThis.fetch = Object.assign(
+      async () => {
+        externalCalls++
+        throw new Error("should not fetch")
+      },
+      { preconnect: http.preconnect },
+    )
+    const res = await http(
+      `http://127.0.0.1:${server.port}/api/model-inventory?scope=personal&kind=stt&provider=cloudflare-stt`,
+      { headers: { cookie: "ob_session=test" } },
+    )
+    expect(res.status).toBe(200)
+    expect(await res.json()).toEqual({
+      status: "failed",
+      error: "invalid_account",
+      models: [],
+      updatedAt: null,
+      source: "vault",
+      hasVaultKey: true,
+      hasAccountId: true,
+    })
+    expect(externalCalls).toBe(0)
+  } finally {
+    globalThis.fetch = http
+    server.stop(true)
+    db.close()
+  }
+})
+
+for (const [status, expectedError] of [
+  [401, "unauthorized"],
+  [403, "forbidden"],
+] as const)
   test(`upstream ${status} invalidates both caches even inside TTL`, () =>
     exercise(async ({ read, calls, reply }) => {
       expect((await read()).status).toBe("live")
@@ -183,6 +349,7 @@ for (const status of [401, 403])
         source: "vault",
         hasVaultKey: true,
         status: "failed",
+        error: expectedError,
         hasAccountId: false,
         models: [],
         updatedAt: null,
@@ -192,7 +359,7 @@ for (const status of [401, 403])
       expect(calls.length).toBe(2)
       setSystemTime(Date.now() + 31000)
       reply(() => new Response("secret", { status: 503 }))
-      expect(await read()).toEqual(failed)
+      expect(await read()).toEqual({ ...failed, error: "upstream" })
       expect(calls.length).toBe(3)
     }))
 
