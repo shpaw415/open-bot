@@ -1096,18 +1096,34 @@ case "$cmd" in
     fi
     dir="$CREATE_ROOT/$name"
     [ ! -e "$dir" ] || { echo "ob-plugin: $dir already exists" >&2; exit 2; }
-    repo_hint="OWNER/$name"
+    gh_account=""
+    if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+      gh_candidate=$(gh api user -q .login 2>/dev/null || echo "")
+      if printf '%s' "$gh_candidate" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'; then
+        gh_account="$gh_candidate"
+      fi
+    fi
+    market_author=""
+    if author_out=$(curl -fsS --connect-timeout 2 -m 3 -H "Authorization: Bearer $TOKEN" \
+      "$BASE/api/plugins/marketplace/author" 2>/dev/null); then
+      market_author=$(printf '%s' "$author_out" | jq -r '(.author // "") | select(type == "string") | gsub("[[:cntrl:]]+"; " ") | sub("^ +"; "") | sub(" +$"; "") | .[0:64] | sub(" +$"; "")' 2>/dev/null || echo "")
+      if [ "$(printf '%s' "$market_author" | tr '[:upper:]' '[:lower:]')" = "open-bot agent" ]; then
+        market_author=""
+      fi
+    fi
+    author_hint="${market_author:-${gh_account:-open-bot agent}}"
+    repo_hint="${gh_account:-OWNER}/$name"
     schema="/home/agent/.config/opencode/skills/plugin/open-bot.plugin.schema.json"
     stage=$(mktemp -d)
     trap 'rm -rf "$stage"' EXIT
-    jq -n --arg id "$name" --arg repo "$repo_hint" --arg schema "$schema" \
+    jq -n --arg id "$name" --arg author "$author_hint" --arg repo "$repo_hint" --arg schema "$schema" \
       '{
         "$schema": $schema,
         id: $id,
         name: $id,
         version: "0.1.0",
         description: "What this plugin does for the agent.",
-        author: "open-bot agent",
+        author: $author,
         repo: $repo,
         category: "utilities",
         tags: [],
@@ -1825,6 +1841,7 @@ EOF
     fi
     # (2) Identity echo: publish as the authenticated GitHub account — on a
     # bot account a guessed OWNER name publishes under the wrong identity.
+    account=""
     if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
       account=$(gh api user -q .login 2>/dev/null || echo "")
       if [ -n "$account" ]; then
@@ -1884,7 +1901,7 @@ EOF
           git -C "$dir" config user.email >/dev/null 2>&1 ||
             git -C "$dir" config user.email "agent@open-bot.local"
           git -C "$dir" config user.name >/dev/null 2>&1 ||
-            git -C "$dir" config user.name "open-bot agent"
+            git -C "$dir" config user.name "${account:-open-bot agent}"
           if ! git -C "$dir" diff --cached --quiet 2>/dev/null; then
             git -C "$dir" commit -m "v$version" >/dev/null
           fi
@@ -2156,6 +2173,11 @@ EOF
     if [ "$tag_ok" -eq 0 ]; then
       echo "release tag: v$version missing (push the tag + release before publishing)"
       problems=1
+    fi
+    author=$(jq -r '(.author // "")' "$file" 2>/dev/null || echo "")
+    author_norm=$(printf '%s' "$author" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    if [ "$author_norm" = "open-bot agent" ]; then
+      echo 'warning: manifest author is still the default "open-bot agent" — set it to your username before publishing'
     fi
     # Soft advisory: a plugin that needs configuration should tell the
     # installing agent how to walk the user through it.

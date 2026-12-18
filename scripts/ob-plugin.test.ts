@@ -3587,3 +3587,145 @@ test("ob-plugin new scaffold server handles OPTIONS, CORS on all responses, froz
     rmSync(home, { recursive: true, force: true })
   }
 }, 25_000)
+
+test("ob-plugin new resolves author from marketplace account name, then gh login, then placeholder", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-author-"))
+  try {
+    const bin = join(home, "bin")
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+case "$*" in
+  */api/plugins/marketplace/author*)
+    printf '%s\\n' "\${MARKET_AUTHOR_JSON:-{\\"author\\":null}}"
+    ;;
+  */api/projects*)
+    printf '%s\\n' '{"project":{"id":"p1","name":"demo","path":"/x","category":"plugins"}}'
+    ;;
+  *)
+    printf '%s\\n' '{}'
+    ;;
+esac
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    writeFileSync(
+      join(bin, "gh"),
+      `#!/bin/sh
+if [ "$1" = "auth" ] && [ "$2" = "status" ]; then
+  [ -n "$FAKE_GH_LOGIN" ] && exit 0 || exit 1
+fi
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then
+  printf '%s\\n' "$FAKE_GH_LOGIN"
+  exit 0
+fi
+exit 1
+`,
+    )
+    chmodSync(join(bin, "gh"), 0o755)
+
+    // 1. Marketplace account name wins for author; gh login populates repo
+    const r1 = await run(home, ["new", "first-app"], bin, {
+      MARKET_AUTHOR_JSON: '{"author":"alice-market"}',
+      FAKE_GH_LOGIN: "alice-gh",
+    })
+    expect(r1.code).toBe(0)
+    expect(r1.stderr).toBe("")
+    const m1 = JSON.parse(
+      readFileSync(
+        join(home, "plugins-create/first-app/open-bot.plugin.json"),
+        "utf8",
+      ),
+    )
+    expect(m1.author).toBe("alice-market")
+    expect(m1.repo).toBe("alice-gh/first-app")
+
+    // 2. When marketplace author is null, gh login fills both author and repo
+    const r2 = await run(home, ["new", "second-app"], bin, {
+      MARKET_AUTHOR_JSON: '{"author":null}',
+      FAKE_GH_LOGIN: "bob-gh",
+    })
+    expect(r2.code).toBe(0)
+    const m2 = JSON.parse(
+      readFileSync(
+        join(home, "plugins-create/second-app/open-bot.plugin.json"),
+        "utf8",
+      ),
+    )
+    expect(m2.author).toBe("bob-gh")
+    expect(m2.repo).toBe("bob-gh/second-app")
+
+    // 3. When neither is available, falls back to placeholder
+    const r3 = await run(home, ["new", "third-app"], bin, {
+      MARKET_AUTHOR_JSON: '{"author":null}',
+      FAKE_GH_LOGIN: "",
+    })
+    expect(r3.code).toBe(0)
+    const m3 = JSON.parse(
+      readFileSync(
+        join(home, "plugins-create/third-app/open-bot.plugin.json"),
+        "utf8",
+      ),
+    )
+    expect(m3.author).toBe("open-bot agent")
+    expect(m3.repo).toBe("OWNER/third-app")
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+test("ob-plugin doctor warns when manifest author is still 'open-bot agent'", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-doctor-author-"))
+  try {
+    const bin = join(home, "bin")
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(
+      join(bin, "curl"),
+      `#!/bin/sh
+case "$*" in
+  */api/plugins/validate*) printf '%s\\n' '{"ok":true}' ;;
+  *) exit 0 ;;
+esac
+`,
+    )
+    chmodSync(join(bin, "curl"), 0o755)
+    const dir = join(home, "plugins-create/author-check")
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(
+      join(dir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "author-check",
+        name: "Author Check",
+        version: "1.0.0",
+        description: "Check author warning.",
+        author: "open-bot agent",
+        repo: "octocat/author-check",
+        category: "utilities",
+        tags: [],
+      }),
+    )
+    const warned = await run(home, ["doctor", dir], bin)
+    expect(warned.stdout).toContain(
+      'warning: manifest author is still the default "open-bot agent"',
+    )
+
+    writeFileSync(
+      join(dir, "open-bot.plugin.json"),
+      JSON.stringify({
+        id: "author-check",
+        name: "Author Check",
+        version: "1.0.0",
+        description: "Check author warning.",
+        author: "octocat",
+        repo: "octocat/author-check",
+        category: "utilities",
+        tags: [],
+      }),
+    )
+    const clean = await run(home, ["doctor", dir], bin)
+    expect(clean.stdout).not.toContain('still the default "open-bot agent"')
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

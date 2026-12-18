@@ -1689,6 +1689,36 @@ export function handlePlugins(
     return json({ ok: true })
   }
 
+  // Resolve the publishing user's marketplace account display name for plugin
+  // scaffolding. Uses only the user's personal obm_ key and fails open to null
+  // when unset, offline, or unsupported by an older marketplace.
+  if (path === "/api/plugins/marketplace/author" && req.method === "GET") {
+    const key = userMarketKey(db, user.id)
+    if (!key || marketplaceUrl === "") return json({ author: null })
+    return fetch(`${marketplaceUrl}/api/auth/me`, {
+      headers: { authorization: `Bearer ${key}` },
+      signal: AbortSignal.timeout(3_000),
+    })
+      .then(async (response) => {
+        if (!response.ok) return json({ author: null })
+        const body = (await response.json().catch(() => null)) as {
+          user?: { name?: unknown }
+        } | null
+        const raw =
+          typeof body?.user?.name === "string"
+            ? body.user.name
+                .replace(/[\x00-\x1f\x7f]+/g, " ")
+                .trim()
+                .slice(0, 64)
+                .trim()
+            : ""
+        const author =
+          raw && raw.toLowerCase() !== "open-bot agent" ? raw : null
+        return json({ author })
+      })
+      .catch(() => json({ author: null }))
+  }
+
   if (path === "/api/plugins/market" && req.method === "GET") {
     const query = new URLSearchParams()
     const q = url.searchParams.get("q")?.trim()

@@ -11,6 +11,7 @@ The scaffold writes `open-bot.plugin.json` for you; edit it in place. Unknown fi
 ## Field discipline
 
 - **`id` / `name` / `description`**: `id` is the permanent slug (matches the folder and repo name). The description is written for the person picking the plugin in search results — what it does, one sentence.
+- **`author` / `repo`**: `ob-plugin new` fills `author` from the user's marketplace account name (falling back to their GitHub username) and `repo` from their GitHub account. Never leave `"open-bot agent"` or `OWNER/<slug>` in a published manifest — set `author` to the creator's username (or organization name when intentional).
 - **`version`**: semver (`1.0.0`) for stable, a short tag (`beta-1`) while iterating on the dev channel. The git release tag is `v<version>` and must match at publish time.
 - **`compatibility`**: `{ minApiVersion: "1.1.0", maxApiVersion?: "..." }`. Current platform API is `1.1.0`; any plugin importing `@open-bot/plugin-server` **must** declare `minApiVersion >= "1.1.0"` (`ob-plugin doctor` fails otherwise). Optional `maxApiVersion` caps host API versions when required (must be `>= minApiVersion`).
 - **`skills[]`**: `{name, description, body, group?}`. `description` is the load trigger — write *when to load this*, because the agent picks skills by it. Keep `body` a lean procedure (see `shape.md`).

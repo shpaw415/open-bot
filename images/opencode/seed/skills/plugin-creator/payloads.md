@@ -98,7 +98,7 @@ In an `@open-bot/plugin-server` plugin (`server.md`), import `existsSync` from `
   "name": "Lazy demo",
   "version": "0.1.0",
   "description": "Example: the page imports a vendor renderer from a second files[] payload.",
-  "author": "open-bot agent",
+  "author": "OWNER",
   "repo": "OWNER/lazy-demo",
   "category": "utilities",
   "tags": [],

@@ -1,0 +1,282 @@
+import { Database } from "bun:sqlite"
+import { describe, expect, test } from "bun:test"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import type { PluginManifest } from "@open-bot/plugin-kit"
+import { onRequestGet as authMe } from "../actions/api/auth/me"
+import { onRequestPost as publishPlugin } from "../actions/api/publish"
+import { createSession, SESSION_COOKIE, sha256Hex } from "./auth"
+import { getPluginRow, getVersionRow } from "./db"
+import {
+  DEFAULT_AGENT_AUTHOR,
+  isPlaceholderAuthor,
+  normalizeAuthorName,
+  repoOwner,
+  resolvePublishAuthor,
+} from "./publish-author"
+import { fakeAi, PASS, withNetwork } from "./review-test-support"
+
+class SqliteD1 {
+  constructor(readonly raw: Database) {}
+  prepare(sql: string) {
+    const exec = (...params: unknown[]) => {
+      const stmt = this.raw.prepare(sql)
+      const runMeta = () => stmt.run(...(params as never[]))
+      return {
+        first: async <T>() =>
+          (stmt.all(...(params as never[]))[0] as T | undefined) ?? null,
+        all: async <T>() => ({
+          results: stmt.all(...(params as never[])) as T[],
+        }),
+        run: async () => ({ meta: { changes: runMeta().changes } }),
+      }
+    }
+    return {
+      ...exec(),
+      bind: (...params: unknown[]) => exec(...params),
+    }
+  }
+}
+
+function openDb() {
+  const raw = new Database(":memory:")
+  const dir = join(import.meta.dir, "../../migrations")
+  for (const file of readdirSync(dir).sort()) {
+    if (file.endsWith(".sql")) {
+      raw.exec(readFileSync(join(dir, file), "utf8"))
+    }
+  }
+  return { raw, db: new SqliteD1(raw) as unknown as D1Database }
+}
+
+async function seedKey(
+  raw: Database,
+  userId: string,
+  name: string | null,
+  email: string | null,
+  rawKey: string,
+  revokedAt: number | null = null,
+) {
+  raw
+    .prepare(
+      `INSERT OR REPLACE INTO market_users (id, email, name, created_at, last_login_at)
+       VALUES (?, ?, ?, 1, 1)`,
+    )
+    .run(userId, email, name)
+  raw
+    .prepare(
+      `INSERT INTO api_keys (id, user_id, key_hash, key_hint, label, created_at, revoked_at)
+       VALUES (?, ?, ?, ?, 'default', 1, ?)`,
+    )
+    .run(
+      `key_${userId}_${revokedAt ?? 0}`,
+      userId,
+      await sha256Hex(rawKey),
+      rawKey.slice(-4),
+      revokedAt,
+    )
+}
+
+const baseManifest: PluginManifest = {
+  id: "demo-plugin",
+  name: "Demo Plugin",
+  version: "1.0.0",
+  description: "Demo plugin for author tests.",
+  author: DEFAULT_AGENT_AUTHOR,
+  repo: "octocat/demo-plugin",
+  category: "utilities",
+  tags: [],
+}
+
+describe("publish author resolution", () => {
+  test("detects placeholder and normalizes names", () => {
+    expect(isPlaceholderAuthor("open-bot agent")).toBe(true)
+    expect(isPlaceholderAuthor("  Open-Bot Agent  ")).toBe(true)
+    expect(isPlaceholderAuthor("open-bot")).toBe(false)
+    expect(normalizeAuthorName("  alice\n\tdev  ")).toBe("alice dev")
+    expect(normalizeAuthorName("open-bot agent")).toBeNull()
+    expect(normalizeAuthorName("a".repeat(80))).toBe("a".repeat(64))
+    expect(repoOwner("octocat/demo")).toBe("octocat")
+    expect(repoOwner("OWNER/demo")).toBeNull()
+  })
+
+  test("prefers marketplace account name, then repo owner, and preserves explicit authors", async () => {
+    const { raw, db } = openDb()
+    raw
+      .prepare(
+        "INSERT INTO market_users (id, email, name, created_at, last_login_at) VALUES (?, ?, ?, 1, 1)",
+      )
+      .run("u1", "alice@example.com", "alice-market")
+    raw
+      .prepare(
+        "INSERT INTO market_users (id, email, name, created_at, last_login_at) VALUES (?, ?, ?, 1, 1)",
+      )
+      .run("u2", "bob@example.com", null)
+    raw
+      .prepare(
+        "INSERT INTO market_users (id, email, name, created_at, last_login_at) VALUES (?, ?, ?, 1, 1)",
+      )
+      .run("u3", "agent@example.com", "open-bot agent")
+
+    expect(
+      (await resolvePublishAuthor(db, baseManifest, "u1")).author,
+    ).toBe("alice-market")
+    expect(
+      (await resolvePublishAuthor(db, baseManifest, "u2")).author,
+    ).toBe("octocat")
+    expect(
+      (await resolvePublishAuthor(db, baseManifest, "u3")).author,
+    ).toBe("octocat")
+    expect(
+      (await resolvePublishAuthor(db, baseManifest, null)).author,
+    ).toBe("octocat")
+    expect(
+      (
+        await resolvePublishAuthor(
+          db,
+          { ...baseManifest, repo: "OWNER/demo-plugin" },
+          null,
+        )
+      ).author,
+    ).toBe(DEFAULT_AGENT_AUTHOR)
+    expect(
+      (
+        await resolvePublishAuthor(
+          db,
+          { ...baseManifest, author: "open-bot" },
+          "u1",
+        )
+      ).author,
+    ).toBe("open-bot")
+  })
+})
+
+describe("POST /api/publish author stamping", () => {
+  test("replaces 'open-bot agent' with marketplace account name, falls back to repo owner, and preserves explicit authors", async () => {
+    const { raw, db } = openDb()
+    const aliceKey = "obm_alice_key_12345678901234567890"
+    const bobKey = "obm_bob_key_1234567890123456789012"
+    await seedKey(raw, "alice", "alice-market", "alice@example.com", aliceKey)
+    await seedKey(raw, "bob", null, "bob@example.com", bobKey)
+
+    const { env: aiEnv } = fakeAi([PASS, PASS, PASS, PASS, PASS, PASS, PASS, PASS])
+    const env = {
+      DB: db,
+      AI: aiEnv.AI,
+      MARKETPLACE_TOKEN: "instance-secret",
+    } as unknown as Env
+
+    const callPublish = (manifest: PluginManifest, token: string) =>
+      publishPlugin({
+        request: new Request("http://127.0.0.1/api/publish", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ manifest }),
+        }),
+        env,
+      } as unknown as EventContext<Env, never, never>)
+
+    await withNetwork(
+      async () => new Response("", { status: 404 }),
+      async () => {
+        // 1. Account with name -> replaces placeholder on listing and version manifest
+        const r1 = await callPublish(baseManifest, aliceKey)
+        expect(r1.status).toBe(200)
+        expect((await getPluginRow(db, "demo-plugin"))?.author).toBe(
+          "alice-market",
+        )
+        const v1 = await getVersionRow(db, "demo-plugin", "1.0.0")
+        expect(JSON.parse(v1?.manifest ?? "{}").author).toBe("alice-market")
+
+        // 2. Republishing owned plugin via instance token still resolves owner's account name
+        const r1b = await callPublish(
+          { ...baseManifest, version: "1.0.1" },
+          "instance-secret",
+        )
+        expect(r1b.status).toBe(200)
+        expect((await getPluginRow(db, "demo-plugin"))?.author).toBe(
+          "alice-market",
+        )
+
+        // 3. Account without name -> falls back to GitHub repo owner (never leaks email)
+        const r2 = await callPublish(
+          {
+            ...baseManifest,
+            id: "bob-plugin",
+            repo: "bob-gh/bob-plugin",
+          },
+          bobKey,
+        )
+        expect(r2.status).toBe(200)
+        expect((await getPluginRow(db, "bob-plugin"))?.author).toBe("bob-gh")
+
+        // 4. Explicit custom author -> preserved verbatim
+        const r3 = await callPublish(
+          {
+            ...baseManifest,
+            id: "org-plugin",
+            author: "open-bot",
+            repo: "shpaw415/org-plugin",
+          },
+          aliceKey,
+        )
+        expect(r3.status).toBe(200)
+        expect((await getPluginRow(db, "org-plugin"))?.author).toBe("open-bot")
+      },
+    )
+  })
+})
+
+describe("GET /api/auth/me", () => {
+  test("accepts personal obm_ API keys without exposing email and rejects instance/revoked keys", async () => {
+    const { raw, db } = openDb()
+    const liveKey = "obm_live_key_123456789012345678901"
+    const revokedKey = "obm_revoked_key_123456789012345678"
+    await seedKey(raw, "alice", "alice-market", "alice@example.com", liveKey)
+    await seedKey(
+      raw,
+      "alice",
+      "alice-market",
+      "alice@example.com",
+      revokedKey,
+      100,
+    )
+    const session = await createSession(db, "alice")
+    const env = { DB: db, MARKETPLACE_TOKEN: "instance-secret" } as unknown as Env
+
+    const call = (headers: Record<string, string>) =>
+      authMe({
+        request: new Request("https://market.open-bot.app/api/auth/me", {
+          headers,
+        }),
+        env,
+      } as unknown as EventContext<Env, never, never>)
+
+    const byKey = await call({ authorization: `Bearer ${liveKey}` })
+    expect(byKey.status).toBe(200)
+    expect(await byKey.json()).toEqual({
+      user: { userId: "alice", name: "alice-market" },
+    })
+
+    const bySession = await call({ cookie: `${SESSION_COOKIE}=${session}` })
+    expect(bySession.status).toBe(200)
+    expect(await bySession.json()).toEqual({
+      user: {
+        userId: "alice",
+        email: "alice@example.com",
+        name: "alice-market",
+      },
+    })
+
+    expect(
+      (await call({ authorization: `Bearer ${revokedKey}` })).status,
+    ).toBe(401)
+    expect(
+      (await call({ authorization: "Bearer instance-secret" })).status,
+    ).toBe(401)
+    expect((await call({})).status).toBe(401)
+  })
+})

@@ -205,4 +205,62 @@ describe.skipIf(!run)("publish relay", () => {
     expect(error).toMatchObject({ status: 403, code: "marketplace_error" })
     expect(error.message).toBe("not the owner")
   })
+
+  test("GET /api/plugins/marketplace/author uses only the user's personal key and fails open", async () => {
+    const req = () =>
+      handlePlugins(
+        new Request("http://control.test/api/plugins/marketplace/author"),
+        new URL("http://control.test/api/plugins/marketplace/author"),
+        db,
+        user(),
+        { emit: () => {} },
+        undefined,
+        true,
+      )
+
+    let calls = 0
+    globalThis.fetch = (async () => {
+      calls += 1
+      return Response.json({ user: { name: "should-not-use-instance-key" } })
+    }) as unknown as typeof fetch
+
+    // Instance key is set in beforeEach, personal user key is unset -> no network call.
+    const unset = await req()
+    expect(unset?.status).toBe(200)
+    expect(await unset?.json()).toEqual({ author: null })
+    expect(calls).toBe(0)
+
+    const userKey = `obm_${"u".repeat(32)}`
+    db.setMarketplaceKey(user().id, userKey)
+    let authHeader = ""
+    let requestedUrl = ""
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      requestedUrl = String(input)
+      authHeader = String(
+        (init?.headers as Record<string, string> | undefined)?.authorization ??
+          "",
+      )
+      return Response.json({
+        user: { userId: "m1", name: "  alice-market \n" },
+      })
+    }) as unknown as typeof fetch
+
+    const ok = await req()
+    expect(ok?.status).toBe(200)
+    expect(await ok?.json()).toEqual({ author: "alice-market" })
+    expect(requestedUrl).toBe(`${marketplaceUrl}/api/auth/me`)
+    expect(authHeader).toBe(`Bearer ${userKey}`)
+
+    // Placeholder name and upstream failure both fail open to null.
+    globalThis.fetch = (async () =>
+      Response.json({
+        user: { userId: "m1", name: "open-bot agent" },
+      })) as unknown as typeof fetch
+    expect(await (await req())?.json()).toEqual({ author: null })
+
+    globalThis.fetch = (async () => {
+      throw new Error("offline")
+    }) as unknown as typeof fetch
+    expect(await (await req())?.json()).toEqual({ author: null })
+  })
 })

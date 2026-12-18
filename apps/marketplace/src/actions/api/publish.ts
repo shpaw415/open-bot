@@ -8,6 +8,7 @@ import {
 import { marketplaceWriteAuth, touchApiKey } from "../../lib/auth"
 import { getPluginRow, getVersionRow, pluginFromRow } from "../../lib/db"
 import { revalidatePluginPage } from "../../lib/page-cache"
+import { resolvePublishAuthor } from "../../lib/publish-author"
 import { inlineReadmeImages } from "../../lib/readme-images"
 import { publishOwnerAllowed, shouldQueueReview } from "../../lib/review-state"
 import {
@@ -63,20 +64,7 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
       { status: 400 },
     )
   }
-  const manifest: PluginManifest = result.manifest
-  // The reviewer reads at most REVIEW_MANIFEST_CHARS of manifest JSON
-  // (security-relevant fields first) — a manifest past that window would
-  // ship content no reviewer ever saw. (Payload bytes are enforced per-file
-  // and in total at review time, against the real tarball.)
-  if (JSON.stringify(manifest).length > REVIEW_MANIFEST_CHARS) {
-    return Response.json(
-      {
-        error: `manifest is ${JSON.stringify(manifest).length} chars; the security review window is ${REVIEW_MANIFEST_CHARS} — trim skills, personas, tools, or cron content`,
-      },
-      { status: 400 },
-    )
-  }
-  const existing = await getPluginRow(DB, manifest.id)
+  const existing = await getPluginRow(DB, result.manifest.id)
   if (
     !publishOwnerAllowed(
       Boolean(existing),
@@ -87,6 +75,23 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
     return Response.json(
       { error: "not the plugin owner", code: "plugin_owner" },
       { status: 403 },
+    )
+  }
+  const manifest: PluginManifest = await resolvePublishAuthor(
+    DB,
+    result.manifest,
+    writer.userId ?? existing?.owner_user_id ?? null,
+  )
+  // The reviewer reads at most REVIEW_MANIFEST_CHARS of manifest JSON
+  // (security-relevant fields first) — a manifest past that window would
+  // ship content no reviewer ever saw. (Payload bytes are enforced per-file
+  // and in total at review time, against the real tarball.)
+  if (JSON.stringify(manifest).length > REVIEW_MANIFEST_CHARS) {
+    return Response.json(
+      {
+        error: `manifest is ${JSON.stringify(manifest).length} chars; the security review window is ${REVIEW_MANIFEST_CHARS} — trim skills, personas, tools, or cron content`,
+      },
+      { status: 400 },
     )
   }
   const notes =
