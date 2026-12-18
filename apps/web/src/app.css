@@ -376,6 +376,7 @@ body,
   display: flex;
   flex-direction: column;
   gap: 1px;
+  flex-shrink: 0;
 }
 
 .ob-side-group-label {
@@ -389,6 +390,7 @@ body,
 
 .ob-side-link {
   display: block;
+  flex-shrink: 0;
   padding: 5px 10px;
   margin: 0 0 0 6px;
   border-left: 2px solid transparent;
