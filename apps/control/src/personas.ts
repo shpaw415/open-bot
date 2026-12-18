@@ -42,6 +42,7 @@ export type PersonaView = {
   instruction: string
   builtin: boolean
   plugin?: PluginOrigin
+  teamPack?: string
   // Base allowlists (null = all). The Extra fields extend a plugin-owned
   // base list; the Effective fields are the pre-merged restrictions (null =
   // unrestricted, [] = everything blocked) so UI and CLI never re-derive the

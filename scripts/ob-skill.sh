@@ -11,8 +11,8 @@ TOKEN="${OPEN_BOT_LLM_TOKEN:?OPEN_BOT_LLM_TOKEN is not set}"
 usage() {
   cat >&2 <<'EOF'
 Usage:
-  ob-skill list [--scope personal|company|project] [--project SLUG]
-  ob-skill get NAME [--scope personal|company|project] [--project SLUG] [--json]
+  ob-skill list [--scope personal|company|project|pack] [--project SLUG]
+  ob-skill get NAME [--scope personal|company|project|pack] [--project SLUG] [--json]
   ob-skill save NAME --description "one line" (--file FILE|- | --body TEXT)
                       [--group LABEL] [--scope personal|company|project] [--project SLUG]
   ob-skill rename OLD NEW [--scope personal|company|project] [--project SLUG]
@@ -259,16 +259,21 @@ case "$cmd" in
     out=$(request GET "/api/skills$(scope_query "?")")
     fail_on_error "$out"
     if [ "$(printf '%s' "$out" | jq -r '.partial // false')" = "true" ]; then
-      echo "ob-skill: partial catalog — showing durable pending skills while OpenViking is unavailable" >&2
+      partial_note=$(printf '%s' "$out" | jq -r '.note // "showing durable pending skills while OpenViking is unavailable"')
+      echo "ob-skill: partial catalog — $partial_note" >&2
     fi
     printf '%s' "$out" | jq -r '.skills[]
       | (if .seed then "[seed] "
+         elif .teamPack then "[pack:" + (.teamPack.name // .teamPack.id // "pack") + "] "
          elif .plugin then "[plugin:" + (if (.plugin | type) == "object" then (.plugin.id // .plugin.name // "plugin") else .plugin end) + "] "
          elif .scope == "company" then "[company] "
          elif .scope == "project" then "[project:" + (.projectSlug // "project") + "] "
          else "" end)
         + .name
         + (if (.description // "") == "" then "" else " — " + .description end)
+        + (if .teamPack and (((.aliases // [])[0] // .runtimeName // "") != "")
+           then "  (ref: " + ((.aliases // [])[0] // .runtimeName) + ")"
+           else "" end)
         + (if .group then "  (group: " + .group + ")" else "" end)'
     ;;
   get)

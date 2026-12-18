@@ -253,6 +253,7 @@ import {
   collectPluginCommands,
   collectPluginMentionSources,
   detectMention,
+  disambiguateRefItems,
   mentionSuggestions,
   type PluginMentionSource,
   type RefItemView,
@@ -346,6 +347,18 @@ type ProjectMention = {
   name: string
   path: string
   createdAt?: number
+}
+type PackReferenceBundle = {
+  packs: RefItemView[]
+  docs: RefItemView[]
+  mcp: RefItemView[]
+  tours: RefItemView[]
+}
+const emptyPackRefs: PackReferenceBundle = {
+  packs: [],
+  docs: [],
+  mcp: [],
+  tours: [],
 }
 type ReportMention = {
   plugin: string
@@ -1793,6 +1806,10 @@ function Composer({
   sharedDraftRef,
   clearAcceptedRef,
   migrateDraft,
+  skills,
+  onEnsureSkills,
+  packRefs,
+  onEnsurePackRefs,
   projects,
   onEnsureProjects,
   reports,
@@ -1847,6 +1864,10 @@ function Composer({
   sharedDraftRef: { current: string }
   clearAcceptedRef: { current: ((expected: string) => void) | null }
   migrateDraft: string
+  skills: SkillSummary[]
+  onEnsureSkills: () => void
+  packRefs: PackReferenceBundle
+  onEnsurePackRefs: () => void
   projects: ProjectMention[]
   onEnsureProjects: () => void
   reports: ReportMention[]
@@ -1902,7 +1923,6 @@ function Composer({
   const [mentionHidden, setMentionHidden] = useState(false)
   const [slashHidden, setSlashHidden] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
-  const [skillList, setSkillList] = useState<SkillSummary[]>([])
   const [joinOpen, setJoinOpen] = useState(false)
   useBackLayer(joinOpen, () => setJoinOpen(false), { name: "menu" })
   const draftRef = useRef(draft)
@@ -1911,7 +1931,6 @@ function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const messageInputRef = useRef<HTMLInputElement | null>(null)
   const pendingCaretRef = useRef<number | null>(null)
-  const skillsRequestedRef = useRef(false)
   const [fieldFocused, setFieldFocused] = useState(false)
   const [recording, setRecording] = useState(false)
   const [recordMs, setRecordMs] = useState(0)
@@ -2140,14 +2159,6 @@ function Composer({
     }
   }, [sessionId, userId])
 
-  function ensureSkills() {
-    if (skillsRequestedRef.current) return
-    skillsRequestedRef.current = true
-    api<{ skills?: SkillSummary[] }>("/api/skills")
-      .then((body) => setSkillList(body.skills ?? []))
-      .catch(() => setSkillList([]))
-  }
-
   const [pluginMentionItems, setPluginMentionItems] = useState<
     Record<string, RefItemView[]>
   >({})
@@ -2214,17 +2225,24 @@ function Composer({
   const mentionSections = useMemo<RefSectionView[]>(
     () => [
       ...baseSections,
-      ...(skillList.length
+      ...(skills.length
         ? [
             {
               key: "skills",
               label: "Skills",
-              items: skillList.map(
-                (skill): RefItemView => ({
-                  id: skill.name,
-                  name: skill.name,
-                  description: skill.description,
-                }),
+              items: disambiguateRefItems(
+                skills.map(
+                  (skill): RefItemView => ({
+                    id:
+                      skill.runtimeName ??
+                      `${skill.scope ?? "personal"}:${skill.projectSlug ?? ""}:${skill.name}`,
+                    name: skill.name,
+                    description: skill.teamPack
+                      ? `Team pack · ${skill.teamPack.name}${skill.description ? ` — ${skill.description}` : ""}`
+                      : skill.description,
+                    aliases: skill.aliases,
+                  }),
+                ),
               ),
             },
           ]
@@ -2280,6 +2298,42 @@ function Composer({
             },
           ]
         : []),
+      ...(packRefs.packs.length
+        ? [
+            {
+              key: "packs",
+              label: "Team packs",
+              items: disambiguateRefItems(packRefs.packs),
+            },
+          ]
+        : []),
+      ...(packRefs.docs.length
+        ? [
+            {
+              key: "docs",
+              label: "Team documents",
+              items: disambiguateRefItems(packRefs.docs),
+            },
+          ]
+        : []),
+      ...(packRefs.mcp.length
+        ? [
+            {
+              key: "mcp",
+              label: "MCP servers",
+              items: disambiguateRefItems(packRefs.mcp),
+            },
+          ]
+        : []),
+      ...(packRefs.tours.length
+        ? [
+            {
+              key: "tours",
+              label: "Guided tours",
+              items: disambiguateRefItems(packRefs.tours),
+            },
+          ]
+        : []),
       ...pluginMentionSources.map((source) => ({
         key: source.section,
         label: source.label,
@@ -2288,10 +2342,11 @@ function Composer({
     ],
     [
       baseSections,
-      skillList,
+      skills,
       projects,
       reports,
       plugins,
+      packRefs,
       pluginMentionSources,
       pluginMentionItems,
     ],
@@ -2359,7 +2414,8 @@ function Composer({
       draftRef.current.slice(pos)
     pendingCaretRef.current = active.start + suggestion.complete.length
     setMentionHidden(false)
-    ensureSkills()
+    onEnsureSkills()
+    onEnsurePackRefs()
     onEnsureProjects()
     onEnsureReports()
     ensurePluginMentions()
@@ -2636,6 +2692,8 @@ function Composer({
               disabled={!running || sending || stopping}
               onFocus={() => {
                 setFieldFocused(true)
+                onEnsureSkills()
+                onEnsurePackRefs()
                 onEnsureProjects()
                 onEnsureReports()
                 ensurePluginMentions()
@@ -2660,7 +2718,8 @@ function Composer({
                 if (slashIndex !== 0) setSlashIndex(0)
                 if (mentionIndex !== 0) setMentionIndex(0)
                 if (el.value.includes("@")) {
-                  ensureSkills()
+                  onEnsureSkills()
+                  onEnsurePackRefs()
                   onEnsureProjects()
                   onEnsureReports()
                   ensurePluginMentions()
@@ -3139,6 +3198,12 @@ export function Workspace({
   const projectsRequestedRef = useRef(false)
   const [reportList, setReportList] = useState<ReportMention[]>([])
   const reportsRequestedRef = useRef(false)
+  const [skillList, setSkillList] = useState<SkillSummary[]>([])
+  const skillsRequestedRef = useRef(false)
+  const skillsSeqRef = useRef(0)
+  const [packRefs, setPackRefs] = useState<PackReferenceBundle>(emptyPackRefs)
+  const packRefsRequestedRef = useRef(false)
+  const packRefsSeqRef = useRef(0)
   // The open thread rides the URL (?thread=) like every app screen: a
   // deep link or reload starts on it, Back/Forward walk the threads the
   // user actually opened. localStorage stays only as the "last thread"
@@ -3785,6 +3850,45 @@ export function Workspace({
   }, [])
   useBackLayer(threadSelectMode, exitSelectMode, { name: "select-mode" })
 
+  // skills power @skills/ mentions in the composer (including team pack skills)
+  const loadSkills = useCallback(() => {
+    skillsRequestedRef.current = true
+    const seq = ++skillsSeqRef.current
+    api<{ skills?: SkillSummary[] }>("/api/skills")
+      .then((body) => {
+        if (seq !== skillsSeqRef.current) return
+        setSkillList(body.skills ?? [])
+      })
+      .catch(() => {
+        if (seq === skillsSeqRef.current) skillsRequestedRef.current = false
+      })
+  }, [])
+  const ensureSkills = useCallback(() => {
+    if (skillsRequestedRef.current) return
+    loadSkills()
+  }, [loadSkills])
+  // team pack references power @packs/, @docs/, @mcp/, and @tours/ mentions
+  const loadPackRefs = useCallback(() => {
+    packRefsRequestedRef.current = true
+    const seq = ++packRefsSeqRef.current
+    api<Partial<PackReferenceBundle>>("/api/team-packs/references")
+      .then((body) => {
+        if (seq !== packRefsSeqRef.current) return
+        setPackRefs({
+          packs: Array.isArray(body.packs) ? body.packs : [],
+          docs: Array.isArray(body.docs) ? body.docs : [],
+          mcp: Array.isArray(body.mcp) ? body.mcp : [],
+          tours: Array.isArray(body.tours) ? body.tours : [],
+        })
+      })
+      .catch(() => {
+        if (seq === packRefsSeqRef.current) packRefsRequestedRef.current = false
+      })
+  }, [])
+  const ensurePackRefs = useCallback(() => {
+    if (packRefsRequestedRef.current) return
+    loadPackRefs()
+  }, [loadPackRefs])
   // projects power @project(s)/ mentions in the composer and chat bubbles
   const ensureProjects = useCallback(() => {
     if (projectsRequestedRef.current) return
@@ -4008,13 +4112,36 @@ export function Workspace({
 
   useEffect(() => {
     return subscribe((event) => {
-      if (event.type !== "projects.changed") return
-      projectsRequestedRef.current = true
-      api<{ projects?: ProjectMention[] }>("/api/projects")
-        .then((body) => setProjectList(body.projects ?? []))
-        .catch(() => {})
+      if (
+        event.type === "projects.changed" ||
+        (event.type === "team.changed" && projectsRequestedRef.current)
+      ) {
+        projectsRequestedRef.current = true
+        api<{ projects?: ProjectMention[] }>("/api/projects")
+          .then((body) => setProjectList(body.projects ?? []))
+          .catch(() => {})
+      }
+      if (
+        event.type === "catalog.changed" ||
+        event.type === "team.changed" ||
+        event.type === "pack.notice"
+      ) {
+        if (skillsRequestedRef.current) loadSkills()
+        if (packRefsRequestedRef.current) loadPackRefs()
+      }
+      if (
+        event.type === "personas.changed" ||
+        event.type === "team.changed" ||
+        event.type === "pack.notice"
+      ) {
+        api<{ personas?: PersonaInfo[] }>("/api/personas")
+          .then((body) => {
+            if (body.personas) setPersonas(body.personas)
+          })
+          .catch(() => {})
+      }
     })
-  }, [subscribe])
+  }, [subscribe, loadSkills, loadPackRefs])
   // The team project memory catalog feeds the blank composer's pick, the
   // thread-menu binding dialog and the context-bar summary.
   const [vikingLoaded, setVikingLoaded] = useState(false)
@@ -4152,21 +4279,26 @@ export function Workspace({
           (persona): RefItemView => ({
             id: persona.id,
             name: persona.name,
-            description: persona.builtin
-              ? "built-in persona"
-              : "custom persona",
+            description: persona.teamPack
+              ? `Team pack · ${persona.teamPack}`
+              : persona.builtin
+                ? "built-in persona"
+                : "custom persona",
           }),
         ),
       },
       {
         key: "cron",
         label: "Cron jobs",
-        items: cronJobs.map(
-          (job): RefItemView => ({
-            id: job.id,
-            name: job.name,
-            description: `${job.enabled ? "" : "en pause · "}${cronSchedule(job)}`,
-          }),
+        items: disambiguateRefItems(
+          cronJobs.map(
+            (job): RefItemView => ({
+              id: job.id,
+              name: job.name,
+              aliases: job.aliases,
+              description: `${job.teamPack ? `Team pack · ${job.teamPack} · ` : ""}${job.enabled ? "" : "en pause · "}${cronSchedule(job)}`,
+            }),
+          ),
         ),
       },
     ],
@@ -7150,7 +7282,8 @@ export function Workspace({
   // @cron composer references stay fresh without the cron view
   useEffect(() => {
     return subscribe((event) => {
-      if (event.type === "cron.changed") scheduleCron()
+      if (event.type === "cron.changed" || event.type === "team.changed")
+        scheduleCron()
     })
   }, [subscribe, scheduleCron])
 
@@ -8588,6 +8721,10 @@ export function Workspace({
                     clearAcceptedRef={clearAcceptedRef}
                     starterRef={starterRef}
                     migrateDraft={migrateDraft}
+                    skills={skillList}
+                    onEnsureSkills={ensureSkills}
+                    packRefs={packRefs}
+                    onEnsurePackRefs={ensurePackRefs}
                     projects={projectList}
                     onEnsureProjects={ensureProjects}
                     reports={reportList}

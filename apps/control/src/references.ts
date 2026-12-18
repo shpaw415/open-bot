@@ -1,7 +1,18 @@
 import type { CronJob, Db, InstalledPlugin, User } from "@open-bot/db"
 import type { PluginManifest } from "@open-bot/plugin-kit"
-import { endpoint } from "./docker"
-import { listPersonas } from "./personas"
+import { endpoint, isRunning } from "./docker"
+import { names } from "./env"
+import {
+  activePackCronMap,
+  activePackDocuments,
+  activePackSkills,
+  activePackSummaries,
+  listReferenceMcp,
+  listReferenceTours,
+  packContentSummary,
+} from "./pack-references"
+import { managedPackDesktopSkillNames } from "./pack-resources-desktop"
+import { listPersonas, seedSkillDescriptions } from "./personas"
 import { composerNames } from "./plugin-names"
 import { pluginPageJson } from "./plugin-pages"
 import { slugifyName } from "./projects"
@@ -27,10 +38,16 @@ export type RefItem = {
   hint: string
   /** Extra names this item answers to (exact/partial/embedded like name). */
   aliases?: string[]
+  /** Disambiguated label shown when multiple items match a query. */
+  displayLabel?: string
 }
 
+export type RefSectionResult =
+  | RefItem[]
+  | { items: RefItem[]; partial?: boolean }
+
 export type RefSection = {
-  items: (db: Db, userId: string) => Promise<RefItem[]>
+  items: (db: Db, userId: string) => Promise<RefSectionResult>
 }
 
 export type RefMatch =
@@ -42,107 +59,355 @@ export type RefToken = { section: string; query: string }
 
 export const refSectionLabels: Record<string, string> = {
   personas: "persona",
+  persona: "persona",
   cron: "cron job",
   skills: "skill",
+  skill: "skill",
   projects: "project",
+  project: "project",
   reports: "plugin report",
   report: "plugin report",
   plugins: "plugin",
   plugin: "plugin",
+  packs: "team pack",
+  pack: "team pack",
+  docs: "team document",
+  doc: "team document",
+  documents: "team document",
+  document: "team document",
+  mcp: "MCP server",
+  tours: "guided tour",
+  tour: "guided tour",
 }
-async function skillItems(db: Db, userId: string): Promise<RefItem[]> {
+
+function packSkillRefItems(db: Db, userId: string): {
+  items: RefItem[]
+  runtimeNames: Set<string>
+} {
+  const packSkills = activePackSkills(db, userId)
+  const runtimeNames = managedPackDesktopSkillNames(db, userId)
+  const items: RefItem[] = []
+  for (const skill of packSkills) {
+    runtimeNames.add(skill.runtimeName)
+    items.push({
+      id: skill.runtimeName,
+      name: skill.name,
+      displayLabel: `${skill.name} (team pack "${skill.packName}")`,
+      aliases: skill.aliases,
+      detail: `team pack "${skill.packName}" skill: ${skill.description}`,
+      hint: `read-only skill from team pack "${skill.packName}"; load it with the skill tool using "${skill.runtimeName}" (or read with ob-skill get ${skill.runtimeName}, file ${skill.path})`,
+    })
+  }
+  return { items, runtimeNames }
+}
+
+async function runningSeedSkillRefItems(
+  db: Db,
+  userId: string,
+  excludeNames: Set<string>,
+): Promise<RefItem[]> {
+  if (!db.desktop(userId)) return []
+  if (!(await isRunning(names(userId).opencode).catch(() => false))) return []
+  const seeds = await seedSkillDescriptions(userId).catch(
+    () => new Map<string, string>(),
+  )
+  const items: RefItem[] = []
+  for (const [seedName, description] of seeds.entries()) {
+    if (excludeNames.has(seedName)) continue
+    items.push({
+      id: `seed:${seedName}`,
+      name: seedName,
+      aliases: [`builtin/${seedName}`],
+      displayLabel: `${seedName} (built-in)`,
+      detail: description
+        ? `built-in seed skill: ${description}`
+        : "built-in seed skill",
+      hint: `built-in read-only skill; load it with the skill tool using "${seedName}" (file /home/agent/.config/opencode/skills/${seedName}/SKILL.md)`,
+    })
+  }
+  return items
+}
+
+async function skillItems(db: Db, userId: string): Promise<RefSectionResult> {
+  const user = db.userById(userId)
+  if (!user || user.disabled) return []
+  const items: RefItem[] = []
+  const personalOpenVikingNames = new Set<string>()
+  const { items: packItems, runtimeNames } = packSkillRefItems(db, userId)
+  let partial = false
   if (sharedVikingActive(db)) {
-    const user = db.userById(userId)
-    if (!user || user.disabled) return []
-    const target = await resolveVikingTargetForUser(db, userId, user.role)
-    const items: RefItem[] = []
-    const seen = new Set<string>()
-    const addFrom = async (
-      accountId: string,
-      targetUri: string,
-      scopeLabel: string,
-      scopeFlag: string,
-    ) => {
-      const headers = await target.headersFor({ accountId })
-      const client = createVikingSkills(target.baseUrl, "", fetch, {
-        headers,
-        targetUri,
-      })
-      for (const skill of await client.list().catch(() => [])) {
-        const key = `${scopeLabel}:${skill.name}`
-        if (seen.has(key)) continue
-        seen.add(key)
-        const flag = scopeFlag ? ` ${scopeFlag}` : ""
-        items.push({
-          id: skill.name,
-          name: skill.name,
-          detail: `${scopeLabel} skill: ${skill.description}`,
-          hint: `read or replace with ob-skill (get ${skill.name}${flag} / save ${skill.name}${flag})`,
-        })
+    try {
+      const target = await resolveVikingTargetForUser(db, userId, user.role)
+      const seen = new Set<string>()
+      const addFrom = async (
+        accountId: string,
+        targetUri: string,
+        scopeLabel: string,
+        scopeFlag: string,
+        aliasPrefix: string,
+      ) => {
+        try {
+          const headers = await target.headersFor({ accountId })
+          const client = createVikingSkills(target.baseUrl, "", fetch, {
+            headers,
+            targetUri,
+          })
+          for (const skill of await client.list()) {
+            const key = `${scopeLabel}:${skill.name}`
+            if (seen.has(key)) continue
+            seen.add(key)
+            if (scopeLabel === "personal")
+              personalOpenVikingNames.add(skill.name)
+            const flag = scopeFlag ? ` ${scopeFlag}` : ""
+            items.push({
+              id: scopeLabel === "personal" ? skill.name : key,
+              name: skill.name,
+              aliases: [`${aliasPrefix}/${skill.name}`],
+              displayLabel: `${skill.name} (${scopeLabel})`,
+              detail: `${scopeLabel} skill: ${skill.description}`,
+              hint: `read or replace with ob-skill (get ${skill.name}${flag} / save ${skill.name}${flag})`,
+            })
+          }
+        } catch {
+          partial = true
+        }
+      }
+      await addFrom(
+        COMPANY_ACCOUNT_ID,
+        vikingPersonalSkillsRoot(userId),
+        "personal",
+        "",
+        "personal",
+      )
+      await addFrom(
+        COMPANY_ACCOUNT_ID,
+        "viking://agent/skills",
+        "company",
+        "--scope company",
+        "company",
+      )
+      for (const access of accessibleVikingProjects(db, user, false)) {
+        await addFrom(
+          access.project.accountId,
+          "viking://agent/skills",
+          `project:${access.project.slug}`,
+          `--scope project --project ${access.project.slug}`,
+          `project/${access.project.slug}`,
+        )
+      }
+    } catch {
+      partial = true
+    }
+  } else {
+    const desktop = db.desktop(userId)
+    if (desktop) {
+      try {
+        const base = await endpoint(userId, "viking", 1933)
+        const client = createVikingSkills(base, vikingUserKey(desktop.vikingKey))
+        const skills = await client.list()
+        for (const skill of skills) {
+          personalOpenVikingNames.add(skill.name)
+          items.push({
+            id: skill.name,
+            name: skill.name,
+            aliases: [`personal/${skill.name}`],
+            displayLabel: `${skill.name} (personal)`,
+            detail: `custom skill: ${skill.description}`,
+            hint: `read or replace with ob-skill (get ${skill.name} / save ${skill.name})`,
+          })
+        }
+      } catch (error) {
+        if (!packItems.length) throw error
+        partial = true
       }
     }
-    await addFrom(
-      COMPANY_ACCOUNT_ID,
-      vikingPersonalSkillsRoot(userId),
-      "personal",
-      "",
-    )
-    await addFrom(
-      COMPANY_ACCOUNT_ID,
-      "viking://agent/skills",
-      "company",
-      "--scope company",
-    )
-    for (const access of accessibleVikingProjects(db, user, false)) {
-      await addFrom(
-        access.project.accountId,
-        "viking://agent/skills",
-        `project:${access.project.slug}`,
-        `--scope project --project ${access.project.slug}`,
-      )
-    }
-    return items
   }
-  const desktop = db.desktop(userId)
-  if (!desktop) return []
-  const base = await endpoint(userId, "viking", 1933)
-  const client = createVikingSkills(base, vikingUserKey(desktop.vikingKey))
-  const skills = await client.list()
-  return skills.map((skill) => ({
-    id: skill.name,
-    name: skill.name,
-    detail: `custom skill: ${skill.description}`,
-    hint: `read or replace with ob-skill (get ${skill.name} / save ${skill.name})`,
-  }))
+  items.push(...packItems)
+  const excludeSeeds = new Set([...personalOpenVikingNames, ...runtimeNames])
+  items.push(...(await runningSeedSkillRefItems(db, userId, excludeSeeds)))
+  return partial ? { items, partial: true } : items
+}
+
+async function personaItems(db: Db, userId: string): Promise<RefItem[]> {
+  return listPersonas(db, userId).map((persona) => {
+    if (persona.teamPack) {
+      let policy: { copy?: boolean; extend?: boolean } = {}
+      try {
+        policy = JSON.parse(
+          db.getSetting(`pack_persona_policy:${userId}:${persona.id}`) ?? "{}",
+        ) as { copy?: boolean; extend?: boolean }
+      } catch {
+        policy = {}
+      }
+      const extras = [
+        policy.extend ? "extra skills/MCP additions allowed" : "",
+        policy.copy ? "personal duplicate allowed" : "",
+      ].filter(Boolean)
+      return {
+        id: persona.id,
+        name: persona.name,
+        displayLabel: `${persona.name} (team pack "${persona.teamPack}")`,
+        detail: `team pack "${persona.teamPack}" persona: ${compact(persona.instruction)}`,
+        hint: `managed by team pack "${persona.teamPack}" (id ${persona.id}); read-only — cannot be renamed, re-instructed, or deleted with ob-persona${extras.length ? ` (${extras.join("; ")})` : ""}`,
+      }
+    }
+    return {
+      id: persona.id,
+      name: persona.name,
+      detail: persona.builtin
+        ? "built-in persona"
+        : `custom persona: ${compact(persona.instruction)}`,
+      hint: persona.builtin
+        ? "reference only; built-in personas cannot be edited"
+        : `edit with ob-persona update ${persona.id} [--name NAME] [--instruction TEXT], remove with ob-persona remove ${persona.id}`,
+    }
+  })
+}
+
+async function cronItems(db: Db, userId: string): Promise<RefItem[]> {
+  const packCron = activePackCronMap(db, userId)
+  return db.cronJobs(userId).map((job) => {
+    const packMeta = packCron.get(job.id)
+    if (packMeta) {
+      const aliases =
+        packMeta.rawName.toLowerCase() !== job.name.toLowerCase()
+          ? [packMeta.rawName]
+          : undefined
+      return {
+        id: job.id,
+        name: job.name,
+        aliases,
+        displayLabel: `${packMeta.rawName} (team pack "${packMeta.packName}")`,
+        detail: `team pack "${packMeta.packName}", ${cronDetail(job)}`,
+        hint: `managed by team pack "${packMeta.packName}" (job id ${job.id}); schedule is reconciled by the pack — inspect with ob-cron`,
+      }
+    }
+    return {
+      id: job.id,
+      name: job.name,
+      detail: cronDetail(job),
+      hint: `manage with ob-cron (job id ${job.id})`,
+    }
+  })
+}
+
+async function packItems(db: Db, userId: string): Promise<RefItem[]> {
+  return activePackSummaries(db, userId).map((pack) => {
+    const summary = packContentSummary(pack.counts, Boolean(pack.agentsMdPath))
+    const detailParts = [
+      `team pack v${pack.revision}`,
+      pack.description ? compact(pack.description) : "",
+      summary ? `contains ${summary}` : "",
+    ].filter(Boolean)
+    const hintParts = [
+      `inspect with ob-pack info ${pack.id} (or ob-pack list)`,
+      pack.agentsMdPath ? `shared instructions at ${pack.agentsMdPath}` : "",
+      pack.counts.desktopDocuments > 0
+        ? `desktop team folder /home/agent/workspace/Team/${pack.prefix}/`
+        : "",
+    ].filter(Boolean)
+    return {
+      id: pack.id,
+      name: pack.name,
+      aliases: pack.aliases.length ? pack.aliases : undefined,
+      detail: detailParts.join(" — "),
+      hint: hintParts.join("; "),
+    }
+  })
+}
+
+async function docItems(db: Db, userId: string): Promise<RefItem[]> {
+  return activePackDocuments(db, userId).map((doc) => {
+    if (doc.mode === "knowledge") {
+      return {
+        id: doc.id,
+        name: doc.name,
+        displayLabel: `${doc.name} (team pack "${doc.packName}")`,
+        aliases: doc.aliases.length ? doc.aliases : undefined,
+        detail: `team pack "${doc.packName}" knowledge document in project "${doc.projectName ?? doc.projectSlug}" (${doc.uri})`,
+        hint: `read or search in OpenViking at ${doc.uri} (project "${doc.projectSlug}")`,
+      }
+    }
+    if (doc.mode === "template") {
+      return {
+        id: doc.id,
+        name: doc.name,
+        displayLabel: `${doc.name} (team pack "${doc.packName}")`,
+        aliases: doc.aliases.length ? doc.aliases : undefined,
+        detail: `team pack "${doc.packName}" template document at ${doc.path}`,
+        hint: `read or edit the personal template copy at ${doc.path} in the desktop container (seeded by team pack "${doc.packName}")`,
+      }
+    }
+    return {
+      id: doc.id,
+      name: doc.name,
+      displayLabel: `${doc.name} (team pack "${doc.packName}")`,
+      aliases: doc.aliases.length ? doc.aliases : undefined,
+      detail: `team pack "${doc.packName}" managed document at ${doc.path} (read-only)`,
+      hint: `read the file at ${doc.path} in the desktop container (managed by team pack "${doc.packName}", read-only)`,
+    }
+  })
+}
+
+async function mcpItems(db: Db, userId: string): Promise<RefItem[]> {
+  return (await listReferenceMcp(db, userId)).map((server) =>
+    server.source === "pack"
+      ? {
+          id: server.id,
+          name: server.name,
+          displayLabel: `${server.name} (team pack "${server.packName}")`,
+          aliases: server.aliases.length ? server.aliases : undefined,
+          detail: `team pack "${server.packName}" ${server.type} MCP server (runtime key ${server.id})`,
+          hint: `tools from this team pack MCP server are prefixed with ${server.id}_ in opencode; managed read-only by team pack "${server.packName}"`,
+        }
+      : {
+          id: server.id,
+          name: server.name,
+          aliases: [`desktop/${server.name}`],
+          displayLabel: `${server.name} (desktop)`,
+          detail: `${server.type} MCP server${server.enabled ? "" : " (disabled)"}`,
+          hint: `tools from this MCP server are prefixed with ${server.id}_ in opencode`,
+        },
+  )
+}
+
+async function tourItems(db: Db, userId: string): Promise<RefItem[]> {
+  return listReferenceTours(db, userId).map((tour) => {
+    const steps = tour.stepCount
+      ? ` (${tour.stepCount} step${tour.stepCount === 1 ? "" : "s"})`
+      : ""
+    if (tour.source.kind === "pack") {
+      return {
+        id: tour.id,
+        name: tour.title,
+        displayLabel: `${tour.title} (team pack "${tour.source.packName}")`,
+        aliases: tour.aliases.length ? tour.aliases : undefined,
+        detail: `team pack "${tour.source.packName}" guided tour${steps}`,
+        hint: `inspect or launch with ob-tour (tour id ${tour.id}); managed by team pack "${tour.source.packName}"`,
+      }
+    }
+    const label =
+      tour.source.kind === "plugin"
+        ? `plugin "${tour.source.pluginId}"`
+        : tour.source.kind
+    return {
+      id: tour.id,
+      name: tour.title,
+      displayLabel: `${tour.title} (${label})`,
+      aliases: tour.aliases.length ? tour.aliases : undefined,
+      detail: `${label} guided tour${steps}`,
+      hint: `inspect or launch with ob-tour (tour id ${tour.id})`,
+    }
+  })
 }
 
 export const refSections: Record<string, RefSection> = {
-  personas: {
-    items: async (db, userId) =>
-      listPersonas(db, userId).map((persona) => ({
-        id: persona.id,
-        name: persona.name,
-        detail: persona.builtin
-          ? "built-in persona"
-          : `custom persona: ${compact(persona.instruction)}`,
-        hint: persona.builtin
-          ? "reference only; built-in personas cannot be edited"
-          : `edit with ob-persona update ${persona.id} [--name NAME] [--instruction TEXT], remove with ob-persona remove ${persona.id}`,
-      })),
-  },
-  cron: {
-    items: async (db, userId) =>
-      db.cronJobs(userId).map((job) => ({
-        id: job.id,
-        name: job.name,
-        detail: cronDetail(job),
-        hint: `manage with ob-cron (job id ${job.id})`,
-      })),
-  },
+  personas: { items: personaItems },
+  persona: { items: personaItems },
+  cron: { items: cronItems },
   skills: { items: skillItems },
-  projects: {
-    items: projectItems,
-  },
+  skill: { items: skillItems },
+  projects: { items: projectItems },
   // "@project/<name>" (singular) resolves the same list as "@projects/<name>"
   project: { items: projectItems },
   reports: { items: reportItems },
@@ -151,6 +416,15 @@ export const refSections: Record<string, RefSection> = {
   plugins: { items: pluginItems },
   // "@plugin/<name>" (singular) resolves the same list as "@plugins/<name>"
   plugin: { items: pluginItems },
+  packs: { items: packItems },
+  pack: { items: packItems },
+  docs: { items: docItems },
+  doc: { items: docItems },
+  documents: { items: docItems },
+  document: { items: docItems },
+  mcp: { items: mcpItems },
+  tours: { items: tourItems },
+  tour: { items: tourItems },
 }
 
 async function projectItems(db: Db, userId: string): Promise<RefItem[]> {
@@ -389,6 +663,17 @@ export function extractReferences(
 
 const nameBoundary = /[\s,.;:!?)\]}]/
 
+function uniqueById(items: RefItem[]): RefItem[] {
+  const seen = new Set<string>()
+  const out: RefItem[] = []
+  for (const item of items) {
+    if (seen.has(item.id)) continue
+    seen.add(item.id)
+    out.push(item)
+  }
+  return out
+}
+
 function tryMatch(items: RefItem[], candidate: string): RefMatch | null {
   const lower = candidate.toLowerCase()
   if (!lower) return null
@@ -396,31 +681,73 @@ function tryMatch(items: RefItem[], candidate: string): RefMatch | null {
     item.name,
     ...(item.aliases ?? []),
   ]
-  const exact = items.find((item) =>
-    namesOf(item).some((name) => name.toLowerCase() === lower),
+  const exact = uniqueById(
+    items.filter((item) =>
+      namesOf(item).some((name) => name.toLowerCase() === lower),
+    ),
   )
-  if (exact) return { status: "found", item: exact }
+  if (exact.length === 1 && exact[0]) return { status: "found", item: exact[0] }
+  if (exact.length > 1) {
+    const byPrimary = exact.filter((item) => item.name.toLowerCase() === lower)
+    if (byPrimary.length === 1 && byPrimary[0])
+      return { status: "found", item: byPrimary[0] }
+    return {
+      status: "ambiguous",
+      names: exact.map((item) => item.displayLabel ?? item.name),
+    }
+  }
   const matchesName = (item: RefItem, test: (name: string) => boolean) =>
     namesOf(item).some(test)
-  const partial = items.filter((item) =>
-    matchesName(item, (name) => name.toLowerCase().startsWith(lower)),
+  const partial = uniqueById(
+    items.filter((item) =>
+      matchesName(item, (name) => name.toLowerCase().startsWith(lower)),
+    ),
   )
   const only = partial.length === 1 ? partial[0] : undefined
   if (only) return { status: "found", item: only }
   if (partial.length > 1)
-    return { status: "ambiguous", names: partial.map((item) => item.name) }
-  const embedded = items
-    .filter((item) =>
-      matchesName(item, (name) => {
-        const nameLower = name.toLowerCase()
-        if (!lower.startsWith(nameLower)) return false
-        const next = candidate.slice(nameLower.length, nameLower.length + 1)
-        return next === "" || nameBoundary.test(next)
-      }),
-    )
-    .sort((a, b) => b.name.length - a.name.length)
-  const best = embedded[0]
-  return best ? { status: "found", item: best } : null
+    return {
+      status: "ambiguous",
+      names: partial.map((item) => item.displayLabel ?? item.name),
+    }
+  const embedded: { item: RefItem; length: number; primary: boolean }[] = []
+  for (const item of items) {
+    let bestLen = 0
+    let bestPrimary = false
+    for (const [index, name] of namesOf(item).entries()) {
+      const nameLower = name.toLowerCase()
+      if (!nameLower || !lower.startsWith(nameLower)) continue
+      const next = candidate.slice(nameLower.length, nameLower.length + 1)
+      if (next !== "" && !nameBoundary.test(next)) continue
+      if (
+        nameLower.length > bestLen ||
+        (nameLower.length === bestLen && index === 0)
+      ) {
+        bestLen = nameLower.length
+        bestPrimary = index === 0
+      }
+    }
+    if (bestLen > 0)
+      embedded.push({ item, length: bestLen, primary: bestPrimary })
+  }
+  if (!embedded.length) return null
+  embedded.sort((a, b) => b.length - a.length)
+  const firstEmbedded = embedded[0]
+  if (!firstEmbedded) return null
+  const maxLen = firstEmbedded.length
+  const top = embedded.filter((entry) => entry.length === maxLen)
+  const topItems = uniqueById(top.map((entry) => entry.item))
+  if (topItems.length === 1 && topItems[0])
+    return { status: "found", item: topItems[0] }
+  const topPrimary = uniqueById(
+    top.filter((entry) => entry.primary).map((entry) => entry.item),
+  )
+  if (topPrimary.length === 1 && topPrimary[0])
+    return { status: "found", item: topPrimary[0] }
+  return {
+    status: "ambiguous",
+    names: topItems.map((item) => item.displayLabel ?? item.name),
+  }
 }
 
 export function matchRefItem(items: RefItem[], query: string): RefMatch {
@@ -463,34 +790,46 @@ export async function resolveReferenceLine(
       queries.push(token.query)
     grouped.set(token.section, queries)
   }
-  const itemsBySection = new Map<string, RefItem[] | "error">()
+  const itemsBySection = new Map<
+    string,
+    { items: RefItem[]; partial: boolean } | "error"
+  >()
   await Promise.all(
     [...grouped.keys()].map(async (section) => {
       const sectionDef = sections[section]
       if (!sectionDef) {
-        itemsBySection.set(section, [])
+        itemsBySection.set(section, { items: [], partial: false })
         return
       }
       try {
-        itemsBySection.set(section, await sectionDef.items(db, user.id))
+        const result = await sectionDef.items(db, user.id)
+        if (Array.isArray(result)) {
+          itemsBySection.set(section, { items: result, partial: false })
+        } else {
+          itemsBySection.set(section, {
+            items: result.items,
+            partial: Boolean(result.partial),
+          })
+        }
       } catch {
         itemsBySection.set(section, "error")
       }
     }),
   )
+  const oneLine = (value: string) => value.replace(/\s+/g, " ").trim()
   const seen = new Set<string>()
   const lines: string[] = []
   for (const [section, queries] of grouped) {
-    const items = itemsBySection.get(section)
-    const label = labels[section] ?? section
+    const resolved = itemsBySection.get(section)
+    const label = oneLine(labels[section] ?? section)
     for (const query of queries) {
-      const token = `@${section}/${query}`
-      if (items === "error") {
+      const token = oneLine(`@${section}/${query}`)
+      if (resolved === "error") {
         lines.push(`- ${token} → the ${label} list is unavailable right now`)
         continue
       }
-      if (!items) continue
-      const match = matchRefItem(items, query)
+      if (!resolved) continue
+      const match = matchRefItem(resolved.items, query)
       const dedupeKey =
         match.status === "found"
           ? `${section}:${match.item.id}`
@@ -499,16 +838,21 @@ export async function resolveReferenceLine(
       seen.add(dedupeKey)
       if (match.status === "found") {
         lines.push(
-          `- ${token} → ${label} "${match.item.name}" (id ${match.item.id}): ${compact(match.item.detail)}. ${match.item.hint}`,
+          `- ${token} → ${label} "${oneLine(match.item.name)}" (id ${oneLine(match.item.id)}): ${compact(match.item.detail)}. ${oneLine(match.item.hint)}`,
         )
       } else if (match.status === "ambiguous") {
         const plural = /s$/i.test(label) ? label : `${label}s`
         lines.push(
-          `- ${token} → ambiguous; several ${plural} match: ${match.names.join(", ")}. Ask which one.`,
+          `- ${token} → ambiguous; several ${plural} match: ${match.names.map(oneLine).join(", ")}. Ask which one.`,
+        )
+      } else if (resolved.partial) {
+        lines.push(
+          `- ${token} → the ${label} list is partially unavailable right now`,
         )
       } else {
-        const reported =
-          match.status === "missing" ? (match.reportQuery ?? query) : query
+        const reported = oneLine(
+          match.status === "missing" ? (match.reportQuery ?? query) : query,
+        )
         lines.push(
           `- ${token} → no ${label} named "${reported}". Offer to create one if that seems intended.`,
         )

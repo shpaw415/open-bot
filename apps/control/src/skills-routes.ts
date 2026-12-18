@@ -3,6 +3,8 @@ import type { PluginManifest } from "@open-bot/plugin-kit"
 import { writeVikingSkillFile } from "./docker"
 import type { EventHub } from "./events"
 import { HttpError, httpErrorResponse } from "./http-error"
+import { type ActivePackSkill, activePackSkills } from "./pack-references"
+import { managedPackDesktopSkillNames } from "./pack-resources-desktop"
 import { seedSkillDescriptions } from "./personas"
 import { pluginOwnership, pluginSkillGroups } from "./plugin-ownership"
 import { sharedVikingActive } from "./team"
@@ -34,7 +36,7 @@ export type VikingSkillsFactory = (options?: {
 type ResolvedScope = {
   target: SkillScopeTarget
   key: string
-  scope: "personal" | "company" | "project"
+  scope: "personal" | "company" | "project" | "pack"
   projectSlug?: string
   projectName?: string
   writable: boolean
@@ -102,6 +104,23 @@ function resolveSkillScope(
       writable: true,
       deletable: true,
       uriFor: (name) => `viking://~/skills/${name}/SKILL.md`,
+    }
+  }
+  if (scopeStr === "pack" || scopeStr === "team-pack") {
+    if (action !== "read") {
+      throw new HttpError(
+        403,
+        "team pack skills are read-only; edit the team pack instead",
+        "skill_forbidden",
+      )
+    }
+    return {
+      target: { kind: "personal" },
+      key: "pack",
+      scope: "pack",
+      writable: false,
+      deletable: false,
+      uriFor: (name) => `pack://${name}/SKILL.md`,
     }
   }
   if (!sharedVikingActive(db)) {
@@ -181,7 +200,7 @@ function resolveSkillScope(
   }
   throw new HttpError(
     400,
-    'scope must be "personal", "company", or "project"',
+    'scope must be "personal", "company", "project", or "pack"',
     "skill_scope",
   )
 }
@@ -471,6 +490,82 @@ export async function handleSkills(
   }
 }
 
+const packSkillQueryPattern =
+  /^[A-Za-z0-9_-]{1,64}(?:\/[A-Za-z0-9_-]{1,64})?$/
+
+function managedPackSkillRuntimeNames(
+  db: Db,
+  userId: string,
+  packSkills = activePackSkills(db, userId),
+) {
+  const names = managedPackDesktopSkillNames(db, userId)
+  for (const s of packSkills) names.add(s.runtimeName)
+  return names
+}
+
+function findPackSkill(
+  packSkills: ActivePackSkill[],
+  query: string,
+):
+  | { status: "found"; skill: ActivePackSkill }
+  | { status: "ambiguous"; matches: ActivePackSkill[] }
+  | { status: "missing" } {
+  const byRuntime = packSkills.find((s) => s.runtimeName === query)
+  if (byRuntime) return { status: "found", skill: byRuntime }
+  const exact = packSkills.filter(
+    (s) => s.name === query || s.aliases.includes(query),
+  )
+  if (exact.length === 1 && exact[0]) return { status: "found", skill: exact[0] }
+  if (exact.length > 1) return { status: "ambiguous", matches: exact }
+  const lower = query.toLowerCase()
+  const folded = packSkills.filter(
+    (s) =>
+      s.name.toLowerCase() === lower ||
+      s.runtimeName.toLowerCase() === lower ||
+      s.aliases.some((alias) => alias.toLowerCase() === lower),
+  )
+  if (folded.length === 1 && folded[0])
+    return { status: "found", skill: folded[0] }
+  if (folded.length > 1) return { status: "ambiguous", matches: folded }
+  return { status: "missing" }
+}
+
+function packSkillDetailResponse(skill: ActivePackSkill) {
+  return json(
+    withDanglingWarning({
+      name: skill.name,
+      runtimeName: skill.runtimeName,
+      aliases: skill.aliases,
+      description: skill.description,
+      body: skill.body,
+      scope: "pack" as const,
+      teamPack: { id: skill.packId, name: skill.packName },
+      writable: false,
+      deletable: false,
+      state: "synced",
+    }),
+  )
+}
+
+function packSkillAmbiguousResponse(name: string, matches: ActivePackSkill[]) {
+  const choices = matches
+    .map((m) => `${m.runtimeName} (${m.packName})`)
+    .join(", ")
+  return json(
+    {
+      error: `multiple team packs define skill "${name}": ${choices}; pass the exact runtime name`,
+      code: "skill_ambiguous",
+      candidates: matches.map((m) => ({
+        name: m.name,
+        runtimeName: m.runtimeName,
+        packId: m.packId,
+        packName: m.packName,
+      })),
+    },
+    409,
+  )
+}
+
 async function skillsRoutes(
   req: Request,
   url: URL,
@@ -483,13 +578,44 @@ async function skillsRoutes(
     const name = url.searchParams.get("name")?.trim() ?? ""
     const rawScope = url.searchParams.get("scope")?.trim() ?? ""
     const rawProject = url.searchParams.get("project")?.trim() ?? ""
-    if (name) {
-      const nameError = skillNameError(name)
-      if (nameError) return json({ error: nameError }, 400)
-    }
     const explicitScope = rawScope
       ? resolveSkillScope(db, user, rawScope, rawProject, "read")
       : null
+    const packSkills = activePackSkills(db, user.id)
+    if (name) {
+      if (explicitScope?.scope === "pack") {
+        if (!packSkillQueryPattern.test(name))
+          return json(
+            {
+              error:
+                "name must be a skill slug, pack-slug/skill, or runtime name",
+            },
+            400,
+          )
+        const hit = findPackSkill(packSkills, name)
+        if (hit.status === "found") return packSkillDetailResponse(hit.skill)
+        if (hit.status === "ambiguous")
+          return packSkillAmbiguousResponse(name, hit.matches)
+        return json(
+          { error: `skill not found: ${name}`, code: "skill_not_found" },
+          404,
+        )
+      }
+      if (!explicitScope) {
+        const byRuntime = packSkills.find((s) => s.runtimeName === name)
+        if (byRuntime) return packSkillDetailResponse(byRuntime)
+      }
+      const nameError = skillNameError(name)
+      if (nameError) {
+        if (!explicitScope && packSkillQueryPattern.test(name)) {
+          const hit = findPackSkill(packSkills, name)
+          if (hit.status === "found") return packSkillDetailResponse(hit.skill)
+          if (hit.status === "ambiguous")
+            return packSkillAmbiguousResponse(name, hit.matches)
+        }
+        return json({ error: nameError }, 400)
+      }
+    }
     if (name) {
       const scope =
         explicitScope ?? resolveSkillScope(db, user, "personal", "", "read")
@@ -616,6 +742,12 @@ async function skillsRoutes(
             }
           }
         }
+        if (!explicitScope) {
+          const hit = findPackSkill(packSkills, name)
+          if (hit.status === "found") return packSkillDetailResponse(hit.skill)
+          if (hit.status === "ambiguous")
+            return packSkillAmbiguousResponse(name, hit.matches)
+        }
         if (error instanceof HttpError && error.status === 404 && skills) {
           const listed = await skills.list().catch(() => null)
           if (listed?.some((skill) => skill.name === name))
@@ -642,6 +774,7 @@ async function skillsRoutes(
     const includePersonal = !explicitScope || explicitScope.scope === "personal"
     const includeCompany =
       isShared && (!explicitScope || explicitScope.scope === "company")
+    const includePack = !explicitScope || explicitScope.scope === "pack"
     const projectScopes = isShared
       ? explicitScope
         ? explicitScope.scope === "project"
@@ -651,6 +784,34 @@ async function skillsRoutes(
             resolveSkillScope(db, user, "project", access.project.slug, "read"),
           )
       : []
+
+    const packRuntimeNames = managedPackSkillRuntimeNames(
+      db,
+      user.id,
+      packSkills,
+    )
+    const packItems = includePack
+      ? packSkills.map((skill) => ({
+          name: skill.name,
+          runtimeName: skill.runtimeName,
+          aliases: skill.aliases,
+          description: skill.description,
+          scope: "pack" as const,
+          teamPack: { id: skill.packId, name: skill.packName },
+          writable: false,
+          deletable: false,
+          group: null,
+          seed: false,
+        }))
+      : []
+
+    if (explicitScope?.scope === "pack") {
+      return json({
+        sharedViking: isShared,
+        companyWrite: isShared ? canWriteCompanySpace(db, user) : false,
+        skills: packItems,
+      })
+    }
 
     let sharedListFailed = false
     const catalog = (async () => {
@@ -698,7 +859,9 @@ async function skillsRoutes(
       : pendingRowsAll
     const fetched = pendingForRequest.length
       ? await quickResult(catalog.catch(() => null))
-      : { value: await catalog }
+      : packItems.length
+        ? { value: await catalog.catch(() => null) }
+        : { value: await catalog }
     const partial = !fetched?.value || sharedListFailed
     const { personalListed, seeds, companyListed, projectLists } =
       fetched?.value ?? {
@@ -731,6 +894,7 @@ async function skillsRoutes(
           ...(pending
             ? { description: pending.description, pending: true }
             : {}),
+          aliases: [`company/${skill.name}`],
           scope: "company" as const,
           writable: companyWritable,
           deletable: companyWritable,
@@ -744,6 +908,7 @@ async function skillsRoutes(
             .map((row) => ({
               name: row.name,
               description: row.description,
+              aliases: [`company/${row.name}`],
               scope: "company" as const,
               writable: companyWritable,
               deletable: companyWritable,
@@ -764,6 +929,9 @@ async function skillsRoutes(
               ...(pending
                 ? { description: pending.description, pending: true }
                 : {}),
+              ...(ps.projectSlug
+                ? { aliases: [`project/${ps.projectSlug}/${skill.name}`] }
+                : {}),
               scope: "project" as const,
               projectSlug: ps.projectSlug,
               projectName: ps.projectName,
@@ -778,6 +946,9 @@ async function skillsRoutes(
             .map((row) => ({
               name: row.name,
               description: row.description,
+              ...(ps.projectSlug
+                ? { aliases: [`project/${ps.projectSlug}/${row.name}`] }
+                : {}),
               scope: "project" as const,
               projectSlug: ps.projectSlug,
               projectName: ps.projectName,
@@ -791,11 +962,19 @@ async function skillsRoutes(
       }),
     ]
 
+    const partialNote = !fetched?.value
+      ? pendingForRequest.length > 0 && packItems.length > 0
+        ? "OpenViking catalog unavailable; showing durable pending and team pack skills"
+        : pendingForRequest.length > 0
+          ? "OpenViking catalog unavailable; showing durable pending skills"
+          : "OpenViking catalog unavailable; showing team pack skills"
+      : "Some shared OpenViking scopes were unavailable; showing remaining skills"
+
     return json({
       ...(partial
         ? {
             partial: true,
-            note: "OpenViking catalog unavailable; showing durable pending skills",
+            note: partialNote,
           }
         : {}),
       sharedViking: isShared,
@@ -812,6 +991,7 @@ async function skillsRoutes(
                   ...(pending
                     ? { description: pending.description, pending: true }
                     : {}),
+                  aliases: [`personal/${skill.name}`],
                   scope: "personal" as const,
                   writable: true,
                   deletable: true,
@@ -825,6 +1005,7 @@ async function skillsRoutes(
                 .map((row) => ({
                   name: row.name,
                   description: row.description,
+                  aliases: [`personal/${row.name}`],
                   scope: "personal" as const,
                   writable: true,
                   deletable: true,
@@ -833,11 +1014,16 @@ async function skillsRoutes(
                   pending: true,
                 })),
               ...[...seeds.entries()]
-                .filter(([seedName]) => !seenPersonal.has(seedName))
+                .filter(
+                  ([seedName]) =>
+                    !seenPersonal.has(seedName) &&
+                    !packRuntimeNames.has(seedName),
+                )
                 .sort(([a], [b]) => a.localeCompare(b))
                 .map(([seedName, description]) => ({
                   name: seedName,
                   description,
+                  aliases: [`builtin/${seedName}`],
                   scope: "personal" as const,
                   writable: false,
                   deletable: false,
@@ -846,6 +1032,7 @@ async function skillsRoutes(
                 })),
             ]
           : []),
+        ...packItems,
         ...sharedItems,
       ],
     })
@@ -872,6 +1059,19 @@ async function skillsRoutes(
       body: String(body.body ?? ""),
     }
     assertSkillInput(input)
+    if (scope.scope === "personal") {
+      const packRuntimeNames = managedPackSkillRuntimeNames(db, user.id)
+      if (
+        packRuntimeNames.has(input.name) ||
+        (previousName && packRuntimeNames.has(previousName))
+      ) {
+        throw new HttpError(
+          403,
+          "team pack skills are read-only; edit the team pack instead",
+          "skill_forbidden",
+        )
+      }
+    }
     if (body.createOnly === true) {
       const skills = await makeClient({ scope: scope.target })
       const [catalog, seeds] = await Promise.all([
@@ -1056,6 +1256,16 @@ async function skillsRoutes(
     const name = String(body.name ?? "").trim()
     const nameError = skillNameError(name)
     if (nameError) return json({ error: nameError }, 400)
+    if (
+      scope.scope === "personal" &&
+      managedPackSkillRuntimeNames(db, user.id).has(name)
+    ) {
+      throw new HttpError(
+        403,
+        "team pack skills are read-only; edit the team pack instead",
+        "skill_forbidden",
+      )
+    }
     if (
       db
         .pendingSkills(user.id, scope.key)

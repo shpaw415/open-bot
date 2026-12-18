@@ -1,4 +1,5 @@
 import type { Db } from "@open-bot/db"
+import { packKnowledgeUri } from "./pack-resources-desktop"
 import { catalog, type Pack } from "./pack-state"
 import { teamMode } from "./team"
 import { buildPrincipal, gatewayWrite } from "./viking-gateway"
@@ -96,7 +97,7 @@ export function drainKnowledge(
               fetchImpl: guardedFetch,
               publicBaseUrl: "",
             },
-            `viking://resources/projects/${project.slug}/team-packs/${id}/${doc.name}`,
+            packKnowledgeUri(project.slug, id, doc.name),
             { content: doc.content, mode: "replace", wait: false },
           )
           if (result.status < 200 || result.status >= 300)

@@ -85,6 +85,8 @@ export type CronJobInfo = JobLike & {
   personaId: string | null
   runKind?: "prompt" | "script" | "both" | "auto"
   script?: string | null
+  teamPack?: string
+  aliases?: string[]
 }
 
 type CronNotice = CronResult & { viewedAt: number | null }

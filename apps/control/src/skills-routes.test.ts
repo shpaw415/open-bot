@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { openDatabase } from "@open-bot/db"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
+import { packSkillRuntimeName } from "./pack-resources-desktop"
+import { type Catalog, catalogKey } from "./pack-state"
 import {
   flushPendingSkills,
   handleSkills,
@@ -879,5 +881,269 @@ describe("skill read receipts", () => {
     expect(read.status).toBe(200)
     expect(await read.json()).toMatchObject({ state: "synced", body: "b" })
     expect(failures).toBe(-1)
+  })
+})
+
+describe("team pack skills in handleSkills", () => {
+  function harness(client: VikingSkills) {
+    const db = open()
+    seedUser(db)
+    const user = userOf(db)
+    const call = (url: string, method: string, body?: unknown) =>
+      handleSkills(
+        req(url, method, body),
+        new URL(`http://control${url}`),
+        db,
+        user,
+        hub,
+        async () => client,
+      )
+    return { db, user, call }
+  }
+
+  function seedPacks(
+    db: ReturnType<typeof openDatabase>,
+    packs: Catalog["packs"],
+  ) {
+    db.setSetting("team_config", JSON.stringify({ mode: "team" }))
+    db.setSetting(
+      catalogKey,
+      JSON.stringify({ version: 1, groups: [], creators: [], packs }),
+    )
+  }
+
+  function packWithSkills(
+    id: string,
+    name: string,
+    skills: { name: string; description: string; body: string }[],
+  ): Catalog["packs"][number] {
+    const draft = {
+      name,
+      description: "",
+      dependencies: [],
+      priority: 10,
+      personas: [],
+      plugins: [],
+      resources: { skills },
+    }
+    return {
+      id,
+      draft,
+      live: 1,
+      history: [{ content: draft, actor: "admin", at: 1 }],
+      targets: ["*"],
+      editors: [],
+      managers: [],
+      requests: [],
+      mode: "required",
+      discoverable: false,
+      auto: false,
+      choices: {},
+      inherit: [],
+    }
+  }
+
+  test("lists and reads active team pack skills read-only by human name, runtime name, and reserved name", async () => {
+    const fake = fakeClient()
+    const { db, call } = harness(fake.client)
+    seedPacks(db, [
+      packWithSkills("pack-sales", "Sales", [
+        {
+          name: "my-team-skill",
+          description: "Sales checklist",
+          body: "# Sales checklist\n\nStep 1",
+        },
+        {
+          name: "cron",
+          description: "Pack-scoped cron helper",
+          body: "# Cron helper",
+        },
+      ]),
+    ])
+
+    const listRes = await call("/api/skills", "GET")
+    expect(listRes.status).toBe(200)
+    const listed = (await listRes.json()) as {
+      skills: {
+        name: string
+        runtimeName?: string
+        aliases?: string[]
+        scope?: string
+        teamPack?: { id: string; name: string }
+        writable?: boolean
+        deletable?: boolean
+        seed?: boolean
+      }[]
+    }
+    const runtime = packSkillRuntimeName("pack-sales", "my-team-skill")
+    const entry = listed.skills.find((s) => s.name === "my-team-skill")
+    expect(entry).toMatchObject({
+      name: "my-team-skill",
+      runtimeName: runtime,
+      scope: "pack",
+      teamPack: { id: "pack-sales", name: "Sales" },
+      writable: false,
+      deletable: false,
+      seed: false,
+    })
+    expect(entry?.aliases).toContain(runtime)
+    expect(entry?.aliases).toContain("sales/my-team-skill")
+
+    // Read by bare name, runtime name, pack-qualified alias, explicit scope=pack, and reserved name
+    for (const path of [
+      "/api/skills?name=my-team-skill",
+      `/api/skills?name=${runtime}`,
+      "/api/skills?name=sales/my-team-skill",
+      "/api/skills?scope=pack&name=my-team-skill",
+      "/api/skills?scope=pack&name=sales/my-team-skill",
+      "/api/skills?name=cron",
+    ]) {
+      const res = await call(path, "GET")
+      expect(res.status).toBe(200)
+      const body = (await res.json()) as Record<string, unknown>
+      expect(body).toMatchObject({
+        scope: "pack",
+        writable: false,
+        deletable: false,
+        state: "synced",
+      })
+    }
+
+    // Personal skills also expose scope-qualified aliases for cross-scope disambiguation
+    fake.store.set("my-team-skill", {
+      name: "my-team-skill",
+      description: "Personal version",
+      body: "# Personal",
+    })
+    const listWithPersonal = (await (await call("/api/skills", "GET")).json()) as {
+      skills: { name: string; scope?: string; aliases?: string[] }[]
+    }
+    const personalEntry = listWithPersonal.skills.find(
+      (s) => s.name === "my-team-skill" && s.scope === "personal",
+    )
+    expect(personalEntry?.aliases).toEqual(["personal/my-team-skill"])
+
+    // Mutations against scope=pack AND personal-scope overwrites/deletes of pack runtime names are refused
+    for (const reqSpec of [
+      {
+        method: "PUT",
+        body: {
+          scope: "pack",
+          name: "my-team-skill",
+          description: "nope",
+          body: "nope",
+        },
+      },
+      {
+        method: "DELETE",
+        body: { scope: "pack", name: "my-team-skill" },
+      },
+      {
+        method: "PUT",
+        body: {
+          name: runtime,
+          description: "overwrite pack runtime",
+          body: "pwned",
+        },
+      },
+      {
+        method: "PUT",
+        body: {
+          name: "other-skill",
+          previousName: runtime,
+          description: "rename pack runtime",
+          body: "pwned",
+        },
+      },
+      {
+        method: "DELETE",
+        body: { name: runtime },
+      },
+    ]) {
+      const res = await call("/api/skills", reqSpec.method, reqSpec.body)
+      expect(res.status).toBe(403)
+      expect(await res.json()).toMatchObject({ code: "skill_forbidden" })
+    }
+
+    // Stale pack_desktop inventory also blocks personal PUT/DELETE even after pack removal
+    const retiredRuntime = packSkillRuntimeName("pack-retired", "legacy-skill")
+    db.setSetting(
+      "pack_desktop:u",
+      JSON.stringify({
+        files: [`.config/opencode/skills/${retiredRuntime}/SKILL.md`],
+        servers: [],
+        instructions: [],
+      }),
+    )
+    const stalePut = await call("/api/skills", "PUT", {
+      name: retiredRuntime,
+      description: "overwrite stale",
+      body: "nope",
+    })
+    expect(stalePut.status).toBe(403)
+    const staleDel = await call("/api/skills", "DELETE", {
+      name: retiredRuntime,
+    })
+    expect(staleDel.status).toBe(403)
+  })
+
+  test("returns team pack skills when OpenViking is down and reports 409 on ambiguous pack skill reads", async () => {
+    const broken = {
+      async list() {
+        throw new Error("desktop asleep")
+      },
+      async get() {
+        throw new Error("desktop asleep")
+      },
+      async save() {
+        throw new Error("desktop asleep")
+      },
+      async remove() {
+        throw new Error("desktop asleep")
+      },
+    } as unknown as VikingSkills
+    const { db, call } = harness(broken)
+    seedPacks(db, [
+      packWithSkills("pack-a", "Alpha", [
+        { name: "deploy", description: "Alpha deploy", body: "a" },
+      ]),
+      packWithSkills("pack-b", "Beta", [
+        { name: "deploy", description: "Beta deploy", body: "b" },
+      ]),
+    ])
+
+    const listRes = await call("/api/skills", "GET")
+    expect(listRes.status).toBe(200)
+    const listed = (await listRes.json()) as {
+      partial?: boolean
+      note?: string
+      skills: { name: string; teamPack?: { id: string } }[]
+    }
+    expect(listed.partial).toBe(true)
+    expect(listed.note).toContain("team pack skills")
+    expect(listed.skills.filter((s) => s.name === "deploy")).toHaveLength(2)
+
+    const ambig = await call("/api/skills?scope=pack&name=deploy", "GET")
+    expect(ambig.status).toBe(409)
+    expect(await ambig.json()).toMatchObject({ code: "skill_ambiguous" })
+
+    const byAlias = await call("/api/skills?scope=pack&name=beta/deploy", "GET")
+    expect(byAlias.status).toBe(200)
+    expect(await byAlias.json()).toMatchObject({
+      name: "deploy",
+      body: "b",
+      teamPack: { id: "pack-b", name: "Beta" },
+    })
+
+    const exact = await call(
+      `/api/skills?scope=pack&name=${packSkillRuntimeName("pack-b", "deploy")}`,
+      "GET",
+    )
+    expect(exact.status).toBe(200)
+    expect(await exact.json()).toMatchObject({
+      name: "deploy",
+      body: "b",
+      teamPack: { id: "pack-b", name: "Beta" },
+    })
   })
 })

@@ -397,6 +397,7 @@ function answerWith(home: string, json: string, status = 200) {
   writeFileSync(
     join(bin, "curl"),
     `#!/bin/sh
+printf '%s\\n' "$@" > "$CURL_ARGS"
 printf '%s\\n' '${json.replace(/'/g, "'\\''")}'
 printf '%s\\n' '${status}'
 `,
@@ -738,5 +739,110 @@ test(
     expect(refused.stderr).toContain(
       "ob-skill: control plane answered HTTP 404 with an empty body",
     )
+  }),
+)
+
+test(
+  "list renders team pack skills with their pack badge and ref alias, and prints partial note from server",
+  withHome(async (home) => {
+    answerWith(
+      home,
+      JSON.stringify({
+        partial: true,
+        note: "OpenViking catalog unavailable; showing team pack skills",
+        skills: [
+          {
+            name: "quote-review",
+            runtimeName: "pack-1234567890abcdef1234-quote-review",
+            aliases: [
+              "sales-playbook/quote-review",
+              "pack-1234567890abcdef1234-quote-review",
+            ],
+            description: "Check quote margins",
+            scope: "pack",
+            teamPack: { id: "pack-sales", name: "Sales Playbook" },
+            seed: false,
+          },
+        ],
+      }),
+    )
+    const listed = await run(home, ["list", "--scope", "pack"])
+    expect(listed.code).toBe(0)
+    expect(listed.stdout.trim()).toBe(
+      "[pack:Sales Playbook] quote-review — Check quote margins  (ref: sales-playbook/quote-review)",
+    )
+    expect(listed.stderr).toContain(
+      "ob-skill: partial catalog — OpenViking catalog unavailable; showing team pack skills",
+    )
+  }),
+)
+
+test(
+  "list renders team pack skills when aliases are empty or omitted (runtimeName fallback)",
+  withHome(async (home) => {
+    answerWith(
+      home,
+      JSON.stringify({
+        skills: [
+          {
+            name: "fallback-skill",
+            runtimeName: "pack-1234567890abcdef1234-fallback-skill",
+            aliases: [],
+            description: "Empty aliases array",
+            scope: "pack",
+            teamPack: { id: "pack-sales", name: "Sales" },
+            seed: false,
+          },
+          {
+            name: "bare-pack-skill",
+            description: "No aliases or runtimeName",
+            scope: "pack",
+            teamPack: { id: "pack-sales", name: "Sales" },
+            seed: false,
+          },
+        ],
+      }),
+    )
+    const listed = await run(home, ["list"])
+    expect(listed.code).toBe(0)
+    expect(listed.stdout.trim().split("\n")).toEqual([
+      "[pack:Sales] fallback-skill — Empty aliases array  (ref: pack-1234567890abcdef1234-fallback-skill)",
+      "[pack:Sales] bare-pack-skill — No aliases or runtimeName",
+    ])
+  }),
+)
+
+test(
+  "get --scope pack fetches pack-qualified skills and surfaces 409 ambiguity errors",
+  withHome(async (home) => {
+    answerWith(
+      home,
+      JSON.stringify({
+        name: "deploy",
+        description: "Sales deploy",
+        body: "# Deploy",
+        scope: "pack",
+        state: "synced",
+      }),
+    )
+    const ok = await run(home, ["get", "sales/deploy", "--scope", "pack"])
+    expect(ok.code).toBe(0)
+    expect(ok.stdout).toContain("# deploy — Sales deploy")
+    expect(ok.stdout).toContain("# Deploy")
+    expect((await argsOf(home)).join(" ")).toContain(
+      "/api/skills?name=sales%2Fdeploy&scope=pack",
+    )
+
+    answerWith(
+      home,
+      JSON.stringify({
+        error: 'multiple team packs define skill "deploy": alpha/deploy, beta/deploy',
+        code: "skill_ambiguous",
+      }),
+      409,
+    )
+    const ambig = await run(home, ["get", "deploy", "--scope", "pack"])
+    expect(ambig.code).toBe(1)
+    expect(ambig.stderr).toContain('multiple team packs define skill "deploy"')
   }),
 )

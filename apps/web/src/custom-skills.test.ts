@@ -44,4 +44,25 @@ describe("filterSkills — the skills search field", () => {
   test("no match gives an empty list", () => {
     expect(filterSkills(skills, "introuvable")).toEqual([])
   })
+
+  test("filters and searches team pack skills by owner, pack name, and runtime name", () => {
+    const withPack: SkillSummary[] = [
+      ...skills,
+      {
+        name: "quote-review",
+        runtimeName: "pack-1234567890abcdef1234-quote-review",
+        description: "Check quote margins",
+        scope: "pack",
+        teamPack: { id: "pack-sales", name: "Sales Playbook" },
+      },
+    ]
+    expect(names(filterSkills(withPack, "", "pack"))).toEqual(["quote-review"])
+    expect(names(filterSkills(withPack, "", "custom"))).not.toContain(
+      "quote-review",
+    )
+    expect(names(filterSkills(withPack, "playbook"))).toEqual(["quote-review"])
+    expect(
+      names(filterSkills(withPack, "pack-1234567890abcdef1234")),
+    ).toEqual(["quote-review"])
+  })
 })

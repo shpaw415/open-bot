@@ -42,14 +42,17 @@ import Stack from "./stack"
 import TextField from "./TextField"
 import { Tip } from "./Tip"
 
-export type SkillScopeKind = "personal" | "company" | "project"
+export type SkillScopeKind = "personal" | "company" | "project" | "pack"
 
 export type SkillSummary = {
   name: string
   description: string
+  runtimeName?: string
+  aliases?: string[]
   /** Manifest group label (display only). */
   group?: string | null
   plugin?: { id: string; name: string }
+  teamPack?: { id: string; name: string }
   /** Desktop seed skill: listed read-only (Move only, no edit/delete). */
   seed?: boolean
   pending?: boolean
@@ -97,17 +100,29 @@ export function filterSkills(
 ): SkillSummary[] {
   if (owner !== "all")
     skills = skills.filter(
-      (s) => owner === (s.plugin ? "plugin" : s.seed ? "builtin" : "custom"),
+      (s) =>
+        owner ===
+        (s.teamPack
+          ? "pack"
+          : s.plugin
+            ? "plugin"
+            : s.seed
+              ? "builtin"
+              : "custom"),
     )
   const q = normalizeSearchText(query.trim())
   if (!q) return skills
   return skills.filter((skill) =>
     [
       skill.name,
+      skill.runtimeName ?? "",
+      ...(skill.aliases ?? []),
       skill.description,
       skill.group ?? "",
       skill.plugin?.name ?? "",
       skill.plugin?.id ?? "",
+      skill.teamPack?.name ?? "",
+      skill.teamPack?.id ?? "",
       skill.scope ?? "",
       skill.projectSlug ?? "",
       skill.projectName ?? "",
@@ -141,9 +156,9 @@ const emptyDraft: Draft = {
 }
 
 function skillRowKey(
-  skill: Pick<SkillSummary, "name" | "scope" | "projectSlug">,
+  skill: Pick<SkillSummary, "name" | "runtimeName" | "scope" | "projectSlug">,
 ) {
-  return `${skill.scope ?? "personal"}:${skill.projectSlug ?? ""}:${skill.name}`
+  return `${skill.scope ?? "personal"}:${skill.projectSlug ?? ""}:${skill.runtimeName ?? skill.name}`
 }
 
 const UNGROUPED_LABEL = "Ungrouped"
@@ -489,12 +504,31 @@ export function CustomSkills() {
         group: { id: dir.id, label: dir.label, count: 0 },
         skills: [],
       })
+    const packBuckets = new Map<string, Bucket>()
     const pluginBuckets = new Map<string, Bucket>()
     const projectBuckets = new Map<string, Bucket>()
     let companyBucket: Bucket | null = null
     let builtin: Bucket | null = null
     let ungrouped: Bucket | null = null
     const bucketFor = (skill: SkillSummary): Bucket => {
+      if (skill.teamPack) {
+        const key = `pack:${skill.teamPack.id}`
+        let bucket = packBuckets.get(key)
+        if (!bucket) {
+          bucket = {
+            key,
+            group: {
+              id: null,
+              label: `Team pack · ${skill.teamPack.name}`,
+              count: 0,
+              locked: true,
+            },
+            skills: [],
+          }
+          packBuckets.set(key, bucket)
+        }
+        return bucket
+      }
       if (skill.scope === "company") {
         if (!companyBucket) {
           companyBucket = {
@@ -577,6 +611,9 @@ export function CustomSkills() {
       bucket.group.count++
     }
     return [
+      ...[...packBuckets.values()].sort((a, b) =>
+        a.group.label.localeCompare(b.group.label),
+      ),
       ...(companyBucket ? [companyBucket] : []),
       ...[...projectBuckets.values()].sort((a, b) =>
         a.group.label.localeCompare(b.group.label),
@@ -647,10 +684,12 @@ export function CustomSkills() {
   const skillCard = (skill: SkillSummary) => {
     const rowKey = skillRowKey(skill)
     const isSharedScope = skill.scope === "company" || skill.scope === "project"
-    const canEdit = !skill.seed && !skill.plugin && skill.writable !== false
+    const canEdit =
+      !skill.seed && !skill.plugin && !skill.teamPack && skill.writable !== false
     const canDelete =
       !skill.seed &&
       !skill.plugin &&
+      !skill.teamPack &&
       (skill.deletable ?? skill.writable !== false)
     return (
       <ConfigItemCard
@@ -658,7 +697,7 @@ export function CustomSkills() {
         avatar={
           <ItemAvatar
             tone={
-              skill.plugin || isSharedScope
+              skill.teamPack || skill.plugin || isSharedScope
                 ? "secondary"
                 : skill.seed
                   ? "muted"
@@ -674,6 +713,14 @@ export function CustomSkills() {
             <Chip size="small" color="warning">
               Pending sync
             </Chip>
+          ) : skill.teamPack ? (
+            <Tip
+              title={`Team pack skill (${skill.teamPack.name}) — managed by your team pack; read-only here`}
+            >
+              <Chip size="small" color="secondary">
+                {skill.teamPack.name}
+              </Chip>
+            </Tip>
           ) : skill.plugin ? (
             <PluginBadge plugin={skill.plugin} />
           ) : skill.scope === "company" ? (
@@ -710,7 +757,7 @@ export function CustomSkills() {
                 Edit
               </Button>
             ) : null}
-            {skill.plugin || isSharedScope ? null : (
+            {skill.plugin || skill.teamPack || isSharedScope ? null : (
               <Button
                 size="small"
                 variant="text"
@@ -779,6 +826,7 @@ export function CustomSkills() {
           >
             <option value="all">All owners</option>
             <option value="custom">Custom</option>
+            <option value="pack">Team pack</option>
             <option value="builtin">Built-in</option>
             <option value="plugin">Plugin</option>
           </Select>

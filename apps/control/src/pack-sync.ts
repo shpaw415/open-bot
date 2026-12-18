@@ -159,6 +159,9 @@ export function reconcile(
           save()
           hub?.emit(id, { type: "plugins.changed" })
           hub?.emit(id, { type: "catalog.changed" })
+          hub?.emit(id, { type: "cron.changed" })
+          hub?.emit(id, { type: "projects.changed" })
+          hub?.emit(id, { type: "personas.changed" })
           if (next.state === "synced" && old?.applied !== target)
             hub?.emit(id, {
               type: "pack.notice",

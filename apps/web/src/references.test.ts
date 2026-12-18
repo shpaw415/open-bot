@@ -3,11 +3,13 @@ import {
   collectPluginCommands,
   collectPluginMentionSources,
   detectMention,
+  disambiguateRefItems,
   findProjectReferenceTokens,
   findReferenceTokens,
   fuzzyScore,
   matchSuggestions,
   mentionSuggestions,
+  normalizeSectionKey,
   type RefSectionView,
 } from "./references"
 
@@ -509,5 +511,191 @@ describe("plugin mention sources", () => {
       },
       { section: "bonds", label: "bonds", pluginId: "second", path: "/bonds" },
     ])
+  })
+
+  test("reserves team pack mention sections so plugins cannot shadow them", () => {
+    const sources = collectPluginMentionSources([
+      {
+        pluginId: "custom",
+        enabled: true,
+        manifest: {
+          dashboard: {
+            pages: { entry: "server.ts" },
+            mentions: [
+              { section: "packs" },
+              { section: "pack" },
+              { section: "docs" },
+              { section: "doc" },
+              { section: "documents" },
+              { section: "document" },
+              { section: "mcp" },
+              { section: "tours" },
+              { section: "tour" },
+              { section: "tickets" },
+            ],
+          },
+        },
+      },
+    ])
+    expect(sources.map((s) => s.section)).toEqual(["tickets"])
+  })
+})
+
+describe("team pack mention sections and disambiguation", () => {
+  test("normalizes singular and alternate section keys for team pack content", () => {
+    expect(normalizeSectionKey("skill")).toBe("skills")
+    expect(normalizeSectionKey("persona")).toBe("personas")
+    expect(normalizeSectionKey("pack")).toBe("packs")
+    expect(normalizeSectionKey("doc")).toBe("docs")
+    expect(normalizeSectionKey("document")).toBe("docs")
+    expect(normalizeSectionKey("documents")).toBe("docs")
+    expect(normalizeSectionKey("tour")).toBe("tours")
+  })
+
+  test("matches team pack skills, docs, packs, mcp, and tours in picker and overlay", () => {
+    const sections: RefSectionView[] = [
+      {
+        key: "skills",
+        label: "Skills",
+        items: [
+          {
+            id: "pack-1234-quote-review",
+            name: "quote-review",
+            description: "Team pack · Sales",
+            aliases: ["pack-1234-quote-review", "sales/quote-review"],
+          },
+        ],
+      },
+      {
+        key: "docs",
+        label: "Team documents",
+        items: [
+          {
+            id: "pack-1:managed:Guide.md",
+            name: "Guide.md",
+            path: "/home/agent/workspace/Team/pack-1234/Managed/Guide.md",
+            aliases: ["Guide", "sales/Guide.md"],
+          },
+        ],
+      },
+      {
+        key: "packs",
+        label: "Team packs",
+        items: [{ id: "pack-1", name: "Sales", aliases: ["sales"] }],
+      },
+      {
+        key: "mcp",
+        label: "MCP servers",
+        items: [
+          { id: "pack-1234-crm", name: "crm", aliases: ["pack-1234-crm"] },
+        ],
+      },
+      {
+        key: "tours",
+        label: "Guided tours",
+        items: [
+          {
+            id: "pack.pack-1234.onboarding",
+            name: "Sales Onboarding",
+            aliases: ["onboarding"],
+          },
+        ],
+      },
+    ]
+
+    expect(detectMention("@doc/Gui", 8, sections)).toEqual({
+      stage: "name",
+      section: "docs",
+      query: "Gui",
+      start: 0,
+    })
+    const tokens = findReferenceTokens(
+      "check @skill/quote-review and @documents/Guide.md in @pack/Sales with @mcp/crm and @tour/onboarding",
+      sections,
+    )
+    expect(tokens.map((t) => [t.section, t.name])).toEqual([
+      ["skills", "quote-review"],
+      ["docs", "Guide.md"],
+      ["packs", "Sales"],
+      ["mcp", "crm"],
+      ["tours", "Sales Onboarding"],
+    ])
+  })
+
+  test("disambiguateRefItems qualifies duplicate item names with their unique pack alias", () => {
+    const items = disambiguateRefItems([
+      {
+        id: "pack-a-deploy",
+        name: "deploy",
+        aliases: ["pack-a-deploy", "sales/deploy"],
+      },
+      {
+        id: "pack-b-deploy",
+        name: "deploy",
+        aliases: ["pack-b-deploy", "ops/deploy"],
+      },
+      {
+        id: "pack-a-unique",
+        name: "unique-skill",
+        aliases: ["pack-a-unique", "sales/unique-skill"],
+      },
+    ])
+    expect(items.map((i) => i.completeName)).toEqual([
+      "sales/deploy",
+      "ops/deploy",
+      undefined,
+    ])
+    const suggestions = mentionSuggestions(
+      { stage: "name", section: "skills", query: "deploy", start: 0 },
+      [{ key: "skills", label: "Skills", items }],
+    )
+    expect(suggestions.map((s) => s.complete).sort()).toEqual([
+      "@skills/ops/deploy ",
+      "@skills/sales/deploy ",
+    ])
+  })
+
+  test("findReferenceTokens marks ambiguous duplicate mentions instead of highlighting them valid", () => {
+    const sections: RefSectionView[] = [
+      {
+        key: "skills",
+        label: "Skills",
+        items: [
+          {
+            id: "deploy",
+            name: "deploy",
+            aliases: ["personal/deploy"],
+          },
+          {
+            id: "pack-a-deploy",
+            name: "deploy",
+            aliases: ["sales/deploy", "pack-a-deploy"],
+          },
+        ],
+      },
+      {
+        key: "packs",
+        label: "Team packs",
+        items: [{ id: "pack-a", name: "Sales", aliases: ["sales"] }],
+      },
+    ]
+
+    const ambig = findReferenceTokens("use @skills/deploy now", sections)
+    expect(ambig).toHaveLength(1)
+    expect(ambig[0]?.name).toBe("")
+    expect(ambig[0]?.ambiguous).toEqual(["deploy", "deploy"])
+
+    const qualified = findReferenceTokens(
+      "use @skills/personal/deploy and @skills/sales/deploy",
+      sections,
+    )
+    expect(qualified.map((t) => [t.name, t.ambiguous])).toEqual([
+      ["deploy", undefined],
+      ["deploy", undefined],
+    ])
+
+    // Pack items without `path` never fabricate a phantom agentsMd filename alias
+    const phantom = findReferenceTokens("check @packs/pack-abc.md", sections)
+    expect(phantom[0]?.name).toBe("")
   })
 })

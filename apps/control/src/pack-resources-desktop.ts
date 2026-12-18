@@ -17,6 +17,101 @@ export function namespace(...parts: string[]) {
   )
 }
 
+export const DESKTOP_HOME = "/home/agent"
+
+export function packSkillRuntimeName(packId: string, skillName: string) {
+  return `${namespace(packId)}-${skillName}`
+}
+
+export function packSkillRelPath(packId: string, skillName: string) {
+  return `.config/opencode/skills/${packSkillRuntimeName(packId, skillName)}/SKILL.md`
+}
+
+export function packSkillAbsPath(packId: string, skillName: string) {
+  return `${DESKTOP_HOME}/${packSkillRelPath(packId, skillName)}`
+}
+
+export function packAgentsMdRelPath(packId: string) {
+  return `.config/open-bot/team-packs/${namespace(packId)}.md`
+}
+
+export function packAgentsMdAbsPath(packId: string) {
+  return `${DESKTOP_HOME}/${packAgentsMdRelPath(packId)}`
+}
+
+export function packMcpRuntimeName(packId: string, serverName: string) {
+  return `${namespace(packId)}-${serverName}`
+}
+
+export function packDocumentRelPath(
+  packId: string,
+  docName: string,
+  mode?: "managed" | "template",
+) {
+  const folder = mode === "template" ? "Templates" : "Managed"
+  return `workspace/Team/${namespace(packId)}/${folder}/${docName}`
+}
+
+export function packDocumentAbsPath(
+  packId: string,
+  docName: string,
+  mode?: "managed" | "template",
+) {
+  return `${DESKTOP_HOME}/${packDocumentRelPath(packId, docName, mode)}`
+}
+
+export function packKnowledgeUri(
+  projectSlug: string,
+  packId: string,
+  docName: string,
+) {
+  return `viking://resources/projects/${projectSlug}/team-packs/${packId}/${docName}`
+}
+
+/**
+ * Runtime skill directory names currently managed by team pack deployment on
+ * this user's desktop, read from the persisted write-ahead inventory.
+ */
+export function managedPackDesktopSkillNames(db: Db, userId: string) {
+  const names = new Set<string>()
+  const raw = db.getSetting(`pack_desktop:${userId}`)
+  if (!raw) return names
+  try {
+    const parsed = JSON.parse(raw) as { files?: unknown }
+    if (!Array.isArray(parsed.files)) return names
+    for (const file of parsed.files) {
+      if (typeof file !== "string") continue
+      const match = /^\.config\/opencode\/skills\/([^/]+)\/SKILL\.md$/.exec(
+        file,
+      )
+      if (match?.[1]) names.add(match[1])
+    }
+  } catch {
+    // ignore malformed setting
+  }
+  return names
+}
+
+/**
+ * Runtime MCP server keys currently managed by team pack deployment on
+ * this user's desktop, read from the persisted write-ahead inventory.
+ */
+export function managedPackDesktopMcpNames(db: Db, userId: string) {
+  const names = new Set<string>()
+  const raw = db.getSetting(`pack_desktop:${userId}`)
+  if (!raw) return names
+  try {
+    const parsed = JSON.parse(raw) as { servers?: unknown }
+    if (!Array.isArray(parsed.servers)) return names
+    for (const server of parsed.servers) {
+      if (typeof server === "string" && server) names.add(server)
+    }
+  } catch {
+    // ignore malformed setting
+  }
+  return names
+}
+
 type Inventory = {
   files: string[]
   servers: string[]
@@ -29,27 +124,26 @@ export function desktopPlan(packs: ResourcePack[]) {
   const servers: Record<string, McpEntry> = {}
   const instructions: string[] = []
   for (const p of packs) {
-    const prefix = namespace(p.id)
     const r = p.resources
     for (const skill of r.skills ?? []) {
-      const name = `${prefix}-${skill.name}`
-      files[`.config/opencode/skills/${name}/SKILL.md`] = skillFileContent({
+      const name = packSkillRuntimeName(p.id, skill.name)
+      files[packSkillRelPath(p.id, skill.name)] = skillFileContent({
         ...skill,
         name,
         description: JSON.stringify(skill.description),
       })
     }
     if (r.agentsMd) {
-      const path = `.config/open-bot/team-packs/${prefix}.md`
+      const path = packAgentsMdRelPath(p.id)
       files[path] = r.agentsMd
       instructions.push(path)
     }
     for (const [name, value] of Object.entries(r.mcp ?? {}))
-      servers[`${prefix}-${name}`] = value
+      servers[packMcpRuntimeName(p.id, name)] = value
     for (const doc of r.documents ?? []) {
       if (doc.mode === "knowledge") continue
       const copy = doc.mode === "template"
-      const path = `workspace/Team/${prefix}/${copy ? "Templates" : "Managed"}/${doc.name}`
+      const path = packDocumentRelPath(p.id, doc.name, copy ? "template" : "managed")
       if (copy) templates[path] = doc.content
       else files[path] = doc.content
     }

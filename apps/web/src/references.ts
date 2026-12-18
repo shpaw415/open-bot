@@ -1,16 +1,23 @@
 export type SkillSummary = {
   name: string
   description: string
+  runtimeName?: string
+  aliases?: string[]
+  scope?: string
+  projectSlug?: string
+  teamPack?: { id: string; name: string }
 }
 
 export type RefItemView = {
   id: string
   name: string
   description?: string
-  /** Desktop path (projects); also feeds slug/path-basename alias matching. */
+  /** Desktop path (projects/docs); also feeds slug/path-basename alias matching. */
   path?: string
-  /** Extra names this item answers to (plugin mention aliases). */
+  /** Extra names this item answers to (plugin/pack mention aliases). */
   aliases?: string[]
+  /** Disambiguated name inserted on autocomplete when items share `name`. */
+  completeName?: string
 }
 
 export type RefSectionView = {
@@ -33,26 +40,36 @@ export type Suggestion = {
   complete: string
 }
 
-/** "@project/…" (singular) opens the same picker and resolves like "@projects/…". */
+/** Singular/alternate section forms normalize to their canonical section key. */
 export function normalizeSectionKey(section: string): string {
+  if (section === "persona") return "personas"
+  if (section === "skill") return "skills"
   if (section === "project") return "projects"
   if (section === "report") return "reports"
   if (section === "plugin") return "plugins"
+  if (section === "pack") return "packs"
+  if (section === "doc" || section === "document" || section === "documents")
+    return "docs"
+  if (section === "tour") return "tours"
   return section
 }
 
-const singularKeys: Record<string, string> = {
-  projects: "project",
-  reports: "report",
-  plugins: "plugin",
+const sectionAliases: Record<string, string[]> = {
+  personas: ["persona"],
+  skills: ["skill"],
+  projects: ["project"],
+  reports: ["report"],
+  plugins: ["plugin"],
+  packs: ["pack"],
+  docs: ["doc", "documents", "document"],
+  tours: ["tour"],
 }
 
 function sectionPattern(sections: RefSectionView[]): RegExp {
   const forms = new Set<string>()
   for (const section of sections) {
     forms.add(section.key)
-    const singular = singularKeys[section.key]
-    if (singular) forms.add(singular)
+    for (const alias of sectionAliases[section.key] ?? []) forms.add(alias)
   }
   const alternation = [...forms].sort((a, b) => b.length - a.length).join("|")
   return new RegExp(`@(${alternation})/([^\\n@]*)`, "gi")
@@ -143,9 +160,11 @@ export type ReferenceToken = {
   section: string
   start: number
   end: number
-  /** Matched item name; empty when nothing known matches. */
+  /** Matched item name; empty when nothing known matches or mention is ambiguous. */
   name: string
   path?: string
+  /** Set when multiple distinct items tie for the mention text. */
+  ambiguous?: string[]
 }
 
 const nameBoundary = /[\s,.;:!?)\]}]/
@@ -180,6 +199,7 @@ export function findReferenceTokens(
       end: start + prefixLength + matched.length,
       name: matched.name,
       path: matched.path,
+      ...(matched.ambiguous?.length ? { ambiguous: matched.ambiguous } : {}),
     })
   }
   return tokens
@@ -206,39 +226,74 @@ export function findProjectReferenceTokens(
 function matchItemName(
   remainder: string,
   items: RefItemView[],
-): { name: string; length: number; path?: string } {
+): { name: string; length: number; path?: string; ambiguous?: string[] } {
   const leading = remainder.length - remainder.trimStart().length
-  const lower = remainder.toLowerCase()
-  const entries: { match: string; name: string; path?: string }[] = []
+  const lower = remainder.trimStart().toLowerCase()
+  const entries: {
+    id: string
+    match: string
+    name: string
+    path?: string
+    primary: boolean
+  }[] = []
   for (const item of items) {
-    for (const name of itemNames(item)) {
+    for (const [index, name] of itemNames(item).entries()) {
       entries.push({
+        id: item.id,
         match: name.toLowerCase(),
         name: item.name,
         path: item.path,
+        primary: index === 0,
       })
     }
   }
-  entries.sort((a, b) => b.match.length - a.match.length)
+  const matchedEntries: typeof entries = []
   for (const entry of entries) {
     if (!entry.match) continue
-    if (lower === entry.match)
-      return {
-        name: entry.name,
-        length: leading + entry.match.length,
-        path: entry.path,
-      }
+    if (lower === entry.match) {
+      matchedEntries.push(entry)
+      continue
+    }
     if (lower.startsWith(entry.match)) {
       const next = remainder.slice(
         leading + entry.match.length,
         leading + entry.match.length + 1,
       )
-      if (!next || nameBoundary.test(next))
-        return {
-          name: entry.name,
-          length: leading + entry.match.length,
-          path: entry.path,
-        }
+      if (!next || nameBoundary.test(next)) matchedEntries.push(entry)
+    }
+  }
+  if (matchedEntries.length) {
+    matchedEntries.sort((a, b) => b.match.length - a.match.length)
+    const firstMatched = matchedEntries[0]
+    if (!firstMatched) return { name: "", length: leading }
+    const maxLen = firstMatched.match.length
+    const top = matchedEntries.filter((entry) => entry.match.length === maxLen)
+    const uniqueById = new Map<string, (typeof entries)[number]>()
+    for (const entry of top) {
+      const prev = uniqueById.get(entry.id)
+      if (!prev || (!prev.primary && entry.primary))
+        uniqueById.set(entry.id, entry)
+    }
+    const unique = [...uniqueById.values()]
+    if (unique.length === 1 && unique[0]) {
+      return {
+        name: unique[0].name,
+        length: leading + maxLen,
+        path: unique[0].path,
+      }
+    }
+    const primary = unique.filter((entry) => entry.primary)
+    if (primary.length === 1 && primary[0]) {
+      return {
+        name: primary[0].name,
+        length: leading + maxLen,
+        path: primary[0].path,
+      }
+    }
+    return {
+      name: "",
+      length: leading + maxLen,
+      ambiguous: unique.map((entry) => entry.name),
     }
   }
   const firstWord = remainder.trim().split(/\s+/)[0] ?? ""
@@ -247,11 +302,17 @@ function matchItemName(
     const partial = items.filter((item) =>
       itemNames(item).some((name) => name.toLowerCase().startsWith(wordLower)),
     )
-    if (partial.length === 1)
+    if (partial.length === 1 && partial[0])
       return {
         name: partial[0].name,
         length: leading + firstWord.length,
         path: partial[0].path,
+      }
+    if (partial.length > 1)
+      return {
+        name: "",
+        length: leading + firstWord.length,
+        ambiguous: partial.map((item) => item.name),
       }
   }
   return { name: "", length: leading + firstWord.length }
@@ -310,6 +371,40 @@ export function matchSuggestions<T>(
   return scored.slice(0, limit).map((entry) => entry.option)
 }
 
+/**
+ * When multiple items in a section share the same display name (for example
+ * two team packs defining the same skill or document name), pick the first
+ * unique alias as `completeName` so autocomplete inserts an unambiguous token.
+ */
+export function disambiguateRefItems(items: RefItemView[]): RefItemView[] {
+  const counts = new Map<string, number>()
+  for (const item of items) {
+    const key = item.name.toLowerCase()
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const aliasCounts = new Map<string, number>()
+  for (const item of items) {
+    for (const alias of item.aliases ?? []) {
+      const key = alias.toLowerCase()
+      aliasCounts.set(key, (aliasCounts.get(key) ?? 0) + 1)
+    }
+  }
+  return items.map((item) => {
+    if ((counts.get(item.name.toLowerCase()) ?? 0) <= 1) return item
+    const aliases = item.aliases ?? []
+    const uniqueQualified = aliases.find(
+      (alias) =>
+        alias.includes("/") &&
+        (aliasCounts.get(alias.toLowerCase()) ?? 0) === 1,
+    )
+    const uniqueAlias =
+      uniqueQualified ??
+      aliases.find((alias) => (aliasCounts.get(alias.toLowerCase()) ?? 0) === 1)
+    if (!uniqueAlias) return item
+    return { ...item, completeName: uniqueAlias }
+  })
+}
+
 export function mentionSuggestions(
   mention: MentionState,
   sections: RefSectionView[],
@@ -337,9 +432,9 @@ export function mentionSuggestions(
   )
   return matches.map((item) => ({
     key: `item:${section.key}:${item.id}`,
-    primary: `@${section.key}/${item.name}`,
+    primary: `@${section.key}/${item.completeName ?? item.name}`,
     secondary: item.description ?? "",
-    complete: `@${section.key}/${item.name} `,
+    complete: `@${section.key}/${item.completeName ?? item.name} `,
   }))
 }
 
@@ -356,6 +451,15 @@ const reservedMentionSections = new Set([
   "reports",
   "plugin",
   "plugins",
+  "pack",
+  "packs",
+  "doc",
+  "docs",
+  "document",
+  "documents",
+  "mcp",
+  "tour",
+  "tours",
 ])
 
 const mentionSlug = /^[a-z0-9][a-z0-9_-]{0,63}$/

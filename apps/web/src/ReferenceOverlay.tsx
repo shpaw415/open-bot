@@ -16,7 +16,13 @@ import {
 
 type TokenSpan = { token: ReferenceToken; rect: DOMRect }
 
-type HoverState = { name: string; path?: string; label: string; rect: DOMRect }
+type HoverState = {
+  name: string
+  path?: string
+  ambiguous?: string[]
+  label: string
+  rect: DOMRect
+}
 
 const KNOWN_TINT = "rgba(20, 184, 166, 0.26)"
 const UNKNOWN_TINT = "rgba(245, 158, 11, 0.3)"
@@ -134,11 +140,14 @@ export default function ReferenceOverlay({
         setHover((prev) =>
           prev?.rect.left === hit.rect.left &&
           prev?.rect.top === hit.rect.top &&
-          prev.name === hit.token.name
+          prev.name === hit.token.name &&
+          Boolean(prev.ambiguous?.length) ===
+            Boolean(hit.token.ambiguous?.length)
             ? prev
             : {
                 name: hit.token.name,
                 path: hit.token.path,
+                ambiguous: hit.token.ambiguous,
                 label,
                 rect: hit.rect,
               },
@@ -247,7 +256,9 @@ export default function ReferenceOverlay({
               pointerEvents: "none",
             }}
           >
-            No {hover.label.toLowerCase()} match this mention
+            {hover.ambiguous?.length
+              ? `Ambiguous mention — matches multiple ${hover.label.toLowerCase()}`
+              : `No ${hover.label.toLowerCase()} match this mention`}
           </div>
         )
       ) : null}

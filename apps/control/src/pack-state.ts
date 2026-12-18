@@ -127,6 +127,19 @@ export function audience(db: Db, c: Catalog, user: string) {
   return { direct, packs, plugins }
 }
 
+export type ActivePack = Definition & { id: string; revision: number }
+
+export function activeUserPacks(db: Db, userId: string): ActivePack[] {
+  if (teamMode(db) !== "team" || !db.getSetting(catalogKey)) return []
+  const user = db.userById(userId)
+  if (!user || user.disabled) return []
+  try {
+    return audience(db, catalog(db), userId).packs
+  } catch {
+    return []
+  }
+}
+
 // Bind shared access only after the exact approved installation has landed.
 export function packBinding(db: Db, user: string, id: string): string | null {
   const managed = managedPlugin(db, user, id)

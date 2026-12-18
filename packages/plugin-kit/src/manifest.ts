@@ -250,6 +250,15 @@ export const RESERVED_MENTION_SECTIONS = new Set([
   "reports",
   "plugin",
   "plugins",
+  "pack",
+  "packs",
+  "doc",
+  "docs",
+  "document",
+  "documents",
+  "mcp",
+  "tour",
+  "tours",
 ])
 
 const hasControlChar = (value: string) => {

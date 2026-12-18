@@ -169,6 +169,7 @@ import {
   type ProviderModel,
 } from "./openai-oauth-broker"
 import { effectiveProto, insecureRedirect } from "./origin-guard"
+import { activePackCronMap, teamPackReferenceView } from "./pack-references"
 import { ensureEssentialPacks } from "./pack-sync"
 import { hashPassword, randomToken, sha256, verifyPassword } from "./passwords"
 import { handlePersonas, personaScope, resolvePersona } from "./personas"
@@ -2797,6 +2798,9 @@ async function api(
   if (url.pathname === "/api/companion/context") {
     holdOpen?.()
     return handleCompanionContext(req, db, user)
+  }
+  if (url.pathname === "/api/team-packs/references" && req.method === "GET") {
+    return json(await teamPackReferenceView(db, user.id))
   }
   if (packsPath) {
     holdOpen?.()
@@ -5934,10 +5938,23 @@ async function handleCron(
 
   if (url.pathname === "/api/cron" && req.method === "GET") {
     const ownership = pluginOwnership(db, user.id)
+    const packCron = activePackCronMap(db, user.id)
     return json(
       db.cronJobs(user.id).map((job) => {
         const plugin = pluginOriginForCronJob(ownership, job.name)
-        return plugin ? { ...job, plugin } : job
+        const packMeta = packCron.get(job.id)
+        return {
+          ...job,
+          ...(plugin ? { plugin } : {}),
+          ...(packMeta
+            ? {
+                teamPack: packMeta.packName,
+                ...(packMeta.rawName.toLowerCase() !== job.name.toLowerCase()
+                  ? { aliases: [packMeta.rawName] }
+                  : {}),
+              }
+            : {}),
+        }
       }),
     )
   }
