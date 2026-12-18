@@ -107,12 +107,23 @@ body {
 ## Dashboard contributions
 
 ### Files and resources
+- **`dashboard.tabs[].extensions`** (app tabs, 1–32 distinct lowercase tokens): advertises what this app can manage for other plugins — file extensions (`".pdf"`, `".md"`), URLs/schemes (`"url"`, `"url:https"`, `"url:mailto"`), encodings/formats (`"base64"`, `"base64:image"`, `"data-url"`, `"json"`, `"jwt"`, `"hex"`, …), or MIME types (`"image/*"`, `"application/pdf"`). Existing `dashboard.fileHandlers` targeting an app tab also contribute. Other plugins discover handlers with `openbot.apps.list({ extension })` (or `{ format }`, matching file paths, URLs, `data:...;base64,...`, MIME types, and formats automatically), launch them with `openbot.apps.open({ app, path?, params?, target?, width? })` (or pass only `extension`/`format` + `params` for a host "Open with…" chooser), or render them inline in a sandboxed iframe via `openbot.apps.embed(...)` / `openbot.apps.render(el, { app, params })`. When the target app is already open in split screen (and `forceEmbed` is not set), the host delivers `params` live without reloading it and returns `status: "already_open"` (with `url: null` / `iframe: null`) so callers skip rendering a duplicate iframe. Receiving apps read initial arguments from `openbot.context.params` (seeded from `?obparams=`), subscribe to zero-refresh handoffs with `openbot.apps.onOpen(listener)` (plus `openbot.onContext`), and detect embedded mode via `openbot.context.embedded === true`.
+  ```ts
+  // Caller (e.g. file manager "Open with…" / inline preview):
+  const apps = await openbot.apps.list({ extension: filePath })
+  const view = await openbot.apps.render(previewEl, { app: apps[0].app, params: { file: filePath } })
+  if (view.status === "already_open") hideInlinePreview() // delivered live to split pane without refresh
+
+  // Receiver (viewer/editor app declaring dashboard.tabs[].extensions):
+  if (openbot.context.params?.file) loadFile(String(openbot.context.params.file))
+  openbot.apps.onOpen((ev) => { if (ev.params?.file) loadFile(String(ev.params.file)) })
+  ```
 - **`dashboard.fileHandlers`** (up to 16): `{"command":"inventory","extensions":[".csv"],"mode":"open"}` (own thread-independent command; 1–16 distinct lowercase `.ext` entries; `open` for previews, `send` for imports). Register `openbot.onInput` on startup for `kind: "resource"` copies (name, mime, bytes `ArrayBuffer`, source, opaque uri; 60 s expiry); validate before rendering and make changes explicit.
 - **`dashboard.resources`**: distinct capabilities — `pickFile` (`await openbot.resources.pickFile()`), `pickFolder` (`await openbot.resources.pickFolder()`, path only), and `share` (`await openbot.resources.share({name,mime,bytes})` + `openbot.resources.drag(event,file)` during dragstart). Always offer a button; max 25 MiB per file, no URL or path as file input; handle cancellation, 2-minute review expiry, missing bridge, and unavailable targets.
 
 ### Widgets, tray, dock and window state
 - **Slots & status:** `home.widget`, `status.tray`, and `workspace.dock` take up to four command references each (only dock accepts thread commands). Update widget/tray live via `openbot.window.status(commandId, label, progress?)` (100 chars, optional int 0–100, generic non-personal text). For background work, use `ob-plugin notify ID TITLE --command COMMAND --tag JOB --progress 100 BODY` (`permissions.notifications`, sparse milestones, 30/hour including quiet updates).
-- **`openbot.window`:** `open(ownAppTabId)`, `focus()`, `maximize()`, `close()`; `state` and `onChange(listener)` report `visible`, `active`, `split` (pause streams while hidden). `save(value)` / `restore()` checkpoint small session-only UI state (16,384 JSON chars, `null` to clear, never secrets — use `openbot.db` for durable data); feature-check when previewing.
+- **`openbot.window`:** `open(ownAppTabId, { path?, params? }?)`, `focus()`, `maximize()`, `close()`; `state` and `onChange(listener)` report `visible`, `active`, `split` (pause streams while hidden). `save(value)` / `restore()` checkpoint small session-only UI state (16,384 JSON chars, `null` to clear, never secrets — use `openbot.db` for durable data); feature-check when previewing.
 
 ### Commands, contributions and agent requests
 - **`dashboard.commands[]`** (max 16): unique `id`, `title` (≤48), and exactly one target — `action` (inherits its context), `tab` (app tab id, no thread), `modal` (`dashboard.modals[]` id), or `endpoint` (local `/...` server path). Optional `keywords` (8 × 32) and `shortcut` (`Alt+Shift+N`); the host resolves collisions, so never hardcode the effective key.

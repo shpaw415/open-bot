@@ -61,6 +61,17 @@ test("preview detection follows injection and preserves live bridge getters", as
 function contract(api: OpenBot) {
   api.apps.handle("notes.pick", async input => ({ input }))()
   api.apps.request<string>({ intent: "notes.pick", input: null }) satisfies Promise<string>
+  api.apps.list({ extension: ".pdf" }) satisfies Promise<readonly { app: string; extensions: readonly string[] }[]>
+  api.apps.list({ format: "base64" }) satisfies Promise<readonly { app: string; extensions: readonly string[] }[]>
+  api.apps.open({ app: "pdf-viewer:viewer", params: { file: "/a.pdf", page: 2 }, target: "split", width: 0.5 }) satisfies Promise<{ status: "opened" | "already_open"; app: string }>
+  api.apps.open({ format: "url", params: { url: "https://example.com" } }) satisfies Promise<{ status: "opened" | "already_open"; app: string }>
+  api.apps.embed({ extension: ".pdf", params: { file: "/a.pdf" }, forceEmbed: true }) satisfies Promise<{ status: "embedded" | "already_open"; url: string | null; sandbox: string }>
+  api.apps.onOpen((ev) => { const _f = ev.params?.file; const _live: boolean = ev.live; void _f; void _live })()
+  api.window.open("viewer", { path: "/doc", params: { file: "/a.md" } }) satisfies Promise<true>
+  const launchParams = api.context.params
+  const isEmbedded: boolean | undefined = api.context.embedded
+  void launchParams
+  void isEmbedded
   api.agent.extract("note", ["title"], { resultType: "note" }) satisfies Promise<{ status: "sent" | "queued" }>
   // @ts-expect-error Intent handlers must return JSON
   api.apps.handle("notes.pick", () => {})

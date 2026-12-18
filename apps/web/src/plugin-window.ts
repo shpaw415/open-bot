@@ -7,15 +7,25 @@ import {
 } from "react"
 import { usePaneNav } from "./back-nav"
 import { useMobile } from "./hooks"
-import type { PluginPanelLaunch } from "./plugin-panel"
+import {
+  type PluginPanelLaunch,
+  pluginPathShape,
+  validateLaunchParams,
+} from "./plugin-panel"
 import type { PluginTab } from "./plugin-tabs"
 
 export type AppStatus = { label: string; progress?: number; at: number }
+export type WindowOpenLaunch = {
+  path?: string | null
+  params?: Record<string, unknown> | null
+}
 export type WindowHost = {
   windowId?: 1 | 2
   focus: () => void
   maximize?: () => void
-  open: (key: string) => boolean
+  open: (key: string, launch?: WindowOpenLaunch) => boolean
+  openSplit?: (url: string, width: number | null) => boolean
+  openCurrent?: (url: string) => boolean
   publish: (command: string, status: AppStatus) => void
 }
 export const WindowContext = createContext<WindowHost | null>(null)
@@ -47,6 +57,8 @@ export function checkpoint(
 type Message = {
   type?: string
   tab?: unknown
+  path?: unknown
+  params?: unknown
   thread?: unknown
   value?: unknown
   command?: unknown
@@ -151,13 +163,27 @@ export function usePluginWindow(
     if (data.type === "pane-focus") host.focus()
     else if (!active) throw new Error("Window inactive")
     else if (data.type === "pane-maximize" && host.maximize) host.maximize()
-    else if (
-      data.type === "pane-open" &&
-      typeof data.tab === "string" &&
-      host.open(`${tab.pluginId}:${data.tab}`)
-    )
+    else if (data.type === "pane-open" && typeof data.tab === "string") {
+      let openPath: string | null = null
+      if (data.path !== undefined && data.path !== null) {
+        if (typeof data.path !== "string") throw new Error("Invalid path")
+        openPath = pluginPathShape(data.path)
+        if (!openPath) throw new Error("Invalid path")
+      }
+      let openParams: Record<string, unknown> | null = null
+      if (data.params !== undefined && data.params !== null) {
+        openParams = validateLaunchParams(data.params)
+        if (!openParams) throw new Error("Invalid params")
+      }
+      const launchOpts =
+        openPath || openParams
+          ? { path: openPath, params: openParams }
+          : undefined
+      if (!host.open(`${tab.pluginId}:${data.tab}`, launchOpts)) {
+        throw new Error("Window action unavailable")
+      }
       return true
-    else throw new Error("Window action unavailable")
+    } else throw new Error("Window action unavailable")
     return true
   }, [])
   return { handle, announce }

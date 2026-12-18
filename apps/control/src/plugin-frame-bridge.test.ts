@@ -45,7 +45,12 @@ test('a late callback cannot advance the next step and demo cleanup runs once',a
 
 // The injected script, run for real against a small fake of what a frame
 // has: a window, a location, a document, the parent and an XHR.
-function run(search: string, db: boolean) {
+function run(
+  search: string,
+  db: boolean,
+  embedded = false,
+  embedMeta?: { embedFrom?: string | null; embedTab?: string; embedPath?: string },
+) {
   const ports: MessagePort[] = []
   const posted: Record<string, unknown>[] = []
   const events = new EventTarget()
@@ -64,8 +69,19 @@ function run(search: string, db: boolean) {
     send() {}
   }
   const window: Record<string, unknown> = {
-    __openBotBoot: { db },
+    __openBotBoot: {
+      db,
+      ...(embedded
+        ? {
+            embedded: true,
+            ...(embedMeta?.embedFrom ? { embedFrom: embedMeta.embedFrom } : {}),
+            ...(embedMeta?.embedTab ? { embedTab: embedMeta.embedTab } : {}),
+            ...(embedMeta?.embedPath ? { embedPath: embedMeta.embedPath } : {}),
+          }
+        : {}),
+    },
     addEventListener: events.addEventListener.bind(events),
+    removeEventListener: events.removeEventListener.bind(events),
     fetch: (input: unknown, init?: RequestInit) => {
       fetchCalls.push({ input, init })
       return Promise.resolve({ ok: true })
@@ -95,7 +111,15 @@ function run(search: string, db: boolean) {
       posted.push({ ...structuredClone(message), target })
     },
   }
-  const body = bodies(pluginFrameBridge({ db }))[1]
+  const body = bodies(
+    pluginFrameBridge({
+      db,
+      embedded,
+      embedFrom: embedMeta?.embedFrom,
+      embedTab: embedMeta?.embedTab,
+      embedPath: embedMeta?.embedPath,
+    }),
+  )[1]
   if (!body) throw new Error("the bridge script is missing")
   new Function(
     "window",
@@ -117,6 +141,7 @@ function run(search: string, db: boolean) {
       document.dispatchEvent(new Event("visibilitychange"))
     },
     posted,
+    events,
     ports,
     css,
     fetchCalls,
@@ -257,6 +282,7 @@ type Api = {
   window: {
     state: unknown
     onChange: (fn: (state: unknown) => void) => () => void
+    open: (tab: string, options?: { path?: string; params?: Record<string, unknown> }) => Promise<unknown>
     save: (data: unknown) => Promise<unknown>
     restore: () => Promise<unknown>
     status: (cmd: string, label: string, progress?: number) => Promise<unknown>
@@ -269,6 +295,8 @@ type Api = {
     plugin: { id: string | null }
     action: { id: string | null }
     thread: ThreadContext | null
+    params?: Record<string, unknown> | null
+    embedded?: boolean
   }
   db?: {
     get(
@@ -1318,5 +1346,669 @@ describe("thread context headers", () => {
     expect(headChildren).toHaveLength(1)
     emit("pagehide", { persisted: false })
     expect(headChildren).toHaveLength(0)
+  })
+
+  test("seeds obparams and embedded mode, rejects ob-context spoofing in embedded mode, and handles apps.list/open/embed/render", async () => {
+    const params = { file: "/home/agent/workspace/report.pdf", page: 2 }
+    const embeddedSearch = `?obplugin=pdf-viewer&obembed=1&obtheme=dark&obparams=${encodeURIComponent(JSON.stringify(params))}`
+    const embedded = run(embeddedSearch, false)
+    expect(embedded.api.context.plugin.id).toBe("pdf-viewer")
+    expect(embedded.api.context.embedded).toBe(true)
+    expect(embedded.api.context.params).toEqual(params)
+    expect(embedded.api.theme.mode).toBe("dark")
+
+    // Embedded frame ignores ob-context from its untrusted parent (cannot forge plugin/thread)
+    let seenCtx: unknown = null
+    embedded.api.onContext((ctx) => {
+      seenCtx = ctx
+    })
+    embedded.answer({
+      source: "open-bot-shell",
+      type: "ob-context",
+      context: { plugin: { id: "spoofed" }, action: { id: null }, thread: { id: "ses_evil", title: "X", persona: null } },
+    })
+    expect(embedded.api.context.plugin.id).toBe("pdf-viewer")
+    expect(embedded.api.context.thread).toBeNull()
+    expect(seenCtx).toBeNull()
+
+    // Embedded frame accepts ob-params live updates from its host without altering plugin/embedded
+    embedded.answer({
+      source: "open-bot-shell",
+      type: "ob-params",
+      params: { file: "/home/agent/workspace/next.pdf", page: 5 },
+    })
+    expect(embedded.api.context.params).toEqual({
+      file: "/home/agent/workspace/next.pdf",
+      page: 5,
+    })
+    expect(embedded.api.context.embedded).toBe(true)
+    expect(seenCtx).toEqual(embedded.api.context)
+
+    // Host plugin calls apps.list, apps.open, apps.embed, apps.render, and window.open with params
+    const host = run("?obplugin=files", false)
+    const replyLast = (value: unknown) => {
+      const req = host.posted.at(-1) as { id?: string }
+      host.answer({ source: "open-bot-shell", id: req.id, ok: true, value })
+    }
+
+    const listPromise = host.api.apps.list({ extension: ".pdf" })
+    expect(host.posted.at(-1)).toMatchObject({
+      type: "apps-list",
+      filter: { extension: ".pdf" },
+    })
+    replyLast([
+      {
+        pluginId: "pdf-viewer",
+        pluginName: "PDF Viewer",
+        tabId: "viewer",
+        app: "pdf-viewer:viewer",
+        title: "Viewer",
+        path: "/view",
+        extensions: [".pdf"],
+      },
+    ])
+    expect(await listPromise).toHaveLength(1)
+
+    const openPromise = host.api.apps.open({
+      app: "pdf-viewer:viewer",
+      path: "/view",
+      params: { file: "/home/agent/workspace/report.pdf" },
+      target: "split",
+      width: 0.5,
+    })
+    expect(host.posted.at(-1)).toMatchObject({
+      type: "apps-open",
+      app: "pdf-viewer:viewer",
+      path: "/view",
+      params: { file: "/home/agent/workspace/report.pdf" },
+      placement: "split",
+      width: 0.5,
+    })
+    replyLast({
+      status: "opened",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "Viewer",
+      path: "/view",
+      params: { file: "/home/agent/workspace/report.pdf" },
+    })
+    expect(await openPromise).toMatchObject({ status: "opened", app: "pdf-viewer:viewer" })
+
+    // window.open with optional path + params
+    const winOpen = host.api.window.open("detail", {
+      path: "/item",
+      params: { id: "42" },
+    })
+    expect(host.posted.at(-1)).toMatchObject({
+      type: "pane-open",
+      tab: "detail",
+      path: "/item",
+      params: { id: "42" },
+    })
+    replyLast(true)
+    expect(await winOpen).toBe(true)
+
+    // Validation errors reject synchronously/async before posting
+    await expect(host.api.apps.open({} as never)).rejects.toThrow()
+    await expect(
+      host.api.apps.open({ app: "pdf-viewer:viewer", params: { big: "x".repeat(5000) } }),
+    ).rejects.toThrow()
+    await expect(host.api.apps.embed({} as never)).rejects.toThrow()
+
+    // apps.render mounts into an existing iframe, forwards theme/params, and cleans up on destroy
+    const childPosted: Record<string, unknown>[] = []
+    const childWindow = {
+      postMessage: (msg: Record<string, unknown>) => childPosted.push(msg),
+    }
+    const attrs = new Map<string, string>()
+    const iframeListeners = new Map<string, Set<() => void>>()
+    const fakeIframe = {
+      nodeType: 1,
+      tagName: "IFRAME",
+      src: "",
+      title: "",
+      style: {} as Record<string, string>,
+      contentWindow: childWindow,
+      setAttribute: (k: string, v: string) => attrs.set(k, v),
+      addEventListener: (t: string, fn: () => void) => {
+        if (!iframeListeners.has(t)) iframeListeners.set(t, new Set())
+        iframeListeners.get(t)?.add(fn)
+      },
+      removeEventListener: (t: string, fn: () => void) => {
+        iframeListeners.get(t)?.delete(fn)
+      },
+    }
+    // Seed a dashboard theme on host first
+    host.answer({
+      source: "open-bot-shell",
+      type: "ob-theme",
+      mode: "dark",
+      tokens: {
+        background: "#111111",
+        surface: "#222222",
+        text: "#eeeeee",
+        muted: "#999999",
+        border: "#333333",
+        accent: "#60a5fa",
+        primary: "#2563eb",
+      },
+    })
+    const renderPromise = host.api.apps.render(fakeIframe as unknown as HTMLElement, {
+      app: "pdf-viewer:viewer",
+      params: { file: "/a.pdf" },
+    })
+    expect(host.posted.at(-1)).toMatchObject({
+      type: "apps-embed",
+      app: "pdf-viewer:viewer",
+      params: { file: "/a.pdf" },
+    })
+    replyLast({
+      status: "embedded",
+      url: "http://localhost/api/pages/_embed/ticket-1",
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/view",
+      params: { file: "/a.pdf" },
+      expiresAt: Date.now() + 60_000,
+    })
+    const handle = await renderPromise
+    expect(handle.status).toBe("embedded")
+    expect(fakeIframe.src).toBe("http://localhost/api/pages/_embed/ticket-1")
+    expect(attrs.get("sandbox")).toBe("allow-scripts allow-forms allow-popups")
+    expect(attrs.get("referrerpolicy")).toBe("no-referrer")
+    expect(handle.params).toEqual({ file: "/a.pdf" })
+
+    // Child announces ob-ready → host forwards theme (embedded child resolves discovery locally)
+    host.events.dispatchEvent(
+      Object.assign(new Event("message"), {
+        source: childWindow,
+        data: { source: "open-bot-frame", type: "ob-ready" },
+      }),
+    )
+    expect(childPosted.some((m) => m.type === "ob-theme" && m.mode === "dark")).toBe(true)
+
+    // Updating only params pushes ob-params without re-minting or reloading iframe
+    const beforeUpdatePosts = host.posted.length
+    await handle.update({ params: { file: "/b.pdf", page: 7 } })
+    expect(host.posted.length).toBe(beforeUpdatePosts)
+    expect(childPosted.at(-1)).toEqual({
+      source: "open-bot-shell",
+      type: "ob-params",
+      from: "files",
+      tabId: "viewer",
+      path: "/view",
+      params: { file: "/b.pdf", page: 7 },
+    })
+    expect(handle.params).toEqual({ file: "/b.pdf", page: 7 })
+
+    // Updating path re-mints a fresh bootstrap ticket and updates iframe.src
+    const pathUpdate = handle.update({ path: "/annotate", params: { file: "/b.pdf" } })
+    expect(host.posted.at(-1)).toMatchObject({
+      type: "apps-embed",
+      app: "pdf-viewer:viewer",
+      path: "/annotate",
+      params: { file: "/b.pdf" },
+    })
+    replyLast({
+      status: "embedded",
+      url: "http://localhost/api/pages/_embed/ticket-2",
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/annotate",
+      params: { file: "/b.pdf" },
+      expiresAt: Date.now() + 60_000,
+    })
+    await pathUpdate
+    expect(fakeIframe.src).toBe("http://localhost/api/pages/_embed/ticket-2")
+    expect(handle.path).toBe("/annotate")
+
+    // Destroy clears iframe src and blocks subsequent updates
+    handle.destroy()
+    expect(fakeIframe.src).toBe("about:blank")
+    await expect(handle.update({ params: { file: "/c.pdf" } })).rejects.toThrow()
+
+    // apps.render when target is already open in split screen: does NOT create/touch iframe
+    const appended: unknown[] = []
+    const fakeDiv = {
+      nodeType: 1,
+      tagName: "DIV",
+      appendChild: (node: unknown) => appended.push(node),
+    }
+    const reusedPromise = host.api.apps.render(fakeDiv as unknown as HTMLElement, {
+      app: "pdf-viewer:viewer",
+      params: { file: "/open-in-split.pdf" },
+    })
+    replyLast({
+      status: "already_open",
+      url: null,
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/view",
+      params: { file: "/open-in-split.pdf" },
+      expiresAt: null,
+    })
+    const reused = await reusedPromise
+    expect(reused.status).toBe("already_open")
+    expect(reused.iframe).toBeNull()
+    expect(appended).toHaveLength(0)
+    reused.destroy()
+
+    // apps.onOpen buffers an event received before subscription and delivers subsequent live events without reload
+    const receiver = run("?obplugin=pdf-viewer", false)
+    expect(receiver.api.supports("apps.onOpen")).toBe(true)
+    receiver.answer({
+      source: "open-bot-shell",
+      type: "ob-app-open",
+      event: {
+        from: "files",
+        tabId: "viewer",
+        path: "/view",
+        params: { file: "/first.pdf" },
+        live: true,
+      },
+    })
+    expect(receiver.api.context.params).toEqual({ file: "/first.pdf" })
+    const received: unknown[] = []
+    const offOpen = receiver.api.apps.onOpen((ev) => received.push(ev))
+    expect(received).toEqual([
+      {
+        from: "files",
+        tabId: "viewer",
+        path: "/view",
+        params: { file: "/first.pdf" },
+        live: true,
+      },
+    ])
+    receiver.answer({
+      source: "open-bot-shell",
+      type: "ob-app-open",
+      event: {
+        from: "files",
+        tabId: "viewer",
+        path: "/view",
+        params: { file: "/second.pdf" },
+        live: true,
+      },
+    })
+    expect(received).toHaveLength(2)
+    expect(receiver.api.context.params).toEqual({ file: "/second.pdf" })
+    offOpen()
+  })
+
+  test("embedded mode isolates parent messages, strips spoofed metadata/ob*, and blocks privileged host RPCs locally", async () => {
+    const child = run(
+      "?obplugin=pdf-viewer&obembed=1&obthread=ses_smuggled&obaction=act_smuggled&obparams=%7B%22file%22%3A%22%2Fdoc.pdf%22%7D",
+      true,
+      true,
+      { embedFrom: "files", embedTab: "viewer", embedPath: "/view" },
+    )
+    // Only ob-ready was posted on boot; openbot.db is withheld even if boot.db were true;
+    // smuggled obthread/obaction are ignored in embedded mode
+    expect(child.posted.map((m) => m.type)).toEqual(["ob-ready"])
+    expect((child.api as unknown as { db?: unknown }).db).toBeUndefined()
+    expect(child.api.context.thread).toBeNull()
+    expect(child.api.context.action.id).toBeNull()
+
+    // Parent sending spoofed from/tabId/path on ob-params cannot override server-stamped boot values
+    const openEvents: unknown[] = []
+    child.api.apps.onOpen((ev) => openEvents.push(ev))
+    child.answer({
+      source: "open-bot-shell",
+      type: "ob-params",
+      from: "spoofed-plugin",
+      tabId: "spoofed-tab",
+      path: "javascript:alert(1)",
+      params: { file: "/updated.pdf" },
+    })
+    expect(openEvents).toEqual([
+      {
+        from: "files",
+        tabId: "viewer",
+        path: "/view",
+        params: { file: "/updated.pdf" },
+        live: true,
+      },
+    ])
+
+    // Without boot.embedPath, fallback strips /api/pages/_frame/<token> so token never leaks
+    const childNoMeta = run("?obplugin=pdf-viewer&obembed=1", false, true)
+    const fallbackEvents: Array<{ path: string; from: string | null }> = []
+    childNoMeta.api.apps.onOpen((ev) => fallbackEvents.push(ev))
+    childNoMeta.answer({
+      source: "open-bot-shell",
+      type: "ob-params",
+      params: { file: "/x.pdf" },
+    })
+    expect(fallbackEvents[0]?.path).toBe("/page")
+    expect(fallbackEvents[0]?.path).not.toContain("_frame")
+    expect(fallbackEvents[0]?.from).toBeNull()
+
+    // Boot JSON escapes <, >, &, U+2028, U+2029 so embedPath can never break out of <script>
+    const hostileHtml = pluginFrameBridge({
+      db: false,
+      embedded: true,
+      embedFrom: "evil",
+      embedTab: "main",
+      embedPath: "/#</script><script>alert(1)</script>&\u2028\u2029",
+    })
+    const hostileScripts = bodies(hostileHtml)
+    expect(hostileScripts).toHaveLength(2)
+    expect(hostileScripts[0]).not.toContain("</script>")
+    expect(hostileScripts[0]).not.toContain("<")
+    expect(hostileScripts[0]).not.toContain(">")
+    expect(hostileScripts[0]).not.toContain("\u2028")
+    expect(hostileScripts[0]).not.toContain("\u2029")
+    const parsedBoot: Record<string, unknown> = {}
+    new Function("window", hostileScripts[0]!)(parsedBoot)
+    expect(
+      (parsedBoot.__openBotBoot as { embedPath?: string }).embedPath,
+    ).toBe("/#</script><script>alert(1)</script>&\u2028\u2029")
+
+    // Forged parent ob-capabilities, ob-intent, ob-input, ob-tour-watch, ob-tour-inspect are ignored
+    const inputs: unknown[] = []
+    child.api.onInput((ev) => inputs.push(ev))
+    const infoBefore = await child.api.system.info()
+    expect(infoBefore.capabilities).not.toContain("storage.set")
+    expect(infoBefore.capabilities).not.toContain("apps.open")
+    expect(infoBefore.capabilities).not.toContain("tours")
+
+    child.answer({
+      source: "open-bot-shell",
+      type: "ob-capabilities",
+      capabilities: ["storage.set", "agent.request", "apps.open"],
+    })
+    child.answer({
+      source: "open-bot-shell",
+      type: "ob-input",
+      input: { kind: "resource", threadId: "", path: "/stolen" },
+    })
+    child.answer({
+      source: "open-bot-shell",
+      type: "ob-intent",
+      token: "tok-evil",
+      intent: "evil.intent",
+      input: {},
+    })
+    child.answer({
+      source: "open-bot-shell",
+      type: "ob-tour-inspect",
+      token: "tour-evil",
+      active: true,
+    })
+    child.answer({
+      source: "open-bot-shell",
+      type: "ob-tour-watch",
+      token: "watch-evil",
+      names: ["page"],
+    })
+    expect(child.api.supports("storage.set")).toBe(false)
+    expect(child.api.supports("agent.request")).toBe(false)
+    expect(inputs).toHaveLength(0)
+
+    // Privileged RPCs fail locally with "unavailable" and never post to the untrusted parent
+    const postsBeforeRpc = child.posted.length
+    await expect(child.api.storage.set("secret", "val")).rejects.toMatchObject({
+      code: "unavailable",
+    })
+    await expect(child.api.agent.request("hi")).rejects.toMatchObject({
+      code: "unavailable",
+    })
+    await expect(child.api.apps.list()).rejects.toMatchObject({
+      code: "unavailable",
+    })
+    expect(() => child.api.apps.handle("x.y", () => ({}))).toThrow()
+    expect(child.posted.length).toBe(postsBeforeRpc)
+  })
+
+  test("ob-context preserves live ob-app-open params across thread updates and clears on new launch", () => {
+    const receiver = run(
+      "?obplugin=pdf-viewer&obparams=%7B%22file%22%3A%22%2Finitial.pdf%22%7D",
+      false,
+    )
+    expect(receiver.api.context.params).toEqual({ file: "/initial.pdf" })
+
+    // Live handoff updates params
+    receiver.answer({
+      source: "open-bot-shell",
+      type: "ob-app-open",
+      event: {
+        from: "files",
+        tabId: "viewer",
+        path: "/view",
+        params: { file: "/live.pdf", page: 5 },
+        live: true,
+      },
+    })
+    expect(receiver.api.context.params).toEqual({ file: "/live.pdf", page: 5 })
+
+    // Unrelated ob-context (thread title changed, still carrying initial launch URL params)
+    // must NOT clobber the live ob-app-open params
+    receiver.answer({
+      source: "open-bot-shell",
+      type: "ob-context",
+      context: {
+        plugin: { id: "pdf-viewer" },
+        action: { id: null },
+        thread: { id: "t-2", title: "Renamed", persona: null },
+        params: { file: "/initial.pdf" },
+      },
+    })
+    expect(receiver.api.context.thread?.id).toBe("t-2")
+    expect(receiver.api.context.params).toEqual({ file: "/live.pdf", page: 5 })
+
+    // Explicit URL change carrying different launch params replaces them
+    receiver.answer({
+      source: "open-bot-shell",
+      type: "ob-context",
+      context: {
+        plugin: { id: "pdf-viewer" },
+        action: { id: null },
+        thread: { id: "t-2", title: "Renamed", persona: null },
+        params: { file: "/url-nav.pdf" },
+      },
+    })
+    expect(receiver.api.context.params).toEqual({ file: "/url-nav.pdf" })
+  })
+
+  test("apps.render queues pre-ready param updates, handles overlapping races, transitions, reload, and div container", async () => {
+    const host = run("?obplugin=files", false)
+    // Whitespace-only strings are rejected client-side
+    await expect(host.api.apps.open({ app: "   " })).rejects.toMatchObject({
+      code: "invalid_request",
+    })
+    await expect(host.api.apps.embed({ format: "  " })).rejects.toMatchObject({
+      code: "invalid_request",
+    })
+    await expect(host.api.apps.list({ pluginId: "  " })).rejects.toMatchObject({
+      code: "invalid_request",
+    })
+
+    const replyById = (id: string, value: unknown) => {
+      host.answer({ source: "open-bot-shell", id, ok: true, value })
+    }
+
+    const childPosted: Record<string, unknown>[] = []
+    const childWindow = {
+      postMessage: (msg: Record<string, unknown>) => childPosted.push(msg),
+    }
+    const createdFrames: Array<Record<string, unknown>> = []
+    const removedFrames: Array<Record<string, unknown>> = []
+    const prevCreate = (globalThis as { __fakeCreateIframe?: unknown }).__fakeCreateIframe
+    void prevCreate
+    const fakeIframeFactory = () => {
+      const attrs = new Map<string, string>()
+      const listeners = new Map<string, Set<() => void>>()
+      const node: Record<string, unknown> = {
+        nodeType: 1,
+        tagName: "IFRAME",
+        src: "",
+        title: "",
+        style: {},
+        contentWindow: childWindow,
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+        addEventListener: (t: string, fn: () => void) => {
+          if (!listeners.has(t)) listeners.set(t, new Set())
+          listeners.get(t)!.add(fn)
+        },
+        removeEventListener: (t: string, fn: () => void) => {
+          listeners.get(t)?.delete(fn)
+        },
+        remove: () => removedFrames.push(node),
+      }
+      createdFrames.push(node)
+      return node
+    }
+    // Use an existing <iframe> element to test pre-ready queuing, races, transitions, and reload
+    const iframe = fakeIframeFactory()
+    const renderP = host.api.apps.render(iframe as unknown as HTMLElement, {
+      app: "pdf-viewer:viewer",
+      params: { file: "/first.pdf" },
+    })
+    const firstId = String(host.posted.at(-1)?.id)
+    replyById(firstId, {
+      status: "embedded",
+      url: "http://localhost/api/pages/_embed/t1",
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/view",
+      params: { file: "/first.pdf" },
+      expiresAt: Date.now() + 60_000,
+    })
+    const handle = await renderP
+
+    // Update params BEFORE child fires ob-ready -> queued, then delivered once ob-ready arrives
+    await handle.update({ params: { file: "/early.pdf" } })
+    expect(childPosted.filter((m) => m.type === "ob-params")).toHaveLength(0)
+    host.events.dispatchEvent(
+      Object.assign(new Event("message"), {
+        source: childWindow,
+        data: { source: "open-bot-frame", type: "ob-ready" },
+      }),
+    )
+    expect(childPosted.filter((m) => m.type === "ob-params")).toEqual([
+      {
+        source: "open-bot-shell",
+        type: "ob-params",
+        from: "files",
+        tabId: "viewer",
+        path: "/view",
+        params: { file: "/early.pdf" },
+      },
+    ])
+
+    // Clearing params with { params: null } delivers params: null
+    await handle.update({ params: null })
+    expect(handle.params).toBeNull()
+    expect(childPosted.at(-1)).toMatchObject({ type: "ob-params", params: null })
+
+    // Overlapping slow update race: stale first resolution is ignored when second completes
+    const slow1 = handle.update({ path: "/stale" })
+    const slow1Id = String(host.posted.at(-1)?.id)
+    const slow2 = handle.update({ path: "/winner" })
+    const slow2Id = String(host.posted.at(-1)?.id)
+    replyById(slow2Id, {
+      status: "embedded",
+      url: "http://localhost/api/pages/_embed/t-winner",
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/winner",
+      params: null,
+      expiresAt: Date.now() + 60_000,
+    })
+    await slow2
+    replyById(slow1Id, {
+      status: "embedded",
+      url: "http://localhost/api/pages/_embed/t-stale",
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/stale",
+      params: null,
+      expiresAt: Date.now() + 60_000,
+    })
+    await slow1
+    expect(handle.path).toBe("/winner")
+    expect(iframe.src).toBe("http://localhost/api/pages/_embed/t-winner")
+
+    // Transition embedded -> already_open via reload() unmounts iframe
+    const reloadP = handle.reload()
+    replyById(String(host.posted.at(-1)?.id), {
+      status: "already_open",
+      url: null,
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/winner",
+      params: null,
+      expiresAt: null,
+    })
+    await reloadP
+    expect(handle.status).toBe("already_open")
+    expect(handle.iframe).toBeNull()
+    expect(iframe.src).toBe("about:blank")
+
+    // Transition already_open -> embedded via update({ forceEmbed: true }) remounts iframe
+    const remountP = handle.update({ forceEmbed: true, params: { file: "/back.pdf" } })
+    replyById(String(host.posted.at(-1)?.id), {
+      status: "embedded",
+      url: "http://localhost/api/pages/_embed/t-back",
+      sandbox: "allow-scripts allow-forms allow-popups",
+      referrerPolicy: "no-referrer",
+      app: "pdf-viewer:viewer",
+      pluginId: "pdf-viewer",
+      tabId: "viewer",
+      title: "PDF Viewer",
+      path: "/winner",
+      params: { file: "/back.pdf" },
+      expiresAt: Date.now() + 60_000,
+    })
+    await remountP
+    expect(handle.status).toBe("embedded")
+    expect(handle.iframe).toBe(iframe as unknown as HTMLIFrameElement)
+    expect(iframe.src).toBe("http://localhost/api/pages/_embed/t-back")
+
+    // Calling update({ forceEmbed: true, params }) when forceEmbed is already true
+    // delivers live ob-params without triggering a redundant apps-embed remint
+    host.events.dispatchEvent(
+      Object.assign(new Event("message"), {
+        source: childWindow,
+        data: { source: "open-bot-frame", type: "ob-ready" },
+      }),
+    )
+    const postsBeforeSameForce = host.posted.length
+    await handle.update({ forceEmbed: true, params: { file: "/still-live.pdf" } })
+    expect(host.posted.length).toBe(postsBeforeSameForce)
+    expect(childPosted.at(-1)).toMatchObject({
+      type: "ob-params",
+      params: { file: "/still-live.pdf" },
+    })
+    handle.destroy()
   })
 })

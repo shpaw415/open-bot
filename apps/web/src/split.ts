@@ -14,8 +14,12 @@ import { PARAM_SPLIT } from "./routes"
  * in and out — so panes cannot nest.
  */
 
-/** Pane URLs past this are junk (or an attack), never a real screen. */
-export const MAX_PANE_URL = 2048
+/**
+ * Pane URLs past this are junk (or an attack), never a real screen.
+ * Sized to fit a percent-encoded 4 KiB `obparams` payload (up to 3x expansion
+ * = 12,288 bytes) alongside route and thread/context parameters.
+ */
+export const MAX_PANE_URL = 16384
 
 export const SPLIT_RATIO_KEY = "ob-split-ratio"
 /** Last second-pane URL, so reopening the split restores the pairing. */

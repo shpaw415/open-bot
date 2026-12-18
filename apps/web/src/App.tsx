@@ -73,7 +73,11 @@ import { PluginSurfaces } from "./PluginSurfaces"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
 import { shellRegistry, useShellCommands } from "./plugin-commands"
 import { HandoffProvider } from "./plugin-handoff"
-import { followPluginPanels, launchPluginPanel } from "./plugin-panel"
+import {
+  followPluginPanels,
+  launchPluginPanel,
+  pluginPanelUrl,
+} from "./plugin-panel"
 import { ResourcePane, ResourceProvider } from "./plugin-resources"
 import {
   PluginAppsView,
@@ -1047,11 +1051,9 @@ function Shell({
       }
       if (!bypassDirty && splitUrl(url).pathname !== here.pathname && !confirmDirty())
         return false
-      return goExact(
-        buildSplitUrl(location.pathname + location.search, url),
-        undefined,
-        bypassDirty,
-      )
+      const pair = buildSplitUrl(location.pathname + location.search, url)
+      if (!parseSplit(splitUrl(pair).search)) return false
+      return goExact(pair, undefined, bypassDirty)
     },
     [go, goExact, confirmDirty],
   )
@@ -1305,12 +1307,23 @@ function Shell({
       windowId: splitWindowId(pane, reversed),
       focus: () => setFocusPane(pane),
       maximize: splitOpen ? () => maximizePane(pane) : undefined,
-      open: (key) => {
+      open: (key, launch) => {
         const tab = tabs.find((item) => item.key === key && item.kind === "app")
         if (!tab) return false
-        const navigate = pane === 1 ? primaryGo : secondaryGo
-        navigate(pluginPath(tab))
-        return true
+        const navigate = pane === 1 ? primaryGoBypass : secondaryGoBypass
+        return (
+          navigate(
+            launch?.path || launch?.params
+              ? pluginPanelUrl(tab.key, launch)
+              : pluginPath(tab),
+            false,
+          ) !== false
+        )
+      },
+      openSplit: (url, width) => openPluginPane(url, width, pane),
+      openCurrent: (url) => {
+        const navigate = pane === 1 ? primaryGoBypass : secondaryGoBypass
+        return navigate(url, false) !== false
       },
       publish,
     }

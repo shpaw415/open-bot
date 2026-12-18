@@ -652,6 +652,17 @@
                 "maxItems": 64,
                 "items": { "$ref": "#/$defs/card" },
                 "description": "Required for page tabs."
+              },
+              "extensions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?:\\.[a-z0-9]{1,16}|[a-z][a-z0-9-]{0,31}(?::[a-z][a-z0-9+.-]{0,31})?|[a-z][a-z0-9.+-]{0,31}/(?:\\*|[a-z0-9][a-z0-9.+-]{0,63}))$"
+                },
+                "description": "app tabs: lowercase file extensions (\".pdf\", \".md\"), format/protocol tokens (\"url\", \"url:https\", \"base64\", \"data-url\", \"json\", \"jwt\"), or MIME types (\"image/*\", \"application/pdf\") this app can open or render for other plugins."
               }
             }
           }

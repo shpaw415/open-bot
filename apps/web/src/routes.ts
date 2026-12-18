@@ -354,6 +354,7 @@ export const PARAM_SPLIT = "split"
 export const PARAM_PLUGIN_PATH = "obpath"
 export const PARAM_PLUGIN_THREAD = "obthread"
 export const PARAM_PLUGIN_ACTION = "obaction"
+export const PARAM_PLUGIN_PARAMS = "obparams"
 
 /** Conversations URL naming one open thread: /chat?thread=<id>. */
 export function chatThreadPath(sessionId: string): string {

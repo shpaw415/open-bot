@@ -139,3 +139,79 @@ test("rejects ambiguous commands, invalid targets, duplicate slots and unreadabl
       }).ok,
     ).toBe(false)
 })
+
+test("app tab extensions validate distinct lowercase extensions, formats, and MIME types and reject non-app tabs", () => {
+  const validTokens = [
+    ".pdf",
+    ".md",
+    "url",
+    "url:https",
+    "url:mailto",
+    "base64",
+    "base64:image",
+    "data-url",
+    "json",
+    "jwt",
+    "image/*",
+    "application/pdf",
+    "image/svg+xml",
+  ]
+  const withExt = validatePluginManifest({
+    ...stock,
+    dashboard: {
+      ...stock.dashboard,
+      tabs: [
+        { ...stock.dashboard.tabs[0], extensions: validTokens },
+        stock.dashboard.tabs[1],
+      ],
+    },
+  })
+  if (!withExt.ok) throw new Error(JSON.stringify(withExt.issues))
+  expect(withExt.manifest.dashboard?.tabs?.[0]?.extensions).toEqual(validTokens)
+  expect(pluginPermissionSummary(withExt.manifest).join(" ")).toContain(
+    "file extension and format handlers",
+  )
+
+  for (const badTabs of [
+    // Empty extensions list
+    [{ ...stock.dashboard.tabs[0], extensions: [] }],
+    // Duplicate entries
+    [{ ...stock.dashboard.tabs[0], extensions: [".pdf", ".pdf"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["url", "url"] }],
+    // Uppercase / compound dot / unscoped wildcard / full URL / whitespace / leading slash
+    [{ ...stock.dashboard.tabs[0], extensions: [".PDF"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["URL"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["Base64"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: [".tar.gz"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["*"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["*/*"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["https://example.com"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["foo bar"] }],
+    [{ ...stock.dashboard.tabs[0], extensions: ["/etc/passwd"] }],
+    // Over max (33)
+    [
+      {
+        ...stock.dashboard.tabs[0],
+        extensions: Array.from({ length: 33 }, (_, i) => `.e${i}`),
+      },
+    ],
+    // Not allowed on page tab
+    [stock.dashboard.tabs[0], { ...stock.dashboard.tabs[1], extensions: [".csv"] }],
+    // Not allowed on iframe tab
+    [
+      {
+        id: "ext",
+        title: "External",
+        kind: "iframe",
+        url: "https://example.com",
+        extensions: ["url"],
+      },
+    ],
+  ]) {
+    const res = validatePluginManifest({
+      ...stock,
+      dashboard: { ...stock.dashboard, tabs: badTabs },
+    })
+    expect(res.ok).toBe(false)
+  }
+})

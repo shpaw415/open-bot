@@ -333,6 +333,11 @@ function host(cfg: {
       "window.save",
       "window.restore",
       "window.status",
+      "apps",
+      "apps.list",
+      "apps.open",
+      "apps.embed",
+      "apps.render",
     ]
     if (perm("storage") === "allow") {
       names.push(
@@ -527,6 +532,132 @@ function host(cfg: {
         pushControl({ path: currentPath }, true)
         queueMicrotask(reload)
         return { ok: true as const }
+      }
+      case "apps-list": {
+        const filter =
+          message.filter && typeof message.filter === "object" && !Array.isArray(message.filter)
+            ? (message.filter as Record<string, unknown>)
+            : {}
+        const filterPlugin =
+          typeof filter.pluginId === "string" ? filter.pluginId.trim() : ""
+        const filterExt =
+          typeof filter.extension === "string"
+            ? filter.extension.trim().toLowerCase()
+            : typeof filter.format === "string"
+              ? filter.format.trim().toLowerCase()
+              : ""
+        const items = cfg.routes
+          .filter((route) => !route.actionId)
+          .map((route, i) => ({
+            pluginId,
+            pluginName: pluginId,
+            tabId: i === 0 ? "main" : `tab-${i}`,
+            app: `${pluginId}:${i === 0 ? "main" : `tab-${i}`}`,
+            title: route.label,
+            path: route.path,
+            extensions: [] as string[],
+          }))
+          .filter((item) => (!filterPlugin || item.pluginId === filterPlugin) && !filterExt)
+        return { ok: true as const, value: items }
+      }
+      case "apps-open": {
+        let path = currentPath
+        if (message.path !== undefined && message.path !== null) {
+          if (
+            typeof message.path !== "string" ||
+            !message.path.startsWith("/") ||
+            message.path.startsWith("//") ||
+            message.path.includes("..") ||
+            message.path.includes("\\")
+          ) {
+            return fail("invalid_request", "Invalid path")
+          }
+          path = message.path
+        }
+        let params: Record<string, unknown> | null = null
+        if (message.params !== undefined && message.params !== null) {
+          if (
+            typeof message.params !== "object" ||
+            Array.isArray(message.params) ||
+            new TextEncoder().encode(JSON.stringify(message.params)).length > 4096
+          ) {
+            return fail("invalid_request", "Invalid params")
+          }
+          params = message.params as Record<string, unknown>
+        }
+        const appStr =
+          typeof message.app === "string" && message.app.includes(":")
+            ? message.app
+            : `${typeof message.pluginId === "string" ? message.pluginId : pluginId}:${typeof message.tab === "string" ? message.tab : "main"}`
+        const [resolvedPlugin, resolvedTab] = appStr.split(":")
+        return {
+          ok: true as const,
+          value: {
+            status: "opened" as const,
+            app: appStr,
+            pluginId: resolvedPlugin || pluginId,
+            tabId: resolvedTab || "main",
+            title: resolvedPlugin || pluginId,
+            path,
+            params,
+          },
+        }
+      }
+      case "apps-embed": {
+        let path = currentPath
+        if (message.path !== undefined && message.path !== null) {
+          if (
+            typeof message.path !== "string" ||
+            !message.path.startsWith("/") ||
+            message.path.startsWith("//") ||
+            message.path.includes("..") ||
+            message.path.includes("\\")
+          ) {
+            return fail("invalid_request", "Invalid path")
+          }
+          path = message.path
+        }
+        let params: Record<string, unknown> | null = null
+        if (message.params !== undefined && message.params !== null) {
+          if (
+            typeof message.params !== "object" ||
+            Array.isArray(message.params) ||
+            new TextEncoder().encode(JSON.stringify(message.params)).length > 4096
+          ) {
+            return fail("invalid_request", "Invalid params")
+          }
+          params = message.params as Record<string, unknown>
+        }
+        const appStr =
+          typeof message.app === "string" && message.app.includes(":")
+            ? message.app
+            : `${typeof message.pluginId === "string" ? message.pluginId : pluginId}:${typeof message.tab === "string" ? message.tab : "main"}`
+        const [resolvedPlugin, resolvedTab] = appStr.split(":")
+        const url = new URL(
+          framePrefix.replace(/\/+$/, "") + (path.startsWith("/") ? path : "/" + path),
+          window.location.origin,
+        )
+        url.searchParams.set("lang", langSel?.value || state.language || "en")
+        url.searchParams.set("obplugin", resolvedPlugin || pluginId)
+        url.searchParams.set("obembed", "1")
+        url.searchParams.set("obtheme", theme.value === "dark" ? "dark" : "light")
+        if (params) url.searchParams.set("obparams", JSON.stringify(params))
+        return {
+          ok: true as const,
+          value: {
+            status: "embedded" as const,
+            url: url.toString(),
+            sandbox: "allow-scripts allow-forms allow-popups",
+            referrerPolicy: "no-referrer",
+            app: appStr,
+            pluginId: resolvedPlugin || pluginId,
+            tabId: resolvedTab || "main",
+            title: resolvedPlugin || pluginId,
+            path,
+            params,
+            expiresAt: Date.now() + 60_000,
+          },
+        }
       }
       case "pane-open":
       case "pane-focus":

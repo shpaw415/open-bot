@@ -185,10 +185,13 @@ import { pluginOriginForCronJob, pluginOwnership } from "./plugin-ownership"
 import {
   handlePluginActionBadge,
   handlePluginPagesStatus,
+  mintPageEmbedTicket,
   mintPageFrameToken,
   proxyPluginPage,
   proxyPluginPageFrame,
+  redeemPluginPageEmbed,
   revokeUserPluginPageAccess,
+  sanitizeAppParams,
   sanitizePluginRest,
   sanitizeTabContextId,
   schedulePluginPageRestart,
@@ -1691,6 +1694,9 @@ export function createServer(
             (await proxyPluginPageFrame(req, url, db, hub, server)) ??
             new Response("not found", { status: 404 })
           )
+        }
+        if (url.pathname.startsWith("/api/pages/_embed/")) {
+          return redeemPluginPageEmbed(req, url, db)
         }
         if (url.pathname === "/api/pages/frame" && req.method === "POST") {
           return await api(req, url, db, hub, () => server.timeout(req, 0))
@@ -3308,6 +3314,52 @@ async function api(
     }
     if (body.passive !== undefined && typeof body.passive !== "boolean")
       return json({ error: "bad passive flag" }, 400)
+    if (body.embed !== undefined && typeof body.embed !== "boolean")
+      return json({ error: "bad embed flag" }, 400)
+    if (body.embed === true) {
+      if (body.passive === true)
+        return json({ error: "embed cannot be passive" }, 400)
+      let paramsJson: string | null = null
+      if (body.params !== undefined && body.params !== null) {
+        paramsJson = sanitizeAppParams(body.params)
+        if (paramsJson === null) return json({ error: "bad params" }, 400)
+      }
+      const theme =
+        body.theme === "light" || body.theme === "dark" ? body.theme : null
+      let fromPluginId: string | null = null
+      if (body.fromPluginId !== undefined && body.fromPluginId !== null) {
+        if (
+          typeof body.fromPluginId !== "string" ||
+          !/^[a-z0-9][a-z0-9-]{0,63}$/.test(body.fromPluginId)
+        ) {
+          return json({ error: "bad fromPluginId" }, 400)
+        }
+        const caller = db.installedPlugin(user.id, body.fromPluginId)
+        if (caller?.enabled) fromPluginId = body.fromPluginId
+      }
+      let tabId = ""
+      if (body.tabId !== undefined && body.tabId !== null) {
+        if (
+          typeof body.tabId !== "string" ||
+          !/^[a-z0-9][a-z0-9_-]{0,63}$/.test(body.tabId)
+        ) {
+          return json({ error: "bad tabId" }, 400)
+        }
+        tabId = body.tabId
+      }
+      const ticket = mintPageEmbedTicket(user.id, pluginId, rest, {
+        lang: instanceLanguage(db),
+        paramsJson,
+        theme,
+        fromPluginId,
+        tabId,
+      })
+      return json({
+        embedUrl: ticket.embedUrl,
+        expiresAt: ticket.expiresAt,
+        isolated: ticket.isolated,
+      })
+    }
     const minted = mintPageFrameToken(
       user.id,
       pluginId,

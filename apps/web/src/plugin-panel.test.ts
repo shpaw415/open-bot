@@ -7,6 +7,7 @@ import {
   pluginPanelUrl,
   pluginPathShape,
 } from "./plugin-panel"
+import { buildSplitUrl, parseSplit } from "./split"
 
 const PANEL = "/notes-pro:board?obaction=open-board&obthread=ses_a"
 const pair = (primary: string, secondary: string | null) =>
@@ -257,5 +258,79 @@ describe("what the plugin frame is told", () => {
         thread: null,
       }),
     ).toBe("/api/pages/_frame/tok/?obplugin=p")
+  })
+
+  test("carries and validates launch params (obparams) through pane URLs and frame queries", () => {
+    const url = pluginPanelUrl("pdf-viewer:viewer", {
+      path: "/doc",
+      params: { file: "/home/agent/workspace/report.pdf", page: 4, zoom: true },
+    })
+    const parsed = parsePluginLaunch(url.slice(url.indexOf("?")))
+    expect(parsed).toEqual({
+      path: "/doc",
+      actionId: null,
+      threadId: null,
+      params: { file: "/home/agent/workspace/report.pdf", page: 4, zoom: true },
+    })
+    const ctx = pluginFrameContext("pdf-viewer", parsed)
+    expect(ctx.params).toEqual({
+      file: "/home/agent/workspace/report.pdf",
+      page: 4,
+      zoom: true,
+    })
+    const frameUrl = new URL(
+      pluginFrameQuery("/api/pages/_frame/tok/doc?lang=en", ctx),
+      "http://x",
+    )
+    expect(JSON.parse(frameUrl.searchParams.get("obparams") ?? "null")).toEqual({
+      file: "/home/agent/workspace/report.pdf",
+      page: 4,
+      zoom: true,
+    })
+
+    // Malformed, non-object, or oversized obparams are safely ignored
+    expect(parsePluginLaunch("?obparams=not-json")).toBeNull()
+    expect(parsePluginLaunch("?obparams=[1,2,3]")).toBeNull()
+    expect(
+      parsePluginLaunch(
+        `?obparams=${encodeURIComponent(JSON.stringify({ big: "x".repeat(5000) }))}`,
+      ),
+    ).toBeNull()
+
+    // Smuggled reserved ob* query params on frameUrl are stripped before setting authoritative values,
+    // while server-stamped lowercase `obtab` from POST /api/pages/frame is preserved
+    const cleanFrame = new URL(
+      pluginFrameQuery(
+        "/api/pages/_frame/tok/doc?keep=1&obtab=tab-1234-abcd&OBTAB=evil&obthread=ses_evil&obaction=evil&obembed=1&obparams=%7B%22a%22%3A1%7D&OBTHEME=dark",
+        pluginFrameContext("pdf-viewer", null),
+      ),
+      "http://x",
+    )
+    expect(cleanFrame.searchParams.get("keep")).toBe("1")
+    expect(cleanFrame.searchParams.get("obtab")).toBe("tab-1234-abcd")
+    expect(cleanFrame.searchParams.get("OBTAB")).toBeNull()
+    expect(cleanFrame.searchParams.get("obplugin")).toBe("pdf-viewer")
+    expect(cleanFrame.searchParams.get("obthread")).toBeNull()
+    expect(cleanFrame.searchParams.get("obaction")).toBeNull()
+    expect(cleanFrame.searchParams.get("obembed")).toBeNull()
+    expect(cleanFrame.searchParams.get("obparams")).toBeNull()
+    expect(cleanFrame.searchParams.get("OBTHEME")).toBeNull()
+
+    // pluginPathShape rejects fragments, angle brackets, and control chars
+    expect(pluginPathShape("/view#frag")).toBeNull()
+    expect(pluginPathShape("/view</script>")).toBeNull()
+    expect(pluginPathShape("/view\nnext")).toBeNull()
+
+    // Large valid <4 KiB obparams payloads (expanding >2048 chars when percent-encoded)
+    // survive buildSplitUrl and parseSplit intact without collapsing Pane 2
+    const largeParams = { payload: "/".repeat(1200) }
+    const largePanelUrl = pluginPanelUrl("pdf-viewer:viewer", {
+      path: "/doc",
+      params: largeParams,
+    })
+    expect(largePanelUrl.length).toBeGreaterThan(2048)
+    const splitPair = buildSplitUrl("/workspace", largePanelUrl)
+    const parsedSecondary = parseSplit(splitPair.slice(splitPair.indexOf("?")))
+    expect(parsedSecondary).toBe(largePanelUrl)
   })
 })

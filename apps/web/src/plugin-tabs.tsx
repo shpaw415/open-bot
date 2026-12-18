@@ -55,6 +55,7 @@ import {
   releasePluginDb,
 } from "./plugin-db"
 import { Handoff, usePluginHandoff } from "./plugin-handoff"
+import { tabExtensions, usePluginAppBridge } from "./plugin-apps"
 import { usePluginIntents } from "./plugin-intents"
 import {
   type PluginPanelLaunch,
@@ -121,6 +122,8 @@ export type PluginTab = {
   statusCommands?: string[]
   resources?: string[]
   vaultCreate?: string[]
+  /** Lowercase file extensions (e.g. [".pdf", ".csv"]) this app tab can manage. */
+  extensions?: string[]
 }
 
 export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
@@ -153,6 +156,7 @@ export function pluginTabs(plugins: InstalledPluginInfo[]): PluginTab[] {
         hasDatabase: Boolean(
           plugin.manifest.dashboard?.database?.tables?.length,
         ),
+        extensions: tab.kind === "app" ? tabExtensions(plugin, tab.id) : [],
       })),
     )
 }
@@ -1560,10 +1564,14 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
   surfaceRef.current = surface
   const surfaceCalls = useRef(new AbortController())
   useEffect(() => {
+    readyFrame.current = null
     if (!src) return
     const controller = new AbortController()
     surfaceCalls.current = controller
-    return () => controller.abort()
+    return () => {
+      readyFrame.current = null
+      controller.abort()
+    }
   }, [src])
   const postFloating = useCallback(() => {
     const current = surfaceRef.current
@@ -1593,6 +1601,13 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
       }
       if (bridgeHost.current.hasVaultRequest) capabilities.push("vault", "vault.request")
       capabilities.push("apps", "apps.request", "apps.handle")
+      if (!passive) {
+        capabilities.push("apps.list")
+        if (host) capabilities.push("apps.open")
+        if (surfaceRef.current?.kind !== "modal") {
+          capabilities.push("apps.embed", "apps.render")
+        }
+      }
       capabilities.push("storage", "storage.get", "storage.set", "storage.remove", "storage.keys")
       if (host) {
         capabilities.push("window.open", "window.focus", "window.save", "window.restore")
@@ -1623,14 +1638,33 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     postCapabilities()
     postToFrame({ source: "open-bot-shell", type: "ob-context", context })
   }, [postToFrame, tab.pluginId, followedThread, postCapabilities])
+  const paramsKey = launch?.params ? JSON.stringify(launch.params) : ""
+  const prevParamsKeyRef = useRef(paramsKey)
   useEffect(() => {
-    if (!launch || launch.threadId === null) return
+    const paramsChanged = prevParamsKeyRef.current !== paramsKey
+    prevParamsKeyRef.current = paramsKey
+    if (!launch || (launch.threadId === null && !paramsKey && !paramsChanged)) {
+      if (paramsChanged) postContext()
+      return
+    }
     postContext()
-    return subscribeThreadInfo(postContext)
-  }, [launch, postContext])
+    if (launch.threadId !== null) return subscribeThreadInfo(postContext)
+  }, [launch, paramsKey, postContext])
   // Send updated conversation context before any one-shot input for it.
   const review = usePluginHandoff(tab, launch, frameRef, src)
   const intentReview = usePluginIntents(tab, identity, frameRef, phase === "ready" ? src : "", Boolean(onPaneWidth))
+  const appChooser = usePluginAppBridge(
+    tab,
+    identity,
+    frameRef,
+    phase === "ready" ? src : "",
+    passive,
+    frameVisible,
+    theme?.mode ?? null,
+    Boolean(onPaneWidth),
+    Boolean(surface),
+    readyFrame,
+  )
   const vaultDialog = usePluginVaultDialog(tab, identity, frameRef, phase === "ready" ? src : "", isolated, passive)
   useResourceFrame(tab, frameRef, src)
   const onNavigateRef = useRef(onNavigate)
@@ -2003,6 +2037,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
     <Box sx={{ height: "100%", width: "100%", position: "relative" }}>
       {review}
       {intentReview}
+      {appChooser}
       {vaultDialog}
       {mediaAsk ? (
         <Stack
@@ -3083,7 +3118,10 @@ export function PluginAppsView({
   // for a page bound to the chat — the header would only spend the pane's
   // height. Maximized out of the split, the page is an ordinary app page
   // again and the header returns.
-  const quickActionPane = launch !== null && onCloseSplit !== undefined
+  const quickActionPane =
+    launch !== null &&
+    (launch.actionId !== null || launch.threadId !== null) &&
+    onCloseSplit !== undefined
   // The page asked for another of the plugin's paths: the pane's own URL
   // changes (a reload of the frame), not the pair's history.
   const navigate = useCallback(

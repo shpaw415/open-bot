@@ -29,7 +29,7 @@
 // Values a header can carry whatever the thread's title holds: UTF-8,
 // percent-encoded, bounded.
 import { NAV_DOM_FRAME_IIFE } from "@open-bot/nav-dom/frame-bundle"
-import { PLUGIN_API_VERSION } from "@open-bot/plugin-kit"
+import { APP_PARAMS_MAX_BYTES, PLUGIN_API_VERSION } from "@open-bot/plugin-kit"
 import type { ResolvedThreadContext } from "./viking-projects"
 
 export const THREAD_HEADER = "x-open-bot-thread"
@@ -172,15 +172,86 @@ const SCRIPT = `(function(){
 "use strict";
 var boot = window.__openBotBoot || {};
 var query = new URLSearchParams(location.search);
+var isEmbedded = boot.embedded === true || query.get("obembed") === "1";
 var pluginId = query.get("obplugin") || "";
-var actionId = query.get("obaction") || "";
-var threadId = query.get("obthread") || "";
-var folderId = query.get("obfolderid") || "";
-var folderName = query.get("obfolder") || "";
-var projectSlug = query.get("obproject") || "";
-var projectId = query.get("obprojectid") || "";
-var projectName = query.get("obprojectname") || "";
-var projectInherited = query.get("obprojectinherited") === "1";
+var actionId = isEmbedded ? "" : (query.get("obaction") || "");
+var threadId = isEmbedded ? "" : (query.get("obthread") || "");
+var folderId = isEmbedded ? "" : (query.get("obfolderid") || "");
+var folderName = isEmbedded ? "" : (query.get("obfolder") || "");
+var projectSlug = isEmbedded ? "" : (query.get("obproject") || "");
+var projectId = isEmbedded ? "" : (query.get("obprojectid") || "");
+var projectName = isEmbedded ? "" : (query.get("obprojectname") || "");
+var projectInherited = !isEmbedded && query.get("obprojectinherited") === "1";
+function stripProxyPrefix(pathname) {
+  if (typeof pathname !== "string" || !pathname) return "/";
+  var stripped = pathname.replace(/^\\/api\\/pages\\/_frame\\/[^/]+/, "");
+  return stripped.startsWith("/") ? stripped : "/";
+}
+var embedFrom = typeof boot.embedFrom === "string" ? boot.embedFrom : null;
+var embedTab = typeof boot.embedTab === "string" ? boot.embedTab : "";
+var embedPath = typeof boot.embedPath === "string" && boot.embedPath.startsWith("/")
+  ? boot.embedPath
+  : stripProxyPrefix(location.pathname);
+var APP_PARAMS_MAX = ${APP_PARAMS_MAX_BYTES};
+function sanitizeParamsObj(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  var rootProto = Object.getPrototypeOf(value);
+  if (rootProto !== Object.prototype && rootProto !== null) return null;
+  var budget = APP_PARAMS_MAX;
+  var ancestors = new Set();
+  function walk(node, depth) {
+    if (--budget < 0 || depth > 16) return false;
+    if (node === null || typeof node === "boolean") return true;
+    if (typeof node === "number") return Number.isFinite(node);
+    if (typeof node === "string") {
+      budget -= node.length;
+      return budget >= 0;
+    }
+    if (typeof node !== "object" || ancestors.has(node)) return false;
+    ancestors.add(node);
+    if (Array.isArray(node)) {
+      if (node.length > budget || Object.keys(node).length !== node.length) {
+        ancestors.delete(node);
+        return false;
+      }
+      for (var i = 0; i < node.length; i++) {
+        if (!walk(node[i], depth + 1)) { ancestors.delete(node); return false; }
+      }
+    } else {
+      var proto = Object.getPrototypeOf(node);
+      if (proto !== Object.prototype && proto !== null) {
+        ancestors.delete(node);
+        return false;
+      }
+      var keys = Object.keys(node);
+      for (var j = 0; j < keys.length; j++) {
+        budget -= keys[j].length;
+        if (!walk(node[keys[j]], depth + 1)) { ancestors.delete(node); return false; }
+      }
+    }
+    ancestors.delete(node);
+    return true;
+  }
+  if (!walk(value, 0)) return null;
+  try {
+    var json = JSON.stringify(value);
+    var bytes = typeof TextEncoder !== "undefined" ? new TextEncoder().encode(json).length : json.length;
+    return bytes <= APP_PARAMS_MAX ? JSON.parse(json) : null;
+  } catch (_) {
+    return null;
+  }
+}
+function parseParamsString(raw) {
+  if (typeof raw !== "string" || !raw || raw.length > APP_PARAMS_MAX * 2) return null;
+  try {
+    return sanitizeParamsObj(JSON.parse(raw));
+  } catch (_) {
+    return null;
+  }
+}
+var initialParams = parseParamsString(query.get("obparams"));
+var lastLaunchParamsJson = initialParams ? JSON.stringify(initialParams) : "";
+var hasLiveParamsOverride = false;
 var context = {
   plugin: { id: pluginId || null },
   action: { id: actionId || null },
@@ -203,13 +274,24 @@ var context = {
       }
     : null,
 };
+if (initialParams) context.params = Object.freeze(initialParams);
+if (isEmbedded) context.embedded = true;
 var contextListeners = [];
+var openListeners = new Set();
+var pendingOpenEvent = null;
 var inputListeners = new Set();
 var windowListeners = new Set();
 var windowState = null;
 var themeListeners = new Set();
-var themeMode = null;
+var initialTheme = isEmbedded ? query.get("obtheme") : null;
+var themeMode = initialTheme === "light" || initialTheme === "dark" ? initialTheme : null;
 var themeTokens = Object.freeze({});
+if (themeMode && typeof document !== "undefined" && document.documentElement) {
+  try {
+    document.documentElement.style.colorScheme = themeMode;
+    document.documentElement.dataset.obTheme = themeMode;
+  } catch (_) {}
+}
 var changeListeners = [];
 var imageListeners = new Set();
 var lifecycleListeners = new Map();
@@ -255,6 +337,9 @@ function emitContext() {
 var seq = 0;
 var pending = {};
 function say(message) {
+  if (isEmbedded && message.type !== "ob-ready") {
+    return failure("unavailable", "Unavailable in embedded mode");
+  }
   message.source = "open-bot-frame";
   try {
     parent.postMessage(message, "*");
@@ -272,20 +357,28 @@ function failure(code, message) {
 }
 var CALL_TIMEOUT_MS = 30000;
 // An advertised namespace is not a wildcard for its methods.
-var localCapabilities = [
-  "apiVersion", "supports", "system", "system.info", "context", "onContext", "onInput",
-  "lifecycle", "lifecycle.state", "lifecycle.on", "window", "window.state", "window.onChange",
-  "theme", "theme.mode", "theme.tokens", "theme.onChange",
-  "tours", "tours.offer", "tours.feature", "tours.register", "tours.simulate",
-];
-if (boot.db) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
+var localCapabilities = isEmbedded
+  ? [
+      "apiVersion", "supports", "system", "system.info", "context", "onContext",
+      "lifecycle", "lifecycle.state", "lifecycle.on",
+      "theme", "theme.mode", "theme.tokens", "theme.onChange",
+      "apps.onOpen",
+    ]
+  : [
+      "apiVersion", "supports", "system", "system.info", "context", "onContext", "onInput",
+      "lifecycle", "lifecycle.state", "lifecycle.on", "window", "window.state", "window.onChange",
+      "theme", "theme.mode", "theme.tokens", "theme.onChange",
+      "apps.onOpen",
+      "tours", "tours.offer", "tours.feature", "tours.register", "tours.simulate",
+    ];
+if (boot.db && !isEmbedded) localCapabilities.push("db", "db.status", "db.get", "db.all", "db.run", "db.tx", "db.sync", "db.onChange");
 var hostCapabilities = new Set([
   "floating", "floating.expand", "floating.collapse", "floating.resize", "floating.hide",
   "floating.onExpand", "floating.onCollapse", "floating.onVisibilityChange",
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
   "vault", "vault.request",
   "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
-  "apps", "apps.request", "apps.handle",
+  "apps", "apps.request", "apps.handle", "apps.list", "apps.open", "apps.embed", "apps.render",
   "voice", "voice.availability", "voice.start",
   "ui", "ui.state", "ui.read", "ui.wait", "ui.navigate", "ui.click", "ui.type", "ui.select", "ui.scroll", "ui.key", "ui.release",
   "images", "images.list", "images.read", "images.onChange",
@@ -298,9 +391,13 @@ var capabilities = new Set(localCapabilities);
 var finishDiscovery, discoveryTimer;
 var discovery = new Promise(function (resolve) {
   finishDiscovery = resolve;
+  if (isEmbedded) { resolve(); return; }
   discoveryTimer = setTimeout(resolve, 500);
 });
 function call(type, args, timeout) {
+  if (isEmbedded) {
+    return Promise.reject(failure("unavailable", "Unavailable in embedded mode"));
+  }
   return new Promise(function (resolve, reject) {
     var id = "ob" + ++seq + "." + Math.random().toString(36).slice(2);
     args = args || {};
@@ -346,6 +443,7 @@ function closeVoice() {
 }
 window.addEventListener("pagehide", closeVoice);
 async function voiceCall(op, opts) {
+  if (isEmbedded) throw failure("unavailable", "Unavailable in embedded mode");
   var epoch = voiceEpoch;
   if (lifecycleState !== "running" || floatingState?.visible === false) throw failure("unavailable");
   await discovery;
@@ -416,6 +514,7 @@ async function voiceCall(op, opts) {
 }
 function presence() { return surfaceCall("presence"); }
 function uiApiCall(op, params) {
+  if (isEmbedded) return Promise.reject(failure("unavailable", "Unavailable in embedded mode"));
   return new Promise(function (resolve, reject) {
     if (!voiceFrame || typeof MessageChannel === "undefined") {
       reject(failure("unavailable"));
@@ -522,6 +621,9 @@ function storageCall(verb, scope, key, value) {
 window.addEventListener("message", function (event) {
   var data = event.data;
   if (event.source !== parent || !data || data.source !== "open-bot-shell") return;
+  // An embedded app's parent is another plugin, not the dashboard shell.
+  // Only theme updates and launch-param deliveries are accepted from it.
+  if (isEmbedded && data.type !== "ob-theme" && data.type !== "ob-params") return;
   if (data.type === "ob-capabilities") {
     if (!Array.isArray(data.capabilities) || !data.capabilities.every(function (name) { return typeof name === "string"; })) return;
     capabilities = new Set(localCapabilities);
@@ -578,8 +680,76 @@ window.addEventListener("message", function (event) {
     themeListeners.forEach(function (listener) { try { listener(api.theme); } catch (_) {} });
     return;
   }
-  if (data.type === "ob-context" && data.context && typeof data.context === "object") {
-    context = data.context;
+  if (data.type === "ob-params" && isEmbedded) {
+    var nextParams = data.params === null || data.params === undefined ? null : sanitizeParamsObj(data.params);
+    if (data.params !== null && data.params !== undefined && !nextParams) return;
+    var nextCtx = {
+      plugin: context.plugin,
+      action: context.action,
+      thread: context.thread,
+      embedded: true,
+    };
+    if (nextParams) nextCtx.params = Object.freeze(nextParams);
+    context = nextCtx;
+    emitContext();
+    emitLifecycle("contextChanged", context);
+    var liveEvent = Object.freeze({
+      from: embedFrom,
+      tabId: embedTab,
+      path: embedPath,
+      params: nextParams ? Object.freeze(nextParams) : null,
+      live: true,
+    });
+    if (openListeners.size) {
+      openListeners.forEach(function (fn) { try { fn(liveEvent); } catch (_) {} });
+    } else {
+      pendingOpenEvent = liveEvent;
+    }
+    return;
+  }
+  if (data.type === "ob-app-open" && !isEmbedded && data.event && typeof data.event === "object") {
+    var ev = data.event;
+    var incomingParams = ev.params === null || ev.params === undefined ? null : sanitizeParamsObj(ev.params);
+    if (ev.params !== null && ev.params !== undefined && !incomingParams) return;
+    var updatedCtx = {
+      plugin: context.plugin,
+      action: context.action,
+      thread: context.thread,
+    };
+    if (incomingParams) updatedCtx.params = Object.freeze(incomingParams);
+    hasLiveParamsOverride = true;
+    context = updatedCtx;
+    emitContext();
+    emitLifecycle("contextChanged", context);
+    var openEvent = Object.freeze({
+      from: typeof ev.from === "string" ? ev.from : null,
+      tabId: typeof ev.tabId === "string" ? ev.tabId : "",
+      path: typeof ev.path === "string" ? ev.path : "/",
+      params: incomingParams ? Object.freeze(incomingParams) : null,
+      live: ev.live !== false,
+    });
+    if (openListeners.size) {
+      openListeners.forEach(function (fn) { try { fn(openEvent); } catch (_) {} });
+    } else {
+      pendingOpenEvent = openEvent;
+    }
+    return;
+  }
+  if (data.type === "ob-context" && !isEmbedded && data.context && typeof data.context === "object") {
+    var incomingLaunch = data.context.params === undefined || data.context.params === null ? null : sanitizeParamsObj(data.context.params);
+    var incomingLaunchJson = incomingLaunch ? JSON.stringify(incomingLaunch) : "";
+    if (incomingLaunchJson !== lastLaunchParamsJson) {
+      lastLaunchParamsJson = incomingLaunchJson;
+      hasLiveParamsOverride = false;
+      context = data.context;
+    } else if (hasLiveParamsOverride) {
+      var mergedCtx = Object.assign({}, data.context);
+      if (context.params !== undefined) mergedCtx.params = context.params;
+      else delete mergedCtx.params;
+      context = mergedCtx;
+    } else {
+      context = data.context;
+    }
     emitContext();
     emitLifecycle("contextChanged", context);
     return;
@@ -768,6 +938,7 @@ function runVisitCallback(visit){
 }
 window.addEventListener('pagehide',function(){closeVisit();closeInspect();});
 window.addEventListener('message',function(event){
+  if(isEmbedded)return;
   var d=event.data;
   if(event.source!==parent||!d||d.source!=='open-bot-shell'||d.type!=='ob-tour-inspect'||typeof d.token!=='string'||!d.token)return;
   if(!d.active){if(activeInspect&&activeInspect.token===d.token)closeInspect();return;}
@@ -807,6 +978,7 @@ window.addEventListener('message',function(event){
   window.addEventListener('click',pick,{capture:true,signal:signal});
 });
 window.addEventListener('message',function(event){
+  if(isEmbedded)return;
   var d=event.data;
   if(event.source!==parent||!d||d.source!=='open-bot-shell'||d.type!=='ob-tour-watch')return;
   if(d.stop){if(activeVisit && activeVisit.token===d.token)closeVisit();return;}
@@ -1012,7 +1184,22 @@ var api = {
       windowListeners.add(listener);
       return function () { windowListeners.delete(listener); };
     },
-    open: function (tab) { return call("pane-open", { tab: tab }); },
+    open: function (tab, options) {
+      var payload = { tab: tab };
+      if (options !== undefined) {
+        if (!options || typeof options !== "object" || Array.isArray(options)) throw failure("invalid_request");
+        if (options.path !== undefined) {
+          if (typeof options.path !== "string") throw failure("invalid_request");
+          payload.path = options.path;
+        }
+        if (options.params !== undefined && options.params !== null) {
+          var clean = sanitizeParamsObj(options.params);
+          if (!clean) throw failure("invalid_request", "Expected plain JSON params up to " + APP_PARAMS_MAX + " bytes");
+          payload.params = clean;
+        }
+      }
+      return call("pane-open", payload);
+    },
     focus: function () { return call("pane-focus", {}); },
     maximize: function () { return call("pane-maximize", {}); },
     close: function () { return call("pane-close", {}); },
@@ -1022,6 +1209,7 @@ var api = {
   },
   apps: {
     handle: function (intent, handler) {
+      if (isEmbedded) throw failure("unavailable", "Unavailable in embedded mode");
       if (!validIntent(intent) || typeof handler !== "function" ||
           (!intentHandlers.has(intent) && intentHandlers.size >= 64)) throw failure("invalid_request");
       var registration = function (input) { return handler(input); };
@@ -1037,6 +1225,274 @@ var api = {
       var intent = request?.intent;
       if (!validIntent(intent)) throw failure("invalid_request");
       return intentJson(await call("apps-request", { intent: intent, input: intentJson(request.input) }, 65000));
+    },
+    list: async function (filter) {
+      var clean = {};
+      if (filter !== undefined) {
+        if (!filter || typeof filter !== "object" || Array.isArray(filter)) throw failure("invalid_request");
+        if (filter.extension !== undefined && (typeof filter.extension !== "string" || filter.extension.length > 2048 || !filter.extension.trim())) throw failure("invalid_request");
+        if (filter.format !== undefined && (typeof filter.format !== "string" || filter.format.length > 2048 || !filter.format.trim())) throw failure("invalid_request");
+        var extQuery = filter.extension !== undefined ? filter.extension : filter.format;
+        if (extQuery !== undefined) clean.extension = extQuery.trim();
+        if (filter.pluginId !== undefined) {
+          if (typeof filter.pluginId !== "string" || filter.pluginId.length > 128 || !filter.pluginId.trim()) throw failure("invalid_request");
+          clean.pluginId = filter.pluginId.trim();
+        }
+      }
+      return call("apps-list", { filter: clean });
+    },
+    open: async function (options) {
+      if (!options || typeof options !== "object" || Array.isArray(options)) throw failure("invalid_request");
+      var payload = {};
+      for (var field of ["app", "pluginId", "tab", "path"]) {
+        if (options[field] !== undefined) {
+          if (typeof options[field] !== "string" || options[field].length > 512 || !options[field].trim()) throw failure("invalid_request");
+          payload[field] = options[field].trim();
+        }
+      }
+      if (options.extension !== undefined && (typeof options.extension !== "string" || options.extension.length > 2048 || !options.extension.trim())) throw failure("invalid_request");
+      if (options.format !== undefined && (typeof options.format !== "string" || options.format.length > 2048 || !options.format.trim())) throw failure("invalid_request");
+      var openExt = options.extension !== undefined ? options.extension : options.format;
+      if (openExt !== undefined) payload.extension = openExt.trim();
+      if (!payload.app && !payload.pluginId && !payload.tab && !payload.extension) {
+        throw failure("invalid_request", "Expected app, pluginId, tab, extension or format");
+      }
+      if (options.target !== undefined) {
+        if (options.target !== "split" && options.target !== "current") throw failure("invalid_request");
+        payload.placement = options.target;
+      }
+      if (options.width !== undefined) {
+        var width = Number(options.width);
+        if (!(width >= 0.25 && width <= 0.75)) throw failure("invalid_request");
+        payload.width = width;
+      }
+      if (options.params !== undefined && options.params !== null) {
+        var cleanParams = sanitizeParamsObj(options.params);
+        if (!cleanParams) throw failure("invalid_request", "Expected plain JSON params up to " + APP_PARAMS_MAX + " bytes");
+        payload.params = cleanParams;
+      }
+      var chooser = !payload.app && !payload.pluginId && !payload.tab && !!payload.extension;
+      return call("apps-open", payload, chooser ? 180000 : CALL_TIMEOUT_MS);
+    },
+    embed: async function (options) {
+      if (!options || typeof options !== "object" || Array.isArray(options)) throw failure("invalid_request");
+      var payload = {};
+      for (var field of ["app", "pluginId", "tab", "path"]) {
+        if (options[field] !== undefined) {
+          if (typeof options[field] !== "string" || options[field].length > 512 || !options[field].trim()) throw failure("invalid_request");
+          payload[field] = options[field].trim();
+        }
+      }
+      if (options.extension !== undefined && (typeof options.extension !== "string" || options.extension.length > 2048 || !options.extension.trim())) throw failure("invalid_request");
+      if (options.format !== undefined && (typeof options.format !== "string" || options.format.length > 2048 || !options.format.trim())) throw failure("invalid_request");
+      var embedExt = options.extension !== undefined ? options.extension : options.format;
+      if (embedExt !== undefined) payload.extension = embedExt.trim();
+      if (!payload.app && !payload.pluginId && !payload.tab && !payload.extension) {
+        throw failure("invalid_request", "Expected app, pluginId, tab, extension or format");
+      }
+      if (options.forceEmbed !== undefined) {
+        if (typeof options.forceEmbed !== "boolean") throw failure("invalid_request");
+        payload.forceEmbed = options.forceEmbed;
+      }
+      if (options.params !== undefined && options.params !== null) {
+        var cleanParams = sanitizeParamsObj(options.params);
+        if (!cleanParams) throw failure("invalid_request", "Expected plain JSON params up to " + APP_PARAMS_MAX + " bytes");
+        payload.params = cleanParams;
+      }
+      return call("apps-embed", payload);
+    },
+    onOpen: function (listener) {
+      if (typeof listener !== "function") throw failure("invalid_request", "Expected a listener");
+      openListeners.add(listener);
+      if (pendingOpenEvent) {
+        var queued = pendingOpenEvent;
+        pendingOpenEvent = null;
+        try { listener(queued); } catch (_) {}
+      }
+      return function () { openListeners.delete(listener); };
+    },
+    render: async function (target, options) {
+      if (!target || typeof target !== "object" || target.nodeType !== 1) {
+        throw failure("invalid_request", "Expected a target DOM element");
+      }
+      var frame = await api.apps.embed(options);
+      var isIframeTarget = String(target.tagName || "").toLowerCase() === "iframe";
+      var iframe = null;
+      var created = false;
+      var state = {
+        status: frame.status === "already_open" ? "already_open" : "embedded",
+        app: frame.app,
+        pluginId: frame.pluginId,
+        tabId: frame.tabId,
+        title: frame.title,
+        path: frame.path,
+        params: frame.params || null,
+        forceEmbed: options && options.forceEmbed === true,
+      };
+      var destroyed = false;
+      var opSeq = 0;
+      var childReady = false;
+      var pendingChildParams = false;
+      var offTheme = null;
+      function sendTheme() {
+        if (destroyed || !iframe || !themeMode || !Object.keys(themeTokens).length) return;
+        try {
+          iframe.contentWindow?.postMessage({
+            source: "open-bot-shell",
+            type: "ob-theme",
+            mode: themeMode,
+            tokens: themeTokens,
+          }, "*");
+        } catch (_) {}
+      }
+      function sendParamsToChild() {
+        if (destroyed || !iframe) return;
+        try {
+          iframe.contentWindow?.postMessage({
+            source: "open-bot-shell",
+            type: "ob-params",
+            from: pluginId || null,
+            tabId: state.tabId,
+            path: state.path,
+            params: state.params,
+          }, "*");
+          pendingChildParams = false;
+        } catch (_) {}
+      }
+      function onChildMessage(ev) {
+        if (destroyed || !iframe || !ev.source || ev.source !== iframe.contentWindow) return;
+        if (ev.data?.source !== "open-bot-frame") return;
+        if (ev.data.type === "ob-ready") {
+          childReady = true;
+          sendTheme();
+          if (pendingChildParams) sendParamsToChild();
+        }
+      }
+      function mountIframe(descriptor) {
+        if (!iframe) {
+          iframe = isIframeTarget ? target : document.createElement("iframe");
+          created = !isIframeTarget;
+          if (created) {
+            iframe.style.display = "block";
+            iframe.style.width = "100%";
+            iframe.style.height = "100%";
+            iframe.style.border = "none";
+          }
+          iframe.setAttribute("sandbox", descriptor.sandbox || "allow-scripts allow-forms allow-popups");
+          iframe.setAttribute("referrerpolicy", descriptor.referrerPolicy || "no-referrer");
+          if (created) target.appendChild(iframe);
+          offTheme = api.theme.onChange(sendTheme);
+          iframe.addEventListener("load", sendTheme);
+          window.addEventListener("message", onChildMessage);
+        }
+        childReady = false;
+        pendingChildParams = false;
+        iframe.title = descriptor.title || descriptor.app || "App";
+        iframe.src = descriptor.url;
+      }
+      function unmountIframe() {
+        if (!iframe) return;
+        if (offTheme) { offTheme(); offTheme = null; }
+        iframe.removeEventListener("load", sendTheme);
+        window.removeEventListener("message", onChildMessage);
+        if (created) {
+          try { iframe.remove(); } catch (_) {}
+        } else {
+          try { iframe.src = "about:blank"; } catch (_) {}
+        }
+        iframe = null;
+        created = false;
+        childReady = false;
+        pendingChildParams = false;
+      }
+      if (state.status === "embedded" && frame.url) {
+        mountIframe(frame);
+      }
+      return {
+        get status() { return state.status; },
+        get iframe() { return iframe; },
+        get app() { return state.app; },
+        get pluginId() { return state.pluginId; },
+        get tabId() { return state.tabId; },
+        get title() { return state.title; },
+        get path() { return state.path; },
+        get params() { return state.params; },
+        update: async function (next) {
+          if (destroyed) throw failure("unavailable", "Embedded app has been destroyed");
+          if (!next || typeof next !== "object" || Array.isArray(next)) throw failure("invalid_request");
+          var sameTarget =
+            (next.app === undefined || next.app === state.app) &&
+            (next.pluginId === undefined || next.pluginId === state.pluginId) &&
+            (next.tab === undefined || next.tab === state.tabId) &&
+            next.extension === undefined &&
+            next.format === undefined &&
+            (next.forceEmbed === undefined || next.forceEmbed === state.forceEmbed) &&
+            (next.path === undefined || next.path === state.path);
+          if (sameTarget && state.status === "embedded" && iframe) {
+            if (next.params === undefined) return;
+            var clean = next.params === null ? null : sanitizeParamsObj(next.params);
+            if (next.params !== null && !clean) {
+              throw failure("invalid_request", "Expected plain JSON params up to " + APP_PARAMS_MAX + " bytes");
+            }
+            ++opSeq;
+            state.params = clean;
+            if (childReady) sendParamsToChild();
+            else pendingChildParams = true;
+            return;
+          }
+          var nextExt = next.extension !== undefined ? next.extension : next.format;
+          var merged = {
+            app: next.app !== undefined ? next.app : (!next.pluginId && !next.tab && !nextExt ? state.app : undefined),
+            pluginId: next.pluginId,
+            tab: next.tab,
+            extension: nextExt,
+            path: next.path !== undefined ? next.path : (next.app === undefined && next.pluginId === undefined && next.tab === undefined && nextExt === undefined ? state.path : undefined),
+            params: next.params !== undefined ? next.params : (state.params ?? undefined),
+            forceEmbed: next.forceEmbed !== undefined ? next.forceEmbed : (state.forceEmbed || undefined),
+          };
+          var op = ++opSeq;
+          var fresh = await api.apps.embed(merged);
+          if (destroyed || op !== opSeq) return;
+          state = {
+            status: fresh.status === "already_open" ? "already_open" : "embedded",
+            app: fresh.app,
+            pluginId: fresh.pluginId,
+            tabId: fresh.tabId,
+            title: fresh.title,
+            path: fresh.path,
+            params: fresh.params || null,
+            forceEmbed: merged.forceEmbed === true,
+          };
+          if (state.status === "already_open") {
+            unmountIframe();
+          } else if (fresh.url) {
+            mountIframe(fresh);
+          }
+        },
+        reload: async function () {
+          if (destroyed) throw failure("unavailable", "Embedded app has been destroyed");
+          var op = ++opSeq;
+          var fresh = await api.apps.embed({
+            app: state.app,
+            path: state.path,
+            params: state.params ?? undefined,
+            forceEmbed: state.forceEmbed || undefined,
+          });
+          if (destroyed || op !== opSeq) return;
+          state.status = fresh.status === "already_open" ? "already_open" : "embedded";
+          if (state.status === "already_open") {
+            unmountIframe();
+          } else if (fresh.url) {
+            mountIframe(fresh);
+          }
+        },
+        destroy: function () {
+          if (destroyed) return;
+          destroyed = true;
+          ++opSeq;
+          unmountIframe();
+        },
+      };
     },
   },
   agent: {
@@ -1109,7 +1565,7 @@ Object.defineProperty(api, "context", {
   },
 });
 var dbStatus = "starting";
-if (boot.db) {
+if (boot.db && !isEmbedded) {
   var db = {
     get: function (sql, params) {
       return call("db-query", { sql: String(sql), params: params || [], limit: 1 }).then(function (rows) {
@@ -1159,17 +1615,63 @@ Object.defineProperty(window, "openbot", {
   value: api,
   configurable: true,
 });
+if (isEmbedded && nativeFetch && typeof location !== "undefined" && location.href) {
+  var lastKeepAlive = Date.now();
+  var keepAlive = function () {
+    if (document.visibilityState && document.visibilityState !== "visible") return;
+    lastKeepAlive = Date.now();
+    try {
+      nativeFetch.call(window, location.href, { method: "HEAD", credentials: "include", cache: "no-store" }).catch(function () {});
+    } catch (_) {}
+  };
+  var onKeepAliveVisible = function () {
+    if ((!document.visibilityState || document.visibilityState === "visible") && Date.now() - lastKeepAlive >= 60 * 1000) {
+      keepAlive();
+    }
+  };
+  var keepAliveTimer = setInterval(keepAlive, 4 * 60 * 1000);
+  document.addEventListener("visibilitychange", onKeepAliveVisible);
+  window.addEventListener("pagehide", function () {
+    clearInterval(keepAliveTimer);
+    document.removeEventListener("visibilitychange", onKeepAliveVisible);
+  });
+}
 say({ type: "ob-ready" });
 })()`
 
 /**
  * The bridge for one frame: the script element to inject ahead of the
  * page's own scripts. `db` says whether the plugin declares a database —
- * `openbot.db` exists only then.
+ * `openbot.db` exists only then. `embedded` marks an app rendered inside
+ * another plugin's iframe.
  */
-export function pluginFrameBridge(options: { db: boolean }): string {
-  const boot = `<script data-cfasync="false">window.__openBotBoot=${JSON.stringify(
-    { db: options.db === true },
-  )};</script>`
-  return `${boot}<script data-cfasync="false">${SCRIPT};\n${NAV_DOM_FRAME_IIFE}</script>`
+export function pluginFrameBridge(options: {
+  db: boolean
+  embedded?: boolean
+  embedFrom?: string | null
+  embedTab?: string
+  embedPath?: string
+}): string {
+  const bootJson = JSON.stringify({
+    db: options.db === true,
+    ...(options.embedded
+      ? {
+          embedded: true,
+          ...(options.embedFrom ? { embedFrom: options.embedFrom } : {}),
+          ...(options.embedTab ? { embedTab: options.embedTab } : {}),
+          ...(options.embedPath ? { embedPath: options.embedPath } : {}),
+        }
+      : {}),
+  })
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029")
+  const boot = `<script data-cfasync="false">window.__openBotBoot=${bootJson};</script>`
+  // Never inject the nav-dom frame agent into an embedded child app: it posts
+  // a MessageChannel port to window.parent, which for an embedded app is an
+  // untrusted embedding plugin rather than the dashboard shell.
+  const body = options.embedded ? SCRIPT : `${SCRIPT};\n${NAV_DOM_FRAME_IIFE}`
+  return `${boot}<script data-cfasync="false">${body}</script>`
 }

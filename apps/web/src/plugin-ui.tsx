@@ -164,6 +164,7 @@ export type InstalledPluginInfo = {
         dataUrl?: string
         pollSeconds?: number
         cards?: PluginCardSpec[]
+        extensions?: string[]
       }[]
       mentions?: {
         section: string
@@ -578,6 +579,11 @@ export function PluginsProvider({
 }) {
   const store = useInstalledPlugins({ active, identity })
   return createElement(PluginsContext.Provider, { value: store }, children)
+}
+
+/** Read the shell's shared plugin list, or null when mounted outside <PluginsProvider>. */
+export function usePluginsOptional(): PluginsStore | null {
+  return useContext(PluginsContext)
 }
 
 /** Read the shell's shared plugin list. Must sit under PluginsProvider. */

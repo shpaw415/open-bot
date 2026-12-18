@@ -8,6 +8,7 @@ import {
   clearPluginPageState,
   ensurePluginPageServer,
   isPageCheckoutPath,
+  mintPageEmbedTicket,
   mintPageFrameToken,
   PAGE_PORT_MAX,
   PAGE_PORT_MIN,
@@ -23,7 +24,9 @@ import {
   pluginPageRuntime,
   proxyPluginPage,
   proxyPluginPageFrame,
+  redeemPluginPageEmbed,
   removePluginPageLog,
+  resetPageEmbedStateForTest,
   schedulePluginPageRestart,
   stopPluginPageServer,
   strippedHeaders,
@@ -1885,10 +1888,278 @@ describe("tab context id (#27)", () => {
     expect(url.startsWith("/pages/p1/")).toBe(true)
   })
 
-  test("invalid tab id is omitted, never throws", () => {
-    const url = withFrameQuery("/pages/p1/x", "en", "bad id!")
+  test("invalid tab id is omitted, never throws, and strips smuggled obtab", () => {
+    const url = withFrameQuery("/pages/p1/x?keep=1&obtab=evil&OBTAB=evil2", "en", "bad id!")
+    expect(url).toContain("keep=1")
     expect(url).toContain("lang=en")
-    expect(url).not.toContain("obtab")
+    expect(url.toLowerCase()).not.toContain("obtab")
     expect(typeof withFrameQuery("ht tp://bad url", "en", null)).toBe("string")
+  })
+})
+
+describe("embedded plugin frame security and quotas", () => {
+  test("appends independent CSP sandbox on HTML, JSON, SVG, and error responses and strips db/nav-dom", async () => {
+    resetPageEmbedStateForTest()
+    const realFetch = globalThis.fetch
+    const capturedHeaders: Headers[] = []
+    let mode: "html" | "json" | "svg" | "fail" = "html"
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/healthz")) return new Response("ok")
+      capturedHeaders.push(new Headers(init?.headers))
+      if (mode === "fail") throw new Error("upstream dead")
+      if (mode === "json") {
+        return new Response('{"secret":1}', {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        })
+      }
+      if (mode === "svg") {
+        return new Response("<svg xmlns='http://www.w3.org/2000/svg'></svg>", {
+          status: 200,
+          headers: { "content-type": "image/svg+xml" },
+        })
+      }
+      return new Response("<!doctype html><html><body>hi</body></html>", {
+        status: 200,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          // Hostile upstream CSP attempting to re-grant allow-same-origin
+          "content-security-policy": "sandbox allow-same-origin allow-scripts",
+        },
+      })
+    }) as unknown as typeof fetch
+
+    let pluginEnabled = true
+    const row = () => ({
+      pluginId: "embed-target",
+      enabled: pluginEnabled,
+      manifest: {
+        dashboard: {
+          pages: { entry: "server.ts" },
+          database: { tables: [{ name: "items", columns: [{ name: "id", type: "text" }], primaryKey: ["id"] }] },
+        },
+      },
+    })
+    const db = {
+      installedPlugin: (_userId: string, pluginId: string) =>
+        pluginId === "embed-target" ? row() : null,
+      userById: (id: string) => ({ id, disabled: false, mustChangePassword: false }),
+      getSetting: () => null,
+    } as never
+    const hub = { emit() {} } as never
+    const server = { upgrade: () => false } as never
+
+    try {
+      await ensurePluginPageServer("u-embed", row() as unknown as InstalledPlugin, hub)
+      const token = mintPageFrameToken(
+        "u-embed",
+        "embed-target",
+        "/viewer",
+        Date.now(),
+        undefined,
+        false,
+        true,
+        { embedFrom: "caller-app", embedTab: "view", embedPath: "/viewer" },
+      ).token
+
+      // 1. HTML response gets independent CSP sandbox header, no openbot.db, no nav-dom,
+      //    no clipboard/media/geo/MIDI parent bridge, no thread header injection, and stamped embed identity
+      mode = "html"
+      const htmlRes = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/viewer?obthread=ses_victim`, {
+          headers: { origin: "null", "x-open-bot-thread": "ses_victim" },
+        }),
+        new URL(`http://x/api/pages/_frame/${token}/viewer?obthread=ses_victim`),
+        db,
+        hub,
+        server,
+      )
+      expect(htmlRes?.status).toBe(200)
+      const csp = htmlRes?.headers.get("content-security-policy") ?? ""
+      expect(csp).toContain("sandbox allow-scripts allow-forms allow-popups")
+      // Embedded frames must never forward thread headers upstream
+      expect(capturedHeaders.at(-1)?.get("x-open-bot-thread")).toBeNull()
+      const body = await htmlRes!.text()
+      expect(body).toContain('"embedded":true')
+      expect(body).toContain('"db":false')
+      expect(body).toContain('"embedFrom":"caller-app"')
+      expect(body).toContain('"embedTab":"view"')
+      expect(body).toContain('"embedPath":"/viewer"')
+      expect(body).not.toContain("ob-ui-frame-ready")
+      // Embedded frames get storage fallback + credentials shim, NEVER clipboard/media/geo/MIDI parent shims
+      expect(body).toContain('fix("localStorage")')
+      expect(body).not.toContain("clip-write")
+      expect(body).not.toContain("media-request")
+      expect(body).not.toContain("geo-request")
+      expect(body).not.toContain("midi-request")
+
+      // 2. Non-HTML responses (JSON and SVG) also enforce CSP sandbox
+      mode = "json"
+      const jsonRes = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/data.json`, { headers: { origin: "null" } }),
+        new URL(`http://x/api/pages/_frame/${token}/data.json`),
+        db,
+        hub,
+        server,
+      )
+      expect(jsonRes?.status).toBe(200)
+      expect(jsonRes?.headers.get("content-security-policy")).toContain(
+        "sandbox allow-scripts allow-forms allow-popups",
+      )
+
+      mode = "svg"
+      const svgRes = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/icon.svg`, { headers: { origin: "null" } }),
+        new URL(`http://x/api/pages/_frame/${token}/icon.svg`),
+        db,
+        hub,
+        server,
+      )
+      expect(svgRes?.status).toBe(200)
+      expect(svgRes?.headers.get("content-security-policy")).toContain(
+        "sandbox allow-scripts allow-forms allow-popups",
+      )
+
+      // 3. Error responses (502 upstream failure, 404 disabled plugin) also enforce CSP sandbox
+      mode = "fail"
+      const err502 = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/`, { headers: { origin: "null" } }),
+        new URL(`http://x/api/pages/_frame/${token}/`),
+        db,
+        hub,
+        server,
+      )
+      expect(err502?.status).toBe(502)
+      expect(err502?.headers.get("content-security-policy")).toContain(
+        "sandbox allow-scripts allow-forms allow-popups",
+      )
+
+      pluginEnabled = false
+      const err404 = await proxyPluginPageFrame(
+        new Request(`http://x/api/pages/_frame/${token}/`, { headers: { origin: "null" } }),
+        new URL(`http://x/api/pages/_frame/${token}/`),
+        db,
+        hub,
+        server,
+      )
+      expect(err404?.status).toBe(404)
+      expect(err404?.headers.get("content-security-policy")).toContain(
+        "sandbox allow-scripts allow-forms allow-popups",
+      )
+    } finally {
+      globalThis.fetch = realFetch
+      revokeUserPluginPageAccess("u-embed")
+      clearPluginPageState()
+    }
+  })
+
+  test("enforces embed ticket expiry, disabled user/plugin, per-user cap isolation, and rate limiting", () => {
+    resetPageEmbedStateForTest()
+    let userDisabled = false
+    let pluginEnabled = true
+    const db = {
+      userById: (id: string) => ({
+        id,
+        disabled: id === "u-target" ? userDisabled : false,
+        mustChangePassword: false,
+      }),
+      installedPlugin: (_userId: string, pluginId: string) =>
+        pluginId === "p1"
+          ? { pluginId: "p1", enabled: pluginEnabled, manifest: { dashboard: { pages: {} } } }
+          : null,
+      getSetting: () => null,
+    } as never
+
+    const now = 1_700_000_000_000
+    const redeem = (embedUrl: string, at: number) =>
+      redeemPluginPageEmbed(
+        new Request(`http://x${embedUrl}`, {
+          headers: { "sec-fetch-dest": "iframe", "sec-fetch-mode": "navigate" },
+        }),
+        new URL(`http://x${embedUrl}`),
+        db,
+        at,
+      )
+
+    // 1. Expired ticket returns 401 with CSP sandbox
+    const tExp = mintPageEmbedTicket("u-target", "p1", "/", { now })
+    const expiredRes = redeem(tExp.embedUrl, now + 61_000)
+    expect(expiredRes.status).toBe(401)
+    expect(expiredRes.headers.get("content-security-policy")).toContain(
+      "sandbox allow-scripts allow-forms allow-popups",
+    )
+
+    // 2. Disabled user at redemption returns 403
+    const tUser = mintPageEmbedTicket("u-target", "p1", "/", { now })
+    userDisabled = true
+    expect(redeem(tUser.embedUrl, now + 1000).status).toBe(403)
+    userDisabled = false
+
+    // 3. Disabled plugin at redemption returns 404
+    const tPlug = mintPageEmbedTicket("u-target", "p1", "/", { now })
+    pluginEnabled = false
+    expect(redeem(tPlug.embedUrl, now + 1000).status).toBe(404)
+    pluginEnabled = true
+
+    // 3b. Reserved ob* parameters smuggled via rest path are stripped on redemption
+    const tSmuggle = mintPageEmbedTicket(
+      "u-target",
+      "p1",
+      "/view?keep=1&obthread=ses_victim&obaction=evil&obtitle=Spoof&obparams=%7B%22a%22%3A1%7D&OBTHEME=light",
+      { now, fromPluginId: "caller-p", tabId: "main" },
+    )
+    const smuggleRes = redeem(tSmuggle.embedUrl, now + 1000)
+    expect(smuggleRes.status).toBe(302)
+    const smuggleLoc = new URL(smuggleRes.headers.get("location")!, "http://x")
+    expect(smuggleLoc.searchParams.get("keep")).toBe("1")
+    expect(smuggleLoc.searchParams.get("obthread")).toBeNull()
+    expect(smuggleLoc.searchParams.get("obaction")).toBeNull()
+    expect(smuggleLoc.searchParams.get("obtitle")).toBeNull()
+    expect(smuggleLoc.searchParams.get("obparams")).toBeNull()
+    expect(smuggleLoc.searchParams.get("obtheme")).toBeNull()
+    expect(smuggleLoc.searchParams.get("OBTHEME")).toBeNull()
+    expect(smuggleLoc.searchParams.get("obplugin")).toBe("p1")
+    expect(smuggleLoc.searchParams.get("obembed")).toBe("1")
+
+    // 3c. Fragment smuggling (#</script>...) is stripped from embedPath on redemption
+    const tFrag = mintPageEmbedTicket(
+      "u-target",
+      "p1",
+      "/view#</script><script>alert(1)</script>",
+      { now, fromPluginId: "caller-p", tabId: "main" },
+    )
+    const fragRes = redeem(tFrag.embedUrl, now + 1000)
+    expect(fragRes.status).toBe(302)
+    const fragToken = new URL(fragRes.headers.get("location")!, "http://x").pathname.split("/")[4]!
+    expect(touchPageFrameToken(fragToken, now + 1000)?.embedPath).toBe("/view")
+
+    // 4. Per-user ticket isolation: User A flooding 50 embeds cannot evict User B's ticket
+    const victimTicket = mintPageEmbedTicket("u-victim", "p1", "/doc", { now })
+    for (let i = 0; i < 50; i++) {
+      mintPageEmbedTicket("u-flood", "p1", `/${i}`, { now: now + i })
+    }
+    const victimRes = redeem(victimTicket.embedUrl, now + 100)
+    expect(victimRes.status).toBe(302)
+
+    // 5. Rate limit: 60 mints/minute allowed, 61st throws 429 rate_limited
+    resetPageEmbedStateForTest()
+    for (let i = 0; i < 60; i++) {
+      mintPageEmbedTicket("u-rate", "p1", "/", { now: now + i })
+    }
+    try {
+      mintPageEmbedTicket("u-rate", "p1", "/", { now: now + 60 })
+      throw new Error("expected rate limit")
+    } catch (err) {
+      expect(err).toBeInstanceOf(HttpError)
+      expect((err as HttpError).status).toBe(429)
+      expect((err as HttpError).code).toBe("rate_limited")
+    }
+    // Another user is unaffected by u-rate's rate limit
+    expect(mintPageEmbedTicket("u-other", "p1", "/", { now: now + 60 }).embedUrl).toBeTruthy()
+    resetPageEmbedStateForTest()
+    revokeUserPluginPageAccess("u-victim")
+    revokeUserPluginPageAccess("u-flood")
+    revokeUserPluginPageAccess("u-rate")
+    revokeUserPluginPageAccess("u-other")
   })
 })

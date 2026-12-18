@@ -11,6 +11,7 @@ import {
 } from "./database"
 import {
   AGENT_NAME_PATTERN,
+  APP_EXTENSION_PATTERN,
   COMMAND_PATTERN,
   FILE_NAME_PATTERN,
   GITHUB_REPO_PATTERN,
@@ -32,9 +33,11 @@ import {
   REVIEW_PAYLOAD_TOTAL_CHARS,
   REVIEW_TAR_PATH_MAX,
   SLUG_PATTERN,
+  TAB_EXTENSIONS_MAX,
   TAB_ICON_MAX_LENGTH,
   TOOL_GLOB_PATTERN,
 } from "./manifest"
+import { EXTENSION_PATTERN } from "./shell"
 import { unknownManifestFields } from "./unknown-fields"
 import { vendoredEntryError } from "./vendored-npm"
 
@@ -78,6 +81,14 @@ describe("plugin schema", () => {
     expect(top.tools.items.properties.name.pattern).toBe(slug)
     expect(top.configs.items.properties.key.pattern).toBe(slug)
     expect(top.dashboard.properties.tabs.items.properties.id.pattern).toBe(slug)
+    expect(
+      top.dashboard.properties.tabs.items.properties.extensions.maxItems,
+    ).toBe(TAB_EXTENSIONS_MAX)
+    expect(
+      source(
+        top.dashboard.properties.tabs.items.properties.extensions.items.pattern,
+      ),
+    ).toBe(source(APP_EXTENSION_PATTERN.source))
     expect(
       top.dashboard.properties.mentions.items.properties.section.pattern,
     ).toBe(slug)

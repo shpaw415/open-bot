@@ -488,6 +488,29 @@ test("only the modal's own frame receives its input and settles its request", as
   } finally { view.close() }
 })
 
+test("modal surface advertises apps.list but omits apps.embed and apps.render", async () => {
+  const view = mount("", {
+    voiceInstall: { id: "current", voice: false },
+    surface: {
+      kind: "modal",
+      id: "review",
+      data: {},
+      settle: async () => {},
+    },
+  })
+  try {
+    await view.open()
+    await view.send({ type: "ob-ready" })
+    const modalCaps = view.posted.find((m) => m.type === "ob-capabilities")
+      ?.capabilities as string[] | undefined
+    expect(modalCaps).toContain("apps.list")
+    expect(modalCaps).not.toContain("apps.embed")
+    expect(modalCaps).not.toContain("apps.render")
+  } finally {
+    view.close()
+  }
+})
+
 test("only the mounted frame discovers host actions and accesses scoped JSON", async () => {
   const handoff = createHandoff()
   handoff.register("ses_a", async () => "sent" as const)
@@ -508,7 +531,7 @@ test("only the mounted frame discovers host actions and accesses scoped JSON", a
     await view.send({ type: "ob-ready" })
     expect(view.posted.find(m => m.type === "ob-capabilities")?.capabilities).toEqual([
       "modal", "modal.open", "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
-      "apps", "apps.request", "apps.handle",
+      "apps", "apps.request", "apps.handle", "apps.list", "apps.open", "apps.embed", "apps.render",
       "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
       "window.open", "window.focus", "window.save", "window.restore", "window.status", "window.close",
       "pane.close", "pane.navigate", "pane.setWidth", "pane",

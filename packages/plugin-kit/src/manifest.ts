@@ -6,6 +6,7 @@ import {
   validatePluginDatabase,
 } from "./database"
 import {
+  EXTENSION_PATTERN,
   type FileHandler,
   type PluginFloating,
   type PluginModal,
@@ -192,6 +193,80 @@ export const PLUGIN_HOOK_EVENTS = [
 // dashboard.tabs[].icon: a single emoji or a material icon name for the
 // dashboard home-screen app tile. No URLs — never fetched remotely.
 export const TAB_ICON_MAX_LENGTH = 32
+export const TAB_EXTENSIONS_MAX = 32
+export const APP_PARAMS_MAX_BYTES = 4096
+// App tab compatibility tokens: file extensions (".pdf", ".csv"), named formats
+// or URI schemes ("url", "url:https", "base64", "data-url", "json", "jwt"), or
+// MIME types ("application/pdf", "image/*"). Never bare "*" or "*/*".
+export const APP_EXTENSION_PATTERN =
+  /^(?:\.[a-z0-9]{1,16}|[a-z][a-z0-9-]{0,31}(?::[a-z][a-z0-9+.-]{0,31})?|[a-z][a-z0-9.+-]{0,31}\/(?:\*|[a-z0-9][a-z0-9.+-]{0,63}))$/
+
+/**
+ * Validate and serialize a bounded plain JSON object for app launch arguments
+ * (`obparams`). Rejects arrays, non-plain prototypes, cycles, sparse arrays,
+ * non-finite numbers, depth > 16, and UTF-8 payloads > APP_PARAMS_MAX_BYTES.
+ */
+export function serializeAppParams(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const rootProto = Object.getPrototypeOf(raw)
+  if (rootProto !== Object.prototype && rootProto !== null) return null
+  let budget = APP_PARAMS_MAX_BYTES
+  const ancestors = new Set<object>()
+  function valid(node: unknown, depth: number): boolean {
+    if (--budget < 0 || depth > 16) return false
+    if (node === null || typeof node === "boolean") return true
+    if (typeof node === "number") return Number.isFinite(node)
+    if (typeof node === "string") {
+      budget -= node.length
+      return budget >= 0
+    }
+    if (typeof node !== "object" || ancestors.has(node)) return false
+    ancestors.add(node)
+    if (Array.isArray(node)) {
+      if (node.length > budget || Object.keys(node).length !== node.length) {
+        ancestors.delete(node)
+        return false
+      }
+      for (const item of node) {
+        if (!valid(item, depth + 1)) {
+          ancestors.delete(node)
+          return false
+        }
+      }
+    } else {
+      const proto = Object.getPrototypeOf(node)
+      if (proto !== Object.prototype && proto !== null) {
+        ancestors.delete(node)
+        return false
+      }
+      for (const key of Object.keys(node)) {
+        budget -= key.length
+        if (!valid((node as Record<string, unknown>)[key], depth + 1)) {
+          ancestors.delete(node)
+          return false
+        }
+      }
+    }
+    ancestors.delete(node)
+    return true
+  }
+  if (!valid(raw, 0)) return null
+  try {
+    const json = JSON.stringify(raw)
+    return new TextEncoder().encode(json).length <= APP_PARAMS_MAX_BYTES
+      ? json
+      : null
+  } catch {
+    return null
+  }
+}
+
+export function parseAppParamsObject(
+  raw: unknown,
+): Record<string, unknown> | null {
+  const json = serializeAppParams(raw)
+  return json === null ? null : (JSON.parse(json) as Record<string, unknown>)
+}
 
 // Paid plugins: a manifest `pricing` block makes the plugin a premium listing.
 // One-time purchase (Stripe Checkout on the marketplace), lifetime license
@@ -511,6 +586,10 @@ export type PluginTab = {
   // "page" tabs: poll interval for dataUrl (seconds).
   pollSeconds?: number
   cards?: PluginCard[]
+  // "app" tabs: lowercase file extensions (".pdf"), format/protocol tokens
+  // ("url", "url:https", "base64", "data-url", "json"), or MIME types
+  // ("image/*", "application/pdf") this app can manage for other plugins.
+  extensions?: string[]
 }
 
 // A dynamic @mention section the plugin contributes to the chat composer.
@@ -924,6 +1003,8 @@ export function pluginPermissionSummary(manifest: PluginManifest): string[] {
   if (manifest.dashboard?.commands?.some(c => c.endpoint))
     summary.push("Calls plugin server endpoints when you run commands")
   if (manifest.dashboard?.tabs?.length) summary.push("Adds dashboard tabs")
+  if (manifest.dashboard?.tabs?.some((tab) => (tab.extensions?.length ?? 0) > 0))
+    summary.push("Advertises file extension and format handlers for other apps")
   if (manifest.dashboard?.fileHandlers?.length) summary.push("Can receive files you open or send to this app")
   if (manifest.dashboard?.resources?.includes("pickFile")) summary.push("Reads files you choose in the workspace picker")
   if (manifest.dashboard?.resources?.includes("pickFolder")) summary.push("Receives the path of a folder you choose")
@@ -2053,6 +2134,12 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
             if (!/^https?:\/\//.test(str(tab?.url) ?? "")) {
               issues.push({ path, message: "iframe tab needs an http(s) url" })
             }
+            if (tab?.extensions !== undefined) {
+              issues.push({
+                path: `${path}.extensions`,
+                message: "extensions is only valid on app tabs",
+              })
+            }
           } else if (kind === "app") {
             if (tabId) appTabs.add(tabId)
             if (!pagesDeclared) {
@@ -2072,7 +2159,31 @@ export function validatePluginManifest(input: unknown): ManifestValidation {
                   "app tab path must be a plugin-server-relative path starting with /",
               })
             }
+            const tabExtensions = tab?.extensions
+            if (tabExtensions !== undefined) {
+              if (
+                !Array.isArray(tabExtensions) ||
+                tabExtensions.length === 0 ||
+                tabExtensions.length > TAB_EXTENSIONS_MAX ||
+                new Set(tabExtensions).size !== tabExtensions.length ||
+                !tabExtensions.every(
+                  (ext) =>
+                    typeof ext === "string" && APP_EXTENSION_PATTERN.test(ext),
+                )
+              ) {
+                issues.push({
+                  path: `${path}.extensions`,
+                  message: `Use 1-${TAB_EXTENSIONS_MAX} distinct lowercase extensions, formats, or MIME types (e.g. .pdf, url, url:https, base64, image/*)`,
+                })
+              }
+            }
           } else {
+            if (tab?.extensions !== undefined) {
+              issues.push({
+                path: `${path}.extensions`,
+                message: "extensions is only valid on app tabs",
+              })
+            }
             const cards = tab.cards ?? []
             if (
               !Array.isArray(cards) ||

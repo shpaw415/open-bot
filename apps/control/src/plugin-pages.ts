@@ -7,6 +7,7 @@ import {
   type PluginDashboardPages,
   type PluginManifest,
   pageLifecycle,
+  serializeAppParams,
 } from "@open-bot/plugin-kit"
 import { wakeDesktop } from "./desktop-wake"
 import { desktopPhase, endpoint, pluginSetupInFlight } from "./docker"
@@ -244,6 +245,9 @@ export function withFrameQuery(
 ): string {
   try {
     const parsed = new URL(frameUrl, "http://frame.local")
+    for (const key of [...parsed.searchParams.keys()]) {
+      if (key.toLowerCase() === "obtab") parsed.searchParams.delete(key)
+    }
     parsed.searchParams.set("lang", lang)
     const tab = sanitizeTabContextId(tabContextId)
     if (tab) parsed.searchParams.set("obtab", tab)
@@ -363,8 +367,37 @@ const healthCache = new Map<string, { probe: PageProbe; at: number }>()
 
 const PAGE_FRAME_TTL_MS = 10 * 60 * 1000
 const PAGE_FRAME_MAX = 1000
+const PAGE_FRAME_PER_USER_MAX = 64
+const PAGE_EMBED_TTL_MS = 60 * 1000
+const PAGE_EMBED_MAX = 500
+const PAGE_EMBED_PER_USER_MAX = 32
+const PAGE_EMBED_RATE_WINDOW_MS = 60 * 1000
+const PAGE_EMBED_RATE_MAX = 60
+const EMBEDDED_CSP_SANDBOX = "sandbox allow-scripts allow-forms allow-popups"
+const RESERVED_OB_PARAMS = new Set([
+  "obplugin",
+  "obaction",
+  "obthread",
+  "obtitle",
+  "obpersona",
+  "obfolderid",
+  "obfolder",
+  "obproject",
+  "obprojectid",
+  "obprojectname",
+  "obprojectinherited",
+  "obparams",
+  "obembed",
+  "obtheme",
+  "obtab",
+  "obshare",
+])
 type PageFrameGrant = {
   passive: boolean
+  embedded: boolean
+  embedFrom?: string | null
+  embedTab?: string
+  embedPath?: string
   userId: string
   pluginId: string
   expiresAt: number
@@ -373,6 +406,17 @@ type PageFrameGrant = {
   // apart (restore per-tab UI state) across frame recreations. It is an
   // identifier only — it never authorizes anything.
   contextId: string
+}
+type PageEmbedTicket = {
+  userId: string
+  pluginId: string
+  rest: string
+  lang: string
+  paramsJson: string | null
+  theme: "light" | "dark" | null
+  fromPluginId: string | null
+  tabId: string
+  expiresAt: number
 }
 
 export function validFrameContextId(value: unknown): string | null {
@@ -385,6 +429,55 @@ function newFrameContextId(): string {
   return `ctx-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("base64url")}`
 }
 const pageFrameGrants = new Map<string, PageFrameGrant>()
+const pageEmbedTickets = new Map<string, PageEmbedTicket>()
+const embedMintWindows = new Map<string, number[]>()
+
+function evictGrantMap<T extends { userId: string; expiresAt: number }>(
+  map: Map<string, T>,
+  userId: string,
+  perUserMax: number,
+  globalMax: number,
+  now: number,
+) {
+  for (const [key, entry] of [...map]) {
+    if (entry.expiresAt <= now) map.delete(key)
+  }
+  const userKeys: string[] = []
+  for (const [key, entry] of map) {
+    if (entry.userId === userId) userKeys.push(key)
+  }
+  while (userKeys.length >= perUserMax) {
+    const oldest = userKeys.shift()
+    if (!oldest) break
+    map.delete(oldest)
+  }
+  while (map.size >= globalMax) {
+    const counts = new Map<string, { count: number; oldest: string }>()
+    for (const [key, entry] of map) {
+      const slot = counts.get(entry.userId)
+      if (slot) slot.count++
+      else counts.set(entry.userId, { count: 1, oldest: key })
+    }
+    let victimKey: string | null = null
+    let victimCount = -1
+    for (const [owner, info] of counts) {
+      if (
+        info.count > victimCount ||
+        (info.count === victimCount && owner === userId)
+      ) {
+        victimCount = info.count
+        victimKey = info.oldest
+      }
+    }
+    if (!victimKey) break
+    map.delete(victimKey)
+  }
+}
+
+export function resetPageEmbedStateForTest() {
+  pageEmbedTickets.clear()
+  embedMintWindows.clear()
+}
 export type PluginPageSocketSurface = "dashboard" | "public"
 export const MAX_PLUGIN_PAGE_SOCKETS = 32
 export const MAX_PUBLIC_PLUGIN_PAGE_SOCKETS = 16
@@ -522,6 +615,10 @@ export function revokeUserPluginPageAccess(userId: string) {
   for (const [token, grant] of [...pageFrameGrants]) {
     if (grant.userId === userId) pageFrameGrants.delete(token)
   }
+  for (const [ticket, entry] of [...pageEmbedTickets]) {
+    if (entry.userId === userId) pageEmbedTickets.delete(ticket)
+  }
+  embedMintWindows.delete(userId)
   const prefix = `${userId}\0`
   for (const [key, set] of [...activePageSockets]) {
     if (!key.startsWith(prefix)) continue
@@ -2496,6 +2593,171 @@ export function pageFrameUrl(token: string, rest = "/") {
   return origin ? `${origin}${rel}` : rel
 }
 
+export function pageEmbedUrl(ticket: string) {
+  const rel = `/api/pages/_embed/${ticket}`
+  const origin = pagesOrigin()
+  return origin ? `${origin}${rel}` : rel
+}
+
+export function parsePageEmbedPath(pathname: string): { ticket: string } | null {
+  const match = pathname.match(/^\/api\/pages\/_embed\/([A-Za-z0-9_-]{43,})$/)
+  return match?.[1] ? { ticket: match[1] } : null
+}
+
+// Validate a bounded plain JSON object for app launch arguments (obparams).
+export function sanitizeAppParams(raw: unknown): string | null {
+  return serializeAppParams(raw)
+}
+
+// Single-use bootstrap ticket for rendering one plugin app inside another
+// plugin's <iframe>. The host plugin only ever receives the ticket URL; the
+// browser follows a 302 into the real capability-token frame only on an
+// iframe navigation (Sec-Fetch-Dest: iframe), so the host plugin can never
+// fetch() the embedded app's API or observe its frame token.
+export function mintPageEmbedTicket(
+  userId: string,
+  pluginId: string,
+  rest = "/",
+  options: {
+    lang?: string
+    paramsJson?: string | null
+    theme?: "light" | "dark" | null
+    fromPluginId?: string | null
+    tabId?: string
+    now?: number
+  } = {},
+) {
+  const now = options.now ?? Date.now()
+  const cutoff = now - PAGE_EMBED_RATE_WINDOW_MS
+  if (embedMintWindows.size > 1000) {
+    for (const [owner, times] of [...embedMintWindows]) {
+      const fresh = times.filter((t) => t > cutoff)
+      if (fresh.length === 0) embedMintWindows.delete(owner)
+      else embedMintWindows.set(owner, fresh)
+    }
+  }
+  const recent = (embedMintWindows.get(userId) ?? []).filter((t) => t > cutoff)
+  if (recent.length >= PAGE_EMBED_RATE_MAX) {
+    embedMintWindows.set(userId, recent)
+    throw new HttpError(429, "too many embed requests", "rate_limited")
+  }
+  recent.push(now)
+  embedMintWindows.set(userId, recent)
+  evictGrantMap(
+    pageEmbedTickets,
+    userId,
+    PAGE_EMBED_PER_USER_MAX,
+    PAGE_EMBED_MAX,
+    now,
+  )
+  const ticket = Buffer.from(
+    crypto.getRandomValues(new Uint8Array(32)),
+  ).toString("base64url")
+  const expiresAt = now + PAGE_EMBED_TTL_MS
+  pageEmbedTickets.set(ticket, {
+    userId,
+    pluginId,
+    rest: rest.startsWith("/") ? rest : `/${rest}`,
+    lang: options.lang || "fr",
+    paramsJson: options.paramsJson ?? null,
+    theme: options.theme === "light" || options.theme === "dark" ? options.theme : null,
+    fromPluginId:
+      typeof options.fromPluginId === "string" && options.fromPluginId
+        ? options.fromPluginId
+        : null,
+    tabId: typeof options.tabId === "string" ? options.tabId : "",
+    expiresAt,
+  })
+  return {
+    ticket,
+    expiresAt,
+    embedUrl: pageEmbedUrl(ticket),
+    isolated: Boolean(pagesOrigin()),
+  }
+}
+
+export function redeemPluginPageEmbed(
+  req: Request,
+  url: URL,
+  db: Db,
+  now = Date.now(),
+): Response {
+  const noCors = {
+    "cache-control": "no-store",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": EMBEDDED_CSP_SANDBOX,
+  }
+  if (req.method !== "GET") {
+    return new Response("method not allowed", { status: 405, headers: noCors })
+  }
+  const dest = req.headers.get("sec-fetch-dest")?.trim().toLowerCase()
+  const mode = req.headers.get("sec-fetch-mode")?.trim().toLowerCase()
+  if (dest !== "iframe" || (mode && mode !== "navigate")) {
+    return new Response("forbidden", { status: 403, headers: noCors })
+  }
+  const parsed = parsePageEmbedPath(url.pathname)
+  if (!parsed) {
+    return new Response("not found", { status: 404, headers: noCors })
+  }
+  const entry = pageEmbedTickets.get(parsed.ticket)
+  pageEmbedTickets.delete(parsed.ticket)
+  if (!entry || entry.expiresAt <= now) {
+    return new Response("unauthorized", { status: 401, headers: noCors })
+  }
+  if (!userAllowedForPluginPage(db, entry.userId)) {
+    return new Response("forbidden", { status: 403, headers: noCors })
+  }
+  const row = db.installedPlugin(entry.userId, entry.pluginId)
+  if (
+    !row ||
+    !row.enabled ||
+    !(row.manifest as PluginManifest).dashboard?.pages
+  ) {
+    return new Response("plugin page not found", { status: 404, headers: noCors })
+  }
+  const cleanRestPath = entry.rest.split(/[?#]/)[0] || "/"
+  const minted = mintPageFrameToken(
+    entry.userId,
+    entry.pluginId,
+    entry.rest,
+    now,
+    undefined,
+    false,
+    true,
+    {
+      embedFrom: entry.fromPluginId,
+      embedTab: entry.tabId,
+      embedPath: cleanRestPath,
+    },
+  )
+  const base = "http://frame.local"
+  const target = new URL(
+    withFrameQuery(minted.frameUrl, entry.lang, null),
+    base,
+  )
+  // Strip any reserved ob* parameters smuggled via entry.rest before writing
+  // authoritative frame query parameters.
+  for (const key of [...target.searchParams.keys()]) {
+    if (RESERVED_OB_PARAMS.has(key.toLowerCase())) {
+      target.searchParams.delete(key)
+    }
+  }
+  target.searchParams.set("obplugin", entry.pluginId)
+  target.searchParams.set("obembed", "1")
+  if (entry.paramsJson) target.searchParams.set("obparams", entry.paramsJson)
+  if (entry.theme) target.searchParams.set("obtheme", entry.theme)
+  const location = minted.frameUrl.startsWith("/")
+    ? `${target.pathname}${target.search}`
+    : target.toString()
+  return new Response(null, {
+    status: 302,
+    headers: {
+      ...noCors,
+      location,
+    },
+  })
+}
+
 export function mintPageFrameToken(
   userId: string,
   pluginId: string,
@@ -2503,11 +2765,20 @@ export function mintPageFrameToken(
   now = Date.now(),
   requestedContextId?: unknown,
   passive = false,
+  embedded = false,
+  embedMeta?: {
+    embedFrom?: string | null
+    embedTab?: string
+    embedPath?: string
+  },
 ) {
-  if (pageFrameGrants.size >= PAGE_FRAME_MAX) {
-    const oldest = pageFrameGrants.keys().next().value
-    if (oldest) pageFrameGrants.delete(oldest)
-  }
+  evictGrantMap(
+    pageFrameGrants,
+    userId,
+    PAGE_FRAME_PER_USER_MAX,
+    PAGE_FRAME_MAX,
+    now,
+  )
   const token = Buffer.from(
     crypto.getRandomValues(new Uint8Array(32)),
   ).toString("base64url")
@@ -2515,6 +2786,14 @@ export function mintPageFrameToken(
     validFrameContextId(requestedContextId) ?? newFrameContextId()
   pageFrameGrants.set(token, {
     passive,
+    embedded,
+    ...(embedded
+      ? {
+          embedFrom: embedMeta?.embedFrom ?? null,
+          embedTab: embedMeta?.embedTab ?? "",
+          embedPath: embedMeta?.embedPath ?? (rest.split(/[?#]/)[0] || "/"),
+        }
+      : {}),
     userId,
     pluginId,
     expiresAt: now + PAGE_FRAME_TTL_MS,
@@ -2579,6 +2858,32 @@ function pageFrameCors(req: Request, response: Response) {
 
 const PAGE_FRAME_UPSTREAM_HEADER_TIMEOUT_MS = 30_000
 
+function withEmbeddedSandbox(
+  req: Request,
+  response: Response,
+  embedded: boolean,
+): Response {
+  if (!embedded || req.method === "OPTIONS") return response
+  const headers = new Headers(response.headers)
+  // Append as an independent CSP header so an upstream Content-Security-Policy
+  // header can never override or weaken the opaque-origin sandbox, and cover
+  // every response type (HTML, JSON, text, SVG, redirects, errors) so an
+  // embedding plugin omitting the iframe sandbox attribute cannot read
+  // contentWindow.location.href or steal the frame token.
+  headers.append("content-security-policy", EMBEDDED_CSP_SANDBOX)
+  const nullBody =
+    req.method === "HEAD" ||
+    response.status < 200 ||
+    response.status === 204 ||
+    response.status === 205 ||
+    response.status === 304
+  return new Response(nullBody ? null : response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  })
+}
+
 // Capability-token frame for plugin app tabs. No session cookie: the token
 // only authorizes this plugin's page server, so a framed page cannot call
 // the rest of /api/*.
@@ -2594,19 +2899,32 @@ export async function proxyPluginPageFrame(
     upstreamHeaderTimeoutMs?: number
   } = {},
 ): Promise<Response | undefined> {
+  const parsed = parsePageFramePath(url.pathname)
+  const isEmbedded = parsed
+    ? Boolean(pageFrameGrants.get(parsed.token)?.embedded)
+    : false
   try {
-    return await proxyPluginPageFrameInner(req, url, db, hub, server, options)
-  } catch (error) {
-    if (error instanceof HttpError) {
-      return pageFrameCors(req, httpErrorResponse(error))
-    }
-    return pageFrameCors(
+    const res = await proxyPluginPageFrameInner(
       req,
-      Response.json(
-        { error: "page server error", code: "plugin_page" },
-        { status: 502 },
-      ),
+      url,
+      db,
+      hub,
+      server,
+      options,
     )
+    return res ? withEmbeddedSandbox(req, res, isEmbedded) : undefined
+  } catch (error) {
+    const res =
+      error instanceof HttpError
+        ? pageFrameCors(req, httpErrorResponse(error))
+        : pageFrameCors(
+            req,
+            Response.json(
+              { error: "page server error", code: "plugin_page" },
+              { status: 502 },
+            ),
+          )
+    return withEmbeddedSandbox(req, res, isEmbedded)
   }
 }
 
@@ -2697,7 +3015,9 @@ async function proxyPluginPageFrameInner(
     wsHeaders.set("x-open-bot-owner-token", expectedOwner)
     wsHeaders.set("x-open-bot-language", instanceLanguage(db))
     if (grant.contextId) wsHeaders.set("x-open-bot-context", grant.contextId)
-    const wsThread = validThreadIdHeader(url.searchParams.get("obthread"))
+    const wsThread = grant.embedded
+      ? ""
+      : validThreadIdHeader(url.searchParams.get("obthread"))
     if (wsThread) {
       wsHeaders.set("x-open-bot-thread", wsThread)
       if (typeof db.userById === "function") {
@@ -2784,17 +3104,19 @@ async function proxyPluginPageFrameInner(
     state.ownerToken,
     grant.contextId,
   )
-  const frameThread = threadContextOf(req.headers)
-  applyThreadContext(upstreamHeaders, frameThread)
-  const effectiveThread =
-    frameThread?.thread || validThreadIdHeader(url.searchParams.get("obthread"))
-  if (effectiveThread && typeof db.userById === "function") {
-    const owner = db.userById(grant.userId)
-    if (owner) {
-      applyResolvedThreadProjectHeaders(
-        upstreamHeaders,
-        resolveThreadFolderAndProject(db, owner, effectiveThread),
-      )
+  if (!grant.embedded) {
+    const frameThread = threadContextOf(req.headers)
+    applyThreadContext(upstreamHeaders, frameThread)
+    const effectiveThread =
+      frameThread?.thread || validThreadIdHeader(url.searchParams.get("obthread"))
+    if (effectiveThread && typeof db.userById === "function") {
+      const owner = db.userById(grant.userId)
+      if (owner) {
+        applyResolvedThreadProjectHeaders(
+          upstreamHeaders,
+          resolveThreadFolderAndProject(db, owner, effectiveThread),
+        )
+      }
     }
   }
   const headerTimeoutMs =
@@ -2855,11 +3177,17 @@ async function proxyPluginPageFrameInner(
       upstream,
       `/api/pages/_frame/${parsed.token}`,
       // Sandboxed opaque origin: keep storage-using pages alive and let edge
-      // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). The
-      // direct /api/pages proxy is session-credentialed and needs no shim.
-      // Then `window.openbot`: context, the synced database and the pane.
-      true,
-      pluginFrameBridge({ db: pluginDeclaresDatabase(row.manifest) }),
+      // SSO cookies ride the page's fetches (see FRAME_STORAGE_SHIM). Embedded
+      // frames use the storage-only variant so clipboard/media/geo/MIDI shims
+      // can never post to an untrusted embedding plugin.
+      grant.embedded ? "embedded" : true,
+      pluginFrameBridge({
+        db: !grant.embedded && pluginDeclaresDatabase(row.manifest),
+        embedded: grant.embedded,
+        embedFrom: grant.embedFrom,
+        embedTab: grant.embedTab,
+        embedPath: grant.embedPath,
+      }),
       url.pathname
         .slice(`/api/pages/_frame/${parsed.token}/`.length)
         .includes("/"),

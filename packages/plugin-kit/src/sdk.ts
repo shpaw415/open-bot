@@ -35,6 +35,11 @@ export type OpenBotErrorCode =
   | "vault_format_conflict"
   | "rate_limited"
   | "expired"
+  | "apps_unavailable"
+  | "apps_invalid" // apps.request intent validation failure
+  | "apps_busy"
+  | "apps_cancelled" // apps.request intent cancelled by user
+  | "apps_timeout" // apps.request intent timed out
   | `plugin_db_${string}`
   | (string & {}) // Keep completions while allowing newer host codes.
 
@@ -98,6 +103,153 @@ export type VaultRequestReceipt = {
   configSync?: string
 }
 
+export type AppLaunchParams = Record<string, JsonValue>
+
+export type AppDescriptor = {
+  /** Owning plugin id (e.g. "pdf-viewer"). */
+  pluginId: string
+  /** Display name of the owning plugin. */
+  pluginName: string
+  /** App tab id declared under dashboard.tabs[] (e.g. "viewer"). */
+  tabId: string
+  /** Canonical app identifier "<pluginId>:<tabId>". */
+  app: string
+  /** Display title of the app tab. */
+  title: string
+  /** Optional icon (emoji or material icon name). */
+  icon?: string
+  /** Optional plugin description. */
+  description?: string
+  /** Default plugin-server-relative path for this app tab. */
+  path: string
+  /** Normalized lowercase compatibility tokens (file extensions like ".pdf", formats like "url"/"url:https"/"base64"/"json", or MIME types like "image/*"). */
+  extensions: readonly string[]
+  /** True when this app is the user's preferred opener for the queried extension. */
+  preferred?: boolean
+}
+
+export type AppListFilter = {
+  /** Filter to apps declaring compatibility with this extension, format, MIME type, URL, data URI prefix (max 2048 chars — pass "base64" or "data:<mime>;base64," rather than a full payload), or file path. */
+  extension?: string
+  /** Alias for `extension` when filtering by non-file format/protocol (e.g. "url", "base64", "jwt", "image/png"). */
+  format?: string
+  /** Filter to apps belonging to a specific plugin id. */
+  pluginId?: string
+}
+
+export type AppTarget = {
+  /** Canonical "<pluginId>:<tabId>" (same as AppDescriptor.app). */
+  app?: string
+  /** Target plugin id (optionally paired with `tab`, or defaults to the plugin's first matching app tab). */
+  pluginId?: string
+  /** Target app tab id (within `pluginId`, or within the calling plugin when `pluginId` is omitted). */
+  tab?: string
+  /** Optional plugin-server-relative route override (e.g. "/viewer"). */
+  path?: string
+  /** Launch arguments passed to the target app (e.g. { file: "/home/agent/doc.pdf", page: 2 }). Plain JSON object, max 4 KiB serialized. */
+  params?: AppLaunchParams
+}
+
+export type AppOpenOptions = AppTarget & {
+  /** Open beside the current view in a split pane ("split", default) or replace the current pane ("current"). */
+  target?: "split" | "current"
+  /** Optional split pane width share (0.25–0.75) when target is "split". */
+  width?: number
+  /** Optional file extension, path, URL, MIME type, or format token to open via a host "Open with…" chooser when no specific app/pluginId is given. */
+  extension?: string
+  /** Alias for `extension` (e.g. "url", "base64", "json"). */
+  format?: string
+}
+
+export type AppOpenResult = {
+  /** "opened" when a pane was opened/navigated; "already_open" when delivered live to an already-open split pane without reloading. */
+  status: "opened" | "already_open"
+  app: string
+  pluginId: string
+  tabId: string
+  title: string
+  path: string
+  params: Readonly<AppLaunchParams> | null
+}
+
+export type AppOpenEvent = {
+  /** Plugin id of the caller that sent the launch/file arguments, or null if sent by the shell. */
+  from: string | null
+  tabId: string
+  path: string
+  params: Readonly<AppLaunchParams> | null
+  /** True when delivered live to an already-open app without refreshing. */
+  live: boolean
+}
+
+export type AppEmbedOptions = AppTarget & {
+  /** Optional file extension, path, URL, MIME type, or format token: if `app`/`pluginId` is omitted, resolves the user's preferred (or first) compatible app. */
+  extension?: string
+  /** Alias for `extension` (e.g. "url", "base64", "image/*"). */
+  format?: string
+  /** Set true to always mint an embedded iframe even when the target app is already open in the split screen. */
+  forceEmbed?: boolean
+}
+
+export type EmbeddedAppFrame =
+  | {
+      /** Newly minted embedded iframe ready to mount. */
+      status: "embedded"
+      /** Single-use bootstrap URL to set as an iframe's `src`. Only loads inside an `<iframe>` (`Sec-Fetch-Dest: iframe`). */
+      url: string
+      /** Recommended iframe `sandbox` attribute ("allow-scripts allow-forms allow-popups"). */
+      sandbox: string
+      /** Recommended iframe `referrerPolicy` attribute ("no-referrer"). */
+      referrerPolicy: "no-referrer"
+      /** Canonical app identifier "<pluginId>:<tabId>". */
+      app: string
+      pluginId: string
+      tabId: string
+      title: string
+      path: string
+      params: Readonly<AppLaunchParams> | null
+      /** Timestamp (ms) when the one-time bootstrap URL expires if not yet loaded into an iframe. */
+      expiresAt: number
+    }
+  | {
+      /** Target app is already open in the split screen; params were delivered live to it via `apps.onOpen` without reloading, so no iframe needs to be rendered. */
+      status: "already_open"
+      url: null
+      sandbox: string
+      referrerPolicy: "no-referrer"
+      app: string
+      pluginId: string
+      tabId: string
+      title: string
+      path: string
+      params: Readonly<AppLaunchParams> | null
+      expiresAt: null
+    }
+
+export type EmbeddedAppUpdate = Omit<Partial<AppEmbedOptions>, "params"> & {
+  /** New launch params, or null to clear existing params. */
+  params?: AppLaunchParams | null
+}
+
+export type EmbeddedAppHandle = {
+  /** "embedded" when mounted into an iframe; "already_open" when delivered live to an existing split pane without creating an iframe. */
+  readonly status: "embedded" | "already_open"
+  /** The rendered iframe element, or null when `status === "already_open"`. */
+  readonly iframe: HTMLIFrameElement | null
+  readonly app: string
+  readonly pluginId: string
+  readonly tabId: string
+  readonly title: string
+  readonly path: string
+  readonly params: Readonly<AppLaunchParams> | null
+  /** Update the target app's params (delivered live without reloading when app/path unchanged, or re-resolved/reloaded otherwise). Pass `params: null` to clear params. */
+  update(next: EmbeddedAppUpdate): Promise<void>
+  /** Reload the embedded iframe (or re-deliver if already open in split screen). */
+  reload(): Promise<void>
+  /** Tear down listeners and remove the iframe (if created by render()). */
+  destroy(): void
+}
+
 export type OpenBotContext = {
   plugin: { id: string | null }
   action: { id: string | null }
@@ -110,6 +262,10 @@ export type OpenBotContext = {
     /** Active team project for this thread (direct binding or inherited from its folder), or null. */
     project?: ThreadProjectContext | null
   } | null
+  /** Launch arguments passed when opening or embedding this app (e.g. { file: "/path/to/doc.pdf" }). */
+  params?: Readonly<AppLaunchParams> | null
+  /** True when this app is rendered embedded inside another plugin's iframe. */
+  embedded?: boolean
 }
 
 export type StorageScope = "user" | "session" | "thread" | "window"
@@ -261,7 +417,7 @@ export interface OpenBot {
   window: {
     readonly state: WindowState | null
     onChange(listener: (state: WindowState) => void): Unsubscribe
-    open(tab: string): Promise<true>
+    open(tab: string, options?: { path?: string; params?: AppLaunchParams }): Promise<true>
     focus(): Promise<true>
     maximize(): Promise<true>
     close(): Promise<true>
@@ -284,6 +440,16 @@ export interface OpenBot {
     /** Replaces the prior handler for this intent. Only the current subscription can unregister it. */
     handle(intent: string, handler: (input: JsonValue) => JsonValue | Promise<JsonValue>): Unsubscribe
     request<T extends JsonValue = JsonValue>(request: { intent: string; input: JsonValue }): Promise<T>
+    /** List enabled installed apps, optionally filtered by file extension or pluginId. */
+    list(filter?: AppListFilter): Promise<AppDescriptor[]>
+    /** Open an app (split pane or current pane) with optional path and JSON arguments/params, or deliver live if already open in split screen. Chooser dismissal rejects with `code: "cancelled"` (`code: "apps_busy"` if another chooser is open). */
+    open(options: AppOpenOptions): Promise<AppOpenResult>
+    /** Mint a one-time embeddable iframe descriptor for an app with optional path and params, or return status "already_open" after live delivery if already open in split screen. */
+    embed(options: AppEmbedOptions): Promise<EmbeddedAppFrame>
+    /** Render an app into a container element or existing <iframe> with params, or return status "already_open" (iframe: null) after live delivery if already open in split screen. */
+    render(target: HTMLElement, options: AppEmbedOptions): Promise<EmbeddedAppHandle>
+    /** Subscribe to live open/file-handoff events delivered to this app without reloading it. */
+    onOpen(listener: (event: AppOpenEvent) => void): Unsubscribe
   }
   /** Editable chat requests. The complete draft is limited to 8000 characters; only a submission receipt returns. */
   agent: {
