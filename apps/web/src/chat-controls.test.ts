@@ -6,10 +6,15 @@ import {
   effortForModel,
   effortLabel,
   effortOptions,
+  estimateReadingChromeShrinkPx,
   MODEL_DEFAULT_EFFORT,
   nextReadingMode,
   orbSizePx,
   orbState,
+  READING_ENTER_PX,
+  READING_EXIT_PX,
+  READING_HYSTERESIS_MARGIN_PX,
+  readingEnterThresholdPx,
   reconcileScrollAfterResize,
   showWelcomeScreen,
   STOP_GUARD_MS,
@@ -93,11 +98,104 @@ describe("nextReadingMode — scroll-up reading hysteresis", () => {
   })
 
   test("the band between thresholds keeps the current mode (no flicker)", () => {
-    // The shrink itself frees ~150px of viewport, which cuts the measured
+    // The shrink itself frees viewport height, which cuts the measured
     // gap by the same amount — inside the band the mode must not flip.
     expect(nextReadingMode(120, false)).toBe(false)
     expect(nextReadingMode(120, true)).toBe(true)
     expect(nextReadingMode(240, false)).toBe(false)
+  })
+
+  test("working orb + composer shrink raises entry threshold so collapse never bounces back to bottom", () => {
+    const scenarios = [
+      {
+        name: "wide desktop working",
+        input: { hasOrbRow: true, mobile: false, compact: false },
+        actualShrink: 212,
+      },
+      {
+        name: "docked desktop working (2-row toolbar)",
+        input: { hasOrbRow: true, mobile: false, compact: true },
+        actualShrink: 256,
+      },
+      {
+        name: "narrow wrapped toolbar working",
+        input: {
+          hasOrbRow: true,
+          mobile: false,
+          compact: true,
+          actionsHeightPx: 140,
+        },
+        actualShrink: 304,
+      },
+      {
+        name: "mobile working",
+        input: { hasOrbRow: true, mobile: true, compact: true },
+        actualShrink: 200,
+      },
+    ]
+
+    for (const scenario of scenarios) {
+      const shrink = estimateReadingChromeShrinkPx(scenario.input)
+      const threshold = readingEnterThresholdPx(shrink)
+      // Scrolling up just past the old 240px threshold must NOT collapse the
+      // orb row only to land back at the bottom.
+      expect(nextReadingMode(250, false, shrink)).toBe(false)
+      expect(nextReadingMode(threshold, false, shrink)).toBe(false)
+
+      // Entering just above the threshold and then growing clientHeight by
+      // the full chrome shrink must stay well above READING_EXIT_PX.
+      const enterGap = threshold + 1
+      expect(nextReadingMode(enterGap, false, shrink)).toBe(true)
+      const scrollHeight = 2000
+      const expandedClientHeight = 500
+      const scrollTop = scrollHeight - expandedClientHeight - enterGap
+      const slimClientHeight = expandedClientHeight + scenario.actualShrink
+      const remainingGap = scrollHeight - scrollTop - slimClientHeight
+      expect(remainingGap).toBeGreaterThanOrEqual(
+        READING_EXIT_PX + READING_HYSTERESIS_MARGIN_PX - 16,
+      )
+      expect(nextReadingMode(remainingGap, true, shrink)).toBe(true)
+      expect(
+        reconcileScrollAfterResize({
+          scrollHeight,
+          scrollTop,
+          clientHeight: slimClientHeight,
+          stick: false,
+          reading: true,
+        }),
+      ).toEqual({ stick: false, reading: true, scrollToBottom: false })
+    }
+  })
+
+  test("idle wide desktop keeps the 240px threshold and ignores NaN measurements", () => {
+    const idleShrink = estimateReadingChromeShrinkPx({
+      hasOrbRow: false,
+      mobile: false,
+      compact: false,
+      orbRowHeightPx: Number.NaN,
+      actionsHeightPx: Number.NaN,
+      fieldRowHeightPx: Number.NaN,
+    })
+    expect(readingEnterThresholdPx(idleShrink)).toBe(READING_ENTER_PX)
+    expect(nextReadingMode(241, false, idleShrink)).toBe(true)
+  })
+
+  test("mid-animation orb height never underestimates the full orb row shrink", () => {
+    const midAnim = estimateReadingChromeShrinkPx({
+      hasOrbRow: true,
+      mobile: false,
+      compact: false,
+      orbRowHeightPx: 18,
+      actionsHeightPx: 40,
+    })
+    const full = estimateReadingChromeShrinkPx({
+      hasOrbRow: true,
+      mobile: false,
+      compact: false,
+      orbRowHeightPx: 116,
+      actionsHeightPx: 40,
+    })
+    expect(midAnim).toBe(full)
   })
 })
 

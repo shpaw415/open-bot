@@ -80,9 +80,11 @@ import {
   chatActivityLabel,
   composerPrimaryActions,
   composerSlim,
+  estimateReadingChromeShrinkPx,
   nextReadingMode,
   orbSizePx,
   orbState,
+  READING_ENTER_PX,
   reconcileScrollAfterResize,
   showWelcomeScreen,
   STOP_GUARD_MS,
@@ -5643,6 +5645,7 @@ export function Workspace({
     prependScrollRef.current = null
     stickRef.current = true
     setAtBottom(true)
+    readingModeRef.current = false
     setReadingMode(false)
     // A manifest kept from an earlier visit pins and sizes every image at
     // once; this visit's answer (still to come) is what lets the rest load.
@@ -6498,6 +6501,7 @@ export function Workspace({
         // Refresh in place: the visible thread may be ahead of the cache.
         stickRef.current = true
         setAtBottom(true)
+        readingModeRef.current = false
         setReadingMode(false)
         setMessagesError(false)
         scheduleTick()
@@ -6996,6 +7000,7 @@ export function Workspace({
     setError("")
     stickRef.current = true
     setAtBottom(true)
+    readingModeRef.current = false
     setReadingMode(false)
     sendingRef.current = true
     setSending(true)
@@ -9307,7 +9312,42 @@ export function Workspace({
                       setAtBottom(stick)
                       const gap =
                         el.scrollHeight - el.scrollTop - el.clientHeight
-                      setReadingMode((current) => nextReadingMode(gap, current))
+                      let chromeShrinkPx = 0
+                      if (!readingModeRef.current && gap > READING_ENTER_PX) {
+                        const container = el.parentElement
+                        const orbEl =
+                          container?.querySelector<HTMLElement>(".ob-orb-row")
+                        const actionsEl =
+                          container?.querySelector<HTMLElement>(
+                            ".ob-composer-actions",
+                          )
+                        const fieldEl = !chatMobile
+                          ? container?.querySelector<HTMLElement>(
+                              ".ob-composer-field textarea",
+                            )
+                          : null
+                        chromeShrinkPx = estimateReadingChromeShrinkPx({
+                          hasOrbRow: Boolean(running && orb && !centerOrb),
+                          mobile: chatMobile,
+                          compact: chatMobile || chatDocked,
+                          orbRowHeightPx: orbEl?.getBoundingClientRect().height,
+                          actionsHeightPx: actionsEl?.scrollHeight,
+                          fieldRowHeightPx: fieldEl
+                            ? Number.parseFloat(
+                                getComputedStyle(fieldEl).lineHeight,
+                              )
+                            : undefined,
+                        })
+                      }
+                      const nextReading = nextReadingMode(
+                        gap,
+                        readingModeRef.current,
+                        chromeShrinkPx,
+                      )
+                      if (nextReading !== readingModeRef.current) {
+                        readingModeRef.current = nextReading
+                        setReadingMode(nextReading)
+                      }
                     }}
                   >
                     {phase === "starting" ? (
@@ -9607,6 +9647,7 @@ export function Workspace({
                             const el = outputRef.current
                             stickRef.current = true
                             setAtBottom(true)
+                            readingModeRef.current = false
                             setReadingMode(false)
                             if (el) el.scrollTop = el.scrollHeight
                           }}
@@ -9680,6 +9721,7 @@ export function Workspace({
                             const el = outputRef.current
                             stickRef.current = true
                             setAtBottom(true)
+                            readingModeRef.current = false
                             setReadingMode(false)
                             if (el) el.scrollTop = el.scrollHeight
                           }}

@@ -74,17 +74,73 @@ export function orbState(
 /**
  * Reading mode: the reader scrolled up to read history, so the bottom
  * chrome (orb row + composer toolbar) shrinks out of the way. Enter and
- * exit use different distances from the bottom — the shrink itself frees
- * ~150px of log height, which cuts the measured gap by the same amount;
- * a single threshold would flip the mode on every scroll tick near it.
+ * exit use different distances from the bottom — collapsing the orb row
+ * and composer frees log height, which cuts the measured gap by the same
+ * amount; if the remaining gap drops below READING_EXIT_PX, both
+ * ResizeObserver reconciliation and subsequent scroll events immediately
+ * bounce back out of reading mode.
+ *
  * The exit distance matches STICK_PX in chat-view.ts (nearBottom), so
  * leaving reading mode and re-sticking to the bottom are the same event.
  */
 export const READING_ENTER_PX = 240
 export const READING_EXIT_PX = 48
+export const READING_HYSTERESIS_MARGIN_PX = 80
 
-export function nextReadingMode(gapPx: number, current: boolean): boolean {
-  if (gapPx > READING_ENTER_PX) return true
+function positivePx(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.ceil(value)
+    : 0
+}
+
+/**
+ * Upper-bound estimate of the vertical log height gained when entering
+ * reading mode (collapsing `.ob-orb-row` and slimming `.ob-composer`).
+ * Combines live DOM measurements with layout minimums so an in-flight
+ * entrance animation never underestimates the shrink.
+ */
+export function estimateReadingChromeShrinkPx(input: {
+  hasOrbRow: boolean
+  mobile: boolean
+  compact: boolean
+  orbRowHeightPx?: number
+  actionsHeightPx?: number
+  fieldRowHeightPx?: number
+}): number {
+  const orbShrink = input.hasOrbRow
+    ? Math.max(
+        positivePx(input.orbRowHeightPx),
+        orbSizePx(input.mobile, false) + 4,
+      )
+    : 0
+  const actionsShrink = Math.max(
+    positivePx(input.actionsHeightPx),
+    input.compact ? 92 : 44,
+  )
+  // Composer shell delta when slimming: Stack gap absorbed by negative
+  // margin-top (8px), vertical padding (8px desktop / 4px mobile),
+  // bottom margin (up to 12px), plus 1 textarea row on desktop (minRows 2 -> 1).
+  const rowShrink = input.mobile
+    ? 0
+    : Math.max(28, positivePx(input.fieldRowHeightPx))
+  const shellShrink = 8 + (input.mobile ? 4 : 8) + 12 + rowShrink
+  return orbShrink + actionsShrink + shellShrink
+}
+
+export function readingEnterThresholdPx(chromeShrinkPx = 0): number {
+  const shrink = positivePx(chromeShrinkPx)
+  return Math.max(
+    READING_ENTER_PX,
+    READING_EXIT_PX + shrink + READING_HYSTERESIS_MARGIN_PX,
+  )
+}
+
+export function nextReadingMode(
+  gapPx: number,
+  current: boolean,
+  chromeShrinkPx = 0,
+): boolean {
+  if (gapPx > readingEnterThresholdPx(chromeShrinkPx)) return true
   if (gapPx < READING_EXIT_PX) return false
   return current
 }
