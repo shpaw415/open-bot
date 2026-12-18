@@ -413,3 +413,321 @@ test("resume the saved step in French, pause for help and cancel without sending
     globals.IS_REACT_ACT_ENVIRONMENT = previous
   }
 })
+
+test("full-page first step stays uncollapsed and slides smoothly to the next step position", async () => {
+  const { act } = await import("react")
+  const { createRoot } = await import("react-dom/client")
+  const { Player } = await import("./TourPlayer")
+  const globals = globalThis as typeof globalThis & {
+    IS_REACT_ACT_ENVIRONMENT?: boolean
+  }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const prevUrl = location.pathname + location.search
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true })
+  Object.defineProperty(window, "innerHeight", { value: 860, configurable: true })
+  history.replaceState(null, "", "/demo-page")
+
+  const makeTarget = (name: string, rect: { x: number; y: number; width: number; height: number }) => {
+    const el = document.createElement("div")
+    el.dataset.obTour = name
+    const domRect = {
+      ...rect,
+      top: rect.y,
+      left: rect.x,
+      right: rect.x + rect.width,
+      bottom: rect.y + rect.height,
+      toJSON() {},
+    } as DOMRect
+    el.getBoundingClientRect = () => domRect
+    el.getClientRects = () => [domRect] as unknown as DOMRectList
+    document.body.append(el)
+    return el
+  }
+
+  const pageEl = makeTarget("page", { x: 240, y: 48, width: 1040, height: 812 })
+  const buttonEl = makeTarget("step.two", { x: 260, y: 140, width: 140, height: 40 })
+  const host = document.createElement("div")
+  host.className = "ob-tour"
+  document.body.append(host)
+  const root = createRoot(host)
+
+  const tour = {
+    id: "plugin.sellbird.welcome",
+    group: "plugins",
+    plugin: "sellbird",
+    version: 1,
+    title: { en: "Welcome to Sellbird", fr: "Bienvenue dans Sellbird — la visite complète" },
+    steps: [
+      {
+        id: "intro",
+        page: "/demo-page",
+        target: "page",
+        title: { en: "Overview", fr: "Vue d’ensemble" },
+        description: {
+          en: "Explore the full workspace with sample data.",
+          fr: "Découvrez tout l’espace de travail avec des données d’exemple.",
+        },
+      },
+      {
+        id: "action",
+        page: "/demo-page",
+        target: "step.two",
+        title: { en: "Next control", fr: "Commande suivante" },
+        description: {
+          en: "Select this control to begin.",
+          fr: "Sélectionnez cette commande pour commencer.",
+        },
+      },
+    ],
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        <Player
+          tour={tour}
+          steps={tour.steps}
+          mode="show"
+          fr
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+    })
+
+    const card = host.querySelector<HTMLElement>(".tour-card")!
+    expect(card).not.toBeNull()
+    expect(card.dataset.placement).toBe("floating")
+    expect(card.dataset.sliding).toBeUndefined()
+    expect(Number.parseInt(card.style.maxHeight, 10)).toBeGreaterThanOrEqual(480)
+    const step1Transform = card.style.transform
+    expect(step1Transform).toContain("translate3d(")
+    const liveRegion = host.querySelector<HTMLElement>('.tour-copy > [aria-live="polite"]')!
+    expect(liveRegion).not.toBeNull()
+
+    // Allow the double-rAF settle so sliding is armed after first settled paint.
+    await act(async () => {
+      await Bun.sleep(50)
+    })
+
+    // Toggling "Les étapes" keeps data-sliding active immediately on frame 1 (no snap).
+    const stepsBtn = Array.from(host.querySelectorAll<HTMLButtonElement>(".tour-links button")).find(
+      (b) => b.textContent === "Les étapes",
+    )!
+    await act(async () => {
+      stepsBtn.click()
+    })
+    expect(card.dataset.sliding).toBe("true")
+    await act(async () => {
+      stepsBtn.click()
+    })
+
+    const nextBtn = host.querySelector<HTMLButtonElement>("footer .primary")!
+    await act(async () => {
+      nextBtn.click()
+    })
+
+    expect(card.dataset.sliding).toBe("true")
+    expect(card.dataset.dir).toBe("next")
+    expect(card.dataset.placement).toBe("right")
+    expect(card.style.transform).not.toBe(step1Transform)
+    expect(card.style.transform).toContain("translate3d(420px,")
+    // Live region wrapper must remain persistent across step changes and menu toggles for screen readers.
+    expect(host.querySelector('.tour-copy > [aria-live="polite"]') === liveRegion).toBe(true)
+
+    // Queued async scroll event from scrollIntoView (~20ms later) must NOT cancel the active slide.
+    await act(async () => {
+      await Bun.sleep(20)
+      window.dispatchEvent(new Event("scroll"))
+    })
+    expect(card.dataset.sliding).toBe("true")
+
+    // Manual scroll after the 420ms transition grace window must snap cleanly without lag.
+    await act(async () => {
+      await Bun.sleep(440)
+      window.dispatchEvent(new Event("scroll"))
+    })
+    expect(card.dataset.sliding).toBeUndefined()
+    await act(async () => {
+      await Bun.sleep(180)
+    })
+    expect(card.dataset.sliding).toBe("true")
+
+    // Going back slides smoothly back toward Step 1.
+    const backBtn = Array.from(host.querySelectorAll<HTMLButtonElement>("footer button")).find(
+      (b) => b.textContent === "Retour",
+    )!
+    await act(async () => {
+      backBtn.click()
+    })
+
+    expect(card.dataset.sliding).toBe("true")
+    expect(card.dataset.dir).toBe("back")
+    expect(card.dataset.placement).toBe("floating")
+    expect(card.style.transform).toBe(step1Transform)
+
+    // Window resize disables sliding so resizing stays crisp, then re-enables once settled.
+    await act(async () => {
+      window.dispatchEvent(new Event("resize"))
+    })
+    expect(card.dataset.sliding).toBeUndefined()
+    await act(async () => {
+      await Bun.sleep(180)
+    })
+    expect(card.dataset.sliding).toBe("true")
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    pageEl.remove()
+    buttonEl.remove()
+    history.replaceState(null, "", prevUrl)
+    Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true })
+    Object.defineProperty(window, "innerHeight", { value: prevHeight, configurable: true })
+    globals.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+})
+
+test("delayed iframe Step 1 does not fly in on mount, and slow Step 2 arrival holds anchor and slides cleanly", async () => {
+  const { act } = await import("react")
+  const { createRoot } = await import("react-dom/client")
+  const { Player } = await import("./TourPlayer")
+  const globals = globalThis as typeof globalThis & {
+    IS_REACT_ACT_ENVIRONMENT?: boolean
+  }
+  const previous = globals.IS_REACT_ACT_ENVIRONMENT
+  const prevWidth = window.innerWidth
+  const prevHeight = window.innerHeight
+  const prevUrl = location.pathname + location.search
+  globals.IS_REACT_ACT_ENVIRONMENT = true
+  Object.defineProperty(window, "innerWidth", { value: 1280, configurable: true })
+  Object.defineProperty(window, "innerHeight", { value: 860, configurable: true })
+  history.replaceState(null, "", "/sellbird:home")
+
+  const main = document.createElement("div")
+  main.id = "ob-main"
+  const frame = document.createElement("iframe")
+  frame.dataset.tourFrame = "sellbird"
+  frame.dataset.tourTab = "sellbird:home"
+  const frameRect = {
+    x: 240,
+    y: 48,
+    width: 1040,
+    height: 812,
+    top: 48,
+    left: 240,
+    right: 1280,
+    bottom: 860,
+    toJSON() {},
+  } as DOMRect
+  frame.getClientRects = () => [frameRect] as unknown as DOMRectList
+  frame.getBoundingClientRect = () => frameRect
+  let lastToken = ""
+  const fakeWindow = {
+    postMessage(msg: { type?: string; token?: string; stop?: boolean }) {
+      if (msg?.type === "ob-tour-watch" && !msg.stop && msg.token) lastToken = msg.token
+    },
+  }
+  Object.defineProperty(frame, "contentWindow", { value: fakeWindow })
+  main.append(frame)
+
+  const host = document.createElement("div")
+  host.className = "ob-tour"
+  document.body.append(main, host)
+  const root = createRoot(host)
+
+  const tour = {
+    id: "plugin.sellbird.walkthrough",
+    group: "plugins",
+    plugin: "sellbird",
+    version: 1,
+    title: "Sellbird",
+    steps: [
+      { id: "s1", page: "/sellbird:home", target: "#hero", title: "Step 1", description: "Intro." },
+      { id: "s2", page: "/sellbird:home", target: "#cta", title: "Step 2", description: "Action." },
+    ],
+  }
+
+  const reportBoxes = async (boxes: number[][]) => {
+    await act(async () => {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeWindow as unknown as Window,
+          data: {
+            source: "open-bot-frame",
+            type: "ob-tour-report",
+            token: lastToken,
+            kind: "measure",
+            boxes,
+          },
+        }),
+      )
+      await Bun.sleep(140)
+    })
+  }
+
+  try {
+    await act(async () => {
+      root.render(
+        <Player
+          tour={tour}
+          steps={tour.steps}
+          mode="show"
+          fr={false}
+          go={() => {}}
+          save={() => {}}
+          browse={() => {}}
+          end={() => {}}
+        />,
+      )
+    })
+    const card = host.querySelector<HTMLElement>(".tour-card")!
+    // Even after waiting >30ms before the iframe reports Step 1's box, sliding must NOT arm yet.
+    await act(async () => {
+      await Bun.sleep(40)
+    })
+    expect(card.dataset.sliding).toBeUndefined()
+
+    // Step 1 reports a target on the left inside the iframe -> renders settled without flying in.
+    await reportBoxes([[20, 100, 140, 44]])
+    expect(card.dataset.placement).toBe("right")
+    const step1Transform = card.style.transform
+
+    // After the post-settle double-rAF, sliding arms cleanly.
+    await act(async () => {
+      await Bun.sleep(50)
+    })
+    expect(card.dataset.sliding).toBe("true")
+
+    // Advance to Step 2 and simulate a slow 700ms iframe arrival.
+    const nextBtn = host.querySelector<HTMLButtonElement>("footer .primary")!
+    await act(async () => {
+      nextBtn.click()
+    })
+    await act(async () => {
+      await Bun.sleep(700)
+    })
+    // Anchor and spotlight scrim stay calmly held during slow arrival (no corner jump or scrim flash).
+    expect(card.style.transform).toBe(step1Transform)
+    expect(card.dataset.sliding).toBe("true")
+    expect(host.querySelector(".tour-art")).not.toBeNull()
+
+    // Now Step 2 finally reports its box on the right side -> glides smoothly into left placement!
+    await reportBoxes([[820, 220, 160, 44]])
+    expect(card.dataset.sliding).toBe("true")
+    expect(card.dataset.placement).toBe("left")
+    expect(card.style.transform).not.toBe(step1Transform)
+  } finally {
+    await act(async () => root.unmount())
+    main.remove()
+    host.remove()
+    history.replaceState(null, "", prevUrl)
+    Object.defineProperty(window, "innerWidth", { value: prevWidth, configurable: true })
+    Object.defineProperty(window, "innerHeight", { value: prevHeight, configurable: true })
+    globals.IS_REACT_ACT_ENVIRONMENT = previous
+  }
+})

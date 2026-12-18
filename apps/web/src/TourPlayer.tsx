@@ -9,6 +9,7 @@ import type {TourControls} from './companion-tours'
 import {AmbientBed} from './setup-ambient'
 import {buildSplitUrl} from './split'
 import {TourVoice} from './TourVoice'
+import {computeTourLayout,easeTourSlide,lerpBox,TOUR_DEFAULT_CARD_HEIGHT,TOUR_DESKTOP_CARD_WIDTH,TOUR_WIDE_BREAKPOINT} from './tour-layout'
 import {automationGroup,type Box, cycleFocus,matchesTourPage,prerequisiteIndex,resumeIndex,watchTargets} from './tour-targets'
 import {tourText} from './tour-text'
 
@@ -26,7 +27,22 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
   const [filled,confirmInput]=useState(false),[compact,collapse]=useState(false)
   const [tipOpen,showTip]=useState(false)
   const [boxes,draw]=useState<Box[]>([]),[paused,pause]=useState(false),[retry,reload]=useState(0),[missing,miss]=useState(false)
-  const [sound,enable]=useState(showcase),[talking,speak]=useState(false),[asking,ask]=useState(false),[size,resize]=useState([innerWidth,innerHeight])
+  const [anchorBox,setAnchorBox]=useState<Box|undefined>(undefined)
+  const [holdingAnchor,setHoldingAnchor]=useState(false)
+  const [cardSize,setCardSize]=useState({width:TOUR_DESKTOP_CARD_WIDTH,height:TOUR_DEFAULT_CARD_HEIGHT})
+  const [copyOverflow,setCopyOverflow]=useState(false)
+  const [direction,setDirection]=useState<'next'|'back'|'jump'>('next')
+  const [readyToSlide,setReadyToSlide]=useState(false)
+  const [snapping,setSnapping]=useState(false)
+  const initialSettled=useRef(false),holdingAnchorRef=useRef(false),ignoreScrollUntil=useRef(0),snapTimer=useRef<ReturnType<typeof setTimeout>|undefined>(undefined)
+  const copyRef=useRef<HTMLDivElement>(null)
+  const [sound,enable]=useState(showcase),[talking,speak]=useState(false),[asking,ask]=useState(false),[size,resize]=useState([innerWidth,innerHeight,0])
+  holdingAnchorRef.current=holdingAnchor
+  function snapBriefly(){
+    setSnapping(true)
+    clearTimeout(snapTimer.current)
+    snapTimer.current=setTimeout(()=>setSnapping(false),150)
+  }
   const voice=sound&&!live
   const closed=useRef(false),card=useRef<HTMLElement>(null),pluginControlsRef=useRef(pluginControls)
   pluginControlsRef.current=pluginControls
@@ -111,6 +127,11 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     if(n>=steps.length){finish(true);return}
     if(kind==='restart'){visited.current=[];setPracticed(new Set())}
     else if(kind!=='back'&&kind!=='skip'&&n!==index)visited.current.push(index)
+    setDirection(kind==='back'||n<index?'back':n>index?'next':'jump')
+    initialSettled.current=true
+    setReadyToSlide(true)
+    setHoldingAnchor(true)
+    ignoreScrollUntil.current=Date.now()+420
     following.current=kind==='follow'
     recover.current=kind==='back'||Math.abs(n-index)>1||n===index
     setSeenTarget(false)
@@ -125,13 +146,44 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     emit('tour.step.completed')
     move(index+1)
   }
+  const initialReady=showcase||missing||s.navigate==='manual'||boxes.length>0
+  useEffect(()=>{
+    if(initialSettled.current||!initialReady)return
+    let frame1=0,frame2=0
+    frame1=requestAnimationFrame(()=>{
+      frame2=requestAnimationFrame(()=>{
+        initialSettled.current=true
+        setReadyToSlide(true)
+      })
+    })
+    return ()=>{cancelAnimationFrame(frame1);cancelAnimationFrame(frame2)}
+  },[initialReady])
+  useEffect(()=>()=>{clearTimeout(snapTimer.current)},[])
   useEffect(()=>{
     const vv=window.visualViewport
-    const update=()=>resize([innerWidth,vv?.height??innerHeight,vv?.offsetTop??0])
-    update();window.addEventListener('resize',update);vv?.addEventListener('resize',update);vv?.addEventListener('scroll',update)
-    return ()=>{window.removeEventListener('resize',update);vv?.removeEventListener('resize',update);vv?.removeEventListener('scroll',update)}
+    const syncViewport=()=>resize([innerWidth,vv?.height??innerHeight,vv?.offsetTop??0])
+    const onResize=()=>{
+      snapBriefly()
+      syncViewport()
+    }
+    const onScroll=(e:Event)=>{
+      if(holdingAnchorRef.current||Date.now()<ignoreScrollUntil.current)return
+      if(e.target instanceof Element&&e.target.closest('.ob-tour'))return
+      snapBriefly()
+    }
+    syncViewport()
+    window.addEventListener('resize',onResize)
+    window.addEventListener('scroll',onScroll,{capture:true,passive:true})
+    vv?.addEventListener('resize',onResize)
+    vv?.addEventListener('scroll',onResize)
+    return ()=>{
+      window.removeEventListener('resize',onResize)
+      window.removeEventListener('scroll',onScroll,{capture:true})
+      vv?.removeEventListener('resize',onResize)
+      vv?.removeEventListener('scroll',onResize)
+    }
   },[])
-  const [w,h,offset=0]=size,wide=w>899
+  const [w,h,offset=0]=size,wide=w>=TOUR_WIDE_BREAKPOINT
   const [editing,setEditing]=useState(false)
   const [recall,setRecall]=useState(false)
   useEffect(()=>{
@@ -144,15 +196,45 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     document.addEventListener('focusout',trackField)
     return ()=>{document.removeEventListener('focusin',trackField);document.removeEventListener('focusout',trackField)}
   },[])
+  const expanded=asking||more
+  const typing=!wide&&editing&&h<510&&!expanded&&!paused&&mode==='guide'
+  const tip=exploring&&!wide&&!tipOpen&&!expanded&&!paused
+  const activeTarget=boxes[0]??(missing||showcase||s.navigate==='manual'?undefined:anchorBox)
+  const layout=computeTourLayout({
+    viewportWidth:w,
+    viewportHeight:h,
+    viewportOffsetTop:offset,
+    target:activeTarget,
+    cardWidth:cardSize.width,
+    cardHeight:cardSize.height,
+    expanded,
+    showcase,
+    exploring,
+  })
+  const slideEnabled=readyToSlide&&!snapping
   useLayoutEffect(()=>{
     const panel=card.current
-    if(!panel||wide||away||exploring||more||asking)return
+    if(!panel||away||compact)return
+    const measure=()=>{
+      const width=Math.round(panel.offsetWidth)
+      const height=Math.round(panel.offsetHeight)
+      if(width>0&&height>0)setCardSize(prev=>Math.abs(prev.width-width)<=1&&Math.abs(prev.height-height)<=1?prev:{width,height})
+      const copyEl=copyRef.current
+      setCopyOverflow(!!copyEl&&copyEl.scrollHeight>copyEl.clientHeight+1)
+    }
+    measure()
+    if(typeof ResizeObserver==='undefined')return
+    const observer=new ResizeObserver(measure)
+    observer.observe(panel)
+    if(copyRef.current)observer.observe(copyRef.current)
+    return ()=>observer.disconnect()
+  },[away,compact,s.id,retry,more,asking,paused,tip,typing,filled,missing,ready,wide,w,h])
+  useLayoutEffect(()=>{
+    if(!card.current||wide||away||compact||exploring||more||asking)return
     const root=document.documentElement
-    const adjust=()=>root.style.setProperty('--tour-room',`${Math.max(140,panel.getBoundingClientRect().top-10)}px`)
-    const observer=new ResizeObserver(adjust)
-    observer.observe(panel);adjust()
-    return ()=>{observer.disconnect();root.style.removeProperty('--tour-room')}
-  },[wide,h,offset,away,compact,more,asking,exploring])
+    root.style.setProperty('--tour-room',`${Math.max(140,layout.y-offset-10)}px`)
+    return ()=>{root.style.removeProperty('--tour-room')}
+  },[wide,h,offset,away,compact,more,asking,exploring,layout.y])
   useEffect(()=>{
     if(showcase){
       const field=scene.current?.querySelector('textarea')
@@ -184,9 +266,14 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
       if(mode==='guide'&&current.target==='job.create'&&current.advance==='event'&&!appOwner)setPracticed(old=>new Set(old).add(automationGroup(steps,index)))
       next()
     },100)}
-    function render(boxes:Box[]){
-      if(boxes.length){setSeenTarget(true);recover.current=false;miss(false)}
-      draw(boxes)
+    function render(nextBoxes:Box[]){
+      if(nextBoxes.length){
+        setSeenTarget(true);recover.current=false;miss(false)
+        if(holdingAnchorRef.current)ignoreScrollUntil.current=Date.now()+420
+        setHoldingAnchor(false)
+        setAnchorBox(nextBoxes[0])
+      }
+      draw(nextBoxes)
     }
     function unavailable(){
       if(closed.current)return
@@ -196,6 +283,8 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         const opener=prerequisiteIndex(steps,index,pluginControlsRef.current)
         if(opener<index){move(opener,'skip');recover.current=false;return}
       }
+      setHoldingAnchor(false)
+      setAnchorBox(undefined)
       miss(true)
     }
     const stop=watchTargets(s,appOwner,reviewing?'explore':companion&&highlight?'guide':mode,render,advance,unavailable,confirmInput,builtin,personal||companion||live)
@@ -242,22 +331,18 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
     window.addEventListener('keydown',key,true)
     return ()=>window.removeEventListener('keydown',key,true)
   })
+  useEffect(()=>{
+    if(showcase||s.navigate==='manual'&&!boxes.length){
+      setHoldingAnchor(false)
+      setAnchorBox(undefined)
+    }
+  },[showcase,s.navigate,boxes.length])
   useEffect(()=>setRecall(false),[editing,h,s.id])
+  const spotlightTarget=showcase||paused?[]:boxes.length>0?boxes:holdingAnchor&&!missing&&anchorBox?[anchorBox]:[]
+  const spotlightBoxes=useSpotlightBoxes(spotlightTarget,slideEnabled)
   if(away)return <div className="tour-pick"><button onClick={()=>move(index)}>{t('Return to lesson','Retour à la leçon')}</button><button aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}>×</button></div>
-  const b=boxes[0],above=wide&&b&&b.y+b.height/2>h/2
-  const side=wide&&b&&(b.x+b.width+400<=w||b.x>=400)
-  const left=side?(b.x+b.width+400<=w?b.x+b.width+24:b.x-388):wide&&b?Math.min(w-380,Math.max(16,b.x+b.width/2-182)):16
-  const room=above&&b?b.y:b?h-b.y-b.height:h
-  const expanded=asking||more
-  const typing=!wide&&editing&&h<510&&!expanded&&!paused&&mode==='guide'
-  const tip=exploring&&!wide&&!tipOpen&&!expanded&&!paused
   const soundLabel=voice?t('Mute','Couper le son'):t('Listen','Écouter')
-  const position=side&&!expanded?{top:Math.max(12,Math.min(h-400,b.y+b.height/2-145))}:
-    wide&&b&&!above&&!expanded&&room>=260?{top:Math.max(12,b.y+b.height+16)}:
-    above&&!expanded?{bottom:Math.min(h-232,Math.max(12,h-b.y+20))}:{bottom:Math.max(0,innerHeight-h-offset)+10}
-  const style=showcase&&wide?{left:w/2+65,top:'50%',transform:'translateY(-50%)',maxHeight:h-24}:exploring&&wide&&!expanded
-    ?{right:20,...(above?{top:76}:{bottom:20}),maxHeight:Math.min(330,h-96)}
-    :{left:wide?left:8,...position,maxHeight:expanded?h*.82:side?Math.min(380,h-24):wide?Math.min(h-24,Math.max(220,room-24),480):Math.min(h-16,Math.max(226,h*.49))}
+  const style={transform:`translate3d(${layout.x}px, ${layout.y}px, 0)`,maxHeight:layout.maxHeight}
   if(compact)return <button className="tour-pick tour-orb" onClick={()=>collapse(false)}><AgentOrb state="idle" size={32}/>{title}</button>
   return <>
     {preview&&<div className={`tour-shield${form||showcase?' tour-stage':''}`} aria-hidden="true"/>}
@@ -275,9 +360,10 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         </div>
       })}
     </div>}
-    {!showcase&&!paused&&boxes.length>0&&<svg className="tour-art" aria-hidden="true" key={s.id}>
-      <defs><mask id="tour-cut"><rect width="100%" height="100%" fill="white"/>{boxes.map((r,i)=><rect key={i} x={r.x-6} y={r.y-6} width={r.width+12} height={r.height+12} rx="14" fill="black"/>)}</mask></defs>
+    {!showcase&&!paused&&spotlightBoxes.length>0&&<svg className="tour-art" aria-hidden="true">
+      <defs><mask id="tour-cut"><rect width="100%" height="100%" fill="white"/>{spotlightBoxes.map((r,i)=><rect className="tour-cut-box" key={i} x={r.x-6} y={r.y-6} width={r.width+12} height={r.height+12} rx="14" fill="black"/>)}</mask></defs>
       {!exploring&&<rect width="100%" height="100%" mask="url(#tour-cut)" fill={s.highlight==='spotlight'||s.restrict?'#03071299':'#03071238'}/>}
+      {boxes.length>0&&<g key={`${s.id}:${retry}`}>
       {boxes.map(({x,y,width:a,height:d},i)=>{
         const u=x+a/2,v=y+d/2,dir=u>w/2?-1:1,dy=v>h/2?-1:1,px=u+dir*Math.min(80,a/3),py=v+dy*(d/2+10)
         return <g key={i} stroke="currentColor" strokeWidth={3} fill="none" strokeLinecap="round" strokeLinejoin="round">
@@ -286,8 +372,9 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
           {demo&&<g transform={`translate(${a>180?x+a-42:u},${v})`}><path className="tour-cursor" fill="currentColor" stroke="white" strokeWidth="1.5" d="M0 0L5 28 12 21 19 32 24 29 17 18 28 16Z"/></g>}
         </g>
       })}
+      </g>}
     </svg>}
-    <section ref={card} tabIndex={-1} role="dialog" aria-modal={demo||undefined} aria-label={title} data-weekly={weekly&&ready&&!paused||undefined} className={`tour-panel tour-card${exploring?' tour-explore':''}${typing?' tour-typing-bar':''}`} style={style}>
+    <section ref={card} tabIndex={-1} role="dialog" aria-modal={demo||undefined} aria-label={title} data-weekly={weekly&&ready&&!paused||undefined} data-placement={layout.placement} data-sliding={slideEnabled?'true':undefined} data-dir={direction} className={`tour-panel tour-card${exploring?' tour-explore':''}${typing?' tour-typing-bar':''}`} style={style}>
       <header><span className="tour-avatar"><AgentOrb state={talking?'working':asking?'thinking':'idle'} size={32}/></span><small>{paused?t('Paused','En pause'):preview?t('Demo','Démo'):highlight?t('Help','Aide'):exploring?t('Explore','Exploration'):t('Guide','Guide')}{!highlight&&!exploring&&` · ${index+1}/${steps.length}`}</small>
         {(!wide||exploring)&&!preview&&!expanded&&!highlight&&<button className="tour-icon" aria-label={t('Minimize','Réduire')} onClick={()=>exploring&&!wide&&tipOpen?showTip(false):collapse(true)}>
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d={tip?'M5 16h14':'m6 9 6 6 6-6'}/></svg>
@@ -295,14 +382,14 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
         <button className="tour-sound" disabled={live} aria-label={soundLabel} title={soundLabel} aria-pressed={voice} onClick={()=>enable(!voice)}>
           <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3Z M16 8q4 4 0 8 M19 5q7 7 0 14"/></svg>
           <span>{soundLabel}</span>
-        </button><button aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}>×</button></header>
+        </button><button className="tour-close" aria-label={t('End tour','Terminer la visite')} onClick={()=>finish(false)}><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
       {tip?<button className="tour-tip" onClick={()=>{showTip(true);card.current?.focus({preventScroll:true})}} aria-expanded={false}>
         <strong aria-live="polite">{title}</strong><span>{t('Show tip','Voir le conseil')}</span>
       </button>:<>
-      {!highlight&&!exploring&&<progress aria-label={t('Progress','Progression')} max={steps.length} value={index+1}/>}
-      <div className="tour-copy">{!more&&<><div aria-live="polite" aria-atomic="true">
+      {!highlight&&!exploring&&<div className="tour-progress" role="progressbar" aria-label={t('Progress','Progression')} aria-valuemin={1} aria-valuemax={steps.length} aria-valuenow={index+1}><span style={{transform:`scaleX(${(index+1)/Math.max(1,steps.length)})`}}/></div>}
+      <div ref={copyRef} className="tour-copy" tabIndex={copyOverflow?0:undefined}><div aria-live="polite" aria-atomic="true">{!more&&<div key={`${s.id}:${retry}`} className="tour-step-body" data-dir={direction}>
         {!exploring&&!highlight&&<span className="tour-sr">{fr?`Étape ${index+1} sur ${steps.length}`:`Step ${index+1} of ${steps.length}`}</span>}
-        {(wide||appOwner)&&!exploring&&<small>{appOwner&&`${appOwner} · `}{local(tour.title,fr)}</small>}
+        {(wide||appOwner)&&!exploring&&<small className="tour-eyebrow">{appOwner&&`${appOwner} · `}{local(tour.title,fr)}</small>}
         <h3>{title}</h3>
         {example&&!form&&ready&&<div className="tour-example" data-paused={paused||more}>
           <small>{t('Example','Exemple')} · {local(example.label,fr)}</small>
@@ -316,13 +403,12 @@ export function Player({tour,steps,step,mode,fr,highlight,pluginControls,go,end,
           card.current?.focus({preventScroll:true})
         }}>{t('Use example','Utiliser l’exemple')}</button>}
         {hint&&!paused&&<p className="tour-hint">{hint}</p>}
-      </div>
-      {mode==='show'&&!mock&&s.sample&&<pre>{s.sample}</pre>}
-      {!paused&&s.image&&<img src={s.image} alt={title} referrerPolicy="no-referrer"/>}
-      {!paused&&s.video&&<video src={s.video} controls/>}
-      {s.code&&<pre>{s.code} <button onClick={()=>void navigator.clipboard.writeText(s.code!)}>{t('Copy','Copier')}</button></pre>}
-      {asking&&<Questions fr={fr} step={s.id} tour={tour} live={live}/>}
-      </>}
+        {mode==='show'&&!mock&&s.sample&&<pre>{s.sample}</pre>}
+        {!paused&&s.image&&<img src={s.image} alt={title} referrerPolicy="no-referrer"/>}
+        {!paused&&s.video&&<video src={s.video} controls/>}
+        {s.code&&<pre>{s.code} <button onClick={()=>void navigator.clipboard.writeText(s.code!)}>{t('Copy','Copier')}</button></pre>}
+      </div>}</div>
+      {!more&&asking&&<Questions fr={fr} step={s.id} tour={tour} live={live}/>}
       {more&&<nav className="tour-options" aria-label={local(tour.title,fr)}><h3>{local(tour.title,fr)}</h3><button onClick={()=>move(0,'restart')}>{t('Start over','Recommencer')}</button>{steps.map((a,i)=><button key={a.id} autoFocus={index===i} aria-current={index===i?'step':undefined} onClick={()=>move(i)}>{i+1}. {local(a.title,fr)}</button>)}</nav>}
       </div>
       {!paused&&<footer className="tour-links">
@@ -373,4 +459,46 @@ function Questions({fr,step,tour,live}:{fr:boolean;step:string;tour:Tour;live?:b
     <input autoFocus maxLength={1500} autoComplete="off" value={question} placeholder={fr?'Votre question':'Your question'} onChange={e=>type(e.target.value)}/>
     <button type="button" disabled={pending||live} onClick={mic}>{recording?'Stop':fr?'Dicter':'Dictate'}</button><button disabled={pending||recording}>{pending?'…':fr?'Envoyer':'Send'}</button><p role="status">{answer}</p>
   </form>
+}
+
+const SPOTLIGHT_MS=360
+function boxesEqual(a:Box[],b:Box[]){
+  if(a.length!==b.length)return false
+  return a.every((r,i)=>{
+    const o=b[i]
+    return Math.abs(r.x-o.x)<=0.5&&Math.abs(r.y-o.y)<=0.5&&Math.abs(r.width-o.width)<=0.5&&Math.abs(r.height-o.height)<=0.5
+  })
+}
+
+function useSpotlightBoxes(target:Box[],animate:boolean){
+  const [rendered,setRendered]=useState<Box[]>(target)
+  const currentRef=useRef<Box[]>(target)
+  const targetKey=target.map(b=>`${b.x.toFixed(1)},${b.y.toFixed(1)},${b.width.toFixed(1)},${b.height.toFixed(1)}`).join('|')
+  useEffect(()=>{
+    const reduced=typeof window.matchMedia==='function'&&window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if(!target.length){
+      currentRef.current=[]
+      setRendered([])
+      return
+    }
+    const from=currentRef.current
+    if(!from.length||!animate||reduced||boxesEqual(from,target)){
+      currentRef.current=target
+      setRendered(target)
+      return
+    }
+    const start=performance.now()
+    let raf=0
+    const tick=(now:number)=>{
+      const p=Math.min(1,(now-start)/SPOTLIGHT_MS)
+      const eased=easeTourSlide(p)
+      const frame=target.map((to,i)=>lerpBox(from[Math.min(i,from.length-1)],to,eased))
+      currentRef.current=frame
+      setRendered(frame)
+      if(p<1)raf=requestAnimationFrame(tick)
+    }
+    raf=requestAnimationFrame(tick)
+    return ()=>cancelAnimationFrame(raf)
+  },[targetKey,animate])
+  return rendered
 }

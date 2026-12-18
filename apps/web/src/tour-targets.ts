@@ -304,7 +304,7 @@ export function watchTargets(
         )
           next[0] = document.getElementById("ob-main") ?? undefined
         const height =
-          innerWidth <= 740
+          innerWidth < 900
             ? document.querySelector(".tour-card")?.getBoundingClientRect().top
             : 0
         if (next[0] && (next[0] !== nodes[0] || height !== availableHeight)) {
