@@ -43,6 +43,7 @@ export type Suggestion = {
 /** Singular/alternate section forms normalize to their canonical section key. */
 export function normalizeSectionKey(section: string): string {
   if (section === "persona") return "personas"
+  if (section === "automatisations") return "automatisation"
   if (section === "skill") return "skills"
   if (section === "project") return "projects"
   if (section === "report") return "reports"
@@ -56,6 +57,7 @@ export function normalizeSectionKey(section: string): string {
 
 const sectionAliases: Record<string, string[]> = {
   personas: ["persona"],
+  automatisation: ["automatisations"],
   skills: ["skill"],
   projects: ["project"],
   reports: ["report"],
@@ -442,7 +444,8 @@ export function mentionSuggestions(
 const reservedMentionSections = new Set([
   "persona",
   "personas",
-  "cron",
+  "automatisation",
+  "automatisations",
   "skill",
   "skills",
   "project",

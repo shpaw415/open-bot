@@ -60,7 +60,8 @@ export type RefToken = { section: string; query: string }
 export const refSectionLabels: Record<string, string> = {
   personas: "persona",
   persona: "persona",
-  cron: "cron job",
+  automatisation: "automation",
+  automatisations: "automation",
   skills: "skill",
   skill: "skill",
   projects: "project",
@@ -404,7 +405,8 @@ async function tourItems(db: Db, userId: string): Promise<RefItem[]> {
 export const refSections: Record<string, RefSection> = {
   personas: { items: personaItems },
   persona: { items: personaItems },
-  cron: { items: cronItems },
+  automatisation: { items: cronItems },
+  automatisations: { items: cronItems },
   skills: { items: skillItems },
   skill: { items: skillItems },
   projects: { items: projectItems },

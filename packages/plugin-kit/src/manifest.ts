@@ -241,7 +241,8 @@ export function isPaidManifest(
 export const RESERVED_MENTION_SECTIONS = new Set([
   "persona",
   "personas",
-  "cron",
+  "automatisation",
+  "automatisations",
   "skill",
   "skills",
   "project",

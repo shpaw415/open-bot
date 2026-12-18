@@ -20,8 +20,8 @@ const sections: RefSectionView[] = [
     items: [{ id: "p1", name: "Work wife", description: "custom persona" }],
   },
   {
-    key: "cron",
-    label: "Cron jobs",
+    key: "automatisation",
+    label: "Automatisations",
     items: [{ id: "c1", name: "Nightly build" }],
   },
   {
@@ -229,7 +229,7 @@ describe("find reference tokens", () => {
 
   test("highlights spaceful names in other sections", () => {
     const tokens = findReferenceTokens(
-      "ask @personas/Work wife and run @cron/Nightly build",
+      "ask @personas/Work wife and run @automatisation/Nightly build",
       sections,
     )
     expect(tokens).toHaveLength(2)
@@ -241,7 +241,10 @@ describe("find reference tokens", () => {
       tokens[0] &&
         "ask @personas/Work wife".slice(tokens[0].start, tokens[0].end),
     ).toBe("@personas/Work wife")
-    expect(tokens[1]).toMatchObject({ section: "cron", name: "Nightly build" })
+    expect(tokens[1]).toMatchObject({
+      section: "automatisation",
+      name: "Nightly build",
+    })
   })
 
   test("matches plugin tokens by display name and slug alias", () => {
@@ -262,7 +265,7 @@ describe("find reference tokens", () => {
 
   test("unknown items keep a span for the warning tint", () => {
     const tokens = findReferenceTokens(
-      "use @projects/nope today and @cron/nope build",
+      "use @projects/nope today and @automatisation/nope build",
       sections,
     )
     expect(tokens).toHaveLength(2)
@@ -272,11 +275,11 @@ describe("find reference tokens", () => {
       "use @projects/nope today".slice(tokens[0]?.start ?? 0, tokens[0]?.end),
     ).toBe("@projects/nope")
     expect(
-      "use @projects/nope today and @cron/nope build".slice(
+      "use @projects/nope today and @automatisation/nope build".slice(
         tokens[1]?.start ?? 0,
         tokens[1]?.end ?? 0,
       ),
-    ).toBe("@cron/nope")
+    ).toBe("@automatisation/nope")
   })
 
   test("ignores emails, unknown sections and empty mentions", () => {
@@ -330,7 +333,7 @@ describe("fuzzy score", () => {
 
 describe("match suggestions", () => {
   const bare: RefSectionView[] = [
-    { key: "cron", label: "Cron jobs", items: [] },
+    { key: "automatisation", label: "Automatisations", items: [] },
     { key: "personas", label: "Personas", items: [] },
     { key: "skills", label: "Skills", items: [] },
   ]
@@ -353,7 +356,7 @@ describe("match suggestions", () => {
 
   test("keeps registry order for empty queries via stable sort", () => {
     expect(matchSuggestions(bare, "", (s) => s.key).map((s) => s.key)).toEqual([
-      "cron",
+      "automatisation",
       "personas",
       "skills",
     ])
@@ -370,7 +373,7 @@ describe("mention suggestions", () => {
         { id: "2", name: "Designer", description: "built-in persona" },
       ],
     },
-    { key: "cron", label: "Cron jobs", items: [] },
+    { key: "automatisation", label: "Automatisations", items: [] },
   ]
 
   test("section stage lists sections in registry order for empty queries", () => {
@@ -378,7 +381,10 @@ describe("mention suggestions", () => {
       { stage: "section", section: "", query: "", start: 0 },
       picker,
     )
-    expect(items.map((item) => item.complete)).toEqual(["@personas/", "@cron/"])
+    expect(items.map((item) => item.complete)).toEqual([
+      "@personas/",
+      "@automatisation/",
+    ])
   })
 
   test("name stage lists fuzzy-matched items with a trailing space", () => {
@@ -522,6 +528,8 @@ describe("plugin mention sources", () => {
           dashboard: {
             pages: { entry: "server.ts" },
             mentions: [
+              { section: "automatisation" },
+              { section: "automatisations" },
               { section: "packs" },
               { section: "pack" },
               { section: "docs" },
@@ -543,6 +551,7 @@ describe("plugin mention sources", () => {
 
 describe("team pack mention sections and disambiguation", () => {
   test("normalizes singular and alternate section keys for team pack content", () => {
+    expect(normalizeSectionKey("automatisations")).toBe("automatisation")
     expect(normalizeSectionKey("skill")).toBe("skills")
     expect(normalizeSectionKey("persona")).toBe("personas")
     expect(normalizeSectionKey("pack")).toBe("packs")

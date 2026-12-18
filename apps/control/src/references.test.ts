@@ -62,20 +62,24 @@ describe("extract references", () => {
   })
 
   test("finds several and lowercases the section", () => {
-    const tokens = extractReferences("@PERSONAS/Al and @cron/Daily run")
-    expect(tokens.map((token) => token.section)).toEqual(["personas", "cron"])
+    const tokens = extractReferences("@PERSONAS/Al and @automatisation/Daily run")
+    expect(tokens.map((token) => token.section)).toEqual([
+      "personas",
+      "automatisation",
+    ])
     expect(tokens[1]?.query).toBe("Daily run")
   })
 
   test("ignores emails and unknown sections and empty queries", () => {
     expect(extractReferences("mail me@personas/x or @skills/")).toEqual([])
     expect(extractReferences("@nope/thing")).toEqual([])
+    expect(extractReferences("@cron/Daily")).toEqual([])
   })
 
   test("requires a word boundary before the at sign", () => {
-    expect(extractReferences("word@cron/Daily")).toEqual([])
-    expect(extractReferences("start of line\n@cron/Daily")).toEqual([
-      { section: "cron", query: "Daily" },
+    expect(extractReferences("word@automatisation/Daily")).toEqual([])
+    expect(extractReferences("start of line\n@automatisation/Daily")).toEqual([
+      { section: "automatisation", query: "Daily" },
     ])
   })
 })
@@ -170,19 +174,20 @@ describe("resolve reference line", () => {
     expect(line).toContain("reference only")
   })
 
-  test("cron jobs resolve with schedule detail", async () => {
+  test("automations resolve with schedule detail", async () => {
     const db = memoryDb()
     db.createCronJob(
       cronRow({ userId: "u", id: "job-9", name: "Morning news" }),
     )
-    const line = await resolveReferenceLine(
-      db,
-      { id: "u" } as never,
-      "@cron/morning news status",
-    )
-    expect(line).toContain('cron job "Morning news" (id job-9)')
-    expect(line).toContain("enabled, every 3600s")
-    expect(line).toContain("ob-cron (job id job-9)")
+    for (const prompt of [
+      "@automatisation/morning news status",
+      "@automatisations/morning news status",
+    ]) {
+      const line = await resolveReferenceLine(db, { id: "u" } as never, prompt)
+      expect(line).toContain('automation "Morning news" (id job-9)')
+      expect(line).toContain("enabled, every 3600s")
+      expect(line).toContain("ob-cron (job id job-9)")
+    }
   })
 
   test("missing and ambiguous names tell the agent", async () => {
@@ -637,11 +642,11 @@ describe("team pack content references", () => {
     ])
 
     for (const prompt of [
-      "check @cron/Weekly Pipeline",
-      "check @cron/[Sales] Weekly Pipeline",
+      "check @automatisation/Weekly Pipeline",
+      "check @automatisation/[Sales] Weekly Pipeline",
     ]) {
       const line = await resolveReferenceLine(db, { id: "u" } as never, prompt)
-      expect(line).toContain('cron job "[Sales] Weekly Pipeline"')
+      expect(line).toContain('automation "[Sales] Weekly Pipeline"')
       expect(line).toContain('team pack "Sales"')
       expect(line).toContain("reconciled by the pack")
     }
@@ -1031,9 +1036,9 @@ describe("team pack content references", () => {
     const line = await resolveReferenceLine(
       db,
       { id: "u" } as never,
-      "@cron/[Sales] Weekly",
+      "@automatisation/[Sales] Weekly",
     )
-    expect(line).toContain('cron job "[Sales] Weekly"')
+    expect(line).toContain('automation "[Sales] Weekly"')
     expect(line).not.toContain("reconciled by the pack")
     expect(line).toContain("manage with ob-cron")
   })

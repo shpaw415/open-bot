@@ -4377,8 +4377,8 @@ export function Workspace({
         ),
       },
       {
-        key: "cron",
-        label: "Cron jobs",
+        key: "automatisation",
+        label: "Automatisations",
         items: disambiguateRefItems(
           cronJobs.map(
             (job): RefItemView => ({
@@ -7360,7 +7360,7 @@ export function Workspace({
 
   const scheduleCron = useDebounced(() => void loadCron(), 300)
 
-  // The cron list feeds the composer's @cron references; it is not on the
+  // The cron list feeds the composer's @automatisation references; it is not on the
   // first screen, so it is asked for once the open thread has painted.
   const cronSettled = running && !messagesLoading
   useSettledTask(() => void loadCron(), cronSettled)
@@ -7368,7 +7368,7 @@ export function Workspace({
     if (reconnects) void loadCron()
   }, [loadCron, reconnects])
 
-  // @cron composer references stay fresh without the cron view
+  // @automatisation composer references stay fresh without the cron view
   useEffect(() => {
     return subscribe((event) => {
       if (event.type === "cron.changed" || event.type === "team.changed")
