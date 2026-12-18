@@ -771,15 +771,27 @@ export function visibleMessages(
   for (const message of messages) {
     const messageId =
       typeof message.info?.id === "string" ? message.info.id : ""
-    const parsed = splitScreenHandoff(
-      pinMediaUrls(
-        embedWorkspaceImages(visibleText(message)),
-        messageId,
-        media,
-      ),
+    const pinned = pinMediaUrls(
+      embedWorkspaceImages(visibleText(message)),
+      messageId,
+      media,
     )
-    const preview = splitPreview(parsed.text)
-    const council = splitCouncil(preview.text)
+    // Assistant-only markers (`open-bot://screen|preview|council`): user
+    // prompts and server-pushed wakes that quote a worker's `Last reply:`
+    // must never hijack `lastHandoff`, `lastPreview`, or `markerNames`.
+    // `[cron-result:...]` rows land with `role: "user"` and are promoted
+    // to assistant bubbles in `mergeVisible`, so they keep marker parsing.
+    const isUser =
+      message.info?.role === "user" && cronResultBody(pinned) === null
+    const parsed = isUser
+      ? { text: pinned, handoff: false }
+      : splitScreenHandoff(pinned)
+    const preview = isUser
+      ? { text: parsed.text, preview: false, path: "" }
+      : splitPreview(parsed.text)
+    const council = isUser
+      ? { text: preview.text, council: "", councils: [] }
+      : splitCouncil(preview.text)
     const images = visibleImages(message, media)
     if (
       !council.text.trim() &&

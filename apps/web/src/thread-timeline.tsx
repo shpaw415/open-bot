@@ -2,67 +2,52 @@ import Button from "@shpaw415/mui-lite/Button"
 import IconButton from "@shpaw415/mui-lite/IconButton"
 import { memo, useState } from "react"
 import {
+  type CouncilReceiptInfo,
+  type CouncilReceiptTone,
+  parseCouncilReceipt,
+} from "./council-receipt"
+import {
   BoltIcon,
   CheckCircleIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   CloseIcon,
   EditIcon,
+  ErrorIcon,
+  WarningIcon,
 } from "./icons"
 import TextField from "./TextField"
 import { THREADS_UI } from "./texts"
 import { formatWorkDuration, type TurnWork, type WorkStep } from "./timeline"
 
-// Automatic council prompts use the user role. Match the generated wording
-// as well as the header so a mention or quoted example stays readable.
+export { type CouncilReceiptInfo, type CouncilReceiptTone, parseCouncilReceipt }
+
 export function councilReceipt(text: string, lang: "en" | "fr" = "fr") {
-  const body = text
-    .trimStart()
-    .replace(
-      /^(?:\[(?:late wake|stale snapshot)\] This wake was emitted at [^\n]+\n\n){1,2}/,
-      "",
+  const parsed = parseCouncilReceipt(text, lang)
+  if (!parsed) return null
+  const icon =
+    parsed.tone === "success" ? (
+      <CheckCircleIcon width={15} height={15} />
+    ) : parsed.tone === "danger" ? (
+      <ErrorIcon width={15} height={15} />
+    ) : (
+      <WarningIcon width={15} height={15} />
     )
-  const match =
-    /^\[council: ([a-z0-9-]+)\] All (\d+) members? finished their work\./.exec(
-      body,
-    )
-  if (
-    !match ||
-    !/This is an automatic wake-up, not a user reply|Automatic plugin review wake, not a user reply/.test(
-      body,
-    )
-  )
-    return null
-  const [, name, count] = match
-  const warning = text.includes("[stale snapshot]")
-    ? lang === "en"
-      ? "Membership changed"
-      : "Composition modifiée"
-    : body.includes("Possibly stopped mid-work")
-      ? lang === "en"
-        ? "Results to review"
-        : "Résultats à vérifier"
-      : null
-  const doneLabel =
-    lang === "en"
-      ? count === "1"
-        ? "1 member finished"
-        : `${count} members finished`
-      : count === "1"
-        ? "1 membre a terminé"
-        : `${count} membres ont terminé`
   return (
     <div
       className="ob-council-receipt"
-      data-warning={warning ? "true" : undefined}
+      role="note"
+      data-warning={parsed.tone === "warning" ? "true" : undefined}
+      data-tone={parsed.tone}
     >
-      {warning ? (
-        <b aria-hidden="true">!</b>
-      ) : (
-        <CheckCircleIcon width={15} height={15} />
-      )}
-      <strong title={name}>{name}</strong>
-      <span>· {warning ?? doneLabel}</span>
+      {icon}
+      <strong title={parsed.title}>{parsed.title}</strong>
+      <span className="ob-council-receipt-sep" aria-hidden="true">
+        ·
+      </span>
+      <span className="ob-council-receipt-label" title={parsed.label}>
+        {parsed.label}
+      </span>
     </div>
   )
 }
@@ -174,6 +159,26 @@ export const WorkLine = memo(function WorkLine({
 
 const QUEUE_VISIBLE_ROWS = 3
 
+function queueStrings(lang: "en" | "fr") {
+  if (lang === "en") {
+    return {
+      queuedSection: (count: number) =>
+        count === 1 ? "1 queued message" : `${count} queued messages`,
+      queued: "Queued",
+      editQueued: "Edit queued message",
+      saveQueuedEdit: "Save",
+      cancelEdit: "Cancel",
+      forceSend: "Send now (interrupts current reply)",
+      sendNow: "Send now",
+      interruptAndSend: "Interrupt and send",
+      removeQueued: "Remove from queue",
+      queuedShowFewer: "Show fewer",
+      queuedShowAll: (count: number) => `Show all ${count} queued messages`,
+    }
+  }
+  return THREADS_UI
+}
+
 export function QueueDock({
   items,
   busyId,
@@ -181,6 +186,7 @@ export function QueueDock({
   interrupting,
   onRemove,
   onSaveEdit,
+  lang = "fr",
 }: {
   items: ThreadQueueItemView[]
   busyId: string
@@ -192,12 +198,14 @@ export function QueueDock({
     text: string,
     files: ThreadQueueFileView[],
   ) => Promise<boolean>
+  lang?: "en" | "fr"
 }) {
   const [showAll, setShowAll] = useState(false)
   const [editingId, setEditingId] = useState("")
   const [editText, setEditText] = useState("")
   const [editFiles, setEditFiles] = useState<ThreadQueueFileView[]>([])
   if (items.length === 0) return null
+  const t = queueStrings(lang)
   const collapsible = items.length > QUEUE_VISIBLE_ROWS
   const visible =
     collapsible && !showAll ? items.slice(0, QUEUE_VISIBLE_ROWS - 1) : items
@@ -220,17 +228,17 @@ export function QueueDock({
   return (
     <section
       className="ob-queue"
-      aria-label={THREADS_UI.queuedSection(items.length)}
+      aria-label={t.queuedSection(items.length)}
     >
       <ol className="ob-queue-list">
         {visible.map((item, position) => {
           const editing = editingId === item.id
-          const receipt = !item.files.length && councilReceipt(item.text)
+          const receipt = !item.files.length && councilReceipt(item.text, lang)
           return (
             <li
               key={item.id}
               className="ob-queue-item"
-              aria-label={`${THREADS_UI.queued} ${position + 1}/${items.length}`}
+              aria-label={`${t.queued} ${position + 1}/${items.length}`}
             >
               <div
                 className={`ob-queue-card${editing ? " ob-queue-card-editing" : ""}`}
@@ -241,7 +249,7 @@ export function QueueDock({
                       multiline
                       value={editText}
                       sx={{ width: "100%" }}
-                      aria-label={THREADS_UI.editQueued}
+                      aria-label={t.editQueued}
                       onChange={(event) =>
                         setEditText(event.currentTarget.value)
                       }
@@ -307,10 +315,10 @@ export function QueueDock({
                       }
                       onClick={() => void saveEdit(item)}
                     >
-                      {THREADS_UI.saveQueuedEdit}
+                      {t.saveQueuedEdit}
                     </Button>
                     <Button size="small" variant="text" onClick={cancelEdit}>
-                      {THREADS_UI.cancelEdit}
+                      {t.cancelEdit}
                     </Button>
                   </>
                 ) : (
@@ -318,18 +326,18 @@ export function QueueDock({
                     <Button
                       size="small"
                       variant="text"
-                      title={interrupting ? THREADS_UI.forceSend : THREADS_UI.sendNow}
+                      title={interrupting ? t.forceSend : t.sendNow}
                       disabled={busyId !== ""}
                       onClick={() => onSendNow(item.id)}
                       startIcon={<BoltIcon width={14} height={14} />}
                     >
-                      {interrupting ? "Interrompre et envoyer" : THREADS_UI.sendNow}
+                      {interrupting ? t.interruptAndSend : t.sendNow}
                     </Button>
                     {!receipt && (
                       <IconButton
                         size="small"
-                        title={THREADS_UI.editQueued}
-                        aria-label={THREADS_UI.editQueued}
+                        title={t.editQueued}
+                        aria-label={t.editQueued}
                         disabled={busyId !== ""}
                         onClick={() => startEdit(item)}
                       >
@@ -338,8 +346,8 @@ export function QueueDock({
                     )}
                     <IconButton
                       size="small"
-                      title={THREADS_UI.removeQueued}
-                      aria-label={THREADS_UI.removeQueued}
+                      title={t.removeQueued}
+                      aria-label={t.removeQueued}
                       disabled={busyId !== ""}
                       onClick={() => onRemove(item.id)}
                     >
@@ -367,9 +375,7 @@ export function QueueDock({
               />
             }
           >
-            {showAll
-              ? THREADS_UI.queuedShowFewer
-              : THREADS_UI.queuedShowAll(items.length)}
+            {showAll ? t.queuedShowFewer : t.queuedShowAll(items.length)}
           </Button>
         </div>
       ) : null}

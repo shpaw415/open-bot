@@ -275,6 +275,7 @@ export const THREADS_UI = {
   queuedShowAll: (count: number) => `Afficher les ${count} messages en attente`,
   queuedShowFewer: "Réduire",
   sendNow: "Envoyer maintenant",
+  interruptAndSend: "Interrompre et envoyer",
   editQueued: "Modifier le message en attente",
   saveQueuedEdit: "Enregistrer",
   cancelEdit: "Annuler",

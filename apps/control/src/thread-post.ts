@@ -12,7 +12,20 @@ import {
   threadModelChoice,
 } from "./effort"
 import type { EventHub } from "./events"
-import { emittedAtSentence } from "./internal-prompt"
+import {
+  type DeferredPostOutcome,
+  type DeferredPostResult,
+  type DeferredPostSkip,
+  deferredPostLine,
+  deferredPostNotice,
+} from "./internal-prompt"
+export {
+  type DeferredPostOutcome,
+  type DeferredPostResult,
+  type DeferredPostSkip,
+  deferredPostLine,
+  deferredPostNotice,
+}
 import {
   type PersonaView,
   personaSystemLine,
@@ -326,18 +339,6 @@ export function clearDeferredPosts(
   return db.deleteCronJobsForTarget(userId, sessionId)
 }
 
-export type DeferredPostSkip =
-  | "no_target"
-  | "session_gone"
-  | "council_closed"
-  | "busy"
-  | "newer_turn"
-  | "waiting_for_user"
-
-export type DeferredPostOutcome =
-  | { kind: "delivered" }
-  | { kind: "skipped"; reason: DeferredPostSkip }
-
 /**
  * What a fired deferred post does, from what it observed of the target.
  * Every skip sends nothing — the job is spent either way. `"unverified"`
@@ -420,55 +421,6 @@ export function newestTurnIsPost(messages: unknown, text: string): boolean {
     )
   }
   return false
-}
-
-const SKIP_REASON: Record<DeferredPostSkip, string> = {
-  no_target: "the job names no target session",
-  session_gone:
-    "the member's session no longer exists — deleted, or its council was closed",
-  council_closed: "the member's council was closed",
-  busy: "the member is already running — it was resumed by someone else",
-  newer_turn:
-    "the member started a newer turn after the relaunch was scheduled",
-  waiting_for_user:
-    "the member is waiting for the user's answer to its request — the user answers in the dashboard and that answer resumes it by itself; nothing to post",
-}
-
-export type DeferredPostResult =
-  | DeferredPostOutcome
-  | { kind: "failed"; error: string }
-
-/** The `cron_notice` summary of a spent deferred post. */
-export function deferredPostNotice(
-  outcome: DeferredPostResult,
-  sessionId: string | null,
-  message: string,
-): string {
-  const member = sessionId ?? "(no target)"
-  if (outcome.kind === "delivered")
-    return `deferred relaunch delivered — member ${member} was posted "${preview(message)}"`
-  if (outcome.kind === "failed")
-    return `deferred relaunch failed (${outcome.error}) — member ${member}; post it directly or schedule it again with ob-thread post ${member} --at`
-  return `deferred relaunch skipped (${SKIP_REASON[outcome.reason]}) — member ${member}`
-}
-
-/** The one line the member's coordinator receives once the job is spent.
- * It says when the outcome was written, right after its first sentence. */
-export function deferredPostLine(
-  prefix: string,
-  outcome: DeferredPostResult,
-  sessionId: string | null,
-  message: string,
-  emittedAt: number,
-): string {
-  const member = sessionId ?? "(no target)"
-  const stamp = ` ${emittedAtSentence(emittedAt)}`
-  const tail = " This is an automatic notice, not a user reply."
-  if (outcome.kind === "delivered")
-    return `${prefix} Deferred relaunch delivered: member ${member} was posted "${preview(message)}" and is working again.${stamp} Its completion wake follows when it goes idle — nothing to do until then.${tail}`
-  if (outcome.kind === "failed")
-    return `${prefix} Deferred relaunch FAILED: member ${member} could not be posted (${outcome.error}).${stamp} Post it directly, or schedule it again with \`ob-thread post ${member} --at <time> "continue: ..."\` once the desktop answers.${tail}`
-  return `${prefix} Deferred relaunch skipped: ${SKIP_REASON[outcome.reason]} (member ${member}) — no prompt was sent.${stamp}${tail}`
 }
 
 // The councils a member belongs to right now, by membership row and by

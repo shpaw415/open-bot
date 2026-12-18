@@ -38,7 +38,7 @@ import {
 } from "./effort"
 import type { EventHub } from "./events"
 import { HttpError } from "./http-error"
-import { emittedAtSentence } from "./internal-prompt"
+import { formatTeammateUpdate } from "./internal-prompt"
 import { pageMessages, parseMessagePageQuery } from "./messages-page"
 import { trimDashboardMessages } from "./messages-trim"
 import { openaiOauthBrokerActive } from "./openai-oauth-broker"
@@ -2446,7 +2446,7 @@ async function notifyParent(
     db,
     agent.id,
     creator,
-    `[teammate update from ${id}] ${emittedAtSentence(emittedAt)} ${body.message}`,
+    formatTeammateUpdate(id, emittedAt, body.message),
     hub,
     // Interim progress is superseded (dropped, unflushed) once this
     // member's completion lands — stale approvals and progress never

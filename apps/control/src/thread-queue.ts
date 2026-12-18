@@ -12,7 +12,11 @@ import { wakeDesktop } from "./desktop-wake"
 import { desktopPhase, endpoint } from "./docker"
 import { basicOpencodeAuth } from "./effort"
 import type { EventHub } from "./events"
-import { instantOf } from "./internal-prompt"
+import {
+  instantOf,
+  lateWakeBanner,
+  staleSnapshotBanner,
+} from "./internal-prompt"
 import { interceptMessage, observeMessage, middlewareEnabled } from "./message-middleware"
 import { sendDashboardPrompt } from "./prompt-send"
 import { withSessionSendLock } from "./session-send-lock"
@@ -625,22 +629,12 @@ export function reconcileQueuedMeta(
     const council = db.councilById(meta.councilId, userId)
     const watches = db.delegationWatchesByCouncil(userId, meta.councilId)
     const name = council?.name ?? meta.councilId
-    const emitted = new Date(emittedAt).toISOString()
-    text =
-      `[stale snapshot] This wake was emitted at ${emitted} and the council's membership changed ` +
-      `since (${watches.length} member${watches.length === 1 ? "" : "s"} now). Treat the list below as a historical ` +
-      `snapshot, not proof that the present members finished: run \`ob-thread council status ${name}\` ` +
-      `before closing the council or resuming anyone.\n\n${text}`
+    text = `${staleSnapshotBanner(emittedAt, name, watches.length)}${text}`
   }
   // Last, so it stays the first line: the late banner reads over the wake
   // and everything already stacked above it.
   if (now - emittedAt > LATE_WAKE_MS) {
-    const emitted = new Date(emittedAt).toISOString()
-    text =
-      `[late wake] This wake was emitted at ${emitted} and waited ${waitedFor(now - emittedAt)} to reach you. ` +
-      "The council or teammate it names may have changed or closed since: check what still exists " +
-      "before acting on it (`ob-thread councils`).\n\n" +
-      text
+    text = `${lateWakeBanner(emittedAt, waitedFor(now - emittedAt))}${text}`
   }
   return text === row.text ? "keep" : text
 }

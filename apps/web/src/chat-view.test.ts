@@ -18,6 +18,7 @@ import {
   splitCouncil,
   splitPluginCards,
   splitPreview,
+  threadBubbles,
   transcriptBubbles,
   turnError,
   visibleMessages,
@@ -668,6 +669,46 @@ test("one reply can announce several councils at once", () => {
     },
   ])
   expect(bubbles[0]?.councils).toEqual(["auth-review", "perf-review"])
+})
+
+test("user-role wakes quoting assistant markers never hijack handoff, preview, or council markers", () => {
+  const bubbles = visibleMessages([
+    {
+      info: { id: "u_wake", role: "user" },
+      parts: [
+        {
+          type: "text",
+          text: '[council: auth-review] Member ses_1 went idle without a completion receipt — its last turn was aborted. Emitted at 2026-12-18T05:59:20.203Z. The council is still working, so this is not the completion wake. Do not start a replacement writer.\n\nLast reply:\n![screen](open-bot://screen)\n![preview](open-bot://preview/app)\n![council: nested](open-bot://council/nested)',
+        },
+      ],
+    },
+  ])
+  expect(bubbles).toHaveLength(1)
+  expect(bubbles[0]?.handoff).toBe(false)
+  expect(bubbles[0]?.preview).toBe(false)
+  expect(bubbles[0]?.council).toBe("")
+  expect(bubbles[0]?.councils).toEqual([])
+
+  // `[cron-result:...]` rows land as `role: "user"` before mergeVisible promotes
+  // them to assistant bubbles — their preview/council markers must survive.
+  const cronBubbles = threadBubbles([
+    {
+      info: { id: "c_res", role: "user" },
+      parts: [
+        {
+          type: "text",
+          text: "[cron-result: daily]\n\nAll green.\n\n![site](open-bot://preview/report)\n![council: daily-audit](open-bot://council/daily-audit)",
+        },
+      ],
+    },
+  ])
+  expect(cronBubbles).toHaveLength(1)
+  expect(cronBubbles[0]?.info?.role).toBe("assistant")
+  expect(cronBubbles[0]?.preview).toBe(true)
+  expect(cronBubbles[0]?.previewPath).toBe("/report")
+  expect(cronBubbles[0]?.council).toBe("daily-audit")
+  expect(cronBubbles[0]?.councils).toEqual(["daily-audit"])
+  expect(cronBubbles[0]?.text).toBe("All green.")
 })
 
 test("applyMessageDelta upserts message info and parts", () => {

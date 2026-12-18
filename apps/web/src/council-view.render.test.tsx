@@ -1220,6 +1220,22 @@ describe("CouncilPane — UI/UX enhancements", () => {
     expect(html).toContain("2 members finished")
     expect(html).not.toContain("étapes")
     expect(html).not.toContain("membres ont terminé")
+
+    // Omitting `lang` defaults CouncilTimeline to English, including council receipts.
+    const defaultHtml = renderToStaticMarkup(
+      <CouncilTimeline
+        messages={[
+          userMsg(
+            "u3",
+            "[council: auth-review] All 2 members finished their work.\n\nThis is an automatic wake-up, not a user reply.",
+            64_000,
+          ),
+        ]}
+        startUserCount={0}
+      />,
+    )
+    expect(defaultHtml).toContain("2 members finished")
+    expect(defaultHtml).not.toContain("membres ont terminé")
   })
 
   test("CouncilBubble copy button writes clipboard and flips to Copied feedback", async () => {

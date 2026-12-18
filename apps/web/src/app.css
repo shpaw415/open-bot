@@ -3260,23 +3260,53 @@ body.ob-preview-dragging iframe {
   margin: 4px auto;
   padding: 4px 11px;
   border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--receipt-tone) 24%, transparent);
   background: color-mix(in srgb, var(--receipt-tone) 8%, transparent);
   color: var(--receipt-tone);
   font-size: 12px;
   line-height: 1.5;
 }
-.ob-council-receipt[data-warning] {
+.ob-council-receipt[data-warning],
+.ob-council-receipt[data-tone="warning"] {
   --receipt-tone: var(--ob-warning);
 }
+.ob-council-receipt[data-tone="danger"] {
+  --receipt-tone: var(--ob-danger);
+}
+.ob-council-receipt svg {
+  flex-shrink: 0;
+}
 .ob-council-receipt strong {
+  min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.ob-council-receipt span {
+.ob-council-receipt-sep {
   color: var(--ob-muted);
   flex-shrink: 0;
-  max-width: 80%;
+}
+.ob-council-receipt-label {
+  color: var(--ob-muted);
+  min-width: 0;
+  flex-shrink: 2;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+html[data-theme="light"] .ob-council-receipt {
+  color: color-mix(in srgb, var(--receipt-tone) 78%, #000);
+}
+html[data-theme="light"] .ob-council-receipt-sep,
+html[data-theme="light"] .ob-council-receipt-label {
+  color: var(--ob-text-2);
+}
+.ob-queue-card:has(.ob-council-receipt) {
+  padding: 4px 6px;
+}
+.ob-queue-card .ob-council-receipt {
+  margin: 0;
+  max-width: 100%;
 }
 
 .ob-queue-item {

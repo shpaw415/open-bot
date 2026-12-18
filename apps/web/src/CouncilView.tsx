@@ -650,7 +650,7 @@ const CouncilBubble = memo(function CouncilBubble({
     [],
   )
   if (mine && !message.images.length) {
-    const receipt = councilReceipt(message.text, workLang)
+    const receipt = councilReceipt(message.text, workLang ?? lang)
     if (receipt) return receipt
   }
   const copyMessage = () => {

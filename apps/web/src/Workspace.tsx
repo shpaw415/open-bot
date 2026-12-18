@@ -897,14 +897,20 @@ const MessageBubble = memo(function MessageBubble({
   })
   const [copied, setCopied] = useState(false)
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const receipt =
+    mine && !message.images.length && !entry.pendingId && !entry.mark
+      ? councilReceipt(message.text, tourFr ? "fr" : "en")
+      : null
   const sharing = useMessageSharing(
     message.text,
-    Boolean(message.text.trim() && !entry.pendingId && message.lastMessageId),
+    Boolean(
+      !receipt &&
+        message.text.trim() &&
+        !entry.pendingId &&
+        message.lastMessageId,
+    ),
   )
-  if (mine && !message.images.length && !entry.pendingId) {
-    const receipt = councilReceipt(message.text, tourFr ? "fr" : "en")
-    if (receipt) return receipt
-  }
+  if (receipt) return receipt
   const copyMessage = () => {
     navigator.clipboard
       ?.writeText(message.text)
@@ -8801,7 +8807,9 @@ export function Workspace({
                             (item) => item.id === queueDeferredId,
                           ) && (
                             <output>
-                              Envoi différé : le message reste en file d’attente.
+                              {fr
+                                ? "Envoi différé : le message reste en file d’attente."
+                                : "Send deferred: message remains queued."}
                             </output>
                           )}
                           <QueueDock
@@ -8809,6 +8817,7 @@ export function Workspace({
                             interrupting={canStop}
                             items={queueItems}
                             busyId={queueBusyId}
+                            lang={fr ? "fr" : "en"}
                             onSendNow={(id) => void sendNowQueued(id)}
                             onRemove={(id) => void removeQueuedMessage(id)}
                             onSaveEdit={saveQueuedEdit}

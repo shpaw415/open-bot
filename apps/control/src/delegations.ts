@@ -464,7 +464,7 @@ export async function recoverMissingBriefs(
           db,
           userId,
           creator,
-          `[council: ${council.name}] Member ${id} never started. ${emittedAtSentence(emittedAt)} No brief was found after restart. Check council status before relaunching: ${state.relaunch}`,
+          formatNeverStartedWake(council.name, id, emittedAt, state.relaunch),
           hub,
           {
             kind: "holder",
@@ -1158,12 +1158,12 @@ async function waitingWake(
       db,
       userId,
       creator,
-      (council ? `[council: ${council.name}] Member` : "[teammate]") +
-        ` ${row.subjectSessionId} is waiting for the user's answer to "${question.spec.title}". ${emittedAtSentence(emittedAt)} ` +
-        `The user was asked in the dashboard — the request sits in that member's pane, in this conversation and under the bell's « À traiter ». ` +
-        `This is not the completion wake: nothing is owed by you until the user answers. ` +
-        `That answer resumes ${row.subjectSessionId} by itself and its completion wakes you then — do not post to it (a post is refused while it waits), ` +
-        `do not start a replacement, and do not close the council. If the user asks you about it, point them to the request.`,
+      formatWaitingWake(
+        council?.name ?? null,
+        row.subjectSessionId,
+        question.spec.title,
+        emittedAt,
+      ),
       hub,
       {
         kind: "holder",
@@ -1243,20 +1243,13 @@ async function holderWake(
         continue
       }
       const reply = lastAssistantText(messages)
-      // A usage limit with a known reset is the one stall a plain post
-      // cannot fix: the same limit answers it. Name the deferred relaunch.
-      const resetAt = providerResetAt(end.detail)
-      const text =
-        `[council: ${council.name}] Member ${row.subjectSessionId} went idle without a completion receipt ` +
-        `— its last turn ${end.detail || `ended (${end.state})`}. ${emittedAtSentence(emittedAt)} ` +
-        `The council is still working, so this is not the completion wake. ` +
-        `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${council.name}\`, \`ob-thread read ${row.subjectSessionId}\`) ` +
-        `before resuming it` +
-        (resetAt
-          ? `. ${deferredRelaunchLine(row.subjectSessionId, resetAt)} A post before the reset fails with the same limit.`
-          : ` with \`ob-thread post ${row.subjectSessionId} "continue: ..."\`.`) +
-        ` Do not start a replacement writer.` +
-        (reply ? `\n\nLast reply:\n${reply}` : "")
+      const text = formatHolderWake(
+        council.name,
+        row.subjectSessionId,
+        end,
+        emittedAt,
+        reply,
+      )
       holderWoken.add(key)
       enqueueDelegationMessage(db, userId, creator, text, hub, meta)
     } finally {
@@ -1265,7 +1258,56 @@ async function holderWake(
   }
 }
 
-function wakeText(
+export function formatNeverStartedWake(
+  councilName: string,
+  sessionId: string,
+  emittedAt: number,
+  relaunch: string,
+): string {
+  return `[council: ${councilName}] Member ${sessionId} never started. ${emittedAtSentence(emittedAt)} No brief was found after restart. Check council status before relaunching: ${relaunch}`
+}
+
+export function formatWaitingWake(
+  councilName: string | null,
+  sessionId: string,
+  questionTitle: string,
+  emittedAt: number,
+): string {
+  return (
+    (councilName ? `[council: ${councilName}] Member` : "[teammate]") +
+    ` ${sessionId} is waiting for the user's answer to "${questionTitle}". ${emittedAtSentence(emittedAt)} ` +
+    `The user was asked in the dashboard — the request sits in that member's pane, in this conversation and under the bell's « À traiter ». ` +
+    `This is not the completion wake: nothing is owed by you until the user answers. ` +
+    `That answer resumes ${sessionId} by itself and its completion wakes you then — do not post to it (a post is refused while it waits), ` +
+    `do not start a replacement, and do not close the council. If the user asks you about it, point them to the request.`
+  )
+}
+
+export function formatHolderWake(
+  councilName: string,
+  sessionId: string,
+  end: TurnEnd,
+  emittedAt: number,
+  reply: string,
+): string {
+  // A usage limit with a known reset is the one stall a plain post
+  // cannot fix: the same limit answers it. Name the deferred relaunch.
+  const resetAt = providerResetAt(end.detail)
+  return (
+    `[council: ${councilName}] Member ${sessionId} went idle without a completion receipt ` +
+    `— its last turn ${end.detail || `ended (${end.state})`}. ${emittedAtSentence(emittedAt)} ` +
+    `The council is still working, so this is not the completion wake. ` +
+    `It may hold work in progress: verify its deliverables exist (\`ob-thread council status ${councilName}\`, \`ob-thread read ${sessionId}\`) ` +
+    `before resuming it` +
+    (resetAt
+      ? `. ${deferredRelaunchLine(sessionId, resetAt)} A post before the reset fails with the same limit.`
+      : ` with \`ob-thread post ${sessionId} "continue: ..."\`.`) +
+    ` Do not start a replacement writer.` +
+    (reply ? `\n\nLast reply:\n${reply}` : "")
+  )
+}
+
+export function wakeText(
   db: Db,
   userId: string,
   group: {
