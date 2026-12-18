@@ -9,6 +9,8 @@ if (registeredHere) GlobalRegistrator.register({ url: "http://localhost/" })
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
 import { afterAll, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import {
@@ -353,5 +355,17 @@ describe("plugin chat actions", () => {
     })
     expect(empty.childNodes).toHaveLength(0)
     act(() => emptyRoot.unmount())
+  })
+
+  test("left-aligns quick tool names and truncates long subtitles", () => {
+    const css = readFileSync(join(import.meta.dir, "app.css"), "utf8")
+    const ruleBody = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      return css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`))?.[1] ?? ""
+    }
+    expect(ruleBody(".ob-plugin-action")).toMatch(/text-align:\s*(?:left|start)\b/)
+    expect(ruleBody(".ob-plugin-action-label")).toMatch(/min-width:\s*0\b/)
+    expect(ruleBody(".ob-plugin-action-label small")).toMatch(/text-overflow:\s*ellipsis\b/)
+    expect(ruleBody(".ob-plugin-option .ob-plugin-action")).toMatch(/width:\s*100%;/)
   })
 })

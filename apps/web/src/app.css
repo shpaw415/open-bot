@@ -165,6 +165,7 @@ html[data-theme="light"] {
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 500;
+  text-align: left;
   cursor: pointer;
 }
 
@@ -195,9 +196,14 @@ html[data-theme="light"] {
 }
 
 .ob-plugin-action-label {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.ob-plugin-action-label small {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .ob-plugin-action:enabled:hover,
@@ -230,6 +236,8 @@ html[data-theme="light"] {
 }
 
 .ob-plugin-option .ob-plugin-action {
+  width: 100%;
+  max-width: 100%;
   background: transparent;
   border-color: transparent;
   border-radius: 9px;
