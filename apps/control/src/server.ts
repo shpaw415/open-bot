@@ -276,6 +276,11 @@ import {
 } from "./skills-routes"
 import { hardwareStats } from "./stats"
 import {
+  captureTeamOpenAiRateLimitHeaders,
+  readSubscriptionUsage,
+  refreshSubscriptionUsage,
+} from "./subscription-usage"
+import {
   system1EndpointError,
   system1FieldError,
   system1ProviderById,
@@ -1605,7 +1610,10 @@ export function createServer(
       try {
         if (url.pathname.startsWith("/llm/")) {
           server.timeout(req, 0)
-          return await handleLlm(req, url, ai, db)
+          return await handleLlm(req, url, ai, db, {
+            onRateLimitHeaders: (headers) =>
+              captureTeamOpenAiRateLimitHeaders(db, headers, hub),
+          })
         }
         if (url.pathname === "/viking/mcp") {
           server.timeout(req, 0)
@@ -3115,6 +3123,16 @@ async function api(
   }
   if (url.pathname === "/api/quota" && req.method === "GET") {
     return json(resolveQuota(db, user.id, Date.now()))
+  }
+  if (url.pathname === "/api/subscription-usage" && req.method === "GET") {
+    return json(await readSubscriptionUsage(db, user.id, hub))
+  }
+  if (
+    url.pathname === "/api/subscription-usage/refresh" &&
+    req.method === "POST"
+  ) {
+    holdOpen?.()
+    return json(await refreshSubscriptionUsage(db, user.id, hub))
   }
   if (url.pathname.startsWith("/api/admin/")) {
     return handleAdmin(

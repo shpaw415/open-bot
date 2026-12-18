@@ -17,8 +17,14 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { ACP_METHOD_NOT_FOUND, AcpClient } from "./acp"
+import {
+  parseClaudeRateLimitPayload,
+  parseCodexAppServerRateLimits,
+  recordDesktopUsageSnapshot,
+} from "./subscription-usage"
 import {
   bridgeMcpServers,
   type CliId,
@@ -225,6 +231,17 @@ async function openClaudeSession(
       raw = JSON.parse(line) as Record<string, unknown>
     } catch {
       return
+    }
+    // Capture Claude Code subscription rate-limit frames passively (zero
+    // extra OAuth polling calls, avoids Anthropic /api/oauth/usage 429s).
+    if (
+      raw?.type === "rate_limit_event" ||
+      raw?.rate_limit_info ||
+      raw?.rate_limits
+    ) {
+      const snap = parseClaudeRateLimitPayload(raw, Date.now(), "passive")
+      if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+      if (raw?.type === "rate_limit_event") return
     }
     // A tool call is reported when the agent makes it, before its
     // result comes back.
@@ -938,6 +955,11 @@ async function openCodexSession(
           status?: unknown
           error?: { message?: unknown } | null
         }
+      }
+      if (method === "account/rateLimits/updated") {
+        const snap = parseCodexAppServerRateLimits(params, Date.now(), "passive")
+        if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+        return
       }
       const slot = state.slot
       if (method === "error" && slot && typeof row.error?.message === "string")

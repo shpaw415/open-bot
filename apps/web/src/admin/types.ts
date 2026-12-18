@@ -1,3 +1,4 @@
+import type { SubscriptionUsageSnapshot } from "../api"
 import type { UsageDay } from "../usage-charts"
 
 export type DesktopPhase = "starting" | "running" | "sleeping"
@@ -23,6 +24,8 @@ export type Invite = {
 export type UsageBody = {
   days: number
   totals: { totalTokens: number; calls: number }
+  subscriptionUsage?: SubscriptionUsageSnapshot[]
+  subscriptionThreshold?: number
   daily: UsageDay[]
 }
 

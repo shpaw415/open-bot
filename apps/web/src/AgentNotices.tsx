@@ -27,6 +27,7 @@ import {
   KeyIcon,
   MemoryIcon,
   NotificationsIcon,
+  TimerIcon,
 } from "./icons"
 import {
   type NoticeInput,
@@ -37,10 +38,12 @@ import {
   noticeFromPluginEvent,
   noticeFromQuestionEvent,
   noticeFromSecurityEvent,
+  noticeFromSubscriptionEvent,
   type PluginNoticeProps,
   pushNotice,
   type QuestionNoticeProps,
   readNotices,
+  type SubscriptionNoticeProps,
   subscribeNotices,
 } from "./notices"
 import {
@@ -69,6 +72,7 @@ const NOTICE_KIND_LABELS: Record<NoticeKind, string> = {
   hardware: "Ressources",
   permission: "Autorisation",
   question: "Demande",
+  subscription: "Abonnement",
 }
 
 export function noticeIcon(kind: NoticeKind, size = 16): React.ReactNode {
@@ -85,6 +89,8 @@ export function noticeIcon(kind: NoticeKind, size = 16): React.ReactNode {
       return <KeyIcon width={size} height={size} />
     case "question":
       return <HelpIcon width={size} height={size} />
+    case "subscription":
+      return <TimerIcon width={size} height={size} />
   }
 }
 
@@ -358,6 +364,12 @@ export function AgentNotices({
           | undefined
         const id = `hardware-notice-${++sequence}`
         show(deliver(noticeFromHardwareEvent(props, id), openFromNative))
+        return
+      }
+      if (event.type === "subscription.notice") {
+        const props = event.properties as SubscriptionNoticeProps | undefined
+        const id = `subscription-notice-${++sequence}`
+        show(deliver(noticeFromSubscriptionEvent(props, id), openFromNative))
         return
       }
       if (event.type === "permission.notice") {

@@ -5,7 +5,16 @@ import Skeleton from "@shpaw415/mui-lite/Skeleton"
 import Typography from "@shpaw415/mui-lite/Typography"
 import { useEffect, useRef, useState } from "react"
 import { useElementWidth } from "../hooks"
+import { hasProviderLogo, ProviderLogo } from "../provider-logos"
 import Stack from "../stack"
+import { SubscriptionUsageMeters } from "../SubscriptionUsage"
+import {
+  DEFAULT_ALERT_THRESHOLD,
+  formatRelativeAgo,
+  planBadgeLabel,
+  snapshotTone,
+  useNow,
+} from "../subscription-usage"
 import {
   type ChartTheme,
   fleetOption,
@@ -111,6 +120,10 @@ export function UsageTab({
   const selectedUser = users.find((row) => row.id === selectedId) ?? null
   const kinds = selectedUser ? totalsByKind(daily, selectedUser.id) : []
   const summary = selectedUser ? tokensFor(daily, selectedUser.id) : null
+  const subNow = useNow(
+    30_000,
+    Boolean(usage?.subscriptionUsage && usage.subscriptionUsage.length > 0),
+  )
 
   return (
     <div
@@ -129,6 +142,97 @@ export function UsageTab({
         <output>Usage unavailable. Refresh the admin page to retry.</output>
       ) : (
         <Stack spacing={1.5}>
+          {usage.subscriptionUsage && usage.subscriptionUsage.length > 0 ? (
+            <Paper variant="outlined" sx={{ p: 1.5 }}>
+              {(() => {
+                const threshold =
+                  usage.subscriptionThreshold ?? DEFAULT_ALERT_THRESHOLD
+                const now = subNow
+                return (
+                  <>
+                    <Typography
+                      component="h2"
+                      variant="subtitle1"
+                      sx={{ mb: 0.5 }}
+                    >
+                      Shared team subscription limits
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      color="textSecondary"
+                      sx={{ display: "block", mb: 1.25 }}
+                    >
+                      5-hour and weekly rolling limits for the shared team
+                      account. Alerts fire at ≤ {threshold}% remaining.
+                    </Typography>
+                    <Stack spacing={1.25}>
+                      {usage.subscriptionUsage.map((item) => {
+                        const tone = snapshotTone(item, threshold, now)
+                        const badge = planBadgeLabel(item, false)
+                        const ago = formatRelativeAgo(
+                          item.observedAt,
+                          now,
+                          false,
+                        )
+                        return (
+                          <div key={`${item.scope}:${item.provider}`}>
+                            <div
+                              className="ob-sub-dash-head"
+                              style={{ marginBottom: 8 }}
+                            >
+                              {hasProviderLogo(item.provider) ? (
+                                <ProviderLogo id={item.provider} size={18} />
+                              ) : null}
+                              <strong>{item.label}</strong>
+                              <div className="ob-sub-badges">
+                                {badge ? (
+                                  <span className="ob-sub-badge">{badge}</span>
+                                ) : null}
+                                {tone === "critical" ? (
+                                  <span
+                                    className="ob-sub-badge"
+                                    data-tone="critical"
+                                  >
+                                    ≤ {threshold}% left
+                                  </span>
+                                ) : null}
+                              </div>
+                            </div>
+                            {item.error ? (
+                              <div
+                                className="ob-sub-error-note"
+                                role="status"
+                                style={{ marginBottom: 8 }}
+                              >
+                                <span>{item.error}</span>
+                              </div>
+                            ) : null}
+                            <SubscriptionUsageMeters
+                              item={item}
+                              threshold={threshold}
+                              fr={false}
+                              grid
+                              now={now}
+                            />
+                            <div
+                              className="ob-sub-meter-meta"
+                              style={{ marginTop: 6 }}
+                            >
+                              <span>
+                                {item.stale
+                                  ? `Cached${ago ? ` · ${ago}` : ""}`
+                                  : `Updated ${ago || "just now"}`}
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </Stack>
+                  </>
+                )
+              })()}
+            </Paper>
+          ) : null}
           <Paper variant="outlined" sx={{ p: 1.5 }}>
             <Typography component="h2" variant="subtitle1">
               Proxy tokens by user · {usage.days} days (UTC)

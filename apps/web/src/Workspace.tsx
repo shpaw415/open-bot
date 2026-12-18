@@ -118,6 +118,11 @@ import {
 } from "./chat-view"
 import { Chip } from "./chip"
 import { ComposerPickers } from "./composer-controls"
+import { SubscriptionUsagePill } from "./SubscriptionUsage"
+import {
+  activeProviderUsage,
+  useSubscriptionUsage,
+} from "./subscription-usage"
 import { useConversations } from "./conversations"
 import {
   clearComposerSeed,
@@ -1875,6 +1880,7 @@ function Composer({
   userId,
   modelsError,
   connectAccount,
+  onManageProviders,
   onReloadModels,
   deadThreadsRef,
 }: {
@@ -1935,6 +1941,7 @@ function Composer({
   userId: string
   modelsError: string
   connectAccount: ReactNode
+  onManageProviders?: () => void
   onReloadModels: () => void
   deadThreadsRef?: { current: Set<string> }
 }) {
@@ -1975,6 +1982,8 @@ function Composer({
   const [mentionHidden, setMentionHidden] = useState(false)
   const [slashHidden, setSlashHidden] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
+  const subUsage = useSubscriptionUsage(true)
+  const activeSubUsage = activeProviderUsage(subUsage.items, model)
   const [joinOpen, setJoinOpen] = useState(false)
   useBackLayer(joinOpen, () => setJoinOpen(false), { name: "menu" })
   const draftRef = useRef(draft)
@@ -3113,18 +3122,30 @@ function Composer({
               </Tip>
               <span className="ob-composer-row-space" style={{ flex: 1 }} />
               {compact ? null : (
-                <ComposerPickers
-                  mobile={mobile}
-                  models={models}
-                  model={model}
-                  onModel={onModel}
-                  effort={effort}
-                  effortSaving={effortSaving}
-                  onEffort={onEffort}
-                  userId={userId}
-                  disabled={!running || sending || stopping}
-                  modelButtonId="ob-composer-model"
-                />
+                <>
+                  <SubscriptionUsagePill
+                    item={activeSubUsage}
+                    threshold={subUsage.thresholdPercent}
+                    refreshing={subUsage.refreshing}
+                    error={subUsage.error}
+                    disabled={slim}
+                    onRefresh={subUsage.refresh}
+                    onManage={onManageProviders}
+                    fr={fr}
+                  />
+                  <ComposerPickers
+                    mobile={mobile}
+                    models={models}
+                    model={model}
+                    onModel={onModel}
+                    effort={effort}
+                    effortSaving={effortSaving}
+                    onEffort={onEffort}
+                    userId={userId}
+                    disabled={!running || sending || stopping}
+                    modelButtonId="ob-composer-model"
+                  />
+                </>
               )}
               {showStop ? (
                 mobile ? (
@@ -3169,6 +3190,17 @@ function Composer({
               row instead of being squeezed into row 1. */}
             {compact ? (
               <Box className="ob-composer-row ob-composer-row-pickers ob-mobile-model">
+                <SubscriptionUsagePill
+                  item={activeSubUsage}
+                  threshold={subUsage.thresholdPercent}
+                  refreshing={subUsage.refreshing}
+                  error={subUsage.error}
+                  compact
+                  disabled={slim}
+                  onRefresh={subUsage.refresh}
+                  onManage={onManageProviders}
+                  fr={fr}
+                />
                 <ComposerPickers
                   mobile={mobile}
                   models={models}
@@ -9048,6 +9080,7 @@ export function Workspace({
                         </Button>
                       ) : null
                     }
+                    onManageProviders={() => setSetupOpen(true)}
                     onReloadModels={() => void loadModels()}
                     deadThreadsRef={deadThreadsRef}
                   />

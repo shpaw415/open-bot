@@ -24,6 +24,8 @@ import { useEventStream } from "./hooks"
 import { AppTileIcon, ChatIcon, FolderIcon } from "./icons"
 import type { PluginTab } from "./plugin-tabs"
 import { CHAT_PATH, HELP_PATH, pluginPath, workspacePath } from "./routes"
+import { DashboardSubscriptionSection } from "./SubscriptionUsage"
+import { useNow, useSubscriptionUsage } from "./subscription-usage"
 import { DESKTOP_STATE_TEXT, NAV } from "./texts"
 import "./dashboard.css"
 
@@ -283,24 +285,28 @@ export function Dashboard({
   const jobs = useSnapshot(readJobs)
   const quota = useSnapshot(readQuota)
   const projects = useSnapshot(readProjects)
+  const subscription = useSubscriptionUsage(true)
+  const subNow = useNow(30_000, subscription.items.length > 0)
   const [visible, setVisible] = useState(
     () => typeof document === "undefined" || !document.hidden,
   )
   const [startError, setStartError] = useState("")
   const { reload: loadThreads } = threads
   const { reload: loadJobs } = jobs
+  const { reload: loadSubUsage } = subscription
   useEffect(() => {
     function visibilityChanged() {
       setVisible(!document.hidden)
       if (!document.hidden) {
         void loadThreads()
         void loadJobs()
+        loadSubUsage()
       }
     }
     document.addEventListener("visibilitychange", visibilityChanged)
     return () =>
       document.removeEventListener("visibilitychange", visibilityChanged)
-  }, [loadThreads, loadJobs])
+  }, [loadThreads, loadJobs, loadSubUsage])
   useEffect(
     () =>
       subscribe((event) => {
@@ -343,6 +349,9 @@ export function Dashboard({
   const alerts = buildAlerts({
     desktopError: startError,
     quota: quota.failed ? null : (quota.data ?? null),
+    subscriptionUsage: subscription.items,
+    subscriptionThreshold: subscription.thresholdPercent,
+    now: subNow,
     failedJobs: failed,
     overdueJobs: overdue,
   })
@@ -498,6 +507,17 @@ export function Dashboard({
             </ActivityList>
           </section>
         </div>
+
+        <DashboardSubscriptionSection
+          items={subscription.items}
+          threshold={subscription.thresholdPercent}
+          refreshing={subscription.refreshing}
+          error={subscription.error}
+          onRefresh={subscription.refresh}
+          onManage={() => go("/config/providers")}
+          now={subNow}
+          fr
+        />
 
         {widgets}
         <section>

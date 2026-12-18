@@ -1,4 +1,10 @@
-import type { QuotaState } from "./api"
+import type { QuotaState, SubscriptionUsageSnapshot } from "./api"
+import {
+  DEFAULT_ALERT_THRESHOLD,
+  formatPercent,
+  formatResetCountdown,
+  lowRemainingAlerts,
+} from "./subscription-usage"
 
 /**
  * Pure helpers behind the Home dashboard. Everything here is a function of
@@ -310,6 +316,9 @@ function frClock(ts: number): string {
 export function buildAlerts(input: {
   desktopError?: string | null
   quota?: QuotaState | null
+  subscriptionUsage?: readonly SubscriptionUsageSnapshot[] | null
+  subscriptionThreshold?: number
+  now?: number
   failedJobs: {
     id: string
     name: string
@@ -320,6 +329,7 @@ export function buildAlerts(input: {
   overdueJobs?: { id: string; name: string; nextRunAt: number }[]
 }): HomeAlert[] {
   const alerts: HomeAlert[] = []
+  const now = input.now ?? Date.now()
   if (input.desktopError)
     alerts.push({
       id: "desktop-error",
@@ -328,6 +338,24 @@ export function buildAlerts(input: {
       actionLabel: "Voir l’environnement",
       actionPath: "/chat",
     })
+  for (const sub of lowRemainingAlerts(
+    input.subscriptionUsage ?? [],
+    input.subscriptionThreshold ?? DEFAULT_ALERT_THRESHOLD,
+    now,
+  )) {
+    const winName = sub.window === "weekly" ? "hebdomadaire" : "de 5 h"
+    const countdown = formatResetCountdown(sub.resetsAt, now, true)
+    const suffix = countdown ? ` (réinit. ${countdown})` : ""
+    alerts.push({
+      id: sub.id,
+      severity: sub.exhausted ? "error" : "warning",
+      text: sub.exhausted
+        ? `${sub.label} · limite ${winName} atteinte${suffix}.`
+        : `${sub.label} · limite ${winName} : ${formatPercent(sub.remainingPercent, true)} restant${suffix}.`,
+      actionLabel: "Voir les services IA",
+      actionPath: "/config/providers",
+    })
+  }
   if (input.quota?.over)
     alerts.push({
       id: "quota",
@@ -362,14 +390,23 @@ export function buildAlerts(input: {
     })
   }
   if (alerts.length > 3) {
-    const extra = alerts.length - 3
+    const dropped = alerts.slice(2)
     const kept = alerts.slice(0, 2)
+    const uniquePaths = new Set(dropped.map((item) => item.actionPath))
+    const overflowPath =
+      uniquePaths.size === 1
+        ? (dropped[0]?.actionPath ?? "/automations")
+        : dropped.some((item) => item.actionPath.startsWith("/automations"))
+          ? "/automations"
+          : (dropped[0]?.actionPath ?? "/config/providers")
     kept.push({
       id: "alerts-more",
-      severity: "warning",
-      text: `${extra + 1} autres éléments demandent votre attention.`,
+      severity: dropped.some((item) => item.severity === "error")
+        ? "error"
+        : "warning",
+      text: `${dropped.length} autres éléments demandent votre attention.`,
       actionLabel: "Tout voir",
-      actionPath: "/automations",
+      actionPath: overflowPath,
     })
     return kept
   }

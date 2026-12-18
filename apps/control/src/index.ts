@@ -74,6 +74,7 @@ import {
   resolveUserSharedProjectMounts,
 } from "./shared-projects"
 import { startStatsSampler } from "./stats"
+import { startSubscriptionUsageMonitor } from "./subscription-usage"
 import { startStuckWatch } from "./stuck"
 import {
   applyTeamChange,
@@ -301,6 +302,7 @@ startStuckWatch(db, hub)
 startModelCatalogRefresh(db, hub)
 startBackupScheduler(db)
 startStatsSampler(db, hub)
+startSubscriptionUsageMonitor(db, hub)
 void reconnectDesktopNetworks().then(() =>
   ensureManagedSharedViking(db).catch((error: unknown) => {
     console.error(

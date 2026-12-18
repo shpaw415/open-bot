@@ -80,6 +80,12 @@ import {
   type SessionTransport,
   SessionTurnError,
 } from "./session"
+import {
+  parseClaudeRateLimitPayload,
+  readDesktopUsageCache,
+  recordDesktopUsageSnapshot,
+  refreshDesktopSubscriptionUsage,
+} from "./subscription-usage"
 
 type Usage = { promptTokens: number; completionTokens: number }
 
@@ -1203,6 +1209,15 @@ async function runOnce(
       while (at >= 0) {
         const line = buffer.slice(0, at)
         buffer = buffer.slice(at + 1)
+        if (route.provider.id === "claude-code" && line.includes("rate_limit")) {
+          try {
+            const raw: unknown = JSON.parse(line)
+            const snap = parseClaudeRateLimitPayload(raw, Date.now(), "passive")
+            if (snap) recordDesktopUsageSnapshot(opts.env.HOME || homedir(), snap)
+          } catch {
+            // non-json line
+          }
+        }
         const event = parse(line)
         if (!event && line.trim()) {
           stdoutTail = `${stdoutTail}${line}\n`.slice(-2000)
@@ -1562,6 +1577,24 @@ export function createBridgeFetch(options: BridgeOptions = {}) {
     }
     if (url.pathname === "/v1/chat/completions" && req.method === "POST") {
       return chatCompletions(req)
+    }
+    if (url.pathname === "/v1/subscription-usage" && req.method === "GET") {
+      const cache = readDesktopUsageCache(home)
+      const items = Object.values(cache.items).filter(Boolean)
+      return Response.json({ items })
+    }
+    if (
+      url.pathname === "/v1/subscription-usage/refresh" &&
+      req.method === "POST"
+    ) {
+      const force = url.searchParams.get("force") === "1"
+      const items = await refreshDesktopSubscriptionUsage({
+        home,
+        env,
+        cwd: workspace,
+        force,
+      })
+      return Response.json({ items })
     }
     return Response.json(
       { error: { message: "not found", type: "cli_bridge_error" } },

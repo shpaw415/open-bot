@@ -25,6 +25,15 @@ import TextField from "./TextField"
 import "./provider-form.css"
 import { hasProviderLogo, ProviderLogo } from "./provider-logos"
 import Stack from "./stack"
+import { SubscriptionUsageMeters } from "./SubscriptionUsage"
+import {
+  formatRelativeAgo,
+  planBadgeLabel,
+  snapshotExhausted,
+  snapshotTone,
+  useNow,
+  useSubscriptionUsage,
+} from "./subscription-usage"
 
 type Service = { id: string; name: string }
 type Subscription = {
@@ -173,6 +182,8 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   const [suggestedId, setSuggestedId] = useState("")
   const [model, setModel] = useState("")
   const revision = useRef(0)
+  const subUsage = useSubscriptionUsage(true)
+  const subNow = useNow(30_000, subUsage.items.length > 0)
   const locked = data?.team?.lockedAuth
   const managed = t(
     "Your team administrator manages AI accounts. Contact them for access.",
@@ -209,6 +220,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
         if (!current()) return
         const next = await api<Catalog>("/api/providers")
         if (current()) setData(next)
+        subUsage.refresh()
       },
       t(
         "Could not load AI accounts. Refresh to try again.",
@@ -374,9 +386,75 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
   const isDefault = (account: Account) =>
     account.id === data?.selected?.selectedProvider
 
+  function findUsage(providerId: string) {
+    return (
+      subUsage.items.find(
+        (item) => item.provider === providerId && item.scope === "personal",
+      ) ?? subUsage.items.find((item) => item.provider === providerId)
+    )
+  }
+
+  function renderUsageStrip(providerId: string, grid = false) {
+    const usage = findUsage(providerId)
+    if (!usage || (!usage.fiveHour && !usage.weekly)) return null
+    const tone = snapshotTone(usage, subUsage.thresholdPercent, subNow)
+    const badge = planBadgeLabel(usage, fr)
+    const ago = formatRelativeAgo(usage.observedAt, subNow, fr)
+    const err = usage.error || subUsage.error
+    return (
+      <div className="ob-sub-provider-strip">
+        <div className="ob-sub-provider-head">
+          {badge || tone === "critical" ? (
+            <div className="ob-sub-badges">
+              {badge ? <span className="ob-sub-badge">{badge}</span> : null}
+              {tone === "critical" ? (
+                <span className="ob-sub-badge" data-tone="critical">
+                  {t(
+                    `Alert ≤ ${subUsage.thresholdPercent}%`,
+                    `Alerte ≤ ${subUsage.thresholdPercent} %`,
+                  )}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          <span className="ob-sub-meter-meta">
+            {usage.stale
+              ? t(
+                  `Cached${ago ? ` · ${ago}` : ""}`,
+                  `En cache${ago ? ` · ${ago}` : ""}`,
+                )
+              : t(
+                  `Updated ${ago || "just now"}`,
+                  `Mis à jour ${ago || "à l’instant"}`,
+                )}
+          </span>
+        </div>
+        {err ? (
+          <div className="ob-sub-error-note" role="status">
+            <span>
+              {t(
+                "Could not refresh limits — showing last cached snapshot.",
+                "Actualisation impossible — affichage des dernières données en cache.",
+              )}
+            </span>
+          </div>
+        ) : null}
+        <SubscriptionUsageMeters
+          item={usage}
+          threshold={subUsage.thresholdPercent}
+          fr={fr}
+          grid={grid}
+          now={subNow}
+        />
+      </div>
+    )
+  }
+
   function row(account: Account) {
     const { id, name, sub, connected, signIn } = account
     const visual = providerVisual(id, name)
+    const usage = connected ? findUsage(id) : undefined
+    const exhausted = usage ? snapshotExhausted(usage, subNow) : false
     const subtitle = connected
       ? sub?.account || t("Connected", "Connecté")
       : visual.tagline
@@ -390,7 +468,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
       <Paper
         key={id}
         variant="outlined"
-        className={`ob-provider-row ${connected ? "is-connected" : ""}`}
+        className={`ob-provider-row ${connected ? "is-connected" : ""} ${exhausted ? "is-exhausted" : ""}`}
         sx={{
           p: 1.5,
           display: "flex",
@@ -438,6 +516,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
             {connected ? t("Manage", "Gérer") : t("Connect", "Connecter")}
           </Button>
         )}
+        {connected ? renderUsageStrip(id, true) : null}
       </Paper>
     )
   }
@@ -600,6 +679,7 @@ export function Providers({ language, onChat, onChanged, onPick }: Props) {
                   {logout}
                 </Button>
               </div>
+              {renderUsageStrip(target.id, false)}
             </div>
           )}
           {step === "disconnect" && (

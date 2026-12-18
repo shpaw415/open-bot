@@ -71,6 +71,10 @@ import {
 import { revokeUiControlUser } from "./ui-control-hub"
 import { handleUpdates } from "./updates"
 import { dayLabel, fillDays, usageDays, utcDay } from "./usage"
+import {
+  LOW_REMAINING_THRESHOLD,
+  readTeamSubscriptionUsage,
+} from "./subscription-usage"
 import { videoProviderById, videoProviderPublic } from "./video-providers"
 import {
   vikingEmbedCatalogPublic,
@@ -461,6 +465,8 @@ export async function handleAdmin(
     return json({
       days,
       totals,
+      subscriptionUsage: readTeamSubscriptionUsage(db),
+      subscriptionThreshold: LOW_REMAINING_THRESHOLD,
       byKind: kinds.map((kind) => ({ kind, ...byKind.get(kind) })),
       daily: [...daily.entries()]
         .sort((a, b) => a[0] - b[0])

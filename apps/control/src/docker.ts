@@ -22,6 +22,7 @@ import {
   cliProviders,
   parseCliStatus,
 } from "./cli-bridge/providers"
+import type { SubscriptionUsageSnapshot } from "./cli-bridge/subscription-usage"
 import {
   computerImage,
   controlName,
@@ -3333,6 +3334,50 @@ export async function probeCliProvidersCached(
   const status = await probeCliProviders(userId)
   cliProbeCache.set(userId, { at: Date.now(), status })
   return status
+}
+
+/**
+ * Fetch cached (or throttled-refreshed) subscription usage from the
+ * in-desktop cli-bridge over container loopback. Returns null when the
+ * container is not running or predates the endpoint — never wakes a desktop.
+ */
+export async function fetchDesktopSubscriptionUsage(
+  userId: string,
+  refresh = false,
+): Promise<SubscriptionUsageSnapshot[] | null> {
+  const n = names(userId)
+  if (!(await isRunning(n.opencode))) return null
+  const endpoint = refresh
+    ? "http://127.0.0.1:4760/v1/subscription-usage/refresh?force=1"
+    : "http://127.0.0.1:4760/v1/subscription-usage"
+  const result = await sh(
+    [
+      "docker",
+      "exec",
+      "-u",
+      "agent",
+      "-e",
+      "HOME=/home/agent",
+      n.opencode,
+      "curl",
+      "-fsS",
+      "--max-time",
+      refresh ? "25" : "5",
+      ...(refresh ? ["-X", "POST"] : []),
+      endpoint,
+    ],
+    undefined,
+    refresh ? 30_000 : 10_000,
+  )
+  if (result.code !== 0 || !result.stdout.trim()) return null
+  try {
+    const parsed = JSON.parse(result.stdout) as { items?: unknown }
+    return Array.isArray(parsed?.items)
+      ? (parsed.items as SubscriptionUsageSnapshot[])
+      : null
+  } catch {
+    return null
+  }
 }
 
 /**

@@ -457,8 +457,53 @@ export type TeamQuotasBody = {
   users: TeamQuotaUser[]
 }
 
+export type SubscriptionProviderId =
+  | "openai"
+  | "codex"
+  | "claude-code"
+  | "antigravity"
+
+export type SubscriptionWindowId = "five_hour" | "weekly"
+
+export type SubscriptionWindow = {
+  usedPercent: number
+  remainingPercent: number
+  resetsAt: number | null
+  windowMinutes?: number | null
+  status?: "allowed" | "warning" | "rejected" | null
+}
+
+export type SubscriptionUsageSnapshot = {
+  provider: SubscriptionProviderId
+  label: string
+  scope: "personal" | "team"
+  fiveHour: SubscriptionWindow | null
+  weekly: SubscriptionWindow | null
+  planType?: string | null
+  observedAt: number
+  source: "passive" | "poll"
+  stale?: boolean
+  error?: string | null
+}
+
+export type SubscriptionUsageResponse = {
+  items: SubscriptionUsageSnapshot[]
+  thresholdPercent: number
+  refreshedAt: number
+}
+
 export function fetchQuota(): Promise<QuotaState> {
   return api<QuotaState>("/api/quota")
+}
+
+export function fetchSubscriptionUsage(): Promise<SubscriptionUsageResponse> {
+  return api<SubscriptionUsageResponse>("/api/subscription-usage")
+}
+
+export function refreshSubscriptionUsage(): Promise<SubscriptionUsageResponse> {
+  return api<SubscriptionUsageResponse>("/api/subscription-usage/refresh", {
+    method: "POST",
+  })
 }
 
 export function fetchTeamAdmin(): Promise<TeamAdminBody> {

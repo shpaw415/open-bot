@@ -199,6 +199,8 @@ export function setTeamOpenAiOauth(
 
 export function clearTeamOpenAiOauth(db: Db): void {
   db.setSetting(OPENAI_OAUTH_KEY, "")
+  db.setSetting("sub_usage_state:team", "")
+  db.setSetting("sub_usage_latches:team", "")
   catalogs.delete(db)
 }
 
@@ -601,6 +603,7 @@ export type OpenAiBrokerOptions = {
   endpoint?: string
   issuer?: string
   now?: () => number
+  onRateLimitHeaders?: (headers: Headers) => void
 }
 
 export async function handleOpenAiBroker(
@@ -668,6 +671,11 @@ export async function handleOpenAiBroker(
         forceAfterAccess: token.access,
       })
       upstream = await forward(token)
+    }
+    try {
+      options.onRateLimitHeaders?.(upstream.headers)
+    } catch {
+      // rate-limit telemetry must never fail a live broker response
     }
     if (!upstream.ok) {
       const errorHeaders = new Headers()

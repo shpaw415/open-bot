@@ -14,6 +14,7 @@ export type NoticeKind =
   | "hardware"
   | "permission"
   | "question"
+  | "subscription"
 
 type PluginDestination = {
   command?: string
@@ -377,5 +378,91 @@ export function noticeFromQuestionEvent(
     title: `L’agent attend toujours votre réponse : ${heading}`,
     body: "Répondez à la demande pour reprendre le travail — dans la conversation, ou sous la cloche (À traiter).",
     sessionId,
+  }
+}
+
+export type SubscriptionNoticeProps = {
+  provider?: unknown
+  label?: unknown
+  scope?: unknown
+  window?: unknown
+  remainingPercent?: unknown
+  usedPercent?: unknown
+  resetsAt?: unknown
+}
+
+/**
+ * Subscription limit alert (`subscription.notice`) → notice when a 5-hour or
+ * weekly window reaches ≤ 5% remaining. Links to Config → Services IA.
+ */
+export function noticeFromSubscriptionEvent(
+  props: SubscriptionNoticeProps | undefined,
+  id: string,
+  now = Date.now(),
+): NoticeInput {
+  const provider =
+    typeof props?.provider === "string" && props.provider.trim()
+      ? props.provider.trim()
+      : "subscription"
+  const label =
+    typeof props?.label === "string" && props.label.trim()
+      ? props.label.trim().slice(0, 80)
+      : provider
+  const scope = props?.scope === "team" ? "team" : "personal"
+  const win = props?.window === "weekly" ? "weekly" : "five_hour"
+  const winShort = win === "weekly" ? "7 j" : "5 h"
+  const winLabel = win === "weekly" ? "hebdomadaire (7 j)" : "de 5 heures"
+  const remaining =
+    typeof props?.remainingPercent === "number" &&
+    Number.isFinite(props.remainingPercent)
+      ? Math.max(0, Math.min(100, props.remainingPercent))
+      : null
+  const resetsAt =
+    typeof props?.resetsAt === "number" &&
+    Number.isFinite(props.resetsAt) &&
+    props.resetsAt > 0
+      ? props.resetsAt
+      : null
+  const remLabel =
+    remaining === null
+      ? null
+      : remaining > 0 && remaining < 5 && Math.abs(remaining % 1) >= 0.05
+        ? `${remaining.toFixed(1).replace(".", ",")} %`
+        : `${Math.round(remaining)} %`
+  const scopePrefix = scope === "team" ? "Abonnement d’équipe · " : ""
+  const exhausted = remaining !== null && remaining <= 0
+  const title = exhausted
+    ? `Limite atteinte · ${label} (${winShort})`
+    : remLabel
+      ? `Alerte abonnement · ${label} (${winShort}) — ${remLabel} restant`
+      : `Alerte abonnement · ${label} (${winShort}) — limite presque atteinte`
+  let resetText = ""
+  if (resetsAt) {
+    const resetDate = new Date(resetsAt)
+    const sameDay = resetDate.toDateString() === new Date(now).toDateString()
+    resetText = sameDay
+      ? ` Réinitialisation prévue à ${resetDate.toLocaleTimeString("fr-CA", {
+          hour: "2-digit",
+          minute: "2-digit",
+        })}.`
+      : ` Réinitialisation prévue le ${resetDate.toLocaleString("fr-CA", {
+          day: "numeric",
+          month: "short",
+          hour: "2-digit",
+          minute: "2-digit",
+        })}.`
+  }
+  const body = exhausted
+    ? `${scopePrefix}Votre limite ${winLabel} pour ${label} est épuisée.${resetText} Changez de modèle ou attendez la réinitialisation.`
+    : remLabel
+      ? `${scopePrefix}Il reste ${remLabel} sur votre limite ${winLabel} pour ${label}.${resetText}`
+      : `${scopePrefix}Votre limite ${winLabel} pour ${label} est presque atteinte.${resetText}`
+  return {
+    id,
+    kind: "subscription",
+    title,
+    body,
+    href: "/config/providers",
+    dedupeKey: `sub:${scope}:${provider}:${win}:${resetsAt ?? "x"}`,
   }
 }

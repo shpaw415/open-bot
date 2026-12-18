@@ -1,0 +1,561 @@
+/* Subscription 5-hour & weekly usage meters, composer pill, and portaled popover */
+
+:root {
+  --ob-sub-warn-fg: var(--ob-warning);
+  --ob-sub-crit-fg: var(--ob-danger);
+  --ob-sub-warn-bg: color-mix(in srgb, var(--ob-warning) 10%, var(--ob-surface));
+  --ob-sub-crit-bg: color-mix(in srgb, var(--ob-danger) 10%, var(--ob-surface));
+  --ob-sub-pop-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.18);
+}
+
+html[data-theme="light"] {
+  --ob-sub-warn-fg: color-mix(in srgb, var(--ob-warning) 82%, var(--ob-text));
+  --ob-sub-crit-fg: color-mix(in srgb, var(--ob-danger) 82%, var(--ob-text));
+  --ob-sub-warn-bg: color-mix(in srgb, var(--ob-warning) 8%, var(--ob-surface));
+  --ob-sub-crit-bg: color-mix(in srgb, var(--ob-danger) 8%, var(--ob-surface));
+  --ob-sub-pop-shadow:
+    0 12px 28px rgba(15, 23, 42, 0.14),
+    0 2px 6px rgba(15, 23, 42, 0.08);
+}
+
+.ob-sub-pill-wrap {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* Higher specificity selector ensures composer button rules in app.css never
+   flatten border-radius or inflate horizontal width on desktop. */
+.ob-sub-pill,
+.ob-chat-paper .ob-composer-row .ob-sub-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  min-width: auto;
+  width: auto;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--ob-border);
+  background: var(--ob-surface);
+  color: var(--ob-text-2);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    border-color 0.16s ease,
+    background-color 0.16s ease,
+    color 0.16s ease,
+    box-shadow 0.16s ease;
+}
+
+.ob-sub-pill:hover,
+.ob-chat-paper .ob-composer-row .ob-sub-pill:hover {
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+  border-color: color-mix(in srgb, var(--ob-accent) 45%, var(--ob-border));
+}
+
+.ob-sub-pill:focus-visible,
+.ob-chat-paper .ob-composer-row .ob-sub-pill:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+
+.ob-sub-pill[data-tone="warning"],
+.ob-chat-paper .ob-composer-row .ob-sub-pill[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--ob-warning) 55%, var(--ob-border));
+  background: var(--ob-sub-warn-bg);
+  color: var(--ob-text);
+}
+
+.ob-sub-pill[data-tone="critical"],
+.ob-chat-paper .ob-composer-row .ob-sub-pill[data-tone="critical"] {
+  border-color: color-mix(in srgb, var(--ob-danger) 65%, var(--ob-border));
+  background: var(--ob-sub-crit-bg);
+  color: var(--ob-text);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ob-danger) 24%, transparent);
+}
+
+.ob-sub-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--ob-success);
+}
+
+.ob-sub-status-glyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ob-sub-status-glyph[data-tone="warning"] {
+  color: var(--ob-sub-warn-fg);
+}
+
+.ob-sub-status-glyph[data-tone="critical"] {
+  color: var(--ob-sub-crit-fg);
+}
+
+.ob-sub-pill-sep {
+  color: var(--ob-muted);
+}
+
+.ob-sub-pill-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ob-sub-pill-metric[data-tone="warning"] {
+  color: var(--ob-sub-warn-fg);
+}
+
+.ob-sub-pill-metric[data-tone="critical"] {
+  color: var(--ob-sub-crit-fg);
+}
+
+.ob-sub-pill-tag {
+  font-weight: 500;
+}
+
+.ob-sub-pill-chevron {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ob-text-2);
+  transition: transform 0.16s ease;
+  margin-left: -2px;
+}
+
+.ob-sub-pill[aria-expanded="true"] .ob-sub-pill-chevron {
+  transform: rotate(180deg);
+}
+
+/* Portaled popover card (escaped from composer overflow:hidden & containment) */
+
+.ob-sub-popover-root .MUI_Backdrop_Root {
+  background-color: transparent;
+}
+
+.ob-sub-popover-paper {
+  background: var(--ob-surface) !important;
+  color: var(--ob-text) !important;
+  border: 1px solid var(--ob-border);
+  border-radius: 14px !important;
+  box-shadow: var(--ob-sub-pop-shadow) !important;
+  overflow: hidden;
+}
+
+.ob-sub-popover {
+  width: min(352px, calc(100vw - 32px));
+  max-width: 100%;
+  max-height: min(460px, calc(100dvh - 32px));
+  overflow-y: auto;
+  padding: 14px 16px;
+  display: grid;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+  box-sizing: border-box;
+}
+
+.ob-sub-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ob-sub-pop-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ob-sub-pop-title strong {
+  font-size: 0.925rem;
+  font-weight: 650;
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ob-sub-pop-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.ob-sub-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ob-sub-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  width: fit-content;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.45;
+  letter-spacing: 0.01em;
+  background: var(--ob-elevated);
+  color: var(--ob-text-2);
+  border: 1px solid var(--ob-border);
+}
+
+.ob-sub-badge[data-tone="critical"] {
+  background: var(--ob-sub-crit-bg);
+  color: var(--ob-sub-crit-fg);
+  border-color: color-mix(in srgb, var(--ob-danger) 42%, transparent);
+}
+
+.ob-sub-badge[data-tone="warning"] {
+  background: var(--ob-sub-warn-bg);
+  color: var(--ob-sub-warn-fg);
+  border-color: color-mix(in srgb, var(--ob-warning) 42%, transparent);
+}
+
+.ob-sub-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ob-text-2);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.ob-sub-icon-btn:hover:not(:disabled) {
+  background: var(--ob-elevated);
+  color: var(--ob-text);
+}
+
+.ob-sub-icon-btn:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+
+.ob-sub-icon-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ob-sub-spin svg,
+.ob-sub-spin {
+  animation: ob-sub-spin 0.9s linear infinite;
+}
+
+@keyframes ob-sub-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Dual-window meter list (used in popover, Providers cards, Home, Admin) */
+
+.ob-sub-meters {
+  display: grid;
+  gap: 11px;
+}
+
+.ob-sub-meters.is-grid {
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 10px 14px;
+}
+
+.ob-sub-meter {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.ob-sub-meter-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8125rem;
+}
+
+.ob-sub-meter-label {
+  color: var(--ob-text-2);
+  font-weight: 550;
+}
+
+.ob-sub-meter-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ob-text);
+}
+
+.ob-sub-meter[data-tone="warning"] .ob-sub-meter-value {
+  color: var(--ob-sub-warn-fg);
+}
+
+.ob-sub-meter[data-tone="critical"] .ob-sub-meter-value {
+  color: var(--ob-sub-crit-fg);
+}
+
+/* Progress track showing remaining capacity + crisp 5% alert tick */
+
+.ob-sub-track {
+  position: relative;
+  height: 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ob-text) 11%, transparent);
+  overflow: hidden;
+}
+
+.ob-sub-meter[data-exhausted="true"] .ob-sub-track {
+  background: color-mix(in srgb, var(--ob-danger) 18%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ob-danger) 55%, transparent);
+}
+
+.ob-sub-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ob-success);
+  transition: width 0.35s ease, background-color 0.2s ease;
+}
+
+.ob-sub-fill.is-nonzero {
+  min-width: 6px;
+}
+
+.ob-sub-meter[data-tone="warning"] .ob-sub-fill {
+  background: var(--ob-warning);
+}
+
+.ob-sub-meter[data-tone="critical"] .ob-sub-fill {
+  background: var(--ob-danger);
+}
+
+.ob-sub-meter[data-reset="true"] .ob-sub-fill {
+  background: color-mix(in srgb, var(--ob-accent) 28%, transparent);
+}
+
+.ob-sub-threshold-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--ob-danger);
+  box-shadow: 0 0 0 1px var(--ob-surface);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.ob-sub-meter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.725rem;
+  color: var(--ob-text-2);
+  line-height: 1.35;
+  flex-wrap: wrap;
+}
+
+.ob-sub-reset-note {
+  color: var(--ob-accent);
+  font-weight: 600;
+}
+
+.ob-sub-alert-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--ob-danger) 42%, transparent);
+  background: var(--ob-sub-crit-bg);
+  color: var(--ob-sub-crit-fg);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  font-weight: 550;
+}
+
+.ob-sub-error-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--ob-warning) 45%, transparent);
+  background: var(--ob-sub-warn-bg);
+  color: var(--ob-sub-warn-fg);
+  font-size: 0.75rem;
+  line-height: 1.35;
+}
+
+.ob-sub-threshold-legend {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.7rem;
+  color: var(--ob-text-2);
+}
+
+.ob-sub-legend-swatch {
+  display: inline-block;
+  width: 2px;
+  height: 10px;
+  border-radius: 1px;
+  background: var(--ob-danger);
+  flex-shrink: 0;
+}
+
+.ob-sub-pop-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--ob-border);
+  font-size: 0.725rem;
+  color: var(--ob-text-2);
+}
+
+.ob-sub-link-btn {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--ob-accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ob-sub-link-btn:hover {
+  background: color-mix(in srgb, var(--ob-accent) 10%, transparent);
+}
+
+.ob-sub-link-btn:focus-visible {
+  outline: 2px solid var(--ob-accent);
+  outline-offset: 2px;
+}
+
+/* Inline usage panel inside Config → Providers connected card */
+
+.ob-sub-provider-strip {
+  width: 100%;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--ob-border);
+  display: grid;
+  gap: 8px;
+}
+
+.ob-sub-provider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ob-provider-row.is-connected.is-exhausted {
+  border-color: color-mix(in srgb, var(--ob-danger) 55%, var(--ob-border));
+}
+
+/* Dashboard subscription usage card */
+
+.ob-sub-dash-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+}
+
+.ob-sub-dash-card {
+  background: var(--ob-surface);
+  border: 1px solid var(--ob-border);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: grid;
+  gap: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-sub-dash-card[data-tone="critical"] {
+  border-color: color-mix(in srgb, var(--ob-danger) 48%, var(--ob-border));
+}
+
+.ob-sub-dash-card[data-tone="warning"] {
+  border-color: color-mix(in srgb, var(--ob-warning) 45%, var(--ob-border));
+}
+
+.ob-sub-dash-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.ob-sub-dash-head strong {
+  flex: 1 1 110px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+/* Coarse pointer (touch) — adhere to 44px minimum target size */
+@media (pointer: coarse) {
+  .ob-sub-pill,
+  .ob-chat-paper .ob-composer-row .ob-sub-pill {
+    min-height: 44px;
+    padding: 6px 11px;
+  }
+  .ob-sub-icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+  .ob-sub-link-btn {
+    min-height: 44px;
+    padding-inline: 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ob-sub-spin,
+  .ob-sub-spin svg,
+  .ob-sub-fill,
+  .ob-sub-pill-chevron {
+    animation: none !important;
+    transition: none !important;
+  }
+}

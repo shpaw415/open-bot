@@ -67,6 +67,7 @@ import {
   markNoticesForSession,
   type NoticeItem,
 } from "./notices"
+import { resetSubscriptionUsageStore } from "./subscription-usage"
 import { openNotifiedThread, setNoticeFocus } from "./notify"
 import { PluginSurfaces } from "./PluginSurfaces"
 import { pluginActionsOf, pluginActionUrl, runTarget } from "./plugin-actions"
@@ -880,6 +881,7 @@ function Shell({
   useEffect(() => {
     if (!me.id) return
     clearNotices()
+    resetSubscriptionUsageStore()
     setActiveNotice(null)
   }, [me.id])
 
