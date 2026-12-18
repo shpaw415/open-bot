@@ -531,7 +531,7 @@ test("only the mounted frame discovers host actions and accesses scoped JSON", a
     await view.send({ type: "ob-ready" })
     expect(view.posted.find(m => m.type === "ob-capabilities")?.capabilities).toEqual([
       "modal", "modal.open", "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
-      "apps", "apps.request", "apps.handle", "apps.list", "apps.open", "apps.embed", "apps.render",
+      "apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents", "apps.list", "apps.open", "apps.embed", "apps.render",
       "storage", "storage.get", "storage.set", "storage.remove", "storage.keys",
       "window.open", "window.focus", "window.save", "window.restore", "window.status", "window.close",
       "pane.close", "pane.navigate", "pane.setWidth", "pane",

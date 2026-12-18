@@ -29,7 +29,15 @@
 // Values a header can carry whatever the thread's title holds: UTF-8,
 // percent-encoded, bounded.
 import { NAV_DOM_FRAME_IIFE } from "@open-bot/nav-dom/frame-bundle"
-import { APP_PARAMS_MAX_BYTES, PLUGIN_API_VERSION } from "@open-bot/plugin-kit"
+import {
+  APP_PARAMS_MAX_BYTES,
+  INTENT_FORMATS,
+  INTENT_KINDS,
+  INTENT_MIME_FORMATS,
+  INTENT_MIME_PATTERN,
+  INTENT_OFFERS_MAX,
+  PLUGIN_API_VERSION,
+} from "@open-bot/plugin-kit"
 import type { ResolvedThreadContext } from "./viking-projects"
 
 export const THREAD_HEADER = "x-open-bot-thread"
@@ -388,7 +396,7 @@ var hostCapabilities = new Set([
   "modal", "modal.open", "modal.getData", "modal.submit", "modal.close",
   "vault", "vault.request",
   "user", "user.presence", "presence", "fab", "fab.update", "fab.hide", "fab.show", "fab.reset",
-  "apps", "apps.request", "apps.handle", "apps.list", "apps.open", "apps.embed", "apps.render",
+  "apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents", "apps.list", "apps.open", "apps.embed", "apps.render",
   "voice", "voice.availability", "voice.start",
   "ui", "ui.state", "ui.read", "ui.wait", "ui.navigate", "ui.click", "ui.type", "ui.select", "ui.scroll", "ui.key", "ui.release",
   "images", "images.list", "images.read", "images.onChange",
@@ -589,8 +597,88 @@ function agentDraft(task, input, options) {
   return api.agent.request(agentString(text, 8000), { resultType: resultType });
 }
 var intentHandlers = new Map();
+var INTENT_KIND_SET = new Set(${JSON.stringify(INTENT_KINDS)});
+var INTENT_FORMAT_SET = new Set(${JSON.stringify(INTENT_FORMATS)});
+var INTENT_MIME_FORMAT_SET = new Set(${JSON.stringify(INTENT_MIME_FORMATS)});
+var INTENT_MIME_RE = new RegExp(${JSON.stringify(INTENT_MIME_PATTERN.source)});
+var INTENT_OFFERS_MAX = ${INTENT_OFFERS_MAX};
 function validIntent(name) {
-  return typeof name === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(name);
+  return typeof name === "string" && INTENT_KIND_SET.has(name);
+}
+function isPlainObj(v) {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+  var p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+}
+function hasOnly(obj, allowed) {
+  var set = new Set(allowed);
+  var keys = Object.keys(obj);
+  for (var i = 0; i < keys.length; i++) if (!set.has(keys[i])) return false;
+  return true;
+}
+function normalizeIntentFormats(raw) {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > INTENT_FORMAT_SET.size) throw failure("invalid_request");
+  var seen = new Set();
+  var out = [];
+  for (var i = 0; i < raw.length; i++) {
+    var entry = raw[i];
+    if (typeof entry === "string") {
+      if (!INTENT_FORMAT_SET.has(entry) || seen.has(entry)) throw failure("invalid_request");
+      seen.add(entry);
+      out.push({ format: entry });
+      continue;
+    }
+    if (!isPlainObj(entry) || !hasOnly(entry, ["format", "mimeTypes"])) throw failure("invalid_request");
+    if (typeof entry.format !== "string" || !INTENT_FORMAT_SET.has(entry.format) || seen.has(entry.format)) throw failure("invalid_request");
+    var spec = { format: entry.format };
+    if (entry.mimeTypes !== undefined) {
+      if (!INTENT_MIME_FORMAT_SET.has(entry.format)) throw failure("invalid_request");
+      if (!Array.isArray(entry.mimeTypes) || entry.mimeTypes.length === 0 || entry.mimeTypes.length > 16) throw failure("invalid_request");
+      var mimes = [];
+      for (var j = 0; j < entry.mimeTypes.length; j++) {
+        var m = entry.mimeTypes[j];
+        if (typeof m !== "string" || !INTENT_MIME_RE.test(m) || mimes.includes(m)) throw failure("invalid_request");
+        mimes.push(m);
+      }
+      spec.mimeTypes = mimes;
+    }
+    seen.add(entry.format);
+    out.push(spec);
+  }
+  return out;
+}
+function normalizeIntentSpec(intent, rawSpec) {
+  if (!isPlainObj(rawSpec)) throw failure("invalid_request");
+  var allowed = intent === "data.pick"
+    ? ["description", "produces"]
+    : (intent === "data.open" || intent === "data.import")
+      ? ["description", "accepts"]
+      : ["description", "accepts", "produces"];
+  if (!hasOnly(rawSpec, allowed)) throw failure("invalid_request");
+  var out = {};
+  if (rawSpec.description !== undefined) {
+    if (typeof rawSpec.description !== "string" || !rawSpec.description.trim() || rawSpec.description.length > 160) throw failure("invalid_request");
+    out.description = rawSpec.description.trim();
+  }
+  if (intent !== "data.pick") out.accepts = normalizeIntentFormats(rawSpec.accepts);
+  if (intent === "data.pick" || intent === "data.convert") out.produces = normalizeIntentFormats(rawSpec.produces);
+  else if (intent === "data.edit" && rawSpec.produces !== undefined) out.produces = normalizeIntentFormats(rawSpec.produces);
+  return out;
+}
+function normalizeIntentPayloadClient(raw) {
+  if (!isPlainObj(raw) || !hasOnly(raw, ["format", "data"])) throw failure("invalid_request");
+  if (typeof raw.format !== "string" || !INTENT_FORMAT_SET.has(raw.format) || !isPlainObj(raw.data)) throw failure("invalid_request");
+  return { format: raw.format, data: intentJson(raw.data) };
+}
+function normalizeFormatFilter(raw) {
+  if (typeof raw === "string") {
+    if (!INTENT_FORMAT_SET.has(raw)) throw failure("invalid_request");
+    return raw;
+  }
+  if (!isPlainObj(raw) || !hasOnly(raw, ["format", "mime"])) throw failure("invalid_request");
+  if (typeof raw.format !== "string" || !INTENT_MIME_FORMAT_SET.has(raw.format)) throw failure("invalid_request");
+  if (raw.mime !== undefined && (typeof raw.mime !== "string" || !INTENT_MIME_RE.test(raw.mime))) throw failure("invalid_request");
+  return raw.mime !== undefined ? { format: raw.format, mime: raw.mime } : { format: raw.format };
 }
 function intentJson(value, ancestors = new Set(), checked = new Set()) {
   if (value === null || typeof value === "string" || typeof value === "boolean" || Number.isFinite(value)) return value;
@@ -615,9 +703,22 @@ async function receiveIntent(data) {
   var token = data.token;
   if (typeof token !== "string" || !token) return;
   try {
-    var handler = intentHandlers.get(data.intent);
-    if (handler) {
-      var value = intentJson(await handler(intentJson(data.input)));
+    var current = intentHandlers.get(data.intent);
+    // Ignore a queued delivery if the handler has since been replaced.
+    if (current && current.id === data.registration) {
+      var ctxObj = {
+        intent: data.intent,
+        from: typeof data.from === "string" ? data.from : "",
+        fromPluginId: typeof data.fromPluginId === "string" ? data.fromPluginId : "",
+      };
+      if (Array.isArray(data.returns)) {
+        ctxObj.returns = Object.freeze(data.returns.map(function (s) {
+          return Object.freeze(s && Array.isArray(s.mimeTypes) ? { format: s.format, mimeTypes: Object.freeze(s.mimeTypes.slice()) } : { format: s.format });
+        }));
+      }
+      var input = intentJson(data.input);
+      var handler = current.handler;
+      var value = intentJson(await handler(input, Object.freeze(ctxObj)));
       if (!say({ type: "apps-result", token: token, ok: true, value: value })) return;
     }
   } catch (_) { /* Handler errors are private to this frame. */ }
@@ -1218,23 +1319,86 @@ var api = {
     status: function (command, label, progress) { return call("pane-status", {command:command,label:label,progress:progress}); },
   },
   apps: {
-    handle: function (intent, handler) {
+    handle: function (intent, spec, handler) {
       if (isEmbedded) throw failure("unavailable", "Unavailable in embedded mode");
-      if (!validIntent(intent) || typeof handler !== "function" ||
-          (!intentHandlers.has(intent) && intentHandlers.size >= 64)) throw failure("invalid_request");
-      var registration = function (input) { return handler(input); };
+      if (!validIntent(intent) || typeof handler !== "function") throw failure("invalid_request");
+      var cleanSpec = normalizeIntentSpec(intent, spec);
+      var id = crypto.getRandomValues(new Uint32Array(4)).join("-");
+      var registration = { handler: handler, id: id };
+      var error = say({ type: "apps-register", intent: intent, registration: id, spec: cleanSpec });
+      if (error) throw error;
       intentHandlers.set(intent, registration);
-      say({ type: "apps-register", intent: intent });
       return function () {
         if (intentHandlers.get(intent) !== registration) return;
         intentHandlers.delete(intent);
-        say({ type: "apps-unregister", intent: intent });
+        say({ type: "apps-unregister", intent: intent, registration: id });
       };
     },
+    listIntents: async function (filter) {
+      if (isEmbedded) throw failure("unavailable", "Unavailable in embedded mode");
+      var clean = {};
+      if (filter !== undefined) {
+        if (!isPlainObj(filter) || !hasOnly(filter, ["intent", "accepts", "produces", "pluginId", "app"])) throw failure("invalid_request");
+        if (filter.intent !== undefined) {
+          if (!validIntent(filter.intent)) throw failure("invalid_request");
+          clean.intent = filter.intent;
+        }
+        if (filter.accepts !== undefined) clean.accepts = normalizeFormatFilter(filter.accepts);
+        if (filter.produces !== undefined) clean.produces = normalizeFormatFilter(filter.produces);
+        if (filter.pluginId !== undefined) {
+          if (typeof filter.pluginId !== "string" || !filter.pluginId.trim() || filter.pluginId.length > 128) throw failure("invalid_request");
+          clean.pluginId = filter.pluginId.trim();
+        }
+        if (filter.app !== undefined) {
+          if (typeof filter.app !== "string" || !filter.app.trim() || filter.app.length > 192 || !filter.app.includes(":")) throw failure("invalid_request");
+          clean.app = filter.app.trim();
+        }
+      }
+      return call("apps-list-intents", { filter: clean });
+    },
     request: async function (request) {
-      var intent = request?.intent;
+      if (isEmbedded) throw failure("unavailable", "Unavailable in embedded mode");
+      if (!isPlainObj(request)) throw failure("invalid_request");
+      var intent = request.intent;
       if (!validIntent(intent)) throw failure("invalid_request");
-      return intentJson(await call("apps-request", { intent: intent, input: intentJson(request.input) }, 65000));
+      var clean = { intent: intent };
+      if (request.target !== undefined) {
+        if (typeof request.target !== "string" || !request.target.trim() || request.target.length > 192 || !request.target.includes(":")) throw failure("invalid_request");
+        clean.target = request.target.trim();
+      }
+      if (intent === "data.pick") {
+        if (!hasOnly(request, ["intent", "prompt", "returns", "target"])) throw failure("invalid_request");
+        if (request.prompt !== undefined) {
+          if (typeof request.prompt !== "string" || request.prompt.length > 200) throw failure("invalid_request");
+          clean.prompt = request.prompt;
+        }
+        clean.returns = normalizeIntentFormats(request.returns);
+      } else {
+        var allowed = (intent === "data.open" || intent === "data.import")
+          ? ["intent", "payload", "offers", "target"]
+          : ["intent", "payload", "offers", "returns", "target"];
+        if (!hasOnly(request, allowed)) throw failure("invalid_request");
+        var hasPayload = request.payload !== undefined;
+        var hasOffers = request.offers !== undefined;
+        if (hasPayload === hasOffers) throw failure("invalid_request");
+        if (hasPayload) {
+          clean.payload = normalizeIntentPayloadClient(request.payload);
+        } else {
+          if (!Array.isArray(request.offers) || request.offers.length === 0 || request.offers.length > INTENT_OFFERS_MAX) throw failure("invalid_request");
+          var seenOffers = new Set();
+          var cleanOffers = [];
+          for (var i = 0; i < request.offers.length; i++) {
+            var item = normalizeIntentPayloadClient(request.offers[i]);
+            if (seenOffers.has(item.format)) throw failure("invalid_request");
+            seenOffers.add(item.format);
+            cleanOffers.push(item);
+          }
+          clean.offers = cleanOffers;
+        }
+        if (intent === "data.convert") clean.returns = normalizeIntentFormats(request.returns);
+        else if (intent === "data.edit" && request.returns !== undefined) clean.returns = normalizeIntentFormats(request.returns);
+      }
+      return intentJson(await call("apps-request", { request: clean }, 65000));
     },
     list: async function (filter) {
       var clean = {};

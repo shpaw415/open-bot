@@ -334,6 +334,10 @@ function host(cfg: {
       "window.restore",
       "window.status",
       "apps",
+      "apps.handle",
+      "apps.intents.v2",
+      "apps.listIntents",
+      "apps.request",
       "apps.list",
       "apps.open",
       "apps.embed",
@@ -532,6 +536,12 @@ function host(cfg: {
         pushControl({ path: currentPath }, true)
         queueMicrotask(reload)
         return { ok: true as const }
+      }
+      case "apps-list-intents": {
+        return { ok: true as const, value: [] }
+      }
+      case "apps-request": {
+        return fail("apps_unavailable", "No peer split-view intent receiver in single-plugin simulator")
       }
       case "apps-list": {
         const filter =

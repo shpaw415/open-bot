@@ -322,40 +322,101 @@ const SEARCH =
   "?obthread=ses_1&obtitle=Notes%20de%20r%C3%A9union&obpersona=Assistant&obaction=open-board&obplugin=notes-pro"
 
 describe("the plugin frame bridge (window.openbot)", () => {
-  test("intent subscriptions replace safely and return only JSON or a private failure", async () => {
+  test("strict intent subscriptions, discovery, and requests enforce closed intents/formats and pass context", async () => {
     const { api, posted, answer, reply } = run(SEARCH, false)
-    const intent = "notes.pick"
-    const input = { ids: [1, null] }
-    const event = { source: "open-bot-shell", type: "ob-intent", token: "one", intent, input }
+    const intent = "data.import" as const
+    const payload = { format: "text/markdown" as const, data: { markdown: "# Draft", title: "Note" } }
+    const spec = { accepts: ["text/markdown", "text/plain"] } as const
     const frame = { source: "open-bot-frame", target: "*" }
-    const stale = api.apps.handle(intent, () => false)
-    const off = api.apps.handle(intent, async (data) => ({ data }))
+    const stale = api.apps.handle(intent, spec, () => ({ ok: true, count: 0 }))
+    const receivedCtx: unknown[] = []
+    const off = api.apps.handle(intent, spec, async (data, ctx) => {
+      receivedCtx.push(ctx)
+      return { ok: true, count: 1, summary: data.format }
+    })
     stale()
-    expect(posted.at(-1)).toEqual({ ...frame, type: "apps-register", intent })
-    const pending = api.apps.request({ intent, input })
-    expect(posted.at(-1)).toEqual({ ...frame, type: "apps-request", id: expect.any(String), intent, input })
+    const event = {
+      registration: posted.at(-1)?.registration,
+      source: "open-bot-shell",
+      type: "ob-intent",
+      token: "one",
+      intent,
+      from: "sender:main",
+      fromPluginId: "sender",
+      input: payload,
+    }
+    expect(posted.at(-1)).toEqual({
+      ...frame,
+      registration: expect.any(String),
+      type: "apps-register",
+      intent,
+      spec: { accepts: [{ format: "text/markdown" }, { format: "text/plain" }] },
+    })
+
+    // Discovery via apps.listIntents
+    const listPending = api.apps.listIntents({ intent, accepts: "text/markdown" })
+    expect(posted.at(-1)).toEqual({
+      ...frame,
+      type: "apps-list-intents",
+      id: expect.any(String),
+      filter: { intent, accepts: "text/markdown" },
+    })
+    reply("apps-list-intents", [])
+    expect(await listPending).toEqual([])
+
+    // Multi-format request with offers
+    const offers = [
+      { format: "text/markdown" as const, data: { markdown: "# Draft" } },
+      { format: "text/plain" as const, data: { text: "Draft" } },
+    ]
+    const pending = api.apps.request({ intent, offers })
+    expect(posted.at(-1)).toEqual({
+      ...frame,
+      type: "apps-request",
+      id: expect.any(String),
+      request: { intent, offers },
+    })
     answer({ ...event, source: "other" })
     answer(event)
     await Promise.resolve()
+    expect(receivedCtx).toEqual([{ intent, from: "sender:main", fromPluginId: "sender" }])
     expect(posted.filter(m => m.type === "apps-result")).toEqual([
-      { ...frame, type: "apps-result", token: "one", ok: true, value: { data: input } },
+      {
+        ...frame,
+        type: "apps-result",
+        token: "one",
+        ok: true,
+        value: { ok: true, count: 1, summary: "text/markdown" },
+      },
     ])
-    reply("apps-request", { chosen: 1 })
-    expect(await pending).toEqual({ chosen: 1 })
+    reply("apps-request", { ok: true, count: 1 })
+    expect(await pending).toEqual({ ok: true, count: 1 })
     off()
     off()
-    expect(posted.filter(m => m.type === "apps-unregister")).toEqual([{ ...frame, type: "apps-unregister", intent }])
+    expect(posted.filter(m => m.type === "apps-unregister")).toEqual([{ ...frame, type: "apps-unregister", intent, registration: event.registration }])
     answer({ ...event, token: "missing" })
-    api.apps.handle(intent, async () => { throw new Error("private") })
-    answer({ ...event, token: "error" })
-    api.apps.handle(intent, () => NaN)
-    answer({ ...event, token: "invalid" })
+    api.apps.handle(intent, spec, async () => { throw new Error("private") })
+    answer({ ...event, registration: posted.at(-1)?.registration, token: "error" })
+    api.apps.handle(intent, spec, (() => NaN) as unknown as () => { ok: true })
+    answer({ ...event, registration: posted.at(-1)?.registration, token: "invalid" })
     await Promise.resolve()
     expect(posted.filter(m => m.ok === false)).toEqual(["missing", "error", "invalid"].map(token =>
       ({ ...frame, type: "apps-result", token, ok: false })))
-    const cycle: Record<string, never>[] = []
-    Object.assign(cycle, { 0: cycle })
-    await expect(api.apps.request({ intent, input: cycle })).rejects.toMatchObject({ code: "invalid_request" })
+
+    // Reject custom intent names, invalid formats, duplicate offers, and cycles locally
+    const rawApps = api.apps as unknown as {
+      handle: (...args: unknown[]) => unknown
+      request: (req: unknown) => Promise<unknown>
+    }
+    expect(() => rawApps.handle("notes.custom", spec, () => ({ ok: true }))).toThrow()
+    expect(() => rawApps.handle("data.import", { accepts: ["custom/x"] }, () => ({ ok: true }))).toThrow()
+    await expect(rawApps.request({ intent: "notes.custom", payload })).rejects.toMatchObject({ code: "invalid_request" })
+    await expect(rawApps.request({ intent, offers: [payload, payload] })).rejects.toMatchObject({ code: "invalid_request" })
+    const cycle: Record<string, unknown> = {}
+    cycle.self = cycle
+    await expect(
+      rawApps.request({ intent, payload: { format: "data/json", data: { value: cycle } } }),
+    ).rejects.toMatchObject({ code: "invalid_request" })
   })
 
   test("agent helpers derive availability, quote inputs and await reviewed receipts", async () => {
@@ -401,7 +462,7 @@ describe("the plugin frame bridge (window.openbot)", () => {
     for (const name of ["system.info", "theme.onChange", "lifecycle.on", "window.state"]) {
       expect(api.supports(name)).toBe(true)
     }
-    const names = ["apps", "apps.request", "apps.handle", "storage", "storage.get", "agent.request", "resources.share", "window.save", "images.read", "pane.close"]
+    const names = ["apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents", "storage", "storage.get", "agent.request", "resources.share", "window.save", "images.read", "pane.close"]
     const message = { type: "ob-capabilities", source: "open-bot-shell" }
     const pending = api.system.info()
     answer({ ...message, source: "other", capabilities: names })
@@ -1769,7 +1830,12 @@ describe("thread context headers", () => {
     await expect(child.api.apps.list()).rejects.toMatchObject({
       code: "unavailable",
     })
-    expect(() => child.api.apps.handle("x.y", () => ({}))).toThrow()
+    await expect(child.api.apps.listIntents()).rejects.toMatchObject({
+      code: "unavailable",
+    })
+    expect(() =>
+      child.api.apps.handle("data.open", { accepts: ["text/plain"] }, () => ({ ok: true })),
+    ).toThrow()
     expect(child.posted.length).toBe(postsBeforeRpc)
   })
 
@@ -2042,4 +2108,38 @@ describe("thread context headers", () => {
     })
     handle.destroy()
   })
+})
+
+test("a queued intent cannot run a replacement handler even before the shell sees the change", async () => {
+  const { api, posted, answer } = run(SEARCH, false)
+  const intent = "data.open"
+  api.apps.handle(intent, { accepts: ["text/plain"] }, () => ({ ok: true }))
+  const registration = posted.at(-1)?.registration
+  let called = false
+  api.apps.handle(intent, { accepts: ["text/csv"] }, () => {
+    called = true
+    return { ok: true }
+  })
+  expect(posted.at(-1)?.registration).not.toBe(registration)
+  for (const id of [registration, undefined]) {
+    answer({ source: "open-bot-shell", type: "ob-intent", token: "late", intent,
+      registration: id, input: { format: "text/plain", data: { text: "draft" } } })
+    await Promise.resolve()
+    expect(posted.at(-1)).toMatchObject({ type: "apps-result", token: "late", ok: false })
+  }
+  expect(called).toBe(false)
+})
+
+test("only declared handlers and canonical requests reach the shell", async () => {
+  const { api, posted } = run(SEARCH, false)
+  const count = posted.length
+  for (const intent of ["notes.create", "data.import"] as const) {
+    // @ts-expect-error Handlers must declare the supported formats.
+    expect(() => api.apps.handle(intent, () => ({ ok: true }))).toThrow()
+    // @ts-expect-error Requests cannot carry arbitrary JSON input.
+    await expect(api.apps.request({ intent, input: { title: "Draft" } })).rejects.toMatchObject({
+      code: "invalid_request",
+    })
+  }
+  expect(posted).toHaveLength(count)
 })

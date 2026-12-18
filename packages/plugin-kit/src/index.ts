@@ -1,4 +1,5 @@
 export * from "./database"
+export * from "./intents"
 export * from "./manifest"
 export * from "./shell"
 export * from "./stack"

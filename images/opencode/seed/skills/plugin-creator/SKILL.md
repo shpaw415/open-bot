@@ -21,6 +21,7 @@ You build plugins the token-cheap way: reuse first, clarify unclear aspects once
 | Building a dashboard page, UI theme, tour, or cards | `pages-theme.md` |
 | A chat action button, a page that needs the open conversation, or data the plugin keeps | `panels.md` |
 | Cross-plugin "Open with…", launching/embedding apps with arguments, or receiving files/URLs/formats (`openbot.apps`) | `apps-handoff.md` |
+| Cross-plugin data transfer via strict intents (`openbot.apps.handle` / `listIntents` / `request` — receivers & senders) | load the **`intent`** skill (single source of truth) |
 | A payload near the security-review window, or the page needs a vendor renderer | `payloads.md` |
 | 4. Review council before execution — Security, Good practices, UI/UX (dashboard or textbox buttons/renderers), Directive (follows `DIRECTIVE.md`) | `review.md` |
 | 5. Test the approved revision, including live dashboard landing and request-loop checks | `testing.md` |

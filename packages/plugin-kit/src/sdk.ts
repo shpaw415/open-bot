@@ -36,7 +36,10 @@ export type OpenBotErrorCode =
   | "rate_limited"
   | "expired"
   | "apps_unavailable"
-  | "apps_invalid" // apps.request intent validation failure
+  | "apps_failed" // Receiver failed privately
+  | "apps_invalid" // apps.request / apps.handle / apps.listIntents validation failure
+  | "apps_invalid_payload" // strict canonical intent payload or receipt validation failure
+  | "apps_unsupported_format" // live handler(s) exist for intent, but none match offered/return format(s)
   | "apps_busy"
   | "apps_cancelled" // apps.request intent cancelled by user
   | "apps_timeout" // apps.request intent timed out
@@ -105,13 +108,235 @@ export type VaultRequestReceipt = {
 }
 
 /**
- * Explicit desktop file reference passed inside cross-plugin `apps.request`
- * inputs, `apps.open` / `apps.embed` / `apps.render` `params`, or `extension`
+ * Explicit desktop file reference used in `file/ref` and `file/refs`
+ * payloads, `apps.open` / `apps.embed` / `apps.render` `params`, or `extension`
  * queries so the API distinguishes real file paths from plain strings and
  * verifies the file exists before forwarding (otherwise rejecting with
  * `code: "file_not_found"`, message `"the file does not exists"`).
  */
 export type FilepathRef = `filepath:/${string}`
+
+/** Closed canonical cross-plugin intent verbs. */
+export type IntentKind =
+  | "data.open"
+  | "data.import"
+  | "data.edit"
+  | "data.convert"
+  | "data.pick"
+
+/** Closed canonical cross-plugin data formats. */
+export type IntentFormat =
+  | "text/plain"
+  | "text/markdown"
+  | "text/html"
+  | "text/csv"
+  | "text/code"
+  | "data/table"
+  | "data/json"
+  | "link/url"
+  | "media/data-url"
+  | "file/ref"
+  | "file/refs"
+
+/** Canonical formats that support optional `mimeTypes` filtering. */
+export type IntentMimeFormat = "media/data-url" | "file/ref" | "file/refs"
+
+/** Non-MIME canonical formats (cannot declare `mimeTypes`). */
+export type IntentNonMimeFormat = Exclude<IntentFormat, IntentMimeFormat>
+
+/** Single desktop file reference inside `file/ref` or `file/refs`. */
+export type IntentFileRefItem = {
+  path: FilepathRef
+  mime?: string
+  filename?: string
+}
+
+/** Exact closed-key payload data shape per canonical format (host-enforced). */
+export type IntentDataMap = {
+  "text/plain": { text: string; title?: string }
+  "text/markdown": { markdown: string; title?: string }
+  "text/html": { html: string; title?: string }
+  "text/csv": {
+    csv: string
+    delimiter?: "," | ";" | "\t"
+    hasHeader?: boolean
+    title?: string
+  }
+  "text/code": { code: string; language?: string; filename?: string }
+  "data/table": {
+    columns: readonly string[]
+    rows: readonly (readonly (string | number | boolean | null)[])[]
+    title?: string
+  }
+  "data/json": { value: JsonValue; title?: string }
+  "link/url": { url: string; title?: string; description?: string }
+  "media/data-url": {
+    dataUrl: string
+    mime: string
+    filename?: string
+    alt?: string
+  }
+  "file/ref": IntentFileRefItem
+  "file/refs": { files: readonly IntentFileRefItem[] }
+}
+
+/** Strict canonical intent payload envelope. */
+export type IntentPayload<F extends IntentFormat = IntentFormat> = {
+  [K in F]: { format: K; data: IntentDataMap[K] }
+}[F]
+
+/** Normalized format capability returned by discovery (`apps.listIntents`) and `ctx.returns`. */
+export type IntentFormatSpec =
+  | { format: IntentNonMimeFormat; mimeTypes?: undefined }
+  | { format: IntentMimeFormat; mimeTypes?: readonly string[] }
+
+/** Shorthand or structured format declaration used in `accepts`, `produces`, and `returns`. */
+export type IntentFormatChoice =
+  | IntentFormat
+  | { readonly format: IntentNonMimeFormat }
+  | { readonly format: IntentMimeFormat; readonly mimeTypes?: readonly string[] }
+
+/** Extract the literal `IntentFormat` union from a list of `IntentFormatChoice` items. */
+export type IntentFormatOfChoice<C extends IntentFormatChoice> =
+  C extends IntentFormat
+    ? C
+    : C extends { readonly format: infer F extends IntentFormat }
+      ? F
+      : never
+
+/** Strict closed-key receipt returned by `data.open` and `data.import` handlers. */
+export type IntentReceipt = {
+  ok: true
+  count?: number
+  summary?: string
+}
+
+/** Handler registration options per canonical intent. */
+export type IntentHandlerSpec =
+  | { description?: string; accepts: readonly IntentFormatChoice[] }
+  | {
+      description?: string
+      accepts: readonly IntentFormatChoice[]
+      produces?: readonly IntentFormatChoice[]
+    }
+  | { description?: string; produces: readonly IntentFormatChoice[] }
+
+export type IntentSpecFor<
+  K extends IntentKind,
+  A extends readonly IntentFormatChoice[],
+  P extends readonly IntentFormatChoice[],
+> = K extends "data.pick"
+  ? { description?: string; produces: P }
+  : K extends "data.open" | "data.import"
+    ? { description?: string; accepts: A }
+    : K extends "data.convert"
+      ? { description?: string; accepts: A; produces: P }
+      : { description?: string; accepts: A; produces?: P }
+
+export type IntentHandlerFor<
+  K extends IntentKind,
+  A extends readonly IntentFormatChoice[],
+  P extends readonly IntentFormatChoice[],
+> = K extends "data.pick"
+  ? (
+      input: { prompt?: string },
+      context: IntentReturnContext,
+    ) =>
+      | IntentPayload<IntentFormatOfChoice<P[number]>>
+      | Promise<IntentPayload<IntentFormatOfChoice<P[number]>>>
+  : K extends "data.open" | "data.import"
+    ? (
+        payload: IntentPayload<IntentFormatOfChoice<A[number]>>,
+        context: IntentContext,
+      ) => IntentReceipt | Promise<IntentReceipt>
+    : (
+        payload: IntentPayload<IntentFormatOfChoice<A[number]>>,
+        context: IntentReturnContext,
+      ) =>
+        | IntentPayload<IntentFormatOfChoice<P[number]>>
+        | Promise<IntentPayload<IntentFormatOfChoice<P[number]>>>
+
+/** Metadata passed as the 2nd argument to `data.open` and `data.import` handlers. */
+export type IntentContext = {
+  readonly intent: IntentKind
+  /** Canonical app id "<pluginId>:<tabId>" of the calling plugin. */
+  readonly from: string
+  /** Plugin id of the calling plugin. */
+  readonly fromPluginId: string
+}
+
+/** Metadata passed as the 2nd argument to `data.edit`, `data.convert`, and `data.pick` handlers. */
+export type IntentReturnContext = IntentContext & {
+  /** Negotiated return formats acceptable to the caller (in caller preference order). */
+  readonly returns: readonly IntentFormatSpec[]
+}
+
+/** Filter for discovering live split-view intent handlers (`apps.listIntents`). */
+export type IntentListFilter = {
+  intent?: IntentKind
+  accepts?: IntentFormat | { format: IntentMimeFormat; mime?: string }
+  produces?: IntentFormat | { format: IntentMimeFormat; mime?: string }
+  pluginId?: string
+  app?: string
+}
+
+/** Live split-view intent handler descriptor returned by `apps.listIntents`. */
+export type IntentDescriptor = {
+  intent: IntentKind
+  /** Canonical app identifier "<pluginId>:<tabId>" of the live receiver. */
+  app: string
+  pluginId: string
+  tabId: string
+  title: string
+  description?: string
+  /** Accepted input formats in receiver preference order (`[]` for `data.pick`). */
+  accepts: readonly IntentFormatSpec[]
+  /** Produced output formats in receiver preference order (`[]` for `data.open`/`data.import`). */
+  produces: readonly IntentFormatSpec[]
+}
+
+export type IntentOpenOrImportRequest = {
+  intent: "data.open" | "data.import"
+  target?: string
+} & ({ payload: IntentPayload; offers?: undefined } | { offers: readonly IntentPayload[]; payload?: undefined })
+
+export type IntentEditRequestWithReturns<
+  R extends readonly IntentFormatChoice[] = readonly IntentFormatChoice[],
+> = {
+  intent: "data.edit"
+  returns: R
+  target?: string
+} & ({ payload: IntentPayload; offers?: undefined } | { offers: readonly IntentPayload[]; payload?: undefined })
+
+export type IntentEditRequestDefault = {
+  intent: "data.edit"
+  returns?: undefined
+  target?: string
+} & ({ payload: IntentPayload; offers?: undefined } | { offers: readonly IntentPayload[]; payload?: undefined })
+
+export type IntentConvertRequest<
+  R extends readonly IntentFormatChoice[] = readonly IntentFormatChoice[],
+> = {
+  intent: "data.convert"
+  returns: R
+  target?: string
+} & ({ payload: IntentPayload; offers?: undefined } | { offers: readonly IntentPayload[]; payload?: undefined })
+
+export type IntentPickRequest<
+  R extends readonly IntentFormatChoice[] = readonly IntentFormatChoice[],
+> = {
+  intent: "data.pick"
+  prompt?: string
+  returns: R
+  target?: string
+}
+
+export type IntentRequest =
+  | IntentOpenOrImportRequest
+  | IntentEditRequestWithReturns
+  | IntentEditRequestDefault
+  | IntentConvertRequest
+  | IntentPickRequest
 
 export type AppLaunchParams = Record<string, JsonValue>
 
@@ -447,15 +672,38 @@ export interface OpenBot {
     drag(event: DragEvent, file: FileCopy): void
   }
   apps: {
-    /** Replaces the prior handler for this intent. Only the current subscription can unregister it. */
-    handle(intent: string, handler: (input: JsonValue) => JsonValue | Promise<JsonValue>): Unsubscribe
     /**
-     * Send a cross-plugin intent to a live handler. Any string prefixed with
-     * `filepath:<absolute-filepath>` is verified on the desktop before
-     * forwarding (otherwise rejects with `code: "file_not_found"`, message
-     * `"the file does not exists"`).
+     * Register a strict canonical intent handler (`data.open`, `data.import`,
+     * `data.edit`, `data.convert`, or `data.pick`). Replaces any prior handler
+     * for the same intent.
      */
-    request<T extends JsonValue = JsonValue>(request: { intent: string; input: JsonValue }): Promise<T>
+    handle<
+      K extends IntentKind,
+      const A extends readonly IntentFormatChoice[] = readonly IntentFormatChoice[],
+      const P extends readonly IntentFormatChoice[] = A,
+    >(
+      intent: K,
+      spec: IntentSpecFor<K, A, P>,
+      handler: IntentHandlerFor<NoInfer<K>, NoInfer<A>, NoInfer<P>>,
+    ): Unsubscribe
+    /** Discover live split-view intent handlers and their canonical accepted/produced formats. */
+    listIntents(filter?: IntentListFilter): Promise<IntentDescriptor[]>
+    /** Send a strict `data.open` or `data.import` intent (single `payload` or multi-format `offers`) and await a strict receipt. */
+    request(request: IntentOpenOrImportRequest): Promise<IntentReceipt>
+    /** Send a strict `data.convert` intent and receive a canonical payload matching `returns`. */
+    request<const R extends readonly IntentFormatChoice[]>(
+      request: IntentConvertRequest<R>,
+    ): Promise<IntentPayload<IntentFormatOfChoice<R[number]>>>
+    /** Send a strict `data.pick` intent and receive a canonical payload matching `returns`. */
+    request<const R extends readonly IntentFormatChoice[]>(
+      request: IntentPickRequest<R>,
+    ): Promise<IntentPayload<IntentFormatOfChoice<R[number]>>>
+    /** Send a strict `data.edit` intent with explicit `returns` formats. */
+    request<const R extends readonly IntentFormatChoice[]>(
+      request: IntentEditRequestWithReturns<R>,
+    ): Promise<IntentPayload<IntentFormatOfChoice<R[number]>>>
+    /** Send a strict `data.edit` intent returning data in the edited format. */
+    request(request: IntentEditRequestDefault): Promise<IntentPayload>
     /** List enabled installed apps, optionally filtered by file extension or pluginId. */
     list(filter?: AppListFilter): Promise<AppDescriptor[]>
     /** Open an app (split pane or current pane) with optional path and JSON arguments/params, or deliver live if already open in split screen. Chooser dismissal rejects with `code: "cancelled"` (`code: "apps_busy"` if another chooser is open). */

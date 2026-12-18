@@ -286,7 +286,7 @@ manifest. This smaller example shows how a dashboard card reads `count` from
 a Bun server at `server/server.ts`. The server supplies the data; open-bot
 renders the card and refreshes it every ten seconds.
 
-```json
+```jsonc
 {
   "id": "stock-summary",
   "name": "Stock Summary",
@@ -296,8 +296,7 @@ renders the card and refreshes it every ten seconds.
   "repo": "you/open-bot-stock-summary",
   "category": "utilities",
   "files": [{ "name": "server.ts", "source": "server/server.ts" }],
-  "dashboard": {
-    "pages": { "entry": "server.ts" },
+  "dashboard": { "pages": { "entry": "server.ts" },
     "tabs": [{
       "id": "summary",
       "title": "Summary",
@@ -319,6 +318,10 @@ ob-plugin install --path examples/stock-dashboard
 ```
 
 Open **Apps → Stock Dashboard**, add an item in **Stock**, then check **Summary**.
+Two app tabs in split view can also exchange data with user approval. See
+[the plugin guide](https://docs.open-bot.app/docs/plugins) for intent discovery,
+supported formats and examples.
+
 To start your own plugin, run `ob-plugin new my-plugin`. It creates
 `~/plugins-create/my-plugin` with a starter manifest and schema.
 

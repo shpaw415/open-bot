@@ -8,7 +8,7 @@ Read this when your plugin either:
 
 ## How the flows work
 
-> **File path convention (`filepath:<absolute-filepath>`):** Whenever an intent or app handoff carries a desktop file path (in `apps.request` `input`, `apps.open` / `apps.embed` / `apps.render` `params`, `handle.update`, or `extension`/`format`), prefix it with **`filepath:`** — e.g. `filepath:/home/agent/workspace/report.pdf`. This distinguishes a real file reference from a plain string: before forwarding anything to the destination plugin, the API verifies on the desktop that the file exists (and is a readable, non-sensitive regular file under `/home/agent/`). If it does not exist, the call is rejected immediately with `code: "file_not_found"` and message `"the file does not exists"`.
+> **File path convention (`filepath:<absolute-filepath>`):** Whenever an intent or app handoff carries a desktop file path (in `file/ref` or `file/refs` intent payloads and returns, `apps.open` / `apps.embed` / `apps.render` `params`, `handle.update`, or `extension`/`format`), prefix it with **`filepath:`** — e.g. `filepath:/home/agent/workspace/report.pdf`. This distinguishes a real file reference from a plain string: before forwarding anything to the destination plugin, the API verifies on the desktop that the file exists (and is a readable, non-sensitive regular file under `/home/agent/`). If it does not exist, the call is rejected immediately with `code: "file_not_found"` and message `"the file does not exists"`.
 
 ```text
 Caller plugin (e.g. File Manager, Link Inbox, Data Inspector)
@@ -45,11 +45,10 @@ Caller plugin (e.g. File Manager, Link Inbox, Data Inspector)
   │                 └─ Re-verifies file exists, then pushes live without reload
   │            └─ Cleanup: handle.destroy()
   │
-  ├─ 2c. Cross-plugin intent with a file (apps.request / apps.handle)
-  │     await openbot.apps.request({ intent: "pdf.extract", input: { file: fileRef } })
-  │       ├─ API verifies every `filepath:<abs-path>` in `input` exists on desktop
-  │       ├─ Missing → rejects immediately: { code: "file_not_found", message: "the file does not exists" }
-  │       └─ Exists → user confirms consent → forwards `ob-intent` to destination plugin
+  ├─ 2c. Cross-plugin data transfer via strict intents (apps.handle / apps.listIntents / apps.request)
+  │     Load the standalone `intent` skill for the 5 canonical intents (`data.open`, `data.import`,
+  │     `data.edit`, `data.convert`, `data.pick`), 11 strict formats, `offers`/`returns` negotiation,
+  │     and complete receiver & sender examples (`file/ref` paths are verified on desktop before consent).
   │
   └─ 3. Same-plugin tab navigation with arguments
         await openbot.window.open("detail", { path: "/item", params: { id: "42" } })
@@ -319,14 +318,16 @@ async function openWithChooser(filePath: string) {
   }
 }
 
-/** Flow C: Cross-plugin intent (`apps.request`) carrying a verified desktop file. */
-async function extractPdfText(filePath: string) {
-  if (!ob?.supports("apps.request")) return null
+/** Flow C: Cross-plugin strict intent (`apps.request`) — load the `intent` skill for full receiver/sender examples. */
+async function openPdfViaIntent(filePath: string) {
+  if (!ob) return null
+  await ob.system.info()
+  if (!ob.supports("apps.intents.v2")) return null
   try {
-    // Host checks `/home/agent/workspace/...` exists before prompting or forwarding.
-    return await ob.apps.request<{ pages: number; text: string }>({
-      intent: "pdf.extract",
-      input: { file: `filepath:${filePath}` },
+    // Host checks `filepath:/home/agent/workspace/...` exists before prompting or forwarding.
+    return await ob.apps.request({
+      intent: "data.open",
+      payload: { format: "file/ref", data: { path: `filepath:${filePath}`, mime: "application/pdf" } },
     })
   } catch (err) {
     if (isOpenBotError(err) && err.code === "file_not_found") {

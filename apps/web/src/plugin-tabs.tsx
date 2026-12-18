@@ -1600,7 +1600,7 @@ function AppTabFrame({ tab, surface, passive = false, launch = null, identity = 
         }
       }
       if (bridgeHost.current.hasVaultRequest) capabilities.push("vault", "vault.request")
-      capabilities.push("apps", "apps.request", "apps.handle")
+      capabilities.push("apps", "apps.request", "apps.handle", "apps.intents.v2", "apps.listIntents")
       if (!passive) {
         capabilities.push("apps.list")
         if (host) capabilities.push("apps.open")

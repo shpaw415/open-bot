@@ -59,8 +59,46 @@ test("preview detection follows injection and preserves live bridge getters", as
 
 // Compile-only consumer checks via the public subpath.
 function contract(api: OpenBot) {
-  api.apps.handle("notes.pick", async input => ({ input }))()
-  api.apps.request<string>({ intent: "notes.pick", input: null }) satisfies Promise<string>
+  api.apps.handle(
+    "data.import",
+    { accepts: ["text/markdown", "text/plain"] },
+    async (payload, ctx) => {
+      const _from: string = ctx.from
+      void _from
+      if (payload.format === "text/markdown") {
+        const _md: string = payload.data.markdown
+        void _md
+      } else {
+        const _txt: string = payload.data.text
+        void _txt
+      }
+      return { ok: true, count: 1 }
+    },
+  )()
+  api.apps.handle(
+    "data.pick",
+    { produces: ["text/markdown", { format: "file/ref", mimeTypes: ["text/markdown"] }] },
+    (_input, ctx) => {
+      const _ret = ctx.returns[0]?.format
+      void _ret
+      return { format: "text/markdown", data: { markdown: "# Note" } }
+    },
+  )()
+  api.apps.listIntents({ intent: "data.import", accepts: "text/markdown" }) satisfies Promise<
+    readonly { intent: string; app: string; accepts: readonly { format: string }[] }[]
+  >
+  api.apps.request({
+    intent: "data.import",
+    offers: [
+      { format: "text/markdown", data: { markdown: "# Draft" } },
+      { format: "text/plain", data: { text: "Draft" } },
+    ],
+  }) satisfies Promise<{ ok: true; count?: number; summary?: string }>
+  api.apps.request({
+    intent: "data.pick",
+    prompt: "Pick a file",
+    returns: [{ format: "file/ref", mimeTypes: ["application/pdf"] }],
+  }) satisfies Promise<{ format: "file/ref"; data: { path: `filepath:/${string}`; mime?: string; filename?: string } }>
   api.apps.list({ extension: ".pdf" }) satisfies Promise<readonly { app: string; extensions: readonly string[] }[]>
   api.apps.list({ format: "base64" }) satisfies Promise<readonly { app: string; extensions: readonly string[] }[]>
   api.apps.open({ app: "pdf-viewer:viewer", params: { file: "/a.pdf", page: 2 }, target: "split", width: 0.5 }) satisfies Promise<{ status: "opened" | "already_open"; app: string }>
@@ -73,8 +111,16 @@ function contract(api: OpenBot) {
   void launchParams
   void isEmbedded
   api.agent.extract("note", ["title"], { resultType: "note" }) satisfies Promise<{ status: "sent" | "queued" }>
-  // @ts-expect-error Intent handlers must return JSON
-  api.apps.handle("notes.pick", () => {})
+  // @ts-expect-error Even canonical names require a format declaration
+  api.apps.handle("data.open", () => ({ ok: true }))
+  // @ts-expect-error The untyped input envelope has been removed
+  api.apps.request({ intent: "data.open", input: { text: "draft" } })
+  // @ts-expect-error Arbitrary custom intent names are rejected
+  api.apps.handle("notes.pick", { accepts: ["text/plain"] }, () => ({ ok: true }))
+  // @ts-expect-error data.import handlers must return IntentReceipt
+  api.apps.handle("data.import", { accepts: ["text/plain"] }, () => ({ saved: true }))
+  // @ts-expect-error Unknown intent format rejected
+  api.apps.request({ intent: "data.open", payload: { format: "custom/foo", data: {} } })
   // @ts-expect-error Classification requires a list of labels
   api.agent.classify("note", "title")
   // @ts-expect-error Reviewed requests return receipts, not model text
