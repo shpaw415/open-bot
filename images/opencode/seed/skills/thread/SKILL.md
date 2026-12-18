@@ -15,13 +15,15 @@ persona teammates, detached long jobs — runs as council members (the
 control plane. This skill covers the remaining thread jobs: sandbox threads
 (below), the standalone bypass, and managing threads you already started.
 
-## Standalone threads (user-asked only)
+## Standalone threads (persona handoff or user-asked)
 
 `--standalone` starts a loose thread outside any council. Use it only when
-the user explicitly asked for a separate or new thread — never for work you
-delegated on your own initiative, and never to work around a council
-refusal. Naming a persona ("have the software manager do X") is a
-delegation, not a standalone ask: that runs as a council member.
+handing a whole task off to a better-fitting persona (`--standalone --persona <id> --display`
+and redirecting the user to `/chat?thread=<id>`) or when the user explicitly
+asked for a separate or new thread — never for delegated sub-steps or
+background work you supervise, and never to work around a council refusal.
+Delegating a sub-step to a persona while you keep owning the task runs as a
+council member.
 
 ```sh
 ob-thread start --standalone --title "Nightly sync" --display

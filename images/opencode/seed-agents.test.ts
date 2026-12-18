@@ -92,4 +92,21 @@ describe("OpenBot ecosystem & plugin knowledge enforcement (do not remove)", () 
     expect(index).toContain("~/plugins-create/<slug>")
     expect(index).toContain("DIRECTIVE.md")
   })
+
+  test("AGENTS.md routes whole tasks to a better-fitting persona in a new visible thread and redirects the user", () => {
+    expect(agents).toContain("Route whole tasks to a better-fitting persona")
+    expect(agents).toContain("ob-persona list --verbose")
+    expect(agents).toContain(
+      "ob-thread start --standalone --persona <id> --display",
+    )
+    expect(agents).toContain("/chat?thread=<id>")
+  })
+
+  test("AGENTS.md and opencode.json enforce staying in the user's language without switching", () => {
+    expect(agents).toContain("ALWAYS reply in the user's language")
+    expect(agents).toContain("never switch to English or another language")
+    expect(opencode.agent.build.prompt).toContain(
+      "ALWAYS reply in the user's language and never switch languages later",
+    )
+  })
 })
