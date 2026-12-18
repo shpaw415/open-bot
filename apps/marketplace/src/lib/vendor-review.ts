@@ -21,6 +21,7 @@ type OsvSeverity = {
 }
 
 type OsvAffected = {
+  severity?: OsvSeverity[]
   ecosystem_specific?: { severity?: string }
   database_specific?: { severity?: string }
 }
@@ -85,6 +86,26 @@ export function cvssV3BaseScore(vector: string): number | null {
   return Math.ceil(Math.round(raw * 100_000) / 10_000) / 10
 }
 
+function hasBlockingCvss(severities?: OsvSeverity[]): boolean {
+  for (const sev of severities ?? []) {
+    if (typeof sev.score !== "string") continue
+    const scoreText = sev.score.trim()
+    if (!scoreText) continue
+    if (sev.type === "CVSS_V3") {
+      const numeric = Number(scoreText)
+      const score = Number.isFinite(numeric)
+        ? numeric
+        : cvssV3BaseScore(scoreText)
+      if (score !== null && score >= 7.0) return true
+    } else if (sev.type === "CVSS_V4") {
+      const numeric = Number(scoreText)
+      if (Number.isFinite(numeric) && numeric >= 7.0) return true
+      if (/\/(?:VC:H|VI:H|VA:H|SC:H|SI:H|SA:H)\b/.test(scoreText)) return true
+    }
+  }
+  return false
+}
+
 function isBlockingOsvVuln(vuln: OsvVuln): boolean {
   if (typeof vuln.withdrawn === "string" && vuln.withdrawn.trim()) return false
   const id = typeof vuln.id === "string" ? vuln.id : ""
@@ -98,23 +119,11 @@ function isBlockingOsvVuln(vuln: OsvVuln): boolean {
   const checkSev = (val: unknown) =>
     typeof val === "string" && BLOCKING_SEVERITIES.has(val.toUpperCase())
   if (checkSev(vuln.database_specific?.severity)) return true
+  if (hasBlockingCvss(vuln.severity)) return true
   for (const aff of vuln.affected ?? []) {
     if (checkSev(aff.ecosystem_specific?.severity)) return true
     if (checkSev(aff.database_specific?.severity)) return true
-  }
-  for (const sev of vuln.severity ?? []) {
-    if (typeof sev.score !== "string") continue
-    if (sev.type === "CVSS_V3") {
-      const numeric = Number(sev.score)
-      const score = Number.isFinite(numeric)
-        ? numeric
-        : cvssV3BaseScore(sev.score)
-      if (score !== null && score >= 7.0) return true
-    } else if (sev.type === "CVSS_V4") {
-      const numeric = Number(sev.score)
-      if (Number.isFinite(numeric) && numeric >= 7.0) return true
-      if (/\/(?:VC:H|VI:H|VA:H|SC:H|SI:H|SA:H)\b/.test(sev.score)) return true
-    }
+    if (hasBlockingCvss(aff.severity)) return true
   }
   return false
 }
@@ -141,6 +150,7 @@ export async function checkOsvAdvisories(
       signal: AbortSignal.timeout(10_000),
     })
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
       throw new Error(`OSV advisory check failed (${response.status})`)
     }
     const data = (await response.json()) as {
@@ -330,15 +340,15 @@ export async function processVendor(env: Runtime, id: string, final: boolean) {
     reason: string | null = null
   let publishedAt: string | null = null
   try {
-    // Decode in a nested helper so the raw Uint8Array (up to 16 MB) is
-    // eligible for GC before OSV and Workers AI awaits run.
-    const decoded = await fetchAndDecodeVendorText(row)
-    publishedAt = decoded.publishedAt
-    // 1. Free OSV advisory lookup for known malware or high/critical CVEs.
+    // 1. Free OSV advisory lookup first — blocks known MAL-* malware or
+    // high/critical CVEs before downloading or decoding up to 16 MB of npm bytes.
     reason = await checkOsvAdvisories(row.name, row.version)
-    // 2. Deterministic static security scan ($0), escalating ONLY flagged
-    // slices to a single low-effort security-only LLM check when needed.
+    // 2. Fetch + decode in a nested helper (freeing the raw Uint8Array before
+    // Workers AI awaits), then run deterministic static security scan ($0) and
+    // escalate ONLY flagged slices in one batched security-only LLM call.
     if (!reason) {
+      const decoded = await fetchAndDecodeVendorText(row)
+      publishedAt = decoded.publishedAt
       const model = env.REVIEW_MODEL?.trim() || DEFAULT_REVIEW_MODEL
       reason = await reviewVendorText(
         env.AI,
@@ -389,5 +399,11 @@ export async function wakeVendorWaiters(env: Runtime) {
   )
     .bind(20)
     .all<SecurityReviewMessage>()
-  for (const row of rows.results) await env.SECURITY_REVIEW.send(row)
+  for (const row of rows.results) {
+    try {
+      await env.SECURITY_REVIEW.send(row)
+    } catch (error) {
+      console.error("wakeVendorWaiters send failed", row.pluginId, row.version, error)
+    }
+  }
 }

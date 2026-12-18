@@ -11,11 +11,12 @@
 // per image, a total byte cap, and an image count cap. Anything that cannot
 // be fetched or does not fit stays a plain reference (it renders as a link).
 
-const IMAGE_RE = /!\[([^\]]*)\]\(((?:[^()]|\([^()]*\))+)\)/g
+const IMAGE_RE = /!\[([^\[\]\r\n]*)\]\(((?:[^()\[\]\r\n]|\([^()\[\]\r\n]*\))+)\)/g
 
 const MAX_IMAGE_BYTES = 150_000
 const MAX_TOTAL_BYTES = 500_000
 const MAX_IMAGES = 10
+const MAX_IMAGE_ATTEMPTS = 15
 const FETCH_TIMEOUT_MS = 10_000
 
 const EXT_TYPES: Record<string, string> = {
@@ -34,8 +35,9 @@ export interface InlineImagesOptions {
 }
 
 export function stripInlineImages(readme: string): string {
+  if (!readme.includes("data:image/")) return readme
   return readme.replace(
-    /(!\[[^\]]*\]\()data:image\/[^)]*\)/g,
+    /(!\[[^\[\]\r\n]*\]\()data:image\/[^)\s\[\]]*\)/g,
     "$1base64 image omitted)",
   )
 }
@@ -77,6 +79,17 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(out)
 }
 
+function concatBytes(parts: Uint8Array[], total: number): Uint8Array {
+  if (parts.length === 1) return parts[0]!
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const part of parts) {
+    out.set(part, offset)
+    offset += part.byteLength
+  }
+  return out
+}
+
 async function fetchImage(
   url: string,
   githubToken: string | undefined,
@@ -87,13 +100,58 @@ async function fetchImage(
       headers: githubToken
         ? { authorization: `Bearer ${githubToken}` }
         : undefined,
+      // Never follow redirects when attaching Authorization so GITHUB_TOKEN
+      // cannot be forwarded off-origin.
+      ...(githubToken ? { redirect: "manual" as const } : {}),
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     })
-    if (!response.ok) return null
-    const contentType = response.headers.get("content-type") ?? ""
-    if (contentType && !contentType.startsWith("image/")) return null
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return null
+    }
+    const contentType = (response.headers.get("content-type") ?? "")
+      .trim()
+      .toLowerCase()
+    if (
+      contentType &&
+      (!contentType.startsWith("image/") || contentType.startsWith("image/svg"))
+    ) {
+      await response.body?.cancel().catch(() => undefined)
+      return null
+    }
     const declared = Number(response.headers.get("content-length") ?? 0)
-    if (declared > MAX_IMAGE_BYTES) return null
+    if (Number.isFinite(declared) && declared > MAX_IMAGE_BYTES) {
+      await response.body?.cancel().catch(() => undefined)
+      return null
+    }
+    if (response.body) {
+      const reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      let total = 0
+      let streamDone = false
+      try {
+        for (;;) {
+          const { done, value } = await reader.read()
+          if (done) {
+            streamDone = true
+            break
+          }
+          if (!value || value.byteLength === 0) continue
+          total += value.byteLength
+          if (total > MAX_IMAGE_BYTES) {
+            await reader.cancel().catch(() => undefined)
+            streamDone = true
+            return null
+          }
+          chunks.push(value)
+        }
+      } finally {
+        if (!streamDone) await reader.cancel().catch(() => undefined)
+        reader.releaseLock()
+      }
+      if (total === 0) return null
+      return toBase64(concatBytes(chunks, total))
+    }
     const buffer = await response.arrayBuffer()
     if (buffer.byteLength === 0 || buffer.byteLength > MAX_IMAGE_BYTES) {
       return null
@@ -125,7 +183,16 @@ function fencedRanges(readme: string): [number, number][] {
 }
 
 function inFence(ranges: [number, number][], offset: number): boolean {
-  return ranges.some(([start, end]) => offset >= start && offset < end)
+  let lo = 0
+  let hi = ranges.length - 1
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1
+    const [start, end] = ranges[mid]!
+    if (offset < start) hi = mid - 1
+    else if (offset >= end) lo = mid + 1
+    else return true
+  }
+  return false
 }
 
 export async function inlineReadmeImages(
@@ -140,33 +207,52 @@ export async function inlineReadmeImages(
   const fences = fencedRanges(readme)
 
   const dataUris = new Map<string, string>()
+  const attempted = new Set<string>()
   let totalBytes = 0
   let fetched = 0
+  let attempts = 0
   for (const match of readme.matchAll(IMAGE_RE)) {
     if (inFence(fences, match.index ?? 0)) continue
     const url = match[2]?.trim() ?? ""
-    if (!url || dataUris.has(url)) continue
+    if (!url || attempted.has(url)) continue
     // Already self-contained: the renderer decides whether the type is safe.
     if (/^data:image\//i.test(url)) continue
     let rawUrl: string | null = null
     let type: string | null = null
-    if (/^https?:\/\//i.test(url)) {
+    let isRepoRelative = false
+    if (/^https:\/\//i.test(url)) {
       rawUrl = url
       type = imageTypeFromUrl(url)
+    } else if (/^http:\/\//i.test(url)) {
+      // Never fetch plaintext HTTP external image URLs.
+      continue
     } else {
       const path = resolveRepoPath(url)
       if (!path) continue
       type = imageTypeFromUrl(path)
       if (type) {
+        isRepoRelative = true
         rawUrl = `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(
           options.tag,
         )}/${path}`
       }
     }
     if (!rawUrl || !type) continue
-    if (fetched >= MAX_IMAGES || totalBytes + MAX_IMAGE_BYTES > MAX_TOTAL_BYTES)
+    if (
+      attempts >= MAX_IMAGE_ATTEMPTS ||
+      fetched >= MAX_IMAGES ||
+      totalBytes + MAX_IMAGE_BYTES > MAX_TOTAL_BYTES
+    )
       break
-    const base64 = await fetchImage(rawUrl, options.githubToken, fetchImpl)
+    attempted.add(url)
+    attempts += 1
+    // Only attach GITHUB_TOKEN for repo-relative raw.githubusercontent.com URLs,
+    // NEVER for arbitrary external URLs from untrusted READMEs.
+    const base64 = await fetchImage(
+      rawUrl,
+      isRepoRelative ? options.githubToken : undefined,
+      fetchImpl,
+    )
     if (!base64) continue
     fetched += 1
     totalBytes += Math.ceil((base64.length * 3) / 4)

@@ -13,15 +13,26 @@ import {
   prunePublishEvents,
   terminalReviewError,
 } from "../../../marketplace/src/lib/review-store"
+import { pruneStagedReleases } from "../../../marketplace/src/lib/security"
 
 export default {
   async scheduled(_event: ScheduledController, env: Env) {
     // Branch previews have no queue producer and must never reconcile the
     // production D1 database bound for build compatibility.
     if (!env.SECURITY_REVIEW) return
-    await expireReviews(env)
-    await wakeVendorWaiters(env)
-    await prunePublishEvents(env.DB)
+    const tasks: [string, () => Promise<unknown>][] = [
+      ["expireReviews", () => expireReviews(env)],
+      ["wakeVendorWaiters", () => wakeVendorWaiters(env)],
+      ["prunePublishEvents", () => prunePublishEvents(env.DB)],
+      ["pruneStagedReleases", () => pruneStagedReleases(env.RELEASES)],
+    ]
+    for (const [name, run] of tasks) {
+      try {
+        await run()
+      } catch (error) {
+        console.error(`scheduled ${name} failed`, error)
+      }
+    }
   },
   async queue(batch: MessageBatch<SecurityReviewMessage>, env: Env) {
     for (const message of batch.messages) {
@@ -32,12 +43,20 @@ export default {
             message.body.vendorId,
             message.attempts >= REVIEW_MAX_ATTEMPTS,
           )
-          await wakeVendorWaiters(env)
-          message.ack()
         } catch (error) {
           console.error("vendor review consumer failed", error)
           message.retry()
+          continue
         }
+        // Best-effort immediate wakeup after committing the vendor verdict;
+        // a failure here must not retry an already-settled vendor review
+        // (the 5-minute scheduled cron guarantees wakeup).
+        try {
+          await wakeVendorWaiters(env)
+        } catch (error) {
+          console.error("wakeVendorWaiters after vendor review failed", error)
+        }
+        message.ack()
         continue
       }
       const attemptId = crypto.randomUUID()

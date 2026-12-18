@@ -1165,4 +1165,80 @@ describe("vendored payload files in the stored review", () => {
       '{"pass":"security","stage":"call","finishReason":null,"contentChars":0,"attempt":3,"reason":"registry"}',
     )
   })
+
+  test("processVendor blocks known OSV MAL-* malware before downloading the npm tarball", async () => {
+    const { env, calls } = openEnv({})
+    const file = manifest.files?.[0]?.vendored
+    if (!file) throw new Error("missing fixture")
+    const hash = await sha256Hex(renderer)
+    env.SECURITY_REVIEW = {
+      send: async () => {},
+    } as unknown as Queue<SecurityReviewMessage>
+    const pending = await withNetwork(routes, () =>
+      requestVendor(env, file, "owner", hash),
+    )
+    if (typeof pending === "string") throw new Error(pending)
+    // Registry is completely down, yet OSV MAL-* blocks immediately with 0 AI calls
+    // and without downloading/decoding the malicious npm tarball.
+    await withNetwork(
+      {
+        registry: { down: true },
+        osv: {
+          vulns: [{ id: "MAL-2026-9999", summary: "Credential stealer" }],
+        },
+      },
+      () => processVendor(env, pending.review_id, false),
+    )
+    expect(calls).toHaveLength(0)
+    expect(await findVendor(env.DB, file)).toMatchObject({
+      status: "blocked",
+      reason: "Known npm advisory MAL-2026-9999: Credential stealer",
+    })
+
+    // affected[].severity high CVSS v3 vector is also caught by checkOsvAdvisories
+    const affRes = await withNetwork(
+      {
+        osv: {
+          vulns: [
+            {
+              id: "GHSA-aff-sev-0001",
+              summary: "Per-package high severity",
+              affected: [
+                {
+                  severity: [
+                    {
+                      type: "CVSS_V3",
+                      score: "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      },
+      () => checkOsvAdvisories("pkg", "1.0.0"),
+    )
+    expect(affRes).toContain("GHSA-aff-sev-0001")
+
+    // scheduled() isolates per-task errors so later maintenance tasks still run
+    let prunedStaging = false
+    const cronEnv = {
+      ...env,
+      SECURITY_REVIEW: {
+        send: async () => {
+          throw new Error("queue hiccup")
+        },
+      },
+      RELEASES: {
+        list: async () => {
+          prunedStaging = true
+          return { objects: [], truncated: false }
+        },
+        delete: async () => {},
+      },
+    }
+    await consumer.scheduled({} as ScheduledController, cronEnv as unknown as Env)
+    expect(prunedStaging).toBe(true)
+  })
 })

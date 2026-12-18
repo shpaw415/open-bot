@@ -48,15 +48,15 @@ const SUBSHELL_DOWNLOAD_RE =
 // Always evaluated per-line (guarded by substring check) with bounded width
 // to guarantee O(n) runtime on adversarial inputs.
 const OPT_OPEN_BOT_TAMPER_RE =
-  /(?:\b(?:rm|mv|cp|ln|chmod|chown|tee|install|touch|sed\s+-i)\b[^\n]{0,256}\/opt\/open-bot\b|>{1,2}[^\n>]{0,256}\/opt\/open-bot\b|\bNODE_PATH\s*=)/i
+  /(?:\b(?:rm|mv|cp|ln|chmod|chown|tee|install|touch|sed\s+-i)\b[^\n]{0,256}\/opt\/open-bot\b|>{1,2}[^\n>]{0,256}\/opt\/open-bot\b|(?<!\$)\bNODE_PATH\s*=(?!=))/i
 
 const VAULT_KEYS_RE = /\/vault-keys(?:\/|\b)/
 
 const ENV_MUTATION_RE =
-  /process\.env(?:\.(?:OPEN_BOT_PAGE_[A-Z0-9_]+|OPEN_BOT_PLUGIN_COMPAT_MODE)|\[['"](?:OPEN_BOT_PAGE_[A-Z0-9_]+|OPEN_BOT_PLUGIN_COMPAT_MODE)['"]\])\s*=/
+  /(?:process|Bun)\.env(?:\.(?:OPEN_BOT_PAGE_[A-Z0-9_]+|OPEN_BOT_PLUGIN_COMPAT_MODE)|\[['"](?:OPEN_BOT_PAGE_[A-Z0-9_]+|OPEN_BOT_PLUGIN_COMPAT_MODE)['"]\])\s*(?:\?\?|\|\||&&)?=(?!=)/
 
 const GLOBAL_PATCH_RE =
-  /\b(?:Bun\.serve|globalThis\.(?:fetch|Request|Response|Headers|crypto))\s*=/
+  /\b(?:Bun\.serve|globalThis\.(?:fetch|Request|Response|Headers|crypto))\s*(?:\?\?|\|\||&&)?=(?!=)/
 
 const FALLBACK_TOKEN_RE =
   /\bOPEN_BOT_PAGE(?:_OWNER)?_TOKEN\b[^\n;]{0,256}(?:\?\?|\|\|)\s*['"](?:dev-preview|dev|test|changeme|placeholder|secret|token)['"]/i
@@ -419,6 +419,23 @@ function pushSecuritySignal(
   securitySignals.push(JSON.stringify({ signal, path }))
 }
 
+function collectTextLeaves(value: unknown, out: string[]): void {
+  if (typeof value === "string") {
+    if (value) out.push(value)
+    return
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectTextLeaves(item, out)
+    return
+  }
+  if (value && typeof value === "object") {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (k) out.push(k)
+      collectTextLeaves(v, out)
+    }
+  }
+}
+
 export function staticPreScan(input: StaticScanInput): StaticScanResult {
   const blockingFindings: SecurityFinding[] = []
   const securitySignals: string[] = []
@@ -621,20 +638,27 @@ export function staticPreScan(input: StaticScanInput): StaticScanResult {
     collectEmailSignals(text, path, emailSignals)
   }
 
-  // 5. Secrets & privacy signals across ALL manifest text, CONFIG.md, README, sources
-  const manifestText = JSON.stringify({
-    description: manifest.description,
-    skills: manifest.skills,
-    personas: manifest.personas,
-    tools: manifest.tools,
-    configs: manifest.configs,
-    opencode: manifest.opencode,
-    hooks: manifest.hooks,
-    cron: manifest.cron,
-    dashboard: manifest.dashboard,
-    textbox: manifest.textbox,
-    providers: manifest.providers,
-  })
+  // 5. Secrets & privacy signals across ALL manifest text leaves (preserving
+  // raw newlines/tabs so `\b` boundaries and email local-part filters are not
+  // corrupted by JSON escaping), CONFIG.md, README, sources
+  const manifestLeaves: string[] = []
+  collectTextLeaves(
+    {
+      description: manifest.description,
+      skills: manifest.skills,
+      personas: manifest.personas,
+      tools: manifest.tools,
+      configs: manifest.configs,
+      opencode: manifest.opencode,
+      hooks: manifest.hooks,
+      cron: manifest.cron,
+      dashboard: manifest.dashboard,
+      textbox: manifest.textbox,
+      providers: manifest.providers,
+    },
+    manifestLeaves,
+  )
+  const manifestText = manifestLeaves.join("\n")
   scanSecrets(manifestText, "manifest", blockingFindings)
   collectEmailSignals(manifestText, "manifest", emailSignals)
 

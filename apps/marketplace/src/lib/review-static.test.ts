@@ -205,6 +205,58 @@ describe("staticPreScan ($0 pre-filter)", () => {
       sources: "",
     })
     expect(good.blockingFindings).toEqual([])
+
+    // Equality comparisons on OPEN_BOT_PAGE_TOKEN, globalThis.fetch, and $NODE_PATH
+    // must NEVER false-positive as mutations, while real assignments (including Bun.env) block.
+    const comparisons = staticPreScan({
+      manifest: {
+        ...MANIFEST,
+        setup: { commands: ['if [ "$NODE_PATH" = "" ] || [ $NODE_PATH == "" ]; then echo ok; fi'] },
+      },
+      payloads: new Map([
+        [
+          "server.ts",
+          'if (process.env.OPEN_BOT_PAGE_TOKEN === header && globalThis.fetch === undefined && globalThis.crypto == null) {}\n',
+        ],
+      ]),
+      configGuide: "",
+      readme: null,
+      sources: "",
+    })
+    expect(comparisons.blockingFindings).toEqual([])
+
+    const bunEnvMutation = staticPreScan({
+      manifest: MANIFEST,
+      payloads: new Map([
+        ["server.ts", 'Bun.env.OPEN_BOT_PAGE_TOKEN = "forged"\n'],
+      ]),
+      configGuide: "",
+      readme: null,
+      sources: "",
+    })
+    expect(bunEnvMutation.blockingFindings).toHaveLength(1)
+    expect(bunEnvMutation.blockingFindings[0]?.title).toContain("OPEN_BOT_PAGE_*")
+
+    // Newline/tab-prefixed secrets inside manifest strings must not be hidden by JSON escaping,
+    // and newline-prefixed noreply@ addresses must still be recognized as benign.
+    const manifestNewlineSecret = staticPreScan({
+      manifest: {
+        ...MANIFEST,
+        skills: [
+          {
+            name: "s1",
+            body: `Instructions:\n${realKey}\nContact:\nnoreply@company.io`,
+          },
+        ],
+      },
+      payloads: new Map(),
+      configGuide: "",
+      readme: null,
+      sources: "",
+    })
+    expect(manifestNewlineSecret.blockingFindings).toHaveLength(1)
+    expect(manifestNewlineSecret.blockingFindings[0]?.title).toContain("GitHub token")
+    expect(manifestNewlineSecret.signals).toEqual([])
   })
 
   test("email signals cannot starve security signals under signal caps", () => {

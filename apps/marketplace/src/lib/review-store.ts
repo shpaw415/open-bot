@@ -692,18 +692,12 @@ export async function processSecurityReview(
   const plugin = await getPluginRow(env.DB, manifest.id)
   const tag = `v${manifest.version}`
   // The review prompt reads the raw README (never the base64-inlined listing
-  // variant, which would crowd the excerpt window); the listing stores the
-  // inlined variant so the plugin page can show the images.
+  // variant, which would crowd the excerpt window); defer inlining images
+  // until after reviewPublish finishes and only if the live listing may update
+  // (avoiding outbound fetches on vendor pauses, retries, or rejected updates).
   const rawReadme = await fetchReadme(manifest.repo, tag, env.GITHUB_TOKEN)
   const readme =
     rawReadme ?? (plugin?.readme ? stripInlineImages(plugin.readme) : null)
-  const displayReadme = rawReadme
-    ? await inlineReadmeImages(rawReadme, {
-        repo: manifest.repo,
-        tag,
-        githubToken: env.GITHUB_TOKEN,
-      })
-    : (plugin?.readme ?? null)
   const previousReview = await latestApprovedRelease(
     env.DB,
     manifest.id,
@@ -766,6 +760,24 @@ export async function processSecurityReview(
     }
     throw error
   }
+  const mayUpdateListing = !plugin
+    ? true
+    : listingOnVerdict(
+        listingFromRow(plugin),
+        manifest.version,
+        isDevVersion(manifest.version),
+        review.status,
+        null,
+        message.enqueuedAt,
+      ).touchListing
+  const displayReadme =
+    rawReadme && mayUpdateListing
+      ? await inlineReadmeImages(rawReadme, {
+          repo: manifest.repo,
+          tag,
+          githubToken: env.GITHUB_TOKEN,
+        })
+      : (plugin?.readme ?? null)
   await applySecurityReview(
     env,
     manifest,

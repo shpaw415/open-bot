@@ -87,10 +87,11 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
   // (security-relevant fields first) — a manifest past that window would
   // ship content no reviewer ever saw. (Payload bytes are enforced per-file
   // and in total at review time, against the real tarball.)
-  if (JSON.stringify(manifest).length > REVIEW_MANIFEST_CHARS) {
+  const manifestChars = JSON.stringify(manifest).length
+  if (manifestChars > REVIEW_MANIFEST_CHARS) {
     return Response.json(
       {
-        error: `manifest is ${JSON.stringify(manifest).length} chars; the security review window is ${REVIEW_MANIFEST_CHARS} — trim skills, personas, tools, or cron content`,
+        error: `manifest is ${manifestChars} chars; the security review window is ${REVIEW_MANIFEST_CHARS} — trim skills, personas, tools, or cron content`,
       },
       { status: 400 },
     )
@@ -117,11 +118,23 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
   }
   const notes =
     typeof body.notes === "string" ? body.notes.slice(0, 4000) : null
-  const readme = await fetchReadme(
-    manifest.repo,
-    `v${manifest.version}`,
-    context.env.GITHUB_TOKEN,
+  const queue = shouldQueueReview(
+    Boolean(context.env.SECURITY_REVIEW),
+    new URL(context.request.url).hostname,
+    context.env.SECURITY_REVIEW_ASYNC,
   )
+  // On queued updates to a new version of an existing plugin, enqueueSecurityReview
+  // does not touch the live listing (review-worker re-fetches and inlines images
+  // when the new version passes), so skip redundant image fetching here.
+  const willTouchListing =
+    !queue || !existing || existing.latest_version === manifest.version
+  const readme = willTouchListing
+    ? await fetchReadme(
+        manifest.repo,
+        `v${manifest.version}`,
+        context.env.GITHUB_TOKEN,
+      )
+    : null
   // The listing stores the README with images inlined as base64 data URIs
   // (the marketplace renderer never loads remote images). The review still
   // reads the raw text.
@@ -139,11 +152,6 @@ export async function onRequestPost(context: EventContext<Env, never, never>) {
     notes,
     existing ? null : writer.userId,
     writer.userId,
-  )
-  const queue = shouldQueueReview(
-    Boolean(context.env.SECURITY_REVIEW),
-    new URL(context.request.url).hostname,
-    context.env.SECURITY_REVIEW_ASYNC,
   )
   if (queue && context.env.SECURITY_REVIEW) {
     try {

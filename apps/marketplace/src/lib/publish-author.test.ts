@@ -316,4 +316,57 @@ describe("POST /api/publish rate limiting", () => {
     expect(Number(third.headers.get("retry-after"))).toBeGreaterThanOrEqual(60)
     expect(await third.json()).toMatchObject({ code: "publish_rate_limit" })
   })
+
+  test("queued new-version updates skip redundant README and image fetches in POST /api/publish", async () => {
+    const { raw, db } = openDb()
+    const userKey = "obm_queue_key_1234567890123456789012"
+    await seedKey(raw, "carol", "Carol", "carol@example.com", userKey)
+    const sent: unknown[] = []
+    const env = {
+      DB: db,
+      MARKETPLACE_TOKEN: "instance-secret",
+      SECURITY_REVIEW: {
+        send: async (msg: unknown) => {
+          sent.push(msg)
+        },
+      },
+    } as unknown as Env
+
+    const fetchedUrls: string[] = []
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      fetchedUrls.push(String(input))
+      return new Response("# Hello\n", { status: 200 })
+    }) as typeof fetch
+    try {
+      const postVersion = (version: string) =>
+        publishPlugin({
+          request: new Request("https://market.open-bot.app/api/publish", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${userKey}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ manifest: { ...baseManifest, version } }),
+          }),
+          env,
+        } as unknown as EventContext<Env, never, never>)
+
+      // First publish touches the listing -> fetches README once
+      const first = await postVersion("1.0.0")
+      expect(first.status).toBe(200)
+      expect(await first.json()).toMatchObject({ review: { status: "queued" } })
+      expect(fetchedUrls).toHaveLength(1)
+
+      // Queued update to a brand-new version does not touch the listing -> 0 README/image fetches
+      fetchedUrls.length = 0
+      const update = await postVersion("1.0.1")
+      expect(update.status).toBe(200)
+      expect(await update.json()).toMatchObject({ review: { status: "queued" } })
+      expect(fetchedUrls).toHaveLength(0)
+      expect(sent).toHaveLength(2)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
 })
