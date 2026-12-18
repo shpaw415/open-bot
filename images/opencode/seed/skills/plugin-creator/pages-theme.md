@@ -118,6 +118,7 @@ body {
   if (openbot.context.params?.file) loadFile(String(openbot.context.params.file))
   openbot.apps.onOpen((ev) => { if (ev.params?.file) loadFile(String(ev.params.file)) })
   ```
+  See **`apps-handoff.md`** for full caller/receiver plugin examples, multi-format matching (files, URLs, `base64`/`data-url`, MIME types), split-screen `already_open` flow, error handling, and testing.
 - **`dashboard.fileHandlers`** (up to 16): `{"command":"inventory","extensions":[".csv"],"mode":"open"}` (own thread-independent command; 1–16 distinct lowercase `.ext` entries; `open` for previews, `send` for imports). Register `openbot.onInput` on startup for `kind: "resource"` copies (name, mime, bytes `ArrayBuffer`, source, opaque uri; 60 s expiry); validate before rendering and make changes explicit.
 - **`dashboard.resources`**: distinct capabilities — `pickFile` (`await openbot.resources.pickFile()`), `pickFolder` (`await openbot.resources.pickFolder()`, path only), and `share` (`await openbot.resources.share({name,mime,bytes})` + `openbot.resources.drag(event,file)` during dragstart). Always offer a button; max 25 MiB per file, no URL or path as file input; handle cancellation, 2-minute review expiry, missing bridge, and unavailable targets.
 

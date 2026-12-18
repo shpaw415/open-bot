@@ -11,6 +11,7 @@ const CARDS = [
   "tools-cron.md",
   "pages-theme.md",
   "panels.md",
+  "apps-handoff.md",
   "payloads.md",
   "testing.md",
   "review.md",
@@ -111,6 +112,15 @@ describe("plugin-creator seed skill", () => {
     expect(review).toContain('--role "Directive"')
     expect(review).toContain("DIRECTIVE.md")
     expect(review).toContain("In-dashboard navigation")
+    // Cross-plugin app handoff, "Open with...", and inline iframe embedding card
+    const handoff = read("apps-handoff.md")
+    expect(handoff).toContain("openbot.apps.list")
+    expect(handoff).toContain("openbot.apps.open")
+    expect(handoff).toContain("openbot.apps.render")
+    expect(handoff).toContain("openbot.apps.onOpen")
+    expect(handoff).toContain("already_open")
+    expect(handoff).toContain("openbot.context.embedded")
+    expect(handoff).toContain("dashboard.tabs[].extensions")
     // narrow schema reads instead of whole-file dumps
     expect(index).toContain("jq '.properties.dashboard'")
   })
