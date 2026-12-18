@@ -20,7 +20,7 @@ import Markdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 import { tourTarget } from "../../../packages/plugin-kit/src/tour-map"
 import AccessibleDialog, { DialogActions } from "./AccessibleDialog"
-import { api } from "./api"
+import { ApiHttpError, api } from "./api"
 import { useDirtyFlag } from "./dirty-form"
 import {
   CheckCircleIcon,
@@ -82,6 +82,7 @@ export type MarketPlugin = {
   securityStatus?: string | null
   downloads: number
   priceCents?: number | null
+  trust?: { trustworthy: number; untrustworthy: number }
   createdAt?: number
   updatedAt?: number
 }
@@ -118,9 +119,28 @@ type SecurityNote = {
   path?: string | null
 }
 
+export type MarketTrustSummary = {
+  version: string
+  trustworthy: number
+  untrustworthy: number
+  totalTrustworthy: number
+  totalUntrustworthy: number
+  viewerVerdict?: "trustworthy" | "untrustworthy" | null
+  viewerReason?: string | null
+  viewerIsAuthor?: boolean
+  recentReports?: {
+    verdict: "untrustworthy"
+    reason: string
+    author: string
+    version: string
+    updatedAt: number
+  }[]
+}
+
 type MarketDetailResponse = {
   plugin?: MarketPlugin
   readme?: string | null
+  trust?: MarketTrustSummary | null
   manifest?: {
     skills?: unknown[]
     personas?: unknown[]
@@ -294,6 +314,7 @@ export function catalogCopy(fr: boolean) {
         securityLabels: {
           pass: "Vérifiée",
           approved: "Vérifiée",
+          unreviewed: "Non vérifiée — à vos risques",
           concern: "À vérifier",
           warning: "À vérifier",
           pending: "En attente",
@@ -450,6 +471,7 @@ export function catalogCopy(fr: boolean) {
         securityLabels: {
           pass: "Verified",
           approved: "Verified",
+          unreviewed: "Unreviewed — at your own risk",
           concern: "Needs review",
           warning: "Needs review",
           pending: "Pending check",
@@ -600,7 +622,8 @@ function securityTone(
 ): "pass" | "warn" | "danger" | "muted" {
   const key = (status ?? "").toLowerCase()
   if (key === "pass" || key === "approved") return "pass"
-  if (key === "concern" || key === "warning") return "warn"
+  if (key === "unreviewed" || key === "concern" || key === "warning")
+    return "warn"
   if (key === "rejected" || key === "error") return "danger"
   return "muted"
 }
@@ -1162,6 +1185,35 @@ export function CatalogGrid({
                     <span>{secLabel}</span>
                   </span>
                 ) : null}
+                {plugin.trust &&
+                (plugin.trust.trustworthy > 0 ||
+                  plugin.trust.untrustworthy > 0) ? (
+                  <span
+                    className={`ob-status-pill ${plugin.trust.untrustworthy > 0 ? "ob-status-warn" : "ob-status-pass"}`}
+                    title={
+                      fr
+                        ? "Confiance communautaire sur la version actuelle"
+                        : "Community trust for current version"
+                    }
+                    aria-label={
+                      fr
+                        ? `${plugin.trust.trustworthy} fiable, ${plugin.trust.untrustworthy} non fiable`
+                        : `${plugin.trust.trustworthy} trustworthy, ${plugin.trust.untrustworthy} not trustworthy`
+                    }
+                  >
+                    <span>
+                      <span aria-hidden="true">👍</span>{" "}
+                      {plugin.trust.trustworthy}
+                      {plugin.trust.untrustworthy > 0 ? (
+                        <>
+                          {" "}
+                          · <span aria-hidden="true">🚩</span>{" "}
+                          {plugin.trust.untrustworthy}
+                        </>
+                      ) : null}
+                    </span>
+                  </span>
+                ) : null}
                 {installed ? (
                   hasUpdate && installed.updateAvailable ? (
                     <span className="ob-status-pill ob-status-accent">
@@ -1403,6 +1455,8 @@ export function MarketDetailDialog({
   onInstall,
   onInstallVersion,
   onSettings,
+  onOpenPolicies,
+  onTrustChanged,
   onTagClick,
   fr,
 }: {
@@ -1416,6 +1470,8 @@ export function MarketDetailDialog({
     version: string,
   ) => Promise<string | null>
   onSettings?: (installed: InstalledPluginInfo) => void
+  onOpenPolicies?: () => void
+  onTrustChanged?: (pluginId: string, trust: MarketTrustSummary) => void
   onTagClick: (tag: string) => void
   fr: boolean
 }) {
@@ -1439,6 +1495,12 @@ export function MarketDetailDialog({
   const [posting, setPosting] = useState(false)
   const [startingVersion, setStartingVersion] = useState<string | null>(null)
   const [installError, setInstallError] = useState("")
+  const [trustBusy, setTrustBusy] = useState(false)
+  const [trustFlagging, setTrustFlagging] = useState(false)
+  const [trustReason, setTrustReason] = useState("")
+  const [trustError, setTrustError] = useState("")
+  const [trustNeedsKey, setTrustNeedsKey] = useState(false)
+  const [trustNotice, setTrustNotice] = useState("")
   const [confirmingDiscard, setConfirmingDiscard] = useState(false)
   const pendingAfterDiscardRef = useRef<(() => void) | null>(null)
 
@@ -1453,6 +1515,56 @@ export function MarketDetailDialog({
     }
   }, [])
 
+  // Reset all plugin-scoped dialog state when plugin.id changes even if a
+  // caller renders MarketDetailDialog without a `key={plugin.id}`.
+  useEffect(() => {
+    setTab("overview")
+    setDetail(null)
+    setComments([])
+    setCommentsLoaded(false)
+    setCommentsLoadError("")
+    setCommentPostError("")
+    setCommentText("")
+    setInstallError("")
+    setTrustFlagging(false)
+    setTrustReason("")
+    setTrustError("")
+    setTrustNeedsKey(false)
+    setTrustNotice("")
+  }, [plugin.id])
+
+  const formatTrustError = useCallback(
+    (caught: unknown, fallbackEn: string, fallbackFr: string) => {
+      if (caught instanceof ApiHttpError) {
+        const code = String(caught.body?.code ?? "")
+        if (code === "marketplace_key_required") {
+          setTrustNeedsKey(true)
+          return fr
+            ? "Ajoutez votre clé API marketplace personnelle dans Politiques → Compte marketplace pour noter les extensions."
+            : "Link your personal marketplace API key under Policies → Marketplace account to rate plugins."
+        }
+        if (code === "self_vote_forbidden") {
+          return fr
+            ? "L’auteur d’une extension ne peut pas noter sa propre extension."
+            : "Plugin authors cannot rate their own plugin."
+        }
+        if (code === "migration_missing") {
+          return fr
+            ? "Les notes communautaires sont temporairement indisponibles."
+            : "Community ratings are temporarily unavailable."
+        }
+        if (code === "trust_rate_limit") {
+          return fr
+            ? "Trop de modifications de vote en peu de temps. Réessayez plus tard."
+            : "Too many rating updates — please try again later."
+        }
+      }
+      if (caught instanceof Error && caught.message) return caught.message
+      return fr ? fallbackFr : fallbackEn
+    },
+    [fr],
+  )
+
   const loadDetail = useCallback(async () => {
     setDetailLoading(true)
     setDetailError(false)
@@ -1462,6 +1574,7 @@ export function MarketDetailDialog({
       )
       if (!mountedRef.current) return
       setDetail(body)
+      setTrustReason(body.trust?.viewerReason ?? "")
     } catch {
       if (!mountedRef.current) return
       setDetailError(true)
@@ -1806,6 +1919,14 @@ export function MarketDetailDialog({
               </Alert>
             ) : detail?.readme ? (
               <Stack spacing={0.75}>
+                {(detail?.security?.status ?? mergedPlugin.securityStatus) ===
+                "unreviewed" ? (
+                  <Alert severity="warning">
+                    {fr
+                      ? "Code de l’extension non vérifié (trop volumineux pour l’analyse IA automatique). Vérifiez les autorisations et les avis communautaires dans l’onglet Versions & sécurité avant d’installer à vos risques."
+                      : "Payload code not security reviewed (exceeds automated AI review limit). Check permissions and community trust ratings under Versions & Security before installing at your own risk."}
+                  </Alert>
+                ) : null}
                 <Typography variant="caption" color="textSecondary">
                   {copy.readmeTitle}
                 </Typography>
@@ -1825,9 +1946,19 @@ export function MarketDetailDialog({
                 </div>
               </Stack>
             ) : (
-              <Typography variant="body2" color="textSecondary">
-                {copy.noReadme}
-              </Typography>
+              <Stack spacing={0.75}>
+                {(detail?.security?.status ?? mergedPlugin.securityStatus) ===
+                "unreviewed" ? (
+                  <Alert severity="warning">
+                    {fr
+                      ? "Code de l’extension non vérifié (trop volumineux pour l’analyse IA automatique). Vérifiez les autorisations et les avis communautaires dans l’onglet Versions & sécurité avant d’installer à vos risques."
+                      : "Payload code not security reviewed (exceeds automated AI review limit). Check permissions and community trust ratings under Versions & Security before installing at your own risk."}
+                  </Alert>
+                ) : null}
+                <Typography variant="body2" color="textSecondary">
+                  {copy.noReadme}
+                </Typography>
+              </Stack>
             )}
           </div>
         ) : null}
@@ -1874,6 +2005,13 @@ export function MarketDetailDialog({
                     >
                       <Stack spacing={0.5}>
                         <strong>{secLabel ?? detail.security.status}</strong>
+                        {detail.security.status === "unreviewed" ? (
+                          <span>
+                            {fr
+                              ? "Cette extension dépasse la limite d’analyse automatisée. Le manifeste, les commandes d’installation et les contrôles statiques ont été vérifiés, mais pas l’ensemble du code source. Installez-la à vos risques."
+                              : "This plugin exceeds the automated review size limit. Its manifest, setup commands, and static checks were verified, but not the full source code. Install at your own risk."}
+                          </span>
+                        ) : null}
                         {detail.security.summary ? (
                           <span>{detail.security.summary}</span>
                         ) : null}
@@ -1932,6 +2070,317 @@ export function MarketDetailDialog({
                       {copy.noSecurity}
                     </Typography>
                   )}
+                </Stack>
+
+                <Stack spacing={1} data-ob-ui-protected="true">
+                  <h3 className="ob-detail-subheading">
+                    {fr ? "Confiance communautaire" : "Community trust"}
+                  </h3>
+                  <Stack
+                    direction="row"
+                    spacing={1}
+                    alignItems="center"
+                    sx={{ flexWrap: "wrap", rowGap: 0.75 }}
+                  >
+                    <span className="ob-status-pill ob-status-pass">
+                      <span aria-hidden="true">👍</span>{" "}
+                      {detail?.trust?.trustworthy ?? 0}{" "}
+                      {fr ? "fiable" : "trustworthy"}
+                    </span>
+                    <span
+                      className={`ob-status-pill ${(detail?.trust?.untrustworthy ?? 0) > 0 ? "ob-status-danger" : "ob-status-muted"}`}
+                    >
+                      <span aria-hidden="true">🚩</span>{" "}
+                      {detail?.trust?.untrustworthy ?? 0}{" "}
+                      {fr ? "non fiable" : "not trustworthy"}
+                    </span>
+                    <Typography variant="caption" color="textSecondary">
+                      v{detail?.trust?.version ?? mergedPlugin.version}
+                    </Typography>
+                  </Stack>
+                  {detail?.trust &&
+                  (detail.trust.totalTrustworthy !== detail.trust.trustworthy ||
+                    detail.trust.totalUntrustworthy !==
+                      detail.trust.untrustworthy) ? (
+                    <Typography variant="caption" color="textSecondary">
+                      {fr
+                        ? `Toutes versions : ${detail.trust.totalTrustworthy} fiable · ${detail.trust.totalUntrustworthy} non fiable (les votes repartent à zéro à chaque version)`
+                        : `All versions: ${detail.trust.totalTrustworthy} trustworthy · ${detail.trust.totalUntrustworthy} not trustworthy (ratings reset per version)`}
+                    </Typography>
+                  ) : null}
+                  {detail?.trust?.viewerIsAuthor ? (
+                    <Typography variant="caption" color="textSecondary">
+                      {fr
+                        ? "L’auteur d’une extension ne peut pas noter sa propre extension."
+                        : "Plugin authors cannot rate their own plugin."}
+                    </Typography>
+                  ) : (
+                    <Stack
+                      direction="row"
+                      spacing={1}
+                      alignItems="center"
+                      sx={{ flexWrap: "wrap", rowGap: 0.75 }}
+                    >
+                      <Button
+                        size="small"
+                        variant={
+                          detail?.trust?.viewerVerdict === "trustworthy"
+                            ? "contained"
+                            : "outlined"
+                        }
+                        aria-pressed={
+                          detail?.trust?.viewerVerdict === "trustworthy"
+                        }
+                        disabled={trustBusy}
+                        onClick={async () => {
+                          setTrustBusy(true)
+                          setTrustError("")
+                          setTrustNeedsKey(false)
+                          setTrustNotice("")
+                          try {
+                            const res = await api<{
+                              trust?: MarketTrustSummary
+                            }>(
+                              `/api/plugins/market/${encodeURIComponent(plugin.id)}/trust`,
+                              {
+                                method: "POST",
+                                body: JSON.stringify({
+                                  version:
+                                    detail?.trust?.version ??
+                                    mergedPlugin.version,
+                                  verdict: "trustworthy",
+                                }),
+                              },
+                            )
+                            if (!mountedRef.current) return
+                            if (res.trust) {
+                              const nextTrust = res.trust
+                              setDetail((prev) =>
+                                prev ? { ...prev, trust: nextTrust } : prev,
+                              )
+                              onTrustChanged?.(plugin.id, nextTrust)
+                            }
+                            setTrustReason("")
+                            setTrustFlagging(false)
+                            setTrustNotice(
+                              fr
+                                ? "Vote enregistré : fiable."
+                                : "Rated as trustworthy.",
+                            )
+                          } catch (caught) {
+                            if (!mountedRef.current) return
+                            setTrustError(
+                              formatTrustError(
+                                caught,
+                                "Could not submit rating.",
+                                "Impossible d’enregistrer votre vote.",
+                              ),
+                            )
+                          } finally {
+                            if (mountedRef.current) setTrustBusy(false)
+                          }
+                        }}
+                      >
+                        <span aria-hidden="true">👍</span>{" "}
+                        {fr ? "Fiable" : "Trustworthy"}
+                      </Button>
+                      <Button
+                        size="small"
+                        color="error"
+                        variant={
+                          detail?.trust?.viewerVerdict === "untrustworthy"
+                            ? "contained"
+                            : "outlined"
+                        }
+                        aria-pressed={
+                          detail?.trust?.viewerVerdict === "untrustworthy"
+                        }
+                        disabled={trustBusy}
+                        onClick={() => setTrustFlagging((open) => !open)}
+                      >
+                        <span aria-hidden="true">🚩</span>{" "}
+                        {fr ? "Non fiable" : "Not trustworthy"}
+                      </Button>
+                      {detail?.trust?.viewerVerdict ? (
+                        <Button
+                          size="small"
+                          variant="text"
+                          disabled={trustBusy}
+                          onClick={async () => {
+                            setTrustBusy(true)
+                            setTrustError("")
+                            setTrustNeedsKey(false)
+                            setTrustNotice("")
+                            try {
+                              const ver =
+                                detail?.trust?.version ?? mergedPlugin.version
+                              const res = await api<{
+                                trust?: MarketTrustSummary
+                              }>(
+                                `/api/plugins/market/${encodeURIComponent(plugin.id)}/trust?version=${encodeURIComponent(ver)}`,
+                                { method: "DELETE" },
+                              )
+                              if (!mountedRef.current) return
+                              if (res.trust) {
+                                const nextTrust = res.trust
+                                setDetail((prev) =>
+                                  prev ? { ...prev, trust: nextTrust } : prev,
+                                )
+                                onTrustChanged?.(plugin.id, nextTrust)
+                              }
+                              setTrustReason("")
+                              setTrustFlagging(false)
+                              setTrustNotice(
+                                fr ? "Vote retiré." : "Rating removed.",
+                              )
+                            } catch (caught) {
+                              if (!mountedRef.current) return
+                              setTrustError(
+                                formatTrustError(
+                                  caught,
+                                  "Could not remove rating.",
+                                  "Impossible de retirer votre vote.",
+                                ),
+                              )
+                            } finally {
+                              if (mountedRef.current) setTrustBusy(false)
+                            }
+                          }}
+                        >
+                          {fr ? "Retirer" : "Remove vote"}
+                        </Button>
+                      ) : null}
+                    </Stack>
+                  )}
+                  {trustFlagging ? (
+                    <Stack spacing={1}>
+                      <TextField
+                        style={{ width: "100%" }}
+                        maxLength={500}
+                        label={
+                          fr
+                            ? `Raison (10 à 500 caractères) · ${trustReason.trim().length}/500`
+                            : `Reason (10–500 characters) · ${trustReason.trim().length}/500`
+                        }
+                        value={trustReason}
+                        onChange={(e) => setTrustReason(e.currentTarget.value)}
+                      />
+                      {trustReason.trim().length > 0 &&
+                      trustReason.trim().length < 10 ? (
+                        <Typography variant="caption" color="textSecondary">
+                          {fr
+                            ? `Encore ${10 - trustReason.trim().length} caractère(s) requis`
+                            : `${10 - trustReason.trim().length} more character(s) needed`}
+                        </Typography>
+                      ) : null}
+                      <Stack direction="row" spacing={1}>
+                        <Button
+                          size="small"
+                          color="error"
+                          variant="contained"
+                          disabled={trustBusy || trustReason.trim().length < 10}
+                          onClick={async () => {
+                            setTrustBusy(true)
+                            setTrustError("")
+                            setTrustNeedsKey(false)
+                            setTrustNotice("")
+                            try {
+                              const res = await api<{
+                                trust?: MarketTrustSummary
+                              }>(
+                                `/api/plugins/market/${encodeURIComponent(plugin.id)}/trust`,
+                                {
+                                  method: "POST",
+                                  body: JSON.stringify({
+                                    version:
+                                      detail?.trust?.version ??
+                                      mergedPlugin.version,
+                                    verdict: "untrustworthy",
+                                    reason: trustReason.trim(),
+                                  }),
+                                },
+                              )
+                              if (!mountedRef.current) return
+                              if (res.trust) {
+                                const nextTrust = res.trust
+                                setDetail((prev) =>
+                                  prev ? { ...prev, trust: nextTrust } : prev,
+                                )
+                                onTrustChanged?.(plugin.id, nextTrust)
+                              }
+                              setTrustFlagging(false)
+                              setTrustNotice(
+                                fr
+                                  ? "Signalement enregistré."
+                                  : "Warning submitted.",
+                              )
+                            } catch (caught) {
+                              if (!mountedRef.current) return
+                              setTrustError(
+                                formatTrustError(
+                                  caught,
+                                  "Could not submit warning.",
+                                  "Impossible d’enregistrer le signalement.",
+                                ),
+                              )
+                            } finally {
+                              if (mountedRef.current) setTrustBusy(false)
+                            }
+                          }}
+                        >
+                          {fr ? "Envoyer le signalement" : "Submit warning"}
+                        </Button>
+                        <Button
+                          size="small"
+                          onClick={() => setTrustFlagging(false)}
+                          disabled={trustBusy}
+                        >
+                          {fr ? "Annuler" : "Cancel"}
+                        </Button>
+                      </Stack>
+                    </Stack>
+                  ) : null}
+                  {trustError ? (
+                    <Alert
+                      severity="error"
+                      action={
+                        trustNeedsKey && onOpenPolicies ? (
+                          <Button size="small" onClick={onOpenPolicies}>
+                            {fr ? "Ouvrir Politiques" : "Open Policies"}
+                          </Button>
+                        ) : undefined
+                      }
+                    >
+                      {trustError}
+                    </Alert>
+                  ) : null}
+                  {trustNotice ? (
+                    <Alert severity="success">{trustNotice}</Alert>
+                  ) : null}
+                  {(detail?.trust?.recentReports ?? []).length > 0 ? (
+                    <Stack spacing={0.5}>
+                      <Typography variant="caption" color="textSecondary">
+                        {fr ? "Signalements récents" : "Recent warnings"}
+                      </Typography>
+                      {(detail?.trust?.recentReports ?? []).map((rep, idx) => (
+                        <Alert
+                          key={`trust-rep-${rep.version}-${rep.updatedAt}-${idx}`}
+                          severity="warning"
+                        >
+                          <strong>
+                            v{rep.version} · {rep.author} ·{" "}
+                            {new Date(rep.updatedAt).toLocaleDateString(locale)}
+                          </strong>
+                          : {rep.reason}
+                        </Alert>
+                      ))}
+                    </Stack>
+                  ) : null}
+                  <Typography variant="caption" color="textSecondary">
+                    {fr
+                      ? "Les avis communautaires reflètent l’opinion des utilisateurs, pas une garantie de sécurité."
+                      : "Community ratings are user opinions, not a security guarantee."}
+                  </Typography>
                 </Stack>
 
                 <Stack spacing={1}>

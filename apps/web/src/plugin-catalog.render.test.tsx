@@ -16,6 +16,7 @@ afterAll(() => {
 
 const { createRoot } = await import("react-dom/client")
 const { Plugins } = await import("./Plugins")
+const { PluginTrustRequests } = await import("./PluginTrustRequests")
 const { PluginsProvider } = await import("./plugin-ui")
 
 const flush = () =>
@@ -588,6 +589,381 @@ test("Back navigation from a narrower category filter restores ?page=2 without c
     await act(async () => root.unmount())
     host.remove()
     window.history.replaceState({}, "", "/")
+    globalThis.WebSocket = originalWs
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("unreviewed plugins show warning badge, trust counts, mandatory checkbox gating, and community trust voting", async () => {
+  const originalFetch = globalThis.fetch
+  const originalWs = globalThis.WebSocket
+  globalThis.WebSocket = class extends EventTarget {
+    close() {}
+  } as unknown as typeof WebSocket
+
+  window.history.replaceState({}, "", "/config/plugins?tab=catalogue")
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  let installPayload: Record<string, unknown> | null = null
+  let trustVoted = false
+  let trustRemoved = false
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    const method = init?.method ?? "GET"
+    if (url.startsWith("/api/plugins/installed")) {
+      return Response.json({ plugins: [], configured: true, policy: "auto" })
+    }
+    if (url.startsWith("/api/plugins/market/video-studio/comments")) {
+      return Response.json({ comments: [] })
+    }
+    if (url.startsWith("/api/plugins/market/video-studio/trust")) {
+      if (method === "POST") {
+        trustVoted = true
+        return Response.json({
+          trust: {
+            version: "2.0.0",
+            trustworthy: 5,
+            untrustworthy: 1,
+            totalTrustworthy: 5,
+            totalUntrustworthy: 1,
+            viewerVerdict: "trustworthy",
+            viewerReason: null,
+            recentReports: [],
+          },
+        })
+      }
+      if (method === "DELETE") {
+        trustRemoved = true
+        return Response.json({
+          trust: {
+            version: "2.0.0",
+            trustworthy: 4,
+            untrustworthy: 1,
+            totalTrustworthy: 4,
+            totalUntrustworthy: 1,
+            viewerVerdict: null,
+            viewerReason: null,
+            recentReports: [],
+          },
+        })
+      }
+    }
+    if (url.startsWith("/api/plugins/market/video-studio?version=")) {
+      const ver = new URL(url, "http://localhost").searchParams.get("version")
+      const isPass = ver === "1.0.0"
+      return Response.json({
+        plugin: {
+          id: "video-studio",
+          name: "Video Studio",
+          version: ver,
+          description: "Large video editor.",
+          author: "alice",
+          repo: "alice/video-studio",
+          category: "media",
+          tags: ["video"],
+          status: "approved",
+          securityStatus: isPass ? "pass" : "unreviewed",
+          downloads: 42,
+          priceCents: null,
+        },
+        manifest: {
+          id: "video-studio",
+          name: "Video Studio",
+          version: ver,
+          description: "Large video editor.",
+          author: "alice",
+          repo: "alice/video-studio",
+          category: "media",
+          tags: ["video"],
+        },
+        version: ver,
+        reviewDigest: isPass ? "b".repeat(64) : "a".repeat(64),
+        securityStatus: isPass ? "pass" : "unreviewed",
+        security: { status: isPass ? "pass" : "unreviewed", notes: [] },
+        permissions: ["Runs a dashboard page"],
+        setupCommands: [],
+        trust: {
+          version: ver,
+          trustworthy: isPass ? 10 : 4,
+          untrustworthy: isPass ? 0 : 1,
+          totalTrustworthy: 14,
+          totalUntrustworthy: 1,
+        },
+        versions: [
+          { version: "2.0.0", createdAt: 2000, securityStatus: "unreviewed" },
+          { version: "1.0.0", createdAt: 1000, securityStatus: "pass" },
+        ],
+      })
+    }
+    if (url.startsWith("/api/plugins/market/video-studio")) {
+      return Response.json({
+        plugin: {
+          id: "video-studio",
+          name: "Video Studio",
+          version: "2.0.0",
+          description: "Large video editor.",
+          author: "alice",
+          repo: "alice/video-studio",
+          category: "media",
+          tags: ["video"],
+          status: "approved",
+          securityStatus: "unreviewed",
+          downloads: 42,
+          priceCents: null,
+        },
+        manifest: {
+          id: "video-studio",
+          name: "Video Studio",
+          version: "2.0.0",
+        },
+        readme: "# Video Studio\nEdit videos.",
+        security: { status: "unreviewed", analyzedAt: 2000, notes: [] },
+        trust: {
+          version: "2.0.0",
+          trustworthy: 4,
+          untrustworthy: 1,
+          totalTrustworthy: 14,
+          totalUntrustworthy: 1,
+          viewerVerdict: null,
+          viewerReason: null,
+          recentReports: [
+            {
+              verdict: "untrustworthy",
+              reason: "Unexpected outbound call in export helper.",
+              author: "bob",
+              version: "2.0.0",
+              updatedAt: 2000,
+            },
+          ],
+        },
+        versions: [
+          { version: "2.0.0", createdAt: 2000, securityStatus: "unreviewed" },
+          { version: "1.0.0", createdAt: 1000, securityStatus: "pass" },
+        ],
+      })
+    }
+    if (url.startsWith("/api/plugins/market")) {
+      return Response.json({
+        plugins: [
+          {
+            id: "video-studio",
+            name: "Video Studio",
+            version: "2.0.0",
+            description: "Large video editor.",
+            author: "alice",
+            repo: "alice/video-studio",
+            category: "media",
+            tags: ["video"],
+            status: "approved",
+            securityStatus: "unreviewed",
+            downloads: 42,
+            priceCents: null,
+            trust: { trustworthy: 4, untrustworthy: 1 },
+          },
+        ],
+        total: 1,
+        facets: [{ category: "media", count: 1 }],
+      })
+    }
+    if (url.startsWith("/api/plugins/install") && method === "POST") {
+      installPayload = JSON.parse(String(init?.body ?? "{}")) as Record<
+        string,
+        unknown
+      >
+      return Response.json(
+        {
+          operation: {
+            id: installPayload.operationId,
+            state: "completed",
+            step: "done",
+          },
+          plugin: {
+            pluginId: "video-studio",
+            version: "2.0.0",
+            warnings: [
+              "Installed without full automated payload security review — you accepted the risk of running unreviewed payload code.",
+            ],
+          },
+          securityStatus: "unreviewed",
+          warning:
+            "Installed without full automated payload security review — you accepted the risk of running unreviewed payload code.",
+        },
+        { status: 200 },
+      )
+    }
+    return Response.json({})
+  }) as typeof fetch
+
+  try {
+    await act(async () =>
+      root.render(
+        <PluginsProvider active identity="unrev-user">
+          <Plugins isAdmin={false} />
+        </PluginsProvider>,
+      ),
+    )
+    await flush()
+
+    // 1. Catalog card displays unreviewed badge and accessible trust pill
+    expect(host.textContent).toContain("Unreviewed — at your own risk")
+    const trustPill = host.querySelector(
+      '[aria-label="4 trustworthy, 1 not trustworthy"]',
+    )
+    expect(trustPill).not.toBeNull()
+
+    // 2. Open detail dialog -> Overview tab shows unreviewed warning banner immediately
+    const detailsBtn = Array.from(host.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Details"),
+    )
+    expect(detailsBtn).toBeDefined()
+    await act(async () => detailsBtn?.click())
+    await flush()
+    expect(document.body.textContent).toContain(
+      "Payload code not security reviewed",
+    )
+
+    // 3. Switch to Versions & Security tab -> vote Trustworthy, then Remove vote
+    const versionsTab = Array.from(
+      document.body.querySelectorAll('[role="tab"]'),
+    ).find((b) => b.textContent?.includes("Versions")) as
+      | HTMLButtonElement
+      | undefined
+    expect(versionsTab).toBeDefined()
+    await act(async () => versionsTab?.click())
+    await flush()
+    expect(document.body.textContent).toContain("Community trust")
+    expect(document.body.textContent).toContain(
+      "Unexpected outbound call in export helper.",
+    )
+    const voteBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.includes("Trustworthy"),
+    )
+    await act(async () => voteBtn?.click())
+    await flush()
+    expect(trustVoted).toBe(true)
+    expect(document.body.textContent).toContain("Rated as trustworthy.")
+    const removeBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Remove vote",
+    )
+    // Community trust controls inside MarketDetailDialog must be UI-protected from ob-ui agents
+    expect(removeBtn?.closest('[data-ob-ui-protected="true"]')).not.toBeNull()
+    await act(async () => removeBtn?.click())
+    await flush()
+    expect(trustRemoved).toBe(true)
+
+    // 4. Click Install from detail dialog -> InstallDialog shows mandatory checkbox gating Install
+    const openInstallBtn = Array.from(
+      document.body.querySelectorAll("button"),
+    ).find((b) => b.textContent?.trim() === "Install")
+    expect(openInstallBtn).toBeDefined()
+    await act(async () => openInstallBtn?.click())
+    await flush()
+    await flush()
+
+    expect(document.body.textContent).toContain(
+      "has not been fully reviewed for security",
+    )
+    const checkbox = document.body.querySelector(
+      'input[type="checkbox"]',
+    ) as HTMLInputElement | null
+    expect(checkbox).not.toBeNull()
+    const dialogInstallBtns = Array.from(
+      document.body.querySelectorAll("button"),
+    ).filter((b) => b.textContent?.trim() === "Install")
+    const confirmInstallBtn = dialogInstallBtns.at(-1) as
+      | HTMLButtonElement
+      | undefined
+    expect(confirmInstallBtn?.disabled).toBe(true)
+
+    // Checking the mandatory acknowledgment checkbox unlocks Install and submits allowUnreviewed: true
+    await act(async () => checkbox?.click())
+    await flush()
+    expect(confirmInstallBtn?.disabled).toBe(false)
+    await act(async () => confirmInstallBtn?.click())
+    await flush()
+    await flush()
+    expect(installPayload).toMatchObject({
+      pluginId: "video-studio",
+      version: "2.0.0",
+      allowUnreviewed: true,
+    })
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    window.history.replaceState({}, "", "/")
+    globalThis.WebSocket = originalWs
+    globalThis.fetch = originalFetch
+  }
+})
+
+test("PluginTrustRequests recovers pending agent trust request and lets human confirm/edit verdict", async () => {
+  const originalFetch = globalThis.fetch
+  const originalWs = globalThis.WebSocket
+  globalThis.WebSocket = class extends EventTarget {
+    close() {}
+  } as unknown as typeof WebSocket
+
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const submittedBodies: Record<string, unknown>[] = []
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url === "/api/plugins/trust-requests") {
+      return Response.json({
+        requests: [
+          {
+            id: "tr-1",
+            pluginId: "video-studio",
+            pluginName: "Video Studio",
+            version: "2.0.0",
+            securityStatus: "unreviewed",
+            recommendedVerdict: "trustworthy",
+            analysis:
+              "Audited all 12 installed files: ffmpeg runs locally, no outbound network exfiltration.",
+            suggestedReason: null,
+            currentTrust: { trustworthy: 4, untrustworthy: 1 },
+            status: "pending",
+            submittedVerdict: null,
+            createdAt: 1000,
+            expiresAt: Date.now() + 60_000,
+          },
+        ],
+      })
+    }
+    if (url === "/api/plugins/trust-requests/tr-1/submit") {
+      submittedBodies.push(
+        JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>,
+      )
+      return Response.json({ ok: true })
+    }
+    return Response.json({})
+  }) as typeof fetch
+
+  try {
+    await act(async () => root.render(<PluginTrustRequests fr={false} />))
+    await flush()
+
+    expect(document.body.textContent).toContain(
+      "Rate trustworthiness of Video Studio?",
+    )
+    expect(document.body.textContent).toContain("Audited all 12 installed files")
+    const publishBtn = Array.from(document.body.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Publish rating",
+    )
+    expect(publishBtn).toBeDefined()
+    await act(async () => publishBtn?.click())
+    await flush()
+    expect(submittedBodies).toEqual([{ verdict: "trustworthy" }])
+    expect(document.body.textContent).toContain(
+      "Rating published: marked Video Studio v2.0.0 as trustworthy.",
+    )
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
     globalThis.WebSocket = originalWs
     globalThis.fetch = originalFetch
   }

@@ -102,6 +102,14 @@ import {
 } from "./effort"
 import { cookieSecure, names, trustProxy, webDist } from "./env"
 import type { EventHub, EventsSocketData, Upstream } from "./events"
+import {
+  AUTH_BODY_MAX,
+  DEFAULT_JSON_BODY_MAX,
+  LARGE_ROUTE_BODY_MAX,
+  limitRequestBody,
+  readBoundedJson,
+  routeBodyLimitBytes,
+} from "./body-limit"
 import { HttpError, httpErrorResponse } from "./http-error"
 import {
   imageAuthReady,
@@ -785,19 +793,8 @@ async function vikingHealthAnswer(
   }
 }
 
-const JSON_BODY_MAX = 1_000_000
-
-async function readJson(req: Request) {
-  const length = Number(req.headers.get("content-length") ?? "0")
-  if (Number.isFinite(length) && length > JSON_BODY_MAX) {
-    throw new HttpError(413, "request body too large", "body_too_large")
-  }
-  const text = await req.text()
-  if (text.length > JSON_BODY_MAX) {
-    throw new HttpError(413, "request body too large", "body_too_large")
-  }
-  if (!text) return {}
-  return JSON.parse(text) as Record<string, unknown>
+async function readJson(req: Request, maxBytes = DEFAULT_JSON_BODY_MAX) {
+  return readBoundedJson(req, maxBytes)
 }
 
 // Team mode GETs report key state from the resolved (overlay-authoritative)
@@ -952,7 +949,10 @@ async function createOpencodeSession(
   hub?: EventHub,
 ) {
   const userId = user.id
-  const parsed = (await req.json().catch(() => ({}))) as Record<string, unknown>
+  const parsed = await readJson(req).catch((err) => {
+    if (err instanceof HttpError) throw err
+    return {} as Record<string, unknown>
+  })
   const raw =
     parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
   const personaId =
@@ -1661,43 +1661,62 @@ export function createServer(
     port: options.port ?? Number(process.env.PORT ?? 8787),
     idleTimeout: options.idleTimeout,
     hostname,
-    maxRequestBodySize: 26_000_000,
-    async fetch(req, server) {
-      const url = new URL(req.url)
-      try {
+    maxRequestBodySize: LARGE_ROUTE_BODY_MAX,
+    async fetch(rawReq, server) {
+      const url = new URL(rawReq.url)
+      const bodyLimit = routeBodyLimitBytes(url.pathname)
+      if (
+        rawReq.method !== "GET" &&
+        rawReq.method !== "HEAD" &&
+        rawReq.method !== "OPTIONS"
+      ) {
+        const contentLength = Number(rawReq.headers.get("content-length") ?? "0")
+        if (Number.isFinite(contentLength) && contentLength > bodyLimit) {
+          return Response.json(
+            { error: "request body too large", code: "body_too_large" },
+            { status: 413 },
+          )
+        }
+      }
+      const { request: req, tracker: bodyTracker } = limitRequestBody(
+        rawReq,
+        bodyLimit,
+      )
+      const holdOpen = () => server.timeout(rawReq, 0)
+      const dispatch = async (): Promise<Response | undefined> => {
         if (url.pathname.startsWith("/llm/")) {
-          server.timeout(req, 0)
+          holdOpen()
           return await handleLlm(req, url, ai, db, {
             onRateLimitHeaders: (headers) =>
               captureTeamOpenAiRateLimitHeaders(db, headers, hub),
           })
         }
         if (url.pathname === "/viking/mcp") {
-          server.timeout(req, 0)
+          holdOpen()
           return await handleVikingMcp(req, url, db, { hub })
         }
         if (url.pathname === "/viking" || url.pathname.startsWith("/viking/")) {
-          server.timeout(req, 0)
+          holdOpen()
           const subpath = url.pathname.slice("/viking".length) || "/"
           return await handleVikingRestGateway(req, url, subpath, db)
         }
         if (
-          req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+          rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname === "/api/events"
         ) {
-          return await eventsUpgrade(req, url, db, server, uiControl)
+          return await eventsUpgrade(rawReq, url, db, server, uiControl)
         }
         if (
-          req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+          rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname.startsWith("/api/providers/login/")
         ) {
-          return await loginTtyUpgrade(req, url, db, server)
+          return await loginTtyUpgrade(rawReq, url, db, server)
         }
         if (
-          req.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+          rawReq.headers.get("upgrade")?.toLowerCase() === "websocket" &&
           url.pathname.startsWith("/api/projects/")
         ) {
-          return await termUpgrade(req, url, db, server)
+          return await termUpgrade(rawReq, url, db, server)
         }
         // Pre-auth by design (the frame token is the capability). Only a
         // navigation of the embed with the person behind it wakes a
@@ -1712,7 +1731,7 @@ export function createServer(
         if (url.pathname.startsWith("/api/preview/frame/")) {
           // Preview frames can hold open SSE streams or slow responses; disable
           // the listener idle timeout just like /api/pages/_frame/.
-          server.timeout(req, 0)
+          holdOpen()
           return await proxyPreviewFrame(req, url, server, {
             wake: (userId) => wakeDesktopForPage(db, userId),
             inflight: (userId) => currentStart(userId),
@@ -1724,14 +1743,14 @@ export function createServer(
           // Public plugin endpoint: delivery may block on a cold desktop
           // wake; no idle timeout, the handler enforces its own upstream
           // deadline (headers only — streams run after).
-          server.timeout(req, 0)
+          holdOpen()
           return (
             (await handlePluginWebhook(req, url, db, server)) ??
             new Response("not found", { status: 404 })
           )
         }
         if (url.pathname.startsWith("/api/pages/_frame/")) {
-          server.timeout(req, 0)
+          holdOpen()
           return (
             (await proxyPluginPageFrame(req, url, db, hub, server)) ??
             new Response("not found", { status: 404 })
@@ -1741,11 +1760,11 @@ export function createServer(
           return redeemPluginPageEmbed(req, url, db)
         }
         if (url.pathname === "/api/pages/frame" && req.method === "POST") {
-          return await api(req, url, db, hub, () => server.timeout(req, 0))
+          return await api(req, url, db, hub, holdOpen)
         }
         if (url.pathname.startsWith("/api/pages/")) {
           // Plugin pages proxy long-lived responses (SSE); no idle timeout.
-          server.timeout(req, 0)
+          holdOpen()
           const pageUser = userFrom(req, db)
           if (!pageUser) return json({ error: "unauthorized" }, 401)
           if (pageUser.disabled) return json({ error: "account disabled" }, 403)
@@ -1776,7 +1795,7 @@ export function createServer(
             url,
             db,
             hub,
-            () => server.timeout(req, 0),
+            holdOpen,
             server,
             uiControl,
             uiSessionLookup,
@@ -1799,7 +1818,23 @@ export function createServer(
           if (target) return Response.redirect(target, 302)
         }
         return await staticFile(url.pathname, req.headers)
+      }
+      try {
+        const res = await dispatch()
+        if (bodyTracker.exceeded) {
+          return Response.json(
+            { error: "request body too large", code: "body_too_large" },
+            { status: 413 },
+          )
+        }
+        return res
       } catch (error) {
+        if (bodyTracker.exceeded) {
+          return Response.json(
+            { error: "request body too large", code: "body_too_large" },
+            { status: 413 },
+          )
+        }
         return httpErrorResponse(error)
       }
     },
@@ -2331,7 +2366,7 @@ async function api(
     })
   }
   if (url.pathname === "/api/auth/login" && req.method === "POST") {
-    const body = await readJson(req)
+    const body = await readJson(req, AUTH_BODY_MAX)
     const email = String(body.email ?? "")
       .trim()
       .toLowerCase()
@@ -2369,7 +2404,7 @@ async function api(
     if (handled) return handled
   }
   if (url.pathname === "/api/auth/register" && req.method === "POST") {
-    const body = await readJson(req)
+    const body = await readJson(req, AUTH_BODY_MAX)
     const email = String(body.email ?? "")
       .trim()
       .toLowerCase()
@@ -3280,7 +3315,7 @@ async function api(
   if (url.pathname === "/api/auth/credentials" && req.method === "POST") {
     if (!user.mustChangePassword)
       return json({ error: "credentials already set" }, 400)
-    const body = await readJson(req)
+    const body = await readJson(req, AUTH_BODY_MAX)
     const email = String(body.email ?? "")
       .trim()
       .toLowerCase()
@@ -5753,10 +5788,10 @@ async function api(
           req.method === "POST" &&
           (suffix === "/prompt_async" || suffix === "/message")
         ) {
-          const parsed = (await req.json().catch(() => ({}))) as Record<
-            string,
-            unknown
-          >
+          const parsed = await readJson(req, 32 * 1024 * 1024).catch((err) => {
+            if (err instanceof HttpError) throw err
+            return {} as Record<string, unknown>
+          })
           const outbound: Record<string, unknown> = {
             ...(parsed && typeof parsed === "object" && !Array.isArray(parsed)
               ? parsed
@@ -5838,10 +5873,10 @@ async function api(
     )
     if (splitRef && req.method === "POST") {
       const id = decodeURIComponent(splitRef[1] ?? "")
-      const parsed = (await req.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >
+      const parsed = await readJson(req).catch((err) => {
+        if (err instanceof HttpError) throw err
+        return {} as Record<string, unknown>
+      })
       const body =
         parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? parsed
@@ -5928,10 +5963,10 @@ async function api(
       if (pendingBefore) return pendingBefore
       const busyBefore = await threadBusy()
       if (busyBefore) return busyBefore
-      const parsed = (await req.json().catch(() => ({}))) as Record<
-        string,
-        unknown
-      >
+      const parsed = await readJson(req, 32 * 1024 * 1024).catch((err) => {
+        if (err instanceof HttpError) throw err
+        return {} as Record<string, unknown>
+      })
       const body =
         parsed && typeof parsed === "object" && !Array.isArray(parsed)
           ? parsed

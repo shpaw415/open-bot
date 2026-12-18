@@ -94,6 +94,7 @@ import {
   useAppStatus,
   WorkspaceBar,
 } from "./plugin-workspace"
+import { PluginTrustRequests } from "./PluginTrustRequests"
 import { ResetApprovals } from "./ResetApprovals"
 import {
   CHAT_PATH,
@@ -2163,6 +2164,10 @@ function Shell({
         <NewCronResults onOpenThread={openReply} />
 
         <ResetApprovals />
+        <PluginTrustRequests
+          fr={me.language === "fr"}
+          onOpenPolicies={() => navGo("/config/plugins?tab=policies")}
+        />
       </Box>
     </ResourceProvider>
   )

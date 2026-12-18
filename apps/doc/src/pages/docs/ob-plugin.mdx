@@ -18,7 +18,7 @@ ob-thread council close NAME          # use the returned council name
 ob-plugin council check DIR           # verify the current revision
 ob-plugin validate DIR [--json]       # manifest + payload size budget; one outcome line
 ob-plugin doctor DIR                  # pre-publish gate: manifest, payload budget, declared sources, repo + tag, UI build, bun test (+ CONFIG.md, JavaScript and privacy advisories)
-ob-plugin publish DIR [--dev] [--no-commit]
+ob-plugin publish DIR [--dev] [--no-commit] [--attach-asset]   # auto-uploads <id>-<version>.tar.gz to GitHub Release when >64 MiB (up to 1 GiB)
 
 # Discovery
 ob-plugin search [QUERY]
@@ -28,6 +28,8 @@ ob-plugin comments ID ; ob-plugin comment ID TEXT
 # Install / update
 ob-plugin install ID [--version X] [--yes] | install --path DIR [--yes]   # unreviewed oversized plugins require manual Dashboard install (human_only)
 ob-plugin list
+ob-plugin inspect ID                  # list installed files, permissions, setup commands, and marketplace security status for auditing unreviewed plugins
+ob-plugin ask-trust ID --verdict trustworthy|untrustworthy --analysis TEXT [--reason TEXT]   # prompt the user in the dashboard to confirm & publish a community trust rating after inspecting an installed plugin
 ob-plugin outdated
 ob-plugin update ID [VERSION]
 ob-plugin remove ID                  # also sweeps leftover plugin:<id>:* cron jobs (guard cron); reports skills that could not be removed as leftoverSkills
@@ -90,7 +92,7 @@ Dev publishes never move `latest_version` and are hidden from marketplace search
 ob-plugin install --path ~/plugins-create/my-plugin
 ```
 
-Installs an approved snapshot from `~/plugins-create/NAME` without a marketplace publish. The Config page's Plugins tab shows `(local)`; edits require fresh review and reinstallation. Review accepts regular files only, up to 4,096 files and 128 MiB total.
+Installs an approved snapshot from `~/plugins-create/NAME` without a marketplace publish. The Config page's Plugins tab shows `(local)`; edits require fresh review and reinstallation. Review accepts regular files only, up to 4,096 files and 1 GiB total.
 
 `install` is idempotent per plugin id: it replaces cron jobs and skills it owns (anything named `plugin:<id>:*`, or skills recorded on the install), so `remove` → `install --path` of the same plugin works with no manual OpenViking/cron cleanup. If a transient OpenViking lock still blocks an install, it retries with a short backoff; leftover artifacts that survive are named in the error or in the uninstall response's `leftoverSkills`.
 

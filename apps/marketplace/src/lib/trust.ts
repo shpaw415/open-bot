@@ -316,30 +316,39 @@ export async function claimTrustMutationQuota(
 > {
   const cutoff = now - TRUST_MUTATION_WINDOW_MS
   try {
-    const stats = await db
+    // Single atomic conditional INSERT so concurrent requests cannot race past
+    // the sliding-window cap.
+    const insert = await db
       .prepare(
-        `SELECT COUNT(*) AS count, MIN(created_at) AS oldest
-         FROM plugin_trust_events
-         WHERE user_id = ?1 AND created_at > ?2`,
+        `INSERT INTO plugin_trust_events (user_id, created_at)
+         SELECT ?1, ?2
+         WHERE (
+           SELECT COUNT(*) FROM plugin_trust_events
+           WHERE user_id = ?1 AND created_at > ?3
+         ) < ?4`,
       )
-      .bind(userId, cutoff)
-      .first<{ count: number; oldest: number | null }>()
-    const count = Number(stats?.count) || 0
-    if (count >= limit) {
+      .bind(userId, now, cutoff, limit)
+      .run()
+    if ((insert.meta?.changes ?? 0) === 0) {
+      const stats = await db
+        .prepare(
+          `SELECT MIN(created_at) AS oldest
+           FROM plugin_trust_events
+           WHERE user_id = ?1 AND created_at > ?2`,
+        )
+        .bind(userId, cutoff)
+        .first<{ oldest: number | null }>()
       const oldest = stats?.oldest ?? now
-      const retryAfterMs = Math.max(1000, oldest + TRUST_MUTATION_WINDOW_MS - now)
+      const retryAfterMs = Math.max(
+        1000,
+        oldest + TRUST_MUTATION_WINDOW_MS - now,
+      )
       return {
         ok: false,
         limit,
         retryAfterSeconds: Math.ceil(retryAfterMs / 1000),
       }
     }
-    await db
-      .prepare(
-        `INSERT INTO plugin_trust_events (user_id, created_at) VALUES (?1, ?2)`,
-      )
-      .bind(userId, now)
-      .run()
     // Opportunistic prune of expired rate-limit events for this user.
     void db
       .prepare(

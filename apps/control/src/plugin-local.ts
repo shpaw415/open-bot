@@ -9,11 +9,11 @@ import { names } from "./env"
 import { HttpError } from "./http-error"
 
 const MAX_PATH = 512
-const MAX_MANIFEST_BYTES = 512 * 1024
+const MAX_MANIFEST_BYTES = 1024 * 1024
 const MAX_README_BYTES = 512 * 1024
 export const MAX_CONFIG_GUIDE_BYTES = 512 * 1024
 const CONFIG_GUIDE_FILE = "CONFIG.md"
-const MAX_FILE_BYTES = 10 * 1024 * 1024
+const MAX_FILE_BYTES = 32 * 1024 * 1024
 
 export function checkLocalPluginPath(
   input: string,

@@ -65,12 +65,16 @@ export async function onRequestPost(context: EventContext<Env, "id", never>) {
   if (!row || row.status !== "approved") {
     return Response.json({ error: "plugin not found" }, { status: 404 })
   }
-  let body: { version?: unknown; verdict?: unknown; reason?: unknown }
+  let raw: unknown
   try {
-    body = (await context.request.json()) as typeof body
+    raw = await context.request.json()
   } catch {
     return Response.json({ error: "invalid json" }, { status: 400 })
   }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return Response.json({ error: "invalid json" }, { status: 400 })
+  }
+  const body = raw as { version?: unknown; verdict?: unknown; reason?: unknown }
   const verdict = body.verdict
   if (verdict !== "trustworthy" && verdict !== "untrustworthy") {
     return Response.json(

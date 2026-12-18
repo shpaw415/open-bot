@@ -211,3 +211,284 @@ test("lost POST response and reload recover via status only, scoped to account",
     globalThis.fetch = original
   }
 })
+
+test("dashboard install panel displays GitHub Release download progress, Resume button on drop, Restart on integrity failure, and SHA-256 verified badge", async () => {
+  const original = globalThis.fetch
+  const host = document.createElement("div")
+  document.body.append(host)
+  const root = createRoot(host)
+  const sha = "a1b2c3d4".repeat(8)
+  const digest = "b".repeat(64)
+  const postedBodies: Record<string, unknown>[] = []
+  let phase:
+    | "downloading"
+    | "interrupted"
+    | "interrupted_non_resumable"
+    | "integrity_failed"
+    | "completed" = "downloading"
+  let currentId = ""
+
+  const noopRefresh = async () => {}
+  function Fixture() {
+    const installer = usePluginInstall("resume-acct", noopRefresh, false)
+    return (
+      <div>
+        <button
+          type="button"
+          onClick={() =>
+            void installer.install({
+              pluginId: "video-studio",
+              version: "2.0.0",
+              reviewDigest: digest,
+              allowUnreviewed: true,
+            })
+          }
+        >
+          start-install
+        </button>
+        {installer.panel}
+      </div>
+    )
+  }
+
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (init?.method === "POST" && url === "/api/plugins/install") {
+      const body = JSON.parse(String(init.body ?? "{}")) as Record<
+        string,
+        unknown
+      >
+      postedBodies.push(body)
+      currentId = String(body.operationId ?? "")
+      if (phase === "downloading") {
+        return Response.json(
+          {
+            operation: {
+              id: currentId,
+              state: "running",
+              step: "downloading_artifact",
+              transfer: {
+                phase: "downloading",
+                source: "github_release",
+                downloadedBytes: 50 * 1024 * 1024,
+                totalBytes: 200 * 1024 * 1024,
+                resumedFromBytes: 0,
+                resumable: true,
+                expectedSha256: sha,
+              },
+              resumeTarget: {
+                pluginId: "video-studio",
+                version: "2.0.0",
+                reviewDigest: digest,
+                allowUnreviewed: true,
+              },
+            },
+          },
+          { status: 202 },
+        )
+      }
+      if (phase === "completed") {
+        return Response.json({
+          operation: {
+            id: currentId,
+            state: "completed",
+            step: "committed",
+            transfer: {
+              phase: "verified",
+              source: "github_release",
+              downloadedBytes: 200 * 1024 * 1024,
+              totalBytes: 200 * 1024 * 1024,
+              resumedFromBytes: 50 * 1024 * 1024,
+              resumable: true,
+              expectedSha256: sha,
+              verifiedSha256: sha,
+            },
+          },
+          plugin: { pluginId: "video-studio", version: "2.0.0" },
+        })
+      }
+    }
+    if (url.startsWith("/api/plugins/install-status/")) {
+      if (phase === "downloading") {
+        return Response.json(
+          {
+            operation: {
+              id: currentId,
+              state: "running",
+              step: "downloading_artifact",
+              transfer: {
+                phase: "downloading",
+                source: "github_release",
+                downloadedBytes: 50 * 1024 * 1024,
+                totalBytes: 200 * 1024 * 1024,
+                resumedFromBytes: 0,
+                resumable: true,
+                expectedSha256: sha,
+              },
+              resumeTarget: {
+                pluginId: "video-studio",
+                version: "2.0.0",
+                reviewDigest: digest,
+                allowUnreviewed: true,
+              },
+            },
+          },
+          { status: 202 },
+        )
+      }
+      if (phase === "interrupted") {
+        return Response.json({
+          operation: {
+            id: currentId,
+            state: "failed",
+            step: "download_interrupted",
+            transfer: {
+              phase: "interrupted",
+              source: "github_release",
+              downloadedBytes: 50 * 1024 * 1024,
+              totalBytes: 200 * 1024 * 1024,
+              resumedFromBytes: 0,
+              resumable: true,
+              expectedSha256: sha,
+            },
+            resumeTarget: {
+              pluginId: "video-studio",
+              version: "2.0.0",
+              reviewDigest: digest,
+              allowUnreviewed: true,
+            },
+          },
+          code: "download_interrupted",
+          error: "Download interrupted at 50.0 MB / 200.0 MB.",
+        })
+      }
+      if (phase === "interrupted_non_resumable") {
+        return Response.json({
+          operation: {
+            id: currentId,
+            state: "failed",
+            step: "download_interrupted",
+            transfer: {
+              phase: "interrupted",
+              source: "github_release",
+              downloadedBytes: 0,
+              totalBytes: 200 * 1024 * 1024,
+              resumedFromBytes: 0,
+              resumable: false,
+              expectedSha256: sha,
+            },
+            resumeTarget: {
+              pluginId: "video-studio",
+              version: "2.0.0",
+              reviewDigest: digest,
+              allowUnreviewed: true,
+            },
+          },
+          code: "download_interrupted",
+          error: "Connection dropped before data arrived.",
+        })
+      }
+      if (phase === "integrity_failed") {
+        return Response.json({
+          operation: {
+            id: currentId,
+            state: "failed",
+            step: "integrity_failed",
+            transfer: {
+              phase: "integrity_failed",
+              source: "github_release",
+              downloadedBytes: 200 * 1024 * 1024,
+              totalBytes: 200 * 1024 * 1024,
+              resumedFromBytes: 50 * 1024 * 1024,
+              resumable: false,
+              expectedSha256: sha,
+              verifiedSha256: null,
+            },
+            resumeTarget: {
+              pluginId: "video-studio",
+              version: "2.0.0",
+              reviewDigest: digest,
+              allowUnreviewed: true,
+            },
+          },
+          code: "artifact_integrity_failed",
+          error: "Integrity check failed; partial download discarded.",
+        })
+      }
+    }
+    return Response.json({})
+  }) as typeof fetch
+
+  try {
+    // 1. Downloading state shows GitHub Release + byte progress + percentage
+    await act(async () => root.render(<Fixture />))
+    await act(async () => {
+      host.querySelector("button")?.click()
+    })
+    expect(host.textContent).toContain("Downloading from GitHub Release")
+    expect(host.textContent).toContain("50.0 MB / 200.0 MB (25%)")
+
+    // 2. Reload into interrupted download -> shows Resume download & Restart from scratch
+    phase = "interrupted"
+    await act(async () => root.render(<Fixture key="reload-1" />))
+    expect(host.textContent).toContain("Download interrupted — ready to resume")
+    expect(host.textContent).toContain("Partial download saved (50.0 MB / 200.0 MB)")
+    const resumeBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Resume download",
+    )
+    const restartScratchBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Restart from scratch",
+    )
+    expect(resumeBtn).toBeDefined()
+    expect(restartScratchBtn).toBeDefined()
+
+    // Clicking Resume download submits without restartDownload and completes with verified SHA-256
+    phase = "completed"
+    await act(async () => resumeBtn?.click())
+    expect(postedBodies.at(-1)).toMatchObject({
+      pluginId: "video-studio",
+      version: "2.0.0",
+      reviewDigest: digest,
+      allowUnreviewed: true,
+    })
+    expect(postedBodies.at(-1)?.restartDownload).toBeUndefined()
+    expect(host.textContent).toContain("Integrity verified (GitHub Release, SHA-256:")
+    expect(host.textContent).toContain("a1b2c3d4…a1b2c3d4")
+
+    // 3. Reload into integrity_failed -> shows Restart download (NO Resume download button!)
+    phase = "integrity_failed"
+    await act(async () => root.render(<Fixture key="reload-2" />))
+    expect(host.textContent).toContain("SHA-256 integrity check failed")
+    expect(
+      Array.from(host.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Resume download",
+      ),
+    ).toBeUndefined()
+    const restartBtn = Array.from(host.querySelectorAll("button")).find(
+      (b) => b.textContent?.trim() === "Restart download",
+    )
+    expect(restartBtn).toBeDefined()
+    phase = "completed"
+    await act(async () => restartBtn?.click())
+    expect(postedBodies.at(-1)?.restartDownload).toBe(true)
+    // 4. Non-resumable interruption shows Retry download (NO Resume download button!)
+    phase = "interrupted_non_resumable"
+    await act(async () => root.render(<Fixture key="reload-3" />))
+    expect(host.textContent).toContain("Download interrupted")
+    expect(
+      Array.from(host.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Resume download",
+      ),
+    ).toBeUndefined()
+    expect(
+      Array.from(host.querySelectorAll("button")).find(
+        (b) => b.textContent?.trim() === "Retry download",
+      ),
+    ).toBeDefined()
+  } finally {
+    await act(async () => root.unmount())
+    host.remove()
+    sessionStorage.removeItem("ob.plugin-install:resume-acct")
+    globalThis.fetch = original
+  }
+})

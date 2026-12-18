@@ -1,10 +1,14 @@
 import { expect, spyOn, test } from "bun:test"
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -25,7 +29,12 @@ import {
 } from "./plugin-council"
 import * as local from "./plugin-local"
 import { pageCheckoutEntry, pageServerCmdline } from "./plugin-pages"
-import { pluginRevision, verifyReviewTag } from "./plugin-revision"
+import {
+  MAX_PLUGIN_SNAPSHOT_BYTES,
+  pluginRevision,
+  revisionScript,
+  verifyReviewTag,
+} from "./plugin-revision"
 import { guardMessage, handlePlugins } from "./plugins"
 import { handleThreads } from "./threads"
 
@@ -1117,3 +1126,73 @@ test("UI/UX and Directive review briefs enforce guided tour creation for kind:ap
     rmSync(home, { recursive: true, force: true })
   }
 }, 20000)
+
+test("revisionScript streams snapshots up to 1 GiB and rejects over 1 GiB", () => {
+  expect(MAX_PLUGIN_SNAPSHOT_BYTES).toBe(1024 * 1024 * 1024)
+  const work = mkdtempSync(join(tmpdir(), "ob-rev-cap-"))
+  const dir = join(work, "plugin")
+  const freezeRoot = join(work, "snapshots")
+  mkdirSync(dir, { recursive: true })
+  try {
+    writeFileSync(join(dir, "open-bot.plugin.json"), JSON.stringify(manifest))
+    // Multi-chunk (> 1 MiB) executable file verifies chunked hashing + copy + chmod.
+    const toolPath = join(dir, "tool.ts")
+    const toolBytes = Buffer.alloc(1_500_000, 0x61)
+    writeFileSync(toolPath, toolBytes)
+    chmodSync(toolPath, 0o755)
+    // Sparse 130 MiB asset exceeds the old 128 MiB limit while staying under 1 GiB.
+    const bigAsset = join(dir, "asset.bin")
+    writeFileSync(bigAsset, "")
+    truncateSync(bigAsset, 130 * 1024 * 1024)
+
+    const ok = Bun.spawnSync(["python3", "-I", "-c", revisionScript, dir, ""])
+    expect(ok.exitCode).toBe(0)
+    const [rows] = JSON.parse(ok.stdout.toString()) as [
+      [string, string][],
+      string | null,
+      string,
+    ]
+    expect(rows.map(([p]) => p)).toContain("asset.bin")
+
+    // Freeze without the 130 MiB sparse file to verify frozen file contents & perms fast.
+    rmSync(bigAsset)
+    const frozen = Bun.spawnSync([
+      "python3",
+      "-I",
+      "-c",
+      revisionScript,
+      dir,
+      freezeRoot,
+    ])
+    expect(frozen.exitCode).toBe(0)
+    const [, snapDir] = JSON.parse(frozen.stdout.toString()) as [
+      [string, string][],
+      string,
+      string,
+    ]
+    expect(readFileSync(join(snapDir, "tool.ts")).byteLength).toBe(1_500_000)
+    expect(statSync(join(snapDir, "tool.ts")).mode & 0o777).toBe(0o500)
+    expect(statSync(join(snapDir, "open-bot.plugin.json")).mode & 0o777).toBe(
+      0o400,
+    )
+
+    // Exceeding 1 GiB fails closed and cleans up its temporary snapshot directory.
+    const tooBig = join(dir, "huge.bin")
+    writeFileSync(tooBig, "")
+    truncateSync(tooBig, MAX_PLUGIN_SNAPSHOT_BYTES + 1)
+    const before = readdirSync(freezeRoot)
+    const over = Bun.spawnSync([
+      "python3",
+      "-I",
+      "-c",
+      revisionScript,
+      dir,
+      freezeRoot,
+    ])
+    expect(over.exitCode).not.toBe(0)
+    expect(over.stderr.toString()).toContain("1 GiB")
+    expect(readdirSync(freezeRoot)).toEqual(before)
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+})

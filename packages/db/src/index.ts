@@ -925,6 +925,11 @@ export type PluginCompatTestReceipt = {
 
 export type PluginAppliedLog = {
   review?: { snapshot: string; revision: string }
+  artifact?: {
+    sha256: string
+    source: "github_release" | "marketplace_r2"
+    configGuideSha256?: string | null
+  }
   personaIds: string[]
   cronJobIds: string[]
   skills: string[]

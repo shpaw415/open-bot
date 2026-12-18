@@ -18,18 +18,22 @@ Usage:
                                        rejected for publish: <reason> | unverified: <reason>
                                        (control plane unreachable) (exit 1); --json prints
                                        {valid, outcome, verdict, warnings[], errors[]} instead
-  ob-plugin publish DIR [--yes]      publish the plugin to the marketplace (repo + release must
+  ob-plugin publish DIR [--yes] [--attach-asset]
+                                       publish the plugin to the marketplace (repo + release must
                                        exist; --yes skips the non-TTY confirmation, so scripts
-                                       don't need `yes |`). Exit 0 once the security review
-                                       passes or lists an oversized plugin as unreviewed; 3
-                                       while it is still running (waitable — poll with
-                                       ob-plugin review); 1 when it failed or rejected the
-                                       version. Passed versions install via CLI or dashboard;
+                                       don't need `yes |`; --attach-asset uploads
+                                       <id>-<version>.tar.gz to the GitHub Release — automatic
+                                       when >64 MiB for both stable and --dev publishes). Exit 0
+                                       once the security review passes or lists an oversized
+                                       plugin as unreviewed; 3 while it is still running (waitable
+                                       — poll with ob-plugin review); 1 when it failed or rejected
+                                       the version. Passed versions install via CLI or dashboard;
                                        unreviewed versions require manual human confirmation
                                        in the open-bot Dashboard (Plugins → Marketplace).
   ob-plugin publish DIR --dev        staging loop for a dev-tag version: commit, push, force-move the
                                        v<tag> tag, clobber the release, publish, then reinstall pinned
-                                       (--no-commit skips the git commit step)
+                                       (--no-commit skips the git commit step; --attach-asset uploads
+                                       <id>-<version>.tar.gz — automatic when >64 MiB)
    ob-plugin doctor DIR               pre-publish gate in one pass: manifest, payload budget, declared
                                       sources, repo + v<version> tag, UI build (32 MB cap), bun test;
                                       warns on CONFIG.md placeholder, JavaScript, personal information
@@ -52,6 +56,9 @@ Usage:
   ob-plugin install --path DIR [--yes]   install a local plugin directory (shows as (local); reinstall re-reads DIR)
   ob-plugin install-status OPERATION    inspect a saved install receipt without replaying the install
   ob-plugin list                     list installed plugins
+  ob-plugin inspect ID               inspect an installed plugin's files, permissions, setup commands, and marketplace security status (for auditing unreviewed oversized plugins)
+  ob-plugin ask-trust ID --verdict trustworthy|untrustworthy --analysis TEXT [--reason TEXT]
+                                     after analyzing an installed marketplace plugin, ask the user in the dashboard to confirm and publish their own community trust rating (humans confirm/edit in the UI; agents never vote directly)
   ob-plugin conflicts [--all]        resolved chat names and keys (--all: bindings, theme, dock and layout choices)
   ob-plugin overrides preview KEY CURRENT NAME   check a name or preference without saving
       Example: ob-plugin overrides preview file:.csv default stock-dashboard:inventory
@@ -210,6 +217,7 @@ install_pending() {
     exit 2
   fi
   if printf '%s' "$1" | jq -e '.operation.state == "failed" and .needsConfirm != true' >/dev/null 2>&1; then
+    unreviewed_human_gate "$1"
     printf '%s\n' "$1" | jq .
     purchase_gate "$1"
     fail_on_error "$1"
@@ -1468,7 +1476,7 @@ Manifest quick reference:
 - personas[]: {name, instruction, skills?: [...], mcp?: [...]} — personalities the thread picker can choose; skills is an optional allowlist (max 64 skill-name slugs, never globs) limiting which skills load in threads running that persona; mcp is the same model for MCP server names (max 16, letters/digits/dots/hyphens/underscores) limiting which servers' tools load; users extend either per install with skillsExtra/mcpExtra
 - cron[]: {name, message, everySeconds | cronExpr, run?: prompt|script|both|auto, script?} — scheduled jobs (run=script/both/auto needs script, max 16k chars; everySeconds is 60-31536000; a script is bash in ~/workspace; the scheduler waits 2 minutes then records a timeout without stopping the script (longer work is an ob-process job), output clipped at 12,000 chars; run=script posts to the job thread on every fire, an empty run included — a job that is usually quiet wants run=auto)
 - tools[]: {name, content, exec} — scripts installed as \`ob-plugin-<id>-<name>\` (the name a skill calls)
-- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted) and rejects the publish past either — split a file, never truncate it; ob-plugin validate prints the measured budget before any build. An unmodified file of a published npm package version may declare vendored: {name, version, path} — the npm package, one exact version at least 14 days old, the file inside it, on an entry with exec: false. A file proven against the npm registry leaves both windows after shared review approval of that exact digest. For one the registry does not vouch for, remove the declaration to submit it as an ordinary payload under the windows (plugin-creator skill, payloads.md).
+- files[]: {name, source, exec} — text payloads fetched from the reviewed release tarball and installed as \`ob-plugin-<id>-<name>\`; every frontend file the page server references (index.html, app.ts, styles.css) must be declared here; omitted exec means executable. Size budget: the marketplace security review reads at most $REVIEW_PAYLOAD_FILE_CHARS chars of any one file and $REVIEW_PAYLOAD_TOTAL_CHARS chars across all of them (CONFIG.md excepted); payloads past either window publish as unreviewed (users see a risk warning and install manually from the dashboard at their own risk) — split a file or vendor an npm asset to earn a full pass review; ob-plugin validate prints the measured budget before any build. An unmodified file of a published npm package version may declare vendored: {name, version, path} — the npm package, one exact version at least 14 days old, the file inside it, on an entry with exec: false. A file proven against the npm registry leaves both windows after shared review approval of that exact digest. For one the registry does not vouch for, remove the declaration to submit it as an ordinary payload under the windows (plugin-creator skill, payloads.md).
 - dashboard.pages: {entry, ui, public?, alwaysOn?, startTimeoutSeconds?} — entry is the page server files[] name; ui is the files[] source of the frontend entry (index.html) — the control plane bundles it with bun build into one self-contained HTML for frozen installs (the bundle must stay under $UI_BUNDLE_CAP_BYTES bytes at install), local installs import it live; a vendor renderer does not belong inline — keep it as its own files[] entry the page imports at runtime from a route on your server (plugin-creator skill, payloads.md); the control plane proxies this server to the dashboard under /api/pages/<pluginId>/ with that prefix stripped (your code sees bare paths); public: true also exposes /hooks/<userId>/<id>/<path> on the public internet (optional per-install secret). Lifecycle: by default the server is lazy (the first request starts it, five idle minutes stop it); alwaysOn: true keeps it running whenever the desktop is up (slow cold start, a public endpoint that must answer at once — it never wakes a sleeping desktop); startTimeoutSeconds (default 30, 1-600) is how long a cold start may take
 - hooks[]: {event: session.idle|thread.created, message} — a root field, not under dashboard; up to 8; each runs an agent session in a hidden worker thread when the event fires (max 20 runs/day)
 - dashboard.mentions: [{section, label?, path?}] — up to 4 dynamic @section/name composer entries; your page server answers GET <path> with {items: [{name, description?, aliases?, hint?}]}
@@ -1831,11 +1839,13 @@ EOF
     dev=0
     no_commit=0
     yes=0
+    attach_asset=0
     while [ $# -gt 0 ]; do
       case "$1" in
         --dev) dev=1; shift ;;
         --no-commit) no_commit=1; shift ;;
         --yes) yes=1; shift ;;
+        --attach-asset) attach_asset=1; shift ;;
         -*) echo "unknown option: $1" >&2; usage; exit 2 ;;
         *)
           [ -z "$dir" ] || { echo "ob-plugin: unexpected argument: $1" >&2; usage; exit 2; }
@@ -1847,11 +1857,82 @@ EOF
     [ -n "$dir" ] || { usage; exit 2; }
     file="$dir/$MANIFEST_FILE"
     [ -f "$file" ] || { echo "ob-plugin: missing $file" >&2; exit 2; }
-    plugin_id=$(jq -r '.id' "$file")
-    version=$(jq -r '.version' "$file")
-    repo=$(jq -r '.repo' "$file")
+    plugin_id=$(jq -r '.id // empty' "$file")
+    version=$(jq -r '.version // empty' "$file")
+    repo=$(jq -r '.repo // empty' "$file")
+    nl='
+'
+    case "$plugin_id" in
+      *"$nl"*|"") echo "ob-plugin: invalid plugin id in $file" >&2; exit 1 ;;
+    esac
+    if ! printf '%s' "$plugin_id" | grep -Eq '^[a-z0-9][a-z0-9-]{0,63}$'; then
+      echo "ob-plugin: invalid plugin id in $file: $plugin_id" >&2
+      exit 1
+    fi
+    case "$version" in
+      *"$nl"*|*..*|"") echo "ob-plugin: invalid version in $file" >&2; exit 1 ;;
+    esac
+    if ! printf '%s' "$version" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$'; then
+      echo "ob-plugin: invalid version in $file: $version" >&2
+      exit 1
+    fi
+    case "$repo" in
+      *"$nl"*|*..*|./*|*/.|*/*/*|-*|*/-*|"") echo "ob-plugin: invalid repo in $file" >&2; exit 1 ;;
+    esac
+    if ! printf '%s' "$repo" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+      echo "ob-plugin: invalid repo in $file: $repo" >&2
+      exit 1
+    fi
     stable=1
     printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || stable=0
+    upload_release_asset_if_needed() (
+      u_dir="$1"
+      u_repo="$2"
+      u_id="$3"
+      u_ver="$4"
+      u_force="$5"
+      u_is_dev="$6"
+      if [ ! -d "$u_dir/.git" ]; then
+        if [ "$u_force" -eq 1 ]; then
+          echo "ob-plugin: --attach-asset requires a git repository with tag v$u_ver" >&2
+          exit 1
+        fi
+        exit 0
+      fi
+      asset_tmp=$(mktemp -d)
+      trap 'rm -rf "$asset_tmp"' EXIT
+      trap 'rm -rf "$asset_tmp"; exit 130' INT
+      trap 'rm -rf "$asset_tmp"; exit 143' TERM
+      asset_file="$asset_tmp/${u_id}-${u_ver}.tar.gz"
+      if ! git -C "$u_dir" archive --format=tar.gz --prefix="${u_id}-${u_ver}/" "v$u_ver" -o "$asset_file"; then
+        echo "ob-plugin: failed to archive git tag v$u_ver" >&2
+        exit 1
+      fi
+      asset_bytes=$(wc -c < "$asset_file" | tr -d '[:space:]')
+      if [ "$asset_bytes" -gt 1073741824 ]; then
+        echo "ob-plugin: release asset ${u_id}-${u_ver}.tar.gz ($asset_bytes bytes) exceeds the 1 GiB limit" >&2
+        exit 1
+      fi
+      if [ "$u_force" -eq 1 ] || [ "$asset_bytes" -gt 67108864 ]; then
+        if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
+          echo "ob-plugin: release asset upload requires authenticated gh CLI (run 'gh auth login')" >&2
+          exit 1
+        fi
+        if ! gh release view "v$u_ver" -R "$u_repo" >/dev/null 2>&1; then
+          notes_text="Release v$u_ver"
+          [ "$u_is_dev" -eq 1 ] && notes_text="Dev build $u_ver"
+          if ! gh release create "v$u_ver" -R "$u_repo" --notes "$notes_text" >/dev/null 2>&1; then
+            echo "ob-plugin: failed to create GitHub release v$u_ver on $u_repo" >&2
+            exit 1
+          fi
+        fi
+        echo "ob-plugin: uploading release asset ${u_id}-${u_ver}.tar.gz ($asset_bytes bytes) to GitHub release v$u_ver..." >&2
+        if ! gh release upload "v$u_ver" "$asset_file" -R "$u_repo" --clobber >/dev/null; then
+          echo "ob-plugin: failed to upload release asset to $u_repo v$u_ver" >&2
+          exit 1
+        fi
+      fi
+    )
     # Pre-flight: name each failure mode instead of one opaque POST error.
     # (1) The instance must actually have a marketplace configured.
     mp_out=$(request GET /api/plugins/market || true)
@@ -1944,10 +2025,17 @@ EOF
         gh release create "v$version" -R "$repo" --notes "Dev build $version" >/dev/null 2>&1 ||
           gh release edit "v$version" -R "$repo" --notes "Dev build $version" --draft=false >/dev/null 2>&1 ||
           true
+        upload_release_asset_if_needed "$dir" "$repo" "$plugin_id" "$version" "$attach_asset" 1 || exit 1
       else
         echo "ob-plugin: $dir is not a git repo; expecting tag v$version to exist already" >&2
       fi
     else
+      if [ -d "$dir/.git" ]; then
+        upload_release_asset_if_needed "$dir" "$repo" "$plugin_id" "$version" "$attach_asset" 0 || exit 1
+      elif [ "$attach_asset" -eq 1 ]; then
+        echo "ob-plugin: --attach-asset requires a git repository with tag v$version" >&2
+        exit 1
+      fi
       if curl -fsSL -o /dev/null "https://raw.githubusercontent.com/$repo/v$version/$MANIFEST_FILE" 2>/dev/null; then
         :
       else
@@ -2720,6 +2808,44 @@ EOF
     mcp_warn "$out"
     warnings_warn "$out"
     printf '%s' "$out" | jq '{pluginId: .plugin.pluginId, version: .plugin.version, page: (.plugin.page // null), setupOk: (if .plugin.init then .plugin.init.ok else null end), operation: (.operation // null)}'
+    ;;
+  inspect)
+    [ $# -eq 1 ] || { usage; exit 2; }
+    out=$(request GET "/api/plugins/installed/$(urlencode "$1")/inspect")
+    fail_on_error "$out"
+    printf '%s\n' "$out" | jq .
+    ;;
+  ask-trust|trust-request)
+    id=""
+    verdict=""
+    analysis=""
+    reason=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --verdict) [ $# -ge 2 ] || { usage; exit 2; }; verdict="$2"; shift 2 ;;
+        --analysis|--summary) [ $# -ge 2 ] || { usage; exit 2; }; analysis="$2"; shift 2 ;;
+        --reason) [ $# -ge 2 ] || { usage; exit 2; }; reason="$2"; shift 2 ;;
+        -*) echo "unknown option: $1" >&2; usage; exit 2 ;;
+        *)
+          if [ -n "$id" ]; then
+            echo "ob-plugin: unexpected argument: $1" >&2
+            usage
+            exit 2
+          fi
+          id="$1"
+          shift
+          ;;
+      esac
+    done
+    if [ -z "$id" ] || [ -z "$verdict" ] || [ -z "$analysis" ]; then
+      echo "ob-plugin: usage: ob-plugin ask-trust ID --verdict trustworthy|untrustworthy --analysis TEXT [--reason TEXT]" >&2
+      exit 2
+    fi
+    body=$(jq -n --arg id "$id" --arg verdict "$verdict" --arg analysis "$analysis" --arg reason "$reason" '{pluginId: $id, recommendedVerdict: $verdict, analysis: $analysis} + (if ($reason | length) > 0 then {suggestedReason: $reason} else {} end)')
+    out=$(request POST /api/plugins/trust-requests "$body")
+    fail_on_error "$out"
+    printf '%s\n' "$out" | jq .
+    echo "ob-plugin: trust rating request sent to the user's dashboard — the user must review and confirm it there (agents cannot vote directly)." >&2
     ;;
   remove)
     [ $# -eq 1 ] || { usage; exit 2; }

@@ -5,15 +5,43 @@ import { useEffect, useRef, useState } from "react"
 import { ApiHttpError, api } from "./api"
 import Stack from "./stack"
 
-type Request = { pluginId: string; reviewDigest: string } & (
-  | { local: true }
-  | { version: string }
-)
+type TransferProgress = {
+  phase:
+    | "downloading"
+    | "verifying_integrity"
+    | "verified"
+    | "interrupted"
+    | "integrity_failed"
+  source: "github_release" | "marketplace_r2"
+  downloadedBytes: number
+  totalBytes: number | null
+  resumedFromBytes: number
+  resumable: boolean
+  expectedSha256?: string | null
+  verifiedSha256?: string | null
+}
+
+type ResumeTarget = {
+  pluginId: string
+  version: string
+  reviewDigest: string
+  allowUnreviewed?: boolean
+}
+
+type Request = {
+  pluginId: string
+  reviewDigest: string
+  allowUnreviewed?: boolean
+  restartDownload?: boolean
+} & ({ local: true } | { version: string })
+
 type Receipt = {
   operation: {
     id: string
     state: "running" | "completed" | "failed" | "unknown"
     step: string
+    transfer?: TransferProgress
+    resumeTarget?: ResumeTarget
   }
   plugin?: {
     pluginId: string
@@ -21,11 +49,80 @@ type Receipt = {
     warnings?: string[]
     init?: { ok: boolean } | null
   }
+  transfer?: TransferProgress
+  code?: string
   error?: string
+  warning?: string
+  securityStatus?: string
   next?: string[]
   needsPurchase?: boolean
   checkoutUrl?: string
   needsConfirm?: boolean
+}
+
+function formatBytes(value: number): string {
+  if (value >= 1_073_741_824) return `${(value / 1_073_741_824).toFixed(2)} GB`
+  if (value >= 1_048_576) return `${(value / 1_048_576).toFixed(1)} MB`
+  if (value >= 1_024) return `${(value / 1_024).toFixed(0)} KB`
+  return `${value} B`
+}
+
+function shortSha(sha: string): string {
+  if (sha.length <= 18) return sha
+  return `${sha.slice(0, 8)}…${sha.slice(-8)}`
+}
+
+function parseTransfer(raw: unknown): TransferProgress | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const t = raw as Partial<TransferProgress>
+  if (
+    !t.phase ||
+    ![
+      "downloading",
+      "verifying_integrity",
+      "verified",
+      "interrupted",
+      "integrity_failed",
+    ].includes(t.phase) ||
+    (t.source !== "github_release" && t.source !== "marketplace_r2") ||
+    typeof t.downloadedBytes !== "number"
+  ) {
+    return undefined
+  }
+  return {
+    phase: t.phase,
+    source: t.source,
+    downloadedBytes: t.downloadedBytes,
+    totalBytes: typeof t.totalBytes === "number" ? t.totalBytes : null,
+    resumedFromBytes:
+      typeof t.resumedFromBytes === "number" ? t.resumedFromBytes : 0,
+    resumable: Boolean(t.resumable),
+    expectedSha256:
+      typeof t.expectedSha256 === "string" ? t.expectedSha256 : null,
+    verifiedSha256:
+      typeof t.verifiedSha256 === "string" ? t.verifiedSha256 : null,
+  }
+}
+
+function parseResumeTarget(raw: unknown): ResumeTarget | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const r = raw as Partial<ResumeTarget>
+  if (
+    typeof r.pluginId !== "string" ||
+    !r.pluginId ||
+    typeof r.version !== "string" ||
+    !r.version ||
+    typeof r.reviewDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(r.reviewDigest)
+  ) {
+    return undefined
+  }
+  return {
+    pluginId: r.pluginId,
+    version: r.version,
+    reviewDigest: r.reviewDigest,
+    ...(r.allowUnreviewed === true ? { allowUnreviewed: true } : {}),
+  }
 }
 
 export function parseReceipt(body: Receipt, id: string) {
@@ -67,12 +164,23 @@ export function usePluginInstall(
   const [problem, setProblem] = useState("")
   const [storageError, setStorageError] = useState(false)
   const lock = useRef(false)
+  const prevKeyRef = useRef(key)
   const state = receipt?.operation.state
+  const done = Boolean(state && state !== "running")
   const busy = !!id && !problem && (!state || state === "running" || sending)
 
   useEffect(() => {
+    if (prevKeyRef.current === key) return
+    prevKeyRef.current = key
+    setId(restore(key))
+    setReceipt(null)
+    setProblem("")
+    setSending(false)
+  }, [key])
+
+  useEffect(() => {
     if (!id || sending || problem) return
-    if (state && state !== "running") {
+    if (done) {
       void refresh()
       return
     }
@@ -110,7 +218,7 @@ export function usePluginInstall(
       stopped = true
       clearTimeout(timer)
     }
-  }, [id, sending, state, problem, refresh, fr])
+  }, [id, sending, done, problem, refresh, fr])
 
   function forget(operationId: string) {
     try {
@@ -119,15 +227,18 @@ export function usePluginInstall(
       /* best effort */
     }
   }
-  async function install(input: Request) {
-    if (lock.current || busy || problem || state === "unknown") return
+  async function submitInstall(input: Request, allowFromUnknown = false) {
+    if (lock.current || busy) return
+    if (!allowFromUnknown && (problem || state === "unknown")) return
+    const submitKey = key
     lock.current = true
+    setProblem("")
     const operationId = Array.from(
       crypto.getRandomValues(new Uint8Array(16)),
       (b) => b.toString(16).padStart(2, "0"),
     ).join("")
     try {
-      sessionStorage.setItem(key, operationId)
+      sessionStorage.setItem(submitKey, operationId)
       setStorageError(false)
     } catch {
       setStorageError(true)
@@ -141,13 +252,18 @@ export function usePluginInstall(
         body: JSON.stringify({ ...input, confirm: true, operationId }),
         signal: AbortSignal.timeout(12000),
       })
+      if (prevKeyRef.current !== submitKey) return
       setReceipt(parseReceipt(body, operationId))
     } catch (error) {
-      // No receipt is created for a rejected concurrent submission.
+      if (prevKeyRef.current !== submitKey) return
+      // Pre-receipt rejections never create a server receipt: surface them
+      // immediately instead of polling 404 three times.
       if (
         error instanceof ApiHttpError &&
-        error.status === 409 &&
-        error.body.code === "install_busy"
+        ((error.status === 409 && error.body.code === "install_busy") ||
+          error.status === 400 ||
+          error.status === 401 ||
+          error.status === 403)
       ) {
         forget(operationId)
         setId(null)
@@ -156,23 +272,59 @@ export function usePluginInstall(
       // All ambiguous responses fall through to status reads.
     } finally {
       lock.current = false
-      setSending(false)
+      if (prevKeyRef.current === submitKey) setSending(false)
     }
   }
-  const warnings = receipt?.plugin?.warnings ?? []
+  async function install(input: Request) {
+    return submitInstall(input, false)
+  }
+  const transfer = parseTransfer(receipt?.operation.transfer ?? receipt?.transfer)
+  const resumeTarget = parseResumeTarget(receipt?.operation.resumeTarget)
+  const isIntegrityFailed =
+    receipt?.code === "artifact_integrity_failed" ||
+    transfer?.phase === "integrity_failed"
+  const isInterrupted =
+    !busy &&
+    !!resumeTarget &&
+    !isIntegrityFailed &&
+    (receipt?.code === "download_interrupted" ||
+      transfer?.phase === "interrupted")
+  const canResume = isInterrupted && transfer?.resumable === true
+  const canRestart = !busy && !!resumeTarget && (isInterrupted || isIntegrityFailed)
+  const downloadPct =
+    transfer?.phase === "downloading" &&
+    transfer.totalBytes &&
+    transfer.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round((transfer.downloadedBytes / transfer.totalBytes) * 100),
+          ),
+        )
+      : null
+  const sourceLabel =
+    transfer?.source === "github_release" ? "GitHub Release" : "Marketplace"
+  const rawWarnings = receipt?.plugin?.warnings ?? []
+  const warnings =
+    receipt?.warning && !rawWarnings.includes(receipt.warning)
+      ? [...rawWarnings, receipt.warning]
+      : rawWarnings
   const setupFailed = receipt?.plugin?.init?.ok === false
   const uncertain = !!problem || state === "unknown"
   const panel =
     id || problem ? (
       <Alert
         severity={
-          uncertain || setupFailed || warnings.length
-            ? "warning"
-            : state === "failed"
-              ? "error"
-              : busy
-                ? "info"
-                : "success"
+          isIntegrityFailed
+            ? "error"
+            : uncertain || setupFailed || warnings.length || isInterrupted
+              ? "warning"
+              : state === "failed"
+                ? "error"
+                : busy
+                  ? "info"
+                  : "success"
         }
       >
         <Stack spacing={1} sx={{ overflowWrap: "anywhere" }}>
@@ -183,22 +335,94 @@ export function usePluginInstall(
                   ? fr
                     ? "Envoi de l’installation…"
                     : "Submitting installation…"
-                  : fr
-                    ? "Vérification de l’installation…"
-                    : "Checking installation…"
+                  : transfer?.phase === "verifying_integrity"
+                    ? fr
+                      ? "Vérification de l’intégrité SHA-256…"
+                      : "Verifying SHA-256 integrity…"
+                    : transfer?.phase === "downloading"
+                      ? fr
+                        ? `Téléchargement depuis ${sourceLabel}…`
+                        : `Downloading from ${sourceLabel}…`
+                      : fr
+                        ? "Vérification de l’installation…"
+                        : "Checking installation…"
                 : state === "completed"
                   ? fr
                     ? `Extension installée : ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
                     : `Installed ${receipt?.plugin?.pluginId} v${receipt?.plugin?.version}`
-                  : state === "unknown"
+                  : isIntegrityFailed
                     ? fr
-                      ? "Résultat d’installation incertain"
-                      : "Installation outcome unknown"
-                    : fr
-                      ? "Échec de l’installation"
-                      : "Installation failed")}
+                      ? "Échec de la vérification d’intégrité SHA-256"
+                      : "SHA-256 integrity check failed"
+                    : canResume
+                      ? fr
+                        ? "Téléchargement interrompu — reprise disponible"
+                        : "Download interrupted — ready to resume"
+                      : isInterrupted
+                        ? fr
+                          ? "Téléchargement interrompu"
+                          : "Download interrupted"
+                        : state === "unknown"
+                          ? fr
+                            ? "Résultat d’installation incertain"
+                            : "Installation outcome unknown"
+                          : fr
+                            ? "Échec de l’installation"
+                            : "Installation failed")}
           </output>
-          {busy ? <LinearProgress variant="indeterminate" /> : null}
+          {busy ? (
+            <LinearProgress
+              aria-label={
+                transfer?.phase === "verifying_integrity"
+                  ? fr
+                    ? "Vérification de l’intégrité SHA-256"
+                    : "Verifying SHA-256 integrity"
+                  : fr
+                    ? "Progression de l’installation de l’extension"
+                    : "Plugin installation progress"
+              }
+              variant={downloadPct !== null ? "determinate" : "indeterminate"}
+              value={downloadPct ?? undefined}
+            />
+          ) : null}
+          {transfer && transfer.phase === "downloading" ? (
+            <span style={{ fontSize: 13 }}>
+              {transfer.totalBytes && transfer.totalBytes > 0
+                ? `${formatBytes(transfer.downloadedBytes)} / ${formatBytes(transfer.totalBytes)} (${downloadPct}%)`
+                : formatBytes(transfer.downloadedBytes)}
+              {transfer.resumedFromBytes > 0
+                ? fr
+                  ? ` · repris depuis ${formatBytes(transfer.resumedFromBytes)}`
+                  : ` · resumed from ${formatBytes(transfer.resumedFromBytes)}`
+                : ""}
+            </span>
+          ) : null}
+          {transfer &&
+          transfer.phase === "verifying_integrity" &&
+          transfer.expectedSha256 ? (
+            <span style={{ fontSize: 13 }}>
+              {fr ? "Empreinte attendue :" : "Expected hash:"}{" "}
+              <code>{shortSha(transfer.expectedSha256)}</code>
+            </span>
+          ) : null}
+          {transfer &&
+          transfer.phase === "interrupted" &&
+          transfer.resumable &&
+          transfer.downloadedBytes > 0 ? (
+            <span style={{ fontSize: 13 }}>
+              {fr
+                ? `Téléchargement partiel conservé (${formatBytes(transfer.downloadedBytes)}${transfer.totalBytes ? ` / ${formatBytes(transfer.totalBytes)}` : ""}) depuis ${sourceLabel}.`
+                : `Partial download saved (${formatBytes(transfer.downloadedBytes)}${transfer.totalBytes ? ` / ${formatBytes(transfer.totalBytes)}` : ""}) from ${sourceLabel}.`}
+            </span>
+          ) : null}
+          {state === "completed" && transfer?.verifiedSha256 ? (
+            <span style={{ fontSize: 13 }}>
+              {fr
+                ? `Intégrité vérifiée (${sourceLabel}, SHA-256 : `
+                : `Integrity verified (${sourceLabel}, SHA-256: `}
+              <code>{shortSha(transfer.verifiedSha256)}</code>)
+            </span>
+          ) : null}
           {receipt && (busy || state !== "completed") ? (
             <span>
               {fr ? "Dernière étape :" : "Last step:"} {receipt.operation.step}
@@ -257,7 +481,43 @@ export function usePluginInstall(
               spacing={1}
               alignItems="center"
               sx={{ flexWrap: "wrap" }}
+              data-ob-ui-protected={
+                resumeTarget?.allowUnreviewed ? "true" : undefined
+              }
             >
+              {canResume && resumeTarget ? (
+                <Button
+                  size="small"
+                  variant="contained"
+                  onClick={() => void submitInstall(resumeTarget, true)}
+                >
+                  {fr ? "Reprendre le téléchargement" : "Resume download"}
+                </Button>
+              ) : null}
+              {canRestart && resumeTarget ? (
+                <Button
+                  size="small"
+                  variant={canResume ? "outlined" : "contained"}
+                  onClick={() =>
+                    void submitInstall(
+                      { ...resumeTarget, restartDownload: true },
+                      true,
+                    )
+                  }
+                >
+                  {isIntegrityFailed
+                    ? fr
+                      ? "Relancer le téléchargement"
+                      : "Restart download"
+                    : canResume
+                      ? fr
+                        ? "Recommencer depuis zéro"
+                        : "Restart from scratch"
+                      : fr
+                        ? "Réessayer le téléchargement"
+                        : "Retry download"}
+                </Button>
+              ) : null}
               {uncertain && id ? (
                 <Button
                   size="small"

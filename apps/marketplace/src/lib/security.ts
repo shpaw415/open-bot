@@ -1,7 +1,32 @@
 import { createHash } from "node:crypto"
+
+function deepEqualJson(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== typeof b || a === null || b === null) return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+      return false
+    }
+    return a.every((item, idx) => deepEqualJson(item, b[idx]))
+  }
+  if (typeof a === "object" && typeof b === "object") {
+    const recA = a as Record<string, unknown>
+    const recB = b as Record<string, unknown>
+    const keysA = Object.keys(recA).filter((k) => recA[k] !== undefined)
+    const keysB = Object.keys(recB).filter((k) => recB[k] !== undefined)
+    if (keysA.length !== keysB.length) return false
+    return keysA.every(
+      (k) =>
+        Object.prototype.hasOwnProperty.call(recB, k) &&
+        deepEqualJson(recA[k], recB[k]),
+    )
+  }
+  return false
+}
 import {
   type PluginFile,
   type PluginManifest,
+  parsePluginManifest,
   REVIEW_MANIFEST_CHARS,
   REVIEW_PAYLOAD_FILE_CHARS,
   REVIEW_PAYLOAD_TOTAL_CHARS,
@@ -32,6 +57,95 @@ import {
 // previous paid-only model). Overridable via REVIEW_MODEL / REVIEW_ESCALATION_MODEL.
 export const DEFAULT_REVIEW_MODEL = "@cf/google/gemma-4-26b-a4b-it"
 export const MAX_TARBALL = 64 * 1024 * 1024
+export const MAX_GITHUB_RELEASE_ASSET_BYTES = 1024 * 1024 * 1024
+const GITHUB_RELEASE_PREFIX = "github-release:"
+const GITHUB_REPO_RE = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/
+const GITHUB_TAG_RE = /^[A-Za-z0-9._+-]{1,128}$/
+const GITHUB_ASSET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.(?:tar\.gz|tgz)$/
+
+export type GithubReleaseLocator = {
+  repo: string
+  tag: string
+  asset: string
+  url: string
+  /** Reviewed CONFIG.md SHA-256 hex, `null` when explicitly absent at tag, or `undefined` on legacy locators. */
+  configGuideSha256?: string | null
+}
+
+export function encodeGithubReleaseArtifactKey(
+  repo: string,
+  tag: string,
+  asset: string,
+  configGuideSha256?: string | null,
+): string {
+  const cleanRepo = normalizeRepo(repo)
+  if (
+    !GITHUB_REPO_RE.test(cleanRepo) ||
+    cleanRepo.split("/").some((p) => p === "." || p === "..") ||
+    !GITHUB_TAG_RE.test(tag) ||
+    tag === "." ||
+    tag === ".." ||
+    !GITHUB_ASSET_NAME_RE.test(asset) ||
+    asset.includes("..")
+  ) {
+    throw new Error("Invalid GitHub release artifact locator")
+  }
+  let suffix = ""
+  if (configGuideSha256 === null) {
+    suffix = "|guide=none"
+  } else if (typeof configGuideSha256 === "string") {
+    if (!/^[0-9a-f]{64}$/i.test(configGuideSha256)) {
+      throw new Error("Invalid CONFIG.md SHA-256 digest")
+    }
+    suffix = `|guide=${configGuideSha256.toLowerCase()}`
+  }
+  return `${GITHUB_RELEASE_PREFIX}${cleanRepo}/${tag}/${asset}${suffix}`
+}
+
+export function parseGithubReleaseArtifactKey(
+  key: string | null | undefined,
+): GithubReleaseLocator | null {
+  if (!key || !key.startsWith(GITHUB_RELEASE_PREFIX)) return null
+  const rawBody = key.slice(GITHUB_RELEASE_PREFIX.length)
+  const pipeIdx = rawBody.indexOf("|")
+  const body = pipeIdx === -1 ? rawBody : rawBody.slice(0, pipeIdx)
+  let configGuideSha256: string | null | undefined
+  if (pipeIdx !== -1) {
+    const meta = rawBody.slice(pipeIdx + 1)
+    if (meta === "guide=none") {
+      configGuideSha256 = null
+    } else {
+      const m = meta.match(/^guide=([0-9a-f]{64})$/i)
+      if (!m) return null
+      configGuideSha256 = m[1]!.toLowerCase()
+    }
+  }
+  const parts = body.split("/")
+  if (parts.length !== 4) return null
+  const [owner, name, tag, asset] = parts as [string, string, string, string]
+  const repo = `${owner}/${name}`
+  if (
+    !GITHUB_REPO_RE.test(repo) ||
+    owner === "." ||
+    owner === ".." ||
+    name === "." ||
+    name === ".." ||
+    !GITHUB_TAG_RE.test(tag) ||
+    tag === "." ||
+    tag === ".." ||
+    !GITHUB_ASSET_NAME_RE.test(asset) ||
+    asset.includes("..")
+  ) {
+    return null
+  }
+  return {
+    repo,
+    tag,
+    asset,
+    url: `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`,
+    ...(configGuideSha256 !== undefined ? { configGuideSha256 } : {}),
+  }
+}
 const MAX_MANIFEST_CHARS = REVIEW_MANIFEST_CHARS
 const MAX_README_CHARS = 12_000
 const MAX_TREE_ENTRIES = 200
@@ -506,8 +620,12 @@ function githubHeaders(githubToken?: string): HeadersInit {
   return headers
 }
 
-function normalizeRepo(repo: string): string {
-  return repo.replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/, "")
+export function normalizeRepo(repo: string): string {
+  return repo
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/^\/+|\/+$/g, "")
+    .replace(/\.git$/i, "")
 }
 
 async function fetchTree(
@@ -609,6 +727,308 @@ type FetchedTarball = {
   cleanup: () => Promise<void>
 }
 
+type TarballFetchResult = FetchedTarball | { oversize: true } | null
+
+type GithubReleaseAssetResult =
+  | {
+      ok: true
+      asset: {
+        name: string
+        size: number
+        sha256: string
+        url: string
+        key: string
+      }
+    }
+  | { ok: false; error: string }
+
+async function fetchGithubReleaseAsset(
+  repo: string,
+  tag: string,
+  pluginId: string,
+  version: string,
+  githubToken?: string,
+): Promise<GithubReleaseAssetResult> {
+  try {
+    const response = await fetch(
+      `https://api.github.com/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`,
+      {
+        headers: githubHeaders(githubToken),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      },
+    )
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return {
+        ok: false,
+        error: `release tarball exceeds the ${MAX_TARBALL / (1024 * 1024)} MiB archive limit and GitHub release ${tag} could not be read (${response.status}); publish a non-draft GitHub Release with a .tar.gz asset`,
+      }
+    }
+    const release = (await response.json()) as {
+      draft?: boolean
+      assets?: {
+        name?: unknown
+        size?: unknown
+        digest?: unknown
+        browser_download_url?: unknown
+        state?: unknown
+      }[]
+    }
+    if (release.draft) {
+      return {
+        ok: false,
+        error: `GitHub release ${tag} is still a draft; publish the release with a .tar.gz asset before submitting`,
+      }
+    }
+    const tarAssets = (release.assets ?? []).filter(
+      (a) =>
+        typeof a.name === "string" &&
+        GITHUB_ASSET_NAME_RE.test(a.name) &&
+        !a.name.includes("..") &&
+        (a.state === undefined || a.state === "uploaded"),
+    )
+    const preferredNames = [
+      `${pluginId}-${version}.tar.gz`,
+      `${pluginId}-v${version}.tar.gz`,
+      "open-bot-plugin.tar.gz",
+    ]
+    const chosen =
+      preferredNames
+        .map((pref) => tarAssets.find((a) => a.name === pref))
+        .find((a) => a !== undefined) ??
+      (tarAssets.length === 1 ? tarAssets[0] : undefined)
+    if (!chosen) {
+      return {
+        ok: false,
+        error:
+          tarAssets.length > 1
+            ? `release exceeds ${MAX_TARBALL / (1024 * 1024)} MiB and GitHub release ${tag} has multiple .tar.gz assets; attach a single asset named ${pluginId}-${version}.tar.gz`
+            : `release exceeds ${MAX_TARBALL / (1024 * 1024)} MiB; attach a ${pluginId}-${version}.tar.gz asset to GitHub release ${tag} so installs can download directly from GitHub with SHA-256 integrity verification`,
+      }
+    }
+    const name = chosen.name as string
+    const size = typeof chosen.size === "number" ? chosen.size : 0
+    if (
+      !Number.isInteger(size) ||
+      size <= 0 ||
+      size > MAX_GITHUB_RELEASE_ASSET_BYTES
+    ) {
+      return {
+        ok: false,
+        error: `GitHub release asset "${name}" size (${size} bytes) must be between 1 byte and 1 GiB`,
+      }
+    }
+    const digestMatch =
+      typeof chosen.digest === "string"
+        ? chosen.digest.match(/^sha256:([0-9a-f]{64})$/i)
+        : null
+    if (!digestMatch) {
+      return {
+        ok: false,
+        error: `GitHub release asset "${name}" has no GitHub SHA-256 digest; re-upload the release asset so integrity can be pinned`,
+      }
+    }
+    const sha256 = digestMatch[1]!.toLowerCase()
+    const key = encodeGithubReleaseArtifactKey(repo, tag, name)
+    if (typeof chosen.browser_download_url !== "string") {
+      return {
+        ok: false,
+        error: `GitHub release asset "${name}" is missing browser_download_url`,
+      }
+    }
+    let parsedDownload: URL
+    try {
+      parsedDownload = new URL(chosen.browser_download_url)
+    } catch {
+      return {
+        ok: false,
+        error: `GitHub release asset "${name}" has an invalid download URL`,
+      }
+    }
+    const pathMatch = parsedDownload.pathname.match(
+      /^\/([A-Za-z0-9._-]+\/[A-Za-z0-9._-]+)\/releases\/download\/([^/]+)\/([^/]+)$/,
+    )
+    let decodedTag = ""
+    let decodedName = ""
+    if (pathMatch) {
+      try {
+        decodedTag = decodeURIComponent(pathMatch[2]!)
+        decodedName = decodeURIComponent(pathMatch[3]!)
+      } catch {
+        return {
+          ok: false,
+          error: `GitHub release asset "${name}" has a malformed download path`,
+        }
+      }
+    }
+    if (
+      parsedDownload.protocol !== "https:" ||
+      parsedDownload.hostname.toLowerCase() !== "github.com" ||
+      parsedDownload.username !== "" ||
+      parsedDownload.password !== "" ||
+      parsedDownload.port !== "" ||
+      parsedDownload.search !== "" ||
+      parsedDownload.hash !== "" ||
+      !pathMatch ||
+      pathMatch[1]!.toLowerCase() !== repo.toLowerCase() ||
+      decodedTag !== tag ||
+      decodedName !== name
+    ) {
+      return {
+        ok: false,
+        error: `GitHub release asset "${name}" download URL does not match ${repo} tag ${tag}`,
+      }
+    }
+    const canonicalUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`
+    // Verify the release asset is publicly reachable without GitHub auth
+    // (control planes download directly from GitHub unauthenticated).
+    if (githubToken) {
+      const PUBLIC_REDIRECT_HOSTS = new Set([
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "codeload.github.com",
+      ])
+      try {
+        const probe = await fetch(canonicalUrl, {
+          method: "HEAD",
+          redirect: "manual",
+          headers: { "user-agent": "open-bot-marketplace" },
+          signal: AbortSignal.timeout(10_000),
+        })
+        await probe.body?.cancel().catch(() => undefined)
+        let okPublic = probe.status === 200
+        if (
+          !okPublic &&
+          (probe.status === 301 ||
+            probe.status === 302 ||
+            probe.status === 303 ||
+            probe.status === 307 ||
+            probe.status === 308)
+        ) {
+          const loc = probe.headers.get("location")
+          if (loc) {
+            try {
+              const target = new URL(loc, canonicalUrl)
+              const host = target.hostname.toLowerCase()
+              okPublic =
+                target.protocol === "https:" &&
+                target.username === "" &&
+                target.password === "" &&
+                target.port === "" &&
+                (PUBLIC_REDIRECT_HOSTS.has(host) ||
+                  (host === "github.com" &&
+                    !target.pathname.startsWith("/login") &&
+                    !target.pathname.startsWith("/session")))
+            } catch {
+              okPublic = false
+            }
+          }
+        }
+        if (!okPublic) {
+          return {
+            ok: false,
+            error: `GitHub release asset "${name}" is not publicly downloadable (HTTP ${probe.status}); repository and release must be public`,
+          }
+        }
+      } catch {
+        return {
+          ok: false,
+          error: `could not verify public downloadability of GitHub release asset "${name}"`,
+        }
+      }
+    }
+    return {
+      ok: true,
+      asset: { name, size, sha256, url: canonicalUrl, key },
+    }
+  } catch {
+    return {
+      ok: false,
+      error: `release tarball exceeds ${MAX_TARBALL / (1024 * 1024)} MiB and GitHub release ${tag} metadata could not be fetched`,
+    }
+  }
+}
+
+async function fetchTagRawText(
+  repo: string,
+  tag: string,
+  filePath: string,
+  maxBytes: number,
+  githubToken?: string,
+): Promise<
+  | { ok: true; text: string | null; bytes: Uint8Array | null }
+  | { ok: false; error: string }
+> {
+  const encodedPath = filePath
+    .split("/")
+    .map((segment) => encodeURIComponent(segment))
+    .join("/")
+  try {
+    const response = await fetch(
+      `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(tag)}/${encodedPath}`,
+      {
+        headers: githubHeaders(githubToken),
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      },
+    )
+    if (response.status === 404) {
+      await response.body?.cancel().catch(() => undefined)
+      return { ok: true, text: null, bytes: null }
+    }
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => undefined)
+      return {
+        ok: false,
+        error: `could not read ${filePath} from ${repo} tag ${tag} (${response.status})`,
+      }
+    }
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    let streamDone = false
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) {
+          streamDone = true
+          break
+        }
+        if (!value || value.byteLength === 0) continue
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined)
+          streamDone = true
+          return {
+            ok: false,
+            error: `${filePath} exceeds the ${maxBytes}-byte review cap`,
+          }
+        }
+        chunks.push(value)
+      }
+    } finally {
+      if (!streamDone) await reader.cancel().catch(() => undefined)
+      try {
+        reader.releaseLock()
+      } catch {
+        // ignore if read is still settling
+      }
+    }
+    const rawBytes = concatUint8(chunks, total)
+    return {
+      ok: true,
+      bytes: rawBytes,
+      text: new TextDecoder().decode(rawBytes),
+    }
+  } catch {
+    return {
+      ok: false,
+      error: `could not fetch ${filePath} from ${repo} tag ${tag}`,
+    }
+  }
+}
+
 function concatUint8(parts: Uint8Array[], total: number): Uint8Array {
   if (parts.length === 1) return parts[0]!
   const out = new Uint8Array(total)
@@ -630,7 +1050,7 @@ async function fetchTarball(
   tag: string,
   releases?: R2Bucket,
   stagingPrefix?: string,
-): Promise<FetchedTarball | null> {
+): Promise<TarballFetchResult> {
   const staging: {
     multipart: R2MultipartUpload | null
     key: string | null
@@ -647,7 +1067,7 @@ async function fetchTarball(
     const lengthHeader = Number(response.headers.get("content-length") ?? "0")
     if (Number.isFinite(lengthHeader) && lengthHeader > MAX_TARBALL) {
       await response.body?.cancel().catch(() => undefined)
-      return null
+      return { oversize: true }
     }
     if (!response.body) return null
 
@@ -706,7 +1126,7 @@ async function fetchTarball(
           streamDone = true
           if (staging.multipart)
             await staging.multipart.abort().catch(() => undefined)
-          return null
+          return { oversize: true }
         }
         hash.update(value)
         pendingParts.push(value)
@@ -2250,13 +2670,61 @@ export async function reviewPublish(
     return { status: "error", ...base, error: "ai binding not configured" }
   }
 
-  const [tree, tarball] = await Promise.all([
+  // Lightweight release-asset probe runs in parallel with git tree fetch:
+  // if an unambiguous >64 MiB .tar.gz release asset is already attached on
+  // GitHub Releases, skip streaming 64 MiB through the Worker & R2 staging
+  // altogether (saving Worker CPU/bandwidth and R2 multipart ops).
+  const [tree, assetProbe] = await Promise.all([
     fetchTree(repo, tag, env.GITHUB_TOKEN),
-    fetchTarball(repo, tag, env.RELEASES, `${manifest.id}-${manifest.version}`),
+    fetchGithubReleaseAsset(
+      repo,
+      tag,
+      manifest.id,
+      manifest.version,
+      env.GITHUB_TOKEN,
+    ),
   ])
+  const preselectedGithubAsset =
+    assetProbe.ok && assetProbe.asset.size > MAX_TARBALL
+      ? assetProbe.asset
+      : null
+  const tarballResult: TarballFetchResult = preselectedGithubAsset
+    ? { oversize: true }
+    : await fetchTarball(
+        repo,
+        tag,
+        env.RELEASES,
+        `${manifest.id}-${manifest.version}`,
+      )
+  const tarballOversize = Boolean(
+    tarballResult && "oversize" in tarballResult && tarballResult.oversize,
+  )
+  const tarball: FetchedTarball | null =
+    tarballResult && !("oversize" in tarballResult) ? tarballResult : null
+  let githubReleaseAsset: {
+    name: string
+    size: number
+    sha256: string
+    url: string
+    key: string
+  } | null = null
   try {
   let sources = ""
-  if (env.expectedArtifact && env.expectedArtifact !== tarball?.sha256)
+  if (tarballOversize) {
+    if (preselectedGithubAsset) {
+      githubReleaseAsset = preselectedGithubAsset
+    } else if (assetProbe.ok) {
+      githubReleaseAsset = assetProbe.asset
+    } else {
+      return { status: "error", ...base, error: assetProbe.error }
+    }
+    if (env.expectedArtifact && env.expectedArtifact !== githubReleaseAsset.sha256)
+      return {
+        status: "error",
+        ...base,
+        error: "Release changed during package review; publish again",
+      }
+  } else if (env.expectedArtifact && env.expectedArtifact !== tarball?.sha256)
     return {
       status: "error",
       ...base,
@@ -2633,6 +3101,109 @@ export async function reviewPublish(
         env.GITHUB_TOKEN,
       )
     }
+  } else if (githubReleaseAsset) {
+    // Oversized (> 64 MiB) archive hosted directly on GitHub Releases:
+    // verify the tag's open-bot.plugin.json matches the submitted manifest,
+    // read and SHA-256-pin optional CONFIG.md, sample repo scripts, run
+    // deterministic static pre-scan + AI review on manifest/setup/cron/agentsMd/
+    // CONFIG.md, and publish as `unreviewed` pinned by GitHub's immutable
+    // SHA-256 digest (0 bytes stored in R2).
+    const tagManifestRead = await fetchTagRawText(
+      repo,
+      tag,
+      "open-bot.plugin.json",
+      MAX_MANIFEST_CHARS * 4,
+      env.GITHUB_TOKEN,
+    )
+    if (!tagManifestRead.ok || !tagManifestRead.text) {
+      return {
+        status: "error",
+        ...base,
+        error: tagManifestRead.ok
+          ? `open-bot.plugin.json not found on ${repo} tag ${tag}`
+          : tagManifestRead.error,
+      }
+    }
+    if (tagManifestRead.text.length > MAX_MANIFEST_CHARS) {
+      return {
+        status: "error",
+        ...base,
+        error: `open-bot.plugin.json exceeds the ${MAX_MANIFEST_CHARS}-character review cap`,
+      }
+    }
+    const parsedTagManifest = parsePluginManifest(tagManifestRead.text)
+    const canonicalSubmitted = parsePluginManifest(JSON.stringify(manifest))
+    if (
+      !parsedTagManifest.ok ||
+      !canonicalSubmitted.ok ||
+      !deepEqualJson(parsedTagManifest.manifest, canonicalSubmitted.manifest)
+    ) {
+      return {
+        status: "error",
+        ...base,
+        error: `open-bot.plugin.json on ${repo} tag ${tag} does not match the submitted manifest`,
+      }
+    }
+    const guideRead = await fetchTagRawText(
+      repo,
+      tag,
+      CONFIG_GUIDE_SOURCE,
+      MAX_CONFIG_GUIDE_CHARS * 4,
+      env.GITHUB_TOKEN,
+    )
+    if (!guideRead.ok) {
+      return { status: "error", ...base, error: guideRead.error }
+    }
+    if (guideRead.text && guideRead.text.length > MAX_CONFIG_GUIDE_CHARS) {
+      return {
+        status: "error",
+        ...base,
+        error: `${CONFIG_GUIDE_SOURCE} exceeds the ${MAX_CONFIG_GUIDE_CHARS}-character review cap`,
+      }
+    }
+    let configGuideSha256: string | null = null
+    if (guideRead.text !== null && guideRead.bytes !== null) {
+      configGuide = guideRead.text
+      // Hash raw downloaded bytes (never TextDecoder/TextEncoder round-trip)
+      // so files with UTF-8 BOMs match tarball bytes identically.
+      configGuideSha256 = sha256Bytes(guideRead.bytes)
+    }
+    githubReleaseAsset.key = encodeGithubReleaseArtifactKey(
+      repo,
+      tag,
+      githubReleaseAsset.name,
+      configGuideSha256,
+    )
+    unreviewedReasons.push(
+      `release archive exceeds the ${MAX_TARBALL / (1024 * 1024)} MiB automated archive limit; hosted directly on GitHub Releases (${githubReleaseAsset.name}, ${githubReleaseAsset.size} bytes, SHA-256 pinned)`,
+    )
+    for (const file of manifest.files ?? []) {
+      unreviewedPayloads.push({
+        source: file.source,
+        installedAs: `ob-plugin-${manifest.id}-${file.name}`,
+        executable: file.exec !== false,
+        sizeLabel: "hosted in GitHub Release asset",
+      })
+    }
+    preScanResult = staticPreScan({
+      manifest,
+      payloads: allPayloadsBySource,
+      configGuide,
+      readme,
+      sources: "",
+    })
+    if (preScanResult.blockingFindings.length > 0) {
+      findings.push(...preScanResult.blockingFindings)
+      return concernResult(repo, manifest, findings, base, env.GITHUB_TOKEN)
+    }
+    const declaredSources = new Set<string>([CONFIG_GUIDE_SOURCE])
+    for (const file of manifest.files ?? []) declaredSources.add(file.source)
+    sources = await fetchScriptSources(
+      repo,
+      tag,
+      tree.filter((path) => !declaredSources.has(path)),
+      env.GITHUB_TOKEN,
+    )
   } else if ((manifest.files?.length ?? 0) > 0) {
     // A manifest that ships payload files must be reviewed against the real
     // tarball; a failed fetch is never a pass.
@@ -2754,6 +3325,20 @@ export async function reviewPublish(
     })
   }
   const finalStatus = isUnreviewedOversized ? "unreviewed" : "pass"
+
+  if (githubReleaseAsset) {
+    notes.push({
+      title: "Direct GitHub Release artifact (SHA-256 pinned)",
+      detail: `Hosted directly on GitHub Releases (${githubReleaseAsset.name}, ${githubReleaseAsset.size.toLocaleString("en-US")} bytes). Installs stream directly from GitHub with HTTP Range resume and verify SHA-256 ${githubReleaseAsset.sha256} plus manifest binding before extraction.`,
+      path: null,
+    })
+    return {
+      status: "unreviewed",
+      ...base,
+      artifactKey: githubReleaseAsset.key,
+      artifactSha256: githubReleaseAsset.sha256,
+    }
+  }
 
   if (tarball && env.RELEASES && !tarballRefused) {
     try {

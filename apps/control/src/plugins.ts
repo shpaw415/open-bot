@@ -14,6 +14,12 @@ import {
   validateConfigValue,
   verifyVendoredPackage,
 } from "@open-bot/plugin-kit"
+import { csrfErrorForCookieMutation } from "./backup-api"
+import {
+  DEFAULT_JSON_BODY_MAX,
+  PLUGIN_MANIFEST_BODY_MAX,
+  readBoundedJson,
+} from "./body-limit"
 import { GUARD_JOB_RE, nextRunMs } from "./cron"
 import { pluginSetupDone } from "./docker"
 import {
@@ -21,9 +27,11 @@ import {
   marketplaceToken,
   marketplaceUrl,
   publicOrigin,
+  trustProxy,
 } from "./env"
 import { HttpError, RetryableError } from "./http-error"
 import { keyVaultSpecById } from "./key-vault"
+import { effectiveProto } from "./origin-guard"
 import { sha256 } from "./passwords"
 import { fetchPluginArtifact } from "./plugin-artifact"
 import {
@@ -37,6 +45,11 @@ import {
   removeGuardActive,
   resolveGuardActiveOnPublish,
 } from "./plugin-guard"
+import {
+  pluginTrustRequests,
+  publicTrustRequest,
+  type TrustVerdictChoice,
+} from "./plugin-trust-requests"
 import { redactSecrets } from "./watchdog-rules"
 import {
   commitPluginVaultAtomic,
@@ -104,10 +117,11 @@ function json(body: unknown, status = 200) {
   return Response.json(body, { status })
 }
 
-function policy(db: Db): Policy {
+export function pluginInstallPolicy(db: Db): Policy {
   const saved = db.getSetting(POLICY_KEY)
   return POLICIES.includes(saved as Policy) ? (saved as Policy) : "manual"
 }
+const policy = pluginInstallPolicy
 
 function autoUpdate(db: Db): AutoUpdate {
   const saved = db.getSetting(AUTO_UPDATE_KEY)
@@ -167,7 +181,7 @@ const layoutNameOk = (name: unknown): name is string =>
   !name.includes("<") &&
   !name.includes(">")
 
-function validateDashboardLayout(value: unknown): string | null {
+export function validateDashboardLayout(value: unknown): string | null {
   if (typeof value !== "string") return "layout must be stored as JSON text"
   if (value.length > LAYOUT_MAX_BYTES) return "layout is too large"
   let parsed: unknown
@@ -272,9 +286,15 @@ async function refreshPluginUpdates(
           row.pluginId,
           detail.plugin.version,
         )
+        const latestSecurity =
+          detail.security?.status ??
+          detail.versions?.find((item) => item.version === detail.plugin.version)
+            ?.securityStatus ??
+          null
         if (
           autoUpdate(db) === "stable" &&
           detail.plugin.status === "approved" &&
+          latestSecurity === "pass" &&
           STABLE_VERSION_RE.test(detail.plugin.version) &&
           detail.plugin.version !== row.version &&
           !needsMessageConsent(db.installedPlugin(user.id, row.pluginId)?.manifest as PluginManifest | undefined, detail.manifest)
@@ -343,7 +363,7 @@ export function userMarketKey(db: Db, userId: string): string | null {
   return db.userById(userId)?.marketplaceApiKey ?? null
 }
 
-function marketplaceConfigured(db: Db) {
+export function marketplaceConfigured(db: Db) {
   return marketplaceUrl !== "" && marketToken(db) !== ""
 }
 
@@ -389,12 +409,17 @@ export async function marketplace(
   if (!response.ok) {
     const text = await response.text().catch(() => "")
     let message = text.slice(0, 300)
+    let upstreamCode: string | null = null
     try {
       const parsed = JSON.parse(text) as {
         error?: string
+        code?: string
         issues?: unknown
       }
       if (parsed.error) message = parsed.error
+      if (typeof parsed.code === "string" && parsed.code.trim()) {
+        upstreamCode = parsed.code.trim()
+      }
       // A refused publish carries the manifest issues beside the one-line
       // error ("invalid manifest" alone names nothing the author can fix).
       if (Array.isArray(parsed.issues) && parsed.issues.length > 0) {
@@ -424,13 +449,18 @@ export async function marketplace(
       // actionable API answer — collapse the markup to a one-line diagnosis.
       message = `marketplace returned an HTML error page (HTTP ${response.status})`
     }
-    // Marketplace 4xx answers are real answers (bad manifest, bad key, not
-    // the owner) — surface them verbatim; only upstream/network trouble is
+    // Marketplace 4xx answers (and structured 503 migration_missing) are real
+    // answers — surface them verbatim; only upstream/network trouble is
     // rewritten to 502.
+    const status =
+      (response.status >= 400 && response.status < 500) ||
+      (response.status === 503 && upstreamCode === "migration_missing")
+        ? response.status
+        : 502
     throw new HttpError(
-      response.status >= 400 && response.status < 500 ? response.status : 502,
+      status,
       message || `marketplace request failed (${response.status})`,
-      "marketplace_error",
+      upstreamCode ?? "marketplace_error",
     )
   }
   return response
@@ -449,16 +479,39 @@ type MarketPlugin = {
   downloads: number
   // Listing price (USD cents) when the plugin is a paid premium listing.
   priceCents?: number | null
+  trust?: { trustworthy: number; untrustworthy: number }
   createdAt: number
   updatedAt: number
 }
 
-type MarketDetail = {
+type MarketTrustSummary = {
+  version: string
+  trustworthy: number
+  untrustworthy: number
+  totalTrustworthy: number
+  totalUntrustworthy: number
+  viewerVerdict?: "trustworthy" | "untrustworthy" | null
+  viewerReason?: string | null
+  recentReports?: {
+    verdict: "untrustworthy"
+    reason: string
+    author: string
+    version: string
+    updatedAt: number
+  }[]
+}
+
+export type MarketDetail = {
   plugin: MarketPlugin
   manifest: PluginManifest
   readme: string | null
   // Review verdict for the chosen version row (the manifest actually served).
-  security?: { status: string | null; analyzedAt?: number | null }
+  security?: {
+    status: string | null
+    analyzedAt?: number | null
+    notes?: { title: string; detail: string; path: string | null }[]
+  }
+  trust?: MarketTrustSummary
   versions: {
     version: string
     createdAt: number
@@ -468,10 +521,12 @@ type MarketDetail = {
   }[]
 }
 
-function marketReview(detail: MarketDetail) {
+export function marketReview(detail: MarketDetail) {
   const release = detail.versions.find(
     (row) => row.version === detail.manifest.version,
   )
+  const chosenSecurity =
+    detail.security?.status ?? release?.securityStatus ?? null
   return {
     reviewDigest: sha256(
       JSON.stringify([
@@ -480,9 +535,11 @@ function marketReview(detail: MarketDetail) {
         release?.createdAt,
         release?.artifactSha256,
         detail.security?.analyzedAt,
+        chosenSecurity,
       ]),
     ),
     artifact: release?.artifactSha256,
+    securityStatus: chosenSecurity,
   }
 }
 
@@ -620,7 +677,7 @@ export function reviewNotPassedAnswer(
     `ob-plugin review ${pluginId} --version ${version} — the review's status and findings`,
   )
   return {
-    error: `version ${version} has not passed the marketplace security review (status: ${status ?? "unreviewed"})`,
+    error: `version ${version} has not passed the marketplace security review (status: ${status ?? "none"})`,
     code: "security_review_not_passed",
     reviewStatus: status,
     next,
@@ -941,11 +998,14 @@ export async function fetchDetail(
   db: Db,
   pluginId: string,
   version?: string,
+  tokenOverride?: string,
 ): Promise<MarketDetail> {
   const suffix = version ? `?version=${encodeURIComponent(version)}` : ""
   const response = await marketplace(
     db,
     `/api/plugins/${encodeURIComponent(pluginId)}${suffix}`,
+    {},
+    tokenOverride,
   )
   const body = (await response.json()) as MarketDetail
   if (!response.ok || !body?.plugin || !body.manifest) {
@@ -977,7 +1037,7 @@ export async function fetchDetail(
 // Paid-plugin entitlement: asks the marketplace whether the requesting user
 // (via their own marketplace key) holds an active purchase. The instance
 // token alone never licenses anything.
-async function licenseFor(
+export async function licenseFor(
   db: Db,
   pluginId: string,
   userId: string,
@@ -1477,6 +1537,27 @@ function isSecureSameOriginDashboard(req: Request, url: URL): boolean {
   return originHeader === expected || originHeader === url.origin
 }
 
+export function expectedDashboardOrigin(
+  req: Request,
+  url: URL,
+  db?: Db,
+): string {
+  const forwardedHost = trustProxy
+    ? req.headers.get("x-forwarded-host")?.split(",")[0]?.trim()
+    : undefined
+  const host = forwardedHost || req.headers.get("host") || url.host
+  const canonicalOrigin = db ? instancePublicOrigin(db) : publicOrigin()
+  const proto = effectiveProto(
+    {
+      forwardedProto: req.headers.get("x-forwarded-proto"),
+      host,
+      protocol: url.protocol,
+    },
+    { canonicalOrigin, trustProxy },
+  )
+  return `${proto}://${host}`
+}
+
 export function handlePlugins(
   req: Request,
   url: URL,
@@ -1501,7 +1582,7 @@ export function handlePlugins(
   if (path === "/api/plugins/council" && req.method === "POST") {
     if (!agent) return json({ error: "agent token required" }, 403)
     keepAlive()
-    return req.json().then(
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX).then(
       async (body: Record<string, unknown>) => {
         if (!body || typeof body.path !== "string")
           return json({ error: "path required" }, 400)
@@ -1510,7 +1591,10 @@ export function handlePlugins(
           hub.emit(user.id, { type: "councils.changed" })
         return json(result)
       },
-      () => json({ error: "invalid json" }, 400),
+      (err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      },
     )
   }
   if (path === "/api/plugins/vendored" && req.method === "GET") {
@@ -1523,9 +1607,11 @@ export function handlePlugins(
   }
   if (path === "/api/plugins/vendored/request" && req.method === "POST") {
     keepAlive()
-    return req
-      .json()
-      .catch(() => null)
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return null
+      })
       .then(async (body) => {
         if (!body) return json({ error: "invalid json" }, 400)
         const key = userMarketKey(db, user.id)
@@ -1556,8 +1642,7 @@ export function handlePlugins(
 
   if (path === "/api/plugins/policy" && req.method === "PUT") {
     if (user.role !== "admin") return json({ error: "admin only" }, 403)
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then((body: Record<string, unknown>) => {
         if (body.policy !== undefined) {
           const next = String(body.policy ?? "")
@@ -1593,14 +1678,17 @@ export function handlePlugins(
           publicOrigin: instancePublicOrigin(db),
         })
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   if (path === "/api/plugins/conflicts" && req.method === "GET") {
     return json(inspectPluginNames(db, user.id))
   }
   if (path === "/api/plugins/overrides" && req.method === "POST") {
-    return req.json().then(
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX).then(
       (body) => {
         if (!body || typeof body !== "object" || Array.isArray(body))
           return json({ error: "Expected a shortcut change" }, 400)
@@ -1608,7 +1696,10 @@ export function handlePlugins(
           hub.emit(user.id, { type: "plugins.changed" }),
         )
       },
-      () => json({ error: "invalid json" }, 400),
+      (err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      },
     )
   }
 
@@ -1637,8 +1728,7 @@ export function handlePlugins(
     return json({ layout: db.dashboardLayout(user.id) })
 
   if (path === "/api/plugins/dashboard-layout" && req.method === "PUT") {
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then((body: Record<string, unknown>) => {
         const layout = typeof body.layout === "string" ? body.layout : null
         if (layout === null)
@@ -1648,7 +1738,10 @@ export function handlePlugins(
         db.setDashboardLayout(user.id, layout)
         return json({ ok: true })
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   if (path === "/api/plugins/marketplace/key" && req.method === "GET")
@@ -1661,8 +1754,7 @@ export function handlePlugins(
   if (path === "/api/plugins/marketplace/key" && req.method === "PUT") {
     if (user.role !== "admin") return json({ error: "admin only" }, 403)
     keepAlive()
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then(async (body: Record<string, unknown>) => {
         const key = String(body.key ?? "").trim()
         if (!/^obm_[A-Za-z0-9_-]{24,120}$/.test(key)) {
@@ -1677,7 +1769,10 @@ export function handlePlugins(
         db.setSetting(MARKET_KEY_SETTING, key)
         return json(marketKeyVerifyAnswer(verify, key.slice(-4)))
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   if (path === "/api/plugins/marketplace/key" && req.method === "DELETE") {
@@ -1696,8 +1791,7 @@ export function handlePlugins(
 
   if (path === "/api/plugins/marketplace/user-key" && req.method === "PUT") {
     keepAlive()
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then(async (body: Record<string, unknown>) => {
         const key = String(body.key ?? "").trim()
         if (!/^obm_[A-Za-z0-9_-]{24,120}$/.test(key)) {
@@ -1712,7 +1806,10 @@ export function handlePlugins(
         db.setMarketplaceKey(user.id, key)
         return json(marketKeyVerifyAnswer(verify, key.slice(-4)))
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   if (path === "/api/plugins/marketplace/user-key" && req.method === "DELETE") {
@@ -1765,26 +1862,452 @@ export function handlePlugins(
   if (marketDetail && req.method === "GET") {
     const id = decodeURIComponent(marketDetail[1] ?? "")
     const version = url.searchParams.get("version")
+    const personalKey = userMarketKey(db, user.id) ?? undefined
     if (version !== null) {
       if (!PLUGIN_VERSION_PATTERN.test(version))
         return json({ error: "Invalid plugin version" }, 400)
-      return fetchDetail(db, id, version).then((detail) =>
-        json({
+      return fetchDetail(db, id, version, personalKey).then((detail) => {
+        const rev = marketReview(detail)
+        return json({
           ...detail,
-          reviewDigest: marketReview(detail).reviewDigest,
+          reviewDigest: rev.reviewDigest,
+          securityStatus: rev.securityStatus,
           version: detail.manifest.version,
           permissions: pluginPermissionSummary(detail.manifest),
           setupCommands: detail.manifest.setup?.commands ?? [],
-        }),
-      )
+        })
+      })
     }
-    return marketplace(db, `/api/plugins/${encodeURIComponent(id)}`).then(
+    return marketplace(
+      db,
+      `/api/plugins/${encodeURIComponent(id)}`,
+      {},
+      personalKey,
+    ).then(
       (response) =>
         new Response(response.body, {
           status: response.status,
           headers: { "content-type": "application/json" },
         }),
     )
+  }
+
+  // Community trust ratings: GET reads public counts (+ viewer's vote when a
+  // personal marketplace key is configured); POST/DELETE require the user's
+  // own marketplace key so ratings always belong to a real marketplace account.
+  const marketTrust = path.match(/^\/api\/plugins\/market\/([^/]+)\/trust$/)
+  if (marketTrust && req.method === "GET") {
+    const id = decodeURIComponent(marketTrust[1] ?? "")
+    const version = url.searchParams.get("version")
+    const suffix = version ? `?version=${encodeURIComponent(version)}` : ""
+    return marketplace(
+      db,
+      `/api/plugins/${encodeURIComponent(id)}/trust${suffix}`,
+      {},
+      userMarketKey(db, user.id) ?? undefined,
+    ).then(
+      (response) =>
+        new Response(response.body, {
+          status: response.status,
+          headers: { "content-type": "application/json" },
+        }),
+    )
+  }
+  if (marketTrust && (req.method === "POST" || req.method === "DELETE")) {
+    if (agent || req.headers.has("authorization")) {
+      return json(
+        {
+          error:
+            "Community trust ratings must be submitted by a human from the dashboard or marketplace.",
+          code: "human_only",
+        },
+        403,
+      )
+    }
+    if (user.disabled) {
+      return json({ error: "account disabled" }, 403)
+    }
+    const csrfErr = csrfErrorForCookieMutation(
+      req,
+      url,
+      expectedDashboardOrigin(req, url, db),
+    )
+    if (csrfErr) {
+      return json({ error: csrfErr, code: "csrf_rejected" }, 403)
+    }
+    const id = decodeURIComponent(marketTrust[1] ?? "")
+    const personalKey = userMarketKey(db, user.id)
+    if (!personalKey) {
+      return json(
+        {
+          error:
+            "Link your personal marketplace API key under Settings → Keys (or Plugins → Policies → Marketplace account) to rate plugin trustworthiness.",
+          code: "marketplace_key_required",
+        },
+        400,
+      )
+    }
+    if (req.method === "DELETE") {
+      const version = url.searchParams.get("version")
+      const suffix = version ? `?version=${encodeURIComponent(version)}` : ""
+      return marketplace(
+        db,
+        `/api/plugins/${encodeURIComponent(id)}/trust${suffix}`,
+        { method: "DELETE" },
+        personalKey,
+      ).then(
+        (response) =>
+          new Response(response.body, {
+            status: response.status,
+            headers: { "content-type": "application/json" },
+          }),
+      )
+    }
+    return (async () => {
+      let body: Record<string, unknown>
+      try {
+        body = await readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        return json({ error: "invalid json" }, 400)
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "invalid json" }, 400)
+      }
+      const response = await marketplace(
+        db,
+        `/api/plugins/${encodeURIComponent(id)}/trust`,
+        { method: "POST", json: body },
+        personalKey,
+      )
+      return new Response(response.body, {
+        status: response.status,
+        headers: { "content-type": "application/json" },
+      })
+    })()
+  }
+
+  // Agent-assisted plugin trust rating requests: after inspecting an installed
+  // plugin (especially an oversized `unreviewed` plugin the marketplace could
+  // not fully AI-review), the agent can create a pending trust request so the
+  // human reviews the findings in the dashboard and explicitly confirms/edits
+  // their community trust vote. Agents can NEVER submit or dismiss votes.
+  if (path === "/api/plugins/trust-requests" && req.method === "GET") {
+    return json({
+      requests: pluginTrustRequests
+        .listPending(user.id)
+        .map(publicTrustRequest),
+    })
+  }
+  if (path === "/api/plugins/trust-requests" && req.method === "POST") {
+    const hasBrowserOriginSignal =
+      req.headers.has("cookie") ||
+      req.headers.has("origin") ||
+      req.headers.has("referer") ||
+      req.headers.has("sec-fetch-site")
+    if (!agent && hasBrowserOriginSignal) {
+      const csrfErr = csrfErrorForCookieMutation(
+        req,
+        url,
+        expectedDashboardOrigin(req, url, db),
+      )
+      if (csrfErr) {
+        return json({ error: csrfErr, code: "csrf_rejected" }, 403)
+      }
+    }
+    return (async () => {
+      let body: Record<string, unknown>
+      try {
+        body = await readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        return json({ error: "invalid json" }, 400)
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "invalid json" }, 400)
+      }
+      const pluginId =
+        typeof body.pluginId === "string" ? body.pluginId.trim() : ""
+      if (!pluginId || !PLUGIN_ID_PATTERN.test(pluginId)) {
+        return json({ error: "valid pluginId is required" }, 400)
+      }
+      const installed = db.installedPlugin(user.id, pluginId)
+      if (!installed) {
+        return json(
+          { error: `plugin "${pluginId}" is not installed`, code: "not_installed" },
+          404,
+        )
+      }
+      if (installed.source !== "marketplace") {
+        return json(
+          {
+            error:
+              "Only marketplace-installed plugins can be rated on the marketplace.",
+            code: "local_plugin_not_ratable",
+          },
+          400,
+        )
+      }
+      const recommendedVerdict = body.recommendedVerdict ?? body.verdict
+      if (
+        recommendedVerdict !== "trustworthy" &&
+        recommendedVerdict !== "untrustworthy"
+      ) {
+        return json(
+          {
+            error:
+              'recommendedVerdict must be "trustworthy" or "untrustworthy"',
+          },
+          400,
+        )
+      }
+      const rawAnalysis =
+        typeof body.analysis === "string"
+          ? body.analysis
+              .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+              .trim()
+          : ""
+      if (rawAnalysis.length < 10 || rawAnalysis.length > 2000) {
+        return json(
+          {
+            error:
+              "analysis is required (10–2000 characters summarizing what you inspected)",
+          },
+          400,
+        )
+      }
+      const analysis = redactSecrets(rawAnalysis).slice(0, 2000)
+      const rawReason =
+        typeof body.suggestedReason === "string"
+          ? body.suggestedReason
+          : typeof body.reason === "string"
+            ? body.reason
+            : ""
+      const cleanedReason = redactSecrets(
+        rawReason
+          .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+          .replace(/\s+/g, " ")
+          .trim(),
+      ).slice(0, 500)
+      if (recommendedVerdict === "untrustworthy" && cleanedReason.length < 10) {
+        return json(
+          {
+            error:
+              "Provide a suggestedReason (10–500 characters) when recommending untrustworthy.",
+          },
+          400,
+        )
+      }
+      const manifest = installed.manifest as PluginManifest
+      const pluginName =
+        typeof manifest.name === "string" && manifest.name.trim()
+          ? manifest.name.trim()
+          : pluginId
+      let securityStatus: string | null = null
+      let currentTrust: { trustworthy: number; untrustworthy: number } | null =
+        null
+      if (marketplaceConfigured(db)) {
+        try {
+          const detail = await fetchDetail(
+            db,
+            pluginId,
+            installed.version,
+            userMarketKey(db, user.id) ?? undefined,
+          )
+          securityStatus =
+            detail.security?.status ??
+            detail.versions.find((v) => v.version === installed.version)
+              ?.securityStatus ??
+            null
+          if (
+            securityStatus &&
+            securityStatus !== "pass" &&
+            securityStatus !== "unreviewed"
+          ) {
+            return json(
+              {
+                error: "Only published plugin versions can be rated.",
+                code: "version_not_ratable",
+              },
+              400,
+            )
+          }
+          if (
+            (detail.trust as { viewerIsAuthor?: boolean } | undefined)
+              ?.viewerIsAuthor
+          ) {
+            return json(
+              {
+                error: "Plugin authors cannot rate their own plugin.",
+                code: "self_vote_forbidden",
+              },
+              403,
+            )
+          }
+          if (detail.trust) {
+            currentTrust = {
+              trustworthy: detail.trust.trustworthy,
+              untrustworthy: detail.trust.untrustworthy,
+            }
+          }
+        } catch {
+          // Best-effort context lookup: still allow prompting the user if the
+          // marketplace detail probe fails transiently.
+        }
+      }
+      const record = pluginTrustRequests.create({
+        userId: user.id,
+        pluginId,
+        pluginName,
+        version: installed.version,
+        securityStatus,
+        recommendedVerdict,
+        analysis,
+        suggestedReason: cleanedReason || null,
+        currentTrust,
+      })
+      const summary = publicTrustRequest(record)
+      hub.emit(user.id, { type: "plugin.trustRequest", properties: summary })
+      return json({ request: summary }, 201)
+    })()
+  }
+
+  const trustRequestOne = path.match(/^\/api\/plugins\/trust-requests\/([^/]+)$/)
+  if (trustRequestOne && req.method === "GET") {
+    const id = decodeURIComponent(trustRequestOne[1] ?? "")
+    const record = pluginTrustRequests.get(id, user.id)
+    if (!record) return json({ error: "trust request not found" }, 404)
+    return json({ request: publicTrustRequest(record) })
+  }
+
+  const trustRequestAction = path.match(
+    /^\/api\/plugins\/trust-requests\/([^/]+)\/(submit|dismiss)$/,
+  )
+  if (trustRequestAction && req.method === "POST") {
+    if (agent || req.headers.has("authorization")) {
+      return json(
+        {
+          error:
+            "Community trust ratings must be confirmed by a human from the dashboard.",
+          code: "human_only",
+        },
+        403,
+      )
+    }
+    if (user.disabled) {
+      return json({ error: "account disabled" }, 403)
+    }
+    const csrfErr = csrfErrorForCookieMutation(
+      req,
+      url,
+      expectedDashboardOrigin(req, url, db),
+    )
+    if (csrfErr) {
+      return json({ error: csrfErr, code: "csrf_rejected" }, 403)
+    }
+    const id = decodeURIComponent(trustRequestAction[1] ?? "")
+    const actionName = trustRequestAction[2]
+    const record = pluginTrustRequests.get(id, user.id)
+    if (!record) return json({ error: "trust request not found" }, 404)
+    if (record.status !== "pending") {
+      return json(
+        { error: `trust request is already ${record.status}`, code: "not_pending" },
+        409,
+      )
+    }
+    if (actionName === "dismiss") {
+      const dismissed = pluginTrustRequests.dismiss(id, user.id)!
+      const summary = publicTrustRequest(dismissed)
+      hub.emit(user.id, {
+        type: "plugin.trustRequestResolved",
+        properties: {
+          id: summary.id,
+          pluginId: summary.pluginId,
+          version: summary.version,
+          status: summary.status,
+        },
+      })
+      return json({ ok: true, request: summary })
+    }
+    const personalKey = userMarketKey(db, user.id)
+    if (!personalKey) {
+      return json(
+        {
+          error:
+            "Link your personal marketplace API key under Settings → Keys (or Plugins → Policies → Marketplace account) to rate plugin trustworthiness.",
+          code: "marketplace_key_required",
+        },
+        400,
+      )
+    }
+    return (async () => {
+      let body: Record<string, unknown>
+      try {
+        body = await readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        return json({ error: "invalid json" }, 400)
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "invalid json" }, 400)
+      }
+      const verdict = body.verdict
+      if (verdict !== "trustworthy" && verdict !== "untrustworthy") {
+        return json(
+          { error: 'verdict must be "trustworthy" or "untrustworthy"' },
+          400,
+        )
+      }
+      const reason =
+        typeof body.reason === "string"
+          ? body.reason
+              .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+          : ""
+      if (verdict === "untrustworthy" && (reason.length < 10 || reason.length > 500)) {
+        return json(
+          {
+            error:
+              "Please provide a brief reason (10–500 characters) when marking a plugin as not trustworthy.",
+          },
+          400,
+        )
+      }
+      const response = await marketplace(
+        db,
+        `/api/plugins/${encodeURIComponent(record.pluginId)}/trust`,
+        {
+          method: "POST",
+          json: {
+            version: record.version,
+            verdict,
+            ...(verdict === "untrustworthy" ? { reason } : {}),
+          },
+        },
+        personalKey,
+      )
+      const data = (await response.json().catch(() => ({}))) as {
+        trust?: unknown
+      }
+      const done = pluginTrustRequests.markSubmitted(
+        id,
+        user.id,
+        verdict as TrustVerdictChoice,
+      )!
+      const summary = publicTrustRequest(done)
+      hub.emit(user.id, {
+        type: "plugin.trustRequestResolved",
+        properties: {
+          id: summary.id,
+          pluginId: summary.pluginId,
+          version: summary.version,
+          status: summary.status,
+          verdict,
+        },
+      })
+      return json({ ok: true, request: summary, trust: data.trust ?? null })
+    })()
   }
 
   // Paid-plugin entitlement for the dashboard: does the requesting user's
@@ -1834,29 +2357,34 @@ export function handlePlugins(
   }
   if (comments && req.method === "POST") {
     const id = decodeURIComponent(comments[1] ?? "")
-    return req
-      .json()
-      .then((body: Record<string, unknown>) => {
-        const text = String(body.body ?? "").trim()
-        if (!text || text.length > 4000) {
-          return json({ error: "comment body is required (max 4000)" }, 400)
-        }
-        return marketplace(
-          db,
-          `/api/plugins/${encodeURIComponent(id)}/comments`,
-          {
-            method: "POST",
-            json: { body: text, authorKind: "agent", author: "open-bot agent" },
-          },
-        ).then(
-          (response) =>
-            new Response(response.body, {
-              status: response.status,
-              headers: { "content-type": "application/json" },
-            }),
-        )
+    return (async () => {
+      let body: Record<string, unknown>
+      try {
+        body = await readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+      } catch (err) {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      }
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return json({ error: "invalid json" }, 400)
+      }
+      const text = String(body.body ?? "").trim()
+      if (!text || text.length > 4000) {
+        return json({ error: "comment body is required (max 4000)" }, 400)
+      }
+      const response = await marketplace(
+        db,
+        `/api/plugins/${encodeURIComponent(id)}/comments`,
+        {
+          method: "POST",
+          json: { body: text, authorKind: "agent", author: "open-bot agent" },
+        },
+      )
+      return new Response(response.body, {
+        status: response.status,
+        headers: { "content-type": "application/json" },
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+    })()
   }
 
   const preview = path.match(/^\/api\/plugins\/installed\/([^/]+)\/preview$/)
@@ -1889,9 +2417,31 @@ export function handlePlugins(
 
   if (path === "/api/plugins/install" && req.method === "POST") {
     keepAlive()
-    return req
-      .json()
+    const hasCookie = req.headers.has("cookie")
+    const hasBrowserOriginSignal =
+      hasCookie ||
+      req.headers.has("origin") ||
+      req.headers.has("referer") ||
+      req.headers.has("sec-fetch-site")
+    if (!agent && !progress && hasBrowserOriginSignal) {
+      const csrfErr = csrfErrorForCookieMutation(
+        req,
+        url,
+        expectedDashboardOrigin(req, url, db),
+      )
+      if (csrfErr) {
+        return json({ error: csrfErr, code: "csrf_rejected" }, 403)
+      }
+    }
+    return readBoundedJson(req, PLUGIN_MANIFEST_BODY_MAX)
+      .catch((error: unknown) => {
+        if (error instanceof HttpError) throw error
+        throw new HttpError(400, "invalid json", "invalid_json")
+      })
       .then(async (body: Record<string, unknown>) => {
+        if (!body || typeof body !== "object" || Array.isArray(body)) {
+          return json({ error: "invalid json" }, 400)
+        }
         if (body.operationId !== undefined) {
           const { operationId, ...input } = body
           return startInstall(
@@ -1926,8 +2476,13 @@ export function handlePlugins(
         const rawPath = String(body.path ?? "").trim()
         const local = body.local === true
         const confirm = body.confirm === true
+        const allowUnreviewed = body.allowUnreviewed === true
+        const restartDownload = body.restartDownload === true
         if (
-          (!agent && progress && pluginId && !body.reviewDigest) ||
+          (!agent &&
+            pluginId &&
+            (progress || hasCookie || allowUnreviewed) &&
+            !body.reviewDigest) ||
           (body.reviewDigest !== undefined &&
             (typeof body.reviewDigest !== "string" ||
               !/^[a-f0-9]{64}$/.test(body.reviewDigest) ||
@@ -2001,10 +2556,86 @@ export function handlePlugins(
         if (review && review.reviewDigest !== body.reviewDigest)
           return changedReview()
         const currentPolicy = policy(db)
-        if (!confirm && (currentPolicy === "manual" || needsMessageConsent(
-          db.installedPlugin(user.id, pluginId)?.manifest as PluginManifest | undefined,
-          detail.manifest,
-        ))) {
+        if (detail.plugin.status !== "approved" && currentPolicy !== "auto") {
+          return json(
+            { error: "this plugin has not been approved on the marketplace" },
+            403,
+          )
+        }
+        // Gate on the chosen version row's own review status, not just the
+        // listing: a pinned queued/erroring/rejected version must never
+        // install — including under install policy "auto". Oversized plugins
+        // marked "unreviewed" require explicit user acknowledgment (never
+        // auto-installed even when policy is "auto"). Checked before generic
+        // manual confirmation so callers receive the unreviewed warning,
+        // community trust counts, and permissions in a single 409 response.
+        const chosenSecurity =
+          detail.security?.status ??
+          detail.versions.find(
+            (item) => item.version === detail.manifest.version,
+          )?.securityStatus ??
+          null
+        if (chosenSecurity === "unreviewed") {
+          if (agent) {
+            return json(
+              {
+                error:
+                  "This plugin's payload code has not been security reviewed and cannot be installed by the desktop agent. Open the open-bot dashboard (Plugins → Marketplace) to review permissions, community trust ratings, and confirm installation yourself.",
+                code: "human_only",
+                securityStatus: "unreviewed",
+                securityNotes: detail.security?.notes ?? [],
+                trust: detail.trust ?? null,
+                permissions: pluginPermissionSummary(detail.manifest),
+                setupCommands: detail.manifest.setup?.commands ?? [],
+                name: detail.plugin.name,
+                version: detail.manifest.version,
+              },
+              403,
+            )
+          }
+          if (!allowUnreviewed || !confirm) {
+            return json(
+              {
+                error:
+                  "This plugin's payload code has not been security reviewed because it exceeds the automated review size limit. Review permissions and community trust ratings, then explicitly confirm installation at your own risk.",
+                code: "unreviewed_plugin",
+                needsConfirm: true,
+                needsUnreviewedConfirm: true,
+                policy: currentPolicy,
+                securityStatus: "unreviewed",
+                securityNotes: detail.security?.notes ?? [],
+                trust: detail.trust ?? null,
+                permissions: pluginPermissionSummary(detail.manifest),
+                setupCommands: detail.manifest.setup?.commands ?? [],
+                name: detail.plugin.name,
+                version: detail.manifest.version,
+              },
+              409,
+            )
+          }
+          if (!body.reviewDigest) {
+            return changedReview()
+          }
+        } else if (chosenSecurity !== "pass") {
+          return json(
+            reviewNotPassedAnswer(
+              pluginId,
+              detail.manifest.version,
+              chosenSecurity,
+            ),
+            403,
+          )
+        }
+        if (
+          !confirm &&
+          (currentPolicy === "manual" ||
+            needsMessageConsent(
+              db.installedPlugin(user.id, pluginId)?.manifest as
+                | PluginManifest
+                | undefined,
+              detail.manifest,
+            ))
+        ) {
           return json(
             {
               needsConfirm: true,
@@ -2015,32 +2646,6 @@ export function handlePlugins(
               version: detail.manifest.version,
             },
             409,
-          )
-        }
-        if (detail.plugin.status !== "approved" && currentPolicy !== "auto") {
-          return json(
-            { error: "this plugin has not been approved on the marketplace" },
-            403,
-          )
-        }
-        // Gate on the chosen version row's own review status, not just the
-        // listing: a pinned queued/erroring/rejected version must never
-        // install — including under install policy "auto". The marketplace
-        // detail reports the chosen row's verdict.
-        const chosenSecurity =
-          detail.security?.status ??
-          detail.versions.find(
-            (item) => item.version === detail.manifest.version,
-          )?.securityStatus ??
-          null
-        if (chosenSecurity !== "pass") {
-          return json(
-            reviewNotPassedAnswer(
-              pluginId,
-              detail.manifest.version,
-              chosenSecurity,
-            ),
-            403,
           )
         }
         // Paid premium plugins need a purchase on the requesting user's
@@ -2081,18 +2686,55 @@ export function handlePlugins(
           }
         }
         let archive: string | null | undefined
+        let requireManifestMatch = false
+        let configGuideSha256: string | null | undefined
+        let artifactMeta:
+          | {
+              sha256: string
+              source: "github_release" | "marketplace_r2"
+              configGuideSha256?: string | null
+            }
+          | undefined
         if (review) {
           archive = null
           if (review.artifact) {
+            progress?.("downloading_artifact")
             const artifact = await fetchPluginArtifact(
               db,
               pluginId,
               version,
               user.id,
               review.artifact,
+              undefined,
+              {
+                expectedRepo: detail.plugin.repo,
+                restartDownload,
+                onProgress: (transfer) => {
+                  const step =
+                    transfer.phase === "verifying_integrity"
+                      ? "verifying_integrity"
+                      : transfer.phase === "verified"
+                        ? "integrity_verified"
+                        : transfer.phase === "integrity_failed"
+                          ? "integrity_failed"
+                          : transfer.phase === "interrupted"
+                            ? "download_interrupted"
+                            : "downloading_artifact"
+                  progress?.(step, transfer)
+                },
+              },
             )
             if (artifact.sha256 !== review.artifact) return changedReview()
             archive = artifact.tarballPath
+            requireManifestMatch = artifact.source === "github_release"
+            configGuideSha256 = artifact.configGuideSha256
+            artifactMeta = {
+              sha256: artifact.sha256,
+              source: artifact.source ?? "marketplace_r2",
+              ...(artifact.configGuideSha256 !== undefined
+                ? { configGuideSha256: artifact.configGuideSha256 }
+                : {}),
+            }
           } else if (
             detail.manifest.files?.length ||
             detail.manifest.dashboard?.pages?.ui
@@ -2113,7 +2755,14 @@ export function handlePlugins(
             readme: detail.readme,
             downloads: detail.plugin.downloads,
           },
-          { settings, progress, archive },
+          {
+            settings,
+            progress,
+            archive,
+            requireManifestMatch,
+            configGuideSha256,
+            artifactMeta,
+          },
         )
         if (marketplaceConfigured(db)) {
           void fetch(
@@ -2125,7 +2774,16 @@ export function handlePlugins(
           ).catch(() => {})
         }
         hub.emit(user.id, { type: "plugins.changed" })
-        return json({ plugin: publicInstalled(db, row) })
+        return json({
+          plugin: publicInstalled(db, row),
+          ...(chosenSecurity === "unreviewed"
+            ? {
+                securityStatus: "unreviewed",
+                warning:
+                  "Installed without full automated payload security review — you accepted the risk of running unreviewed payload code.",
+              }
+            : {}),
+        })
       })
       .catch((error: unknown) => {
         if (
@@ -2161,6 +2819,98 @@ export function handlePlugins(
           502,
         ),
       )
+  }
+
+  const inspectRoute = path.match(/^\/api\/plugins\/installed\/([^/]+)\/inspect$/)
+  if (inspectRoute && req.method === "GET") {
+    const pluginId = decodeURIComponent(inspectRoute[1] ?? "")
+    const row = db.installedPlugin(user.id, pluginId)
+    if (!row) return json({ error: "not found" }, 404)
+    return (async () => {
+      const manifest = row.manifest as PluginManifest
+      const isLocal = row.source === "local" && !!row.localPath
+      const files = (manifest.files ?? []).map((f) => ({
+        name: f.name,
+        source: f.source,
+        exec: f.exec !== false,
+        vendored: f.vendored ?? null,
+        installedPath: isLocal
+          ? `${row.localPath!.replace(/\/$/, "")}/${f.source}`
+          : `/usr/local/bin/ob-plugin-${pluginId}-${f.name}`,
+      }))
+      const tools = (manifest.tools ?? []).map((t) => ({
+        name: t.name,
+        exec: t.exec !== false,
+        installedPath: `/usr/local/bin/ob-plugin-${pluginId}-${t.name}`,
+      }))
+      let marketplaceSecurityStatus: string | null = null
+      let securityNotes: unknown[] = []
+      let trust: unknown = null
+      if (!isLocal && marketplaceConfigured(db)) {
+        try {
+          const detail = await fetchDetail(
+            db,
+            pluginId,
+            row.version,
+            userMarketKey(db, user.id) ?? undefined,
+          )
+          marketplaceSecurityStatus =
+            detail.security?.status ??
+            detail.versions.find((v) => v.version === row.version)
+              ?.securityStatus ??
+            null
+          securityNotes = detail.security?.notes ?? []
+          trust = detail.trust ?? null
+        } catch {
+          // Best-effort lookup; local inspection still succeeds offline.
+        }
+      }
+      return json({
+        pluginId: row.pluginId,
+        name: typeof manifest.name === "string" ? manifest.name : row.pluginId,
+        version: row.version,
+        source: row.source,
+        enabled: row.enabled,
+        localPath: row.localPath ?? null,
+        marketplaceSecurityStatus,
+        securityNotes,
+        trust,
+        permissions: pluginPermissionSummary(manifest),
+        setupCommands: manifest.setup?.commands ?? [],
+        uninstallCommands: manifest.setup?.uninstall ?? [],
+        files,
+        tools,
+        cron: (manifest.cron ?? []).map((c) => ({
+          name: c.name,
+          run: c.run ?? "prompt",
+          hasScript: Boolean(c.script),
+        })),
+        hooks: (manifest.hooks ?? []).map((h) => ({
+          event: h.event,
+          hasScript: Boolean(h.script),
+        })),
+        mcp: Object.entries(manifest.opencode?.mcp ?? {}).map(([name, cfg]) => ({
+          name,
+          type:
+            cfg &&
+            typeof cfg === "object" &&
+            "type" in cfg &&
+            typeof (cfg as { type?: unknown }).type === "string"
+              ? (cfg as { type: string }).type
+              : "local",
+        })),
+        pageServer: manifest.dashboard?.pages
+          ? {
+              entry: manifest.dashboard.pages.entry,
+              ui: manifest.dashboard.pages.ui ?? null,
+              public: Boolean(manifest.dashboard.pages.public),
+            }
+          : null,
+        configGuidePath: row.applied?.configGuide
+          ? `/home/agent/.config/open-bot/plugin-${pluginId}.CONFIG.md`
+          : null,
+      })
+    })()
   }
 
   const action = path.match(
@@ -2352,8 +3102,7 @@ export function handlePlugins(
     const pluginId = decodeURIComponent(settings[1] ?? "")
     const row = db.installedPlugin(user.id, pluginId)
     if (!row) return json({ error: "not found" }, 404)
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then(async (body: Record<string, unknown>) => {
         const values =
           body.settings && typeof body.settings === "object"
@@ -2433,7 +3182,10 @@ export function handlePlugins(
             : {}),
         })
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   // Owner-only native vault form commit (#376): cookie-authenticated dashboard
@@ -2469,9 +3221,9 @@ export function handlePlugins(
       )
     vaultCommitHits.set(user.id, [...recent, now])
     const pluginId = decodeURIComponent(vaultCommit[1] ?? "")
-    return req
-      .json()
-      .catch(() => {
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
         throw new HttpError(400, "Invalid JSON body", "invalid_json")
       })
       .then(async (raw: unknown) => {
@@ -2573,8 +3325,7 @@ export function handlePlugins(
       })
     }
     if (req.method !== "POST") return json({ error: "not found" }, 404)
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then(async (body: Record<string, unknown>) => {
         const slug = typeof body.slug === "string" ? body.slug.trim() : ""
         if (keyVaultSpecById(slug)) {
@@ -2670,7 +3421,10 @@ export function handlePlugins(
             : {}),
         })
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   // Plugin webhook surface: the public /hooks/<userId>/<pluginId>/ URL plus
@@ -2703,8 +3457,7 @@ export function handlePlugins(
       })
     }
     if (req.method !== "POST") return json({ error: "not found" }, 404)
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then((body: Record<string, unknown>) => {
         if (typeof body.secret !== "string") {
           return json({ error: "secret must be a string" }, 400)
@@ -2726,7 +3479,10 @@ export function handlePlugins(
           secured: Boolean(updated?.webhookToken),
         })
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   const reviewPoll = path === "/api/plugins/review" && req.method === "GET"
@@ -2884,8 +3640,7 @@ export function handlePlugins(
     const ownerKey = userMarketKey(db, user.id)
     if (!ownerKey)
       return json({ error: "Marketplace account key required" }, 403)
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then(async (body: Record<string, unknown>) => {
         const action = body?.action
         const decisionMap = {
@@ -2938,8 +3693,11 @@ export function handlePlugins(
 
   if (path === "/api/plugins/publish" && req.method === "POST") {
     keepAlive()
-    return req
-      .json()
+    return readBoundedJson(req, PLUGIN_MANIFEST_BODY_MAX)
+      .catch((error: unknown) => {
+        if (error instanceof HttpError) throw error
+        throw new HttpError(400, "invalid json", "invalid_json")
+      })
       .then(async (body: Record<string, unknown>) => {
         const manifest = parsePublishBody(body)
         let creatorId: string | undefined
@@ -3010,7 +3768,13 @@ export function handlePlugins(
     return (async (): Promise<Response> => {
       // Only the body's own reading answers "invalid json": a failure
       // further down is a fault, and keeps its own words.
-      const body: unknown = await req.json().catch(() => null)
+      let body: unknown = null
+      try {
+        body = await readBoundedJson(req, PLUGIN_MANIFEST_BODY_MAX)
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        body = null
+      }
       if (!body || typeof body !== "object" || Array.isArray(body))
         return json({ error: "invalid json" }, 400)
       const request = body as Record<string, unknown>
@@ -3088,8 +3852,7 @@ export function handlePlugins(
   }
 
   if (path === "/api/plugins/notice" && req.method === "POST") {
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then((body: Record<string, unknown>) => {
         const pluginId = String(body.pluginId ?? "").trim()
         const title = String(body.title ?? "").trim()
@@ -3171,12 +3934,14 @@ export function handlePlugins(
         })
         return json({ ok: true })
       })
-      .catch(() => json({ error: "invalid json" }, 400))
+      .catch((err) => {
+        if (err instanceof HttpError) throw err
+        return json({ error: "invalid json" }, 400)
+      })
   }
 
   if (path === "/api/plugins/issue" && req.method === "POST") {
-    return req
-      .json()
+    return readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
       .then(async (body: Record<string, unknown>) => {
         const pluginId = String(body.pluginId ?? "").trim()
         const title = String(body.title ?? "").trim()

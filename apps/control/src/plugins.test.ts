@@ -439,11 +439,11 @@ describe("plugins router", () => {
     expect(
       reviewNotPassedAnswer("totp-vault", "0.3.0", "running").next[0],
     ).toContain("install again once it passes")
-    // A version with no verdict reads as unreviewed, never as approved.
-    const unreviewed = reviewNotPassedAnswer("totp-vault", "beta-1", null)
-    expect(unreviewed).toMatchObject({ reviewStatus: null })
-    expect(unreviewed.error).toContain("status: unreviewed")
-    expect(unreviewed.next).toHaveLength(1)
+    // A version with no verdict reads as "none", never as approved or "unreviewed".
+    const missing = reviewNotPassedAnswer("totp-vault", "beta-1", null)
+    expect(missing).toMatchObject({ reviewStatus: null })
+    expect(missing.error).toContain("status: none")
+    expect(missing.next).toHaveLength(1)
   })
 
   test("ensureGuardCron creates and updates one daily job", () => {
@@ -3133,7 +3133,7 @@ describe("vendored payload proofs on the validate route", () => {
       {
         index: 0,
         state: "unavailable",
-        detail: "the package's tarball is larger than the 50 MiB limit",
+        detail: "the package's tarball is larger than the 100 MiB limit",
       },
     ])
     // Only the chunk a stream fetches for itself.
@@ -3747,5 +3747,102 @@ describe("GET /api/plugins/market query forwarding", () => {
     )
     expect(floorLimit.get("limit")).toBe("1")
     expect(floorLimit.get("offset")).toBe("0")
+  })
+})
+
+describe("community trust route guards", () => {
+  test("trust mutations reject desktop agents (human_only) and require a personal marketplace key", async () => {
+    const db = openDatabase(":memory:")
+    db.createUser(user({ id: "u1", email: "alice@localhost", role: "admin" }))
+    db.setSetting("marketplace_api_key", "obm_instance_key")
+    const hub = { emit: () => undefined }
+    const u = () => db.userById("u1")!
+    const url = new URL("http://control.test/api/plugins/market/video-studio/trust")
+
+    try {
+      // 1. Desktop agent token (agent=true) is refused on POST & DELETE
+      for (const method of ["POST", "DELETE"] as const) {
+        const res = await handlePlugins(
+          new Request(url, {
+            method,
+            headers: { "content-type": "application/json" },
+            body:
+              method === "POST"
+                ? JSON.stringify({ verdict: "trustworthy" })
+                : undefined,
+          }),
+          url,
+          db,
+          u(),
+          hub,
+          undefined,
+          true,
+        )
+        expect(res?.status).toBe(403)
+        expect(await res?.json()).toMatchObject({ code: "human_only" })
+      }
+
+      // 2. Cross-origin / missing-origin cookie mutation -> 403 csrf_rejected
+      const noOrigin = await handlePlugins(
+        new Request(url, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ verdict: "trustworthy" }),
+        }),
+        url,
+        db,
+        u(),
+        hub,
+        undefined,
+        false,
+      )
+      expect(noOrigin?.status).toBe(403)
+      expect(await noOrigin?.json()).toMatchObject({ code: "csrf_rejected" })
+
+      // 3. Authorization header (even when agent=false) -> 403 human_only
+      const withAuthHeader = await handlePlugins(
+        new Request(url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://control.test",
+            authorization: "Bearer some-token",
+          },
+          body: JSON.stringify({ verdict: "trustworthy" }),
+        }),
+        url,
+        db,
+        u(),
+        hub,
+        undefined,
+        false,
+      )
+      expect(withAuthHeader?.status).toBe(403)
+      expect(await withAuthHeader?.json()).toMatchObject({ code: "human_only" })
+
+      // 4. Same-origin human without personal marketplace key -> 400 marketplace_key_required
+      const noKey = await handlePlugins(
+        new Request(url, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            origin: "http://control.test",
+          },
+          body: JSON.stringify({ verdict: "trustworthy" }),
+        }),
+        url,
+        db,
+        u(),
+        hub,
+        undefined,
+        false,
+      )
+      expect(noKey?.status).toBe(400)
+      expect(await noKey?.json()).toMatchObject({
+        code: "marketplace_key_required",
+      })
+    } finally {
+      db.close()
+    }
   })
 })

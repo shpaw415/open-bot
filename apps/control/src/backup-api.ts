@@ -1,4 +1,5 @@
 import type { Db, User } from "@open-bot/db"
+import { DEFAULT_JSON_BODY_MAX, readBoundedJson } from "./body-limit"
 import {
   BACKUP_NEXT_RUN_KEY,
   type BackupManifest,
@@ -104,7 +105,12 @@ function json(body: unknown, status = 200) {
 }
 
 async function readJson(req: Request) {
-  return (await req.json().catch(() => ({}))) as Record<string, unknown>
+  try {
+    return await readBoundedJson(req, DEFAULT_JSON_BODY_MAX)
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+    return {}
+  }
 }
 
 export function csrfErrorForCookieMutation(

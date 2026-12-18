@@ -3,6 +3,7 @@ import type { Db, InstalledPlugin } from "@open-bot/db"
 import { type PluginManifest, publicRouteAllowed } from "@open-bot/plugin-kit"
 import { wakeDesktop } from "./desktop-wake"
 import { endpoint } from "./docker"
+import { readBoundedBytes } from "./body-limit"
 import { HttpError } from "./http-error"
 import { THREAD_HEADERS } from "./plugin-frame-bridge"
 import { stripDirectPageHeaders } from "./plugin-frame-proxy"
@@ -213,15 +214,15 @@ export function webhookHeaders(headers: Headers, token: string) {
 
 async function readWebhookBody(req: Request) {
   if (req.method === "GET" || req.method === "HEAD") return undefined
-  const length = Number(req.headers.get("content-length") ?? "0")
-  if (Number.isFinite(length) && length > WEBHOOK_BODY_MAX_BYTES) {
-    throw new HttpError(413, "webhook body too large", "webhook_body")
-  }
-  const buffer = await req.arrayBuffer()
-  if (buffer.byteLength > WEBHOOK_BODY_MAX_BYTES) {
-    throw new HttpError(413, "webhook body too large", "webhook_body")
-  }
-  return buffer
+  const bytes = await readBoundedBytes(
+    req,
+    WEBHOOK_BODY_MAX_BYTES,
+    "webhook_body",
+    "webhook body too large",
+  )
+  return bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? (bytes.buffer as ArrayBuffer)
+    : bytes.slice().buffer
 }
 
 type PageServerState = NonNullable<ReturnType<typeof pageStateFor>>

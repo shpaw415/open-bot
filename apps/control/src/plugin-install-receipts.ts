@@ -1,12 +1,29 @@
 import type { Db } from "@open-bot/db"
 import { HttpError } from "./http-error"
+import {
+  ArtifactTransferError,
+  type ArtifactTransferProgress,
+} from "./plugin-artifact"
 
 // Bounded per-user journal in the existing settings store. Never persist the
 // request (which can contain secret settings) or the full installed manifest.
 const LIMIT = 32
+const PROGRESS_PERSIST_INTERVAL_MS = 400
 const epoch = crypto.randomUUID()
 const active = new WeakMap<Db, Map<string, string>>()
-export type InstallProgress = (step: string) => void
+
+export type InstallResumeTarget = {
+  pluginId: string
+  version: string
+  reviewDigest: string
+  allowUnreviewed?: boolean
+}
+
+export type InstallProgress = (
+  step: string,
+  transfer?: ArtifactTransferProgress,
+) => void
+
 type Receipt = {
   id: string
   fingerprint: string
@@ -16,12 +33,40 @@ type Receipt = {
   startedAt: number
   updatedAt: number
   httpStatus?: number
+  transfer?: ArtifactTransferProgress
+  resumeTarget?: InstallResumeTarget
   result?: Record<string, unknown>
+}
+
+function extractResumeTarget(
+  body: Record<string, unknown>,
+): InstallResumeTarget | undefined {
+  if (body.local === true || body.path) return undefined
+  const pluginId = typeof body.pluginId === "string" ? body.pluginId.trim() : ""
+  const version = typeof body.version === "string" ? body.version.trim() : ""
+  const reviewDigest =
+    typeof body.reviewDigest === "string" ? body.reviewDigest.trim() : ""
+  if (!pluginId || !version || !/^[a-f0-9]{64}$/.test(reviewDigest)) {
+    return undefined
+  }
+  return {
+    pluginId,
+    version,
+    reviewDigest,
+    ...(body.allowUnreviewed === true ? { allowUnreviewed: true } : {}),
+  }
 }
 
 const key = (userId: string) => `plugin_install_receipts:${userId}`
 function read(db: Db, userId: string): Receipt[] {
-  return JSON.parse(db.getSetting(key(userId)) ?? "[]")
+  const raw = db.getSetting(key(userId))
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? (parsed as Receipt[]) : []
+  } catch {
+    return []
+  }
 }
 function save(db: Db, userId: string, receipt: Receipt) {
   const rows = read(db, userId).filter((row) => row.id !== receipt.id)
@@ -51,6 +96,17 @@ export function installReceipt(db: Db, userId: string, id: string) {
     )
   if (receipt.state === "running" && receipt.epoch !== epoch) {
     receipt.state = "unknown"
+    if (
+      receipt.transfer?.phase === "downloading" ||
+      receipt.transfer?.phase === "verifying_integrity"
+    ) {
+      receipt.transfer = {
+        ...receipt.transfer,
+        phase: "interrupted",
+        resumable:
+          receipt.transfer.downloadedBytes > 0 && receipt.transfer.resumable,
+      }
+    }
     receipt.result = {
       error:
         "control plane restarted during install; inspect the last step and installed plugin before explicitly retrying",
@@ -100,6 +156,7 @@ export function startInstall(
       },
       { status: 409 },
     )
+  const resumeTarget = extractResumeTarget(body)
   const receipt: Receipt = {
     id,
     fingerprint,
@@ -108,13 +165,27 @@ export function startInstall(
     step: "validating_request",
     startedAt: Date.now(),
     updatedAt: Date.now(),
+    ...(resumeTarget ? { resumeTarget } : {}),
   }
   save(db, userId, receipt)
   users.set(userId, id)
-  const progress: InstallProgress = (step) => {
+  let lastSavedAt = Date.now()
+  const progress: InstallProgress = (step, transfer) => {
+    const stepChanged = receipt.step !== step
+    const phaseChanged =
+      transfer !== undefined && receipt.transfer?.phase !== transfer.phase
     receipt.step = step
-    receipt.updatedAt = Date.now()
-    save(db, userId, receipt)
+    if (transfer !== undefined) receipt.transfer = transfer
+    const now = Date.now()
+    receipt.updatedAt = now
+    if (
+      stepChanged ||
+      phaseChanged ||
+      now - lastSavedAt >= PROGRESS_PERSIST_INTERVAL_MS
+    ) {
+      save(db, userId, receipt)
+      lastSavedAt = now
+    }
   }
   // Start only after publishing the durable receipt. A lost HTTP response or
   // caller timeout cannot cancel the job or cause a second mutation.
@@ -127,6 +198,16 @@ export function startInstall(
         receipt.state = res.ok && !!result.plugin ? "completed" : "failed"
         if (receipt.state === "completed") {
           const plugin = result.plugin as Record<string, unknown>
+          const existingWarnings = Array.isArray(plugin.warnings)
+            ? [...plugin.warnings]
+            : []
+          if (
+            typeof result.warning === "string" &&
+            result.warning.trim() &&
+            !existingWarnings.includes(result.warning)
+          ) {
+            existingWarnings.push(result.warning)
+          }
           receipt.result = {
             plugin: {
               pluginId: plugin.pluginId,
@@ -135,20 +216,32 @@ export function startInstall(
               source: plugin.source,
               page: plugin.page,
               mcp: plugin.mcp,
-              warnings: plugin.warnings ?? [],
+              warnings: existingWarnings,
               shortcuts: plugin.shortcuts,
               init: plugin.init
                 ? { ok: (plugin.init as { ok: boolean }).ok }
                 : null,
             },
+            ...(typeof result.securityStatus === "string"
+              ? { securityStatus: result.securityStatus }
+              : {}),
+            ...(typeof result.warning === "string"
+              ? { warning: result.warning }
+              : {}),
           }
         } else receipt.result = result
       } catch (error) {
         receipt.state = "failed"
         receipt.httpStatus = error instanceof HttpError ? error.status : 500
+        if (error instanceof ArtifactTransferError) {
+          receipt.transfer = error.transfer
+        }
         receipt.result = {
           error: error instanceof Error ? error.message : "install failed",
           code: error instanceof HttpError ? error.code : "install_failed",
+          ...(error instanceof ArtifactTransferError
+            ? { transfer: error.transfer }
+            : {}),
         }
       } finally {
         receipt.updatedAt = Date.now()

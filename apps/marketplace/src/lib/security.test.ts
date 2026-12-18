@@ -2222,4 +2222,148 @@ describe("vendored payload files in the review", () => {
     }
     expect(toolDiffReq.chat_template_kwargs?.enable_thinking).toBe(true)
   })
+
+  test("oversized >64 MiB release pins GitHub Release asset SHA-256 with zero R2 bytes and verifies tag manifest", async () => {
+    const manifest: PluginManifest = {
+      id: "video-studio",
+      name: "Video Studio",
+      version: "2.0.0",
+      description: "Large local video editor",
+      author: "maker",
+      repo: "maker/video-studio",
+      category: "media",
+      tags: ["video"],
+      files: [{ name: "editor.ts", source: "src/editor.ts", exec: true }],
+    }
+    const assetSha = "e".repeat(64)
+    // Include a UTF-8 BOM to ensure CONFIG.md SHA-256 hashes raw bytes, not TextDecoder output
+    const guideBytes = new Uint8Array([
+      0xef,
+      0xbb,
+      0xbf,
+      ...new TextEncoder().encode("# Setup Video Studio\nRun locally.\n"),
+    ])
+    const guideSha = new Bun.CryptoHasher("sha256")
+      .update(guideBytes)
+      .digest("hex")
+    const r2Puts: string[] = []
+    let codeloadHits = 0
+    const ai = passAi()
+    const envWithR2 = {
+      ...ai.env,
+      GITHUB_TOKEN: "ghp_test_token",
+      RELEASES: {
+        put: async (key: string) => {
+          r2Puts.push(key)
+        },
+      } as unknown as R2Bucket,
+    }
+    const prevFetch = globalThis.fetch
+    let manifestBody = JSON.stringify(manifest)
+    let configGuideBody: Uint8Array | null = guideBytes
+    let headStatus = 302
+    let headLocation =
+      "https://objects.githubusercontent.com/github-production-release-asset/video-studio.tar.gz"
+    let releaseBody: unknown = {
+      draft: false,
+      assets: [
+        {
+          name: "video-studio-2.0.0.tar.gz",
+          size: 450 * 1024 * 1024,
+          digest: `sha256:${assetSha}`,
+          state: "uploaded",
+          // Mixed repo casing from GitHub API should match case-insensitively
+          browser_download_url:
+            "https://github.com/Maker/Video-Studio/releases/download/v2.0.0/video-studio-2.0.0.tar.gz",
+        },
+      ],
+    }
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      if (init?.method === "HEAD" && url.includes("/releases/download/")) {
+        return new Response(null, {
+          status: headStatus,
+          headers: headLocation ? { location: headLocation } : {},
+        })
+      }
+      if (url.startsWith("https://codeload.github.com/")) {
+        codeloadHits += 1
+        return new Response("too-big", {
+          status: 200,
+          headers: { "content-length": String(120 * 1024 * 1024) },
+        })
+      }
+      if (url.includes("/releases/tags/v2.0.0")) {
+        return Response.json(releaseBody)
+      }
+      if (url.endsWith("/open-bot.plugin.json")) {
+        return new Response(manifestBody, { status: 200 })
+      }
+      if (url.endsWith("/CONFIG.md")) {
+        return configGuideBody === null
+          ? new Response("not found", { status: 404 })
+          : new Response(configGuideBody, { status: 200 })
+      }
+      return Response.json({ tree: [] })
+    }) as typeof fetch
+
+    try {
+      const res = await reviewPublish(envWithR2, manifest, "# Video Studio")
+      expect(res.status).toBe("unreviewed")
+      expect(res.artifactKey).toBe(
+        `github-release:maker/video-studio/v2.0.0/video-studio-2.0.0.tar.gz|guide=${guideSha}`,
+      )
+      expect(res.artifactSha256).toBe(assetSha)
+      expect(r2Puts).toEqual([])
+      // Pre-selected >64 MiB asset skips codeload completely (0 Worker egress!)
+      expect(codeloadHits).toBe(0)
+      expect(
+        res.notes.some((n) => n.title.includes("Direct GitHub Release")),
+      ).toBe(true)
+
+      // Absent CONFIG.md pins |guide=none so archive cannot smuggle an unreviewed guide
+      configGuideBody = null
+      const noGuide = await reviewPublish(envWithR2, manifest, "# Video Studio")
+      expect(noGuide.status).toBe("unreviewed")
+      expect(noGuide.artifactKey).toBe(
+        "github-release:maker/video-studio/v2.0.0/video-studio-2.0.0.tar.gz|guide=none",
+      )
+
+      // Private repo (unauthenticated HEAD 404 OR 302 to /login) fails closed
+      headStatus = 404
+      const priv = await reviewPublish(envWithR2, manifest, "# Video Studio")
+      expect(priv.status).toBe("error")
+      expect(priv.error).toContain("not publicly downloadable")
+      headStatus = 302
+      headLocation = "https://github.com/login?return_to=..."
+      const loginRedirect = await reviewPublish(
+        envWithR2,
+        manifest,
+        "# Video Studio",
+      )
+      expect(loginRedirect.status).toBe("error")
+      expect(loginRedirect.error).toContain("not publicly downloadable")
+      headLocation =
+        "https://objects.githubusercontent.com/github-production-release-asset/video-studio.tar.gz"
+
+      // Fail closed if the tag's open-bot.plugin.json differs from submitted manifest
+      manifestBody = JSON.stringify({ ...manifest, description: "Tampered" })
+      const tampered = await reviewPublish(envWithR2, manifest, "# Video Studio")
+      expect(tampered.status).toBe("error")
+      expect(tampered.error).toContain("does not match")
+
+      // Fail closed if no .tar.gz asset is attached
+      manifestBody = JSON.stringify(manifest)
+      releaseBody = { draft: false, assets: [] }
+      const missingAsset = await reviewPublish(
+        envWithR2,
+        manifest,
+        "# Video Studio",
+      )
+      expect(missingAsset.status).toBe("error")
+      expect(missingAsset.error).toContain("video-studio-2.0.0.tar.gz")
+    } finally {
+      globalThis.fetch = prevFetch
+    }
+  })
 })

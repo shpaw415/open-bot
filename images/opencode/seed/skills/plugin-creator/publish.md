@@ -8,7 +8,7 @@ Set `version` to a short lowercase tag (`beta-1`) and let one command run the wh
 
 ```sh
 cd ~/plugins-create/NAME
-ob-plugin publish ~/plugins-create/NAME --dev   # --no-commit if you already committed
+ob-plugin publish ~/plugins-create/NAME --dev   # --no-commit if already committed; --attach-asset uploads <id>-<version>.tar.gz (automatic when >64 MiB)
 ```
 
 Dev versions pass the same security review and consent as stable but stay out of marketplace search and never become "latest". Reinstalling the pinned version picks up a republish. Stay on dev tags through the whole stress-test phase.
@@ -38,6 +38,14 @@ ob-plugin install NAME
 ```
 
 The `repo` manifest field must match the GitHub repo, and a release tagged `v<version>` must exist — publish reads the manifest from that tag. `ob-plugin publish` queues the marketplace review — two passes, security and privacy — and waits up to 8 minutes for `pass` / `unreviewed` / `concern` / `error`. A transient failure (model error, empty or verdict-less reply) is retried by the marketplace on its own: the CLI says `retrying` and `ob-plugin review NAME --version X` polls it — wait, do not republish. Only a final failure after those retries needs a republish; space those out instead of hammering. Address a `concern` on the merits (token handling, public-endpoint validation, privacy) before republishing. `ob-plugin publish` exits by that verdict: `0` passed or `unreviewed` (passed versions install via CLI or dashboard; oversized `unreviewed` versions require manual human confirmation in the open-bot Dashboard), `3` still in flight (waitable — poll with `ob-plugin review NAME --version X`), `1` failed or rejected. A non-zero exit means the version is not installable yet: an install refused on its review prints the command to run next, and `ob-plugin info NAME` lists each version's review state.
+
+## Large plugins (>64 MiB up to 1 GiB) & direct GitHub Releases
+
+- Local review snapshots (`ob-plugin council` / `install --path`) accept regular files up to **1 GiB** (4,096 files, 512-char paths).
+- Releases whose archive is `<= 64 MiB` are archived in Marketplace R2 (and earn `pass` when non-vendored `files[]` fit within 250,000 chars/file and 500,000 chars total, or `unreviewed` when payloads exceed those text windows).
+- Releases `> 64 MiB` (up to **1 GiB**) are hosted **directly on GitHub Releases** instead of R2: `ob-plugin publish DIR` (both stable and `--dev`) automatically packages `<id>-<version>.tar.gz` from tag `v<version>` and uploads it to the GitHub Release whenever it exceeds 64 MiB (pass `--attach-asset` to upload explicitly; requires `gh auth login` and a **public**, non-draft GitHub repo/release).
+- The marketplace pins GitHub's immutable asset SHA-256, verifies `open-bot.plugin.json` and raw `CONFIG.md` bytes at tag `v<version>`, runs static + AI checks on manifest/setup/cron/agentsMd/`CONFIG.md`, and lists the version as `unreviewed`.
+- Control planes stream direct GitHub Release installs with **HTTP Range resume** and verify full-file SHA-256 + manifest + `CONFIG.md` bindings before extraction; if a download drops, the Dashboard install panel offers **Resume download** (or **Restart download** on integrity failure). After the user installs an `unreviewed` plugin from the Dashboard, you can run `ob-plugin inspect <id>`, audit the installed files, and call `ob-plugin ask-trust <id> --verdict trustworthy|untrustworthy --analysis "..." [--reason "..."]` so the user can confirm and publish their own community trust rating.
 
 ## Every change after that
 

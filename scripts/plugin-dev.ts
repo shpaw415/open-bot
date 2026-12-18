@@ -63,8 +63,8 @@ import {
   devShell,
 } from "./plugin-dev-shell"
 
-const BUILD_TIMEOUT_MS = 60_000
-const LISTENER_BODY_MAX = 10 * 1024 * 1024
+const BUILD_TIMEOUT_MS = 120_000
+const LISTENER_BODY_MAX = 32 * 1024 * 1024
 const SHELL_BODY_MAX = 2 * 1024 * 1024
 const PLUGIN_DB_BODY_MAX = 4_000_000
 const WS_CONNECT_TIMEOUT_MS = 10_000
@@ -152,9 +152,13 @@ function snapshot(root: string) {
       else {
         if (!stat.isFile()) throw new Error(`Expected a regular file: ${path}`)
         total += stat.size
-        if (files.size >= 2048 || total > 32 * 1024 * 1024 || path.length > 512)
+        if (
+          files.size >= 4096 ||
+          total > 1024 * 1024 * 1024 ||
+          path.length > 512
+        )
           throw new Error(
-            "Plugin exceeds review limits (2048 files, 32 MiB, 512-character paths)",
+            "Plugin exceeds review limits (4096 files, 1 GiB, 512-character paths)",
           )
         files.set(path, readFileSync(full))
       }
@@ -212,7 +216,7 @@ function compileUi(files: Map<string, Buffer>, ui: string) {
     if (!html?.endsWith(".html") || extra.length)
       throw new Error("Expected a single HTML bundle")
     const bytes = readFileSync(join(out, html))
-    if (!bytes.length || bytes.length > 8 * 1024 * 1024)
+    if (!bytes.length || bytes.length > 32 * 1024 * 1024)
       throw new Error("Empty or oversized UI bundle")
     return fixUiScriptOrder(bytes.toString())
   } finally {
@@ -296,7 +300,7 @@ function compileServer(
       }
     }
     const bytes = readFileSync(join(cwd, "out", "server.js"))
-    if (!bytes.length || bytes.length > 8 * 1024 * 1024)
+    if (!bytes.length || bytes.length > 32 * 1024 * 1024)
       throw new Error("Empty or oversized page server bundle")
     const code = bytes.toString()
     const warnings: string[] = []
@@ -388,7 +392,7 @@ function buildPlugin(
   opts: { noServer?: boolean; previousUiDb?: PluginDbEngine } = {},
 ): AnyBuild {
   const raw = files.get("open-bot.plugin.json")
-  if (!raw || raw.length > 524288)
+  if (!raw || raw.length > 1048576)
     throw new Error("Missing or oversized open-bot.plugin.json")
   const parsed = parsePluginManifest(raw.toString())
   if (!parsed.ok)

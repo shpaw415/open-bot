@@ -116,12 +116,14 @@ export function validatePackPlugin(db: Db, p: PackPlugin): void {
   }
 }
 
+const MAX_PACK_SNAPSHOT_BYTES = 1024 * 1024 * 1024
+
 export function importSnapshot(db: Db, p: PackPlugin, raw: string) {
   checkPin(p)
   const invalid = new HttpError(400, "Invalid frozen payload", "pack_snapshot")
   if (
     typeof raw !== "string" ||
-    Buffer.byteLength(raw) > 40 * 1024 * 1024 ||
+    Buffer.byteLength(raw) > MAX_PACK_SNAPSHOT_BYTES ||
     sha256(raw) !== p.snapshot
   )
     throw invalid
@@ -248,23 +250,23 @@ async function buildUi(userId: string, root: string, ui: string) {
       case "$rp" in "$real_root"/*) ;; *) exit 1 ;; esac
     done
     set -- "$out"/*.html
-    test "$#" = 1 && test -s "$1" && test "$(wc -c < "$1")" -le 8388608 || exit 1
+    test "$#" = 1 && test -s "$1" && test "$(wc -c < "$1")" -le 33554432 || exit 1
     cat "$1"
   `,
       "pack-ui",
       root,
       ui,
     ],
-    30000,
+    120000,
   )
   if (
     result.code ||
     !result.stdout ||
-    Buffer.byteLength(result.stdout) > 8388608
+    Buffer.byteLength(result.stdout) > 33554432
   )
     throw new HttpError(
       400,
-      "Failed to bundle plugin UI (8 MiB maximum)",
+      "Failed to bundle plugin UI (32 MiB maximum)",
       "pack_ui",
     )
   return {
@@ -301,8 +303,8 @@ async function buildCheckoutPayload(
   const ui = manifest.dashboard?.pages?.ui
   if (ui) files.push(await buildUi(userId, frozenPath, ui))
   const raw = JSON.stringify({ manifest, files, guide })
-  if (Buffer.byteLength(raw) > 40 * 1024 * 1024)
-    throw new HttpError(413, "Plugin snapshot exceeds 40 MiB", "pack_size")
+  if (Buffer.byteLength(raw) > MAX_PACK_SNAPSHOT_BYTES)
+    throw new HttpError(413, "Plugin snapshot exceeds 1 GiB", "pack_size")
   return raw
 }
 
@@ -623,19 +625,29 @@ export async function syncPackPlugins(
               files: frozen.files,
               guide: frozen.guide,
             })
-          else
-            options.archive = pin.artifact
-              ? (
-                  await fetchPluginArtifact(
-                    db,
-                    id,
-                    version,
-                    undefined,
-                    pin.artifact,
-                    organizationId,
-                  )
-                ).tarballPath
-              : null
+          else if (pin.artifact) {
+            const fetched = await fetchPluginArtifact(
+              db,
+              id,
+              version,
+              undefined,
+              pin.artifact,
+              organizationId,
+              { expectedRepo: manifest.repo },
+            )
+            options.archive = fetched.tarballPath
+            options.requireManifestMatch = fetched.source === "github_release"
+            options.configGuideSha256 = fetched.configGuideSha256
+            options.artifactMeta = {
+              sha256: fetched.sha256,
+              source: fetched.source ?? "marketplace_r2",
+              ...(fetched.configGuideSha256 !== undefined
+                ? { configGuideSha256: fetched.configGuideSha256 }
+                : {}),
+            }
+          } else {
+            options.archive = null
+          }
           installed = await applyPluginInstall(
             db,
             user,

@@ -59,8 +59,8 @@ describe("plugin-frame-proxy shared primitives", () => {
     expect(owner.get("x-open-bot-context")).toBe("ctx-1")
   })
 
-  test("rewritePageBody handles >8 MB HTML without OOM or stale content-encoding/set-cookie", async () => {
-    const big = `<html><body>${"x".repeat(8_000_050)}</body></html>`
+  test("rewritePageBody handles >32 MiB HTML without OOM or stale content-encoding/set-cookie", async () => {
+    const big = `<html><body>${"x".repeat(PREVIEW_HTML_LIMIT + 50)}</body></html>`
     const upstream = new Response(big, {
       status: 200,
       headers: {
@@ -104,11 +104,12 @@ describe("plugin-frame-proxy shared primitives", () => {
     }
   })
 
-  test("rewritePageBody handles multi-chunk >8 MB HTML, Content-Length fast path, stream cancel, and gzipped JSON without ZlibError", async () => {
-    // 1. Multi-chunk >8 MB stream + empty chunk in tail + upstream cancel propagation
+  test("rewritePageBody handles multi-chunk >32 MiB HTML, Content-Length fast path, stream cancel, and gzipped JSON without ZlibError", async () => {
+    // 1. Multi-chunk >32 MiB stream + empty chunk in tail + upstream cancel propagation
     let tailPulled = false
     let upstreamCanceled = false
-    const chunk = new Uint8Array(2_100_000).fill(97) // "a"
+    const chunkSize = Math.ceil(PREVIEW_HTML_LIMIT / 4) + 100_000
+    const chunk = new Uint8Array(chunkSize).fill(97) // "a"
     let sent = 0
     const multiChunk = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -143,10 +144,10 @@ describe("plugin-frame-proxy shared primitives", () => {
     )
     const full = await streamed.text()
     expect(tailPulled).toBe(true)
-    expect(full.length).toBe(4 * 2_100_000 + 4)
+    expect(full.length).toBe(4 * chunkSize + 4)
     expect(full.endsWith("TAIL")).toBe(true)
 
-    // Cancel propagation on >8 MB stream
+    // Cancel propagation on >32 MiB stream
     let sentCancel = 0
     const cancelStream = new ReadableStream<Uint8Array>({
       pull(controller) {
@@ -166,10 +167,10 @@ describe("plugin-frame-proxy shared primitives", () => {
     )
     await cancelRes.body?.cancel()
     expect(upstreamCanceled).toBe(true)
-    // 4 chunks cross 8 MB (+1 default ReadableStream highWaterMark pre-pull).
+    // 4 chunks cross PREVIEW_HTML_LIMIT (+1 default ReadableStream highWaterMark pre-pull).
     expect(sentCancel).toBeLessThanOrEqual(5)
 
-    // 2. Content-Length > 8 MB fast path skips buffering completely
+    // 2. Content-Length > PREVIEW_HTML_LIMIT fast path skips buffering completely
     let fastPathRead = false
     const fastBody = new ReadableStream<Uint8Array>(
       {
@@ -185,7 +186,7 @@ describe("plugin-frame-proxy shared primitives", () => {
       new Response(fastBody, {
         headers: {
           "content-type": "text/html",
-          "content-length": String(9_000_000),
+          "content-length": String(PREVIEW_HTML_LIMIT + 1_000_000),
           "content-encoding": "gzip",
           "set-cookie": "evil=1",
         },
@@ -288,7 +289,7 @@ describe("plugin-frame-proxy shared primitives", () => {
     expect(preview205.headers.get("set-cookie")).toBeNull()
     expect(await preview205.text()).toBe("")
 
-    expect(PREVIEW_HTML_LIMIT).toBe(8_000_000)
+    expect(PREVIEW_HTML_LIMIT).toBe(32 * 1024 * 1024)
     const bigPreview = `<html>${"p".repeat(PREVIEW_HTML_LIMIT + 50)}</html>`
     const previewBigRes = await rewritePreviewBody(
       new Response(bigPreview, {

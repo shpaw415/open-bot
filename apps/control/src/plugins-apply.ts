@@ -48,7 +48,7 @@ import {
 } from "./mcp"
 import { skillCatalog } from "./personas"
 import {
-  extractPluginFiles,
+  extractPluginFilesAsync,
   fetchPluginArtifact,
   PLUGIN_UI_FILE_NAME,
 } from "./plugin-artifact"
@@ -186,6 +186,9 @@ export type PluginInstallOptions = {
   guide?: string | null
   // Pinned dashboard release. null denotes a manifest-only release.
   archive?: string | null
+  requireManifestMatch?: boolean
+  configGuideSha256?: string | null
+  artifactMeta?: PluginAppliedLog["artifact"]
   localSnapshot?: string
   review?: PluginAppliedLog["review"]
   settings?: Record<string, string>
@@ -359,6 +362,12 @@ export function pluginConfigPayload(
 // dashboard.pages.ui additionally gets the bundled standalone HTML appended
 // (PLUGIN_UI_FILE_NAME) — the frozen install then serves one self-contained
 // file instead of needing relative frontend structure.
+type ResolvedArchivePayload = {
+  files: PluginToolFile[]
+  configGuide?: string | null
+  artifactMeta?: PluginAppliedLog["artifact"]
+}
+
 async function resolvePluginFiles(
   db: Db,
   userId: string,
@@ -366,18 +375,92 @@ async function resolvePluginFiles(
   version: string,
   manifest: PluginManifest,
   archive?: string | null,
-): Promise<PluginToolFile[]> {
+  requireManifestMatch?: boolean,
+  configGuideSha256?: string | null,
+  artifactPin?: PluginAppliedLog["artifact"],
+  includeConfigGuide = false,
+): Promise<ResolvedArchivePayload> {
   const declared = manifest.files ?? []
   const ui = manifest.dashboard?.pages?.ui ?? null
   const pageEntry = manifest.dashboard?.pages?.entry ?? null
-  if (declared.length === 0 && !ui) return []
-  const path = archive ?? await installedArchive(db, userId, pluginId, version)
-  return extractPluginFiles(path, declared, ui, pageEntry)
+  let path = archive
+  let mustMatchManifest = Boolean(requireManifestMatch)
+  let guideSha = configGuideSha256
+  let artifactMeta = artifactPin
+  if (declared.length === 0 && !ui && !mustMatchManifest && !includeConfigGuide) {
+    return { files: [] }
+  }
+  if (path === null) {
+    return { files: [], ...(includeConfigGuide ? { configGuide: null } : {}) }
+  }
+  if (!path) {
+    let fetched
+    try {
+      fetched = await installedArchive(
+        db,
+        userId,
+        pluginId,
+        version,
+        manifest.repo,
+        artifactPin?.sha256,
+      )
+    } catch (error) {
+      if (
+        declared.length === 0 &&
+        !ui &&
+        !mustMatchManifest &&
+        error instanceof HttpError &&
+        (error.code === "marketplace_unconfigured" || error.status === 404)
+      ) {
+        return { files: [], configGuide: null }
+      }
+      throw error
+    }
+    path = fetched.tarballPath
+    if (fetched.source === "github_release") mustMatchManifest = true
+    if (guideSha === undefined && fetched.configGuideSha256 !== undefined) {
+      guideSha = fetched.configGuideSha256
+    }
+    if (fetched.sha256 && /^[0-9a-f]{64}$/i.test(fetched.sha256)) {
+      artifactMeta = {
+        sha256: fetched.sha256.toLowerCase(),
+        source: fetched.source ?? "marketplace_r2",
+        ...(guideSha !== undefined ? { configGuideSha256: guideSha } : {}),
+      }
+    }
+  }
+  const extracted = await extractPluginFilesAsync(path, declared, ui, pageEntry, {
+    expectedManifest: manifest,
+    requireManifestMatch: mustMatchManifest,
+    includeConfigGuide,
+    ...(guideSha !== undefined ? { configGuideSha256: guideSha } : {}),
+  })
+  return {
+    files: extracted.files,
+    ...(includeConfigGuide ? { configGuide: extracted.configGuide } : {}),
+    ...(artifactMeta ? { artifactMeta } : {}),
+  }
 }
 
-async function installedArchive(db: Db, userId: string, id: string, version: string) {
-  const pin = managedPlugin(db, userId, id)?.artifact
-  return (await fetchPluginArtifact(db, id, version, pin ? undefined : userId, pin ?? undefined)).tarballPath
+async function installedArchive(
+  db: Db,
+  userId: string,
+  id: string,
+  version: string,
+  expectedRepo?: string,
+  installedSha?: string,
+) {
+  const managedPin = managedPlugin(db, userId, id)?.artifact
+  const pin = managedPin ?? installedSha
+  return fetchPluginArtifact(
+    db,
+    id,
+    version,
+    managedPin ? undefined : userId,
+    pin ?? undefined,
+    undefined,
+    expectedRepo ? { expectedRepo } : undefined,
+  )
 }
 
 // Resolves the plugin's optional repo-root CONFIG.md (the agent-facing
@@ -392,6 +475,8 @@ async function resolveConfigGuide(
   pluginId: string,
   version: string,
   archive?: string | null,
+  manifest?: PluginManifest,
+  artifactPin?: PluginAppliedLog["artifact"],
 ): Promise<string | null> {
   if (archive === null) return null
   if (source === "local") {
@@ -400,13 +485,31 @@ async function resolveConfigGuide(
     return localPath ? readLocalPluginConfigGuide(userId, localPath) : null
   }
   try {
-    const path =
-      archive ??
-      await installedArchive(db, userId, pluginId, version)
-    const [extracted] = extractPluginFiles(path, [
-      { name: "CONFIG.md", source: "CONFIG.md", exec: false },
-    ])
-    return extracted?.content ?? null
+    let path = archive
+    let mustMatchManifest = artifactPin?.source === "github_release"
+    let guideSha = artifactPin?.configGuideSha256
+    if (!path) {
+      const fetched = await installedArchive(
+        db,
+        userId,
+        pluginId,
+        version,
+        manifest?.repo,
+        artifactPin?.sha256,
+      )
+      path = fetched.tarballPath
+      if (fetched.source === "github_release") mustMatchManifest = true
+      if (guideSha === undefined && fetched.configGuideSha256 !== undefined) {
+        guideSha = fetched.configGuideSha256
+      }
+    }
+    const { configGuide } = await extractPluginFilesAsync(path, [], null, null, {
+      ...(manifest ? { expectedManifest: manifest } : {}),
+      requireManifestMatch: mustMatchManifest && Boolean(manifest),
+      includeConfigGuide: true,
+      ...(guideSha !== undefined ? { configGuideSha256: guideSha } : {}),
+    })
+    return configGuide
   } catch (error) {
     // A tarball without CONFIG.md is the normal no-guide case, and an
     // unconfigured marketplace just means no guides on this instance —
@@ -478,6 +581,7 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
   )
   const applied: PluginAppliedLog = {
     ...(options.review ? { review: options.review } : {}),
+    ...(options.artifactMeta ? { artifact: options.artifactMeta } : {}),
     personaIds: [],
     cronJobIds: [],
     skills: [],
@@ -491,17 +595,36 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
     // Verify the release artifact BEFORE any state mutation: a failed or
     // tampered payload fetch must leave no personas/cron/skills behind (an
     // upgrade used to keep the rejected content while the row stayed stale).
-    const payloadFiles =
-      options.files !== undefined
-        ? options.files
-        : await resolvePluginFiles(
-            db,
-            user.id,
-            manifest.id,
-            entry.version,
-            manifest,
-            options.archive,
-          )
+    let extractedGuide: string | null | undefined = options.guide
+    let payloadFiles: PluginToolFile[]
+    if (options.files !== undefined) {
+      payloadFiles = options.files
+    } else {
+      const singlePassGuide =
+        source === "marketplace" &&
+        options.guide === undefined &&
+        (Boolean(options.archive) ||
+          (manifest.files?.length ?? 0) > 0 ||
+          Boolean(manifest.dashboard?.pages?.ui) ||
+          Boolean(options.requireManifestMatch))
+      const resolved = await resolvePluginFiles(
+        db,
+        user.id,
+        manifest.id,
+        entry.version,
+        manifest,
+        options.archive,
+        options.requireManifestMatch,
+        options.configGuideSha256,
+        options.artifactMeta,
+        singlePassGuide,
+      )
+      payloadFiles = resolved.files
+      if (singlePassGuide) extractedGuide = resolved.configGuide ?? null
+      if (!applied.artifact && resolved.artifactMeta) {
+        applied.artifact = resolved.artifactMeta
+      }
+    }
 
     const minApi = manifest.compatibility?.minApiVersion
     const declaredSourceByName = new Map(
@@ -838,15 +961,20 @@ async function installPlugin(db: Db, user: User, entry: MarketplaceEntry, option
     // retries when the marker is set).
     progress?.("syncing_config_guide")
     try {
-      const guide = options.guide !== undefined ? options.guide : await resolveConfigGuide(
-        db,
-        user.id,
-        source,
-        options.localSnapshot ?? options.review?.snapshot ?? localPath,
-        manifest.id,
-        entry.version,
-        options.archive,
-      )
+      const guide =
+        extractedGuide !== undefined
+          ? extractedGuide
+          : await resolveConfigGuide(
+              db,
+              user.id,
+              source,
+              options.localSnapshot ?? options.review?.snapshot ?? localPath,
+              manifest.id,
+              entry.version,
+              options.archive,
+              manifest,
+              applied.artifact,
+            )
       if (guide) {
         await syncPluginConfigGuide(user.id, manifest.id, guide).catch(
           (error) => {
@@ -1458,6 +1586,9 @@ async function togglePlugin(db: Db, user: User, row: InstalledPlugin, enable: bo
           row.applied.review?.snapshot ?? row.localPath,
           pluginId,
           row.version,
+          undefined,
+          row.manifest as PluginManifest,
+          row.applied.artifact,
         )
         if (guide) await syncPluginConfigGuide(user.id, pluginId, guide)
       } catch (error) {
@@ -1746,23 +1877,37 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
         )
       })
     }
+    let bootConfigGuide: string | null | undefined
     if ((manifest.files?.length ?? 0) > 0) {
       try {
         const ref = managedPlugin(db, userId, row.pluginId)?.snapshot
-        const files = ref ? frozenPlugin(db, ref, row.pluginId, row.version).files :
-          row.source === "local" && row.localPath
-            ? await readLocalPluginFiles(
-                userId,
-                row.applied.review?.snapshot ?? row.localPath,
-                manifest,
-              )
-            : await resolvePluginFiles(
-                db,
-                userId,
-                row.pluginId,
-                row.version,
-                manifest,
-              )
+        let files: PluginToolFile[]
+        if (ref) {
+          files = frozenPlugin(db, ref, row.pluginId, row.version).files
+        } else if (row.source === "local" && row.localPath) {
+          files = await readLocalPluginFiles(
+            userId,
+            row.applied.review?.snapshot ?? row.localPath,
+            manifest,
+          )
+        } else {
+          const resolved = await resolvePluginFiles(
+            db,
+            userId,
+            row.pluginId,
+            row.version,
+            manifest,
+            undefined,
+            row.applied.artifact?.source === "github_release",
+            row.applied.artifact?.configGuideSha256,
+            row.applied.artifact,
+            Boolean(row.applied.configGuide),
+          )
+          files = resolved.files
+          if (row.applied.configGuide) {
+            bootConfigGuide = resolved.configGuide ?? null
+          }
+        }
         await syncPluginTools(userId, row.pluginId, files)
       } catch (error) {
         console.error(
@@ -1794,14 +1939,20 @@ export async function reapplyPluginSetup(db: Db, userId: string) {
       // Covers installs that ran while the desktop was asleep; the guide file
       // itself lives on the persistent /home volume.
       try {
-        const guide = await resolveConfigGuide(
-          db,
-          userId,
-          row.source,
-          row.applied.review?.snapshot ?? row.localPath,
-          row.pluginId,
-          row.version,
-        )
+        const guide =
+          bootConfigGuide !== undefined
+            ? bootConfigGuide
+            : await resolveConfigGuide(
+                db,
+                userId,
+                row.source,
+                row.applied.review?.snapshot ?? row.localPath,
+                row.pluginId,
+                row.version,
+                undefined,
+                manifest,
+                row.applied.artifact,
+              )
         if (guide) await syncPluginConfigGuide(userId, row.pluginId, guide)
       } catch (error) {
         console.error(

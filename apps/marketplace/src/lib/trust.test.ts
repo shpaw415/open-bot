@@ -599,4 +599,198 @@ describe("community trust ratings", () => {
     } as unknown as EventContext<Env, "id", never>)
     expect(rejRes.status).toBe(403)
   })
+
+  test("artifact route serves github-release descriptors with repo check and R2 Range 206 / If-Range / 416", async () => {
+    const { db, sqlite } = makeD1(true)
+    await seedPluginAndUsers(sqlite)
+    const { onRequestGet: artifactGet } = await import(
+      "../actions/api/plugins/[id]/artifact"
+    )
+    const ghSha = "f".repeat(64)
+    const guideSha = "c".repeat(64)
+    sqlite.run(
+      `UPDATE plugins SET repo = 'author/video-studio', latest_version = '2.0.0', security_status = 'unreviewed' WHERE id = 'video-studio'`,
+    )
+    sqlite.run(
+      `INSERT OR REPLACE INTO plugin_versions (plugin_id, version, manifest, security_status, artifact_key, artifact_sha256, created_at)
+       VALUES ('video-studio', '2.0.0', '{}', 'unreviewed', ?, ?, 1000)`,
+      [
+        `github-release:author/video-studio/v2.0.0/video-studio-2.0.0.tar.gz|guide=${guideSha}`,
+        ghSha,
+      ],
+    )
+    const r2Payload = new TextEncoder().encode("0123456789abcdefghij")
+    const r2Sha = "a".repeat(64)
+    sqlite.run(
+      `INSERT OR REPLACE INTO plugin_versions (plugin_id, version, manifest, security_status, artifact_key, artifact_sha256, created_at)
+       VALUES ('video-studio', '1.0.0', '{}', 'pass', 'releases/video-studio/1.0.0/a.tar.gz', ?, 900)`,
+      [r2Sha],
+    )
+    const fakeR2 = {
+      head: async () => ({ size: r2Payload.byteLength }),
+      get: async (
+        _key: string,
+        opts?: { range?: { offset: number; length: number } },
+      ) => {
+        if (opts?.range) {
+          const slice = r2Payload.subarray(
+            opts.range.offset,
+            opts.range.offset + opts.range.length,
+          )
+          return { size: slice.byteLength, body: new Response(slice).body }
+        }
+        return { size: r2Payload.byteLength, body: new Response(r2Payload).body }
+      },
+    }
+    const env = {
+      DB: db,
+      MARKETPLACE_TOKEN: "inst-secret",
+      RELEASES: fakeR2,
+    } as unknown as Env
+
+    // 1. Direct GitHub release descriptor
+    const ghRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer inst-secret" } },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(ghRes.status).toBe(200)
+    expect(ghRes.headers.get("x-artifact-source")).toBe("github_release")
+    expect(ghRes.headers.get("x-artifact-sha256")).toBe(ghSha)
+    expect(await ghRes.json()).toEqual({
+      source: "github_release",
+      url: "https://github.com/author/video-studio/releases/download/v2.0.0/video-studio-2.0.0.tar.gz",
+      sha256: ghSha,
+      repo: "author/video-studio",
+      tag: "v2.0.0",
+      asset: "video-studio-2.0.0.tar.gz",
+      configGuideSha256: guideSha,
+    })
+
+    // 1b. Empty MARKETPLACE_TOKEN must never authorize empty Bearer header
+    const emptyTokenRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer " } },
+      ),
+      env: { ...env, MARKETPLACE_TOKEN: "" } as unknown as Env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(emptyTokenRes.status).toBe(401)
+
+    // 1c. Malformed percent-encoded id returns 400 (never unhandled 500)
+    const badIdRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/%ZZ/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer inst-secret" } },
+      ),
+      env,
+      params: { id: "%ZZ" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(badIdRes.status).toBe(400)
+
+    // 2. R2 Range resume (206 Partial Content)
+    const partialRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=1.0.0",
+        {
+          headers: {
+            authorization: "Bearer inst-secret",
+            range: "bytes=10-",
+            "if-range": `"${r2Sha}"`,
+          },
+        },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(partialRes.status).toBe(206)
+    expect(partialRes.headers.get("content-range")).toBe("bytes 10-19/20")
+    expect(partialRes.headers.get("accept-ranges")).toBe("bytes")
+    expect(await partialRes.text()).toBe("abcdefghij")
+
+    // 3. Mismatched If-Range falls back cleanly to 200 full body
+    const fullRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=1.0.0",
+        {
+          headers: {
+            authorization: "Bearer inst-secret",
+            range: "bytes=10-",
+            "if-range": `"${"b".repeat(64)}"`,
+          },
+        },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(fullRes.status).toBe(200)
+    expect(await fullRes.text()).toBe("0123456789abcdefghij")
+
+    // 3b. Weak ETag in If-Range must NOT match per RFC 9110 §13.1.5 -> falls back to 200
+    const weakRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=1.0.0",
+        {
+          headers: {
+            authorization: "Bearer inst-secret",
+            range: "bytes=10-",
+            "if-range": `W/"${r2Sha}"`,
+          },
+        },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(weakRes.status).toBe(200)
+
+    // 4. Out-of-bounds range returns 416 with total size
+    const oobRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=1.0.0",
+        {
+          headers: {
+            authorization: "Bearer inst-secret",
+            range: "bytes=20-",
+          },
+        },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(oobRes.status).toBe(416)
+    expect(oobRes.headers.get("content-range")).toBe("bytes */20")
+    expect(oobRes.headers.get("x-artifact-sha256")).toBe(r2Sha)
+    expect(oobRes.headers.get("etag")).toBe(`"${r2Sha}"`)
+
+    // 5. Repo mismatch or malformed github-release locator fails closed with 500
+    sqlite.run(
+      `UPDATE plugin_versions SET artifact_key = 'github-release:evil/other/v2.0.0/video-studio-2.0.0.tar.gz' WHERE plugin_id = 'video-studio' AND version = '2.0.0'`,
+    )
+    const mismatchRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer inst-secret" } },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(mismatchRes.status).toBe(500)
+
+    sqlite.run(
+      `UPDATE plugin_versions SET artifact_key = 'github-release:corrupted-locator' WHERE plugin_id = 'video-studio' AND version = '2.0.0'`,
+    )
+    const corruptLocatorRes = await artifactGet({
+      request: new Request(
+        "https://market.open-bot.app/api/plugins/video-studio/artifact?version=2.0.0",
+        { headers: { authorization: "Bearer inst-secret" } },
+      ),
+      env,
+      params: { id: "video-studio" },
+    } as unknown as EventContext<Env, "id", never>)
+    expect(corruptLocatorRes.status).toBe(500)
+  })
 })

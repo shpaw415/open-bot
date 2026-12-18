@@ -30,6 +30,22 @@ var q=mpend[d.id];if(d.type==="midi-access"&&q){delete mpend[d.id];q.res(makeAcc
 export const FRAME_STORAGE_SHIM_EMBEDDED = `<script data-cfasync="false">(function(){${FRAME_STORAGE_BASE}})()</script>`
 export const FRAME_STORAGE_SHIM = `<script data-cfasync="false">(function(){${FRAME_STORAGE_BASE}${FRAME_DEVICE_SHIM}})()</script>`
 
+const LARGE_REWRITE_THRESHOLD = 4 * 1024 * 1024
+const MAX_CONCURRENT_LARGE_REWRITES = 2
+let activeLargeRewrites = 0
+const largeRewriteQueue: (() => void)[] = []
+
+async function acquireLargeRewriteSlot(): Promise<void> {
+  while (activeLargeRewrites >= MAX_CONCURRENT_LARGE_REWRITES) {
+    await new Promise<void>((resolve) => largeRewriteQueue.push(resolve))
+  }
+  activeLargeRewrites += 1
+}
+
+function releaseLargeRewriteSlot(): void {
+  activeLargeRewrites = Math.max(0, activeLargeRewrites - 1)
+  largeRewriteQueue.shift()?.()
+}
 
 export function rewritePreviewCss(css: string, prefix: string): string {
   const base = prefix.endsWith("/") ? prefix : `${prefix}/`
@@ -103,20 +119,26 @@ export function rewritePreviewHtml(
         ? FRAME_STORAGE_SHIM
         : "") + extraHead
   let out = html
-    .replace(
+  if (out.includes("=/") || out.includes('="/') || out.includes("='/")) {
+    out = out.replace(
       /\b(href|src|action|poster|srcset)=(["'])\/(?!\/)/gi,
       `$1=$2${base}`,
     )
-    .replace(
+  }
+  if (/<style\b/i.test(out)) {
+    out = out.replace(
       /(<style[^>]*>)([\s\S]*?)(<\/style>)/gi,
       (_match, open: string, css: string, close: string) =>
         open + rewritePreviewCss(css, base) + close,
     )
-    .replace(/<script(\s[^>]*)?>/gi, (tag, attrs: string | undefined) =>
+  }
+  if (/<script\b/i.test(out)) {
+    out = out.replace(/<script(\s[^>]*)?>/gi, (tag, attrs: string | undefined) =>
       attrs && /\bdata-cfasync=/i.test(attrs)
         ? tag
         : `<script data-cfasync="false"${attrs ?? ""}>`,
     )
+  }
   if (storageShim) {
     out = rewriteLocalCrossorigin(out, base)
   }
@@ -207,7 +229,7 @@ export function rewritePageRedirectLocation(
   return `${base}${location.slice(1)}`
 }
 
-const MAX_REWRITE_BYTES = 8_000_000
+const MAX_REWRITE_BYTES = 32 * 1024 * 1024
 const HEADER_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/
 const BLOCKED_CORS_HEADERS = new Set([
   "authorization",
@@ -280,6 +302,7 @@ export function stripDirectPageHeaders(response: Response): Response {
 async function readBoundedBytes(
   upstream: Response,
   limit: number,
+  onLargeThreshold?: () => Promise<void>,
 ): Promise<
   | { exceeded: false; bytes: Uint8Array }
   | { exceeded: true; stream: ReadableStream<Uint8Array> }
@@ -291,6 +314,7 @@ async function readBoundedBytes(
   const chunks: Array<Uint8Array | undefined> = []
   let total = 0
   let handedOff = false
+  let crossedLarge = false
   try {
     while (true) {
       const { done, value } = await reader.read()
@@ -298,6 +322,10 @@ async function readBoundedBytes(
       if (!value || value.byteLength === 0) continue
       chunks.push(value)
       total += value.byteLength
+      if (!crossedLarge && total > LARGE_REWRITE_THRESHOLD && onLargeThreshold) {
+        crossedLarge = true
+        await onLargeThreshold()
+      }
       if (total > limit) {
         let index = 0
         handedOff = true
@@ -402,42 +430,69 @@ export async function rewritePageBody(
       headers,
     })
   }
-  // 8 MB: standalone UI bundles (bun build --compile --target=browser) inline
-  // every asset as base64, so text/html can legitimately be large; stream past
-  // the cap without buffering the entire response in memory.
-  const read = await readBoundedBytes(upstream, MAX_REWRITE_BYTES)
-  if (read.exceeded) {
+  // 32 MiB: standalone UI bundles (bun build --compile --target=browser) inline
+  // every asset as base64, so text/html can legitimately be large; bound
+  // concurrent >4 MiB buffering + decode + rewrite work to at most 2 at once
+  // and stream past the 32 MiB cap without buffering.
+  let holdsLargeSlot = false
+  const ensureLargeSlot = async () => {
+    if (holdsLargeSlot) return
+    await acquireLargeRewriteSlot()
+    holdsLargeSlot = true
+  }
+  try {
+    if (
+      Number.isFinite(declaredLength) &&
+      declaredLength > LARGE_REWRITE_THRESHOLD
+    ) {
+      await ensureLargeSlot()
+    }
+    const read = await readBoundedBytes(
+      upstream,
+      MAX_REWRITE_BYTES,
+      ensureLargeSlot,
+    )
+    if (read.exceeded) {
+      const headers = new Headers(upstream.headers)
+      if (rewrittenLocation) headers.set("location", rewrittenLocation)
+      headers.delete("content-length")
+      headers.delete("content-encoding")
+      headers.delete("x-frame-options")
+      headers.delete("set-cookie")
+      return new Response(read.stream, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      })
+    }
+    const text = new TextDecoder().decode(read.bytes)
+    const body = html
+      ? rewritePreviewHtml(
+          text,
+          prefix,
+          storageShim,
+          extraHead,
+          documentRelative,
+        )
+      : rewritePreviewCss(text, prefix)
     const headers = new Headers(upstream.headers)
     if (rewrittenLocation) headers.set("location", rewrittenLocation)
     headers.delete("content-length")
     headers.delete("content-encoding")
+    headers.delete("access-control-allow-private-network")
     headers.delete("x-frame-options")
     headers.delete("set-cookie")
-    return new Response(read.stream, {
+    if (html && !headers.get("content-type")?.includes("charset")) {
+      headers.set("content-type", "text/html; charset=utf-8")
+    }
+    return new Response(body, {
       status: upstream.status,
       statusText: upstream.statusText,
       headers,
     })
+  } finally {
+    if (holdsLargeSlot) releaseLargeRewriteSlot()
   }
-  const text = new TextDecoder().decode(read.bytes)
-  const body = html
-    ? rewritePreviewHtml(text, prefix, storageShim, extraHead, documentRelative)
-    : rewritePreviewCss(text, prefix)
-  const headers = new Headers(upstream.headers)
-  if (rewrittenLocation) headers.set("location", rewrittenLocation)
-  headers.delete("content-length")
-  headers.delete("content-encoding")
-  headers.delete("access-control-allow-private-network")
-  headers.delete("x-frame-options")
-  headers.delete("set-cookie")
-  if (html && !headers.get("content-type")?.includes("charset")) {
-    headers.set("content-type", "text/html; charset=utf-8")
-  }
-  return new Response(body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers,
-  })
 }
 
 function applyCredentialedFrameCors(
@@ -630,30 +685,53 @@ export async function rewritePreviewBody(
       headers: stripPreviewResponseHeaders(upstream.headers, rewrittenLocation),
     })
   }
-  const read = await readBoundedBytes(upstream, PREVIEW_HTML_LIMIT)
-  if (read.exceeded) {
-    return new Response(read.stream, {
+  let holdsLargeSlot = false
+  const ensureLargeSlot = async () => {
+    if (holdsLargeSlot) return
+    await acquireLargeRewriteSlot()
+    holdsLargeSlot = true
+  }
+  try {
+    if (
+      Number.isFinite(declaredLength) &&
+      declaredLength > LARGE_REWRITE_THRESHOLD
+    ) {
+      await ensureLargeSlot()
+    }
+    const read = await readBoundedBytes(
+      upstream,
+      PREVIEW_HTML_LIMIT,
+      ensureLargeSlot,
+    )
+    if (read.exceeded) {
+      return new Response(read.stream, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers: stripPreviewResponseHeaders(
+          upstream.headers,
+          rewrittenLocation,
+        ),
+      })
+    }
+    const text = new TextDecoder().decode(read.bytes)
+    const body = html
+      ? rewritePreviewHtml(text, prefix, true)
+      : rewritePreviewCss(text, prefix)
+    const headers = stripPreviewResponseHeaders(
+      upstream.headers,
+      rewrittenLocation,
+    )
+    if (html && !headers.get("content-type")?.includes("charset")) {
+      headers.set("content-type", "text/html; charset=utf-8")
+    }
+    return new Response(body, {
       status: upstream.status,
       statusText: upstream.statusText,
-      headers: stripPreviewResponseHeaders(upstream.headers, rewrittenLocation),
+      headers,
     })
+  } finally {
+    if (holdsLargeSlot) releaseLargeRewriteSlot()
   }
-  const text = new TextDecoder().decode(read.bytes)
-  const body = html
-    ? rewritePreviewHtml(text, prefix, true)
-    : rewritePreviewCss(text, prefix)
-  const headers = stripPreviewResponseHeaders(
-    upstream.headers,
-    rewrittenLocation,
-  )
-  if (html && !headers.get("content-type")?.includes("charset")) {
-    headers.set("content-type", "text/html; charset=utf-8")
-  }
-  return new Response(body, {
-    status: upstream.status,
-    statusText: upstream.statusText,
-    headers,
-  })
 }
 
 export function previewFrameCors(req: Request, response: Response): Response {

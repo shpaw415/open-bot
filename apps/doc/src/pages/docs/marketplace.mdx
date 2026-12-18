@@ -10,7 +10,7 @@ The plugin/template marketplace at **https://market.open-bot.app** — Cloudflar
 ## Publish flow
 
 ```sh
-ob-plugin publish DIR        # or: --dev for staging
+ob-plugin publish DIR [--attach-asset]   # or: --dev for staging (auto-uploads release asset when >64 MiB)
 ```
 
 1. `POST /api/publish` enqueues `{pluginId, version, enqueuedAt}` on Cloudflare Queue `open-bot-marketplace-security` and returns immediately.
@@ -19,8 +19,8 @@ ob-plugin publish DIR        # or: --dev for staging
 
 | Result | Effect |
 | --- | --- |
-| `pass` | Version approved; `latest_version` moves; release tarball (64 MiB cap) stored in R2 with sha256 in D1. |
-| `unreviewed` | Payload code exceeded the automated AI review window (250K chars/file, 500K total). Streaming static pre-scan + manifest/setup/cron/agentsMd/CONFIG.md checks passed; tarball stored in R2; listed with an **Unreviewed — install at your own risk** warning and community trust ratings (never auto-installed, never auto-updated, never distributed via Team Packs, and requires manual human confirmation in the open-bot Dashboard — refused to desktop agents). |
+| `pass` | Version approved; `latest_version` moves; release tarball (64 MiB cap) stored in R2 with sha256 in D1 and served with HTTP `Range` resume. |
+| `unreviewed` | Payload code exceeded the automated AI review window (250K chars/file, 500K total) **or** the release archive exceeded 64 MiB (up to **1 GiB**, hosted directly on public GitHub Releases via `<id>-<version>.tar.gz` with GitHub's immutable SHA-256 + raw `CONFIG.md` SHA-256 pinned in D1 — zero R2 storage/egress). Static pre-scan + manifest/setup/cron/agentsMd/CONFIG.md checks passed; listed with an **Unreviewed — install at your own risk** warning and version-scoped **Community Trust Ratings** (never auto-installed, never auto-updated, never distributed via Team Packs, and requires manual human confirmation in the open-bot Dashboard — refused to desktop agents). Control planes stream direct GitHub Release downloads with HTTP `Range` resume, full-file SHA-256 + manifest + `CONFIG.md` integrity checks, and Dashboard **Resume download** / **Restart download** controls. After install, agents can audit via `ob-plugin inspect` and open a human-only dashboard rating prompt via `ob-plugin ask-trust`. |
 | `concern` | Version rejected (either pass: any security concern, or a privacy finding of medium or higher); `security-bot` comment + GitHub issue on the plugin repo. A newer version does not hide an already-approved listing. |
 | `error` | Stays `pending`. |
 
@@ -46,7 +46,7 @@ A manifest can declare `pricing: {model: "one-time", amount: <USD cents>}` ($0.9
 | Binding | Role |
 | --- | --- |
 | D1 | Plugins, versions, reviews, accounts, API keys, comments, product-report issues (migrations in `apps/marketplace/migrations`). |
-| R2 `RELEASES` (bucket `open-bot-marketplace-releases`) | Approved release tarballs; streamed by `GET /api/plugins/<id>/artifact` after sha256 verify. |
+| R2 `RELEASES` (bucket `open-bot-marketplace-releases`) | Approved/unreviewed release tarballs `<= 64 MiB`; streamed by `GET /api/plugins/<id>/artifact` with HTTP `Range` (`206`/`416`) + `X-Artifact-Sha256`. Releases `> 64 MiB` (up to `1 GiB`) use zero R2 storage and return an `application/vnd.open-bot.artifact+json` descriptor pointing to the SHA-256-pinned public GitHub Release asset. |
 | Queue `open-bot-marketplace-security` (+ DLQ) | Publish → review handoff (producer binding on Pages; consumer in the Worker). |
 | `GITHUB_TOKEN` (Worker) | README fetch + security-issue filing. |
 | `GITHUB_TOKEN` (Pages) | Pushes product-report issues filed through `POST /api/issues` to the open-bot repo (`OPEN_BOT_REPO` var, default `shpaw415/open-bot`) or the referenced plugin's repo; `ADMIN_TOKEN` gates the issue manage API. The token only creates issues (plus reads) — it never pushes code. |

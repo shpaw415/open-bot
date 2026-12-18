@@ -1,4 +1,6 @@
 import type { Db, User } from "@open-bot/db"
+import { AUTH_BODY_MAX, readBoundedJson } from "./body-limit"
+import { HttpError } from "./http-error"
 import { randomToken, sha256, verifyPassword } from "./passwords"
 import {
   generateRecoveryCodes,
@@ -65,7 +67,12 @@ function json(body: unknown, status = 200) {
 }
 
 async function readBody(req: Request): Promise<Record<string, unknown>> {
-  return (await req.json().catch(() => ({}))) as Record<string, unknown>
+  try {
+    return await readBoundedJson(req, AUTH_BODY_MAX)
+  } catch (error) {
+    if (error instanceof HttpError) throw error
+    return {}
+  }
 }
 
 export function isTwoFactorLoginPath(pathname: string): boolean {

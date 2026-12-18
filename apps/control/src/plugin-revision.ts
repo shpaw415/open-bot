@@ -9,6 +9,8 @@ import { HttpError } from "./http-error"
 import { sha256 } from "./passwords"
 import { readLocalPluginManifest } from "./plugin-local"
 
+export const MAX_PLUGIN_SNAPSHOT_BYTES = 1024 * 1024 * 1024
+
 // One bounded desktop read. Never invoke the project's package manager, Git
 // filters or build hooks to identify unreviewed code. Hash tests and untracked
 // files too. A frozen copy preserves relative imports across desktop rebuilds.
@@ -19,6 +21,8 @@ rows = []
 total = 0
 dest = None
 manifest = None
+MAX_BYTES = ${MAX_PLUGIN_SNAPSHOT_BYTES}
+CHUNK = 1048576
 if freeze:
     os.makedirs(freeze, mode=0o700, exist_ok=True)
     dest = tempfile.mkdtemp(dir=freeze)
@@ -35,20 +39,38 @@ try:
             st = os.stat(name, dir_fd=fd, follow_symlinks=False)
             total += st.st_size
             if not stat.S_ISREG(st.st_mode): sys.exit('review requires regular files, no links')
-            if len(rows)>=2048 or len(path)>512 or total>32*1024*1024:
-                sys.exit('review requires at most 2048 files, 512-character paths and 32 MiB')
-            with os.fdopen(os.open(name, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=fd),'rb') as f:
-                data = f.read(st.st_size+1)
-            if len(data)!=st.st_size: sys.exit('source changed while reading')
-            if path == 'open-bot.plugin.json':
-                if len(data)>524288: sys.exit('manifest too large')
-                manifest = data.decode('utf8')
-            rows.append([path, hashlib.sha256(data).hexdigest()])
+            if len(rows)>=4096 or len(path)>512 or total>MAX_BYTES:
+                sys.exit('review requires at most 4096 files, 512-character paths and 1 GiB')
+            h = hashlib.sha256()
+            read_bytes = 0
+            out = None
+            target = None
             if dest:
-                target = os.path.join(dest,path)
-                os.makedirs(os.path.dirname(target),exist_ok=True)
-                with open(target,'xb') as f: f.write(data)
-                os.chmod(target,0o500 if st.st_mode & 0o111 else 0o400)
+                target = os.path.join(dest, path)
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                out = open(target, 'xb')
+            manifest_chunks = [] if path == 'open-bot.plugin.json' else None
+            try:
+                with os.fdopen(os.open(name, os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK, dir_fd=fd), 'rb') as f:
+                    while True:
+                        chunk = f.read(CHUNK)
+                        if not chunk: break
+                        read_bytes += len(chunk)
+                        if read_bytes > st.st_size:
+                            sys.exit('source changed while reading')
+                        h.update(chunk)
+                        if out is not None: out.write(chunk)
+                        if manifest_chunks is not None:
+                            if read_bytes > 1048576: sys.exit('manifest too large')
+                            manifest_chunks.append(chunk)
+            finally:
+                if out is not None: out.close()
+            if read_bytes != st.st_size: sys.exit('source changed while reading')
+            if manifest_chunks is not None:
+                manifest = b''.join(manifest_chunks).decode('utf8')
+            rows.append([path, h.hexdigest()])
+            if target is not None:
+                os.chmod(target, 0o500 if st.st_mode & 0o111 else 0o400)
     print(json.dumps([sorted(rows),dest,manifest]))
 except BaseException:
     if dest: shutil.rmtree(dest,ignore_errors=True)
@@ -106,7 +128,7 @@ export async function checkoutRevision(
       loaded.path,
       freeze ? snapshotRoot : "",
     ],
-    30000,
+    180000,
   )
   if (result.code !== 0)
     throw new HttpError(
@@ -156,7 +178,7 @@ export async function verifyReviewTag(
     )
   const response = await fetch(
     `https://codeload.github.com/${manifest.repo}/tar.gz/refs/tags/v${encodeURIComponent(manifest.version)}`,
-    { redirect: "error", signal: AbortSignal.timeout(30000) },
+    { redirect: "error", signal: AbortSignal.timeout(180000) },
   )
   if (!response.ok || !response.body)
     throw new HttpError(
@@ -169,7 +191,7 @@ export async function verifyReviewTag(
     response.body.pipeThrough(new DecompressionStream("gzip")),
     wanted,
     {
-      maxUnpackedBytes: 40 * 1024 * 1024,
+      maxUnpackedBytes: MAX_PLUGIN_SNAPSHOT_BYTES,
       maxEntryBytes: 0,
       tooLarge: "release exceeds review budget",
       nameOf(name) {

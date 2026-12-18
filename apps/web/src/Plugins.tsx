@@ -124,6 +124,13 @@ type Release = {
   localPath?: string
   plugin: MarketPlugin
   version: string
+  securityStatus?: string | null
+  security?: { status?: string | null }
+  trust?: {
+    version: string
+    trustworthy: number
+    untrustworthy: number
+  } | null
   permissions: string[]
   setupCommands: string[]
   versions: VersionOption[]
@@ -165,6 +172,12 @@ function InstallDialog({
     id: string
     name: string
     version: string
+    securityStatus?: string | null
+    trust?: {
+      version: string
+      trustworthy: number
+      untrustworthy: number
+    } | null
     permissions: string[]
     setupCommands: string[]
     versions: VersionOption[]
@@ -174,7 +187,11 @@ function InstallDialog({
     purchaseUrl?: string | null
   }
   onClose: () => void
-  onInstall: (version: string, reviewDigest: string) => void
+  onInstall: (
+    version: string,
+    reviewDigest: string,
+    allowUnreviewed?: boolean,
+  ) => void
   onOpenPolicies?: () => void
   busy: boolean
   fr: boolean
@@ -182,6 +199,11 @@ function InstallDialog({
   const installTitleId = useId()
   const [version, setVersion] = useState(target.version)
   const [digest, setDigest] = useState(target.reviewDigest)
+  const [securityStatus, setSecurityStatus] = useState<string | null>(
+    target.securityStatus ?? null,
+  )
+  const [trust, setTrust] = useState(target.trust ?? null)
+  const [acceptedRisk, setAcceptedRisk] = useState(false)
   const [permissions, setPermissions] = useState(target.permissions)
   const [setupCommands, setSetupCommands] = useState(target.setupCommands)
   const [checking, setChecking] = useState(false)
@@ -263,10 +285,13 @@ function InstallDialog({
 
   useEffect(() => {
     setError("")
+    setAcceptedRisk(false)
     if (version === target.version) {
       setPermissions(target.permissions)
       setDigest(target.reviewDigest)
       setSetupCommands(target.setupCommands)
+      setSecurityStatus(target.securityStatus ?? null)
+      setTrust(target.trust ?? null)
       setChecking(false)
       return
     }
@@ -278,14 +303,22 @@ function InstallDialog({
         setPermissions(probe.permissions ?? [])
         setDigest(probe.reviewDigest)
         setSetupCommands(probe.setupCommands ?? [])
+        setSecurityStatus(
+          probe.securityStatus ?? probe.security?.status ?? null,
+        )
+        setTrust(probe.trust ?? null)
       })
       .catch(() => {
-        if (alive)
+        if (alive) {
+          setSecurityStatus(null)
+          setTrust(null)
+          setAcceptedRisk(false)
           setError(
             fr
               ? "Impossible de vérifier cette version. Choisissez une autre version ou rouvrez la fenêtre."
               : "Could not verify this version. Select another release or reopen the dialog.",
           )
+        }
       })
       .finally(() => {
         if (alive) setChecking(false)
@@ -340,6 +373,9 @@ function InstallDialog({
                   setDigest("")
                   setPermissions([])
                   setSetupCommands([])
+                  setSecurityStatus(null)
+                  setTrust(null)
+                  setAcceptedRisk(false)
                   setVersion(next)
                 }
               }}
@@ -365,6 +401,46 @@ function InstallDialog({
             {fr
               ? "Version de développement — destinée aux tests. Elle n’apparaît pas dans la recherche du marketplace ; republiez le même tag et réinstallez ici pour récupérer les correctifs."
               : "Development build — for stress-testing and staging. It stays out of marketplace search; republish the same tag and reinstall here to pick up fixes."}
+          </Alert>
+        ) : null}
+        {securityStatus === "unreviewed" && !target.localPath ? (
+          <Alert severity="warning">
+            <Stack spacing={1}>
+              <Typography variant="body2">
+                {fr
+                  ? "Cette extension n’a pas fait l’objet d’une revue de sécurité complète car ses fichiers dépassent la limite d’analyse automatisée. Le manifeste, les commandes d’installation et les contrôles statiques ont été vérifiés, mais pas le code source complet. Installez-la à vos risques."
+                  : "This plugin has not been fully reviewed for security because its payload exceeds the automated review size limit. Its manifest, setup commands, and static checks were verified, but not the full source code. Download and install at your own risk."}
+              </Typography>
+              {trust ? (
+                <Typography variant="caption" color="textSecondary">
+                  {fr
+                    ? `Confiance communautaire (v${trust.version}) : 👍 ${trust.trustworthy} fiable · 🚩 ${trust.untrustworthy} signalé non fiable`
+                    : `Community trust (v${trust.version}): 👍 ${trust.trustworthy} trustworthy · 🚩 ${trust.untrustworthy} not trustworthy`}
+                </Typography>
+              ) : null}
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "flex-start",
+                  gap: 8,
+                  cursor: "pointer",
+                  fontSize: 13,
+                  fontWeight: 500,
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={acceptedRisk}
+                  onChange={(e) => setAcceptedRisk(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span>
+                  {fr
+                    ? "Je comprends que cette extension n’a pas été entièrement revue pour la sécurité et je l’installe à mes risques."
+                    : "I understand this plugin has not been fully security reviewed and I want to install it at my own risk."}
+                </span>
+              </label>
+            </Stack>
           </Alert>
         ) : null}
         <PluginBadges permissions={permissions} />
@@ -500,9 +576,13 @@ function InstallDialog({
         </Typography>
         {busy ? (
           <Typography variant="caption" color="textSecondary">
-            {fr
-              ? "Téléchargement de la version vérifiée et application sur votre bureau — cela peut prendre une minute."
-              : "Downloading the reviewed release and applying it to your desktop — this can take a minute."}
+            {securityStatus === "unreviewed" && !target.localPath
+              ? fr
+                ? "Téléchargement de la version non vérifiée et application sur votre bureau — cela peut prendre une minute."
+                : "Downloading the unreviewed release and applying it to your desktop — this can take a minute."
+              : fr
+                ? "Téléchargement de la version vérifiée et application sur votre bureau — cela peut prendre une minute."
+                : "Downloading the reviewed release and applying it to your desktop — this can take a minute."}
           </Typography>
         ) : null}
         {error ? <Alert severity="error">{error}</Alert> : null}
@@ -519,10 +599,21 @@ function InstallDialog({
             checkingLicense ||
             !digest ||
             !!error ||
-            needsPurchase !== false
+            needsPurchase !== false ||
+            (securityStatus === "unreviewed" &&
+              !target.localPath &&
+              !acceptedRisk)
           }
           startIcon={busy ? <CircularProgress size={1} /> : undefined}
-          onClick={() => onInstall(version, digest)}
+          onClick={() =>
+            onInstall(
+              version,
+              digest,
+              securityStatus === "unreviewed" && !target.localPath
+                ? acceptedRisk
+                : undefined,
+            )
+          }
         >
           {needsPurchase === null || checkingLicense
             ? fr
@@ -1701,6 +1792,12 @@ function PluginManager({
     id: string
     name: string
     version: string
+    securityStatus?: string | null
+    trust?: {
+      version: string
+      trustworthy: number
+      untrustworthy: number
+    } | null
     permissions: string[]
     setupCommands: string[]
     versions: VersionOption[]
@@ -2246,6 +2343,9 @@ function PluginManager({
         reviewDigest: review.reviewDigest,
         localPath: local ? review.localPath : undefined,
         version: review.version,
+        securityStatus:
+          review.securityStatus ?? review.security?.status ?? null,
+        trust: review.trust ?? null,
         permissions: review.permissions,
         setupCommands: review.setupCommands,
         versions: review.versions,
@@ -3013,6 +3113,24 @@ function PluginManager({
             pluginsStatus !== "ready"
           }
           onClose={() => setDetail(null)}
+          onOpenPolicies={() => {
+            setDetail(null)
+            selectSection("policies")
+          }}
+          onTrustChanged={(pluginId, nextTrust) => {
+            const summary = {
+              trustworthy: nextTrust.trustworthy,
+              untrustworthy: nextTrust.untrustworthy,
+            }
+            setDetail((prev) =>
+              prev && prev.id === pluginId ? { ...prev, trust: summary } : prev,
+            )
+            setMarket((prev) =>
+              prev.map((item) =>
+                item.id === pluginId ? { ...item, trust: summary } : item,
+              ),
+            )
+          }}
           onInstall={(target) => startInstall(target, false, true)}
           onInstallVersion={(target, version) =>
             startInstall(
@@ -3039,10 +3157,11 @@ function PluginManager({
           onOpenPolicies={() => selectSection("policies")}
           busy={installation.busy}
           fr={fr}
-          onInstall={(version, reviewDigest) => {
+          onInstall={(version, reviewDigest, allowUnreviewed) => {
             void installation.install({
               pluginId: installTarget.id,
               reviewDigest,
+              ...(allowUnreviewed ? { allowUnreviewed: true } : {}),
               ...(installTarget.localPath
                 ? { local: true as const }
                 : { version }),

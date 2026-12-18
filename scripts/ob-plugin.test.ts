@@ -3727,3 +3727,288 @@ esac
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test("ob-plugin handles unreviewed plugins across search, info, review, install, and update", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ob-plugin-unrev-cli-"))
+  try {
+    const server = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const url = new URL(req.url)
+        if (url.pathname === "/api/plugins/market") {
+          return Response.json({
+            plugins: [
+              {
+                id: "video-studio",
+                name: "Video Studio",
+                version: "2.0.0",
+                status: "approved",
+                securityStatus: "unreviewed",
+                description: "Large video editor",
+                downloads: 42,
+                trust: { trustworthy: 7, untrustworthy: 2 },
+              },
+            ],
+          })
+        }
+        if (url.pathname === "/api/plugins/market/video-studio") {
+          return Response.json({
+            plugin: {
+              id: "video-studio",
+              name: "Video Studio",
+              version: "2.0.0",
+              status: "approved",
+              description: "Large video editor",
+              author: "alice",
+              repo: "alice/video-studio",
+              category: "media",
+              tags: ["video"],
+              downloads: 42,
+              priceCents: null,
+            },
+            security: { status: "unreviewed" },
+            trust: {
+              version: "2.0.0",
+              trustworthy: 7,
+              untrustworthy: 2,
+              totalTrustworthy: 7,
+              totalUntrustworthy: 2,
+            },
+            versions: [
+              { version: "2.0.0", securityStatus: "unreviewed" },
+              { version: "1.0.0", securityStatus: null },
+            ],
+          })
+        }
+        if (url.pathname === "/api/plugins/installed/video-studio/inspect") {
+          return Response.json({
+            pluginId: "video-studio",
+            name: "Video Studio",
+            version: "2.0.0",
+            source: "marketplace",
+            enabled: true,
+            marketplaceSecurityStatus: "unreviewed",
+            files: [
+              {
+                name: "editor.ts",
+                source: "src/editor.ts",
+                exec: false,
+                installedPath: "/usr/local/bin/ob-plugin-video-studio-editor.ts",
+              },
+            ],
+            permissions: ["Runs a dashboard page"],
+            setupCommands: [],
+          })
+        }
+        if (url.pathname === "/api/plugins/trust-requests" && req.method === "POST") {
+          const reqBody = (await req.json()) as Record<string, unknown>
+          return Response.json(
+            {
+              request: {
+                id: "tr-cli-1",
+                pluginId: reqBody.pluginId,
+                version: "2.0.0",
+                recommendedVerdict: reqBody.recommendedVerdict,
+                analysis: reqBody.analysis,
+                status: "pending",
+              },
+            },
+            { status: 201 },
+          )
+        }
+        if (url.pathname === "/api/plugins/review") {
+          return Response.json({
+            pluginId: "video-studio",
+            version: "2.0.0",
+            status: "unreviewed",
+            security: {
+              status: "unreviewed",
+              notes: [{ title: "Payload code not security reviewed (too large)" }],
+            },
+          })
+        }
+        if (url.pathname === "/api/plugins/install" && req.method === "POST") {
+          const reqBody = (await req.json().catch(() => ({}))) as {
+            operationId?: string
+          }
+          if (reqBody.operationId) {
+            return Response.json(
+              {
+                operation: {
+                  id: reqBody.operationId,
+                  state: "running",
+                  step: "reading_marketplace_manifest",
+                },
+              },
+              { status: 202 },
+            )
+          }
+          return Response.json(
+            {
+              error:
+                "Unreviewed plugins cannot be installed by the desktop agent.",
+              code: "human_only",
+              securityStatus: "unreviewed",
+            },
+            { status: 403 },
+          )
+        }
+        if (url.pathname.startsWith("/api/plugins/install-status/")) {
+          const opId = url.pathname.slice("/api/plugins/install-status/".length)
+          return Response.json({
+            operation: {
+              id: opId,
+              state: "failed",
+              step: "reading_marketplace_manifest",
+              httpStatus: 403,
+            },
+            error:
+              "Unreviewed plugins cannot be installed by the desktop agent.",
+            code: "human_only",
+            securityStatus: "unreviewed",
+            trust: {
+              version: "2.0.0",
+              trustworthy: 7,
+              untrustworthy: 2,
+              recentReports: [
+                {
+                  version: "2.0.0",
+                  author: "bob",
+                  reason: "Unexpected network request on startup.",
+                },
+              ],
+            },
+            permissions: ["Runs a dashboard page"],
+            setupCommands: [],
+          })
+        }
+        return Response.json({ error: "not found" }, { status: 404 })
+      },
+    })
+    const env = {
+      CONTROL_URL: `http://127.0.0.1:${server.port}`,
+      OPEN_BOT_CONTROL_URL: `http://127.0.0.1:${server.port}`,
+      OPEN_BOT_TOKEN: "test-token",
+    }
+    try {
+      // 1. search shows [approved, unreviewed] and [trust: +7/-2]
+      const searchRes = await run(home, ["search", "video"], undefined, env)
+      expect(searchRes.code).toBe(0)
+      expect(searchRes.stdout).toContain("[approved, unreviewed]")
+      expect(searchRes.stdout).toContain("[trust: +7/-2]")
+
+      // 2. info surfaces trust and keeps null securityStatus as null (not "unreviewed")
+      const infoRes = await run(home, ["info", "video-studio"], undefined, env)
+      expect(infoRes.code).toBe(0)
+      const infoJson = JSON.parse(infoRes.stdout)
+      expect(infoJson.trust).toMatchObject({ trustworthy: 7, untrustworthy: 2 })
+      expect(infoJson.review.latest).toBe("unreviewed")
+      expect(infoJson.review.versions).toEqual([
+        { version: "2.0.0", status: "unreviewed" },
+        { version: "1.0.0", status: null },
+      ])
+
+      // 3. review exits 0 for unreviewed with clear stderr warning
+      const reviewRes = await run(
+        home,
+        ["review", "video-studio", "--version", "2.0.0"],
+        undefined,
+        env,
+      )
+      expect(reviewRes.code).toBe(0)
+      expect(reviewRes.stderr).toContain("unreviewed")
+
+      // 4. install on unreviewed plugin handles 403 human_only with trust/warnings + Dashboard guidance (exit 2)
+      const instRes = await run(
+        home,
+        ["install", "video-studio", "--yes"],
+        undefined,
+        env,
+      )
+      expect(instRes.code).toBe(2)
+      expect(instRes.stdout).toContain("NOT been fully security reviewed")
+      expect(instRes.stdout).toContain("7 trustworthy, 2 not trustworthy")
+      expect(instRes.stdout).toContain("Unexpected network request on startup.")
+      expect(instRes.stderr).toContain("Dashboard (Plugins → Marketplace)")
+
+      // 5. --allow-unreviewed flag is refused with exit 2 directing to Dashboard
+      const flagRes = await run(
+        home,
+        ["install", "video-studio", "--allow-unreviewed"],
+        undefined,
+        env,
+      )
+      expect(flagRes.code).toBe(2)
+      expect(flagRes.stderr).toContain("Dashboard (Plugins → Marketplace)")
+
+      // 6. update onto an unreviewed version hits the same human_only gate (exit 2)
+      const updRes = await run(
+        home,
+        ["update", "video-studio", "2.0.0"],
+        undefined,
+        env,
+      )
+      expect(updRes.code).toBe(2)
+      expect(updRes.stdout).toContain("NOT been fully security reviewed")
+      expect(updRes.stderr).toContain("Dashboard (Plugins → Marketplace)")
+
+      // 7. install-status on a failed human_only unreviewed receipt also surfaces the gate (exit 2)
+      const statusRes = await run(
+        home,
+        ["install-status", "op-unreviewed-1234567890"],
+        undefined,
+        env,
+      )
+      expect(statusRes.code).toBe(2)
+      expect(statusRes.stdout).toContain("NOT been fully security reviewed")
+      expect(statusRes.stderr).toContain("Dashboard (Plugins → Marketplace)")
+
+      // 8. inspect lists on-disk files & marketplaceSecurityStatus for agent auditing
+      const inspectRes = await run(
+        home,
+        ["inspect", "video-studio"],
+        undefined,
+        env,
+      )
+      expect(inspectRes.code).toBe(0)
+      expect(JSON.parse(inspectRes.stdout)).toMatchObject({
+        pluginId: "video-studio",
+        marketplaceSecurityStatus: "unreviewed",
+        files: [
+          {
+            installedPath: "/usr/local/bin/ob-plugin-video-studio-editor.ts",
+          },
+        ],
+      })
+
+      // 9. ask-trust submits a pending human confirmation request to the dashboard
+      const askTrustRes = await run(
+        home,
+        [
+          "ask-trust",
+          "video-studio",
+          "--verdict",
+          "trustworthy",
+          "--analysis",
+          "Inspected all installed files; no unexpected network calls.",
+        ],
+        undefined,
+        env,
+      )
+      expect(askTrustRes.code).toBe(0)
+      expect(JSON.parse(askTrustRes.stdout)).toMatchObject({
+        request: {
+          id: "tr-cli-1",
+          pluginId: "video-studio",
+          recommendedVerdict: "trustworthy",
+          status: "pending",
+        },
+      })
+      expect(askTrustRes.stderr).toContain("dashboard")
+    } finally {
+      server.stop(true)
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})
