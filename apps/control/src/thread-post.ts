@@ -160,7 +160,7 @@ export async function threadPromptSystem(
   const user = db.userById(userId)
   return [
     await personaSystemLine(db, userId, persona),
-    teamSystemLine(db, userId, sessionId),
+    teamSystemLine(db, userId, sessionId, persona?.id),
     user ? threadProjectSystemLine(db, user, sessionId) : null,
     user ? sharedVikingSystemLine(db, user, sessionId) : null,
     screenLine,

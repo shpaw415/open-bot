@@ -1,6 +1,13 @@
-import { expect, test } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { agentsPath, buildIndex, renderAgents } from "../../scripts/gen-agents"
+
+const seedDir = join(import.meta.dir, "seed")
+const agents = readFileSync(agentsPath, "utf8")
+const opencode = JSON.parse(
+  readFileSync(join(seedDir, "opencode.json"), "utf8"),
+) as { agent: { build: { prompt: string } } }
 
 test("every seed skill appears in the generated skills index", () => {
   const index = buildIndex()
@@ -10,6 +17,79 @@ test("every seed skill appears in the generated skills index", () => {
 })
 
 test("the committed skills index in seed AGENTS.md is fresh", () => {
-  const current = readFileSync(agentsPath, "utf8")
-  expect(renderAgents(current)).toBe(current)
+  expect(renderAgents(agents)).toBe(agents)
+})
+
+// Permanent invariant: every agent on OpenBot must always understand the
+// OpenBot ecosystem and how to discover, configure, and use installed plugins,
+// and specialized personas (like Open-bot Plugin Creator) must never be
+// overridden by the everyday personal-assistant framing. Do not delete or
+// weaken these checks when editing AGENTS.md or opencode.json.
+describe("OpenBot ecosystem & plugin knowledge enforcement (do not remove)", () => {
+  test("AGENTS.md permanently teaches every agent how installed plugins and the OpenBot ecosystem work", () => {
+    const start = agents.indexOf("## OpenBot Ecosystem & Plugins")
+    expect(start).toBeGreaterThan(0)
+    const section = agents.slice(start, agents.indexOf("<!-- skills:auto:start"))
+
+    // Runtime & desktop ecosystem primitives
+    expect(section).toContain("ob-memory")
+    expect(section).toContain("ob-process")
+    expect(section).toContain("--steps unlimited")
+    expect(section).toContain("viking://~/skills/<name>/SKILL.md")
+
+    // Discovering, inspecting, and configuring installed plugins
+    expect(section).toContain("ob-plugin list")
+    expect(section).toContain("ob-plugin guide <id>")
+    expect(section).toContain("ob-plugin settings <id>")
+    expect(section).toContain("ob-plugin vault <id>")
+
+    // Where installed plugin capabilities live and how to use them
+    expect(section).toContain("ob-plugin-<id>-*")
+    expect(section).toContain("ob-skill get <name>")
+    expect(section).toContain("opencode.mcp")
+    expect(section).toContain("never restart the OpenCode daemon")
+    expect(section).toContain("/apps")
+    expect(section).toContain("synced database")
+    expect(section).toContain("ob-plugin conflicts --all")
+    expect(section).toContain("Extensions")
+
+    // Keys and plugin secrets flow
+    expect(section).toContain("ob-api-key <provider>")
+    expect(section).toContain("plugin: true")
+    expect(section).toContain("permissions.vaultCreate")
+    expect(section).toContain("permissions.vaultRead")
+    expect(section).toContain("plugin.store")
+
+    // Marketplace & plugin creation boundaries
+    expect(section).toContain("ob-plugin search")
+    expect(section).toContain("ob-plugin info")
+    expect(section).toContain("~/plugins-create/<slug>")
+    expect(section).toContain("`plugin-creator`")
+    expect(section).toContain("`plugin-privacy`")
+    expect(section).toContain("`stress-test`")
+    expect(section).toContain("`report`")
+    expect(section).toContain("never as a substitute for an OpenBot plugin")
+  })
+
+  test("AGENTS.md and opencode.json enforce persona precedence over everyday-assistant defaults", () => {
+    expect(agents).toContain("specialized persona is active")
+    expect(agents).toContain("Open-bot Plugin Creator")
+    expect(agents).toContain("take first priority over the everyday-assistant defaults")
+    expect(opencode.agent.build.prompt).toContain("unless a specialized persona")
+    expect(opencode.agent.build.prompt).toContain("Open-bot Plugin Creator")
+  })
+
+  test("skills index keeps plugin in Everyday & workspace and preserves plugin triggers", () => {
+    const index = buildIndex()
+    const everyday = index.slice(
+      index.indexOf("### Everyday & workspace"),
+      index.indexOf("### Team, admin & developer"),
+    )
+    expect(everyday).toContain("- `plugin` —")
+    expect(everyday).toContain("Use when a task needs a capability")
+    expect(everyday).toContain("not for OpenBot plugins")
+    expect(index).toContain("- `plugin-creator` —")
+    expect(index).toContain("~/plugins-create/<slug>")
+    expect(index).toContain("DIRECTIVE.md")
+  })
 })

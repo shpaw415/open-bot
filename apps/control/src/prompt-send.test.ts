@@ -104,6 +104,38 @@ test("only interactive prompts invite a help preference, never answers, wakes, t
   expect(memberOut).toContain("confirm|attention")
 })
 
+test("plugin-creator threads prioritize building plugins, suppress help-mode, and keep plugin creation in-thread", async () => {
+  setup()
+  db.setThreadPersona(user.id, "branch", personas.PLUGIN_CREATOR_ID)
+  const scope = spyOn(personas, "applyPersonaScope").mockResolvedValue(
+    undefined,
+  )
+  try {
+    const body = await prepareDashboardPrompt(
+      db,
+      user,
+      "pw",
+      "http://opencode:4096",
+      {},
+      "branch",
+      {
+        parts: [{ type: "text", text: "How can I add a budget dashboard?" }],
+      },
+    )
+    const system = String(body.system)
+    expect(system).toContain("Open-bot Plugin Creator")
+    expect(system).toContain("#1 priority is creating, extending, and maintaining OpenBot plugins")
+    expect(system).toContain(
+      "FIRST ACTION before replying, planning, or running other tools: load and read the plugin-creator skill's guide",
+    )
+    expect(system).toContain("never delegate plugin creation away")
+    expect(system).not.toContain("ob-ask help-mode")
+    expect(system).toContain("inline ![screen](open-bot://screen)")
+  } finally {
+    scope.mockRestore()
+  }
+})
+
 test("revocation during prompt preparation prevents private report dispatch", async () => {
   setup()
   let permitted = true

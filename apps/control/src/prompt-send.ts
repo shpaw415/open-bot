@@ -7,6 +7,7 @@ import { JOINED_REPLY, prepareJoinedPrompt } from "./join-file"
 import {
   applyPersonaScope,
   mergeSystem,
+  PLUGIN_CREATOR_ID,
   personaSystemLine,
   resolvePersona,
   teamSystemLine,
@@ -117,14 +118,16 @@ export async function prepareDashboardPrompt(
       ? everydayAssistant(db, user.id)
       : null,
     boundPersona ? await personaSystemLine(db, user.id, boundPersona) : null,
-    teamSystemLine(db, user.id, root),
+    teamSystemLine(db, user.id, root, boundPersona?.id),
     threadProjectSystemLine(db, user, root),
     sharedVikingSystemLine(db, user, root),
     screenLine,
     // How this conversation's agent asks its user and stops for the answer.
     askLine(sessionId, {
       foreground: isForegroundUserThread(db, user.id, sessionId, root),
-      helpMode: isInteractiveHelpPrompt(db, user.id, sessionId, root, text),
+      helpMode:
+        boundPersona?.id !== PLUGIN_CREATOR_ID &&
+        isInteractiveHelpPrompt(db, user.id, sessionId, root, text),
     }),
     forkIdentityLine(db, user.id, root),
     // A split conversation: a branch holding inherited delegations, or the

@@ -1,6 +1,6 @@
 ---
 name: preview
-description: Serve a page from this desktop and embed it in the thread. Use when the user wants to see a website design, a mock, a small web app, or any page you are building. Hot-reloads between edits.
+description: Serve a quick one-off page or mock from this desktop and embed it in the thread (not for OpenBot plugins — use plugin-creator for those). Hot-reloads between edits.
 ---
 
 # Preview

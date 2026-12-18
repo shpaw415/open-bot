@@ -40,16 +40,20 @@ export function indexDescription(desc: string): string {
   let d = desc.replace(/\s+/g, " ").trim()
   const triggers = d.indexOf(" Triggers -")
   if (triggers !== -1) d = d.slice(0, triggers).trim()
-  if (d.length <= 185) return d
+  if (d.length <= 220) return d
   const sentences = d.split(/(?<=[.!?])\s+(?=[A-Z])/)
   let out = sentences[0] ?? d
   for (let i = 1; i < sentences.length; i++) {
     const candidate = `${out} ${sentences[i]}`
-    if (candidate.length <= 195) out = candidate
-    else break
+    if (candidate.length <= 220) out = candidate
+    else {
+      // Preserve key "Use when..." / workflow trigger context when sentence 1 is short.
+      if (out.length < 130) out = candidate
+      break
+    }
   }
-  if (out.length > 220) {
-    out = `${out.slice(0, 220).replace(/\s+\S*$/, "")}…`
+  if (out.length > 235) {
+    out = `${out.slice(0, 235).replace(/\s+\S*$/, "")}…`
   }
   return out
 }
@@ -61,7 +65,6 @@ const ADMIN_AND_DEV_SKILLS = new Set([
   "improve",
   "pack",
   "pages-logs",
-  "plugin",
   "plugin-creator",
   "plugin-privacy",
   "processes",

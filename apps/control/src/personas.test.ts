@@ -35,6 +35,7 @@ afterAll(() => {
 
 const {
   ASSISTANT_ID,
+  PLUGIN_CREATOR_ID,
   findPersona,
   handlePersonas,
   listPersonas,
@@ -52,6 +53,7 @@ const {
   rulesetAlreadyApplied,
   skillRuleset,
   skillsEffective,
+  teamSystemLine,
 } = await import("./personas")
 
 function open() {
@@ -1001,20 +1003,39 @@ describe("built-in roster", () => {
     expect(builtins[1]?.name).toBe("Open-bot Plugin Creator")
     // the creator instruction is a lean per-prompt line — the detailed
     // conventions live in the plugin-creator seed skill it points at
-    expect(builtins[1]?.instruction).toContain("smallest shape")
-    expect(builtins[1]?.instruction).toContain("plugin-creator skill")
-    expect(builtins[1]?.instruction).toContain("never as repeated agent steps")
-    expect(builtins[1]?.instruction).toContain("script-first")
-    expect(builtins[1]?.instruction).toContain("review council")
-    expect(builtins[1]?.instruction).toContain("Security")
-    expect(builtins[1]?.instruction).toContain("Good practices")
-    expect(builtins[1]?.instruction).toContain(
-      "UI/UX for any dashboard or textbox",
+    const instruction = builtins[1]?.instruction ?? ""
+    expect(instruction).toContain("#1 priority")
+    expect(instruction).toContain("~/plugins-create/<slug>")
+    expect(instruction).toContain("overriding AGENTS.md")
+    expect(instruction).toContain(
+      "FIRST ACTION before replying, planning, or running other tools: load and read the plugin-creator skill's guide",
     )
-    expect(builtins[1]?.instruction).toContain(
-      "Before executing any plugin code",
+    expect(instruction.indexOf("FIRST ACTION")).toBeLessThan(
+      instruction.indexOf("check OpenViking memory"),
     )
-    expect((builtins[1]?.instruction ?? "").length).toBeLessThan(2000)
+    expect(instruction.indexOf("FIRST ACTION")).toBeLessThan(
+      instruction.indexOf("Search marketplace"),
+    )
+    expect(instruction).toContain(
+      "Never substitute a standalone preview page",
+    )
+    expect(instruction).toContain("smallest shape")
+    expect(instruction).toContain("plugin-creator skill")
+    expect(instruction).toContain("never as repeated agent steps")
+    expect(instruction).toContain("script-first")
+    expect(instruction).toContain("review council")
+    expect(instruction).toContain("Security")
+    expect(instruction).toContain("Good practices")
+    expect(instruction).toContain("UI/UX for any dashboard or textbox")
+    expect(instruction).toContain("Before executing any plugin code")
+    expect(instruction.length).toBeLessThan(2000)
+  })
+
+  test("plugin-creator teamSystemLine keeps plugin creation in-thread instead of delegating it away", () => {
+    const db = open()
+    const line = teamSystemLine(db, "u", "s1", PLUGIN_CREATOR_ID)
+    expect(line).toContain("never delegate plugin creation away")
+    expect(line).toContain("OpenBot plugin design, creation")
   })
 
   test("removed built-ins no longer resolve", () => {
